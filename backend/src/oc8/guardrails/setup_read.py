@@ -45,19 +45,19 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Mapping
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
-from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import mcp_auth
-from oc8.agent.mcp_client import resolve_auth_header
-from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.guardrails.lookup import DeadlinePassed, lookup_permitted, within_deadline
 from oc8.guardrails.runtime import GuardrailContext, load_guardrail_context, threshold_of
+
+if TYPE_CHECKING:
+    from oc8.connections.runtime_env import McpLaunchEnv
 
 logger = logging.getLogger(__name__)
 
@@ -156,8 +156,8 @@ def _annotations(conn: m.McpConnection, tool: str) -> Mapping[str, Any] | None:
     return None
 
 
-async def _env(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[str, str]:
-    """The connection's launch environment, as a run of `agent` that acts
+async def _launch(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> McpLaunchEnv:
+    """The connection's launch, as a run of `agent` that acts
     for nobody resolves it (module docstring): the run path's own
     `run_mcp_env`, with a run that is never stored and records nothing.
     Refuses (`PERSONAL_LOGIN`) an agent acting with each person's login."""
@@ -189,7 +189,15 @@ async def _env(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[
             # A sign-in integration without an app's setup: each person's own.
             raise SetupReadRefused(conn.name, reason=PERSONAL_LOGIN) from None
         raise
-    return launch.env
+    return launch
+
+
+async def _pool_launch(db: AsyncSession, agent: m.Agent, conn: m.McpConnection) -> dict[str, Any]:
+    """What `mcp_pool` takes for the read, built like every call's
+    (`runtime_env.pool_launch`)."""
+    from oc8.connections.runtime_env import pool_launch
+
+    return pool_launch(conn, await _launch(db, agent, conn))
 
 
 async def _bounded[T](aw: Awaitable[T], *, what: str, conn: m.McpConnection) -> T:
@@ -250,7 +258,7 @@ async def setup_read(
     if not permitted:
         raise SetupReadRefused(tool)
     try:
-        env = await _env(db, agent, conn)
+        pool = await _pool_launch(db, agent, conn)
     except SetupReadError:
         raise
     except Exception as exc:
@@ -260,23 +268,14 @@ async def setup_read(
             conn.name,
         )
         raise SetupReadFailed("environment") from None
-    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
     output = await _bounded(
         mcp_pool.call(
             conn.id,
-            command=command,
-            args=args,
-            env=env,
             tool=tool,
             arguments=dict(arguments),
-            transport=conn.transport,
-            server_url=conn.server_url or "",
-            headers=resolve_auth_header(cfg, env),
-            http_tools=list(cfg.get("http_tools", [])),
-            login=resolve_http_login(cfg, env),
-            reusable=False,
             # No run files: binary content of a setup read is never kept.
             files=None,
+            **{**pool, "reusable": False},
         ),
         what=tool,
         conn=conn,
@@ -311,7 +310,7 @@ async def setup_read_resource(
         if policy is None or not policy.enabled or not policy.read:
             raise SetupReadRefused(uri)
     try:
-        env = await _env(db, agent, conn)
+        pool = await _pool_launch(db, agent, conn)
     except SetupReadError:
         raise
     except Exception as exc:
@@ -321,12 +320,8 @@ async def setup_read_resource(
             conn.name,
         )
         raise SetupReadFailed("environment") from None
-    cfg = conn.config if isinstance(conn.config, dict) else {}
-    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
     output = await _bounded(
-        mcp_pool.read_resource(
-            conn.id, command=command, args=args, env=env, uri=uri, reusable=False
-        ),
+        mcp_pool.read_resource(conn.id, uri=uri, **{**pool, "reusable": False}),
         what="a resource",
         conn=conn,
     )

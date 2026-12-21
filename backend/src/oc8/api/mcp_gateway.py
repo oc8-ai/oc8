@@ -62,11 +62,8 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_full,
     usage_limit_reason,
 )
-from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_pool import never_reached_the_tool
-from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.agent.outward import (
     already_delivered,
     is_unparsable,
@@ -118,6 +115,7 @@ from oc8.connections.runtime_env import (
     McpLaunchEnv,
     integration_connections,
     listing_notice,
+    pool_launch,
     run_mcp_env,
 )
 from oc8.connections.tool_connection import connection_for_context
@@ -604,28 +602,13 @@ async def _list_tools(
             # that failure would take the whole list down -- which is exactly the
             # incident the except below was written for.
             launch = await _env(conn, db, run, listing=True)
-            env = launch.env
-            headers = resolve_auth_header(cfg, env)
-            # Wrapped HERE, not in mcp_pool: the pool has no cfg, and this is
-            # the launch path every packaged/containerized runtime uses. Without
-            # it a connection's `requirements` overlay reaches the in-process
-            # engine and the Test-connection button but not the actual run --
-            # green test, ModuleNotFoundError agent. The pool keys its live-session
-            # cache on connection_id alone (not command/args), so wrapping here
-            # changes only what gets launched, never the cache key.
-            command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
-            discovered = await mcp_pool.tools(
-                conn.id,
-                command=command,
-                args=args,
-                env=env,
-                transport=conn.transport,
-                server_url=conn.server_url,
-                headers=headers,
-                http_tools=list(cfg.get("http_tools", [])),
-                login=resolve_http_login(cfg, env),
-                reusable=launch.reusable,
-            )
+            # Built by `pool_launch`, as every call is: the pool keys a session
+            # on the whole launch, so a listing must name the session a call
+            # of the same launch uses. It also wraps the command in the
+            # connection's `requirements` overlay -- without that the overlay
+            # reached the in-process engine and the Test-connection button but
+            # not the actual run: green test, ModuleNotFoundError agent.
+            discovered = await mcp_pool.tools(conn.id, **pool_launch(conn, launch))
         except Exception:
             # One unreachable system must not take the whole list with it. It did:
             # the exception escaped tools/list, the bridge registered with ZERO
@@ -945,23 +928,13 @@ async def pool_record_values(
         launch = launches.get(read_tool)
         if launch is None:
             raise RuntimeError("no launch environment for the lookup")
-        env = launch.env
-        command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
         return await mcp_pool.call(
             conn.id,
-            command=command,
-            args=args,
-            env=env,
             tool=read_tool,
             arguments=read_arguments,
-            transport=conn.transport,
-            server_url=conn.server_url or "",
-            headers=resolve_auth_header(cfg, env),
-            http_tools=list(cfg.get("http_tools", [])),
-            login=resolve_http_login(cfg, env),
-            reusable=launch.reusable,
             # No run files: binary content of a read is never kept.
             files=None,
+            **pool_launch(conn, launch),
         )
 
     values, results = await guardrail_lookup.resolve_record_facts(
@@ -1915,27 +1888,17 @@ async def _call_tool(
             record_url=record_url,
         )
     try:
-        headers = resolve_auth_header(cfg, env)
         # Reused across calls: the handshake behind this costs ~3s and the call
-        # itself ~50ms, so paying it per call was the whole of the latency. Not
-        # reused when the environment carries a minted token that expires.
-        # Same wrapping as the tools/list path above, for the same reason.
-        command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+        # itself ~50ms, so paying it per call was the whole of the latency.
+        # Same launch arguments as the tools/list path above (`pool_launch`).
+        pool = pool_launch(conn, launch)
         with collect_kept_files() as kept:
             output = await mcp_pool.call(
                 conn.id,
-                command=command,
-                args=args,
-                env=env,
                 tool=tc.name,
                 arguments=tc.arguments,
-                transport=conn.transport,
-                server_url=conn.server_url,
-                headers=headers,
-                http_tools=list(cfg.get("http_tools", [])),
-                login=resolve_http_login(cfg, env),
-                reusable=launch.reusable,
                 files=RunFiles.of(run),
+                **pool,
             )
     except Exception as exc:  # surface to the model, not as a broken server
         await _audit_result(

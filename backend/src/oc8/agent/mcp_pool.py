@@ -988,12 +988,26 @@ async def resources(
     command: str,
     args: list[str],
     env: dict[str, str],
+    transport: str = "stdio",
+    server_url: str = "",
+    headers: dict[str, str] | None = None,
+    http_tools: list[dict[str, Any]] | None = None,
+    login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
     identity: SessionIdentity = NOBODY,
 ) -> list[dict[str, str]]:
     """Resource names already collected when the session listed its tools."""
-    launch = _launch(command, args, env)
+    launch = _launch(
+        command,
+        args,
+        env,
+        transport=transport,
+        server_url=server_url,
+        headers=headers,
+        http_tools=http_tools,
+        login=login,
+    )
     if not reusable:
         stamp = now or dt.datetime.now(tz=dt.UTC)
         key = pool_key(connection_id, identity, **launch)
@@ -1011,11 +1025,25 @@ async def prompt_names(
     command: str,
     args: list[str],
     env: dict[str, str],
+    transport: str = "stdio",
+    server_url: str = "",
+    headers: dict[str, str] | None = None,
+    http_tools: list[dict[str, Any]] | None = None,
+    login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
     identity: SessionIdentity = NOBODY,
 ) -> list[str]:
-    launch = _launch(command, args, env)
+    launch = _launch(
+        command,
+        args,
+        env,
+        transport=transport,
+        server_url=server_url,
+        headers=headers,
+        http_tools=http_tools,
+        login=login,
+    )
     if not reusable:
         stamp = now or dt.datetime.now(tz=dt.UTC)
         key = pool_key(connection_id, identity, **launch)
@@ -1034,18 +1062,33 @@ async def read_resource(
     args: list[str],
     env: dict[str, str],
     uri: str,
+    transport: str = "stdio",
+    server_url: str = "",
+    headers: dict[str, str] | None = None,
+    http_tools: list[dict[str, Any]] | None = None,
+    login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
     identity: SessionIdentity = NOBODY,
 ) -> str:
-    """The body of one resource, on a pooled session like a tool call's."""
+    """The body of one resource, on the session a tool call of the same
+    launch uses: every launch argument goes into the key, so a read that left
+    one out would open another session and evict the call's."""
+    launch = _launch(
+        command,
+        args,
+        env,
+        transport=transport,
+        server_url=server_url,
+        headers=headers,
+        http_tools=http_tools,
+        login=login,
+    )
 
     async def read(session: McpSession | HttpToolSession) -> str:
         return await session.read_resource(uri)
 
-    return await _use(
-        connection_id, identity, _launch(command, args, env), read, now=now, reusable=reusable
-    )
+    return await _use(connection_id, identity, launch, read, now=now, reusable=reusable)
 
 
 def live_count(connection_id: uuid.UUID | None = None) -> int:

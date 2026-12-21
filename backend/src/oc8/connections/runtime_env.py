@@ -18,11 +18,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.http_tools import resolve_http_login
+from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import (
     OAUTH_DELEGATED_REF_PREFIX,
     has_oauth_ref,
     resolve_mcp_env,
 )
+from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.audit import append_event
 from oc8.authz.pdp import ToolPolicy
 from oc8.capas.discovery import resolve_tool_pack_connection
@@ -106,6 +109,32 @@ class McpLaunchEnv:
 
 def _cfg(conn: m.McpConnection) -> dict[str, Any]:
     return conn.config if isinstance(conn.config, dict) else {}
+
+
+def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
+    """The launch keyword arguments every `mcp_pool` entry point takes for
+    `conn` started with `launch`: the command (wrapped in its requirements),
+    the environment, the transport and everything an HTTP connection sends,
+    and whether the session may be kept.
+
+    The one place they are built. The pool keys a session on all of them, so
+    a call, a listing, a resource read and a warm-up of one launch must build
+    them alike -- one that left out the server's address or headers landed on
+    another key and evicted the session the calls were using."""
+    cfg = _cfg(conn)
+    env = launch.env
+    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+    return {
+        "command": command,
+        "args": args,
+        "env": env,
+        "transport": conn.transport,
+        "server_url": conn.server_url or "",
+        "headers": resolve_auth_header(cfg, env),
+        "http_tools": list(cfg.get("http_tools", [])),
+        "login": resolve_http_login(cfg, env),
+        "reusable": launch.reusable,
+    }
 
 
 def _without_identity(conn: m.McpConnection) -> dict[str, Any]:

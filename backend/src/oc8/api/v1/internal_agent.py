@@ -128,12 +128,9 @@ from oc8.agent.harness.wrap_up import (
     wrap_up_messages,
     wrap_up_reply,
 )
-from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import has_oauth_ref
 from oc8.agent.mcp_pool import never_reached_the_tool
-from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
 from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
@@ -186,7 +183,7 @@ from oc8.chat.modes import ChatMode, mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
-from oc8.connections.runtime_env import McpLaunchEnv, run_mcp_env
+from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
@@ -830,10 +827,9 @@ class _ConnectionLaunch:
     name: str
     connection_id: uuid.UUID
     transport: str
-    server_url: str
     cfg: dict[str, Any]
-    env: dict[str, str]
-    reusable: bool
+    #: What every `mcp_pool` entry point takes for this launch (`pool_launch`).
+    pool: dict[str, Any]
     scopes: dict[str, Any] | None
 
 
@@ -892,6 +888,7 @@ async def _prepare_connection_tools(
         cfg = _mcp_params(conn)
         try:
             launch = await _mcp_env(conn, db, run, listing=True)
+            pool = pool_launch(conn, launch)
         except ConnectionRequired as exc:
             if not exc.is_notice:
                 # No login at all: the tool is simply not there for this
@@ -921,10 +918,8 @@ async def _prepare_connection_tools(
                     name=conn.name,
                     connection_id=conn.id,
                     transport=conn.transport,
-                    server_url=conn.server_url or "",
                     cfg=cfg,
-                    env=launch.env,
-                    reusable=launch.reusable,
+                    pool=pool,
                     scopes=_manifest_scopes(conn),
                 ),
                 None,
@@ -962,39 +957,13 @@ async def _list_connection_tools(
         if launch is None:
             return name, [], refused, [], []
         cfg = launch.cfg
-        env = launch.env
         try:
-            headers = resolve_auth_header(cfg, env)
-            command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
-            listed = await mcp_pool.tools(
-                launch.connection_id,
-                command=command,
-                args=args,
-                env=env,
-                transport=launch.transport,
-                server_url=launch.server_url,
-                headers=headers,
-                http_tools=list(cfg.get("http_tools", [])),
-                login=resolve_http_login(cfg, env),
-                reusable=launch.reusable,
-            )
+            listed = await mcp_pool.tools(launch.connection_id, **launch.pool)
             if launch.transport == "manual_http":
                 listed_resources, listed_prompts = [], []
             else:
-                listed_resources = await mcp_pool.resources(
-                    launch.connection_id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    reusable=launch.reusable,
-                )
-                listed_prompts = await mcp_pool.prompt_names(
-                    launch.connection_id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    reusable=launch.reusable,
-                )
+                listed_resources = await mcp_pool.resources(launch.connection_id, **launch.pool)
+                listed_prompts = await mcp_pool.prompt_names(launch.connection_id, **launch.pool)
         except Exception as exc:
             logger.warning(
                 "connection %s (%s) offers no tools right now; the rest stay available",
@@ -1703,28 +1672,15 @@ async def _finish_elicitation(
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
                 launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx)
-                env = launch.env
-                cfg = _mcp_params(conn)
-                headers = resolve_auth_header(cfg, env)
-                command, args = wrap_with_requirements(
-                    cfg.get("command", ""), cfg.get("args", []), cfg
-                )
+                pool = pool_launch(conn, launch)
                 held_reached = True
                 with collect_kept_files() as held_kept:
                     output = await mcp_pool.call(
                         conn.id,
-                        command=command,
-                        args=args,
-                        env=env,
                         tool=tool,
                         arguments=arguments,
-                        transport=conn.transport,
-                        server_url=conn.server_url or "",
-                        headers=headers,
-                        http_tools=list(cfg.get("http_tools", [])),
-                        login=resolve_http_login(cfg, env),
-                        reusable=launch.reusable,
                         files=RunFiles.of(run),
+                        **pool,
                     )
                 await record_for(
                     db,
@@ -3431,9 +3387,7 @@ async def _precompute_leading_reads(
     except ConnectionRequired:
         # A missing account: per-call dispatch fails each call with the reason.
         return {}
-    env = launch.env
-    headers = resolve_auth_header(cfg, env)
-    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+    pool = pool_launch(conn, launch)
     sem = asyncio.Semaphore(_READ_PARALLEL_LIMIT)
 
     async def _one(
@@ -3447,18 +3401,10 @@ async def _precompute_leading_reads(
                 with collect_kept_files() as kept:
                     text = await mcp_pool.call(
                         conn.id,
-                        command=command,
-                        args=args,
-                        env=env,
                         tool=call.name,
                         arguments=arguments,
-                        transport=conn.transport,
-                        server_url=conn.server_url or "",
-                        headers=headers,
-                        http_tools=list(cfg.get("http_tools", [])),
-                        login=resolve_http_login(cfg, env),
-                        reusable=launch.reusable,
                         files=RunFiles.of(run),
+                        **pool,
                     )
                 error = None
             except ElicitationNeeded:
@@ -4858,27 +4804,15 @@ async def _dispatch_one_tool(
                     # as a tool error, exactly like an unreachable bridge. A
                     # replayed write needs no bridge and now mints nothing.
                     launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx)
-                    env = launch.env
-                    headers = resolve_auth_header(cfg, env)
-                    command, args = wrap_with_requirements(
-                        cfg.get("command", ""), cfg.get("args", []), cfg
-                    )
+                    pool = pool_launch(conn, launch)
                     reached_tool = True
                     with collect_kept_files() as kept_files:
                         output = await mcp_pool.call(
                             conn.id,
-                            command=command,
-                            args=args,
-                            env=env,
                             tool=tc.name,
                             arguments=tc.arguments,
-                            transport=conn.transport,
-                            server_url=conn.server_url or "",
-                            headers=headers,
-                            http_tools=list(cfg.get("http_tools", [])),
-                            login=resolve_http_login(cfg, env),
-                            reusable=launch.reusable,
                             files=RunFiles.of(run),
+                            **pool,
                         )
                 except ElicitationNeeded as exc:
                     if rehearsal:

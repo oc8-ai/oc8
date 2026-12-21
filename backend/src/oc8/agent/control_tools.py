@@ -3826,9 +3826,13 @@ async def _execute_read_resource(
     the tool -- the row's department does not decide that."""
     from oc8.agent import mcp_pool
     from oc8.agent.mcp_env import has_oauth_ref, resolve_mcp_env
-    from oc8.agent.mcp_requirements import wrap_with_requirements
     from oc8.connections.access import ConnectionRequired
-    from oc8.connections.runtime_env import require_enabled, run_mcp_env
+    from oc8.connections.runtime_env import (
+        McpLaunchEnv,
+        pool_launch,
+        require_enabled,
+        run_mcp_env,
+    )
 
     connection = str(tc.arguments.get("connection", "")).strip()
     uri = str(tc.arguments.get("uri", "")).strip()
@@ -3870,24 +3874,17 @@ async def _execute_read_resource(
             launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
         except ConnectionRequired as exc:
             return ControlOutcome(output=str(exc))
-        env, reusable = launch.env, launch.reusable
     else:
         try:
             await require_enabled(db, row)
         except ConnectionRequired as exc:
             return ControlOutcome(output=str(exc))
         env = await resolve_mcp_env(db, tenant_id=tenant_id, cfg=cfg, connection_name=row.name)
-        reusable = not has_oauth_ref(cfg)
-    command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+        launch = McpLaunchEnv(env, reusable=not has_oauth_ref(cfg))
     try:
-        text = await mcp_pool.read_resource(
-            row.id,
-            command=command,
-            args=args,
-            env=env,
-            uri=uri,
-            reusable=reusable,
-        )
+        # The whole launch, as a tool call builds it (`pool_launch`): the
+        # read lands on the call's session instead of evicting it.
+        text = await mcp_pool.read_resource(row.id, uri=uri, **pool_launch(row, launch))
     except Exception as exc:
         return ControlOutcome(output=f"ERROR: {exc}")
     return ControlOutcome(output=text)

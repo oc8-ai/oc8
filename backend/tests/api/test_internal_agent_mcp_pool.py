@@ -27,6 +27,7 @@ async def _seed_mcp_run(
     tenant: uuid.UUID,
     *,
     oauth: bool = False,
+    http: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
     """Agent + run bound to an odoo MCP connection. Returns (agent_id, run_id, conn_id)."""
     from oc8 import models as m
@@ -56,8 +57,8 @@ async def _seed_mcp_run(
         tenant_id=tenant,
         department_id=dept.id,
         name="odoo",
-        transport="stdio",
-        server_url="stdio://odoo",
+        transport="http" if http else "stdio",
+        server_url="https://odoo.example.test/mcp" if http else "stdio://odoo",
         connected=True,
         config=cfg,
         scopes={"read": ["search_records"], "write": ["create_record"]},
@@ -311,3 +312,194 @@ async def test_a_tool_call_carries_its_runs_files(
     [files] = seen
     assert isinstance(files, RunFiles)
     assert (files.tenant_id, files.run_id, files.agent_id) == (tenant, run_id, agent_id)
+
+
+# ------------------------------------------------- one launch, one pool key
+
+#: The launch arguments `mcp_pool.pool_key` takes.
+_LAUNCH_KEYS = (
+    "command",
+    "args",
+    "env",
+    "transport",
+    "server_url",
+    "headers",
+    "http_tools",
+    "login",
+)
+
+
+def _key_of(connection_id: uuid.UUID, kwargs: dict[str, Any]) -> Any:
+    """The pool key a captured `mcp_pool` call would be pooled under."""
+    from oc8.agent import mcp_pool
+
+    return mcp_pool.pool_key(
+        connection_id,
+        kwargs.get("identity", mcp_pool.NOBODY),
+        **{k: kwargs.get(k) for k in _LAUNCH_KEYS},
+    )
+
+
+class _PooledSession:
+    """A bridge behind the real pool, for any transport. Counts handshakes."""
+
+    opened = 0
+    closed = 0
+    sessions: list[_PooledSession] = []
+
+    def __init__(self, *a: Any, **kw: Any) -> None:
+        self.env = dict(a[2] or {}) if len(a) > 2 else {}
+        self.tools = [
+            NeutralTool(
+                name="search_records",
+                description="search",
+                parameters={"type": "object", "properties": {}},
+            )
+        ]
+        self.resources: list[dict[str, str]] = []
+        self.prompt_names: list[str] = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.reads: list[str] = []
+        type(self).sessions.append(self)
+
+    async def __aenter__(self) -> _PooledSession:
+        type(self).opened += 1
+        return self
+
+    async def __aexit__(self, *a: Any) -> None:
+        type(self).closed += 1
+
+    async def ping(self) -> None:
+        return None
+
+    async def call(self, tool: str, arguments: dict[str, Any]) -> str:
+        self.calls.append((tool, arguments))
+        return f"ok:{tool}"
+
+    async def read_resource(self, uri: str) -> str:
+        self.reads.append(uri)
+        return "body"
+
+
+@pytest.fixture
+async def real_pool(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from oc8.agent import mcp_pool
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _PooledSession)
+    _PooledSession.opened = 0
+    _PooledSession.closed = 0
+    _PooledSession.sessions = []
+    await mcp_pool.close_all()
+    yield mcp_pool
+    await mcp_pool.close_all()
+
+
+async def _read_resource(tenant: uuid.UUID, run_id: uuid.UUID, app_session: Any) -> str:
+    from oc8 import models as m
+    from oc8.agent.control_tools import _execute_read_resource
+    from oc8.modelrouter.types import ToolCall
+
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, run.agent_id)
+        outcome = await _execute_read_resource(
+            db,
+            tenant_id=tenant,
+            agent=agent,
+            tc=ToolCall(
+                id="r1",
+                name="read_resource",
+                arguments={"connection": "odoo", "uri": "odoo://res.partner/fields"},
+            ),
+            run_id=run_id,
+        )
+    return outcome.output
+
+
+@pytest.mark.asyncio
+async def test_every_call_site_builds_one_pool_key_for_one_launch(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing, a call and a resource read of one launch of an HTTP
+    connection land on one key: one that left out the server's address
+    opened another session and evicted the calls' one."""
+    from oc8.modelrouter.types import CompletionResult, Usage
+
+    seen: dict[str, dict[str, Any]] = {}
+
+    async def fake_tools(connection_id: uuid.UUID, **kwargs: Any) -> list[NeutralTool]:
+        seen["tools"] = kwargs
+        return [
+            NeutralTool(
+                name="search_records",
+                description="search",
+                parameters={"type": "object", "properties": {}},
+            )
+        ]
+
+    async def fake_names(connection_id: uuid.UUID, **kwargs: Any) -> list[Any]:
+        return []
+
+    async def fake_call(connection_id: uuid.UUID, **kwargs: Any) -> str:
+        seen["call"] = kwargs
+        return "ok"
+
+    async def fake_read(connection_id: uuid.UUID, **kwargs: Any) -> str:
+        seen["read_resource"] = kwargs
+        return "body"
+
+    async def fake_complete(*args: object, **kw: object) -> CompletionResult:
+        return CompletionResult(
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="fake",
+            model="fake",
+        )
+
+    async def _stream(*args: object, **kw: object) -> Any:
+        from oc8.modelrouter import chunk_from_result
+
+        yield chunk_from_result(await fake_complete(*args, **kw))
+
+    monkeypatch.setattr("oc8.agent.mcp_pool.tools", fake_tools)
+    monkeypatch.setattr("oc8.agent.mcp_pool.resources", fake_names)
+    monkeypatch.setattr("oc8.agent.mcp_pool.prompt_names", fake_names)
+    monkeypatch.setattr("oc8.agent.mcp_pool.call", fake_call)
+    monkeypatch.setattr("oc8.agent.mcp_pool.read_resource", fake_read)
+    monkeypatch.setattr("oc8.api.v1.internal_agent.stream_completion_with_fallback", _stream)
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, conn_id = await _seed_mcp_run(db, tenant, http=True)
+
+    code, body = await _post_step(tenant, agent_id, run_id)
+    assert code == 200, body
+    code, body = await _post_tool(tenant, agent_id, run_id, "search_records", {"model": "x"})
+    assert code == 200, body
+    assert await _read_resource(tenant, run_id, app_session) == "body"
+
+    assert set(seen) == {"tools", "call", "read_resource"}
+    keys = {site: _key_of(conn_id, kwargs) for site, kwargs in seen.items()}
+    assert keys["tools"] == keys["call"] == keys["read_resource"], keys
+    assert seen["read_resource"]["server_url"] == "https://odoo.example.test/mcp"
+
+
+@pytest.mark.asyncio
+async def test_a_resource_read_reuses_an_http_calls_session(
+    app_session: object, real_pool: Any
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, conn_id = await _seed_mcp_run(db, tenant, http=True)
+
+    code, body = await _post_tool(tenant, agent_id, run_id, "search_records", {"model": "x"})
+    assert code == 200, body
+    assert await _read_resource(tenant, run_id, app_session) == "body"
+
+    assert _PooledSession.opened == 1, "the read opened a session of its own"
+    assert _PooledSession.closed == 0, "and evicted the call's"
+    [session] = _PooledSession.sessions
+    assert session.reads == ["odoo://res.partner/fields"]
+    assert real_pool.live_count(conn_id) == 1
