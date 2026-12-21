@@ -640,6 +640,27 @@ async def test_one_session_serves_concurrent_calls_up_to_its_declared_limit(
     assert mcp_pool.live_count(conn) == 1
 
 
+async def test_parallel_reads_next_to_a_warm_session_open_a_second_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One warm session that serves one call at a time (Odoo's bridge), the
+    adaptive limit at its start of two, five sessions allowed per login:
+    three reads at once must not queue on the warm session. The second
+    opens a session of its own; only the third waits for a slot."""
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(per_key=5, cap=64))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    assert _FakeSession.opened == 1
+    timings = [mcp_pool.CallTiming() for _ in range(3)]
+    await asyncio.gather(
+        *(_call(conn, identity=a, delay=0.1, timing=t, read=True) for t in timings)
+    )
+    assert _FakeSession.opened == 2, "a second session opened next to the warm one"
+    assert sorted(str(t.session) for t in timings) == ["opened", "reused", "waited"]
+    assert _FakeSession.max_inflight == 1, "and no session ran two calls at once"
+
+
 async def test_default_concurrent_calls_of_one_keeps_calls_serial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

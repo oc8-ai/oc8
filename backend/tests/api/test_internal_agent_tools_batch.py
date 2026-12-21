@@ -820,3 +820,33 @@ async def test_two_runs_on_one_lane_keep_their_own_files(
     assert _SlowBridge.opened == 1 and _SlowBridge.max_inflight == 2, "on one session at once"
     assert await _files_of(app_session, tenant, run_a) == {"a.png"}
     assert await _files_of(app_session, tenant, run_b) == {"b.png"}
+
+
+@pytest.mark.asyncio
+async def test_reads_overlap_on_a_model_that_declares_no_parallel_calls(
+    app_session: object, slow_pool: Any
+) -> None:
+    """A model config without `parallel_tool_calls` -- which no shipped model
+    declares -- still returned three reads in one turn. They are prefetched
+    on the pool like any other leading reads: next to the warm session of
+    the first turn a second one opens, instead of all three running one
+    after another on it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant)
+
+    code, body = await _post_tools(tenant, agent_id, run_id, _reads("crm.lead"))
+    assert code == 200, body
+    assert _SlowBridge.opened == 1
+
+    _SlowBridge.first_start = _SlowBridge.last_end = None
+    code, body = await _post_tools(
+        tenant, agent_id, run_id, _reads("crm.lead", "res.partner", "sale.order")
+    )
+    assert code == 200, body
+    assert [r["status"] for r in body["results"]] == ["ok"] * 3
+    assert _SlowBridge.opened > 1, "a second session opened next to the warm one"
+    assert _SlowBridge.max_inflight > 1, "the reads ran at once"
+    assert _SlowBridge.first_start is not None and _SlowBridge.last_end is not None
+    span = _SlowBridge.last_end - _SlowBridge.first_start
+    assert span < 0.45, f"three 0.2 s reads took {span:.2f}s, not 0.6 s one after another"

@@ -3633,9 +3633,17 @@ async def _precompute_leading_reads(
 ) -> dict[str, _PrefetchedRead]:
     """MCP results for a leading run of read-tier calls, keyed by call id.
 
-    Same eligibility as the in-process engine: caps allow it, B0 ALLOW, tier
-    read, not a control tool, not outward. Writes and anything after the first
-    break stay on the sequential path, in order.
+    Eligible: B0 ALLOW, tier read, not a control tool, not outward. Writes
+    and anything after the first break stay on the sequential path, in order.
+
+    Not gated on the model's `parallel_tool_calls` cap, unlike the
+    in-process engine. That cap says whether a model is ASKED to batch its
+    calls (the prompt) and how /step annotates them; once a turn holds
+    several reads, running them at once changes nothing the model sees --
+    results come back in call order -- and the pool bounds what reaches the
+    far system. The engine keeps the gate: it runs a turn's calls on one
+    unpooled session. No shipped model config declares the cap, so gating
+    here kept every batch of reads serial on one session.
 
     The reads really overlap: each runs on a session of the run's identity,
     as many at once as the pool's adaptive limit for that identity allows
@@ -3650,12 +3658,6 @@ async def _precompute_leading_reads(
     if is_rehearsal(run):
         # A rehearsal runs a call only once the rehearsal module allowed it,
         # which happens per call in `_dispatch_one_tool`.
-        return {}
-    pinned = batch.pinned
-    pinned_model_id = pinned_model_config_id(pinned)
-    model_config = await db.get(m.ModelConfig, pinned_model_id) if pinned_model_id else None
-    caps = resolve_caps(model_config.params if model_config is not None else None)
-    if not caps.parallel_tool_calls:
         return {}
     cfg = _mcp_params(conn)
 

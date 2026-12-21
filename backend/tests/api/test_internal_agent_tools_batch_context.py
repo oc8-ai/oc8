@@ -189,6 +189,14 @@ def _read(call_id: str, model: str) -> dict[str, Any]:
     return {"id": call_id, "name": "search_records", "arguments": {"model": model}}
 
 
+def _write(call_id: str, model: str) -> dict[str, Any]:
+    return {
+        "id": call_id,
+        "name": "create_record",
+        "arguments": {"model": model, "values": {"name": "x"}},
+    }
+
+
 # ---------------------------------------------------------- statement count
 
 
@@ -365,11 +373,13 @@ async def test_a_tightened_ceiling_bites_on_the_next_call_of_the_same_batch(
 
     monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
 
+    # A write first: it breaks the leading reads, so nothing is prefetched
+    # and every call is decided when its turn comes.
     body = await _post_tools(
-        tenant, agent_id, run_id, [_read("c1", "crm.lead"), _read("c2", "res.partner")]
+        tenant, agent_id, run_id, [_write("c1", "crm.lead"), _read("c2", "res.partner")]
     )
     assert [r["status"] for r in body["results"]] == ["ok", "denied"], body
-    assert called == ["search_records"]
+    assert called == ["create_record"]
 
 
 @pytest.mark.asyncio
@@ -401,11 +411,11 @@ async def test_moving_the_agent_to_another_department_bites_mid_batch(
     monkeypatch.setattr(internal_agent.mcp_pool, "call", fake_call)
 
     body = await _post_tools(
-        tenant, agent_id, run_id, [_read("c1", "crm.lead"), _read("c2", "res.partner")]
+        tenant, agent_id, run_id, [_write("c1", "crm.lead"), _read("c2", "res.partner")]
     )
     assert body["results"][0]["status"] == "ok", body
     assert body["results"][1]["status"] == "denied", body
-    assert called == ["search_records"]
+    assert called == ["create_record"]
 
 
 def _edition_composition() -> Any:
