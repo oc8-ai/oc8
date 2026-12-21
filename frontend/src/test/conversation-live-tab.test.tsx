@@ -34,7 +34,9 @@ vi.mock("@/components/conversation/conversation", () => ({
             {e.footer}
           </div>
         ))}
-        {p.composerAbove as React.ReactNode}
+        {typeof p.composerAbove === "function"
+          ? (p.composerAbove as (ids: ReadonlySet<string>) => React.ReactNode)(new Set())
+          : (p.composerAbove as React.ReactNode)}
         {p.composerTarget as React.ReactNode}
         {/* The composer's own Stop, as when one of my chat runs answers. */}
         <button type="button" aria-label="Stop" />
@@ -42,6 +44,10 @@ vi.mock("@/components/conversation/conversation", () => ({
       </div>
     );
   },
+}));
+// Its own tests: live-waiting.test.tsx.
+vi.mock("@/components/conversation/live-waiting", () => ({
+  LiveWaiting: () => <div data-testid="live-waiting-slot" />,
 }));
 vi.mock("@/lib/governance-hooks", () => ({
   useMayManageAgent: () => () => state.manager,

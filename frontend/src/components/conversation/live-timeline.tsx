@@ -21,6 +21,7 @@ import { useT } from "@/lib/i18n";
 
 import { Conversation, type ExtraRunTurn } from "./conversation";
 import { DiscussWithCopilot } from "./discuss-with-copilot";
+import { LiveWaiting } from "./live-waiting";
 import { cronWords } from "./cron-words";
 import { isPlainClick } from "./object-links";
 import { RunInputs, runInputError, steeringTarget } from "./run-steering";
@@ -367,7 +368,12 @@ export function LiveTimeline({
           )
         }
         composerTrailing={stop}
-        composerAbove={pausedHint}
+        composerAbove={(chatRunIds) => (
+          <>
+            <LiveWaiting agentId={agentId} chatRunIds={chatRunIds} />
+            {pausedHint}
+          </>
+        )}
         sendWhileBusy={!!running && route}
         steeringRunId={running?.id ?? null}
         onSendOverride={(submit) => {

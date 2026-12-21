@@ -137,6 +137,9 @@ msgstr ""
 msgid "{n} connections"
 msgstr ""
 
+msgid "{n} more in My work"
+msgstr ""
+
 msgid "{n} rules"
 msgstr ""
 
@@ -1050,6 +1053,9 @@ msgid "Answer limit per step (tokens)"
 msgstr ""
 
 msgid "Answer sent"
+msgstr ""
+
+msgid "Answer the question"
 msgstr ""
 
 msgid "Answered as a new message"
@@ -6959,6 +6965,9 @@ msgstr ""
 msgid "Query string"
 msgstr ""
 
+msgid "Question"
+msgstr ""
+
 msgid "Questions"
 msgstr ""
 
@@ -9447,6 +9456,12 @@ msgid "This agent is archived."
 msgstr ""
 
 msgid "This agent is no longer available as a template."
+msgstr ""
+
+msgid "This agent is waiting for you"
+msgstr ""
+
+msgid "This agent is waiting for you ({n})"
 msgstr ""
 
 msgid "This agent only"

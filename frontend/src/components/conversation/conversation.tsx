@@ -265,7 +265,9 @@ export interface ConversationProps {
   onAddressAgent?: (agentId: string) => void;
   placeholder?: string;
   renderAssistantExtras?: (turn: AssistantTurnModel) => { cards?: ReactNode; footer?: ReactNode };
-  composerAbove?: ReactNode;
+  /** Above the composer. As a function it is given the runs that are chat
+   *  turns here (the Live tab leaves out what their own cards answer). */
+  composerAbove?: ReactNode | ((chatRunIds: ReadonlySet<string>) => ReactNode);
   composerTarget?: ReactNode;
   /** Beside Send (the Live tab's Stop for a timeline run). */
   composerTrailing?: ReactNode;
@@ -341,6 +343,10 @@ function ConversationBody(props: ConversationProps) {
     for (const v of turn.variants) if (v.runId) turnRunIds.add(v.runId);
   }
   const extraRuns = (props.extraRuns ?? []).filter((e) => !turnRunIds.has(e.run.id));
+  const composerAbove =
+    typeof props.composerAbove === "function"
+      ? props.composerAbove(turnRunIds)
+      : props.composerAbove;
   // Only my own running runs are watched; a colleague's is refetched with
   // the timeline instead (useLiveTimeline).
   const watchedIds = extraRuns
@@ -1563,13 +1569,13 @@ function ConversationBody(props: ConversationProps) {
               : undefined
           }
           above={
-            modeAbove || pinnedAbove || questionAbove || accessHint || props.composerAbove ? (
+            modeAbove || pinnedAbove || questionAbove || accessHint || composerAbove ? (
               <>
                 {accessHint && <SourceAccessHintNotice hint={accessHint} />}
                 {modeAbove}
                 {pinnedAbove}
                 {questionAbove}
-                {props.composerAbove}
+                {composerAbove}
               </>
             ) : undefined
           }
