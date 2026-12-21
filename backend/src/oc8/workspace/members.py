@@ -64,6 +64,9 @@ class Seat:
     #: `seat_role`, never a permission string. See `OrgMemberDepartment.
     #: agent_manage` and `authz/scope.py::DepartmentScope._agent_manage`.
     agent_manage: bool = False
+    #: Manage the flows this department owns, and their triggers -- the flow
+    #: twin of `agent_manage`. See `OrgMemberDepartment.flow_manage`.
+    flow_manage: bool = False
     #: The seat of a personal department's OWNER, in that department -- which
     #: carries `PERSONAL_OWNER_PERMISSIONS` there (`authz/scope.py::
     #: DepartmentScope.personal_owned` reads the same two columns).
@@ -155,6 +158,7 @@ async def seats_for_many(
             OrgMemberDepartment.department_id,
             OrgMemberDepartment.seat_role,
             OrgMemberDepartment.agent_manage,
+            OrgMemberDepartment.flow_manage,
             Department.name,
             Department.kind,
             Department.owner_member_id,
@@ -181,13 +185,23 @@ async def seats_for_many(
     rows = (await db.execute(stmt)).all()
 
     out: dict[uuid.UUID, list[Seat]] = {}
-    for member_id, department_id, seat_role, agent_manage, department_name, kind, owner in rows:
+    for (
+        member_id,
+        department_id,
+        seat_role,
+        agent_manage,
+        flow_manage,
+        department_name,
+        kind,
+        owner,
+    ) in rows:
         out.setdefault(member_id, []).append(
             Seat(
                 department_id=department_id,
                 department_name=department_name or "",
                 seat_role=seat_role,
                 agent_manage=agent_manage,
+                flow_manage=flow_manage,
                 personal_owner=kind == DEPARTMENT_KIND_PERSONAL and owner == member_id,
             )
         )
@@ -453,6 +467,7 @@ async def grant_seat(
     department_id: uuid.UUID,
     seat_role: str,
     agent_manage: bool | None = None,
+    flow_manage: bool | None = None,
     granted_by: uuid.UUID | None,
 ) -> tuple[OrgMemberDepartment, bool]:
     """Seat somebody in a department. Returns `(seat, changed)`.
@@ -488,6 +503,9 @@ async def grant_seat(
     FORWARD onto the new row unless the caller explicitly overrides it -- the
     write authority a seat holder was trusted with does not evaporate because an
     administrator changed what she may READ.
+
+    `flow_manage` follows exactly the same tri-state rules as `agent_manage`,
+    and the two never move each other.
     """
     validated_seat_role(seat_role)
     department = (
@@ -529,6 +547,7 @@ async def grant_seat(
             department_id=department_id,
             seat_role=seat_role,
             agent_manage=bool(agent_manage),
+            flow_manage=bool(flow_manage),
             granted_by=granted_by,
         )
         db.add(seat)
@@ -537,11 +556,16 @@ async def grant_seat(
 
     if live.seat_role == seat_role:
         resolved = live.agent_manage if agent_manage is None else agent_manage
-        if resolved == live.agent_manage:
+        resolved_flows = live.flow_manage if flow_manage is None else flow_manage
+        if resolved == live.agent_manage and resolved_flows == live.flow_manage:
             return live, False
+        lost_flows = live.flow_manage and not resolved_flows
         live.agent_manage = resolved
+        live.flow_manage = resolved_flows
         live.granted_by = granted_by
         await db.flush()
+        if lost_flows:
+            await _pause_lost_flow_triggers(db, tenant_id, member_id)
         return live, True
 
     live.revoked_at = dt.datetime.now(dt.UTC)
@@ -552,17 +576,33 @@ async def grant_seat(
     await db.flush()
 
     new_agent_manage = live.agent_manage if agent_manage is None else agent_manage
+    new_flow_manage = live.flow_manage if flow_manage is None else flow_manage
     seat = OrgMemberDepartment(
         tenant_id=tenant_id,
         member_id=member_id,
         department_id=department_id,
         seat_role=seat_role,
         agent_manage=new_agent_manage,
+        flow_manage=new_flow_manage,
         granted_by=granted_by,
     )
     db.add(seat)
     await db.flush()
+    if live.flow_manage and not new_flow_manage:
+        await _pause_lost_flow_triggers(db, tenant_id, member_id)
     return seat, True
+
+
+async def _pause_lost_flow_triggers(
+    db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> None:
+    """A seat's `flow_manage` went (switched off, the seat revoked, the
+    member removed): pause, in this transaction, the member's flow triggers
+    they no longer manage, rather than leave them firing until their next
+    fire notices (`collab.flow_triggers.pause_triggers_without_flow_rights`)."""
+    from oc8.collab.flow_triggers import pause_triggers_without_flow_rights
+
+    await pause_triggers_without_flow_rights(db, tenant_id, member_id=member_id)
 
 
 async def revoke_seat(
@@ -609,6 +649,8 @@ async def revoke_seat(
         return None
     live.revoked_at = dt.datetime.now(dt.UTC)
     await db.flush()
+    if live.flow_manage:
+        await _pause_lost_flow_triggers(db, tenant_id, member_id)
     return live
 
 
@@ -629,4 +671,5 @@ async def delete_member(
         return None
     member.deleted_at = dt.datetime.now(tz=dt.UTC)
     await db.flush()
+    await _pause_lost_flow_triggers(db, tenant_id, member_id)
     return member

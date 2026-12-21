@@ -407,6 +407,46 @@ describe("FlowsPage", () => {
     expect(screen.queryByTestId("run-origin")).not.toBeInTheDocument();
   });
 
+  it("offers Cancel run by the run's own mayCancel, not the flow's mayManage", async () => {
+    const run = (id: string, mayCancel: boolean) => ({
+      id,
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "running",
+      currentStages: [],
+      context: {},
+      mayCancel,
+      stages: [],
+    });
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Lead check",
+            semver: "1.0.0",
+            versionId: "v1",
+            spec: { trigger: { from_department_id: "d-sales" }, stages: [] },
+            runCount: 2,
+            // The flow moved on: its current department is theirs to manage,
+            // but the old run's own department is not.
+            mayManage: true,
+          },
+        ];
+      if (path === "/flow-runs") return [run("run-old", false), run("run-new", true)];
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows.index");
+    const { unmount } = render(<FlowsPage initialRunId="run-old" />, { wrapper });
+    await screen.findAllByText("Lead check");
+    expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+    unmount();
+    render(<FlowsPage initialRunId="run-new" />, { wrapper });
+    expect(await screen.findByRole("button", { name: "Cancel run" })).toBeTruthy();
+  });
+
   it("shows a stage's repeat rule on the canvas and in the YAML", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/flows")
@@ -757,6 +797,35 @@ describe("FlowRunStages: for-each and attempts", () => {
         description: "this stage has no table",
       }),
     );
+  });
+
+  it("shows a stage of a department the reader cannot see by its status only", () => {
+    // The server sends a hidden stage's status and nothing it did; whatever
+    // still arrives is not shown, and nothing offers its run, table or file.
+    show([
+      forEach({ id: "price", status: "completed", hidden: true, batchId: "b-1" }),
+      stage({
+        id: "rate",
+        kind: "agent",
+        agentId: "a-ready",
+        status: "completed",
+        runId: "r1",
+        result: { score: 7 },
+        error: "boom",
+        hidden: true,
+      }),
+    ]);
+    for (const id of ["price", "rate"]) {
+      const row = screen.getByTestId(`run-stage-${id}`);
+      expect(within(row).getByText("Result not visible")).toBeTruthy();
+      expect(within(row).getByText("Completed")).toBeTruthy();
+      expect(within(row).queryByRole("button", { name: /Download/ })).toBeNull();
+      expect(within(row).queryByRole("link")).toBeNull();
+      expect(within(row).queryByText("Researcher")).toBeNull();
+    }
+    const rate = screen.getByTestId("run-stage-rate");
+    expect(within(rate).queryByText("7")).toBeNull();
+    expect(within(rate).queryByText("boom")).toBeNull();
   });
 
   it("offers no download before the batch exists", () => {

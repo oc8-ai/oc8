@@ -26,42 +26,42 @@ backup/restore entry points, and guided setup.
 | Pilot checklist | Links to models, credentials, capas |
 | Organization | Tenant profile |
 | Credentials / secrets | Secret store entry (see also [Credentials](credentials.md)) |
-| Copilot | Follow-up limit per person, and the **skills** Copilot offers — see below |
+| Oscar | Follow-up limit per person, and the **skills** Oscar offers — see below |
 | Chat previews | **Allow scripts in previews** — see below |
-| Web search | The provider for Copilot's **Web** switch and the agents' web search — see below |
+| Web search | The provider for Oscar's **Web** switch and the agents' web search — see below |
 | Speech | Dictation and read-aloud models and daily limits — see below |
 | Backup and restore | Operator hooks — full runbook in Install docs |
 | Guided setup | Wizard-style continuation |
 
-## Copilot skills
+## Oscar skills
 
-Under **Copilot → Skills** you choose which of your organisation's
-[skills](skills.md) Copilot offers. A skill switched on here is offered to
-everyone Copilot works for; Copilot loads it when a request calls for it,
+Under **Oscar → Skills** you choose which of your organisation's
+[skills](skills.md) Oscar offers. A skill switched on here is offered to
+everyone Oscar works for; Oscar loads it when a request calls for it,
 like any other agent does. Skills that are off stay with the agents they are
 assigned to.
 
 - **Switch all on** and **Switch all off** change every skill at once. With
   a filter typed in, they change only the skills shown. A skill that is
-  already on keeps the version Copilot has.
+  already on keeps the version Oscar has.
 - A skill that uses a system (it says "Uses odoo", for example) works only
-  for a person who may use that system: Copilot reaches a system through the
+  for a person who may use that system: Oscar reaches a system through the
   person it acts for, never on its own. Switching the skill on gives nobody
   more access.
-- When you publish a new version of a skill, Copilot keeps the version it
+- When you publish a new version of a skill, Oscar keeps the version it
   has until you move it: the row says so and offers **Update**. Publishing
-  with "update assignments" on the Skills page moves Copilot along as well.
+  with "update assignments" on the Skills page moves Oscar along as well.
 - Switching needs the right to manage settings; each switch is in the audit
   log.
-- **Skills people may switch on for their own Copilot** decides what a person
+- **Skills people may switch on for their own Oscar** decides what a person
   may choose in their own Skills tab: **Only the ones I release** (the
   default; tick "People may switch it on for themselves" on a skill) or
   **All skills**. Whoever may choose a skill sees its name and can read its
-  instructions through their Copilot, so keep a skill with confidential
+  instructions through Oscar, so keep a skill with confidential
   text unreleased. Taking a release back, or going back to "only the ones I
   release", ends people's choice of it from their next message.
-- **Personal skills** lists the skills people wrote for their own Copilot
-  (see [Copilot — Your own skills](copilot.md#your-own-skills)): the name and
+- **Personal skills** lists the skills people wrote for their own Oscar
+  (see [Oscar — Your own skills](oscar.md#your-own-skills)): the name and
   whose it is. Their text stays with the person and is not shown to
   administrators. A backup of the organisation contains it, like chats.
 
@@ -75,18 +75,18 @@ scripts**, every preview stays without scripts, and **Run** for Python is not
 offered. Open previews pick the change up within a minute, and a preview whose
 scripts are running stops them. Answers with restricted content never run
 scripts, whatever this says. (The API field is still `runScripts`.) Why you might switch it off:
-see [Copilot — Artifacts](copilot.md#artifacts).
+see [Oscar — Artifacts](oscar.md#artifacts).
 
 ## Web search
 
-The provider Copilot searches with when someone switches **Web** on for a
+The provider Oscar searches with when someone switches **Web** on for a
 message, and every other agent whose own **Web search** setting is on (see
 [Agents — Web search](agents.md#web-search)):
 
 | Choice | Meaning |
 |--------|---------|
 | **Platform default** | The search your oc8 platform provides (shown when the operator set one up; it says "Provided by your oc8 platform"). Its address and key are not shown. Without one, this reads **Not set up**: no Web switch. |
-| **Off** | No web search for your organisation, platform default or not — for Copilot and for every agent, whatever an agent's own setting says. |
+| **Off** | No web search for your organisation, platform default or not — for Oscar and for every agent, whatever an agent's own setting says. |
 | **SearXNG** | Your own SearXNG: its address. |
 | **Brave** / **Tavily** | An API key. It is stored with your organisation's secrets and never shown again (the field says "saved"); leave it empty to keep it. Choosing a provider without a key removes the stored one. |
 

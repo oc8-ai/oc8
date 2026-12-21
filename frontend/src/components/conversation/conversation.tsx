@@ -42,7 +42,14 @@ import {
 import { detectCommand, LOCAL_COMMANDS } from "@/lib/chat-commands";
 import { nextStepChips } from "@/lib/chat-suggestions";
 import { useCan } from "@/lib/governance-hooks";
-import { mayActOn, useApprovals, useAuth, useBudgetStatus, type Approval } from "@/lib/hooks";
+import {
+  mayActOn,
+  useApprovals,
+  useAuth,
+  useBudgetStatus,
+  useKnownAssistant,
+  type Approval,
+} from "@/lib/hooks";
 import {
   appendMessage,
   chatKeys,
@@ -239,6 +246,9 @@ function localDay(at: string): string {
 
 export interface ConversationProps {
   agentId: string;
+  /** The caller knows this chat is with Oscar (the Oscar page does, from the
+   *  copilot profile); otherwise it is told by the cached assistant id. */
+  isOscar?: boolean;
   sessionId: string | null;
   /** A new chat was created (its id), or the open one is gone (null: start
    *  a new one). */
@@ -424,6 +434,7 @@ function ConversationBody(props: ConversationProps) {
   // used" reply chip can appear before anyone types /budget.
   // The agent's bases hold documents shared with people by name, and this
   // person has not connected their own login there: say so above the composer.
+  const { data: oscar } = useKnownAssistant();
   const accessHint = useAgentAccessHint(props.agentId).data?.sourceAccessHint ?? null;
   const { data: budget } = useBudgetStatus(null, {
     enabled: showBudget || (mayViewBudget && conv.turns.length > 0),
@@ -1176,6 +1187,7 @@ function ConversationBody(props: ConversationProps) {
         turn={turn}
         readOnly={readOnly}
         noFeedback={temporaryChat}
+        fromOscar={props.isOscar === true || props.agentId === oscar?.agentId}
         onRegenerate={busy ? undefined : onRegenerate}
         onSelectVariant={conv.session?.currentLeafId ? onSwitchBranch : undefined}
         {...assistantExtras(turn)}

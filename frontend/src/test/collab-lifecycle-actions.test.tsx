@@ -171,6 +171,8 @@ describe("FlowsPage", () => {
   const flow = {
     id: "f1",
     name: "onboarding",
+    // The server's answer for the flow: archive and cancel follow it.
+    mayManage: true,
     semver: "1.0.0",
     spec: {
       trigger: { from_department_id: "d-sales" },
@@ -183,6 +185,7 @@ describe("FlowsPage", () => {
     flowVersionId: "v1",
     flowId: "f1",
     status: "running",
+    mayCancel: true,
     currentStages: ["kickoff"],
     context: { customer: "Acme" },
     stages: [

@@ -80,20 +80,6 @@ export function useCopilotProfile(enabled = true): UseQueryResult<CopilotProfile
   });
 }
 
-export function useUpdateCopilotProfile(): UseMutationResult<
-  CopilotProfileDTO,
-  Error,
-  { displayName?: string; avatar?: CopilotAvatar }
-> {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (data) => api.patch<CopilotProfileDTO>("/copilot/profile", data),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: copilotKeys.profile });
-    },
-  });
-}
-
 export function usePauseCopilot(): UseMutationResult<CopilotProfileDTO, Error, void> {
   const qc = useQueryClient();
   return useMutation({

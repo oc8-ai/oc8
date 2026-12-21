@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent.assistant import get_or_create_assistant
 from oc8.chat.export import export_filename_stem
 from oc8.chat.turn_context import NOTICE_PREFIX
 from tests.chat.test_edit_and_switch import (
@@ -65,6 +66,24 @@ async def test_markdown_is_the_current_path_only(
     assert "\n## You · " in body and "\n## A · " in body, "speakers: the person and the agent"
     assert "Z\n" in body, "ISO UTC timestamps"
     assert body.index("first question") < body.index("new second answer")
+
+
+async def test_an_assistant_chat_is_spoken_by_oscar(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """The Assistant never passes the scoped repository (it is hidden from
+    agent lists), but its answers are not anonymous: they are Oscar's."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant_id = (await get_or_create_assistant(db, tenant_id=tenant)).id
+    async with _client() as c:
+        sid = await _new_chat(c, tenant, assistant_id)
+        u1 = await _post(c, tenant, sid, "hello")
+        await _answer(app_session, tenant, u1["runId"], "hi there")
+        r = await c.get(f"/api/v1/chat/sessions/{sid}/export?format=md", headers=_token(tenant))
+    assert r.status_code == 200, r.text
+    assert "\n## Oscar · " in r.text
+    assert "## Assistant · " not in r.text
 
 
 async def test_json_has_every_branch_and_the_tree(

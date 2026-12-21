@@ -156,7 +156,7 @@ async def test_demo_usage_and_runs_seed(app_session, monkeypatch: pytest.MonkeyP
     from oc8 import models as m
     from oc8.config import Settings
     from oc8.seed import _seed_acme
-    from oc8.seed.demo_showcase import seed_demo_usage, seed_demo_runs, seed_demo_collab
+    from oc8.seed.demo_showcase import seed_demo_collab, seed_demo_runs, seed_demo_usage
 
     monkeypatch.setattr(
         "oc8.seed.get_settings",
@@ -175,9 +175,9 @@ async def test_demo_usage_and_runs_seed(app_session, monkeypatch: pytest.MonkeyP
 
         usage_n = (
             await session.execute(
-                select(func.count()).select_from(m.TokenUsageRecord).where(
-                    m.TokenUsageRecord.tenant_id == tid
-                )
+                select(func.count())
+                .select_from(m.TokenUsageRecord)
+                .where(m.TokenUsageRecord.tenant_id == tid)
             )
         ).scalar_one()
         run_n = (
@@ -195,11 +195,23 @@ async def test_demo_usage_and_runs_seed(app_session, monkeypatch: pytest.MonkeyP
                 select(func.count()).select_from(m.Handoff).where(m.Handoff.tenant_id == tid)
             )
         ).scalar_one()
+        # Every showcase flow version is owned by the department its spec
+        # starts in, so a Vertrieb seat with flow_manage can manage it.
+        owners = (
+            await session.execute(
+                select(m.FlowVersion.spec, m.FlowVersion.department_id).where(
+                    m.FlowVersion.tenant_id == tid
+                )
+            )
+        ).all()
 
     assert usage_n >= 20
     assert run_n >= 10
     assert flow_n >= 2
     assert handoff_n >= 2
+    assert owners
+    for spec, department_id in owners:
+        assert str(department_id) == spec["trigger"]["from_department_id"]
 
 
 def test_serializers_surface_demo_i18n() -> None:

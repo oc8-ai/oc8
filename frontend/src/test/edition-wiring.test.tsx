@@ -40,7 +40,7 @@ describe("edition wiring", () => {
   });
 
   it("sends an unfinished onboarding from the Copilot too, as the installed app starts there", () => {
-    const copilot = src("src/routes/copilot.tsx");
+    const copilot = src("src/routes/oscar.tsx");
     expect(copilot).toContain("onboardingRedirect(");
     expect(copilot).toContain("<Navigate");
   });

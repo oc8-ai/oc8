@@ -19,20 +19,44 @@ from sqlalchemy import and_, func, select, update
 from oc8 import models as m
 from oc8.agents.repo import (
     RunReach,
+    agents_whose_work_is_visible,
     resolve_run_reach,
     run_reachable_agent_ids,
     runnable_agent_clause,
     start_reach,
 )
-from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.api.deps import (
+    CurrentPrincipal,
+    DbSession,
+    require_flow_read,
+    require_flow_write,
+    require_permission,
+)
 from oc8.api.v1.agent_batches import _safe_filename, batch_results, results_response
 from oc8.approvals.repo import decided_flow_cards, visible_flow_cards
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
-from oc8.authz.authority import authority_for_member, authority_for_principal
-from oc8.authz.permissions import FLOW, MANAGE, RUN, RUN_START, VIEW, perm
+from oc8.authz.authority import (
+    Authority,
+    authority_for_member,
+    authority_for_principal,
+    tenant_wide_read,
+)
+from oc8.authz.flow_access import (
+    FLOW_VIEW,
+    flow_department,
+    flow_departments,
+    manages_all_flows,
+    may_manage_flow,
+    may_manage_flow_triggers,
+    may_view_flow,
+    viewable_flow_departments,
+)
+from oc8.authz.permissions import AGENT, RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
 from oc8.collab.flow_context import (
+    EVENT_FIELDS_KEY,
+    EVENT_KEY,
     HISTORY_KEY,
     REPEAT_KEY,
     STARTER_TOKEN_ROLE_KEY,
@@ -42,6 +66,13 @@ from oc8.collab.flow_context import (
     stage_state,
 )
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
+from oc8.collab.flow_finished import (
+    AGENT_RUN_FINISHED,
+    CORE_SOURCE,
+    FINISHED_EVENT_TYPES,
+    FLOW_RUN_FINISHED,
+    creator_sees_source,
+)
 from oc8.collab.flow_for_each_stage import ITEMS_COUNT_KEY
 from oc8.collab.flow_spec import (
     FlowSpec,
@@ -50,10 +81,11 @@ from oc8.collab.flow_spec import (
     parse_flow_spec,
     repeat_rule_of,
 )
-from oc8.collab.flow_triggers import FLOW_ARCHIVED
+from oc8.collab.flow_triggers import FLOW_ARCHIVED, pause_triggers_without_flow_rights
 from oc8.collab.flow_validation import (
     AGENT_NOT_STARTABLE,
     DEPARTMENT_UNUSABLE,
+    FLOW_DEPARTMENT_UNUSABLE,
     INVALID_SPEC,
     UNKNOWN_HANDOFF_TYPE,
     UNKNOWN_NEW_AGENT,
@@ -63,6 +95,7 @@ from oc8.collab.flow_validation import (
     validate_flow_spec,
 )
 from oc8.copilot.solution_triggers import create_draft_triggers
+from oc8.copilot.solutions import agent_namer, department_namer
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
@@ -252,6 +285,10 @@ class FlowStageDTO(CamelModel):
     repeat: FlowStageRepeatDTO | None = None
     #: The stage's earlier rounds, oldest first.
     history: list[FlowStageRoundDTO] = []
+    #: The stage ran an agent in a department the reader cannot see: it
+    #: shows its status (and what the spec says of it) and nothing it did --
+    #: no result, table, error, attempts or earlier rounds' details.
+    hidden: bool = False
 
 
 def _count(value: Any) -> int | None:
@@ -295,6 +332,9 @@ class FlowRunDTO(CamelModel):
     rounds: dict[str, FlowRunRoundDTO] = {}
     #: The flow's saved canvas layout (its current one, not the version's).
     layout: dict[str, Any] | None = None
+    #: Whether the reader may cancel this run: `may_manage_flow` in the run's
+    #: OWN version's department, as the cancel route judges it.
+    may_cancel: bool = False
 
 
 class FlowListDTO(CamelModel):
@@ -310,6 +350,13 @@ class FlowListDTO(CamelModel):
     version_count: int = 0
     #: Where the canvas draws each stage (`{stage_id: {x, y}}`), if saved.
     layout: dict[str, Any] | None = None
+    #: Whether the reader may manage this flow: publish, archive, lay it out,
+    #: cancel its runs (`flow_access.may_manage_flow` in its department).
+    may_manage: bool = False
+    #: Whether the reader may add, edit or remove this flow's triggers
+    #: (`flow_access.may_manage_flow_triggers`: tenant-wide it also needs
+    #: `trigger:manage`).
+    may_manage_triggers: bool = False
 
 
 class FlowDTO(CamelModel):
@@ -335,6 +382,16 @@ def _refusal_for(issues: list[FlowIssue]) -> HTTPException | None:
         for issue in issues:
             if issue.code == code:
                 return HTTPException(status.HTTP_400_BAD_REQUEST, issue.message)
+    for issue in issues:
+        if issue.code == FLOW_DEPARTMENT_UNUSABLE:
+            return HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                {
+                    "error": FLOW_DEPARTMENT_UNUSABLE,
+                    "message": f"The flow's department: {issue.message}",
+                    "departmentId": issue.ref,
+                },
+            )
     departments = [i for i in issues if i.code == DEPARTMENT_UNUSABLE]
     if departments:
         return HTTPException(
@@ -395,21 +452,92 @@ def _hash(spec: dict[str, Any]) -> bytes:
     return hashlib.sha256(canonical.encode("utf-8")).digest()
 
 
+_FLOW_NOT_FOUND = "flow not found"
+_RUN_NOT_FOUND = "flow run not found"
+
+
+def _may_not_manage_here() -> HTTPException:
+    return HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        {
+            "error": "flow_department_forbidden",
+            "message": "You may not manage flows in this department",
+        },
+    )
+
+
+async def _authorize_existing_flow(
+    db: DbSession,
+    authority: Authority,
+    actor: HumanActor,
+    flow: m.Flow,
+    *,
+    by_id: bool,
+) -> None:
+    """May `actor` publish onto `flow` as it stands? Its owner now is its
+    current version's department -- the OLD one on a move. Not found where
+    the caller may not even see a flow named by id, so the refusal confirms
+    nothing; refused otherwise (a flow found by its name is taken either
+    way)."""
+    owner = await flow_department(db, flow)
+    if by_id:
+        _authorize_manage(authority, actor, owner, not_found=_FLOW_NOT_FOUND)
+    elif not may_manage_flow(authority, actor.scope, owner):
+        raise _may_not_manage_here()
+
+
+def _authorize_manage(
+    authority: Authority, actor: HumanActor, owner: uuid.UUID | None, *, not_found: str
+) -> None:
+    """May `actor` manage what department `owner` owns (a flow, or a run of
+    one)? The departmental routes' shape: 404 -- like a missing one -- where
+    the caller may not even see it, so the refusal confirms nothing; 403
+    where they see it but may not manage it."""
+    if may_manage_flow(authority, actor.scope, owner):
+        return
+    if not may_view_flow(authority, actor.scope, owner):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, not_found)
+    raise _may_not_manage_here()
+
+
 @router.post(
     "/flows",
     response_model=FlowVersionDTO,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
 )
 async def publish(
-    body: PublishFlowRequest, db: DbSession, principal: CurrentPrincipal
+    body: PublishFlowRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_flow_write())],
 ) -> FlowVersionDTO:
+    """Publish a flow version. Who may: tenant-wide `flow:manage`, or the
+    `flow_manage` seat toggle in the spec's owning department -- and, onto an
+    existing flow, in the department that owns it now (`oc8.authz.flow_access`)."""
+    principal = actor.principal
+    authority = await authority_for_principal(request, db, principal)
+    # A seat holder is told the names of the departments and agents they may
+    # see, and ids for the rest; a tenant-wide manager, as always, every name.
+    tenant_wide = manages_all_flows(authority)
     _refuse(
         await validate_flow_spec(
-            db, body.spec, principal=principal, member=await _caller_member(db, principal)
+            db,
+            body.spec,
+            principal=principal,
+            member=actor.member,
+            sees_department=(
+                None if tenant_wide else department_namer(authority, actor.scope, actor.member.id)
+            ),
+            sees_agent=(
+                None if tenant_wide else agent_namer(db, authority, actor.scope, actor.member.id)
+            ),
         )
     )
     spec = parse_flow_spec(body.spec, publishing=True)
+    # Validated above: live, non-personal, this tenant's.
+    department_id = spec.trigger.from_department_id
+    if not may_manage_flow(authority, actor.scope, department_id):
+        raise _may_not_manage_here()
 
     named = (
         await db.execute(
@@ -418,8 +546,13 @@ async def publish(
     ).scalar_one_or_none()
     if body.flow_id is None:
         flow = named
+        if flow is not None:
+            # 403, never 404, by name: the name is unique per tenant, so a
+            # not-found would hide nothing and only confuse a retry.
+            await _authorize_existing_flow(db, authority, actor, flow, by_id=False)
     else:
         flow = await _flow_to_republish(db, body.flow_id, principal.tenant_id)
+        await _authorize_existing_flow(db, authority, actor, flow, by_id=True)
         if named is not None and named.id != flow.id and named.archived_at is None:
             # Both would claim the spec id; a fork is "save as new flow". An
             # archived one does not count: archiving a duplicate is how a
@@ -454,12 +587,15 @@ async def publish(
             status.HTTP_400_BAD_REQUEST, f"flow version {spec.version} already exists"
         )
 
+    republished = flow.current_version_id is not None
+    previous_owner = await flow_department(db, flow) if republished else None
     version = m.FlowVersion(
         tenant_id=principal.tenant_id,
         flow_id=flow.id,
         semver=spec.version,
         spec=body.spec,
         artifact_hash=_hash(body.spec),
+        department_id=department_id,
     )
     db.add(version)
     await db.flush()
@@ -468,21 +604,23 @@ async def publish(
     # unique per tenant, so this is the only way to reuse it.
     flow.archived_at = None
     await db.flush()
+    if republished and previous_owner != department_id:
+        # Moved: a trigger whose creator does not manage the new department's
+        # flows pauses now, not at its next fire.
+        await pause_triggers_without_flow_rights(db, principal.tenant_id, flow_id=flow.id)
     created: list[SolutionFlowTriggerDTO] = []
     if body.copilot_draft_id is not None:
-        member = await _caller_member(db, principal)
-        if member is not None:
-            created = [
-                SolutionFlowTriggerDTO(**_snake(entry))
-                for entry in await create_draft_triggers(
-                    db,
-                    principal=principal,
-                    member=member,
-                    proposal_id=body.copilot_draft_id,
-                    flow=flow,
-                    now=dt.datetime.now(tz=dt.UTC),
-                )
-            ]
+        created = [
+            SolutionFlowTriggerDTO(**_snake(entry))
+            for entry in await create_draft_triggers(
+                db,
+                principal=principal,
+                member=actor.member,
+                proposal_id=body.copilot_draft_id,
+                flow=flow,
+                now=dt.datetime.now(tz=dt.UTC),
+            )
+        ]
     return FlowVersionDTO(
         id=str(version.id),
         flow_id=str(flow.id),
@@ -518,8 +656,23 @@ async def start(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> FlowRunDTO:
+    """Start a run of this version. Not found -- like a missing version --
+    for a caller who may not see the version's department (`may_view_flow`;
+    a caller who is no member, only by tenant-wide `flow:view`), before
+    anything else is said of it. A refusal names only the agents the caller
+    may see (`agent_namer`), the rest by id, like publish."""
+    authority = await authority_for_principal(request, db, principal)
+    try:
+        member, scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError:
+        member, scope = None, None
     version = await db.get(m.FlowVersion, version_id)
-    if version is None:
+    visible = version is not None and (
+        may_view_flow(authority, scope, version.department_id)
+        if scope is not None
+        else tenant_wide_read(authority, FLOW_VIEW)
+    )
+    if version is None or not visible:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow version not found")
     flow = await db.get(m.Flow, version.flow_id)
     if flow is not None and flow.archived_at is not None:
@@ -527,11 +680,20 @@ async def start(
             status.HTTP_409_CONFLICT, "this flow is archived; publish it again to start it"
         )
     spec = parse_flow_spec(version.spec)
-    member = await _caller_member(db, principal)
     _refuse(
         [
             *await department_issues(db, spec, principal.tenant_id),
-            *await agent_issues(db, spec, principal=principal, member=member),
+            *await agent_issues(
+                db,
+                spec,
+                principal=principal,
+                member=member,
+                sees_agent=(
+                    agent_namer(db, authority, scope, member.id)
+                    if member is not None and scope is not None
+                    else None
+                ),
+            ),
         ]
     )
     context = clean_start_data(body.context)
@@ -555,40 +717,37 @@ async def start(
     return await _one_run_dto(request, db, run, principal)
 
 
-@router.get(
-    "/flow-runs/{run_id}",
-    response_model=FlowRunDTO,
-    dependencies=[Depends(require_permission(perm(FLOW, VIEW)))],
-)
+@router.get("/flow-runs/{run_id}", response_model=FlowRunDTO)
 async def get_run(
-    run_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
+    run_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_flow_read())],
 ) -> FlowRunDTO:
-    run = await db.get(m.FlowRun, run_id)
-    if run is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
-    return await _one_run_dto(request, db, run, principal)
+    """One run, to whoever may see its flow version's department; 404 for
+    the rest, like a missing one."""
+    run = await _visible_run(request, db, actor, run_id)
+    return await _one_run_dto(request, db, run, actor.principal)
 
 
-@router.get(
-    "/flow-runs/{run_id}/stages/{stage_id}/table",
-    dependencies=[Depends(require_permission(perm(FLOW, VIEW)))],
-)
+@router.get("/flow-runs/{run_id}/stages/{stage_id}/table")
 async def stage_table(
     run_id: uuid.UUID,
     stage_id: str,
     request: Request,
     db: DbSession,
-    principal: CurrentPrincipal,
+    actor: Annotated[HumanActor, Depends(require_flow_read())],
     format: Literal["csv", "xlsx"] = "csv",
 ) -> Response:
     """A for-each stage's whole table (every item, its result, status and
     error), as the batch's own download writes it. Whoever may see the flow
-    run may download it (`flow:view`); each row links to its run only for a
-    reader who may see the agent's runs. 404 for a stage that is no for-each
-    stage or has no batch (yet)."""
-    run = await db.get(m.FlowRun, run_id)
-    if run is None or run.tenant_id != principal.tenant_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
+    run may download it (its department's seat, or `flow:view` tenant-wide)
+    -- unless the stage is hidden from them (its agent's department is one
+    they cannot see), which is not found like a stage without a table. Each
+    row links to its run only for a reader who may see the agent's runs. 404
+    for a stage that is no for-each stage or has no batch (yet)."""
+    principal = actor.principal
+    run = await _visible_run(request, db, actor, run_id)
     state = stage_state(run, stage_id)
     batch_id = uuid_or_none(state.get("batch_id")) if state.get("kind") == "for_each" else None
     batch = (
@@ -607,8 +766,10 @@ async def stage_table(
     )
     if batch is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "this stage has no table")
-    reader = await _approval_reader(db, principal)
-    openable = await _openable_agents(request, db, reader, {batch.agent_id})
+    sight = await _sight(request, db, actor.principal, actor, [run], also=[batch.agent_id])
+    if sight.hides("for_each", str(batch.agent_id)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this stage has no table")
+    openable = await _openable_agents(request, db, actor, {batch.agent_id})
     data = await batch_results(request, db, batch, fmt=format, link_runs=batch.agent_id in openable)
     await append_event(
         db,
@@ -634,25 +795,31 @@ async def stage_table(
     return results_response(data, format, f"{filename}-results.{format}")
 
 
-@router.post(
-    "/flow-runs/{run_id}/cancel",
-    response_model=FlowRunDTO,
-    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
-)
+@router.post("/flow-runs/{run_id}/cancel", response_model=FlowRunDTO)
 async def cancel_run(
-    run_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
+    run_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_flow_write())],
 ) -> FlowRunDTO:
     """Stop a running flow: its open handoffs are rejected and the agent runs
     working them cancelled. 409 once the run has ended.
 
-    Gated on `flow:manage` like publish and archive, NOT on `run:control`: the
-    cancel rejects handoffs and stops agent runs in every department the flow
-    reaches, and `run:control` is delegatable to a role whose reach is one
-    department's seats. Neither door it would bypass (handoff reject, agent run
-    cancel) admits such a caller outside its reach."""
+    Gated on managing the flow like publish and archive -- tenant-wide
+    `flow:manage`, or the `flow_manage` toggle in the run's own version's
+    department -- NOT on `run:control`: the cancel rejects handoffs and stops
+    agent runs in every department the flow reaches (cross-department effects
+    stay allowed to whoever manages the flow), and `run:control` is
+    delegatable to a role whose reach is one department's seats. 404 where
+    the caller may not see the run, 403 where they see it but may not manage
+    it."""
+    principal = actor.principal
     run = await db.get(m.FlowRun, run_id, with_for_update=True)
     if run is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _RUN_NOT_FOUND)
+    owners = await _run_owners(db, [run])
+    authority = await authority_for_principal(request, db, principal)
+    _authorize_manage(authority, actor, owners[run.id], not_found=_RUN_NOT_FOUND)
     try:
         await cancel_flow_run(db, run, principal=principal)
     except FlowError as exc:
@@ -660,25 +827,75 @@ async def cancel_run(
     return await _one_run_dto(request, db, run, principal)
 
 
-@router.get(
-    "/flow-runs",
-    response_model=list[FlowRunDTO],
-    dependencies=[Depends(require_permission(perm(FLOW, VIEW)))],
-)
+@router.get("/flow-runs", response_model=list[FlowRunDTO])
 async def list_runs(
-    request: Request, db: DbSession, principal: CurrentPrincipal
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_flow_read())],
 ) -> list[FlowRunDTO]:
-    rows = (await db.execute(select(m.FlowRun))).scalars().all()
-    reader = await _approval_reader(db, principal)
+    """The runs whose own version's department the caller may see (every run
+    for a tenant-wide `flow:view` holder)."""
+    authority = await authority_for_principal(request, db, actor.principal)
+    query = select(m.FlowRun)
+    departments = viewable_flow_departments(authority, actor.scope)
+    if departments is not None:
+        # Narrowed in the statement: a run's own version's department.
+        query = query.join(m.FlowVersion, m.FlowVersion.id == m.FlowRun.flow_version_id).where(
+            m.FlowVersion.department_id.in_(departments)
+        )
+    rows = (await db.execute(query)).scalars().all() if departments != frozenset() else []
+    # Loads the runs' versions in one query for the DTOs.
+    owners = await _run_owners(db, rows)
+    cancellable = frozenset(
+        r.id for r in rows if may_manage_flow(authority, actor.scope, owners[r.id])
+    )
+    reader: HumanActor | None = actor
     # Every run's cards in one query, not one per run; so their batches.
     decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
     openable = await _openable_cards(db, reader, set().union(*(_pending_cards(r) for r in rows)))
     batches = await _batch_view(request, db, reader, rows)
     layouts = await _layouts_of(db, rows)
     triggers = await _triggers_of(db, rows)
+    sight = await _sight(request, db, actor.principal, actor, rows)
     return [
-        await _run_dto(db, r, reader, decisions, batches, openable, layouts, triggers) for r in rows
+        await _run_dto(
+            db, r, reader, decisions, batches, sight, openable, layouts, triggers, cancellable
+        )
+        for r in rows
     ]
+
+
+async def _run_owners(
+    db: DbSession, runs: Iterable[m.FlowRun]
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """Each run's owning department: its OWN version's, not its flow's
+    current one. One query, which also loads the versions for the DTOs."""
+    runs = list(runs)
+    version_ids = {r.flow_version_id for r in runs}
+    versions: dict[uuid.UUID, m.FlowVersion] = {}
+    if version_ids:
+        found = await db.execute(select(m.FlowVersion).where(m.FlowVersion.id.in_(version_ids)))
+        versions = {v.id: v for v in found.scalars()}
+    out: dict[uuid.UUID, uuid.UUID | None] = {}
+    for run in runs:
+        version = versions.get(run.flow_version_id)
+        out[run.id] = version.department_id if version is not None else None
+    return out
+
+
+async def _visible_run(
+    request: Request, db: DbSession, actor: HumanActor, run_id: uuid.UUID
+) -> m.FlowRun:
+    """The run, if the caller may see its own version's department; 404 for
+    one they may not, exactly like a missing one."""
+    run = await db.get(m.FlowRun, run_id)
+    if run is None or run.tenant_id != actor.principal.tenant_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _RUN_NOT_FOUND)
+    owners = await _run_owners(db, [run])
+    authority = await authority_for_principal(request, db, actor.principal)
+    if not may_view_flow(authority, actor.scope, owners[run.id]):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _RUN_NOT_FOUND)
+    return run
 
 
 async def _triggers_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, m.Trigger]:
@@ -728,14 +945,10 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-@router.get(
-    "/flows/startable-agents",
-    response_model=list[StartableAgentDTO],
-    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
-)
+@router.get("/flows/startable-agents", response_model=list[StartableAgentDTO])
 async def startable_agents(
     db: DbSession,
-    principal: CurrentPrincipal,
+    actor: Annotated[HumanActor, Depends(require_flow_write())],
     q: Annotated[str, Query(max_length=200)] = "",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[StartableAgentDTO]:
@@ -746,10 +959,9 @@ async def startable_agents(
 
     By name, the first `limit` whose name contains `q` (case aside). Every
     rule is in the one SQL statement (`startable_agent_rows`), so an agent
-    the caller may not start never makes a page short."""
-    member = await _caller_member(db, principal)
-    if member is None:
-        return []
+    the caller may not start never makes a page short. Open to whoever
+    manages flows anywhere (`require_flow_write`)."""
+    principal, member = actor.principal, actor.member
     reach = await start_reach(
         db,
         authority=await authority_for_member(db, member, token_role=principal.role),
@@ -790,13 +1002,20 @@ async def startable_agent_rows(
     return list((await db.execute(query)).scalars().all())
 
 
-@router.get(
-    "/flows",
-    response_model=list[FlowListDTO],
-    dependencies=[Depends(require_permission(perm(FLOW, VIEW)))],
-)
-async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowListDTO]:
-    flows = (await db.execute(select(m.Flow).where(m.Flow.archived_at.is_(None)))).scalars().all()
+@router.get("/flows", response_model=list[FlowListDTO])
+async def list_flows(
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_flow_read())],
+) -> list[FlowListDTO]:
+    """The live flows the caller may see -- their departments' (every flow,
+    the ownerless ones too, for a tenant-wide `flow:view` holder) -- each
+    saying whether the caller may manage it."""
+    authority = await authority_for_principal(request, db, actor.principal)
+    live = (await db.execute(select(m.Flow).where(m.Flow.archived_at.is_(None)))).scalars().all()
+    # Every flow's owning department in one query, not one per flow.
+    owners = await flow_departments(db, live)
+    flows = [f for f in live if may_view_flow(authority, actor.scope, owners[f.id])]
     # Every listed flow's version count in one query, not one per flow.
     version_counts: dict[uuid.UUID, int] = (
         {
@@ -838,21 +1057,27 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 run_count=int(run_count),
                 version_count=version_counts.get(flow.id, 0),
                 layout=flow.layout,
+                may_manage=may_manage_flow(authority, actor.scope, owners[flow.id]),
+                may_manage_triggers=may_manage_flow_triggers(
+                    authority, actor.scope, owners[flow.id]
+                ),
             )
         )
     return out
 
 
-@router.put(
-    "/flows/{flow_id}/layout",
-    response_model=FlowLayoutDTO,
-    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
-)
+@router.put("/flows/{flow_id}/layout", response_model=FlowLayoutDTO)
 async def put_layout(
-    flow_id: uuid.UUID, body: FlowLayoutRequest, db: DbSession, principal: CurrentPrincipal
+    flow_id: uuid.UUID,
+    body: FlowLayoutRequest,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_flow_write())],
 ) -> FlowLayoutDTO:
     """Save where the canvas draws the flow's stages. Positions of stages the
-    current version does not have are dropped. Creates no version."""
+    current version does not have are dropped. Creates no version. Whoever
+    manages the flow in its department may (404 where they may not see it,
+    403 where they may not manage it)."""
     # Lock the flow so a concurrent publish cannot add a stage between the
     # read of its version and this write.
     flow = (
@@ -864,7 +1089,9 @@ async def put_layout(
         )
     ).scalar_one_or_none()
     if flow is None or flow.archived_at is not None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _FLOW_NOT_FOUND)
+    authority = await authority_for_principal(request, db, actor.principal)
+    _authorize_manage(authority, actor, await flow_department(db, flow), not_found=_FLOW_NOT_FOUND)
     version = (
         await db.get(m.FlowVersion, flow.current_version_id) if flow.current_version_id else None
     )
@@ -875,31 +1102,33 @@ async def put_layout(
     return FlowLayoutDTO(layout=stored)
 
 
-@router.post(
-    "/flows/{flow_id}/archive",
-    response_model=FlowDTO,
-    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
-)
-async def archive_flow(flow_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal) -> FlowDTO:
+@router.post("/flows/{flow_id}/archive", response_model=FlowDTO)
+async def archive_flow(
+    flow_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_flow_write())],
+) -> FlowDTO:
     """Hide a flow, stop new runs of it and cancel the runs still going.
 
     The open runs are cancelled in the same request (same path as
     `POST /flow-runs/{id}/cancel`): an archived flow leaves the list, and with
     it the only place its runs could be reached to stop them. Ended runs keep
-    their history. Its triggers are switched off. Idempotent."""
+    their history. Its triggers are switched off. Idempotent. Whoever
+    manages the flow in its department may -- its runs' cross-department
+    effects included (404 where they may not see it, 403 where they may not
+    manage it).
+
+    Each open run is judged by its OWN version's department, as its cancel
+    would be: after a move an older run may belong to the old department.
+    One the caller may not manage refuses the whole archive before anything
+    changes, with 403 `open_runs_in_other_department`."""
+    principal = actor.principal
     flow = await db.get(m.Flow, flow_id)
     if flow is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "flow not found")
-    if flow.archived_at is None:
-        flow.archived_at = dt.datetime.now(tz=dt.UTC)
-        await db.flush()
-    # Its triggers go off with it, showing why; a fire would only skip. The
-    # editor still lists them, to be removed or switched on once it is back.
-    await db.execute(
-        update(m.Trigger)
-        .where(m.Trigger.flow_id == flow.id, m.Trigger.enabled.is_(True))
-        .values(enabled=False, last_skip_reason=FLOW_ARCHIVED)
-    )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _FLOW_NOT_FOUND)
+    authority = await authority_for_principal(request, db, principal)
+    _authorize_manage(authority, actor, await flow_department(db, flow), not_found=_FLOW_NOT_FOUND)
     open_runs = (
         (
             await db.execute(
@@ -912,9 +1141,39 @@ async def archive_flow(flow_id: uuid.UUID, db: DbSession, principal: CurrentPrin
         .scalars()
         .all()
     )
+    _authorize_open_runs(authority, actor, await _run_owners(db, open_runs))
+    if flow.archived_at is None:
+        flow.archived_at = dt.datetime.now(tz=dt.UTC)
+        await db.flush()
+    # Its triggers go off with it, showing why; a fire would only skip. The
+    # editor still lists them, to be removed or switched on once it is back.
+    await db.execute(
+        update(m.Trigger)
+        .where(m.Trigger.flow_id == flow.id, m.Trigger.enabled.is_(True))
+        .values(enabled=False, last_skip_reason=FLOW_ARCHIVED)
+    )
     for run in open_runs:
         await cancel_flow_run(db, run, principal=principal)
     return FlowDTO(id=str(flow.id), name=flow.name, archived=True)
+
+
+def _authorize_open_runs(
+    authority: Authority, actor: HumanActor, owners: dict[uuid.UUID, uuid.UUID | None]
+) -> None:
+    """May `actor` cancel every one of these open runs (by their own
+    departments, `_run_owners`)? 403 `open_runs_in_other_department` if not."""
+    refused = [o for o in owners.values() if not may_manage_flow(authority, actor.scope, o)]
+    if not refused:
+        return
+    # 403 even where that department is not visible: the flow is, and a 404
+    # would claim it is missing.
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        {
+            "error": "open_runs_in_other_department",
+            "message": "This flow has open runs in a department where you may not manage flows",
+        },
+    )
 
 
 def _text(value: Any) -> str | None:
@@ -942,6 +1201,152 @@ class _BatchView:
 
     stats: dict[uuid.UUID, _BatchStats] = field(default_factory=dict)
     openable: frozenset[uuid.UUID] = frozenset()
+
+
+#: The stage kinds that run an agent, whose work a reader may not see.
+_AGENT_KINDS = frozenset({"agent", "for_each"})
+
+
+@dataclass(frozen=True)
+class _Sight:
+    """Whose work a reader may see in a run: the agents of its stages whose
+    departments they see (`agents_whose_work_is_visible`). A stage that ran
+    any other agent shows its status only -- in the run DTO, the run list
+    and the table download alike (`hides`). Deny by default: an agent stage
+    whose agent is not known (its version's spec no longer parses) is hidden
+    from everyone, an org admin too -- it may have run a personal agent."""
+
+    agents: frozenset[uuid.UUID] = frozenset()
+
+    def hides(self, kind: str, agent_id: str | None) -> bool:
+        if kind not in _AGENT_KINDS:
+            return False
+        agent = uuid_or_none(agent_id)
+        return agent is None or agent not in self.agents
+
+
+async def _sight(
+    request: Request,
+    db: DbSession,
+    principal: Principal,
+    reader: HumanActor | None,
+    runs: Iterable[m.FlowRun],
+    *,
+    also: Iterable[uuid.UUID] = (),
+) -> _Sight:
+    """What `reader` sees of the runs' agent stages, in one query for every
+    agent the runs' specs name (and `also`: a batch's own agent). A caller
+    who is no member sees what tenant-wide `agent:view` shows, if they hold
+    it."""
+    authority = await authority_for_principal(request, db, principal)
+    tenant_wide = tenant_wide_read(authority, perm(AGENT, VIEW))
+    agent_ids: set[uuid.UUID] = set(also)
+    specs: dict[uuid.UUID, FlowSpec | None] = {}
+    for run in runs:
+        if run.flow_version_id not in specs:
+            specs[run.flow_version_id] = _spec_of(await db.get(m.FlowVersion, run.flow_version_id))
+    for spec in specs.values():
+        for stage in spec.stages if spec is not None else ():
+            body = stage.agent or stage.for_each
+            if body is not None:
+                agent_ids.add(body.agent_id)
+    visible = await agents_whose_work_is_visible(
+        db,
+        viewable=reader.scope.viewable if reader is not None else frozenset(),
+        tenant_wide=tenant_wide,
+        member_id=reader.member.id if reader is not None else None,
+        agent_ids=agent_ids,
+    )
+    return _Sight(agents=visible)
+
+
+def _hidden(stage: FlowStageDTO) -> FlowStageDTO:
+    """A stage as a reader who may not see its agent's work sees it: its
+    status, round and what the spec says of it; nothing the agent did."""
+    return stage.model_copy(
+        update={
+            "hidden": True,
+            "result": None,
+            "run_id": None,
+            "batch_id": None,
+            "handoff_id": None,
+            "error": None,
+            "failure": None,
+            "attempt": None,
+            "last_attempt_error": None,
+            "last_attempt_failure": None,
+            "done": None,
+            "failed": None,
+            "total": None,
+            "rows": None,
+            "truncated": None,
+            "items_count": None,
+            "batch_status": None,
+            "paused_reason": None,
+            "can_open_batch": None,
+            "history": [FlowStageRoundDTO(round=h.round, status=h.status) for h in stage.history],
+        }
+    )
+
+
+def _visible_context(context: dict[str, Any] | None, hidden: set[str]) -> dict[str, Any]:
+    """The run's context as the DTO shows it: no reserved `__` key, and of a
+    hidden stage's recorded state only its kind and status."""
+    out = {k: v for k, v in (context or {}).items() if not k.startswith("__")}
+    stages = out.get("stages")
+    if hidden and isinstance(stages, dict):
+        out["stages"] = {
+            stage_id: (
+                {"kind": state.get("kind"), "status": state.get("status")}
+                if stage_id in hidden and isinstance(state, dict)
+                else state
+            )
+            for stage_id, state in stages.items()
+        }
+    return out
+
+
+def _event_trigger(run: m.FlowRun, triggers: dict[uuid.UUID, m.Trigger]) -> m.Trigger | None:
+    return triggers.get(run.started_by_trigger_id) if run.started_by_trigger_id else None
+
+
+async def _sees_event(
+    db: DbSession,
+    run: m.FlowRun,
+    reader: HumanActor | None,
+    triggers: dict[uuid.UUID, m.Trigger],
+) -> bool:
+    """May `reader` read the event that started `run`? A finished-event
+    trigger hands the run another agent's or flow's answer: only who may
+    read that source's runs reads it (`creator_sees_source`, asked for the
+    reader), however they see the run. Deny by default where the trigger
+    is gone, so its source is not known; any other start shows as ever."""
+    if run.started_by_trigger_id is None:
+        return True
+    trigger = _event_trigger(run, triggers)
+    if trigger is not None and (
+        trigger.event_source != CORE_SOURCE or trigger.event_type not in FINISHED_EVENT_TYPES
+    ):
+        return True
+    if trigger is None or reader is None:
+        return False
+    return await creator_sees_source(db, trigger, reader.member)
+
+
+def _without_event(
+    context: dict[str, Any], run: m.FlowRun, triggers: dict[uuid.UUID, m.Trigger]
+) -> dict[str, Any]:
+    """The context with its event reduced to the event type and the kind of
+    its source, and without the fields the trigger mapped from it."""
+    trigger = _event_trigger(run, triggers)
+    mapped = (run.context or {}).get(EVENT_FIELDS_KEY)
+    dropped = set(mapped) if isinstance(mapped, list) else set()
+    out = {k: v for k, v in context.items() if k not in dropped}
+    if EVENT_KEY in out:
+        event_type = trigger.event_type if trigger is not None else None
+        source = {AGENT_RUN_FINISHED: "agent", FLOW_RUN_FINISHED: "flow"}.get(event_type or "")
+        out[EVENT_KEY] = {"type": event_type, "source": source}
+    return out
 
 
 def _batch_ids(runs: Iterable[m.FlowRun]) -> dict[uuid.UUID, uuid.UUID]:
@@ -1322,13 +1727,21 @@ async def _one_run_dto(
     request: Request, db: DbSession, run: m.FlowRun, principal: Principal
 ) -> FlowRunDTO:
     reader = await _approval_reader(db, principal)
+    cancellable: frozenset[uuid.UUID] = frozenset()
+    if reader is not None:
+        owners = await _run_owners(db, [run])
+        authority = await authority_for_principal(request, db, principal)
+        if may_manage_flow(authority, reader.scope, owners[run.id]):
+            cancellable = frozenset({run.id})
     return await _run_dto(
         db,
         run,
         reader,
         await _decisions(db, reader, _card_ids(run)),
         await _batch_view(request, db, reader, [run]),
+        await _sight(request, db, principal, reader, [run]),
         await _openable_cards(db, reader, _pending_cards(run)),
+        cancellable=cancellable,
     )
 
 
@@ -1338,14 +1751,20 @@ async def _run_dto(
     reader: HumanActor | None,
     decisions: dict[uuid.UUID, _Decision],
     batches: _BatchView,
+    sight: _Sight,
     openable: frozenset[uuid.UUID] = frozenset(),
     layouts: dict[uuid.UUID, Any] | None = None,
     triggers: dict[uuid.UUID, m.Trigger] | None = None,
+    cancellable: frozenset[uuid.UUID] = frozenset(),
 ) -> FlowRunDTO:
     """A run as `reader` (`_approval_reader`) sees it, given its cards'
-    decisions (`_decisions`), its batches (`_batch_view`) and the pending
-    cards the reader may open (`_openable_cards`): a list reads every run's
-    of each at once."""
+    decisions (`_decisions`), its batches (`_batch_view`), whose agents'
+    work it may see (`_sight`) and the pending cards the reader may open
+    (`_openable_cards`): a list reads every run's of each at once.
+
+    The ONE place a stage is hidden: every route that returns a run comes
+    through here, so a stage whose agent the reader may not see shows its
+    status only (`_hidden`), in the stages and in the context alike."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
     spec = _spec_of(version)
     if layouts is not None:
@@ -1353,24 +1772,32 @@ async def _run_dto(
     else:
         flow = await db.get(m.Flow, version.flow_id) if version is not None else None
         layout = flow.layout if flow is not None else None
+    stages = [
+        _hidden(stage) if sight.hides(stage.kind, stage.agent_id) else stage
+        for stage in _with_card_access(
+            _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
+        )
+    ]
+    hidden = {stage.id for stage in stages if stage.hidden}
+    triggers = triggers if triggers is not None else await _triggers_of(db, [run])
+    context = _visible_context(run.context, hidden)
+    if not await _sees_event(db, run, reader, triggers):
+        context = _without_event(context, run, triggers)
     return FlowRunDTO(
         id=str(run.id),
         flow_version_id=str(run.flow_version_id),
         flow_id=str(version.flow_id) if version is not None else "",
         status=run.status,
         current_stages=list(run.current_stages),
-        context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
+        context=context,
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
         started_by_trigger_id=(
             str(run.started_by_trigger_id) if run.started_by_trigger_id is not None else None
         ),
-        started_by_trigger=_started_by_trigger(
-            run, triggers if triggers is not None else await _triggers_of(db, [run])
-        ),
-        stages=_with_card_access(
-            _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
-        ),
+        started_by_trigger=_started_by_trigger(run, triggers),
+        stages=stages,
         rounds=_rounds(run, spec),
         layout=layout,
+        may_cancel=run.id in cancellable,
     )

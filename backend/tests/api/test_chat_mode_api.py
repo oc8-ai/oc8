@@ -90,7 +90,7 @@ async def test_agent_mode_is_the_copilot_chats_alone(app_session: AppSessionFact
                 f"/api/v1/chat/sessions/{sid}/mode", json={"mode": "agent"}, headers=me
             )
             assert on.status_code == 422
-            assert on.json()["detail"] == "agent mode is only available in the Copilot chat"
+            assert on.json()["detail"] == "agent mode is only available in the chat with Oscar"
 
             typed = await c.post(
                 f"/api/v1/chat/sessions/{sid}/messages",
@@ -98,7 +98,7 @@ async def test_agent_mode_is_the_copilot_chats_alone(app_session: AppSessionFact
                 headers=me,
             )
             assert typed.status_code == 422
-            assert typed.json()["detail"] == "agent mode is only available in the Copilot chat"
+            assert typed.json()["detail"] == "agent mode is only available in the chat with Oscar"
             messages = await c.get(f"/api/v1/chat/sessions/{sid}/messages", headers=me)
             assert messages.json() == [], "nothing was said"
             detail = await c.get(f"/api/v1/chat/sessions/{sid}", headers=me)

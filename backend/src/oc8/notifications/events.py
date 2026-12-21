@@ -289,10 +289,8 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
             neutral = "Abgelehnt: eine Anfrage"
         session_id = (run.context or {}).get("chat_session_id")
-        # A chat lives in the Copilot page (`frontend/src/routes/copilot.tsx`).
-        link = (
-            f"/copilot?session={session_id}" if session_id else f"/agents/{run.agent_id}?tab=live"
-        )
+        # A chat lives in the Copilot page (`frontend/src/routes/oscar.tsx`).
+        link = f"/oscar?session={session_id}" if session_id else f"/agents/{run.agent_id}?tab=live"
         await notify(
             db,
             tenant_id=approval.tenant_id,
@@ -490,8 +488,8 @@ async def _chat_asker(db: AsyncSession, run: m.AgentRun) -> tuple[str, list[uuid
         session_id = uuid.UUID(str(raw))
     except ValueError:
         return None
-    # A chat lives in the Copilot page (`frontend/src/routes/copilot.tsx`).
-    link = f"/copilot?session={quote(str(session_id), safe='')}"
+    # A chat lives in the Copilot page (`frontend/src/routes/oscar.tsx`).
+    link = f"/oscar?session={quote(str(session_id), safe='')}"
     member_id = await db.scalar(
         select(m.ChatSession.member_id)
         .join(

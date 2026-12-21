@@ -378,7 +378,7 @@ async def test_without_flow_manage_the_flow_is_skipped(app_session: AppSessionFa
         assert set(outcome["created"]["agents"]) == {"a"}
         (skipped,) = outcome["skipped"]
         assert skipped["part"] == "flow" and skipped["needs"] == "flow:manage"
-        assert skipped["message"] == "needs someone with flow:manage"
+        assert skipped["message"] == "needs someone with flow:manage in Buchhaltung"
 
 
 async def test_a_dropped_agent_part_flags_the_flow(app_session: AppSessionFactory) -> None:
@@ -880,7 +880,8 @@ async def test_a_change_whose_model_was_disabled_since_refuses(
 
 async def test_only_who_may_see_flows_may_edit_one(app_session: AppSessionFactory) -> None:
     """The card shows an edited flow's stages: proposing an edit of a flow
-    needs `flow:view`, as `GET /flows` does -- whether or not it exists."""
+    needs sight of it, as `GET /flows` lists it -- a flow with no owner only
+    for tenant-wide `flow:view`, and a missing one answers the same."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
@@ -900,7 +901,7 @@ async def test_only_who_may_see_flows_may_edit_one(app_session: AppSessionFactor
             with pytest.raises(SolutionInvalid) as caught:
                 await _propose(db, office, payload, seat=office.lead, role="member")
             assert [issue.code for issue in caught.value.issues] == ["flow_not_visible"]
-            assert "flow:view" in caught.value.issues[0].message
+            assert "may not see this flow" in caught.value.issues[0].message
         assert (
             await db.execute(select(func.count()).select_from(CopilotProposal))
         ).scalar_one() == 0

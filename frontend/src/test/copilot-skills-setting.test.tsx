@@ -63,16 +63,16 @@ describe("CopilotSkillsSetting", () => {
     // A skill that calls a system says who it works for.
     expect(screen.getByText(/Uses odoo: only for a person who may use it/)).toBeInTheDocument();
 
-    const refunds = screen.getByRole("switch", { name: "Offer Refunds in the Copilot" });
+    const refunds = screen.getByRole("switch", { name: "Offer Refunds with Oscar" });
     expect(refunds).not.toBeChecked();
-    expect(screen.getByRole("switch", { name: "Offer Quotes in the Copilot" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Offer Quotes with Oscar" })).toBeChecked();
     fireEvent.click(refunds);
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith("/settings/copilot/skills/s1", { enabled: true }),
     );
   });
 
-  it("says when the Copilot runs an older version and moves it on request", async () => {
+  it("says when Oscar runs an older version and moves it on request", async () => {
     skills([skill({ enabled: true, semver: "1.1.0", pinnedSemver: "1.0.0" })]);
     renderSetting();
     const row = (await screen.findByText("Refunds")).closest("li") as HTMLElement;
@@ -130,7 +130,7 @@ describe("CopilotSkillsSetting", () => {
     );
 
     const mode = screen.getByRole("combobox", {
-      name: /Skills people may switch on for their own Copilot/,
+      name: /Skills people may switch on for their own Oscar/,
     });
     expect(mode).toHaveValue("released");
     fireEvent.change(mode, { target: { value: "all" } });
@@ -145,7 +145,7 @@ describe("CopilotSkillsSetting", () => {
   it("offers no single release once every skill may be chosen", async () => {
     skills([skill({})], "all");
     renderSetting();
-    await screen.findByText(/read its instructions through their Copilot/);
+    await screen.findByText(/read its instructions through Oscar/);
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 

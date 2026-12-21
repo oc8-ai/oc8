@@ -121,6 +121,14 @@ async def test_every_object_kind_is_registered_on_import() -> None:
         assert RESOLVERS[kind].readable is False
 
 
+def test_copilot_objects_link_to_the_oscar_page() -> None:
+    """Responsibilities and chats open on /oscar (the web page; /copilot only
+    redirects there)."""
+    assert RESOLVERS["responsibility"].deep_link(object()) == "/oscar"
+    chat = type("Chat", (), {"id": "c1"})()
+    assert RESOLVERS["chat_session"].deep_link(chat) == "/oscar?session=c1"
+
+
 async def test_object_refs_follow_the_members_visibility(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -523,7 +531,7 @@ async def test_another_members_chat_is_never_pinnable(app_session: AppSessionFac
 
         resolved = await resolve_ref(db, viewer=w.sam, kind="chat_session", ref_id=str(mine.id))
         assert resolved is not None
-        assert resolved[0].deep_link == f"/copilot?session={mine.id}"
+        assert resolved[0].deep_link == f"/oscar?session={mine.id}"
         found = await RESOLVERS["chat_session"].search(db, w.sam, "pric", 5)
         assert [s.id for s in found] == [mine.id]
         assert await RESOLVERS["chat_session"].search(db, w.admin, "pric", 5) == []
@@ -656,11 +664,17 @@ async def test_title_searches_take_wildcards_literally(app_session: AppSessionFa
 # --- skills and flows, for the composer's @ (agent-control spec §7)
 
 
-async def _skill_and_flow(db: AsyncSession, tenant: uuid.UUID) -> tuple[m.Skill, m.Flow]:
+async def _skill_and_flow(
+    db: AsyncSession,
+    tenant: uuid.UUID,
+    *,
+    owner: uuid.UUID | None = None,
+    name: str = "Onboarding flow",
+) -> tuple[m.Skill, m.Flow]:
     skill = m.Skill(
         tenant_id=tenant, name="Ticket triage", category="Support", description="Sort tickets"
     )
-    flow = m.Flow(tenant_id=tenant, name="Onboarding flow")
+    flow = m.Flow(tenant_id=tenant, name=name)
     db.add_all([skill, flow])
     await db.flush()
     version = m.FlowVersion(
@@ -669,6 +683,7 @@ async def _skill_and_flow(db: AsyncSession, tenant: uuid.UUID) -> tuple[m.Skill,
         semver="1.0.0",
         spec={"id": "onboarding", "stages": [{"id": "kickoff"}, {"id": "contract"}]},
         artifact_hash=b"x",
+        department_id=owner,
     )
     db.add(version)
     await db.flush()
@@ -693,11 +708,38 @@ async def test_skill_and_flow_refs_need_the_tenant_wide_view(
         assert "kickoff" in flow_text and "contract" in flow_text
         assert [s.id for s in await RESOLVERS["skill"].search(db, w.ops, "triage", 5)] == [skill.id]
         assert [f.id for f in await RESOLVERS["flow"].search(db, w.ops, "onboard", 5)] == [flow.id]
-        # A plain member holds neither: refused before any load, never searched.
-        for kind, ref_id in (("skill", skill.id), ("flow", flow.id)):
+        # A plain member holds no skill:view: refused before any load, never
+        # searched. Without a seat no flow either.
+        for viewer, kind, ref_id in ((w.sam, "skill", skill.id), (w.emp, "flow", flow.id)):
             with patch.object(RESOLVERS[kind], "load", side_effect=AssertionError("loaded")):
-                assert await resolve_ref(db, viewer=w.sam, kind=kind, ref_id=str(ref_id)) is None
-            assert await RESOLVERS[kind].search(db, w.sam, "", 5) == []
+                assert await resolve_ref(db, viewer=viewer, kind=kind, ref_id=str(ref_id)) is None
+            assert await RESOLVERS[kind].search(db, viewer, "", 5) == []
+        # A seat sees no flow without an owner: that one is tenant-wide only.
+        assert await _ids(db, w.sam, "flow", str(flow.id)) == []
+        assert await RESOLVERS["flow"].search(db, w.sam, "", 5) == []
+
+
+async def test_a_seat_pins_the_flows_its_department_owns(
+    app_session: AppSessionFactory,
+) -> None:
+    """`may_view_flow`: Sam's seat in Sales sees Sales' flow, not Legal's."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        _skill, sales_flow = await _skill_and_flow(
+            db, tenant, owner=w.sales.id, name="Sales onboarding"
+        )
+        _skill, legal_flow = await _skill_and_flow(
+            db, tenant, owner=w.other.id, name="Legal onboarding"
+        )
+        assert await _ids(db, w.sam, "flow", str(sales_flow.id), str(legal_flow.id)) == [
+            str(sales_flow.id)
+        ]
+        found = await RESOLVERS["flow"].search(db, w.sam, "onboarding", 5)
+        assert [f.id for f in found] == [sales_flow.id]
+        # A tenant-wide flow:view holder sees both.
+        found = await RESOLVERS["flow"].search(db, w.admin, "onboarding", 5)
+        assert {f.id for f in found} == {sales_flow.id, legal_flow.id}
 
 
 async def test_archived_and_foreign_skills_and_flows_are_dropped(

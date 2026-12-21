@@ -26,9 +26,11 @@ solution never publishes one, so:
   the first publish of that draft from the editor creates them
   (`create_draft_triggers`, `POST /flows` with `copilotDraftId`), once.
 
-Writing a flow's triggers needs `trigger:manage` and `flow:manage`
-tenant-wide, as the trigger routes ask; without them a trigger is skipped
-and says what it needs.
+Writing a flow's triggers needs what the trigger routes ask
+(`flow_access.may_manage_flow_triggers`): `trigger:manage` and `flow:manage`
+tenant-wide, or the `flow_manage` seat toggle in the flow's owning
+department -- the draft spec's, and for an edit the flow's current one too.
+Without it a trigger is skipped and says what it needs.
 """
 
 from __future__ import annotations
@@ -45,7 +47,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.auth import Principal
 from oc8.authz.authority import Authority, authority_for_member
+from oc8.authz.flow_access import flow_department, may_manage_flow_triggers
 from oc8.authz.permissions import FLOW, MANAGE, TRIGGER, perm
+from oc8.authz.scope import DepartmentScope, scope_for_member
 from oc8.collab.flow_finished import (
     AGENT_RUN_FINISHED,
     CORE_SOURCE,
@@ -127,13 +131,48 @@ def is_finished(trigger: Mapping[str, Any]) -> bool:
     )
 
 
-def missing_permissions(authority: Authority) -> str | None:
-    """What writing a flow's trigger asks that `authority` lacks, as the
-    trigger routes ask it (tenant-wide); None when it holds both."""
+def spec_department(spec: Mapping[str, Any]) -> uuid.UUID | None:
+    """The owning department a flow spec names (`trigger.from_department_id`),
+    as publishing would record it; None when it names none readable."""
+    trigger = spec.get("trigger")
+    raw = trigger.get("from_department_id") if isinstance(trigger, Mapping) else None
+    return uuid_or_none(raw) if isinstance(raw, str) else None
+
+
+async def part_departments(
+    db: AsyncSession,
+    spec: Mapping[str, Any],
+    flow_id: uuid.UUID | None,
+    tenant_id: uuid.UUID,
+) -> list[uuid.UUID | None]:
+    """The departments a flow part is judged in: the draft spec's owner, and
+    for an edit of an existing flow also the department owning it now --
+    publishing a move needs management rights in both."""
+    departments = [spec_department(spec)]
+    if flow_id is not None:
+        flow = await db.get(m.Flow, flow_id)
+        if flow is not None and flow.tenant_id == tenant_id:
+            current = await flow_department(db, flow)
+            if current != departments[0]:
+                departments.append(current)
+    return departments
+
+
+def missing_permissions(
+    authority: Authority,
+    scope: DepartmentScope,
+    departments: Collection[uuid.UUID | None],
+) -> str | None:
+    """What writing a flow's trigger in `departments` asks that the caller
+    lacks, as the trigger routes ask it (`may_manage_flow_triggers`: both
+    rights tenant-wide, or the flow toggle in each department); None when
+    they may. Named as the tenant-wide rights, which the card words."""
+    if all(may_manage_flow_triggers(authority, scope, d) for d in departments):
+        return None
     missing = [
         p for p in (perm(TRIGGER, MANAGE), perm(FLOW, MANAGE)) if p not in authority.tenant_wide
     ]
-    return ", ".join(missing) or None
+    return ", ".join(missing) or perm(FLOW, MANAGE)
 
 
 def needs_message(needs: str) -> str:
@@ -414,10 +453,13 @@ async def apply_triggers(
     flow_id: uuid.UUID | None,
     created_agents: Mapping[str, uuid.UUID],
     authority: Authority,
+    scope: DepartmentScope,
+    departments: Collection[uuid.UUID | None],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The applied flow part's triggers: what became of each, and the ones
-    that wait for the draft's first publish (resolved, with their index)."""
-    needs = missing_permissions(authority)
+    that wait for the draft's first publish (resolved, with their index).
+    `departments` are the flow part's (`part_departments`)."""
+    needs = missing_permissions(authority, scope, departments)
     outcomes: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
     for index, trigger in enumerate(triggers):
@@ -481,9 +523,9 @@ async def create_draft_triggers(
     expires_at = flow_draft_expires_at(proposal)
     why_not: str | None = None
     if expires_at is not None and expires_at <= now:
-        why_not = "the Copilot draft expired; add the trigger under Starts"
+        why_not = "Oscar's draft expired; add the trigger under Starts"
     elif draft.get("flowId") not in (None, str(flow.id)):
-        why_not = "the Copilot draft was made for another flow"
+        why_not = "Oscar's draft was made for another flow"
     if why_not is not None:
         # Nothing is created; the editor says why.
         return [
@@ -491,8 +533,11 @@ async def create_draft_triggers(
             for i, t in enumerate(draft[TRIGGERS_KEY])
             if isinstance(t, dict)
         ]
+    token_role = principal.role or None
     needs = missing_permissions(
-        await authority_for_member(db, member, token_role=principal.role or None)
+        await authority_for_member(db, member, token_role=token_role),
+        await scope_for_member(db, member, token_role=token_role),
+        [await flow_department(db, flow)],
     )
     if needs is not None:
         return [

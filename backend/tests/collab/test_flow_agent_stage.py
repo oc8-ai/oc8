@@ -62,8 +62,12 @@ def _spec(dept_id: uuid.UUID, *stages: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _starter(db: Any, agent: m.Agent, *, seat: bool = True) -> m.OrgMember:
-    """A member whose role may start runs, seated in the agent's department."""
+async def _starter(
+    db: Any, agent: m.Agent, *, seat: bool = True, flow_manage: bool = False
+) -> m.OrgMember:
+    """A member whose role may start runs, seated in the agent's department;
+    with `flow_manage`, that seat manages the department's flows and their
+    triggers (as a trigger's creator must)."""
     role = m.Role(tenant_id=agent.tenant_id, name=f"r-{uuid.uuid4().hex[:8]}", kind="human")
     db.add(role)
     await db.flush()
@@ -84,6 +88,7 @@ async def _starter(db: Any, agent: m.Agent, *, seat: bool = True) -> m.OrgMember
                 member_id=member.id,
                 department_id=agent.department_id,
                 seat_role="dept_viewer",
+                flow_manage=flow_manage,
             )
         )
         await db.flush()
@@ -325,7 +330,7 @@ async def test_agent_stage_fails_readably_when_its_agent_is_the_assistant(
 
     run = await _reload(app_session, run)
     assert stage_state(run, "rate")["status"] == "failed"
-    assert stage_state(run, "rate")["error"] == "The assistant cannot run as a flow stage"
+    assert stage_state(run, "rate")["error"] == "Oscar cannot run as a flow stage"
 
 
 async def test_agent_stage_fails_when_starter_lost_reach(

@@ -46,11 +46,16 @@ from oc8 import models as m
 from oc8.agents.repo import visible_agent, visible_agents
 from oc8.approvals.repo import load_for_actor
 from oc8.authz.authority import tenant_wide_read
+from oc8.authz.flow_access import (
+    flow_department,
+    may_view_flow,
+    may_view_flows_anywhere,
+    viewable_flow_departments,
+)
 from oc8.authz.permissions import (
     AGENT,
     COPILOT_USE,
     DEPARTMENT,
-    FLOW,
     MANAGE,
     SKILL,
     VIEW,
@@ -440,7 +445,7 @@ class ResponsibilityResolver(_Summarized):
         )
 
     def deep_link(self, obj: Any) -> str | None:
-        return "/copilot"
+        return "/oscar"
 
     async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
         if not self.admits(viewer):
@@ -524,7 +529,7 @@ class ChatSessionResolver(_Summarized):
         return text + "".join(lines)
 
     def deep_link(self, obj: Any) -> str | None:
-        return f"/copilot?session={obj.id}"
+        return f"/oscar?session={obj.id}"
 
     async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
         if not self.admits(viewer):
@@ -603,13 +608,16 @@ class SkillResolver(_Summarized):
 
 
 class FlowResolver(_Summarized):
-    """A published, not archived flow, as `GET /flows` lists it: `flow:view`
-    held tenant-wide. The summary names its stages, never a run's data."""
+    """A published, not archived flow, as `GET /flows` lists it: its door
+    (`require_flow_read`: `flow:view` tenant-wide or a seat anywhere), then
+    `may_view_flow` by the flow's owning department -- a seat there, or
+    `flow:view` held tenant-wide, which alone sees a flow with no owner. The
+    summary names its stages, never a run's data."""
 
     kind = "flow"
 
     def admits(self, viewer: Viewer) -> bool:
-        return perm(FLOW, VIEW) in viewer.authority.tenant_wide
+        return may_view_flows_anywhere(viewer.authority, viewer.scope)
 
     async def load(self, db: AsyncSession, tenant_id: Any, ref_id: str) -> Any | None:
         return (
@@ -624,7 +632,9 @@ class FlowResolver(_Summarized):
         ).scalar_one_or_none()
 
     async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
-        return bool(obj.tenant_id == viewer.member.tenant_id)
+        if obj.tenant_id != viewer.member.tenant_id:
+            return False
+        return may_view_flow(viewer.authority, viewer.scope, await flow_department(db, obj))
 
     def ref_id(self, obj: Any) -> str:
         return str(obj.id)
@@ -652,17 +662,22 @@ class FlowResolver(_Summarized):
     async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
         if not self.admits(viewer):
             return []
-        rows = await db.execute(
-            select(m.Flow)
-            .where(
-                m.Flow.tenant_id == viewer.member.tenant_id,
-                m.Flow.archived_at.is_(None),
-                m.Flow.current_version_id.is_not(None),
-                m.Flow.name.icontains(query, autoescape=True),
-            )
-            .order_by(m.Flow.name)
-            .limit(limit)
+        stmt = select(m.Flow).where(
+            m.Flow.tenant_id == viewer.member.tenant_id,
+            m.Flow.archived_at.is_(None),
+            m.Flow.current_version_id.is_not(None),
+            m.Flow.name.icontains(query, autoescape=True),
         )
+        departments = viewable_flow_departments(viewer.authority, viewer.scope)
+        if departments is not None:
+            # Narrowed in the statement, before the limit, so a flow the
+            # viewer may not see never makes a page short.
+            if not departments:
+                return []
+            stmt = stmt.join(m.FlowVersion, m.FlowVersion.id == m.Flow.current_version_id).where(
+                m.FlowVersion.department_id.in_(departments)
+            )
+        rows = await db.execute(stmt.order_by(m.Flow.name).limit(limit))
         return list(rows.scalars())
 
 

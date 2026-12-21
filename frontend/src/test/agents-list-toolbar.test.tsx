@@ -42,6 +42,7 @@ vi.mock("@/lib/governance-hooks", () => ({
 }));
 
 vi.mock("@/lib/hooks", () => ({
+  useKnownAssistant: () => ({ data: undefined }),
   useMyPersonalDepartment: () => personalMock,
   useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),

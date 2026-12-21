@@ -696,6 +696,56 @@ async def flow_creator_refusal(db: AsyncSession, member_id: uuid.UUID | None) ->
     return None
 
 
+async def flow_rights_refusal(
+    db: AsyncSession, member_id: uuid.UUID | None, flow_id: uuid.UUID
+) -> str | None:
+    """Why `member_id` may not be the member `flow_id`'s trigger starts it as
+    by the flow's owning department: they do not manage its triggers
+    (`collab.flow_triggers.creator_manages_flow_triggers`, as a fire judges
+    it). None when they may, or when something else refuses first (no such
+    member, no such flow)."""
+    from oc8.collab.flow_triggers import creator_manages_flow_triggers
+    from oc8.models.flow import Flow, FlowVersion
+    from oc8.models.identity import OrgMember
+
+    member = await db.get(OrgMember, member_id) if member_id is not None else None
+    flow = await db.get(Flow, flow_id)
+    if member is None or member.deleted_at is not None or flow is None:
+        return None
+    version = (
+        await db.get(FlowVersion, flow.current_version_id)
+        if flow.current_version_id is not None
+        else None
+    )
+    owner = version.department_id if version is not None else None
+    if await creator_manages_flow_triggers(db, member, owner):
+        return None
+    return "you may not manage this flow's triggers in its department"
+
+
+async def listener_refusal(
+    db: AsyncSession, member_id: uuid.UUID | None, agent_id: uuid.UUID
+) -> str | None:
+    """Why `member_id` may not have a flow's trigger listen through `agent_id`
+    (`authz.flow_access.may_listen_through`, on their stored role): only a
+    tenant-wide trigger manager listens through an agent they cannot see, so
+    a `flow_manage` seat never reads through another department's login.
+    None when they may, or when no such member is left to judge."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.flow_access import may_listen_through
+    from oc8.authz.scope import scope_for_member
+    from oc8.models.identity import OrgMember
+
+    member = await db.get(OrgMember, member_id) if member_id is not None else None
+    if member is None or member.deleted_at is not None:
+        return None
+    authority = await authority_for_member(db, member, token_role="")
+    scope = await scope_for_member(db, member, token_role="")
+    if await may_listen_through(db, authority, scope, agent_id):
+        return None
+    return "you may not listen through an agent you cannot see"
+
+
 def _start_data_config(config: dict[str, Any], start_data: dict[str, Any] | None) -> dict[str, Any]:
     """`config` with the start-data mapping `start_data` (checked by
     `start_data_refusal`): an empty one, with neither field nor value, is
@@ -803,6 +853,8 @@ async def plan_flow_trigger(
                 raise InvalidTriggerConfig(
                     "the listening agent must be one of the agents the published flow runs"
                 )
+            if (refusal := await listener_refusal(db, created_by_member_id, agent_id)) is not None:
+                raise InvalidTriggerConfig(refusal)
             acts = acts_for_creator and created_by_member_id is not None
             target = await polled_event_target(
                 db,
@@ -887,7 +939,9 @@ async def create_flow_trigger(
     `start_data` is the start-data mapping (`collab.flow_triggers`). The
     creator must have an assigned role; an enabled trigger needs a published,
     live flow."""
-    refusal = await flow_creator_refusal(db, created_by_member_id)
+    refusal = await flow_creator_refusal(db, created_by_member_id) or await flow_rights_refusal(
+        db, created_by_member_id, flow_id
+    )
     if refusal is not None:
         raise InvalidTriggerConfig(refusal)
     if enabled and (refusal := await _flow_live_refusal(db, flow_id)) is not None:
@@ -1015,6 +1069,12 @@ async def update_flow_trigger(
                     await reset_cursor(db, trigger)
         elif trigger.kind == "event":
             capa_config = capa_settings(event_config)
+            if trigger.agent_id is not None and (
+                refusal := await listener_refusal(
+                    db, trigger.created_by_member_id, trigger.agent_id
+                )
+            ):
+                raise InvalidTriggerConfig(refusal)
         elif capa_settings(event_config):
             raise InvalidTriggerConfig("only an event's trigger takes settings")
     if trigger.kind != "cron" and (cron_expression is not None or timezone):

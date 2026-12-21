@@ -34,10 +34,18 @@ async function openWithMockApi(
   {
     published = null,
     extra = {},
-  }: { published?: Published | null; extra?: Parameters<typeof signedInWithMockApi>[1] } = {},
+    mayManage = true,
+    rights: granted,
+  }: {
+    published?: Published | null;
+    extra?: Parameters<typeof signedInWithMockApi>[1];
+    /** The server's answer for the flow: may the reader manage it. */
+    mayManage?: boolean;
+    rights?: string[];
+  } = {},
 ) {
   const state: { published: Published | null } = { published };
-  const rights = [
+  const rights = granted ?? [
     "flow:manage",
     "flow:view",
     "agent:view",
@@ -67,6 +75,7 @@ async function openWithMockApi(
               runCount: 0,
               versionCount: 1,
               layout: state.published.layout,
+              mayManage,
             },
           ]
         : [],
@@ -232,6 +241,29 @@ test("the canvas counts a published flow's triggers and opens its Starts section
   await panel.getByRole("button", { name: "Add trigger" }).click();
   await expect(panel.getByRole("radiogroup", { name: "Trigger kind" })).toBeVisible();
   await expect(panel.getByRole("radio", { name: "Webhook" })).toBeVisible();
+});
+
+test("the editor stays closed on a flow its reader may not manage", async ({ page }) => {
+  // A seat in the flow's department without the flow toggle: the flow is
+  // listed (every seat sees its department's flows), its editor is not.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWithMockApi(page, {
+    published: {
+      spec: {
+        id: FLOW_ID,
+        version: "1.0.0",
+        trigger: { from_department_id: DEPARTMENT.id, event: "work.requested" },
+        stages: [{ id: "check", kind: "agent", agent: { agent_id: AGENT.id, instruction: "Go" } }],
+      },
+      layout: { check: { x: 80, y: 80 } },
+    },
+    mayManage: false,
+    rights: ["agent:view", "department:view"],
+  });
+  await page.goto(`/flows/${FLOW_ID}/edit`);
+  await expect(page.getByText("No access")).toBeVisible();
+  await expect(page.getByTestId("flow-panel")).toHaveCount(0);
+  await expect(page.getByTestId("flow-trigger-badge")).toHaveCount(0);
 });
 
 test("a Copilot draft opens in a new flow with its stages placed", async ({ page }) => {

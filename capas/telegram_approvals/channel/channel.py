@@ -90,7 +90,7 @@ def _unlink_handles(text: str) -> str:
 
 
 def _to_telegram_html(text: str) -> str:
-    """The Assistant's free-text replies (say()'s payload) come back
+    """Oscar's free-text replies (say()'s payload) come back
     Markdown-flavoured -- `**bold**`, `- ` bullets -- because that is what the
     model was trained to write, not because anything asked for Telegram's
     markup. Sent raw, the reader sees literal asterisks and dashes instead of
@@ -525,8 +525,8 @@ class TelegramChannel:
             logger.warning("could not acknowledge a Telegram callback", exc_info=True)
 
     async def say(self, external_id: str, text: str) -> None:
-        """A reply — used to confirm a binding, refuse one, or carry the
-        Assistant's own free-text answer for a chat-originated run. HTML parse
+        """A reply — used to confirm a binding, refuse one, or carry
+        Oscar's own free-text answer for a chat-originated run. HTML parse
         mode via `_to_telegram_html`, same as `deliver`/`withdraw`: the static
         strings this also carries (binding confirm/refuse, park/failure
         notices) have no markup to convert and pass through unchanged."""

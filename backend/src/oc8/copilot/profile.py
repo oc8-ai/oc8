@@ -1,12 +1,13 @@
-"""A member's Copilot persona, pause switch and computed status (design §7a.7),
-plus the offboarding cleanup (§7a.4). Status is computed, never stored -- a
+"""A member's Oscar profile: pause switch and computed status (design §7a.7),
+plus the offboarding cleanup (§7a.4). Oscar's name and look are fixed, so
+there is nothing a member edits here. Status is computed, never stored -- a
 stored status is a second truth that drifts from the runs it describes."""
 
 from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -15,13 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.runtime.states import RunState
 
-AVATAR_SHAPES = ("round", "square", "drop", "star")
-AVATAR_COLORS = ("indigo", "teal", "amber", "rose", "slate", "lime")
 Status = Literal["paused", "waiting", "working", "ready"]
-
-
-class ProfileError(ValueError):
-    pass
 
 
 async def get_or_create_profile(
@@ -42,29 +37,6 @@ async def get_or_create_profile(
     except IntegrityError:
         # Two tabs on first open: the unique constraint picks the winner.
         return (await db.execute(stmt)).scalar_one()
-
-
-async def update_profile(
-    db: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    member_id: uuid.UUID,
-    display_name: str | None,
-    avatar: dict[str, Any] | None,
-) -> m.CopilotProfile:
-    profile = await get_or_create_profile(db, tenant_id=tenant_id, member_id=member_id)
-    if display_name is not None:
-        name = display_name.strip()
-        if not 1 <= len(name) <= 40:
-            raise ProfileError("display name must be 1-40 characters")
-        profile.display_name = name
-    if avatar is not None:
-        shape, color = avatar.get("shape"), avatar.get("color")
-        if shape not in AVATAR_SHAPES or color not in AVATAR_COLORS:
-            raise ProfileError("unknown avatar shape or colour")
-        profile.avatar = {"shape": shape, "color": color}
-    await db.flush()
-    return profile
 
 
 async def _member_session_ids(

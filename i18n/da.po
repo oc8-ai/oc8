@@ -970,8 +970,8 @@ msgstr "Kunne ikke indlæse vedhæftede filer."
 msgid "Couldn't load runtime information."
 msgstr "Kunne ikke indlæse runtime-information."
 
-msgid "Couldn't reach the copilot"
-msgstr "Kunne ikke nå copiloten"
+msgid "Couldn't reach Oscar"
+msgstr "Kunne ikke nå Oscar"
 
 msgid "Couldn't remove skill"
 msgstr "Kunne ikke fjerne skill"
@@ -1306,8 +1306,8 @@ msgstr "Download mislykkedes."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Downloader alle agenter, afdelinger, kørselshistorik og videnselementer i denne virksomhed som én fil."
 
-msgid "Draft with copilot"
-msgstr "Udarbejd med copilot"
+msgid "Draft with Oscar"
+msgstr "Udarbejd med Oscar"
 
 msgid "Drift guard — pause on off-role actions"
 msgstr "Driftvagt — pause ved handlinger uden for rollen"
@@ -1852,14 +1852,11 @@ msgstr "Lad stå tom for at opsætte senere"
 msgid "Leave unassigned"
 msgstr "Lad være utildelt"
 
-msgid "Let the copilot draft this from a rough description"
-msgstr "Lad copiloten udarbejde dette ud fra en grov beskrivelse"
+msgid "Let Oscar draft this from a rough description"
+msgstr "Lad Oscar udarbejde dette ud fra en grov beskrivelse"
 
-msgid "Let the copilot read this agent's instructions and suggest guardrails"
-msgstr "Lad copiloten læse denne agents instruktioner og foreslå guardrails"
-
-msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
-msgstr "Lader et eksternt tool kalde oc8s Copilot via MCP som Dem, med Deres egne tilladelser."
+msgid "Lets an external tool use oc8 over MCP as you, with your own permissions."
+msgstr "Lader et eksternt tool bruge oc8 via MCP som Dem, med Deres egne tilladelser."
 
 msgid "Lets them sign in immediately. Min. 8 characters."
 msgstr "Lader dem logge ind med det samme. Min. 8 tegn."
@@ -3352,9 +3349,6 @@ msgstr "Agenten venter på dit input."
 msgid "The code expired before it was confirmed. Start again to get a new one."
 msgstr "Koden udløb, før den blev bekræftet. Start forfra for at få en ny."
 
-msgid "The copilot found nothing in the instructions to restrict here."
-msgstr "Copiloten fandt intet i instruktionerne, der bør begrænses her."
-
 msgid "The day somebody should only sign off offers: fork a built-in role, untick everything but four boxes, name it, assign it."
 msgstr "Den dag nogen kun skal godkende tilbud: brug en indbygget rolle som skabelon, fjern alle flueben undtagen fire, navngiv den, tildel den."
 
@@ -3667,8 +3661,8 @@ msgstr "Brug den indbyggede standard"
 msgid "use the department's"
 msgstr "brug afdelingens"
 
-msgid "Use this model for the Copilot"
-msgstr "Brug denne model til copiloten"
+msgid "Use this model for Oscar"
+msgstr "Brug denne model til Oscar"
 
 msgid "Use your authenticator app, or a backup code."
 msgstr "Brug Deres authenticator-app eller en backupkode."
@@ -3844,8 +3838,8 @@ msgstr "Du kan bagefter flytte, ændre størrelsen på eller fjerne enhver flise
 msgid "you define these"
 msgstr "defineres af Dem"
 
-msgid "You don't have access to Copilot chat."
-msgstr "Du har ikke adgang til Copilot-chat."
+msgid "You don't have access to chat with Oscar."
+msgstr "Du har ikke adgang til chatten med Oscar."
 
 msgid "You don't have permission to view this content."
 msgstr "De har ikke tilladelse til at se dette indhold."
@@ -3921,3 +3915,6 @@ msgstr "Deres pladser"
 
 msgid "Your work is next door"
 msgstr "Dit arbejde er lige ved siden af"
+
+msgid "You have no access to this dashboard"
+msgstr "Du har ikke adgang til dette dashboard"

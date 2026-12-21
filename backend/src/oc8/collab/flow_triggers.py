@@ -40,7 +40,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,6 +93,10 @@ FLOW_NOT_STARTABLE = "flow_not_startable"
 CREATOR_GONE = "creator_gone"
 CREATOR_TOKEN_ONLY = "creator_token_only"
 CREATOR_REACH_LOST = "creator_reach_lost"
+#: The creator no longer manages the triggers of flows in the flow's owning
+#: department (`authz.flow_access.may_manage_flow_triggers`): their seat's
+#: `flow_manage` toggle went, or the flow moved to another department.
+CREATOR_FLOW_RIGHTS_LOST = "creator_flow_rights_lost"
 #: The creator may no longer read the runs a finished-event listens on
 #: (`collab.flow_finished`): the event would hand them what they cannot see.
 SOURCE_NOT_VISIBLE = "source_not_visible"
@@ -115,7 +119,14 @@ DUPLICATE = "duplicate"
 #: Reasons that pause the trigger (switch it off) and tell the creator and
 #: the flow's managers: no later fire can succeed until a person acts.
 PAUSING: frozenset[str] = frozenset(
-    {CREATOR_GONE, CREATOR_TOKEN_ONLY, CREATOR_REACH_LOST, SOURCE_NOT_VISIBLE, LISTENER_NOT_IN_FLOW}
+    {
+        CREATOR_GONE,
+        CREATOR_TOKEN_ONLY,
+        CREATOR_REACH_LOST,
+        CREATOR_FLOW_RIGHTS_LOST,
+        SOURCE_NOT_VISIBLE,
+        LISTENER_NOT_IN_FLOW,
+    }
 )
 
 TRIGGER_PAUSED_KIND: Final = "trigger.paused"
@@ -260,6 +271,8 @@ async def _creator_refusal(
         return CREATOR_GONE, None
     if member.role_id is None:
         return CREATOR_TOKEN_ONLY, member
+    if not await creator_manages_flow_triggers(db, member, version.department_id):
+        return CREATOR_FLOW_RIGHTS_LOST, member
     principal = Principal(subject=member.subject, tenant_id=trigger.tenant_id, role=_NO_TOKEN_ROLE)
     issues = [
         issue
@@ -275,6 +288,22 @@ async def _creator_refusal(
     return "", member
 
 
+async def creator_manages_flow_triggers(
+    db: AsyncSession, member: m.OrgMember, department_id: uuid.UUID | None
+) -> bool:
+    """Whether `member` still manages the triggers of flows owned by
+    `department_id` (a flow's current version's), as the trigger routes judge it: tenant-wide
+    `flow:manage` + `trigger:manage`, or the `flow_manage` toggle on a seat
+    there. On the stored role only, as every other check of a fire."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.flow_access import may_manage_flow_triggers
+    from oc8.authz.scope import scope_for_member
+
+    authority = await authority_for_member(db, member, token_role=_NO_TOKEN_ROLE)
+    scope = await scope_for_member(db, member, token_role=_NO_TOKEN_ROLE)
+    return may_manage_flow_triggers(authority, scope, department_id)
+
+
 def _ref_id(ref: object) -> uuid.UUID | None:
     try:
         return uuid.UUID(str(ref))
@@ -282,26 +311,75 @@ def _ref_id(ref: object) -> uuid.UUID | None:
         return None
 
 
-async def flow_managers(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
-    """The live members holding `flow:manage` tenant-wide: by their assigned
-    role, or, without one, by the role of the last token they were seen with
-    (`OrgMember.last_token_role`) -- whom to tell, never who may act."""
-    from oc8.authz.authority import authority_for_member
-    from oc8.authz.permissions import FLOW, MANAGE, perm
+async def flow_managers(
+    db: AsyncSession, tenant_id: uuid.UUID, department_id: uuid.UUID | None
+) -> list[uuid.UUID]:
+    """Who manages a flow owned by `department_id` -- whom to tell, never who
+    may act: the live members holding `flow:manage` tenant-wide, then the live
+    members whose live seat in `department_id` has the `flow_manage` toggle on.
+    A flow with no owner has only the former. Two queries, whatever the
+    number of members.
+
+    Tenant-wide is resolved as `authz.authority` resolves it, in SQL: an
+    assigned built-in human role whose code grants `flow:manage`, or -- without
+    an assigned role -- the role of the last token the member was seen with
+    (`OrgMember.last_token_role`). A tenant-defined role never counts:
+    `flow:manage` is NEVER_DELEGATABLE, so the resolve-time intersection drops
+    it from any such role."""
+    from oc8.authz.permissions import BUILTIN_ROLE_PERMISSIONS, FLOW, MANAGE, perm
 
     wanted = perm(FLOW, MANAGE)
-    members = (
+    holding = sorted(
+        name for name, granted in BUILTIN_ROLE_PERMISSIONS.items() if wanted in granted
+    )
+    tenant_wide = (
         await db.execute(
-            select(m.OrgMember)
-            .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
+            select(m.OrgMember.id)
+            .outerjoin(
+                m.Role,
+                (m.Role.id == m.OrgMember.role_id) & (m.Role.tenant_id == m.OrgMember.tenant_id),
+            )
+            .where(
+                m.OrgMember.tenant_id == tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+                or_(
+                    and_(
+                        m.OrgMember.role_id.is_not(None),
+                        m.Role.builtin.is_(True),
+                        m.Role.deleted_at.is_(None),
+                        m.Role.kind == "human",
+                        m.Role.name.in_(holding),
+                    ),
+                    and_(
+                        m.OrgMember.role_id.is_(None),
+                        m.OrgMember.last_token_role.in_(holding),
+                    ),
+                ),
+            )
             .order_by(m.OrgMember.id)
         )
     ).scalars()
-    out: list[uuid.UUID] = []
-    for member in list(members):
-        authority = await authority_for_member(db, member, token_role=member.last_token_role)
-        if wanted in authority.tenant_wide:
-            out.append(member.id)
+    out: list[uuid.UUID] = list(tenant_wide)
+    if department_id is not None:
+        seated = (
+            await db.execute(
+                select(m.OrgMemberDepartment.member_id)
+                .join(m.OrgMember, m.OrgMember.id == m.OrgMemberDepartment.member_id)
+                .join(m.Department, m.Department.id == m.OrgMemberDepartment.department_id)
+                .where(
+                    m.OrgMemberDepartment.tenant_id == tenant_id,
+                    m.OrgMemberDepartment.department_id == department_id,
+                    m.OrgMemberDepartment.flow_manage.is_(True),
+                    m.OrgMemberDepartment.revoked_at.is_(None),
+                    m.OrgMember.tenant_id == tenant_id,
+                    m.OrgMember.deleted_at.is_(None),
+                    m.Department.deleted_at.is_(None),
+                )
+                .order_by(m.OrgMemberDepartment.member_id)
+            )
+        ).scalars()
+        known = set(out)
+        out.extend(member_id for member_id in seated if member_id not in known)
     return out
 
 
@@ -318,6 +396,11 @@ _PAUSE_WHY: dict[str, tuple[str, str]] = {
     CREATOR_REACH_LOST: (
         "The person who set it up may no longer start every agent of the flow.",
         "Die Person, die ihn eingerichtet hat, darf nicht mehr jeden Agenten des Flows starten.",
+    ),
+    CREATOR_FLOW_RIGHTS_LOST: (
+        "The person who set it up may no longer manage this flow's triggers in its department.",
+        "Die Person, die ihn eingerichtet hat, darf die Auslöser dieses Flows in seiner "
+        "Abteilung nicht mehr verwalten.",
     ),
     SOURCE_NOT_VISIBLE: (
         "The person who set it up may no longer see the runs it listens to.",
@@ -386,9 +469,11 @@ async def _pause(
     db: AsyncSession, trigger: m.Trigger, flow: m.Flow, reason: str, creator: m.OrgMember | None
 ) -> None:
     """Switch the trigger off and tell its creator (while a member) and the
-    flow's managers -- only as it goes from on to off, so a repeat fire never
-    tells anyone twice. The notice is written in a SAVEPOINT: a failure to
-    tell is logged and never undoes the pause."""
+    flow's managers (`flow_managers`, by the flow's owning department) --
+    only as it goes from on to off, so a repeat fire never tells anyone
+    twice. The notice is written in a SAVEPOINT: a failure to tell is logged
+    and never undoes the pause."""
+    from oc8.authz.flow_access import flow_department
     from oc8.notifications.service import notify
 
     if not trigger.enabled:
@@ -397,8 +482,8 @@ async def _pause(
     logger.info("flow trigger %s paused: %s", trigger.id, reason)
     try:
         async with db.begin_nested():
-            recipients = await flow_managers(db, trigger.tenant_id)
-            if creator is not None:
+            recipients = await flow_managers(db, trigger.tenant_id, await flow_department(db, flow))
+            if creator is not None and creator.id not in recipients:
                 recipients.insert(0, creator.id)
             await notify(
                 db,
@@ -431,6 +516,97 @@ async def _skip(
     await db.flush()
     logger.info("flow trigger %s skipped: %s", trigger.id, reason)
     return Skip(reason)
+
+
+async def pause_triggers_without_flow_rights(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    member_id: uuid.UUID | None = None,
+    flow_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
+    """`_pause_unmanaged`, isolated from the caller's action: it runs in a
+    SAVEPOINT, and any failure is logged and rolled back to it, so an
+    administrator's seat, role, member or publish change never fails for
+    it. A trigger it could not pause (failed, or its row locked by a fire)
+    is caught by its next fire, which re-checks the creator itself."""
+    if member_id is None and flow_id is None:
+        raise ValueError("name a member or a flow")
+    try:
+        async with db.begin_nested():
+            return await _pause_unmanaged(db, tenant_id, member_id=member_id, flow_id=flow_id)
+    except Exception:
+        logger.warning(
+            "could not pause the flow triggers of member %s / flow %s; their next fire will",
+            member_id,
+            flow_id,
+            exc_info=True,
+        )
+        return []
+
+
+async def _pause_unmanaged(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    member_id: uuid.UUID | None = None,
+    flow_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
+    """Pause, now, the enabled flow triggers -- of `member_id` as creator, or
+    of `flow_id` -- whose creator no longer manages the triggers of the
+    flow's owning department, rather than wait for their next fire: called
+    in the transaction that switches a seat's `flow_manage` off, revokes a
+    seat, removes a member or moves a flow to another department. Each is
+    paused as its fire would pause it (`_skip`: the reason recorded, the
+    notice sent once): `creator_gone` for a removed creator,
+    `creator_flow_rights_lost` otherwise. Anything else a fire would refuse
+    (an archived flow, lost reach, and a creator cleared to no role, whom
+    the fire pauses as `CREATOR_TOKEN_ONLY`) is left to the fire. A trigger
+    whose row a fire holds is skipped (`skip_locked`): that fire judges it.
+    Returns the ids paused."""
+    query = select(m.Trigger).where(
+        m.Trigger.tenant_id == tenant_id,
+        m.Trigger.flow_id.is_not(None),
+        m.Trigger.chat_session_id.is_(None),
+        m.Trigger.enabled.is_(True),
+    )
+    if member_id is not None:
+        query = query.where(m.Trigger.created_by_member_id == member_id)
+    if flow_id is not None:
+        query = query.where(m.Trigger.flow_id == flow_id)
+    locked = query.order_by(m.Trigger.id).with_for_update(skip_locked=True)
+    triggers = (await db.execute(locked)).scalars().all()
+    paused: list[uuid.UUID] = []
+    for trigger in triggers:
+        flow = await db.get(m.Flow, trigger.flow_id)
+        if flow is None or flow.archived_at is not None or flow.current_version_id is None:
+            continue
+        version = await db.get(m.FlowVersion, flow.current_version_id)
+        if version is None:
+            continue
+        creator = (
+            await db.get(m.OrgMember, trigger.created_by_member_id, populate_existing=True)
+            if trigger.created_by_member_id is not None
+            else None
+        )
+        if creator is None or creator.deleted_at is not None or creator.tenant_id != tenant_id:
+            reason, creator = CREATOR_GONE, None
+        elif creator.role_id is None:
+            continue
+        elif not await creator_manages_flow_triggers(db, creator, version.department_id):
+            reason = CREATOR_FLOW_RIGHTS_LOST
+        else:
+            continue
+        await _skip(db, trigger, reason, flow=flow, creator=creator)
+        paused.append(trigger.id)
+    return paused
+
+
+async def skip_fire(db: AsyncSession, trigger: m.Trigger, reason: str) -> Skip:
+    """Skip this one fire for `reason`, recorded on the trigger, which stays
+    on and tells nobody: a check made before the start (`flow_finished`)
+    that refuses this event, not the trigger."""
+    return await _skip(db, trigger, reason)
 
 
 async def pause_trigger(

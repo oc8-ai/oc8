@@ -1079,6 +1079,8 @@ class GrantSeatRequest(CamelModel):
     #: unrelated seat_role promotion/demotion silently STRIP an already-granted
     #: toggle the moment the caller omits the field. See `grant_seat`.
     agent_manage: bool | None = None
+    #: The flow twin of `agent_manage`, tri-state for the same reason.
+    flow_manage: bool | None = None
 
 
 class AnswerClarificationRequest(CamelModel):
@@ -1267,8 +1269,11 @@ class CreateDashboardPresetRequest(CamelModel):
 
 
 class UpdateCopilotProfileRequest(CamelModel):
-    display_name: str | None = None
-    avatar: dict[str, Any] | None = None
+    """Nothing of the profile is editable any more: Oscar's name and look are
+    fixed. A client still sending `displayName` or `avatar` gets a 422 for the
+    unknown field instead of a 200 that silently changed nothing."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class CopilotSkillChoiceRequest(CamelModel):

@@ -3,9 +3,12 @@ section. A flow starts on a schedule, through a secret webhook URL, on a
 capa's event (heard through one of its agents' logins) or when another agent
 run or flow finishes, each time as the member who set the trigger up.
 
-Reading needs `flow:view`; every write `trigger:manage` and `flow:manage`,
-both tenant-wide (a flow is the tenant's, not a department's). A webhook's
-URL is shown once, on creating it and on rotating it."""
+Who may, by the flow's owning department `D` (`oc8.authz.flow_access`):
+reading needs sight of the flow (`may_view_flow`: tenant-wide `flow:view`, or
+a seat in `D`); every write tenant-wide `flow:manage` + `trigger:manage`, or a
+seat in `D` whose `flow_manage` toggle is on (`may_manage_flow_triggers`). A
+flow the caller does not see answers 404, one they see but may not manage
+403. A webhook's URL is shown once, on creating it and on rotating it."""
 
 from __future__ import annotations
 
@@ -17,18 +20,29 @@ from pydantic import Field
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.api.deps import CurrentPrincipal, DbSession, require_flow_read, require_flow_write
 from oc8.api.v1._trigger_names import TriggerNames
+from oc8.api.v1.flows import _may_not_manage_here
 from oc8.api.v1.triggers import (
     _caller_member_id,
     _owner_names,
     _poll_status,
     _poll_statuses,
     _webhook_url,
+    setting_options_through_agent,
+    trigger_event_catalogue,
 )
-from oc8.authz.authority import authority_for_principal
-from oc8.authz.permissions import FLOW, MANAGE, RUN, TRIGGER, VIEW, perm
-from oc8.authz.scope import scope_for_principal
+from oc8.authz.authority import Authority, authority_for_principal
+from oc8.authz.flow_access import (
+    TRIGGER_MANAGE,
+    flow_department,
+    may_listen_through,
+    may_manage_flow_triggers,
+    may_manage_flow_triggers_anywhere,
+    may_view_flow,
+)
+from oc8.authz.permissions import RUN, VIEW, perm
+from oc8.authz.scope import HumanActor
 from oc8.collab.flow_finished import (
     AGENT_RUN_FINISHED,
     CORE_SOURCE,
@@ -45,6 +59,7 @@ from oc8.events.sources import LoginTarget
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly, spec_agent_ids
 from oc8.schemas.base import CamelModel
+from oc8.schemas.dto import TriggerEventDTO, TriggerSettingOptionsDTO
 from oc8.triggers.service import (
     InvalidTriggerConfig,
     capa_settings,
@@ -58,12 +73,10 @@ from oc8.triggers.service import (
 
 router = APIRouter()
 
-_VIEW = [Depends(require_permission(perm(FLOW, VIEW)))]
-#: Both, tenant-wide: a trigger starts the flow unattended.
-_WRITE = [
-    Depends(require_permission(perm(TRIGGER, MANAGE))),
-    Depends(require_permission(perm(FLOW, MANAGE))),
-]
+#: The coarse doors (`api.deps`): sight of SOME flow, management of SOME
+#: flow. Each route then judges the flow's own department.
+_Reader = Annotated[HumanActor, Depends(require_flow_read())]
+_Manager = Annotated[HumanActor, Depends(require_flow_write())]
 
 
 class FlowTriggerSourceDTO(CamelModel):
@@ -260,31 +273,32 @@ async def _dtos(
     return out
 
 
-async def _writer(request: Request, db: DbSession, principal: CurrentPrincipal) -> bool:
-    """Whether the caller holds what every write route needs (`_WRITE`)."""
-    held = (await authority_for_principal(request, db, principal)).tenant_wide
-    return perm(TRIGGER, MANAGE) in held and perm(FLOW, MANAGE) in held
+async def _writer(request: Request, db: DbSession, actor: HumanActor, flow_id: uuid.UUID) -> bool:
+    """Whether the caller may change this flow's triggers -- and so may see
+    and change the login a polled one listens on (`may_manage_flow_triggers`
+    in the flow's department)."""
+    flow = await db.get(m.Flow, flow_id)
+    if flow is None or flow.tenant_id != actor.principal.tenant_id:
+        return False
+    return may_manage_flow_triggers(
+        await _authority(request, db, actor), actor.scope, await flow_department(db, flow)
+    )
 
 
-async def _names(request: Request, db: DbSession, principal: CurrentPrincipal) -> TriggerNames:
-    """What the caller may see of trigger sources and listeners; nothing
-    when they hold no seat to see from."""
-    try:
-        _member, scope = await scope_for_principal(db, principal)
-    except PermissionError:
-        scope = None
+async def _names(request: Request, db: DbSession, actor: HumanActor) -> TriggerNames:
+    """What the caller may see of trigger sources and listeners."""
     return await TriggerNames.for_reader(
         db,
-        tenant_id=principal.tenant_id,
-        scope=scope,
-        authority=await authority_for_principal(request, db, principal),
+        tenant_id=actor.principal.tenant_id,
+        scope=actor.scope,
+        authority=await _authority(request, db, actor),
     )
 
 
 async def _dto(
     request: Request,
     db: DbSession,
-    principal: CurrentPrincipal,
+    actor: HumanActor,
     t: m.Trigger,
     *,
     webhook_url: str | None = None,
@@ -292,8 +306,8 @@ async def _dto(
     [dto] = await _dtos(
         db,
         [t],
-        await _names(request, db, principal),
-        writer=await _writer(request, db, principal),
+        await _names(request, db, actor),
+        writer=await _writer(request, db, actor, t.flow_id),
     )
     if webhook_url is not None:
         dto.webhook_url = webhook_url
@@ -332,6 +346,60 @@ async def _trigger(db: DbSession, principal: CurrentPrincipal, trigger_id: uuid.
     return trigger
 
 
+async def _authority(request: Request, db: DbSession, actor: HumanActor) -> Authority:
+    return await authority_for_principal(request, db, actor.principal)
+
+
+async def _seen_flow(
+    request: Request, db: DbSession, actor: HumanActor, flow_id: uuid.UUID
+) -> m.Flow:
+    """The flow, where the caller may see it (`may_view_flow` in its owning
+    department); 404 -- as a missing one -- where they may not."""
+    flow = await _flow(db, actor.principal, flow_id)
+    authority = await _authority(request, db, actor)
+    if not may_view_flow(authority, actor.scope, await flow_department(db, flow)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _FLOW_NOT_FOUND)
+    return flow
+
+
+async def _authorize_triggers(
+    request: Request, db: DbSession, actor: HumanActor, flow: m.Flow, *, not_found: str
+) -> None:
+    """May `actor` change `flow`'s triggers (`may_manage_flow_triggers` in
+    its owning department)? `flows._authorize_manage`'s shape: 404 where they
+    may not even see the flow, so the refusal confirms nothing; 403 where
+    they see it but may not manage its triggers."""
+    authority = await _authority(request, db, actor)
+    owner = await flow_department(db, flow)
+    if may_manage_flow_triggers(authority, actor.scope, owner):
+        return
+    if not may_view_flow(authority, actor.scope, owner):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, not_found)
+    raise _may_not_manage_here()
+
+
+async def _managed_flow(
+    request: Request, db: DbSession, actor: HumanActor, flow_id: uuid.UUID
+) -> m.Flow:
+    """A live flow whose triggers the caller may change."""
+    flow = await _live_flow(db, actor.principal, flow_id)
+    await _authorize_triggers(request, db, actor, flow, not_found=_FLOW_NOT_FOUND)
+    return flow
+
+
+async def _managed_trigger(
+    request: Request, db: DbSession, actor: HumanActor, trigger_id: uuid.UUID
+) -> m.Trigger:
+    """A flow's trigger the caller may change, judged by its flow's owning
+    department."""
+    trigger = await _trigger(db, actor.principal, trigger_id)
+    flow = await db.get(m.Flow, trigger.flow_id)
+    if flow is None or flow.tenant_id != actor.principal.tenant_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, _TRIGGER_NOT_FOUND)
+    await _authorize_triggers(request, db, actor, flow, not_found=_TRIGGER_NOT_FOUND)
+    return trigger
+
+
 def _refused(exc: Exception) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
 
@@ -339,13 +407,14 @@ def _refused(exc: Exception) -> HTTPException:
 # ------------------------------------------------------------------ routes
 
 
-@router.get("/flows/{flow_id}/triggers", response_model=list[FlowTriggerDTO], dependencies=_VIEW)
+@router.get("/flows/{flow_id}/triggers", response_model=list[FlowTriggerDTO])
 async def list_flow_triggers(
-    flow_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
+    flow_id: uuid.UUID, request: Request, db: DbSession, actor: _Reader
 ) -> list[FlowTriggerDTO]:
-    """The flow's triggers, oldest first. An archived flow's are listed too:
-    they were switched off with it."""
-    await _flow(db, principal, flow_id)
+    """The flow's triggers, oldest first, for whoever sees the flow. An
+    archived flow's are listed too: they were switched off with it."""
+    principal = actor.principal
+    await _seen_flow(request, db, actor, flow_id)
     rows = (
         (
             await db.execute(
@@ -360,8 +429,8 @@ async def list_flow_triggers(
     return await _dtos(
         db,
         list(rows),
-        await _names(request, db, principal),
-        writer=await _writer(request, db, principal),
+        await _names(request, db, actor),
+        writer=await _writer(request, db, actor, flow_id),
     )
 
 
@@ -369,18 +438,18 @@ async def list_flow_triggers(
     "/flows/{flow_id}/triggers",
     response_model=FlowTriggerDTO,
     status_code=status.HTTP_201_CREATED,
-    dependencies=_WRITE,
 )
 async def create_flow_trigger_route(
     flow_id: uuid.UUID,
     body: CreateFlowTriggerRequest,
     request: Request,
     db: DbSession,
-    principal: CurrentPrincipal,
+    actor: _Manager,
 ) -> FlowTriggerDTO:
     """Add a trigger, as the caller: the flow starts as them at every fire. A
     webhook's URL is in this answer only."""
-    await _live_flow(db, principal, flow_id)
+    principal = actor.principal
+    await _managed_flow(request, db, actor, flow_id)
     caller = await _caller_member_id(db, principal)
     try:
         trigger = await create_flow_trigger(
@@ -404,7 +473,7 @@ async def create_flow_trigger_route(
     except (InvalidTriggerConfig, SubscriptionModelNotManualOnly) as exc:
         raise _refused(exc) from exc
     url = _webhook_url(trigger.webhook_token) if trigger.webhook_token else None
-    return await _dto(request, db, principal, trigger, webhook_url=url)
+    return await _dto(request, db, actor, trigger, webhook_url=url)
 
 
 def _stored_mapping(value: dict[str, Any] | None) -> dict[str, Any]:
@@ -495,19 +564,20 @@ async def _take_over(
         raise _refused(ValueError(refusal))
 
 
-@router.patch("/flow-triggers/{trigger_id}", response_model=FlowTriggerDTO, dependencies=_WRITE)
+@router.patch("/flow-triggers/{trigger_id}", response_model=FlowTriggerDTO)
 async def update_flow_trigger_route(
     trigger_id: uuid.UUID,
     body: UpdateFlowTriggerRequest,
     request: Request,
     db: DbSession,
-    principal: CurrentPrincipal,
+    actor: _Manager,
 ) -> FlowTriggerDTO:
     """Change a trigger. Whoever changes what it starts, or switches it on,
     becomes the member the flow starts as, and its runs no longer act
     through the previous creator's account. A capa's event may get another
     listening agent or login, checked as on create; its event stays."""
-    trigger = await _trigger(db, principal, trigger_id)
+    principal = actor.principal
+    trigger = await _managed_trigger(request, db, actor, trigger_id)
     caller = await _caller_member_id(db, principal)
     owner = trigger.created_by_member_id
     _without_unchanged(trigger, body)
@@ -531,6 +601,15 @@ async def update_flow_trigger_route(
             )
         if trigger.agent_id is None:
             raise _refused(ValueError("only a capa's event can act through your account"))
+    if (
+        listener is not None
+        and (moved is not None or _changes_what_runs(body))
+        and not await may_listen_through(
+            db, await _authority(request, db, actor), actor.scope, listener.id
+        )
+    ):
+        # It would listen through that agent's login as the caller from now.
+        raise _refused(ValueError("you may not listen through an agent you cannot see"))
     if owner is None or (caller != owner and _changes_what_runs(body)):
         # Switched on by this request, `update_trigger` judges it; switched
         # off, nothing will fire; listening otherwise, `update_flow_trigger`
@@ -566,30 +645,28 @@ async def update_flow_trigger_route(
         elif held is None or owner != caller:
             clear_trigger_stamp(updated)
         await db.flush()
-    return await _dto(request, db, principal, updated)
+    return await _dto(request, db, actor, updated)
 
 
-@router.delete(
-    "/flow-triggers/{trigger_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_WRITE
-)
+@router.delete("/flow-triggers/{trigger_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_flow_trigger_route(
-    trigger_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+    trigger_id: uuid.UUID, request: Request, db: DbSession, actor: _Manager
 ) -> None:
-    await delete_trigger(db, await _trigger(db, principal, trigger_id))
+    await delete_trigger(db, await _managed_trigger(request, db, actor, trigger_id))
 
 
 @router.post(
     "/flow-triggers/{trigger_id}/webhook-token",
     response_model=FlowTriggerDTO,
-    dependencies=_WRITE,
 )
 async def rotate_flow_trigger_webhook(
-    trigger_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
+    trigger_id: uuid.UUID, request: Request, db: DbSession, actor: _Manager
 ) -> FlowTriggerDTO:
     """A new secret URL for a webhook trigger, shown in this answer only; the
     old one stops working at once. Whoever rotates it holds the URL, so the
     flow then starts as them."""
-    trigger = await _trigger(db, principal, trigger_id)
+    principal = actor.principal
+    trigger = await _managed_trigger(request, db, actor, trigger_id)
     if trigger.kind == "webhook":
         caller = await _caller_member_id(db, principal)
         if trigger.created_by_member_id is None or caller != trigger.created_by_member_id:
@@ -598,18 +675,18 @@ async def rotate_flow_trigger_webhook(
         token = await rotate_webhook_token(db, trigger)
     except InvalidTriggerConfig as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    return await _dto(request, db, principal, trigger, webhook_url=_webhook_url(token))
+    return await _dto(request, db, actor, trigger, webhook_url=_webhook_url(token))
 
 
 @router.get(
     "/flows/{flow_id}/trigger-listeners",
     response_model=list[TriggerAgentDTO],
-    dependencies=_WRITE,
 )
 async def list_trigger_listeners(
     flow_id: uuid.UUID,
+    request: Request,
     db: DbSession,
-    principal: CurrentPrincipal,
+    actor: _Manager,
     event_source: Annotated[str, Query(alias="eventSource", max_length=200)],
     event_type: Annotated[str, Query(alias="eventType", max_length=200)],
 ) -> list[TriggerAgentDTO]:
@@ -618,7 +695,8 @@ async def list_trigger_listeners(
     they are fixed to for its tools, as the caller would set it up)."""
     from oc8.events.sources import fixed_login, polled_event_spec
 
-    flow = await _live_flow(db, principal, flow_id)
+    principal = actor.principal
+    flow = await _managed_flow(request, db, actor, flow_id)
     version = (
         await db.get(m.FlowVersion, flow.current_version_id) if flow.current_version_id else None
     )
@@ -648,7 +726,10 @@ async def list_trigger_listeners(
     spec = await polled_event_spec(db, event_source, event_type)
     caller = await _caller_member_id(db, principal)
     out: list[TriggerAgentDTO] = []
+    authority = await _authority(request, db, actor)
     for agent in agents:
+        if not await may_listen_through(db, authority, actor.scope, agent.id):
+            continue  # another department's login: not for a seat to read
         if spec is not None:
             if spec.tool_key is None:
                 continue
@@ -658,26 +739,81 @@ async def list_trigger_listeners(
     return out
 
 
+@router.get("/flows/{flow_id}/trigger-events", response_model=list[TriggerEventDTO])
+async def list_flow_trigger_events(
+    flow_id: uuid.UUID, request: Request, db: DbSession, actor: _Manager
+) -> list[TriggerEventDTO]:
+    """`GET /trigger-events` for this flow's Starts form: the same catalogue,
+    for whoever may change this flow's triggers -- a `flow_manage` seat in its
+    department holds no `trigger:view` that `/trigger-events` asks for. Its
+    own route rather than a widened door there, so nothing changes for an
+    agent's triggers."""
+    await _managed_flow(request, db, actor, flow_id)
+    return await trigger_event_catalogue(db)
+
+
 @router.get(
-    "/flow-trigger-sources/agents", response_model=list[TriggerAgentDTO], dependencies=_WRITE
+    "/flows/{flow_id}/trigger-listeners/{agent_id}/trigger-events/{event_source}/{event_type}"
+    "/options/{key}",
+    response_model=TriggerSettingOptionsDTO,
 )
+async def list_flow_trigger_setting_options(
+    flow_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    event_source: str,
+    event_type: str,
+    key: str,
+    request: Request,
+    db: DbSession,
+    actor: _Manager,
+) -> TriggerSettingOptionsDTO:
+    """A capa event's setting choices for this flow's Starts form, read
+    through `agent_id`'s fixed login as the agent's own route reads them
+    (`/agents/{id}/trigger-events/.../options/{key}`). For whoever may change
+    this flow's triggers, and only through an agent the flow's published
+    version runs that the caller may listen through (`may_listen_through`,
+    as `trigger-listeners` lists them); 404 for any other."""
+    flow = await _managed_flow(request, db, actor, flow_id)
+    version = (
+        await db.get(m.FlowVersion, flow.current_version_id) if flow.current_version_id else None
+    )
+    agent = await db.get(m.Agent, agent_id)
+    if (
+        version is None
+        or agent_id not in spec_agent_ids(version.spec)
+        or agent is None
+        or agent.tenant_id != actor.principal.tenant_id
+        or agent.deleted_at is not None
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    if not await may_listen_through(
+        db, await _authority(request, db, actor), actor.scope, agent_id
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    return await setting_options_through_agent(
+        db,
+        actor.principal,
+        agent_id=agent_id,
+        event_source=event_source,
+        event_type=event_type,
+        key=key,
+    )
+
+
+@router.get("/flow-trigger-sources/agents", response_model=list[TriggerAgentDTO])
 async def list_trigger_source_agents(
-    request: Request, db: DbSession, principal: CurrentPrincipal
+    request: Request, db: DbSession, actor: _Manager
 ) -> list[TriggerAgentDTO]:
     """The agents whose finished runs may start a flow: the live ones whose
-    runs the caller may read (`run:view` reach), as saving checks again."""
+    runs the caller may read (`run:view` reach), as saving checks again. For
+    whoever may change SOME flow's triggers."""
     from oc8.agents.repo import run_reach, run_reachable_agent_ids
 
-    try:
-        _member, scope = await scope_for_principal(db, principal)
-    except PermissionError:
-        return []
-    reach = await run_reach(
-        db,
-        authority=await authority_for_principal(request, db, principal),
-        scope=scope,
-        permission=perm(RUN, VIEW),
-    )
+    principal = actor.principal
+    authority = await _authority(request, db, actor)
+    if not may_manage_flow_triggers_anywhere(authority, actor.scope):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"requires permission: {TRIGGER_MANAGE}")
+    reach = await run_reach(db, authority=authority, scope=actor.scope, permission=perm(RUN, VIEW))
     rows = (
         await db.execute(
             select(m.Agent.id, m.Agent.name)

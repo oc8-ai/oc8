@@ -43,8 +43,8 @@ export function ChatWidget({
         <WidgetTitle title={title} />
         <div className="flex flex-1 items-center justify-center p-3 text-center text-xs text-muted-foreground">
           {t(
-            "You don't have access to Copilot chat.",
-            "Du hast keinen Zugriff auf den Copilot-Chat.",
+            "You don't have access to chat with Oscar.",
+            "Du hast keinen Zugriff auf den Chat mit Oscar.",
           )}
         </div>
       </div>
@@ -125,12 +125,12 @@ function ChatWidgetPanel({
             agentMode
             draft={draft}
             onDraftChange={setDraft}
-            placeholder={t("Ask your Copilot …", "Frag deinen Copilot …")}
+            placeholder={t("Ask Oscar …", "Frag Oscar …")}
             emptyState={
               <p className="py-4 text-sm text-muted-foreground">
                 {t(
-                  "No chat here yet. Ask your Copilot something, or start with one of these.",
-                  "Hier gibt es noch keinen Chat. Frag deinen Copilot etwas oder fang mit einem davon an.",
+                  "No chat here yet. Ask Oscar something, or start with one of these.",
+                  "Hier gibt es noch keinen Chat. Frag Oscar etwas oder fang mit einem davon an.",
                 )}
               </p>
             }

@@ -68,13 +68,13 @@ describe("CopilotSkillsTab", () => {
 
   it("switches an organisation skill on for me, and leaves an admin's switch alone", async () => {
     renderTab();
-    const everyone = await screen.findByRole("switch", { name: "Use Refunds in my Copilot" });
+    const everyone = await screen.findByRole("switch", { name: "Use Refunds with Oscar" });
     expect(everyone).toBeChecked();
     expect(everyone).toBeDisabled();
     expect(screen.getByText("On for everyone in your organisation.")).toBeInTheDocument();
     expect(screen.getByText(/Uses odoo: works where you may use it/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("switch", { name: "Use Quotes in my Copilot" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Use Quotes with Oscar" }));
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith("/copilot/skills/organisation/o2", { enabled: true }),
     );

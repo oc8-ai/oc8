@@ -331,6 +331,7 @@ function ListInput({
 function SettingField({
   agentId,
   login,
+  flowId,
   event,
   field,
   value,
@@ -339,6 +340,7 @@ function SettingField({
 }: {
   agentId?: string;
   login?: TriggerSettingsLogin;
+  flowId?: string;
   event: TriggerEventDTO;
   field: TriggerEventConfigField;
   value: TriggerSettingValue;
@@ -356,6 +358,7 @@ function SettingField({
     field.key,
     fromConnection,
     login,
+    flowId,
   );
   const choices = fromConnection
     ? (fetched?.options ?? [])
@@ -482,6 +485,7 @@ function SettingField({
 export function TriggerSettingsForm({
   agentId,
   login,
+  flowId,
   event,
   settings,
   onChange,
@@ -489,6 +493,9 @@ export function TriggerSettingsForm({
 }: {
   agentId?: string;
   login?: TriggerSettingsLogin;
+  /** A flow's trigger: `agentId` is its listening agent, and the choices
+   *  are read through the flow. */
+  flowId?: string;
   event: TriggerEventDTO;
   settings: TriggerSettings;
   onChange: (next: TriggerSettings) => void;
@@ -501,6 +508,7 @@ export function TriggerSettingsForm({
           key={field.key}
           agentId={agentId}
           login={login}
+          flowId={flowId}
           event={event}
           field={field}
           value={settings[field.key] ?? defaultSetting(field)}

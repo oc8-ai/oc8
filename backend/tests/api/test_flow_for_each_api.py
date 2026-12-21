@@ -17,7 +17,7 @@ from sqlalchemy import event, update
 from sqlalchemy.engine import Engine
 
 from oc8 import models as m
-from oc8.authz.permissions import FLOW, VIEW, perm
+from oc8.authz.permissions import FLOW, SEAT_VIEWER, VIEW, perm
 from oc8.authz.scope import subject_uuid_for
 from oc8.batches import driver
 from oc8.collab.flow_context import stage_state
@@ -379,21 +379,32 @@ async def test_export_refuses_what_is_no_for_each_table(app_session: AppSessionF
 async def test_viewer_without_run_reach_exports_but_cannot_open_the_batch(
     app_session: AppSessionFactory,
 ) -> None:
-    """Bert's role lets him see flows, not runs: he sees the flow run and
-    its whole table, never a link into the agent's runs."""
+    """Bert's role lets him see flows, not runs, and his seat is in the
+    flow's department: he sees the flow run and its whole table, never a
+    link into the agent's runs."""
     world = await _world(app_session)
     async with app_session(world.tenant) as db:
         role = m.Role(tenant_id=world.tenant, name="flow viewer", kind="human")
         db.add(role)
         await db.flush()
         db.add(m.RolePermission(tenant_id=world.tenant, role_id=role.id, permission=FLOW_VIEW))
+        bert = m.OrgMember(
+            tenant_id=world.tenant,
+            subject="bert",
+            subject_uuid=subject_uuid_for("bert"),
+            display_name="Bert",
+            role_id=role.id,
+        )
+        db.add(bert)
+        await db.flush()
+        # A tenant-defined role's `flow:view` sees the flows of its seats'
+        # departments (`flow_access.viewable_flow_departments`).
         db.add(
-            m.OrgMember(
+            m.OrgMemberDepartment(
                 tenant_id=world.tenant,
-                subject="bert",
-                subject_uuid=subject_uuid_for("bert"),
-                display_name="Bert",
-                role_id=role.id,
+                member_id=bert.id,
+                department_id=world.department,
+                seat_role=SEAT_VIEWER,
             )
         )
     run = await _started(

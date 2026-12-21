@@ -186,7 +186,11 @@ async def test_a_member_without_flow_view_reads_nothing(app_session: AppSessionF
     assert read.status_code == 403, read.text
 
 
-async def test_every_write_route_needs_trigger_and_flow_manage() -> None:
+async def test_every_write_route_sits_behind_the_flow_doors() -> None:
+    """The writes behind `require_flow_write`, the list behind
+    `require_flow_read`; each judges the flow's owning department in its
+    body (`test_flow_trigger_departments`). No permission string is closed
+    over: `flow:manage` and `trigger:manage` never become seat permissions."""
     wanted = {
         ("POST", "/api/v1/flows/{}/triggers"),
         ("PATCH", "/api/v1/flow-triggers/{}"),
@@ -200,10 +204,10 @@ async def test_every_write_route_needs_trigger_and_flow_manage() -> None:
         for method in route["methods"]:
             key = (method, _normalised(route["path"]))
             if key in wanted or key == ("GET", "/api/v1/flows/{}/triggers"):
-                found[key] = {d for k, d in route["guards"] if k == "permission"}
+                found[key] = {k for k, _d in route["guards"]}
     for key in wanted:
-        assert found.get(key) == {"trigger:manage", "flow:manage"}, key
-    assert found[("GET", "/api/v1/flows/{}/triggers")] == {"flow:view"}
+        assert found.get(key) == {"flow_write"}, key
+    assert found[("GET", "/api/v1/flows/{}/triggers")] == {"flow_read"}
 
 
 async def test_another_tenants_trigger_is_not_found(app_session: AppSessionFactory) -> None:

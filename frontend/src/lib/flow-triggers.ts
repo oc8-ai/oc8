@@ -6,7 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
-import type { TriggerPollStatus, TriggerSettingValue } from "@/lib/hooks";
+import type { TriggerEventDTO, TriggerPollStatus, TriggerSettingValue } from "@/lib/hooks";
 
 type Tr = (en: string, de: string) => string;
 
@@ -268,6 +268,18 @@ export function useRotateFlowTriggerWebhook(flowId: string) {
     mutationFn: (id: string) =>
       api.post<FlowTriggerDTO>(`/flow-triggers/${encodeURIComponent(id)}/webhook-token`, {}),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.list(flowId) }),
+  });
+}
+
+/** The events a flow's trigger may listen on (`GET /trigger-events`, asked
+ *  through the flow): for whoever may change this flow's triggers, a
+ *  `flow_manage` seat too. */
+export function useFlowTriggerEvents(flowId: string) {
+  return useQuery({
+    queryKey: ["flow-trigger-events", flowId],
+    queryFn: () =>
+      api.get<TriggerEventDTO[]>(`/flows/${encodeURIComponent(flowId)}/trigger-events`),
+    staleTime: 60_000,
   });
 }
 

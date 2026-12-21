@@ -45,9 +45,9 @@ Details: [Governance and approvals](governance-and-approvals.md).
 - **[Knowledge](ui/knowledge.md)** — ingest and attach bases.  
 - Agent **Memory** tab — long-lived facts (may need approval).
 
-## Copilot
+## Oscar
 
-Use the floating **[Copilot](ui/copilot.md)** to get work done or draft config;
+Use the floating **[Oscar](ui/oscar.md)** to get work done or draft config;
 you always review setup changes before applying.
 
 ## End of day

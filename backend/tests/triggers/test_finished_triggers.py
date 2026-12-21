@@ -25,6 +25,7 @@ from oc8.collab.flow_finished import (
     FLOW_RUN_FINISHED,
     TEXT_LIMIT,
     finished_config_refusal,
+    finished_trigger_refusal,
 )
 from oc8.collab.flow_triggers import (
     MAX_TRIGGER_DEPTH,
@@ -277,6 +278,29 @@ async def test_saving_refuses_a_source_of_another_tenant(app_session: AppSession
         )
         with pytest.raises(InvalidTriggerConfig):
             await add_flow_trigger(db, trigger)
+
+
+async def test_a_hidden_source_flow_is_refused_like_a_missing_one(
+    app_session: AppSessionFactory,
+) -> None:
+    """A trigger on a flow the creator may not see is refused in the same
+    words as one on a flow that does not exist: the refusal never tells that
+    a flow exists in another department."""
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        stranger = await _starter(db, agent, seat=False)
+        target = await _flow(db, agent, "Target")
+        hidden = await _flow(db, agent, "Hidden")
+        on_hidden = _trigger_row(
+            agent, stranger, target, FLOW_RUN_FINISHED, source_flow_id=str(hidden.id)
+        )
+        on_missing = _trigger_row(
+            agent, stranger, target, FLOW_RUN_FINISHED, source_flow_id=str(uuid.uuid4())
+        )
+        hidden_refusal = await finished_trigger_refusal(db, on_hidden)
+        missing_refusal = await finished_trigger_refusal(db, on_missing)
+        assert hidden_refusal is not None
+        assert hidden_refusal == missing_refusal
 
 
 async def test_an_agent_cannot_listen_on_a_finished_event(app_session: AppSessionFactory) -> None:

@@ -33,7 +33,7 @@ export function DiscussWithCopilot({
   const navigate = useObjectNavigation();
   if (!may("copilot:use")) return null;
   const href = discussHref(kind, id);
-  const words = text ?? t("Discuss with Copilot", "Mit dem Copilot besprechen");
+  const words = text ?? t("Discuss with Oscar", "Mit Oscar besprechen");
   return (
     <a
       href={href}

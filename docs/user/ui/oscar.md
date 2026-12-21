@@ -1,7 +1,10 @@
-# Copilot
+# Oscar
 
-**Surface:** the full **My Copilot** page (`/copilot`) and the floating **dock**
+**Surface:** the full **Oscar** page (`/oscar`; the old `/copilot` address redirects) and the floating **dock**
 in the shell, which links to the full page
+
+Oscar is the octopus; earlier versions called him the Copilot. His name and
+avatar are fixed and cannot be changed.
 
 ## What it is
 
@@ -17,12 +20,12 @@ changes production config.
 - Reach the agents you already have, by describing the work instead of
   navigating to them
 - Speed up setup in plain language (new agents, departments, guardrails)
-- Stay safe: Copilot gets capabilities, not raw credentials
+- Stay safe: Oscar gets capabilities, not raw credentials
 
 ## How it picks who does the work
 
 1. **An existing agent first.** If an agent that fits the request exists and you
-   are allowed to run it, Copilot names it and delegates the work. If the fit is
+   are allowed to run it, Oscar names it and delegates the work. If the fit is
    unclear, it offers that agent instead of guessing.
 2. **Otherwise it does the work itself** — questions, writing, research,
    analysis and planning are always its own.
@@ -32,38 +35,38 @@ changes production config.
 
 If nothing fits and it cannot do the work, it says so openly.
 
-Copilot does not open with a status summary. Ask when you want one (“What is
+Oscar does not open with a status summary. Ask when you want one (“What is
 waiting?”), or open the work panel (the **Show work panel** toggle on the
-Copilot page) and [My work](my-work.md).
+Oscar page) and [My work](my-work.md).
 
 ## Where you are in the flow
 
 ```text
-★ Copilot (ask → delegate or do it) → agents run → My work for gates
-★ Copilot proposes setup changes → you review → applied to Departments / Agents / …
+★ Oscar (ask → delegate or do it) → agents run → My work for gates
+★ Oscar proposes setup changes → you review → applied to Departments / Agents / …
 ```
 
-Copilot does not replace [My work](my-work.md) approvals for tool calls.
+Oscar does not replace [My work](my-work.md) approvals for tool calls.
 
 ## What you do here
 
-1. Open the Copilot page, or the dock for a quick question.
+1. Open Oscar page, or the dock for a quick question.
 2. Ask for something concrete (“Summarise this contract”, “Support agent that
    escalates billing”).
 3. For setup proposals: review carefully, apply only what you trust, then test.
 
-## Let the Copilot build a solution
+## Let Oscar build a solution
 
 (In the German interface: *Lösungen bauen lassen*.)
 
 Some needs take more than one agent: several roles, an approval, a handoff to
 another department. In **Agent mode** you can describe such a need in your own
 words ("Enquiries should become offers, and sales approves anything above
-10,000 €"), and the Copilot plans the whole solution for you.
+10,000 €"), and Oscar plans the whole solution for you.
 
 1. **Describe the need in Agent mode.** Say what should happen, who is
    involved and where a person must decide.
-2. **The Copilot picks the shape and says why.** It chooses the simplest
+2. **Oscar picks the shape and says why.** It chooses the simplest
    setup that fits: an existing agent, a new skill or setting on one, one new
    agent, or several agents joined by a [flow](flows.md). It prefers agents
    and skills you already have, and proposes a flow only when several roles,
@@ -81,7 +84,7 @@ words ("Enquiries should become offers, and sales approves anything above
    them yourself, with your rights. If any selected part can no longer be
    applied, nothing is created and the card names the part and the reason.
 5. **Check the flow in the editor.** A flow is never published from the
-   card. **Open flow in editor** opens it as a **Copilot draft**, with the
+   card. **Open flow in editor** opens it as an **Oscar draft**, with the
    new agents already filled in. Check it, fix what the toolbar lists, and
    **Publish** it yourself. The draft stays available for seven days after
    you applied the solution.
@@ -91,22 +94,22 @@ changed and removed. If someone publishes the flow in the meantime, the editor
 tells you which version the draft was made on, so nothing is overwritten
 without you seeing it.
 
-**What the Copilot never does:** publish a flow, start a flow run, or archive
+**What Oscar never does:** publish a flow, start a flow run, or archive
 a flow. It also never applies a solution on its own: nothing is created until
 you choose **Create selected**.
 
 ## Long chats
 
 A long conversation does not run out of room. When a chat grows past what the
-model can hold, Copilot summarises the older part into a **checkpoint** and
+model can hold, Oscar summarises the older part into a **checkpoint** and
 carries on with the summary plus the recent messages. Summaries that came from
 restricted content are only replayed to local models.
 
 ## Approvals
 
-When Copilot wants a tool that needs your approval, the card appears in the
+When Oscar wants a tool that needs your approval, the card appears in the
 chat. Approve it and the conversation **continues with its context**, as if
-nothing had paused. If you reject, you can give a **reason**; Copilot sees it
+nothing had paused. If you reject, you can give a **reason**; Oscar sees it
 (“rejected by <name>: <reason>”) and adapts instead of retrying blindly.
 
 On your own approval card for a **write**-level tool you can choose **Always
@@ -118,7 +121,7 @@ under **Profile → Always-allowed tools**.
 
 ## Sending while an answer runs
 
-While Copilot is still answering, the composer offers two choices:
+While Oscar is still answering, the composer offers two choices:
 
 - **Steer now** hands your message to the running answer before its next step.
   It is offered only when the runtime accepts inputs.
@@ -144,11 +147,11 @@ chat's owner can queue messages.
 
 Small files go straight into the conversation. Above about 20 000 characters a
 file is **indexed in the background** into a hidden knowledge base that belongs
-to that chat. It never shows up in [Knowledge](knowledge.md) lists. Copilot can
+to that chat. It never shows up in [Knowledge](knowledge.md) lists. Oscar can
 then search it and read it page by page, so a long document does not have to fit
 into one message.
 
-- Until indexing finishes, Copilot tells you the file is still being indexed.
+- Until indexing finishes, Oscar tells you the file is still being indexed.
 - If indexing is not possible — for example no embedding model is configured,
   or the agent runs on a local model and no local embedding model exists — the
   file is added inline instead, **truncated**, with a note saying so.
@@ -160,11 +163,11 @@ into one message.
 ### Audio files
 
 An audio file (MP3, M4A/MP4, WAV, FLAC, Ogg/Opus, WebM, AAC, AMR; at most
-25 MB) attached to a chat is **transcribed in the background**, and Copilot
+25 MB) attached to a chat is **transcribed in the background**, and Oscar
 reads its transcript like the text of any other file.
 
 - Its chip says **Transcribing…** until the transcript is there. A message
-  sent meanwhile waits a little for it; Copilot says when it is not ready yet.
+  sent meanwhile waits a little for it; Oscar says when it is not ready yet.
   After ten minutes the chip stops checking and says **Still transcribing —
   reload later**; a transcription that got lost is marked failed within an
   hour.
@@ -173,7 +176,7 @@ reads its transcript like the text of any other file.
   right now, longer than your minutes left for today, another transcription
   of yours still running (upload it again), too large, or not an audio format
   that can be transcribed.
-- In a chat with the **Assistant** (Copilot), a recording in which you
+- In a chat with the **Assistant** (Oscar), a recording in which you
   **speak a password or other credential value** is treated like a typed one:
   the transcript is not stored, the chip says "This recording contains a
   secret, so its transcript was not kept", and a message sending it is
@@ -296,44 +299,44 @@ this server."
 Known limits: tested in Chrome and Firefox; Safari is untested. Code that uses
 memory without bound can crash the browser tab (it cannot reach anything
 outside it). A run in one open chat is stopped when you switch or close a chat
-elsewhere on the page (for example in the dock while the Copilot page also has
+elsewhere on the page (for example in the dock while the Oscar page also has
 a chat open).
 
 ## Questions about oc8 and your plan
 
-Ask Copilot what oc8 can do, which version runs, or what your organisation's
+Ask Oscar what oc8 can do, which version runs, or what your organisation's
 plan includes: it answers from oc8 itself, not from the web. It knows the
 version, the edition, what your organisation holds and the link to the
 documentation; when your installation knows your plan, also its name, what it
 includes and when its quotas reset. The plan's limits, the organisation's
 token budget and this month's usage (the organisation's total, never one
 person's) are shown only to people who may view the budget. When your
-installation has no plan details, Copilot says where to find them instead of
+installation has no plan details, Oscar says where to find them instead of
 searching.
 
 ## How long an answer may take
 
-Copilot works in legs of up to 25 steps (a step is one model turn, with the
-tools it calls). A message is one leg; when Copilot waits for your approval or
+Oscar works in legs of up to 25 steps (a step is one model turn, with the
+tools it calls). A message is one leg; when Oscar waits for your approval or
 your answer, or hands work to an agent and picks up the result, it goes on with
-a fresh 25. With 3 steps left in a leg, Copilot is told to answer next. When
-the steps run out, the run uses up its token limit, Copilot repeats the same
-call without progress, or Copilot ends without writing anything, it answers once
+a fresh 25. With 3 steps left in a leg, Oscar is told to answer next. When
+the steps run out, the run uses up its token limit, Oscar repeats the same
+call without progress, or Oscar ends without writing anything, it answers once
 more without tools from what it has found and says plainly what it could not
 find; if even that fails, you get a short note pointing to the run (a link in
-the web app, the words "the run in oc8" in a messenger channel). Copilot
+the web app, the words "the run in oc8" in a messenger channel). Oscar
 is also nudged when it looks something up over and over with reworded
-arguments. Work Copilot hands to an agent runs on that agent's own budget, and
-so does a follow-up Copilot runs on its own for something it keeps track of.
+arguments. Work Oscar hands to an agent runs on that agent's own budget, and
+so does a follow-up Oscar runs on its own for something it keeps track of.
 
 ## Your own skills
 
-The **Skills** tab in Copilot's side panel is your own skill set. Copilot
+The **Skills** tab in Oscar's side panel is your own skill set. Oscar
 loads a skill when your request calls for it; what you set here counts in
 your chats only.
 
 - **Your own:** write down how you want a recurring task done (a name, when
-  to use it, the steps). Only you and your Copilot read it; an administrator
+  to use it, the steps). Only you and Oscar read it; an administrator
   sees its name and that it is yours, never the text. You can keep up to 30,
   switch each off without deleting it, and they go when your account does.
 - **From your organisation:** switch on your organisation's
@@ -345,44 +348,44 @@ your chats only.
 
 ## Web search
 
-When your organisation has a search provider, the composer of Copilot's chat
-shows a **Web** switch. Switched on, Copilot may search the web for that message, read the
+When your organisation has a search provider, the composer of Oscar's chat
+shows a **Web** switch. Switched on, Oscar may search the web for that message, read the
 best hits and answer with numbered sources; each page the answer cites is
 listed under it as a source. The browser remembers your last choice. Off, no
 search happens.
 
 Reaching the web asks you first. **Web** on is your approval for the
 searches on that message, and a link you wrote in your message is your
-approval for that site. Any other site Copilot wants to read (a search hit,
-a link on a page) shows a card in the chat — "Copilot wants to open
-example.com" — that only you decide; until you approve it, Copilot waits.
+approval for that site. Any other site Oscar wants to read (a search hit,
+a link on a page) shows a card in the chat — "Oscar wants to open
+example.com" — that only you decide; until you approve it, Oscar waits.
 Once approved, further pages from that site pass for the rest of that
-answer. On the card, **Always allow example.com** lets Copilot read that
+answer. On the card, **Always allow example.com** lets Oscar read that
 site for you from then on without asking; review and revoke these rules
 under **Profile → Always-allowed tools**. If you have connected a messenger,
 the card also reaches your phone, and only yours, where you can approve or
 reject it once. A page that redirects between
 `example.com` and `www.example.com` counts as the same site; one that
-redirects anywhere else is not read until Copilot asks for it.
+redirects anywhere else is not read until Oscar asks for it.
 
 - A message you queue while an answer runs keeps its choice.
-- In a chat that holds restricted content, Copilot cannot search — a search
+- In a chat that holds restricted content, Oscar cannot search — a search
   query leaves your organisation — and says so.
-- Copilot is told to search with public terms only, never with names,
+- Oscar is told to search with public terms only, never with names,
   numbers or text from your records. At most six searches per message, eight
   results each.
-- Copilot reads a web page (`fetch_url`) only when **Web** is on or when
+- Oscar reads a web page (`fetch_url`) only when **Web** is on or when
   your message names a link (`https://…`, or a bare address such as
   `oc8.ai/pricing`) or an active skill does; at most five pages per message,
-  also counting the pages read after it handed work to an agent. When Copilot
+  also counting the pages read after it handed work to an agent. When Oscar
   picks up an agent's result, Web stays as you set it for that message. It
   never opens a search engine's result page, nor a link that redirects to
   one: that is what the Web switch is for.
-- The switch is Copilot's alone. Another agent searches by its own **Web
+- The switch is Oscar's alone. Another agent searches by its own **Web
   search** setting (see [Agents — Web search](agents.md#web-search)): its chat
-  has no Web switch, and a task Copilot hands to it follows that agent's
+  has no Web switch, and a task Oscar hands to it follows that agent's
   setting, whether or not Web was on for your message. That agent asks
-  before its first search and before each new site, like Copilot; on a task
+  before its first search and before each new site, like Oscar; on a task
   handed to it, its department's approvers decide.
 
 Admins set the provider under Settings → **Web search** (see
@@ -453,12 +456,12 @@ Assistant** in that chat:
 
 ## Temporary chat
 
-**Temporary chat** (in the Copilot chat list, and the dashed bubble in the dock
+**Temporary chat** (in the Oscar chat list, and the dashed bubble in the dock
 header) starts a chat that is not kept. Its header shows **Temporary — not
 saved**.
 
 - **Not kept:** its messages, files and their indexed content. It gets no
-  title, writes no notes to Copilot's memory, is not summarised into
+  title, writes no notes to Oscar's memory, is not summarised into
   checkpoints, is not listed among your chats, and cannot be pinned, added to
   a project, exported or rated.
 - **Kept**, as for any chat, because they are your organisation's record:
@@ -488,9 +491,9 @@ buttons are large enough to tap.
 
 ## Credentials are refused
 
-Copilot never accepts a password, API key or other credential **value** in a
+Oscar never accepts a password, API key or other credential **value** in a
 message: such a message is stored with the value replaced by `[redacted]`, and
-Copilot answers "I cannot accept, request, or use credential values. Use the
+Oscar answers "I cannot accept, request, or use credential values. Use the
 normal secret setup flow." Set credentials up under
 [Credentials](credentials.md) instead.
 
@@ -522,15 +525,15 @@ A temporary chat cannot be exported.
 | Needs tools | [Capas](capas.md) |
 | First run | Watch [My work](my-work.md) |
 
-## Driving Copilot from outside oc8
+## Using oc8 from outside the app
 
 Everything above also works from an external AI client — Claude Desktop,
-claude.ai, ChatGPT, or your own tool — over oc8's external Copilot MCP
+claude.ai, ChatGPT, or your own tool — over oc8's external MCP
 gateway, authenticated with your own API key (Settings → API keys). See
 `skills-library/oc8-copilot/` in the repository for the skill that teaches
 a client how to use it well.
 
 ## Related
 
-- [Key concepts — Copilot](../key-concepts.mdx#copilot-ai-workplace)
+- [Key concepts — Oscar](../key-concepts.mdx#oscar-ai-workplace)
 - [Governance](../governance-and-approvals.md)

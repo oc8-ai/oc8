@@ -1,7 +1,7 @@
 """WhatsApp free chat with text and voice (spec 2026-12-08 voice input, goal 4).
 
 A text that is not a link code and an `audio` message become free text for
-the Assistant; link codes and button replies parse exactly as before.
+Oscar; link codes and button replies parse exactly as before.
 `fetch_audio` follows the Cloud API's media flow (`GET /{media-id}`, then the
 returned URL with the access token) under a hard byte cap. The webhooks are
 recorded Cloud API payloads (`fixtures/`); every HTTP call is answered by a

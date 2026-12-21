@@ -335,10 +335,10 @@ come back the editor offers to restore them; leaving with unpublished changes
 asks first. Drafts are cleared when you sign out. They are not shared and not
 visible to other people or devices.
 
-**Copilot drafts.** The Copilot can plan a whole solution, flow included (see
-[Let the Copilot build a solution](copilot.md#let-the-copilot-build-a-solution)).
+**Oscar drafts.** Oscar can plan a whole solution, flow included (see
+[Let Oscar build a solution](oscar.md#let-oscar-build-a-solution)).
 After you apply it, **Open flow in editor** opens the flow here as a
-**Copilot draft**: review it and publish it yourself. The Copilot never
+**Oscar draft**: review it and publish it yourself. Oscar never
 publishes, starts or archives a flow. If the flow was published again since
 the draft was made, the editor says which version the draft was based on.
 
@@ -526,28 +526,56 @@ step that would need the personal account fails instead.
 - **Handoffs cannot loop.** A handoff stage waits for a person to accept it,
   so a chain through handoffs never runs on its own.
 
-### Triggers from the Copilot
+### Triggers from Oscar
 
-When the [Copilot builds a solution](copilot.md#let-the-copilot-build-a-solution)
+When [Oscar builds a solution](oscar.md#let-oscar-build-a-solution)
 with a flow, it can propose triggers for it. They are created **switched
 off**. For a new flow they are created when you first publish it; for an
 edit of a published flow, when the solution is applied. Review them in the
 editor and switch them on yourself.
 
-A webhook the Copilot creates has no URL until someone chooses **New URL**
+A webhook Oscar creates has no URL until someone chooses **New URL**
 on its card (the card says "Get a URL with New URL").
+
+## Who sees and manages flows
+
+Every flow belongs to one department: its **From department**, the setting
+in the flow panel of the editor (in the spec, `trigger.from_department_id`).
+
+- **Seeing:** every member with a seat in that department sees the flow, its
+  runs and their results. Organisation admins and other tenant-wide roles see
+  all flows. A member without a seat there does not see the flow at all; its
+  runs answer "not found".
+- **Managing:** publishing, changing, archiving, cancelling runs and managing
+  triggers need the **Manage flows** switch on a seat in that department (set
+  under [Users](users.md)), or the tenant-wide right to manage flows. Without
+  it you get a refusal, or "not found" if you cannot see the flow. Moving a
+  flow to another department needs the right in both.
+- **Hidden stages:** a run shows each agent stage's result only to people who
+  may see that agent's work. Everyone else sees the stage itself, but its
+  result reads **Result not visible**. The same holds for the failure detail in
+  the "flow finished" notice.
+- **Integration tokens:** a plugin or other non-member token gets 403 on the
+  flow routes.
+- **Triggers:** only someone who manages the flow's department may create,
+  change, enable or take over a trigger. A trigger runs as its creator. When
+  the creator loses the right (the switch is turned off, the seat is removed,
+  the role is lowered, the member leaves, or the flow moves to a department
+  they do not manage), the trigger is **paused** with the reason
+  `creator_flow_rights_lost`, and the creator and the flow managers are
+  notified. Another manager can enable it again, which takes it over.
 
 ## Rights
 
-- **Publishing** needs permission to manage flows, plus your own right to start
-  every agent used in an agent stage.
+- **Publishing** needs permission to manage flows (see above), plus your own
+  right to start every agent used in an agent stage.
 - **Starting** needs permission to start runs, plus your right to start every
   agent in the flow. This is checked before anything starts.
 - **Agent stages act as the person who started the run**, not as whoever
   published the flow. If that person has since lost the right, the stage
   fails with a readable reason instead of running.
-- **Anyone who can view flows sees the results**, including every stage's
-  result fields. Do not put in a result field what that audience should not
+- **Anyone who can see the flow sees the results** of the stages whose agent
+  they may see, including those stages' result fields. Do not put in a result field what that audience should not
   read.
 
 ## How a run ends
@@ -584,4 +612,4 @@ Agent stages never send the usual run-failed notification on top of it.
 - [How work moves](how-work-moves.md) — Flows vs Handoffs in plain language
 - [Handoffs](handoffs.md)
 - [Departments](departments.md)
-- [Let the Copilot build a solution](copilot.md#let-the-copilot-build-a-solution)
+- [Let Oscar build a solution](oscar.md#let-oscar-build-a-solution)

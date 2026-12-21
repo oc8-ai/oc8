@@ -296,3 +296,123 @@ async def test_revoking_the_seat_revokes_agent_manage_with_it(
             assert r.status_code in (403, 404), (
                 f"a revoked seat's holder can still write an agent: {r.status_code} {r.text}"
             )
+
+
+# ------------------------------------------------------------------ flow_manage
+
+
+async def test_flow_manage_round_trips_through_the_seat_route(
+    app_session: AppSessionFactory,
+) -> None:
+    """The flow toggle beside the agent toggle: set through the real route,
+    read back on the DTO, named in the audit event, and independent of
+    `agent_manage` -- switching one leaves the other alone."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        anna = await _member(db, tenant, "anna")
+        sales = await _department(db, tenant, "Vertrieb")
+        await grant_seat(
+            db,
+            tenant_id=tenant,
+            member_id=anna.id,
+            department_id=sales,
+            seat_role=SEAT_VIEWER,
+            agent_manage=True,
+            granted_by=None,
+        )
+        anna_id, sales_id = anna.id, sales
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as http:
+            r = await http.put(
+                f"/api/v1/members/{anna_id}/departments/{sales_id}",
+                headers=_headers(tenant, "die-admin"),
+                json={"seatRole": SEAT_VIEWER, "flowManage": True},
+            )
+            assert r.status_code == 200, r.text
+            seat = next(s for s in r.json()["seats"] if s["departmentId"] == str(sales_id))
+            assert seat["flowManage"] is True
+            assert seat["agentManage"] is True, "omitting agentManage must not reset it"
+
+            r = await http.put(
+                f"/api/v1/members/{anna_id}/departments/{sales_id}",
+                headers=_headers(tenant, "die-admin"),
+                json={"seatRole": SEAT_VIEWER, "agentManage": False},
+            )
+            assert r.status_code == 200, r.text
+            seat = next(s for s in r.json()["seats"] if s["departmentId"] == str(sales_id))
+            assert seat == {**seat, "flowManage": True, "agentManage": False}
+
+    async with app_session(tenant) as db:
+        live = await _live_seat(db, tenant, anna_id, sales_id)
+        assert live is not None
+        assert live.flow_manage is True and live.agent_manage is False
+        events = (
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(
+                        m.AuditEvent.tenant_id == tenant,
+                        m.AuditEvent.action == "member.seat_granted",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert [e.resource.get("flow_manage") for e in events] == [True, True]
+
+
+async def test_a_seat_role_change_carries_flow_manage_forward(
+    app_session: AppSessionFactory,
+) -> None:
+    """Tri-state like `agent_manage`: a promotion that never mentions the flow
+    toggle keeps it, and an explicit False takes it away."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        anna = await _member(db, tenant, "anna")
+        sales = await _department(db, tenant, "Vertrieb")
+        first, _ = await grant_seat(
+            db,
+            tenant_id=tenant,
+            member_id=anna.id,
+            department_id=sales,
+            seat_role=SEAT_VIEWER,
+            flow_manage=True,
+            granted_by=None,
+        )
+        assert first.flow_manage is True and first.agent_manage is False
+
+        promoted, changed = await grant_seat(
+            db,
+            tenant_id=tenant,
+            member_id=anna.id,
+            department_id=sales,
+            seat_role=SEAT_APPROVER,
+            granted_by=None,
+        )
+        assert changed and promoted.id != first.id
+        assert promoted.flow_manage is True
+
+        cleared, changed = await grant_seat(
+            db,
+            tenant_id=tenant,
+            member_id=anna.id,
+            department_id=sales,
+            seat_role=SEAT_APPROVER,
+            flow_manage=False,
+            granted_by=None,
+        )
+        assert changed and cleared.id == promoted.id
+        assert cleared.flow_manage is False
+
+        unchanged, changed = await grant_seat(
+            db,
+            tenant_id=tenant,
+            member_id=anna.id,
+            department_id=sales,
+            seat_role=SEAT_APPROVER,
+            flow_manage=False,
+            granted_by=None,
+        )
+        assert not changed and unchanged.flow_manage is False

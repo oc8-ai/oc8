@@ -1,5 +1,5 @@
 // What the editor routes (/flows/new, /flows/$flowId/edit) share: the
-// flow:manage gate, the way back to the flows, and the warning on leaving
+// gate (managing the flow, or for a new one flows somewhere), the way back to the flows, and the warning on leaving
 // with unpublished changes. With the editor open the page is the editor,
 // filling the height under the app's header (the shell's `fillsHeight`);
 // its toolbar shows the way back and the title.
@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 
 import { Panel } from "@/components/app-shell";
 import { EditorHeaderContext } from "@/components/flows/editor-header-context";
-import { useGovernance, useMay } from "@/lib/governance-hooks";
+import { useFlowReach, useGovernance } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 
 /** Ask before leaving the editor for another page while there are
@@ -32,21 +32,25 @@ export function LeaveGuard({ dirty }: { dirty: boolean }) {
 }
 
 /** The editor's page: its title, and its content only for someone who may
- *  manage flows (as publishing and saving positions require). `editing`:
- *  the content is the editor, which takes the page and shows the title in
- *  its own toolbar. */
+ *  manage the flow (as publishing and saving positions require): `mayManage`
+ *  for an existing flow (its `FlowListDTO.mayManage`), else -- a new flow --
+ *  the right to manage flows in some department. `editing`: the content is
+ *  the editor, which takes the page and shows the title in its own toolbar. */
 export function FlowEditorFrame({
   title,
   editing = false,
+  mayManage,
   children,
 }: {
   title: string;
   editing?: boolean;
+  mayManage?: boolean;
   children: ReactNode;
 }) {
   const t = useT();
   const { isPending } = useGovernance();
-  const may = useMay();
+  const { managesAnywhere } = useFlowReach();
+  const allowed = mayManage ?? managesAnywhere;
   const back = (
     <Link
       to="/flows"
@@ -58,7 +62,7 @@ export function FlowEditorFrame({
   let body = children;
   if (isPending) {
     body = <p className="text-sm text-muted-foreground">{t("Loading…", "Wird geladen…")}</p>;
-  } else if (!may("flow:manage")) {
+  } else if (!allowed) {
     body = (
       <Panel className="border-dashed px-5 py-10 text-center">
         <Lock className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden />

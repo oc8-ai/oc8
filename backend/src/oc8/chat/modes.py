@@ -74,7 +74,7 @@ class ModeNotAvailable(ValueError):
 
 
 #: The refusal's sentence: shown as-is by the composer, like every mode refusal.
-ASSISTANT_ONLY_REFUSAL = "agent mode is only available in the Copilot chat"
+ASSISTANT_ONLY_REFUSAL = "agent mode is only available in the chat with Oscar"
 
 
 ASK = ChatMode(
@@ -200,7 +200,7 @@ MODES: dict[str, ChatMode] = {m.key: m for m in (ASK, PLAN, DO, SUMMARISE, AGENT
 
 ACT = ChatMode(
     key="act",
-    summary="The Copilot acts through a connection you allowed in this chat.",
+    summary="Oscar acts through a connection you allowed in this chat.",
     instruction=(
         "The person allowed you to act directly through the connections whose "
         "tools you now have, in this conversation only. Use only those. If an "

@@ -529,6 +529,10 @@ class SeatDTO(CamelModel):
     #: seat_role. Never a resource:action string -- see
     #: `OrgMemberDepartment.agent_manage`.
     agent_manage: bool
+    #: Manage the flows this department owns, and their triggers. Independent
+    #: of seat_role and of `agent_manage`; never a resource:action string --
+    #: see `OrgMemberDepartment.flow_manage`.
+    flow_manage: bool = False
     #: What this seat carries beyond its `seat_role`, in this department alone:
     #: `PERSONAL_OWNER_PERMISSIONS` for the owner's seat in their personal
     #: department, empty for every other seat. The screen gates Run now and
@@ -3014,6 +3018,9 @@ class LiveTriggerDTO(CamelModel):
     label: str | None = None
     #: A schedule's zone (IANA), so the client can say when it differs.
     timezone: str | None = None
+    #: A delegation handed over by the tenant Assistant (Oscar): the client
+    #: draws the octopus beside "Delegated by Oscar".
+    delegator_is_assistant: bool = False
 
 
 class LiveRunDTO(CamelModel):

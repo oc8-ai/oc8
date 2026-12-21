@@ -290,7 +290,7 @@ anywhere, otherwise `approval`. `status.py`:
   gets `effective_since` and an `agent.guardrail_rule.took_effect` audit
   event, without a republish.
 
-Audit events: `agent.guardrails.updated`, `agent.guardrails.set` (Copilot),
+Audit events: `agent.guardrails.updated`, `agent.guardrails.set` (Oscar),
 `agent.guardrails.rule_from_approval`, `agent.guardrail_rule.took_effect`.
 
 ## The evaluator
@@ -388,7 +388,7 @@ value.
   temporary chats teach nothing (`outcomes.teaches`).
 - **Not a signal:**
   - a decision a personal "Immer erlauben" rule made (`via="always_allow"`);
-  - a decision made through the Copilot (`via="copilot"`): the model must
+  - a decision made through Oscar (`via="copilot"`): the model must
     not manufacture the evidence that loosens rules;
   - the person's stage of a call a department decides afterwards (only the
     final stage counts, once per root card);
@@ -597,9 +597,9 @@ reads "noch nicht veröffentlicht".
   carry the suggestion the card reached (`ApprovalDTO.ruleSuggestion`, from
   `api/v1/rule_suggestions.suggestion_offers`), for editors of the agent, in place
   of "Immer erlauben".
-- **Copilot:** `copilot.guardrail_rules.copilot_suggestion_lines` gives the
+- **Oscar:** `copilot.guardrail_rules.copilot_suggestion_lines` gives the
   model one read-only line per open suggestion, to editors only, with no
-  names, no ids and no values. The Copilot can never write `learned`.
+  names, no ids and no values. Oscar can never write `learned`.
 - **Notification and Telegram:** a new suggestion notifies the agent's
   editors (kind `agent_rule_suggested`, once per window) and is announced
   live (`agent.rule_suggestion`, ids only). Telegram approval messages to an
@@ -648,7 +648,7 @@ event, `agent.guardrail_setup_read` (`setup_audit.SETUP_READ_AUDIT`).
   outward calls give no signal, suggestion or accept; write-tier calls still
   get kind-scoped suggestions. Outward suggestions appear only once the
   connection's listing is warm in that process.
-- Decisions made through the Copilot are not counted.
+- Decisions made through Oscar are not counted.
 - A decided card older than the newest 100 cards of its status
   (`approvals.repo.DEFAULT_LIMIT`) cannot show the suggestion its decision
   reached; the agent-page banner still does.
@@ -723,7 +723,7 @@ carries them with the tools the connection lists. When a person picks the
 Selbstständig tile, "Was darf er?" adds one unaccepted rule per tool
 (`withSelbststaendigSuggestions`), which counts strictly until the person
 accepts or deletes it; a tool a rule already covers on exactly that scope
-is left alone. The Copilot adds the same rules to a proposal that sets
+is left alone. Oscar adds the same rules to a proposal that sets
 Selbstständig (`copilot.guardrail_rules.with_selbststaendig_rules`), saved
 on the person's click like its other rules. Nothing enforces them beyond
 what the person keeps. The email capa declares `free_busy_only`.

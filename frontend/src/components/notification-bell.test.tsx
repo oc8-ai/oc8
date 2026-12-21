@@ -65,13 +65,13 @@ describe("NotificationBell", () => {
   });
 
   it("navigates to an in-app link with a query string", async () => {
-    setup(1, [{ ...item("n1"), link: "/copilot?session=s1" }]);
+    setup(1, [{ ...item("n1"), link: "/oscar?session=s1" }]);
     fireEvent.pointerDown(await screen.findByLabelText("Notifications"), {
       button: 0,
       ctrlKey: false,
     });
     fireEvent.click(await screen.findByText("Title n1"));
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ href: "/copilot?session=s1" }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ href: "/oscar?session=s1" }));
   });
 
   it("opens a rule suggestion on the agent's Tools & Access tab", async () => {

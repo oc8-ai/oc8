@@ -224,7 +224,7 @@ describe("AppShell room under the floating Copilot button", () => {
   });
 
   it("leaves the Copilot page and the workspace without it (no button there)", () => {
-    for (const pathname of ["/copilot", "/workspace"]) {
+    for (const pathname of ["/oscar", "/workspace"]) {
       routerState.pathname = pathname;
       const { unmount } = renderShell();
       expect(screen.getByRole("main").className).not.toContain("pb-[calc(7rem");
@@ -280,7 +280,7 @@ describe("AppShell install hint and push card slot", () => {
 
   it("on the phone Copilot: only the compact push card, no install hint", () => {
     atWidth(true);
-    routerState.pathname = "/copilot";
+    routerState.pathname = "/oscar";
     renderShell();
     expect(screen.queryByTestId("install-hint")).not.toBeInTheDocument();
     expect(screen.getByTestId("push-card")).toHaveAttribute("data-compact", "true");
@@ -288,7 +288,7 @@ describe("AppShell install hint and push card slot", () => {
 
   it("on the desktop Copilot: the install hint too", () => {
     atWidth(false);
-    routerState.pathname = "/copilot";
+    routerState.pathname = "/oscar";
     renderShell();
     expect(screen.getByTestId("install-hint")).toBeInTheDocument();
   });

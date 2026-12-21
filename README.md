@@ -83,7 +83,7 @@ it doesn't replace it.
 | Step | What happens |
 | --- | --- |
 | 1. Describe | State the outcome in plain language: "classify incoming tickets, draft a response, escalate anything about billing." |
-| 2. Configure | Assign a model, the knowledge and tools it needs, and the autonomy/escalation boundary — or let the built-in Copilot draft the configuration for you to review. |
+| 2. Configure | Assign a model, the knowledge and tools it needs, and the autonomy/escalation boundary — or let the built-in Oscar draft the configuration for you to review. |
 | 3. Run | The agent executes on a schedule, an event, or a chat message; every governed action is checked against its permissions before it happens. |
 | 4. Govern | Anything over a value threshold or on an always-ask list waits for a human — from the inbox, or from Telegram/WhatsApp. |
 
@@ -214,17 +214,17 @@ prompted.
 4. Define autonomy and escalation boundaries.
 5. Test with a low-risk task, then review activity and audit events.
 
-You can alternatively tell the OC8 Copilot what you want, for example:
+You can alternatively tell Oscar what you want, for example:
 "Prepare an agent that classifies support requests and escalates payment or
 security cases." It will create a reviewable proposal — it never activates or
-changes anything without an authorized person applying it. The Copilot
+changes anything without an authorized person applying it. Oscar
 receives capabilities, not credentials: it cannot read secret values, shell
 into hosts, or apply changes itself.
 
 ## Security model
 
 - Credentials are stored in an encrypted secret store and are not exposed to
-  normal agents or the OC8 Copilot.
+  normal agents or Oscar.
 - OAuth and secret entry happen in dedicated human-controlled flows.
 - Capas are executable code and therefore a trust boundary; install only
   code you have reviewed and trust.
@@ -317,7 +317,7 @@ Reference:
 - [Scope and limitations](docs/SCOPE_AND_LIMITATIONS.md)
 - [Backup and restore](docs/BACKUP_RESTORE.md)
 - [Capa guide](capas/README.md)
-- [External Copilot skill (MCP)](skills-library/README.md)
+- [External MCP skill](skills-library/README.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 

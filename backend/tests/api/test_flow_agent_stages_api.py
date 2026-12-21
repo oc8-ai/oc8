@@ -786,7 +786,7 @@ async def test_tenant_assistant_is_never_an_agent_stage(
     assert refused.status_code == 403, refused.text
     (entry,) = refused.json()["detail"]["agents"]
     assert entry["agentId"] == str(assistant.id)
-    assert "assistant cannot run as a flow stage" in entry["reason"]
+    assert "Oscar cannot run as a flow stage" in entry["reason"]
     assert listed.status_code == 200, listed.text
     assert [a["name"] for a in listed.json()] == ["Rater"]
 

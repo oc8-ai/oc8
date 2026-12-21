@@ -170,7 +170,7 @@ async def test_copilot_company_write_is_denied_at_authorization(
 
         denied = decide(cop, "company")
         assert denied.effect is Effect.DENY
-        assert denied.reason == "the Copilot keeps personal notes only (tier 'agent')"
+        assert denied.reason == "Oscar keeps personal notes only (tier 'agent')"
         assert decide(cop, "department").effect is Effect.DENY
         assert decide(cop, "agent").effect is Effect.ALLOW
         assert decide(other, "company").effect is Effect.REQUIRE_APPROVAL

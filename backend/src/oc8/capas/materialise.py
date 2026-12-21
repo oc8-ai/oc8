@@ -216,6 +216,11 @@ async def _materialise_flow(db: AsyncSession, *, tenant_id: uuid.UUID, manifest:
         semver=manifest.version,
         spec=dict(spec.spec),
         artifact_hash=artifact_hash(spec.spec),
+        # A plugin ships no departments of its own, so its flow has no owning
+        # department: only tenant-wide `flow:manage` / `flow:view` holders
+        # reach it (`oc8.authz.flow_access`) until somebody republishes it
+        # into one.
+        department_id=None,
     )
     db.add(version)
     await db.flush()

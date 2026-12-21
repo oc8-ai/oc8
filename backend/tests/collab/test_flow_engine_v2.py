@@ -28,9 +28,17 @@ from oc8.collab.handoff import create_handoff_type
 from oc8.constants import ACME_TENANT_ID
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
+from tests.factories import flow_owner_department
 
 TENANT = uuid.UUID(str(ACME_TENANT_ID))
-DEPT = str(uuid.uuid4())
+#: A live department: publishing refuses a flow whose owning department
+#: (`trigger.from_department_id`) does not exist.
+DEPT = str(uuid.uuid5(TENANT, "tests/flow-owner"))
+
+
+@pytest.fixture(autouse=True)
+async def _flow_owner(app_session: AppSessionFactory) -> None:
+    await flow_owner_department(app_session, TENANT)
 
 
 def _agent(stage_id: str, **extra: Any) -> dict[str, Any]:

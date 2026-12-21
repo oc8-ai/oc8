@@ -20,6 +20,7 @@ const {
   budgetStatusMock,
   knowledgeBasesMock,
   chatModesMock,
+  navigateMock,
 } = vi.hoisted(() => ({
   canMock: vi.fn(() => true),
   assistantMock: vi.fn(),
@@ -38,6 +39,7 @@ const {
   budgetStatusMock: vi.fn(),
   knowledgeBasesMock: vi.fn(),
   chatModesMock: vi.fn(),
+  navigateMock: vi.fn(),
 }));
 
 vi.mock("@/lib/governance-hooks", async (importOriginal) => {
@@ -85,6 +87,7 @@ vi.mock("@/lib/live/provider", async (importOriginal) => {
 
 // The header's "Open Copilot" link needs a router; the dock tests mount no router.
 vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => navigateMock,
   Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
     <a href={to}>{children}</a>
   ),
@@ -172,7 +175,7 @@ function renderDock() {
 }
 
 function openDock() {
-  fireEvent.click(screen.getByRole("button", { name: /oc8 copilot/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Oscar" }));
 }
 
 describe("CopilotDock", () => {
@@ -185,6 +188,7 @@ describe("CopilotDock", () => {
     // test below that needs the real pending-then-resolved race overrides
     // this itself.
     localStorage.clear();
+    navigateMock.mockReset();
     canMock.mockReset();
     canMock.mockImplementation(() => true);
     assistantMock.mockReset();
@@ -243,6 +247,29 @@ describe("CopilotDock", () => {
     });
   });
 
+  it("expands into the full Oscar page with the chat it is in, instead of a text link", () => {
+    renderDock();
+    openDock();
+    expect(screen.queryByRole("link", { name: /open oscar|oscar öffnen/i })).toBeNull();
+    // A blank chat: plain /oscar.
+    fireEvent.click(screen.getByRole("button", { name: /open full page/i }));
+    expect(navigateMock).toHaveBeenLastCalledWith({ to: "/oscar" });
+    expect(screen.queryByTestId("copilot-dock-panel")).not.toBeInTheDocument();
+    // A chat with a session: that session rides along.
+    openDock();
+    fireEvent.click(screen.getByRole("button", { name: "mock create session" }));
+    expect(screen.getByTestId("conversation")).toHaveAttribute(
+      "data-session",
+      "created-assistant-1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /open full page/i }));
+    expect(navigateMock).toHaveBeenLastCalledWith({
+      to: "/oscar",
+      search: { session: "created-assistant-1" },
+    });
+    expect(screen.queryByTestId("copilot-dock-panel")).not.toBeInTheDocument();
+  });
+
   it("opens as a full-screen sheet on phones and a floating card from sm up", () => {
     renderDock();
     openDock();
@@ -253,10 +280,10 @@ describe("CopilotDock", () => {
     expect(panel).toHaveClass("sm:inset-auto", "sm:bottom-24", "sm:rounded-2xl");
     // The floating toggle would sit on the composer's send button: on a
     // phone the sheet's own close button takes over.
-    const toggle = screen.getByRole("button", { name: /oc8 copilot/i });
+    const toggle = screen.getByRole("button", { name: "Oscar" });
     expect(toggle).toHaveClass("hidden", "sm:grid");
     // Header controls are touch-sized below sm.
-    for (const name of [/^new chat$/i, /close copilot/i]) {
+    for (const name of [/^new chat$/i, /close oscar/i]) {
       expect(screen.getByRole("button", { name })).toHaveClass("size-11", "sm:size-8");
     }
     // Clear of a landscape notch on either side.
@@ -277,7 +304,7 @@ describe("CopilotDock", () => {
       .filter(
         (b) =>
           /^close /i.test(b.getAttribute("aria-label") ?? "") &&
-          !/copilot/i.test(b.getAttribute("aria-label") ?? ""),
+          !/oscar/i.test(b.getAttribute("aria-label") ?? ""),
       );
     expect(closers.length).toBeGreaterThan(0);
     for (const closer of closers) expect(closer).toHaveClass("size-11", "sm:size-4");
@@ -285,7 +312,7 @@ describe("CopilotDock", () => {
 
   it("keeps the closed floating button clear of the home indicator", () => {
     renderDock();
-    const toggle = screen.getByRole("button", { name: /oc8 copilot/i });
+    const toggle = screen.getByRole("button", { name: "Oscar" });
     expect(toggle).toHaveClass("grid");
     expect(toggle).not.toHaveClass("hidden");
     expect(toggle.className).toContain("env(safe-area-inset-bottom");
@@ -294,7 +321,7 @@ describe("CopilotDock", () => {
   it("renders nothing for a caller without copilot:use, and never even calls the chat-pipeline hooks", () => {
     canMock.mockImplementation(() => false);
     renderDock();
-    expect(screen.queryByRole("button", { name: /oc8 copilot/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Oscar" })).not.toBeInTheDocument();
     // The permission check has to happen BEFORE useAssistant/useChatSessions
     // are called, not just before their result is rendered -- otherwise
     // every signed-in user fires a GET /assistant + GET /chat/sessions (a
@@ -535,7 +562,7 @@ describe("CopilotDock", () => {
     renderDock();
     openDock();
     expect(screen.getByTestId("conversation")).toHaveAttribute("data-session", "s1");
-    fireEvent.click(screen.getByRole("button", { name: /oc8 copilot/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Oscar" }));
     expect(screen.queryByTestId("conversation")).not.toBeInTheDocument();
     openDock();
     expect(screen.getByTestId("conversation")).toHaveAttribute("data-session", "s1");
@@ -785,8 +812,8 @@ describe("CopilotDock", () => {
 
     authMock.mockReturnValue({ data: { memberId: "member-1" } });
     // Force a re-render so the new mock return value is actually read.
-    fireEvent.click(screen.getByRole("button", { name: /oc8 copilot/i }));
-    fireEvent.click(screen.getByRole("button", { name: /oc8 copilot/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Oscar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Oscar" }));
 
     expect(JSON.parse(localStorage.getItem("oc8-copilot-tabs-member-1") ?? "[]")).toHaveLength(2);
   });
@@ -797,9 +824,9 @@ describe("CopilotDock", () => {
     fireEvent.change(screen.getByPlaceholderText(/configure or ask oc8/i), {
       target: { value: "unsent draft" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /oc8 copilot/i })); // close
+    fireEvent.click(screen.getByRole("button", { name: "Oscar" })); // close
     expect(screen.queryByPlaceholderText(/configure or ask oc8/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /oc8 copilot/i })); // reopen
+    fireEvent.click(screen.getByRole("button", { name: "Oscar" })); // reopen
     expect(screen.getByPlaceholderText(/configure or ask oc8/i)).toHaveValue("unsent draft");
   });
 
@@ -844,7 +871,7 @@ describe("CopilotDock", () => {
       fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } });
       fireEvent.click(screen.getByRole("option", { name: /Sina/i }));
 
-      expect(screen.getByText(/goes to Sina — not the copilot/i)).toBeInTheDocument();
+      expect(screen.getByText(/goes to Sina — not Oscar/i)).toBeInTheDocument();
       expect(createSessionMock).not.toHaveBeenCalled();
     });
 

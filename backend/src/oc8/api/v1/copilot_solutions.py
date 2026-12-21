@@ -22,10 +22,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.hire import hire_is_gated, require_hire_approval
-from oc8.api.deps import DbSession, require_departmental, require_permission
+from oc8.api.deps import (
+    DbSession,
+    require_departmental,
+    require_flow_write,
+    require_permission,
+)
 from oc8.api.v1._trigger_names import TriggerNames
+from oc8.api.v1.flows import _may_not_manage_here
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
-from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, FLOW, MANAGE, VIEW, perm
+from oc8.authz.flow_access import may_manage_flow
+from oc8.authz.permissions import AGENT, COPILOT_USE, DEPARTMENT, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor
 from oc8.collab.flow_triggers import SOURCE_AGENT_KEY, SOURCE_FLOW_KEY
 from oc8.collab.flow_validation import NEW_AGENT_PREFIX
@@ -43,6 +50,7 @@ from oc8.copilot.solution_triggers import (
     TRIGGERS_KEY,
     missing_permissions,
     needs_message,
+    part_departments,
 )
 from oc8.copilot.solutions import (
     FLOW_PART,
@@ -55,13 +63,14 @@ from oc8.copilot.solutions import (
     flow_draft,
     flow_draft_expires_at,
     load_solution,
-    may_view_flows,
     owned_by,
+    sees_flow,
     solution_verdicts,
     tenant_row,
 )
 from oc8.departments.repo import visible_department
 from oc8.events.sources import polled_event_spec
+from oc8.ids import uuid_or_none
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
     BuilderTriggerDTO,
@@ -137,7 +146,8 @@ class _Reader:
     scope: DepartmentScope
     #: Tenant-wide `department:view`: every standard department's name.
     sees_departments: bool
-    #: `flow:view`: the edited flow's id, diff and staleness.
+    #: Sight of the edited flow (`may_view_flow` by its owning department):
+    #: its id, diff and staleness.
     sees_flows: bool
     #: What creating a flow's trigger asks that the reader lacks.
     trigger_needs: str | None = None
@@ -279,7 +289,7 @@ async def _flow_extra(
 ) -> dict[str, Any]:
     """The flow part's stage list, and for an edit what it changes against
     the version it was planned on, and whether a newer one is out since --
-    the edited flow's own details only for who may see flows (`flow:view`)."""
+    the edited flow's own details only for who may see it (`sees_flow`)."""
     flow = solution.flow
     assert flow is not None
     new_agents = {agent.key: agent.create.name for agent in solution.agents}
@@ -476,6 +486,20 @@ async def _dto(
         authority=authority,
         scope=actor.scope,
     )
+    flow = solution.flow
+    sees_edited = flow is not None and (
+        flow.flow_id is not None
+        and await sees_flow(db, authority, actor.scope, flow.flow_id, proposal.tenant_id)
+    )
+    trigger_needs = (
+        missing_permissions(
+            authority,
+            actor.scope,
+            await part_departments(db, flow.spec, flow.flow_id, proposal.tenant_id),
+        )
+        if flow is not None
+        else None
+    )
     result = proposal.result or {}
     applied = result.get("applied") if isinstance(result.get("applied"), dict) else None
     stored_issues = result.get("issues")
@@ -505,8 +529,8 @@ async def _dto(
             _Reader(
                 scope=actor.scope,
                 sees_departments=tenant_wide_read(authority, perm(DEPARTMENT, VIEW)),
-                sees_flows=may_view_flows(authority),
-                trigger_needs=missing_permissions(authority),
+                sees_flows=sees_edited,
+                trigger_needs=trigger_needs,
                 authority=authority,
                 result=proposal.result or {},
             ),
@@ -579,15 +603,19 @@ async def apply_solution_route(
 @router.get(
     "/copilot/flow-drafts/{proposal_id}",
     response_model=FlowDraftDTO,
-    dependencies=[
-        Depends(require_permission(COPILOT_USE)),
-        Depends(require_permission(perm(FLOW, MANAGE))),
-    ],
+    dependencies=[Depends(require_permission(COPILOT_USE))],
 )
-async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -> FlowDraftDTO:
+async def get_flow_draft(
+    proposal_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_flow_write())],
+) -> FlowDraftDTO:
     """The applied solution's flow draft, with the created agents' real ids,
     for the editor to open (`?draft=`). Gone a week after the apply
-    (`flow_draft_expires_at`), however long the proposal waited before."""
+    (`flow_draft_expires_at`), however long the proposal waited before.
+    Only for who may publish it: management rights in the draft spec's
+    owning department and, for an edit, in the one owning the flow now."""
     proposal = await tenant_row(db, CopilotProposal, proposal_id, actor.principal.tenant_id)
     if (
         proposal is None
@@ -601,8 +629,14 @@ async def get_flow_draft(proposal_id: uuid.UUID, db: DbSession, actor: _Actor) -
     expires_at = flow_draft_expires_at(proposal)
     if expires_at is not None and expires_at <= _now():
         raise HTTPException(status.HTTP_410_GONE, "flow draft expired")
-    layout = draft.get("layout")
     flow_id = draft.get("flowId")
+    authority = await authority_for_principal(request, db, actor.principal)
+    spec = draft["spec"] if isinstance(draft.get("spec"), dict) else {}
+    edited = uuid_or_none(flow_id) if isinstance(flow_id, str) else None
+    for department_id in await part_departments(db, spec, edited, actor.principal.tenant_id):
+        if not may_manage_flow(authority, actor.scope, department_id):
+            raise _may_not_manage_here()
+    layout = draft.get("layout")
     base = draft.get("baseSemver")
     waiting = draft.get(TRIGGERS_KEY)
     return FlowDraftDTO(

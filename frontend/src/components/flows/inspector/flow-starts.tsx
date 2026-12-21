@@ -31,6 +31,7 @@ import {
   skipReasonLabel,
   useCreateFlowTrigger,
   useDeleteFlowTrigger,
+  useFlowTriggerEvents,
   useFlowTriggerListeners,
   useFlowTriggers,
   useFlowTriggerSourceAgents,
@@ -44,13 +45,7 @@ import {
   type TriggerLogin,
 } from "@/lib/flow-triggers";
 import { useAgentToolAccess } from "@/lib/connections";
-import { useMay } from "@/lib/governance-hooks";
-import {
-  useFlows,
-  useTriggerEvents,
-  type TriggerEventDTO,
-  type TriggerSettingValue,
-} from "@/lib/hooks";
+import { useFlows, type TriggerEventDTO, type TriggerSettingValue } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useOrgTimezone } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
@@ -76,11 +71,21 @@ function useWhen() {
 }
 
 /** `flowId` is the flow's; `published` whether it has a published version.
- *  Without both, nothing can start it yet. */
-export function FlowStarts({ flowId, published }: { flowId: string | null; published: boolean }) {
+ *  Without both, nothing can start it yet. `mayManage`: `mayManageTriggers`:
+ *  the reader may set up the flow's triggers (`FlowListDTO.mayManageTriggers`):
+ *  the flow toggle in its department, or `flow:manage` and `trigger:manage`
+ *  tenant-wide. */
+export function FlowStarts({
+  flowId,
+  published,
+  mayManageTriggers = false,
+}: {
+  flowId: string | null;
+  published: boolean;
+  mayManageTriggers?: boolean;
+}) {
   const t = useT();
-  const may = useMay();
-  const canWrite = may("trigger:manage") && may("flow:manage");
+  const canWrite = mayManageTriggers;
   const live = !!flowId && published;
   const { data: triggers } = useFlowTriggers(flowId, live);
   const [adding, setAdding] = useState(false);
@@ -580,7 +585,7 @@ function CapaEventEdit({
 }) {
   const t = useT();
   const eventLabel = useEventLabel();
-  const { data: events } = useTriggerEvents();
+  const { data: events } = useFlowTriggerEvents(flowId);
   const event =
     events?.find((e) => e.source === trigger.eventSource && e.type === trigger.eventType) ?? null;
   const { data: listeners } = useFlowTriggerListeners(
@@ -596,7 +601,9 @@ function CapaEventEdit({
       id: trigger.listeningAgentId,
       name: trigger.listeningAgentName ?? t("Unknown agent", "Unbekannter Agent"),
     });
-  const { data: access } = useAgentToolAccess(agentId);
+  // Only who may change the agent reads its logins; anyone else saves
+  // onto the agent's fixed login, which the server picks.
+  const { data: access, isError: accessHidden } = useAgentToolAccess(agentId);
   const fixed = event?.toolKey
     ? access?.find(
         (row) =>
@@ -660,10 +667,15 @@ function CapaEventEdit({
           <span className="text-xs">
             {fixed
               ? (fixed.targetLabel ?? fixed.label)
-              : t(
-                  "The agent has no fixed login for the capa's tools.",
-                  "Der Agent hat keine feste Anmeldung für die Werkzeuge der Capa.",
-                )}
+              : accessHidden
+                ? t(
+                    "Saving listens on the agent's fixed login for the capa.",
+                    "Beim Speichern hört er auf die feste Anmeldung des Agenten für die Capa.",
+                  )
+                : t(
+                    "The agent has no fixed login for the capa's tools.",
+                    "Der Agent hat keine feste Anmeldung für die Werkzeuge der Capa.",
+                  )}
           </span>
           {loginMoved && (
             <span className={HINT}>
@@ -678,6 +690,7 @@ function CapaEventEdit({
       {event && shown && event.config.length > 0 && (
         <TriggerSettingsForm
           agentId={agentId || undefined}
+          flowId={flowId}
           event={event}
           settings={shown}
           onChange={setSettings}
@@ -1024,7 +1037,7 @@ function Select({
 function CapaEventForm({ flowId, common, pending, onAdd }: FormProps & { flowId: string }) {
   const t = useT();
   const eventLabel = useEventLabel();
-  const { data: events } = useTriggerEvents();
+  const { data: events } = useFlowTriggerEvents(flowId);
   const capaEvents = useMemo(
     () => (events ?? []).filter((e) => e.source !== CORE_SOURCE && !e.flowOnly),
     [events],
@@ -1082,6 +1095,7 @@ function CapaEventForm({ flowId, common, pending, onAdd }: FormProps & { flowId:
           </span>
           <TriggerSettingsForm
             agentId={listener.id}
+            flowId={flowId}
             event={event}
             settings={shown}
             onChange={setSettings}

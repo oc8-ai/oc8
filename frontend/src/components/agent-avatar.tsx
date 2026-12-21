@@ -1,6 +1,9 @@
 import { Blobatar } from "@blobatar/react";
-import type { ComponentProps } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { useContext, type ComponentProps, type ReactNode } from "react";
 
+import { CopilotAvatar } from "@/components/copilot-persona";
+import { useKnownAssistant } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
 type BlobatarBackground = ComponentProps<typeof Blobatar>["background"];
@@ -34,7 +37,10 @@ export function AgentAvatar({
   ariaHidden?: boolean;
   className?: string;
 }) {
-  return (
+  // Oscar is the octopus, wherever his picture is drawn. A tree without a
+  // query client (a bare story or test) cannot know him, so it draws the blob.
+  const hasClient = useContext(QueryClientContext) !== undefined;
+  const picture = (
     <Blobatar
       name={seed}
       size={size}
@@ -53,6 +59,43 @@ export function AgentAvatar({
         className,
       )}
     />
+  );
+  return hasClient ? (
+    <OscarOr seed={seed} size={size} title={title} ariaHidden={ariaHidden} className={className}>
+      {picture}
+    </OscarOr>
+  ) : (
+    picture
+  );
+}
+
+/** The octopus when `seed` is the tenant assistant (known from the cache, never
+ *  fetched), else the blob the caller drew. */
+function OscarOr({
+  seed,
+  size,
+  title,
+  ariaHidden,
+  className,
+  children,
+}: {
+  seed: string;
+  size: number;
+  title?: string;
+  ariaHidden?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  const { data: oscar } = useKnownAssistant();
+  if (oscar?.agentId !== seed) return children;
+  return (
+    <span
+      title={ariaHidden ? undefined : title}
+      className={cn("inline-flex shrink-0", className)}
+      style={{ width: `${size / 16}rem`, height: `${size / 16}rem` }}
+    >
+      <CopilotAvatar state="idle" size={size} />
+    </span>
   );
 }
 

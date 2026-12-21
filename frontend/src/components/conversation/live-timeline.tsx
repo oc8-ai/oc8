@@ -4,6 +4,7 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Bot, CalendarClock, PauseCircle, Send, Square, User, Webhook, Zap } from "lucide-react";
 
+import { OscarIcon } from "@/components/copilot-persona";
 import { StoppingNotice, useStopping, type StopAnswer } from "@/components/run-stop";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -109,7 +110,11 @@ function triggerText(run: LiveRunDTO, t: Translate): [ReactNode, string] {
   const icon = (Icon: typeof Bot) => <Icon className="size-3.5 shrink-0" aria-hidden />;
   if (run.source === "delegation") {
     return [
-      icon(Send),
+      run.trigger.delegatorIsAssistant ? (
+        <OscarIcon key="oscar" className="size-3.5 shrink-0" />
+      ) : (
+        icon(Send)
+      ),
       label ? named("Delegated by {label}", "Delegiert von {label}") : t("Delegated", "Delegiert"),
     ];
   }
@@ -239,7 +244,7 @@ export function LiveTimeline({
             id={run.id}
             label={t("this run", "diesen Lauf")}
             variant="link"
-            text={t("Continue in Copilot", "Im Copilot weitermachen")}
+            text={t("Continue with Oscar", "Mit Oscar weitermachen")}
           />
         )}
       </>

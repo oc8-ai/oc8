@@ -155,9 +155,10 @@ async def trigger_names(
         )
         members = {subject: (name or subject) for subject, name in member_rows}
     agents: dict[uuid.UUID, str] = {}
+    assistant_tasks: set[uuid.UUID] = set()
     if parent_tasks:
         agent_rows = await db.execute(
-            select(m.Task.id, m.Agent.name)
+            select(m.Task.id, m.Agent.name, m.Agent.is_tenant_assistant)
             .join(m.Agent, m.Agent.id == m.Task.assigned_agent_id)
             .where(
                 m.Task.tenant_id == tenant_id,
@@ -165,7 +166,10 @@ async def trigger_names(
                 m.Task.id.in_(parent_tasks),
             )
         )
-        agents = {task_id: name for task_id, name in agent_rows}
+        for task_id, name, is_assistant in agent_rows:
+            agents[task_id] = name
+            if is_assistant:
+                assistant_tasks.add(task_id)
     triggers: dict[uuid.UUID, m.Trigger] = {}
     if trigger_ids:
         trigger_rows = await db.execute(
@@ -189,6 +193,9 @@ async def trigger_names(
             # The PERSON behind the run -- never the delegating agent.
             "started_by": started_by,
         }
+        if task_id is not None and task_id in assistant_tasks:
+            # Oscar handed this run over: the client shows him as the octopus.
+            out[run.id]["delegator_is_assistant"] = "true"
     return out
 
 

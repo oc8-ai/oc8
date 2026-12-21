@@ -20,7 +20,7 @@ const Card = TURN_APPROVAL_CARDS.direct_access.Card;
 const write: Approval = {
   id: "ap2",
   agentId: "copilot",
-  title: "Copilot on behalf of Anna: change Odoo (update_record)",
+  title: "Oscar on behalf of Anna: change Odoo (update_record)",
   detail: "",
   amount: null,
   time: "",

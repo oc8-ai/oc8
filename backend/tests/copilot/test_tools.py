@@ -272,7 +272,7 @@ async def test_non_copilot_agent_is_refused_by_name(app_session: AppSessionFacto
             run_id=run.id,
             tc=ToolCall(id="1", name="responsibility_open", arguments={"title": "t", "goal": "g"}),
         )
-        assert out is not None and out.output == "ERROR: only the Copilot keeps responsibilities"
+        assert out is not None and out.output == "ERROR: only Oscar keeps responsibilities"
         assert (await db.execute(select(m.Responsibility))).scalars().all() == []
 
 

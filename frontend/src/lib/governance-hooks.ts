@@ -2,7 +2,7 @@
 // module rather than an addition to hooks.ts, matching audit-hooks.ts and
 // knowledge-connector-hooks.ts.
 
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Seat } from "./hooks";
@@ -187,6 +187,51 @@ export function useMayManageAgent(): (departmentId: string | null | undefined) =
     },
     [data],
   );
+}
+
+/** Where the caller may see and manage flows, answered from `/governance` --
+ * the flow counterpart of `useMayManageAgent`, matching the backend's
+ * `oc8.authz.flow_access`:
+ *   - views anywhere: `flow:view` held tenant-wide (only a built-in role or
+ *     the token carries it: it is not delegatable), or any live seat, since
+ *     every seat sees the flows its department owns;
+ *   - manages anywhere: `flow:manage` tenant-wide, or a seat whose
+ *     `flowManage` toggle is on;
+ *   - `manageDepartments`: null for everywhere (tenant-wide), else the
+ *     departments of those seats -- what a flow may name as its owner. Also
+ *     null while governance is unknown: it narrows a list and gates nothing,
+ *     and publishing asks the server again.
+ *
+ * Per flow, `FlowListDTO.mayManage` is the answer; this is for what no flow
+ * names yet (the New button, the editor's owner list, the nav). Not a route
+ * of its own: governance already carries both halves, and a second endpoint
+ * would be one more copy of the same rule to keep in step.
+ *
+ * `/governance` lists live seats only (`seats_for(include_archived=False)`):
+ * a seat in an archived department is not there, so it counts for neither
+ * half, as the backend scope drops it.
+ *
+ * The two booleans fail closed while `useGovernance` is pending or has
+ * errored, like `useMay()`: they gate write controls. */
+export interface FlowReach {
+  viewsAnywhere: boolean;
+  managesAnywhere: boolean;
+  manageDepartments: ReadonlySet<string> | null;
+}
+
+export function useFlowReach(): FlowReach {
+  const { data } = useGovernance();
+  return useMemo(() => {
+    const granted = data?.callerPermissions ?? [];
+    const seats = data?.seats ?? [];
+    const everywhere = granted.includes("flow:manage");
+    const toggled = new Set(seats.filter((s) => s.flowManage).map((s) => s.departmentId));
+    return {
+      viewsAnywhere: granted.includes("flow:view") || seats.length > 0,
+      managesAnywhere: everywhere || toggled.size > 0,
+      manageDepartments: !data || everywhere ? null : toggled,
+    };
+  }, [data]);
 }
 
 /** "May the caller do `permission` for something in THIS department?" — the

@@ -82,7 +82,7 @@ Under **If tests fail when publishing**, each agent has a gate:
 | **Block** | Publishing is refused unless the exact draft you publish was tested and **every case that is active right now passed**. The publish button is disabled with the reason and a **Run tests** button. If the check itself fails, publishing is refused too. |
 
 Version history shows a small pass/fail badge per version. The gate covers
-publishes a person makes, including Copilot edits you apply. Publishes oc8
+publishes a person makes, including Oscar edits you apply. Publishes oc8
 makes itself (a department's tool changes, Assistant sync, installing a capa)
 and **rollbacks** are never refused and show "not tested".
 

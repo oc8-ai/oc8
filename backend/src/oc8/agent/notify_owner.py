@@ -386,7 +386,7 @@ async def send(
 
     if agent.is_tenant_assistant:
         raise NotifyRefused(
-            "notify_owner is not available to the Assistant; answer the person in the chat."
+            "notify_owner is not available to Oscar; answer the person in the chat."
         )
     message = parse(arguments)
     audience = await recipients(db, agent=agent, run=run)
