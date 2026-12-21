@@ -192,6 +192,12 @@ export function CopilotPage({
       openedHere.current = undefined;
     }
     if (ownLink && initialSessionId) setSessionId(initialSessionId);
+    // The address dropped the chat still open here (the nav's "Oscar"
+    // link, a handled `?work=` link): name it again, or Back from the flow
+    // editor or a reload would open the greeting instead of this chat. A
+    // `?pin=` or `?work=` link is left to its own effect first.
+    else if (!initialSessionId && !pin && !workTab && sessionId) onSessionOpened?.(sessionId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per address, not per pick
   }, [ownLink, initialSessionId, navKey]);
   // A `?pin=` link: one new chat per link, however often this effect runs
   // (StrictMode, a second click on the same link). It only creates the chat

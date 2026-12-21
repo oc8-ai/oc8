@@ -1058,6 +1058,15 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.79.1:** fixes only. **No migration**, no new environment
+  variables. A flow trigger can now be edited in full (listening agent, login,
+  event settings, the filters and condition of a finished-event trigger) through
+  `PATCH /api/v1/flow-triggers/{id}`, which re-runs every check it runs on
+  create; its login ids are returned only to callers who may change
+  that flow's triggers.
+  Oscar's page keeps the open chat in the address, and a kept flow draft
+  remembers the Oscar draft it came from. The Helm `appVersion` changes to
+  0.79.1 (chart otherwise unchanged).
 - **Upgrading to 0.79.0:** flows now follow departments. **Migration 0183**
   adds `org_member_department.flow_manage` (boolean, default off: the new
   **Manage flows** seat switch) and `flow_version.department_id` (the flow's

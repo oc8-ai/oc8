@@ -55,6 +55,7 @@ from oc8.connections.confirmation import (
     stamp_trigger,
     trigger_held,
 )
+from oc8.events.sources import LoginTarget
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly, spec_agent_ids
 from oc8.schemas.base import CamelModel
@@ -116,6 +117,10 @@ class FlowTriggerDTO(CamelModel):
     #: A capa's event: the flow's agent whose login hears it.
     listening_agent_id: str | None = None
     listening_agent_name: str | None = None
+    #: A capa's polled event: the login it listens on, the listener's fixed
+    #: login when it was saved.
+    event_target_credential_id: str | None = None
+    event_target_oauth_connection_id: str | None = None
     #: A capa's settings, or a finished-event's source and filters; the
     #: start-data mapping is `start_data`.
     event_config: dict[str, Any] = {}
@@ -158,6 +163,13 @@ class UpdateFlowTriggerRequest(CamelModel):
     #: Replaces the mapping; `{}` removes it, omitted keeps it.
     start_data: dict[str, Any] | None = Field(default=None, max_length=2)
     acts_for_creator: bool | None = None
+    #: A capa's event: another listening agent, one of the published flow's
+    #: agents with a login for the capa. Its event never changes.
+    agent_id: uuid.UUID | None = None
+    #: A capa's polled event: the login its listener is fixed to now (one
+    #: of the two), as an agent's trigger takes it.
+    event_target_credential_id: uuid.UUID | None = None
+    event_target_oauth_connection_id: uuid.UUID | None = None
 
 
 class TriggerAgentDTO(CamelModel):
@@ -199,10 +211,13 @@ def _start_data(config: dict[str, Any] | None) -> StartDataDTO:
     )
 
 
-async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> list[FlowTriggerDTO]:
+async def _dtos(
+    db: DbSession, rows: list[m.Trigger], names: TriggerNames, *, writer: bool
+) -> list[FlowTriggerDTO]:
     """The triggers as the editor shows them. A source or listener is named
     only when the reader may see it (`TriggerNames`), as the Copilot card
-    names them."""
+    names them; the login a polled one listens on only to a `writer`, who
+    may change it (`_WRITE`)."""
     owners = await _owner_names(db, rows)
     # A finished-event's cursor row is the sweep's, not a poll's.
     cursors = await _poll_statuses(db, [t for t in rows if t.event_source != CORE_SOURCE])
@@ -236,6 +251,12 @@ async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> li
                 event_type=t.event_type,
                 listening_agent_id=str(t.agent_id) if t.agent_id else None,
                 listening_agent_name=await names.listener(t.agent_id) if t.agent_id else None,
+                event_target_credential_id=str(t.event_target_credential_id)
+                if writer and t.event_target_credential_id
+                else None,
+                event_target_oauth_connection_id=str(t.event_target_oauth_connection_id)
+                if writer and t.event_target_oauth_connection_id
+                else None,
                 event_config=settings,
                 start_data=_start_data(t.event_config),
                 source=source,
@@ -250,6 +271,18 @@ async def _dtos(db: DbSession, rows: list[m.Trigger], names: TriggerNames) -> li
             )
         )
     return out
+
+
+async def _writer(request: Request, db: DbSession, actor: HumanActor, flow_id: uuid.UUID) -> bool:
+    """Whether the caller may change this flow's triggers -- and so may see
+    and change the login a polled one listens on (`may_manage_flow_triggers`
+    in the flow's department)."""
+    flow = await db.get(m.Flow, flow_id)
+    if flow is None or flow.tenant_id != actor.principal.tenant_id:
+        return False
+    return may_manage_flow_triggers(
+        await _authority(request, db, actor), actor.scope, await flow_department(db, flow)
+    )
 
 
 async def _names(request: Request, db: DbSession, actor: HumanActor) -> TriggerNames:
@@ -270,7 +303,12 @@ async def _dto(
     *,
     webhook_url: str | None = None,
 ) -> FlowTriggerDTO:
-    [dto] = await _dtos(db, [t], await _names(request, db, actor))
+    [dto] = await _dtos(
+        db,
+        [t],
+        await _names(request, db, actor),
+        writer=await _writer(request, db, actor, t.flow_id),
+    )
     if webhook_url is not None:
         dto.webhook_url = webhook_url
     return dto
@@ -388,7 +426,12 @@ async def list_flow_triggers(
         .scalars()
         .all()
     )
-    return await _dtos(db, list(rows), await _names(request, db, actor))
+    return await _dtos(
+        db,
+        list(rows),
+        await _names(request, db, actor),
+        writer=await _writer(request, db, actor, flow_id),
+    )
 
 
 @router.post(
@@ -465,6 +508,27 @@ def _without_unchanged(trigger: m.Trigger, body: UpdateFlowTriggerRequest) -> No
         body.event_config = None
     if body.enabled is not None and body.enabled == trigger.enabled:
         body.enabled = None
+    if body.agent_id is not None and body.agent_id == trigger.agent_id:
+        body.agent_id = None
+    if (
+        body.event_target_credential_id is not None
+        or body.event_target_oauth_connection_id is not None
+    ) and (
+        body.event_target_credential_id == trigger.event_target_credential_id
+        and body.event_target_oauth_connection_id == trigger.event_target_oauth_connection_id
+    ):
+        body.event_target_credential_id = None
+        body.event_target_oauth_connection_id = None
+
+
+def _target(body: UpdateFlowTriggerRequest) -> LoginTarget | None:
+    try:
+        return LoginTarget.of(
+            credential_id=body.event_target_credential_id,
+            oauth_connection_id=body.event_target_oauth_connection_id,
+        )
+    except ValueError as exc:
+        raise _refused(exc) from exc
 
 
 def _changes_what_runs(body: UpdateFlowTriggerRequest) -> bool:
@@ -477,6 +541,9 @@ def _changes_what_runs(body: UpdateFlowTriggerRequest) -> bool:
         or bool(body.timezone)
         or body.event_config is not None
         or body.start_data is not None
+        or body.agent_id is not None
+        or body.event_target_credential_id is not None
+        or body.event_target_oauth_connection_id is not None
     )
 
 
@@ -507,14 +574,25 @@ async def update_flow_trigger_route(
 ) -> FlowTriggerDTO:
     """Change a trigger. Whoever changes what it starts, or switches it on,
     becomes the member the flow starts as, and its runs no longer act
-    through the previous creator's account."""
+    through the previous creator's account. A capa's event may get another
+    listening agent or login, checked as on create; its event stays."""
     principal = actor.principal
     trigger = await _managed_trigger(request, db, actor, trigger_id)
     caller = await _caller_member_id(db, principal)
     owner = trigger.created_by_member_id
-    listener = await db.get(m.Agent, trigger.agent_id) if trigger.agent_id else None
-    # Decided before the save changes anything (Ruling FR-C1).
-    held = None if listener is None else await trigger_held(db, trigger, listener)
+    _without_unchanged(trigger, body)
+    target = _target(body)
+    moved = await db.get(m.Agent, body.agent_id) if body.agent_id is not None else None
+    if body.agent_id is not None and (
+        moved is None or moved.tenant_id != principal.tenant_id or moved.deleted_at is not None
+    ):
+        raise _refused(ValueError("the listening agent does not exist"))
+    listener = moved or (await db.get(m.Agent, trigger.agent_id) if trigger.agent_id else None)
+    # Decided before the save changes anything (Ruling FR-C1). Another
+    # listener holds no confirmation of the trigger yet, as on create.
+    held = (
+        None if listener is None or moved is not None else await trigger_held(db, trigger, listener)
+    )
     may_stamp = listener is not None and await save_may_stamp(db, listener, held=held)
     if body.acts_for_creator is True:
         if owner is not None and caller != owner:
@@ -523,20 +601,22 @@ async def update_flow_trigger_route(
             )
         if trigger.agent_id is None:
             raise _refused(ValueError("only a capa's event can act through your account"))
-    _without_unchanged(trigger, body)
     if (
-        trigger.agent_id is not None
-        and _changes_what_runs(body)
+        listener is not None
+        and (moved is not None or _changes_what_runs(body))
         and not await may_listen_through(
-            db, await _authority(request, db, actor), actor.scope, trigger.agent_id
+            db, await _authority(request, db, actor), actor.scope, listener.id
         )
     ):
         # It would listen through that agent's login as the caller from now.
         raise _refused(ValueError("you may not listen through an agent you cannot see"))
     if owner is None or (caller != owner and _changes_what_runs(body)):
         # Switched on by this request, `update_trigger` judges it; switched
-        # off, nothing will fire.
-        stays_on = trigger.enabled and body.enabled is None
+        # off, nothing will fire; listening otherwise, `update_flow_trigger`
+        # judges it once it does.
+        stays_on = (
+            trigger.enabled and body.enabled is None and body.agent_id is None and target is None
+        )
         await _take_over(db, trigger, caller, stays_on=stays_on)
     if body.acts_for_creator is not None:
         trigger.acts_for_creator = (
@@ -554,6 +634,8 @@ async def update_flow_trigger_route(
             timezone=body.timezone,
             event_config=body.event_config,
             start_data=body.start_data,
+            agent_id=body.agent_id,
+            target=target,
         )
     except (InvalidTriggerConfig, SubscriptionModelNotManualOnly) as exc:
         raise _refused(exc) from exc

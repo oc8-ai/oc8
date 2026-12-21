@@ -44,6 +44,9 @@ export interface FlowTriggerDTO {
   eventType: string | null;
   listeningAgentId: string | null;
   listeningAgentName: string | null;
+  /** A capa's polled event: the login it listens on (one of the two). */
+  eventTargetCredentialId?: string | null;
+  eventTargetOauthConnectionId?: string | null;
   /** A capa's settings, or a finished-event's source and filters. */
   eventConfig: Record<string, TriggerSettingValue>;
   startData: StartDataMapping;
@@ -70,7 +73,8 @@ export interface NewFlowTrigger {
   startData?: StartDataMapping;
 }
 
-/** A change to one (`PATCH /flow-triggers/{id}`); left out keeps it. */
+/** A change to one (`PATCH /flow-triggers/{id}`); left out keeps it. Its
+ *  kind and event never change: another one is another trigger. */
 export interface FlowTriggerChange {
   enabled?: boolean;
   name?: string;
@@ -78,6 +82,17 @@ export interface FlowTriggerChange {
   timezone?: string;
   eventConfig?: Record<string, TriggerSettingValue>;
   startData?: StartDataMapping;
+  /** A capa's event: another of the flow's agents listens. */
+  agentId?: string;
+  /** A capa's polled event: the login its listener is fixed to now. */
+  eventTargetCredentialId?: string;
+  eventTargetOauthConnectionId?: string;
+}
+
+/** A login a polled trigger listens on, named as the API takes it. */
+export interface TriggerLogin {
+  credentialId: string | null;
+  oauthConnectionId: string | null;
 }
 
 export interface TriggerAgent {
@@ -298,10 +313,43 @@ export function useFlowTriggerSourceAgents(enabled: boolean) {
   });
 }
 
-/** What an edit changes: only the fields that differ from the trigger. */
+/** `value` as JSON with its keys sorted: two settings objects compare
+ *  equal whatever order their keys were written in. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)),
+        )
+      : v,
+  );
+}
+
+/** What an edit changes: only the fields that differ from the trigger.
+ *  `eventConfig` is compared with `initialConfig` (what the form started
+ *  from) when given, else with the trigger's; a new `login` is sent only
+ *  when the listener stays, since another listener brings its own. */
 export function editChange(
-  trigger: Pick<FlowTriggerDTO, "name" | "startData" | "cronExpression" | "kind">,
-  edited: { name: string; startData: StartDataMapping; cron: string },
+  trigger: Pick<
+    FlowTriggerDTO,
+    | "name"
+    | "startData"
+    | "cronExpression"
+    | "kind"
+    | "eventConfig"
+    | "listeningAgentId"
+    | "eventTargetCredentialId"
+    | "eventTargetOauthConnectionId"
+  >,
+  edited: {
+    name: string;
+    startData: StartDataMapping;
+    cron: string;
+    eventConfig?: Record<string, TriggerSettingValue>;
+    initialConfig?: Record<string, TriggerSettingValue>;
+    agentId?: string;
+    login?: TriggerLogin | null;
+  },
 ): FlowTriggerChange {
   const change: FlowTriggerChange = {};
   if (edited.name.trim() !== (trigger.name ?? "")) change.name = edited.name.trim();
@@ -309,5 +357,22 @@ export function editChange(
     change.startData = edited.startData;
   if (trigger.kind === "cron" && edited.cron.trim() !== (trigger.cronExpression ?? ""))
     change.cronExpression = edited.cron.trim();
+  if (
+    edited.eventConfig !== undefined &&
+    canonical(edited.eventConfig) !== canonical(edited.initialConfig ?? trigger.eventConfig)
+  )
+    change.eventConfig = edited.eventConfig;
+  const moves = !!edited.agentId && edited.agentId !== (trigger.listeningAgentId ?? "");
+  if (moves) change.agentId = edited.agentId;
+  const login = edited.login;
+  if (
+    !moves &&
+    login &&
+    ((login.credentialId ?? null) !== (trigger.eventTargetCredentialId ?? null) ||
+      (login.oauthConnectionId ?? null) !== (trigger.eventTargetOauthConnectionId ?? null))
+  ) {
+    if (login.credentialId) change.eventTargetCredentialId = login.credentialId;
+    else if (login.oauthConnectionId) change.eventTargetOauthConnectionId = login.oauthConnectionId;
+  }
   return change;
 }

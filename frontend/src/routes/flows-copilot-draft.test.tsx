@@ -493,6 +493,36 @@ describe("a Copilot flow draft in the editor", () => {
     );
   });
 
+  it("still publishes with the Copilot draft after a remount and a restore", async () => {
+    drafts.dt = {
+      id: "dt",
+      spec: newSpec,
+      triggers: [{ index: 0, kind: "cron", name: "Morgens", status: "on_publish" }],
+    };
+    vi.mocked(api.post).mockResolvedValue({
+      id: "v1",
+      flowId: "f9",
+      name: "quote",
+      semver: "1.0.0",
+    });
+    const { NewFlowPage } = await import("./flows.new");
+    const first = render(<NewFlowPage draftId="dt" />, { wrapper });
+    await screen.findByTestId("graph-stage-review");
+    const key = flowDraftKey("t1", "u1", null)!;
+    await waitFor(() => expect(localStorage.getItem(key)).toContain("review"));
+    // A remount after ?draft was dropped: only the kept edit is left.
+    first.unmount();
+    render(<NewFlowPage />, { wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+    await screen.findByTestId("graph-stage-review");
+    const publish = screen.getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    fireEvent.click(publish);
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    const body = vi.mocked(api.post).mock.calls[0][1] as { copilotDraftId?: string };
+    expect(body.copilotDraftId).toBe("dt");
+  });
+
   it("keeps an opened draft when someone else published meanwhile", async () => {
     drafts.d2 = { id: "d2", spec: editSpec, flowId: "f1", baseSemver: "1.0.0" };
     const { EditFlowPage } = await import("./flows.$flowId.edit");

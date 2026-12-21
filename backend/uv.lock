@@ -1696,7 +1696,7 @@ wheels = [
 
 [[package]]
 name = "oc8"
-version = "0.79.0"
+version = "0.79.1"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

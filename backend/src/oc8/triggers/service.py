@@ -774,6 +774,9 @@ class FlowTriggerPlan:
     polled: bool
     agent_id: uuid.UUID | None
     acts_for_creator: bool
+    #: Its settings are not enough to listen with yet (`incomplete_off`):
+    #: `config` is what they come to as far as they go.
+    incomplete: bool = False
 
 
 async def plan_flow_trigger(
@@ -792,11 +795,15 @@ async def plan_flow_trigger(
     acts_for_creator: bool = False,
     jitter_seconds: int = 60,
     listeners: Collection[uuid.UUID] | None = None,
+    incomplete_off: bool = False,
 ) -> FlowTriggerPlan:
     """The kind's own checks of a flow's trigger (`create_flow_trigger`'s),
     raising `InvalidTriggerConfig`. `listeners` are the agents a capa's event
     may listen through; None reads them from the flow's published version.
-    The Copilot passes the agents of the spec it proposes (`copilot.solutions`)."""
+    The Copilot passes the agents of the spec it proposes (`copilot.solutions`).
+    `incomplete_off`: settings not enough to listen with yet are planned as
+    far as they go (`incomplete`), as `create_trigger(incomplete_off=True)`
+    takes them, instead of refused."""
     from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
     from oc8.modelrouter.subscription_guard import spec_agent_ids
     from oc8.models.flow import Flow, FlowVersion
@@ -806,6 +813,7 @@ async def plan_flow_trigger(
     next_run_at = None
     target: LoginTarget | None = None
     polled = False
+    incomplete = False
     if kind == "cron":
         if cron_expression is None:
             raise InvalidTriggerConfig("cron_expression is required for kind='cron'")
@@ -867,9 +875,18 @@ async def plan_flow_trigger(
             polled = spec is not None
             if spec is not None:
                 assert target is not None  # _check_polled_target
-                config = await _event_config(
-                    db, spec, agent_id=agent_id, target=target, given=capa_settings(event_config)
-                )
+                try:
+                    config = await _event_config(
+                        db,
+                        spec,
+                        agent_id=agent_id,
+                        target=target,
+                        given=capa_settings(event_config),
+                    )
+                except IncompleteTriggerSettings as exc:
+                    if not incomplete_off:
+                        raise
+                    config, incomplete = exc.config, True
             elif capa_settings(event_config):
                 raise InvalidTriggerConfig("only a polled event takes settings")
     elif kind != "webhook":
@@ -886,6 +903,7 @@ async def plan_flow_trigger(
         polled=polled,
         agent_id=agent_id,
         acts_for_creator=acts_for_creator and kind == "event" and agent_id is not None,
+        incomplete=incomplete,
     )
 
 
@@ -991,12 +1009,21 @@ async def update_flow_trigger(
     timezone: str | None = None,
     event_config: dict[str, Any] | None = None,
     start_data: dict[str, Any] | None = None,
+    agent_id: uuid.UUID | None = None,
+    target: LoginTarget | None = None,
 ) -> Trigger:
     """Change a flow's trigger: `start_data` replaces its mapping; a
     finished-event's `event_config` is checked again
     (`finished_trigger_refusal`) and listens from now; a capa's settings are
     checked as `update_trigger` checks an agent's. Switching it on goes
-    through `update_trigger`. None keeps each."""
+    through `update_trigger`. None keeps each.
+
+    A capa's event may get another listening agent (`agent_id`), checked as
+    on create (`plan_flow_trigger`), or the login its listener is fixed to
+    now (`target`), checked as `update_trigger` checks an agent's; either
+    listens from a fresh baseline. Its event stays: another event is another
+    trigger. A trigger that stays on must then still be able to start the
+    flow (`flow_trigger_on_refusal`)."""
     from oc8.collab.flow_finished import (
         CORE_SOURCE,
         FINISHED_EVENT_TYPES,
@@ -1006,6 +1033,24 @@ async def update_flow_trigger(
     if trigger.flow_id is None:
         raise ValueError("not a flow's trigger")
     finished = trigger.event_source == CORE_SOURCE and trigger.event_type in FINISHED_EVENT_TYPES
+    moves = agent_id is not None and agent_id != trigger.agent_id
+    if (moves or target is not None) and (
+        finished or trigger.kind != "event" or trigger.agent_id is None
+    ):
+        raise InvalidTriggerConfig("only a capa's event listens through an agent and its login")
+    if moves:
+        assert agent_id is not None
+        await _move_listener(
+            db,
+            trigger,
+            agent_id,
+            event_config=event_config,
+            target=target,
+        )
+        # Its settings were checked for the new listener; its login is the
+        # new listener's.
+        event_config = None
+        target = None
     if start_data is not None:
         trigger.event_config = _start_data_config(dict(trigger.event_config or {}), start_data)
     capa_config: dict[str, Any] | None = None
@@ -1034,7 +1079,7 @@ async def update_flow_trigger(
             raise InvalidTriggerConfig("only an event's trigger takes settings")
     if trigger.kind != "cron" and (cron_expression is not None or timezone):
         raise InvalidTriggerConfig("only a schedule has a cron expression and a zone")
-    return await update_trigger(
+    updated = await update_trigger(
         db,
         trigger,
         enabled=enabled,
@@ -1042,7 +1087,73 @@ async def update_flow_trigger(
         cron_expression=cron_expression,
         timezone=timezone,
         event_config=capa_config,
+        event_target_credential_id=target.id if target and target.kind == "credential" else None,
+        event_target_oauth_connection_id=target.id if target and target.kind == "oauth" else None,
     )
+    if (moves or target is not None) and updated.enabled and enabled is not True:
+        # Still on, and listening otherwise: it must still start the flow
+        # (`update_trigger` judged it when this switched it on).
+        refusal = await flow_trigger_on_refusal(db, updated)
+        if refusal is not None:
+            raise InvalidTriggerConfig(refusal)
+    return updated
+
+
+async def _move_listener(
+    db: AsyncSession,
+    trigger: Trigger,
+    agent_id: uuid.UUID,
+    *,
+    event_config: dict[str, Any] | None,
+    target: LoginTarget | None,
+) -> None:
+    """`agent_id` becomes the flow trigger's listener, checked as creating
+    the trigger checks it (`plan_flow_trigger`: one of the agents the
+    published flow runs, with a login for the capa that the trigger may
+    listen on), with the settings `event_config` or, None, its own. A named
+    `target` must be that login. A polled one listens from a fresh
+    baseline. Settings not enough for the new listener yet move with it as
+    far as they go, and the trigger is switched off until they are complete
+    (`SETTINGS_INCOMPLETE`), as an agent's trigger created with them is."""
+    from oc8.collab.flow_triggers import LISTENER_NOT_IN_FLOW
+    from oc8.events.sources import EVENT_TARGET_CHANGED, reset_cursor
+
+    assert trigger.event_source is not None and trigger.event_type is not None
+    plan = await plan_flow_trigger(
+        db,
+        tenant_id=trigger.tenant_id,
+        flow_id=trigger.flow_id,
+        kind="event",
+        created_by_member_id=trigger.created_by_member_id,
+        event_source=trigger.event_source,
+        event_type=trigger.event_type,
+        agent_id=agent_id,
+        event_config=capa_settings(
+            event_config if event_config is not None else trigger.event_config
+        ),
+        acts_for_creator=trigger.acts_for_creator,
+        incomplete_off=True,
+    )
+    if target is not None and target != plan.target:
+        raise InvalidTriggerConfig(
+            "a polled event listens on the login the agent is fixed to for its tools"
+        )
+    trigger.agent_id = plan.agent_id
+    trigger.acts_for_creator = plan.acts_for_creator
+    trigger.event_target_credential_id = None
+    trigger.event_target_oauth_connection_id = None
+    if plan.target is not None:
+        plan.target.put_on(trigger)
+    trigger.event_config = _with_start_data(plan.config, trigger.event_config)
+    if trigger.last_skip_reason in (EVENT_TARGET_CHANGED, LISTENER_NOT_IN_FLOW):
+        # What it was paused for was the old listener's.
+        trigger.last_skip_reason = None
+    if plan.incomplete:
+        trigger.enabled = False
+        trigger.last_skip_reason = SETTINGS_INCOMPLETE
+    await db.flush()
+    if plan.polled:
+        await reset_cursor(db, trigger)
 
 
 async def rotate_webhook_token(db: AsyncSession, trigger: Trigger) -> str:
