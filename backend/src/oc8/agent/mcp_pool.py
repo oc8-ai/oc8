@@ -222,8 +222,14 @@ class CallTiming:
 MAX_RETRY_AFTER_S = 60.0
 #: Error text that says the far system is limiting us. Only an error's own
 #: text is read -- never a successful result -- and it is never logged.
+#: "429" counts only as a status (next to "status", "HTTP", "error" or "too
+#: many"), and a quota only as a rate quota: "Record 429 does not exist" or
+#: "Storage quota exceeded" is an ordinary tool error, not a throttle.
 _RATE_LIMIT_TEXT = re.compile(
-    r"rate[ -]?limit|too many requests|\b429\b|throttl|quota exceeded|try again later",
+    r"rate[ -]?limit|too many requests|throttl|try again later"
+    r"|\b(?:status|http|error)(?:/\d(?:\.\d)?)?(?:[\s:=#-]*code)?[\s:=#-]*429\b"
+    r"|\b429\b[\s:-]*too many"
+    r"|\brate[ -]?quota",
     re.IGNORECASE,
 )
 _THROTTLE_STATUS = frozenset({429, 503})

@@ -965,6 +965,30 @@ async def test_a_plain_tool_error_is_neither_retried_nor_a_throttle(waits: list[
     assert timing.throttled is False and waits == []
 
 
+@pytest.mark.parametrize(
+    ("text", "throttled"),
+    [
+        ("Record 429 does not exist", False),
+        ("Storage quota exceeded", False),
+        ("Invoice 429 is already paid", False),
+        ("HTTP 429 Too Many Requests", True),
+        ("rate limit exceeded", True),
+        ("status 429", True),
+        ("Error 429: slow down", True),
+        ("HTTP/1.1 429", True),
+        ("429 too many calls", True),
+        ("Rate quota exceeded", True),
+    ],
+)
+async def test_only_a_rate_limit_text_reads_as_a_throttle(text: str, throttled: bool) -> None:
+    """An ordinary tool error that quotes the number 429 or a storage quota
+    is no throttle: the limit stays, a read is not retried, and a write's
+    error is not reworded."""
+    from oc8.agent.mcp_client import McpToolError
+
+    assert (mcp_pool.throttle_signal(McpToolError(text)) is not None) is throttled
+
+
 async def test_what_counts_as_a_read() -> None:
     assert mcp_pool.counts_as_read(account_right="read", call_right="modify", annotations=None)
     assert mcp_pool.counts_as_read(account_right="modify", call_right="read", annotations=None)
