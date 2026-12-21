@@ -271,6 +271,9 @@ export interface Seat {
    *  never folded into a permission string: it never appears in
    *  `callerPermissions`. See `useMayManageAgent` (governance-hooks.ts). */
   agentManage: boolean;
+  /** Manage the flows THIS department owns, and their triggers -- the flow
+   *  twin of `agentManage`, likewise never in `callerPermissions`. */
+  flowManage?: boolean;
   /** What this seat carries beyond its `seatRole`, in THIS department only:
    *  the owner's seat in their personal department lists the run, version,
    *  trigger and skill permissions it holds there; every other seat lists
@@ -2943,6 +2946,10 @@ export interface FlowStageDTO {
   repeat?: FlowStageRepeatDTO | null;
   /** The stage's earlier rounds, oldest first. */
   history?: FlowStageRoundDTO[];
+  /** The stage ran an agent of a department the reader cannot see: only its
+   *  status (and what the spec says of it) is sent, never its result, table,
+   *  error, attempts or earlier rounds. */
+  hidden?: boolean;
 }
 
 /** A stage's repeat rule: on `when` the run goes back to `backTo`, at most
@@ -3010,6 +3017,9 @@ export interface FlowRunDTO {
   rounds?: Record<string, { round: number; maxRounds: number }>;
   /** The flow's saved stage positions (`flow.layout`), by stage id. */
   layout?: FlowLayout | null;
+  /** Whether the reader may cancel this run: the server judges it by the
+   *  run's own version's department, which a later move leaves behind. */
+  mayCancel?: boolean;
 }
 
 /** Saved stage positions by stage id (`flow.layout`); null until saved. */
@@ -3027,6 +3037,13 @@ export interface FlowListDTO {
   versionCount?: number;
   /** Saved stage positions by stage id; null until saved. */
   layout?: FlowLayout | null;
+  /** Whether the reader may manage this flow -- edit and publish it, lay it
+   *  out, archive it, cancel its runs and set up its triggers: `flow:manage`
+   *  tenant-wide, or the flow toggle on a seat in the flow's department. */
+  mayManage?: boolean;
+  /** Whether the reader may set up this flow's triggers: tenant-wide it needs
+   *  `trigger:manage` as well as `flow:manage`; the seat toggle covers both. */
+  mayManageTriggers?: boolean;
 }
 
 export function useFlows() {
@@ -3549,6 +3566,9 @@ export function useTriggerSettingOptions(
   enabled: boolean,
   /** Without an agent (the hire wizard): the login chosen for the capa. */
   login?: TriggerSettingsLogin,
+  /** A flow's trigger: read through the flow (`agentId` is the listening
+   *  agent), for whoever may change the flow's triggers. */
+  flowId?: string,
 ) {
   const path = `trigger-events/${encodeURIComponent(event.source)}/${encodeURIComponent(event.type)}/options/${encodeURIComponent(key)}`;
   const query = new URLSearchParams(
@@ -3562,6 +3582,7 @@ export function useTriggerSettingOptions(
   return useQuery({
     queryKey: [
       "trigger-setting-options",
+      flowId,
       agentId ?? login?.credentialId,
       login?.departmentId,
       event.source,
@@ -3569,7 +3590,13 @@ export function useTriggerSettingOptions(
       key,
     ],
     queryFn: () =>
-      api.get<TriggerSettingOptions>(agentId ? `/agents/${agentId}/${path}` : `/${path}?${query}`),
+      api.get<TriggerSettingOptions>(
+        agentId && flowId
+          ? `/flows/${encodeURIComponent(flowId)}/trigger-listeners/${agentId}/${path}`
+          : agentId
+            ? `/agents/${agentId}/${path}`
+            : `/${path}?${query}`,
+      ),
     enabled: enabled && (!!agentId || !!login),
     staleTime: 60_000,
     retry: false,

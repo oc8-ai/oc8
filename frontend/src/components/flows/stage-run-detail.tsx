@@ -389,7 +389,12 @@ export function StageRunDetail({
   const error = stageFailureText(stage.failure, t, lang) ?? stage.error;
   const runEnded = run.status !== undefined && run.status !== "running";
   const openApproval = onOpenApproval ?? setApprovalOpen;
-  const agentId = stage.kind === "agent" || stage.kind === "for_each" ? stage.agentId : null;
+  // A stage whose agent works in a department the reader cannot see: its
+  // status only -- the server sends nothing it did, and nothing here offers
+  // its run, batch, table or download.
+  const hidden = !!stage.hidden;
+  const agentId =
+    !hidden && (stage.kind === "agent" || stage.kind === "for_each") ? stage.agentId : null;
   const trigger = triggerText(stage, t);
   // A for-each stage's result is its table, shown by ForEach.
   const result = stage.result && stage.kind !== "for_each" ? Object.entries(stage.result) : [];
@@ -429,7 +434,7 @@ export function StageRunDetail({
               )}
             </Chip>
           )}
-          {attempts && <Chip color="var(--muted-foreground)">{attempts}</Chip>}
+          {attempts && !hidden && <Chip color="var(--muted-foreground)">{attempts}</Chip>}
           {agentId && stage.runId && (
             <Link
               to="/agents/$id"
@@ -478,7 +483,12 @@ export function StageRunDetail({
           )}
         </div>
       )}
-      {result.length > 0 && (
+      {hidden && (
+        <p data-testid="stage-hidden" className="mt-1 text-[11px] text-muted-foreground">
+          {t("Result not visible", "Ergebnis nicht sichtbar")}
+        </p>
+      )}
+      {!hidden && result.length > 0 && (
         <table className="mt-2 w-full text-left text-[11px]">
           <tbody>
             {result.map(([key, value]) => (
@@ -490,11 +500,15 @@ export function StageRunDetail({
           </tbody>
         </table>
       )}
-      {stage.kind === "for_each" && <ForEach stage={stage} runId={runId} />}
-      {(stage.kind === "agent" || stage.kind === "for_each") && <Attempts stage={stage} />}
+      {!hidden && stage.kind === "for_each" && <ForEach stage={stage} runId={runId} />}
+      {!hidden && (stage.kind === "agent" || stage.kind === "for_each") && (
+        <Attempts stage={stage} />
+      )}
       {stage.kind === "approval" && <Decision stage={stage} />}
-      {error && <p className="mt-1 text-[11px] text-[color:var(--status-error)]">{error}</p>}
-      <History stage={stage} runEnded={runEnded} />
+      {!hidden && error && (
+        <p className="mt-1 text-[11px] text-[color:var(--status-error)]">{error}</p>
+      )}
+      {!hidden && <History stage={stage} runEnded={runEnded} />}
       {!onOpenApproval && (
         <MyWorkSheet
           open={approvalOpen !== null}

@@ -2,8 +2,9 @@
 
 A finished-event's source agent is named only within the reader's
 `run:view` reach (as saving the trigger judges its creator), a source flow
-only with `flow:view`, and a listening agent only when the reader may see
-the agent. Anything else is None: the reader learns the trigger points
+only when the reader may see it (`may_view_flow`: `flow:view` tenant-wide,
+or a seat in the flow's owning department), and a listening agent only when
+the reader may see the agent. Anything else is None: the reader learns the trigger points
 somewhere, never what is there. Shared by the flow editor's triggers
 (`flow_triggers`) and the Copilot card (`copilot_solutions`)."""
 
@@ -17,7 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.repo import RunReach, run_reach, run_reachable_agent, visible_agent
 from oc8.authz.authority import Authority, tenant_wide_read
-from oc8.authz.permissions import AGENT, FLOW, RUN, VIEW, perm
+from oc8.authz.flow_access import flow_department, may_view_flow
+from oc8.authz.permissions import AGENT, RUN, VIEW, perm
 from oc8.authz.scope import DepartmentScope
 from oc8.copilot.solutions import tenant_row
 from oc8.ids import uuid_or_none
@@ -75,13 +77,13 @@ class TriggerNames:
         return row.name if row is not None else None
 
     async def flow(self, ref: object) -> str | None:
-        """A source flow's name, only with `flow:view` tenant-wide."""
+        """A source flow's name, only when the reader may see the flow."""
         flow_id = uuid_or_none(ref)
-        if (
-            flow_id is None
-            or self.authority is None
-            or perm(FLOW, VIEW) not in self.authority.tenant_wide
-        ):
+        if flow_id is None or self.authority is None or self.scope is None:
             return None
         row = await tenant_row(self.db, m.Flow, flow_id, self.tenant_id)
-        return row.name if row is not None else None
+        if row is None or not may_view_flow(
+            self.authority, self.scope, await flow_department(self.db, row)
+        ):
+            return None
+        return row.name

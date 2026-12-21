@@ -79,7 +79,8 @@ function serve(permissions: string[], me: Record<string, unknown> = {}) {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path === "/governance") return { callerPermissions: permissions };
     if (path === "/me") return me;
-    if (path === "/flows") return [flow];
+    // As the server answers: the flow says whether its reader manages it.
+    if (path === "/flows") return [{ ...flow, mayManage: permissions.includes("flow:manage") }];
     if (path === "/flow-runs") return [];
     if (path.startsWith("/departments?"))
       return {
@@ -157,6 +158,66 @@ describe("flow editor routes", () => {
     expect(await screen.findByText("offer")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "New flow" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Edit offer" })).toBeNull();
+  });
+
+  it("gives a flow seat holder New flow, and Edit only on their department's flows", async () => {
+    // No tenant-wide flow right; the seat in Sales has the flow toggle.
+    const seat = {
+      departmentId: "d-sales",
+      departmentName: "Sales",
+      seatRole: "dept_viewer",
+      agentManage: false,
+      flowManage: true,
+    };
+    const theirs = { ...flow, id: "f2", name: "intake", mayManage: false };
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/governance") return { callerPermissions: [], seats: [seat] };
+      if (path === "/me") return {};
+      if (path === "/flows") return [{ ...flow, mayManage: true }, theirs];
+      if (path === "/flow-runs") return [];
+      if (path.startsWith("/departments?"))
+        return {
+          items: [
+            { id: "d-finance", name: "Finance" },
+            { id: "d-sales", name: "Sales" },
+          ],
+          totalCount: 2,
+        };
+      if (path.startsWith("/agents?")) return { items: [], totalCount: 0 };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows.index");
+    const { unmount } = render(<FlowsPage />, { wrapper });
+    expect(await screen.findByRole("link", { name: "New flow" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Edit offer" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Edit intake" })).toBeNull();
+    unmount();
+
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    const other = render(<EditFlowPage flowId="f2" />, { wrapper });
+    expect(await screen.findByText("No access")).toBeTruthy();
+    other.unmount();
+
+    // A new flow may be owned only by a department where they manage flows.
+    const { NewFlowPage } = await import("./flows.new");
+    render(<NewFlowPage />, { wrapper });
+    const from = (await screen.findByLabelText("From department")) as HTMLSelectElement;
+    await waitFor(() => expect([...from.options].map((o) => o.value)).toEqual(["", "d-sales"]));
+  });
+
+  it("keeps the editor from a flow its reader may not manage", async () => {
+    // The flow's own answer decides, whatever the tenant-wide list says.
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/governance") return { callerPermissions: ["flow:view", "flow:manage"] };
+      if (path === "/flows") return [{ ...flow, mayManage: false }];
+      if (path.startsWith("/departments?")) return { items: [], totalCount: 0 };
+      if (path.startsWith("/agents?")) return { items: [], totalCount: 0 };
+      return {};
+    });
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" />, { wrapper });
+    expect(await screen.findByText("No access")).toBeTruthy();
+    expect(screen.queryByTestId("flow-editor-canvas")).toBeNull();
   });
 
   it("asks before leaving the editor with unpublished changes", async () => {

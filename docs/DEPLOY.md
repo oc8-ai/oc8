@@ -1058,6 +1058,31 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.79.0:** flows now follow departments. **Migration 0183**
+  adds `org_member_department.flow_manage` (boolean, default off: the new
+  **Manage flows** seat switch) and `flow_version.department_id` (the flow's
+  owning department, an FK with `ON DELETE SET NULL`), which it backfills
+  from each spec's **From department** (`spec.trigger.from_department_id`,
+  set in the editor's flow panel) when that is a live, non-personal
+  department of the same tenant; any other flow stays tenant-wide only. It is
+  re-runnable and sets a lock timeout. **Behaviour changes:** existing seats
+  now see their department's flows and runs (before, flows were tenant-wide);
+  custom roles holding `flow:view` no longer see flows tenant-wide (the
+  permission is no longer offered to custom roles); managing flows needs the
+  seat switch or a tenant-wide `flow:manage`, so grant the switch where
+  members publish today; non-member (plugin) tokens get 403 on the flow
+  routes, except `POST /flow-versions/{id}/start`, which still admits a
+  non-member token holding `run:start` and tenant-wide `flow:view`;
+  `run:start` callers get 404 when they start a version owned by a
+  department they cannot see; the Copilot's flow draft
+  (`GET /copilot/flow-drafts/{id}`) needs management rights in the draft's
+  department and, for an edit, in the department owning the flow now; the
+  flows of an archived department become tenant-wide only (no seat counts
+  in an archived department); a trigger whose creator no longer manages
+  its flow is paused (`creator_flow_rights_lost`) on its next fire or as
+  soon as the right is removed. Stages of agents a viewer cannot see show
+  "Result not visible".
+  Helm chart 0.29.0, `appVersion` 0.79.0.
 - **Upgrading to 0.78.0:** the Copilot is now called **Oscar** and is
   always shown as the octopus. The web page moved from `/copilot` to
   `/oscar`; old links and installed apps redirect. **Migration 0182**

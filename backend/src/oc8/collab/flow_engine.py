@@ -18,6 +18,7 @@ from oc8.collab.contracts import apply_payload_map
 from oc8.collab.flow_context import (
     HISTORY_KEY,
     REPEAT_KEY,
+    STARTER_TOKEN_ROLE_KEY,
     read_path,
     replace_stage,
     round_of,
@@ -231,9 +232,12 @@ def _ending_stage(run: m.FlowRun, spec: FlowSpec | None) -> str | None:
     return None
 
 
-def _finished_reason(run: m.FlowRun, spec: FlowSpec | None) -> tuple[str, str] | None:
+def _finished_reason(
+    run: m.FlowRun, spec: FlowSpec | None, *, show_error: bool = True
+) -> tuple[str, str] | None:
     """`(en, de)`: why the run ended failed or rejected, naming the stage;
-    None for any other status."""
+    None for any other status. The failed stage's error only with
+    `show_error` (the reader may see that stage's agent's work)."""
     if run.status not in ("failed", "rejected"):
         return None
     stage_id = _ending_stage(run, spec)
@@ -246,12 +250,51 @@ def _finished_reason(run: m.FlowRun, spec: FlowSpec | None) -> tuple[str, str] |
             f"Stage '{stage_id}' was rejected.",
             f"Die Stufe '{stage_id}' wurde abgelehnt.",
         )
-    error = stage_state(run, stage_id).get("error")
+    error = stage_state(run, stage_id).get("error") if show_error else None
     detail = f": {error}" if error else "."
     return (
         f"Stage '{stage_id}' failed{detail}",
         f"Die Stufe '{stage_id}' ist fehlgeschlagen{detail}",
     )
+
+
+async def _starter_sees_stage_work(
+    db: AsyncSession, run: m.FlowRun, spec: FlowSpec | None, stage_id: str
+) -> bool:
+    """May the run's starter see what `stage_id`'s agent did -- its error
+    included? The run DTO's rule (`agents_whose_work_is_visible`), held with
+    the starter's authority and the token role the start captured. A stage
+    that runs no agent says nothing more than its own outcome."""
+    from oc8.agents.repo import agents_whose_work_is_visible
+    from oc8.authz.authority import authority_for_member, tenant_wide_read
+    from oc8.authz.permissions import AGENT, VIEW, perm
+    from oc8.authz.scope import scope_for_member
+
+    stage = next((s for s in spec.stages if s.id == stage_id), None) if spec else None
+    kind = stage.kind if stage is not None else stage_state(run, stage_id).get("kind")
+    if kind not in ("agent", "for_each"):
+        return True
+    member = await db.get(m.OrgMember, run.started_by) if run.started_by else None
+    if member is None:
+        return False
+    role = (run.context or {}).get(STARTER_TOKEN_ROLE_KEY)
+    token_role = role if isinstance(role, str) else None
+    authority = await authority_for_member(db, member, token_role=token_role)
+    tenant_wide = tenant_wide_read(authority, perm(AGENT, VIEW))
+    body = (stage.agent or stage.for_each) if stage is not None else None
+    if body is None:
+        # No spec to name the agent: the run DTO shows such a stage only to
+        # a tenant-wide `agent:view` holder.
+        return tenant_wide
+    scope = await scope_for_member(db, member, token_role=token_role)
+    visible = await agents_whose_work_is_visible(
+        db,
+        viewable=scope.viewable,
+        tenant_wide=tenant_wide,
+        member_id=member.id,
+        agent_ids=[body.agent_id],
+    )
+    return body.agent_id in visible
 
 
 async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | None) -> None:
@@ -274,7 +317,9 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
         "failed": ("failed", "fehlgeschlagen"),
         "rejected": ("rejected", "abgelehnt"),
     }[run.status]
-    reason = _finished_reason(run, spec) or (
+    ending = _ending_stage(run, spec) if run.status == "failed" else None
+    show_error = ending is None or await _starter_sees_stage_work(db, run, spec, ending)
+    reason = _finished_reason(run, spec, show_error=show_error) or (
         "Every stage has finished.",
         "Alle Stufen sind fertig.",
     )

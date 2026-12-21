@@ -222,6 +222,45 @@ async def visible_agent(
     return None
 
 
+async def agents_whose_work_is_visible(
+    db: AsyncSession,
+    *,
+    viewable: Collection[uuid.UUID],
+    tenant_wide: bool,
+    member_id: uuid.UUID | None,
+    agent_ids: Collection[uuid.UUID],
+) -> frozenset[uuid.UUID]:
+    """Of `agent_ids`, the agents whose WORK this caller may read -- what a
+    flow run's agent stage produced: its result, its table, its errors. One
+    query however many agents.
+
+    `visible_agent`'s rule as a batch, with the content term for a personal
+    department: only its owner (`departments.repo.is_private_to`), never a
+    tenant-wide reader or a `department:manage` holder, who may see such an
+    agent's metadata and nothing it did. Otherwise an agent in one of the
+    caller's `viewable` departments, or any agent under tenant-wide
+    `agent:view` (`tenant_wide`, resolved by the caller with
+    `tenant_wide_read`). An agent id with no row is visible to nobody: it
+    may have been a personal agent, and only its row could say so."""
+    if not agent_ids:
+        return frozenset()
+    rows = await db.execute(
+        select(Agent.id, Agent.department_id, Department.kind, Department.owner_member_id)
+        .join(Department, Department.id == Agent.department_id, isouter=True)
+        .where(Agent.id.in_(set(agent_ids)))
+    )
+    seen: set[uuid.UUID] = set()
+    for agent_id, department_id, kind, owner_member_id in rows:
+        if kind == DEPARTMENT_KIND_PERSONAL:
+            # Personal content is its owner's alone: not even an org admin.
+            visible = member_id is not None and owner_member_id == member_id
+        else:
+            visible = tenant_wide or department_id in viewable
+        if visible:
+            seen.add(agent_id)
+    return frozenset(seen)
+
+
 # ------------------------------------------------------------ agent templates
 
 

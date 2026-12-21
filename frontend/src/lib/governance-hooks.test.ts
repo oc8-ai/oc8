@@ -24,7 +24,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import React from "react";
 
-import { useMayManageAgent } from "./governance-hooks";
+import { useFlowReach, useMayManageAgent } from "./governance-hooks";
 import type { Governance } from "./governance-hooks";
 import type { Seat } from "./hooks";
 
@@ -118,5 +118,49 @@ describe("useMayManageAgent", () => {
 
     expect(result.current("11111111-1111-1111-1111-111111111111")).toBe(false);
     expect(result.current(null)).toBe(false);
+  });
+});
+
+describe("useFlowReach", () => {
+  const sales = "22222222-2222-2222-2222-222222222222";
+  const seat = (departmentId: string, flowManage: boolean): Seat => ({
+    departmentId,
+    departmentName: departmentId,
+    seatRole: "dept_viewer",
+    agentManage: false,
+    flowManage,
+  });
+  const reach = (governance: Governance | undefined) =>
+    renderHook(() => useFlowReach(), { wrapper: wrapperFor(governance) }).result.current;
+
+  it("lets a tenant-wide flow:manage holder manage everywhere", () => {
+    const got = reach(governanceWith({ callerPermissions: ["flow:view", "flow:manage"] }));
+    expect(got).toEqual({ viewsAnywhere: true, managesAnywhere: true, manageDepartments: null });
+  });
+
+  it("lets a flow toggle manage in its department only, and any seat view", () => {
+    const engineering = "33333333-3333-3333-3333-333333333333";
+    const got = reach(governanceWith({ seats: [seat(sales, true), seat(engineering, false)] }));
+    expect(got.viewsAnywhere).toBe(true);
+    expect(got.managesAnywhere).toBe(true);
+    expect([...(got.manageDepartments ?? [])]).toEqual([sales]);
+  });
+
+  it("gives a seat without the toggle sight but no management", () => {
+    const got = reach(governanceWith({ seats: [seat(sales, false)] }));
+    expect(got.viewsAnywhere).toBe(true);
+    expect(got.managesAnywhere).toBe(false);
+    expect(got.manageDepartments?.size).toBe(0);
+  });
+
+  it("gives nothing to someone with neither a right nor a seat", () => {
+    const got = reach(governanceWith({}));
+    expect(got.viewsAnywhere).toBe(false);
+    expect(got.managesAnywhere).toBe(false);
+  });
+
+  it("fails closed while governance is unknown, narrowing no owner list", () => {
+    const got = reach(undefined);
+    expect(got).toEqual({ viewsAnywhere: false, managesAnywhere: false, manageDepartments: null });
   });
 });

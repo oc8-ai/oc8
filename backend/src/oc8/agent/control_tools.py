@@ -1526,13 +1526,19 @@ CHECK_FLOW = NeutralTool(
     description=(
         "Dry-run a flow spec exactly as publishing would judge it, for this "
         "person: shape, graph, conditions, approval departments, agents they may "
-        "start, handoff types. Returns every issue, or none. Call it before "
-        "propose_solution and fix what it reports. Changes nothing."
+        "start, handoff types, and whether they may manage flows in the "
+        "flow's department (and, for an edit, the one owning it now). Returns "
+        "every issue, or none. Call it before propose_solution and fix what it "
+        "reports. Changes nothing."
     ),
     parameters={
         "type": "object",
         "properties": {
             "spec": {"type": "object", "description": _FLOW_SPEC_FIELD},
+            "flowId": {
+                "type": "string",
+                "description": "The existing flow this spec changes, if it is an edit.",
+            },
             "newAgents": {
                 "type": "object",
                 "additionalProperties": {"type": "string"},

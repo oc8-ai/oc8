@@ -649,11 +649,11 @@ describe("Stage inspector: repeats", () => {
 });
 
 describe("Stage inspector: handoff types", () => {
-  /** The caller may read handoff types, and these are registered. */
+  /** The caller may read handoff types and manage flows (owner choice), and these are registered. */
   function registered(names: string[]) {
     const base = vi.mocked(api.get).getMockImplementation()!;
     vi.mocked(api.get).mockImplementation(async (path: string) => {
-      if (path === "/governance") return { callerPermissions: ["handoff:view"] };
+      if (path === "/governance") return { callerPermissions: ["handoff:view", "flow:manage"] };
       if (path === "/handoff-types")
         return names.map((name, i) => ({ id: `ht${i}`, name, classification: "internal" }));
       return base(path);

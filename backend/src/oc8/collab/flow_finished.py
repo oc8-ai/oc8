@@ -25,7 +25,7 @@ Two core events a flow's trigger may listen on (`kind='event'`,
 
 A flow never listens on itself: refused on save, and skipped at fire time.
 The trigger's creator must be able to read the runs it listens on
-(`creator_sees_source`: run reach on the agent, `flow:view` tenant-wide for
+(`creator_sees_source`: run reach on the agent, `may_view_flow` for
 flows): refused on save, and checked again at every fire, where a creator
 who lost it pauses the trigger (`flow_triggers.SOURCE_NOT_VISIBLE`). A chat
 turn's run never fires: it is its member's own conversation.
@@ -95,6 +95,7 @@ from oc8.collab.flow_triggers import (
     START_DATA_KEY,
     Skip,
     pause_trigger,
+    skip_fire,
     start_flow_from_trigger,
 )
 from oc8.ids import uuid_or_none
@@ -183,6 +184,10 @@ def finished_config_refusal(
     return condition_form_refusal(condition.strip())
 
 
+#: A source flow that is missing, archived, or one the creator may not see.
+_NO_SUCH_FLOW: Final = "the flow does not exist or you may not see its runs"
+
+
 async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str | None:
     """`finished_config_refusal`, and the agent or flow it listens on is a
     live one of this organisation. None for a trigger on any other event."""
@@ -199,15 +204,33 @@ async def finished_trigger_refusal(db: AsyncSession, trigger: m.Trigger) -> str 
     else:
         flow = await db.get(m.Flow, uuid_or_none(config[SOURCE_FLOW_KEY]))
         if flow is None or flow.tenant_id != trigger.tenant_id or flow.archived_at is not None:
-            return "the flow does not exist"
+            return _NO_SUCH_FLOW
     creator = await _live_creator(db, trigger)
     if creator is None:
         return "the trigger needs the member who sets it up"
     if not await creator_sees_source(db, trigger, creator):
         if trigger.event_type == AGENT_RUN_FINISHED:
             return "you may not see the runs of that agent"
-        return "you may not see the runs of other flows"
+        # The same words as a missing flow: never tell that one exists in a
+        # department the creator may not see.
+        return _NO_SUCH_FLOW
     return None
+
+
+async def creator_sees_run(
+    db: AsyncSession, member: m.OrgMember, department_id: uuid.UUID | None
+) -> bool:
+    """Whether `member` may read a flow run owned by `department_id` -- its
+    own version's -- as `GET /flow-runs/{id}` judges it (`may_view_flow`).
+    `creator_sees_source` judges the flow as it is now; after a move an
+    older run still belongs to the department it ran for."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.flow_access import may_view_flow
+    from oc8.authz.scope import scope_for_member
+
+    authority = await authority_for_member(db, member)
+    scope = await scope_for_member(db, member)
+    return may_view_flow(authority, scope, department_id)
 
 
 async def _live_creator(db: AsyncSession, trigger: m.Trigger) -> m.OrgMember | None:
@@ -222,13 +245,15 @@ async def _live_creator(db: AsyncSession, trigger: m.Trigger) -> m.OrgMember | N
 async def creator_sees_source(db: AsyncSession, trigger: m.Trigger, member: m.OrgMember) -> bool:
     """Whether `member` may read the runs the trigger listens on, as the
     run doors judge it: an agent's runs by run reach (`GET /runs/{id}`,
-    `chat.reach.member_reaches_agent_runs`), another flow's by `flow:view`
-    held tenant-wide (`GET /flows`, its runs). The event hands the started
+    `chat.reach.member_reaches_agent_runs`), another flow's by `may_view_flow`
+    (`GET /flows`, its runs: `flow:view` tenant-wide, or a seat in the
+    flow's owning department). The event hands the started
     flow what those runs say, so nobody reads through a trigger what they
     could not open. The member's stored role only: no token stands behind a
     fire."""
     from oc8.authz.authority import authority_for_member
-    from oc8.authz.permissions import FLOW, VIEW, perm
+    from oc8.authz.flow_access import flow_department, may_view_flow
+    from oc8.authz.scope import scope_for_member
     from oc8.chat.reach import member_reaches_agent_runs
 
     config = trigger.event_config or {}
@@ -237,8 +262,12 @@ async def creator_sees_source(db: AsyncSession, trigger: m.Trigger, member: m.Or
         if agent is None or agent.tenant_id != trigger.tenant_id:
             return False
         return await member_reaches_agent_runs(db, member=member, agent=agent)
+    flow = await db.get(m.Flow, uuid_or_none(config.get(SOURCE_FLOW_KEY)))
+    if flow is None or flow.tenant_id != trigger.tenant_id:
+        return False
     authority = await authority_for_member(db, member)
-    return perm(FLOW, VIEW) in authority.tenant_wide
+    scope = await scope_for_member(db, member)
+    return may_view_flow(authority, scope, await flow_department(db, flow))
 
 
 # ------------------------------------------------------------------ endings
@@ -264,6 +293,9 @@ class Finished:
     depth: int
     #: A flow run's final context, for `condition`.
     context: Mapping[str, Any] | None = None
+    #: A flow run's owning department: its OWN version's, which after a move
+    #: is not the flow's current one (`creator_sees_run`).
+    run_department_id: uuid.UUID | None = None
 
     def key(self, trigger_id: uuid.UUID) -> str:
         prefix = "agent_run" if self.event_type == AGENT_RUN_FINISHED else "flow_run"
@@ -351,14 +383,14 @@ async def flow_run_finished(db: AsyncSession, run: m.FlowRun) -> Finished | None
         return None
     row = (
         await db.execute(
-            select(m.Flow.id, m.Flow.name)
+            select(m.Flow.id, m.Flow.name, m.FlowVersion.department_id)
             .join(m.FlowVersion, m.FlowVersion.flow_id == m.Flow.id)
             .where(m.FlowVersion.id == run.flow_version_id)
         )
     ).first()
     if row is None:
         return None
-    flow_id, flow_name = row
+    flow_id, flow_name, run_department_id = row
     ctx = run.context or {}
     stages = ctx.get("stages")
     summary = {
@@ -390,6 +422,7 @@ async def flow_run_finished(db: AsyncSession, run: m.FlowRun) -> Finished | None
         payload=payload,
         depth=_depth(ctx),
         context=ctx,
+        run_department_id=run_department_id,
     )
 
 
@@ -515,6 +548,16 @@ async def fire_finished(
         # Lost since saving. (No creator, or one with a token's role only:
         # the start refuses and pauses for that reason itself.)
         started = await pause_trigger(db, trigger, SOURCE_NOT_VISIBLE, creator)
+    elif (
+        finished.event_type == FLOW_RUN_FINISHED
+        and creator is not None
+        and creator.role_id is not None
+        and not await creator_sees_run(db, creator, finished.run_department_id)
+    ):
+        # A run of a version owned by a department the creator cannot see
+        # (the flow moved since): this ending only. The trigger stays on --
+        # it still stands for runs of the flow as it is now.
+        started = await skip_fire(db, trigger, SOURCE_NOT_VISIBLE)
     else:
         started = await start_flow_from_trigger(db, trigger, finished.payload, key, finished.depth)
     if isinstance(started, Skip) and started.reason != DUPLICATE:

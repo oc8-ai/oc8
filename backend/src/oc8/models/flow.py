@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    ForeignKey,
     Index,
     LargeBinary,
     Text,
@@ -45,6 +46,18 @@ class FlowVersion(Base, PkMixin, TenantMixin, TimestampMixin):
     semver: Mapped[str] = mapped_column(Text, nullable=False)
     spec: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     artifact_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    #: The owning department: `spec.trigger.from_department_id` when it names a
+    #: live, non-personal department of this tenant, set once at insert (publish
+    #: validates it; `oc8.authz.flow_access.flow_department` reads it) and
+    #: never moved -- a version
+    #: is immutable. NULL means no usable owner: only tenant-wide holders may
+    #: see or manage it. A flow's owner is its CURRENT version's; a run's is
+    #: its own version's.
+    department_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("department.id", ondelete="SET NULL", name="fk_flow_version_department_id"),
+        index=True,
+    )
 
     __table_args__ = (UniqueConstraint("flow_id", "semver", name="uq_flow_version"),)
 

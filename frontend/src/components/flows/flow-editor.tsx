@@ -31,7 +31,7 @@ import { useFlowEditor, type EditorDraft } from "@/components/flows/use-flow-edi
 import { useFlowPublish, type PublishedBase } from "@/components/flows/use-flow-publish";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { triggerStartData, useFlowTriggers, type FlowTriggerDTO } from "@/lib/flow-triggers";
-import { useMay } from "@/lib/governance-hooks";
+import { useFlowReach, useMay } from "@/lib/governance-hooks";
 import {
   useDepartments,
   useFlows,
@@ -232,6 +232,21 @@ export function FlowEditor({
   const departments = useMemo(() => departmentsPage?.items ?? [], [departmentsPage]);
   const { data: flows } = useFlows();
   const takenIds = useMemo(() => new Set((flows ?? []).map((f) => f.name)), [flows]);
+  // Who reaches the editor manages this flow (or, for a new one, flows
+  // somewhere: the page's gate); its triggers come with that.
+  const mayManageTriggers = flowId
+    ? !!flows?.find((f) => f.id === flowId)?.mayManageTriggers
+    : true;
+  // The flow's owner may only be a department where the reader manages
+  // flows (all of them for a tenant-wide manager), as publishing asks.
+  const { manageDepartments } = useFlowReach();
+  const ownerDepartments = useMemo(
+    () =>
+      manageDepartments === null
+        ? departments
+        : departments.filter((d) => manageDepartments.has(d.id)),
+    [departments, manageDepartments],
+  );
   const [initialBase] = useState<PublishedBase>(() => ({
     semver,
     versionCount,
@@ -262,7 +277,8 @@ export function FlowEditor({
   // What starts the flow besides a person: the canvas counts them, and the
   // start fields and event paths they set are data a stage may read.
   const published = !!flowId && !!pub.base.semver;
-  const { data: triggerRows } = useFlowTriggers(flowId, published && may("flow:view"));
+  // Read by whoever sees the flow, which its manager does.
+  const { data: triggerRows } = useFlowTriggers(flowId, published);
   const triggers = Array.isArray(triggerRows) ? triggerRows : NO_TRIGGERS;
   const triggerData = useMemo(() => triggerStartData(triggers), [triggers]);
   useEffect(() => onDirtyChange?.(pub.dirty), [pub.dirty, onDirtyChange]);
@@ -564,7 +580,8 @@ export function FlowEditor({
                 published={published}
                 fromDepartmentId={draft.fromDepartmentId}
                 isNew={!flowId}
-                departments={departments}
+                departments={ownerDepartments}
+                mayManageTriggers={mayManageTriggers}
                 takenIds={takenIds}
                 publishing={pub.publishing}
                 blocked={problems.length}

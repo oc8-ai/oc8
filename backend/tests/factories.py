@@ -46,3 +46,16 @@ async def _make_agent(app_session: AppSessionFactory, **overrides: Any) -> m.Age
 
         await publish_version(db, agent, origin="system")
     return agent
+
+
+async def flow_owner_department(app_session: AppSessionFactory, tenant_id: uuid.UUID) -> uuid.UUID:
+    """A live department a flow spec may name as its owner
+    (`trigger.from_department_id`), which publishing now requires. One per
+    tenant, deterministic, so shared tenants without per-test rollback (ACME)
+    reuse it."""
+    department_id = uuid.uuid5(tenant_id, "tests/flow-owner")
+    async with app_session(tenant_id) as db:
+        if await db.get(m.Department, department_id) is None:
+            db.add(m.Department(id=department_id, tenant_id=tenant_id, name="Flow owner"))
+            await db.flush()
+    return department_id

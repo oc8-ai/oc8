@@ -14,6 +14,7 @@ from oc8.collab.handoff import create_handoff_type
 from oc8.constants import ACME_TENANT_ID
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
+from tests.factories import flow_owner_department
 
 pytestmark = pytest.mark.asyncio
 
@@ -45,7 +46,7 @@ async def test_publish_start_and_advance_on_handoff_complete(
     app_session: AppSessionFactory,
 ) -> None:
     tenant = uuid.UUID(str(ACME_TENANT_ID))
-    from_dept, to_dept = uuid.uuid4(), uuid.uuid4()
+    from_dept, to_dept = await flow_owner_department(app_session, tenant), uuid.uuid4()
     async with app_session(tenant) as db:
         for name in ("flowhttp.kickoff", "flowhttp.build"):
             await create_handoff_type(
@@ -111,7 +112,7 @@ async def test_publish_refuses_a_malformed_condition() -> None:
 
 async def test_run_stages_carry_their_title(app_session: AppSessionFactory) -> None:
     tenant = uuid.UUID(str(ACME_TENANT_ID))
-    from_dept, to_dept = uuid.uuid4(), uuid.uuid4()
+    from_dept, to_dept = await flow_owner_department(app_session, tenant), uuid.uuid4()
     flow_id = f"flow-title-{uuid.uuid4().hex[:6]}"
     stages: list[dict[str, Any]] = _spec(from_dept, to_dept)["stages"]  # type: ignore[assignment]
     async with app_session(tenant) as db:

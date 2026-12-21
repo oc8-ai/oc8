@@ -22,6 +22,11 @@ roles.
 
 This is **governance setup**, not the live approval inbox ([My work](my-work.md)).
 
+Flows are not governed by a role grant you can hand out: `flow:view` is no
+longer offered to custom roles. Who sees and manages a flow follows the
+department seat and its **Manage flows** switch (see [Users](users.md) and
+[Flows](flows.md#who-sees-and-manages-flows)).
+
 ## What you do here
 
 1. Check **Your access** if something is blocked.

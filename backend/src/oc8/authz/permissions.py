@@ -370,7 +370,6 @@ DELEGATABLE_PERMISSIONS: Final[frozenset[str]] = frozenset(
         perm(MODEL, VIEW),
         perm(SKILL, VIEW),
         perm(TRIGGER, VIEW),
-        perm(FLOW, VIEW),
         perm(CONTRACT, VIEW),
         perm(CHANNEL, VIEW),
         perm(PLUGIN, VIEW),
@@ -428,6 +427,11 @@ NOT_YET_DELEGATABLE: Final[dict[str, str]] = {
     perm(INTEGRATION, VIEW): (
         "api/v1/mcp.py returns server_url, command AND args -- a reachability map "
         "of the customer's systems plus the exact argv to clone one"
+    ),
+    # Moved here from `DELEGATABLE_PERMISSIONS` with department-owned flows: a
+    # stored grant goes inert at resolve time (`authz.authority`), no backfill.
+    perm(FLOW, VIEW): (
+        "a flow's sight comes from a seat in its department; a tenant-defined role cannot narrow it"
     ),
 }
 

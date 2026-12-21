@@ -93,7 +93,7 @@ async def _flow(
     and published; (flow id, creator id)."""
     stage_agent = await _make_agent(app_session, tenant_id=tenant, status="idle")
     async with app_session(tenant) as db:
-        member = await _starter(db, stage_agent)
+        member = await _starter(db, stage_agent, flow_manage=True)
         stages = [_agent_stage("rate", stage_agent.id)]
         if listener is not None:
             from oc8.agents.versioning import publish_version
@@ -113,6 +113,7 @@ async def _flow(
             semver="1.0.0",
             spec=_spec(stage_agent.department_id, *stages),
             artifact_hash=b"\x00" * 32,
+            department_id=stage_agent.department_id,
         )
         db.add(version)
         await db.flush()

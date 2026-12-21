@@ -49,11 +49,12 @@ async def _setup(
     start_data: dict[str, Any] | None = None,
     published: bool = True,
 ) -> tuple[m.Agent, m.OrgMember, m.Flow, m.Trigger]:
-    """A published agent, a member who may start it, a flow whose one stage
-    runs it, and a schedule on the flow the member created."""
+    """A published agent, a member who may start it, a flow of the agent's
+    department whose one stage runs it, and a schedule on the flow the member
+    created, who manages that department's flows."""
     agent = await _make_agent(app_session, status="idle")
     async with app_session(agent.tenant_id) as db:
-        member = await _starter(db, agent)
+        member = await _starter(db, agent, flow_manage=True)
         flow = m.Flow(tenant_id=agent.tenant_id, name=f"Deals {uuid.uuid4().hex[:6]}")
         db.add(flow)
         await db.flush()
@@ -64,6 +65,7 @@ async def _setup(
                 semver="1.0.0",
                 spec=_spec(agent.department_id, _agent_stage("rate", agent.id)),
                 artifact_hash=b"\x00" * 32,
+                department_id=agent.department_id,
             )
             db.add(version)
             await db.flush()
@@ -565,6 +567,7 @@ async def _two_stage_setup(
                 {**_agent_stage("check", other.id), "after": "rate.completed"},
             ),
             artifact_hash=b"\x01" * 32,
+            department_id=agent.department_id,
         )
         db.add(version)
         await db.flush()

@@ -31,6 +31,7 @@ import {
   skipReasonLabel,
   useCreateFlowTrigger,
   useDeleteFlowTrigger,
+  useFlowTriggerEvents,
   useFlowTriggerListeners,
   useFlowTriggers,
   useFlowTriggerSourceAgents,
@@ -42,8 +43,7 @@ import {
   type NewFlowTrigger,
   type StartDataMapping,
 } from "@/lib/flow-triggers";
-import { useMay } from "@/lib/governance-hooks";
-import { useFlows, useTriggerEvents, type TriggerEventDTO } from "@/lib/hooks";
+import { useFlows, type TriggerEventDTO } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useOrgTimezone } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
@@ -69,11 +69,21 @@ function useWhen() {
 }
 
 /** `flowId` is the flow's; `published` whether it has a published version.
- *  Without both, nothing can start it yet. */
-export function FlowStarts({ flowId, published }: { flowId: string | null; published: boolean }) {
+ *  Without both, nothing can start it yet. `mayManage`: `mayManageTriggers`:
+ *  the reader may set up the flow's triggers (`FlowListDTO.mayManageTriggers`):
+ *  the flow toggle in its department, or `flow:manage` and `trigger:manage`
+ *  tenant-wide. */
+export function FlowStarts({
+  flowId,
+  published,
+  mayManageTriggers = false,
+}: {
+  flowId: string | null;
+  published: boolean;
+  mayManageTriggers?: boolean;
+}) {
   const t = useT();
-  const may = useMay();
-  const canWrite = may("trigger:manage") && may("flow:manage");
+  const canWrite = mayManageTriggers;
   const live = !!flowId && published;
   const { data: triggers } = useFlowTriggers(flowId, live);
   const [adding, setAdding] = useState(false);
@@ -702,7 +712,7 @@ function Select({
 function CapaEventForm({ flowId, common, pending, onAdd }: FormProps & { flowId: string }) {
   const t = useT();
   const eventLabel = useEventLabel();
-  const { data: events } = useTriggerEvents();
+  const { data: events } = useFlowTriggerEvents(flowId);
   const capaEvents = useMemo(
     () => (events ?? []).filter((e) => e.source !== CORE_SOURCE && !e.flowOnly),
     [events],
@@ -760,6 +770,7 @@ function CapaEventForm({ flowId, common, pending, onAdd }: FormProps & { flowId:
           </span>
           <TriggerSettingsForm
             agentId={listener.id}
+            flowId={flowId}
             event={event}
             settings={shown}
             onChange={setSettings}

@@ -75,6 +75,15 @@ def _guards(dependant: Any, seen: set[int] | None = None) -> list[tuple[str, str
                     # "?" for every one of these six routes and the pinned
                     # table below would have nothing to compare against.
                     found.append(("agent_write", name))
+                elif "require_flow_write" in name:
+                    # Its flow twin, for the same reason: `flow:manage` is
+                    # never a seat permission (decision C), so the gate closes
+                    # over no permission string; `_FLOW_WRITE_ROUTES` pins it.
+                    found.append(("flow_write", name))
+                elif "require_flow_read" in name:
+                    # Its read twin: a seat sees its departments' flows by
+                    # the seat itself, not a seat permission string.
+                    found.append(("flow_read", name))
                 elif "require_role" in name:
                     found.append(("role", name))
                 elif "require_scope" in name:
@@ -136,7 +145,8 @@ def test_every_route_is_governed() -> None:
     ungoverned = [
         f"{'/'.join(r['methods'])} {r['path']}"
         for r in _api_routes()
-        if not r["kinds"] & {"permission", "unguarded", "scope", "agent_write"}
+        if not r["kinds"]
+        & {"permission", "unguarded", "scope", "agent_write", "flow_write", "flow_read"}
     ]
     assert not ungoverned, (
         f"{len(ungoverned)} route(s) carry no permission and no unguarded() reason:\n  "
@@ -304,10 +314,11 @@ _CHAT_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/copilot/builder/{}/apply"): "agent:view",
     ("POST", "/api/v1/copilot/builder/{}/request"): "agent:view",
     # A Copilot solution's card and the flow draft it leaves for the editor:
-    # owner-only in the route; the draft also needs the right to edit flows.
+    # owner-only in the route; the draft also needs the right to manage the
+    # flow it would publish (`require_flow_write`, then its departments).
     ("GET", "/api/v1/copilot/solutions/{}"): "copilot:use",
     ("POST", "/api/v1/copilot/solutions/{}/apply"): "copilot:use",
-    ("GET", "/api/v1/copilot/flow-drafts/{}"): "flow:manage",
+    ("GET", "/api/v1/copilot/flow-drafts/{}"): "copilot:use",
     # A member decides, restores and edits their own Copilot notes (owner-
     # only in the route: another member's note is 404).
     ("POST", "/api/v1/copilot/notes/{}/accept"): "agent:view",
@@ -432,6 +443,47 @@ def test_the_agent_write_routes_declare_require_agent_write() -> None:
     )
 
 
+#: The routes behind `require_flow_write`: tenant-wide `flow:manage`, or a
+#: seat's `flow_manage` toggle somewhere, narrowed in the route body to the
+#: flow's owning department (`oc8.authz.flow_access`).
+_FLOW_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/flows"),
+        ("POST", "/api/v1/flows/{}/archive"),
+        ("PUT", "/api/v1/flows/{}/layout"),
+        ("POST", "/api/v1/flow-runs/{}/cancel"),
+        ("GET", "/api/v1/flows/startable-agents"),
+        # A flow's triggers: `may_manage_flow_triggers` in the flow's `D`.
+        ("POST", "/api/v1/flows/{}/triggers"),
+        ("PATCH", "/api/v1/flow-triggers/{}"),
+        ("DELETE", "/api/v1/flow-triggers/{}"),
+        ("POST", "/api/v1/flow-triggers/{}/webhook-token"),
+        ("GET", "/api/v1/flows/{}/trigger-listeners"),
+        ("GET", "/api/v1/flow-trigger-sources/agents"),
+        # The Starts form's event catalogue and setting choices, flow-scoped.
+        ("GET", "/api/v1/flows/{}/trigger-events"),
+        ("GET", "/api/v1/flows/{}/trigger-listeners/{}/trigger-events/{}/{}/options/{}"),
+        # A Copilot flow draft, for whoever may publish it in its departments.
+        ("GET", "/api/v1/copilot/flow-drafts/{}"),
+    }
+)
+
+
+def test_the_flow_write_routes_declare_require_flow_write() -> None:
+    """Exactly these carry `require_flow_write`'s gate kind: none still on the
+    tenant-wide `require_permission(flow:manage)`, and no other route quietly
+    reusing a door that admits a seat."""
+    declared: dict[tuple[str, str], set[str]] = {}
+    for row in _api_routes():
+        key_path = _normalised(row["path"])
+        for method in row["methods"]:
+            if "flow_write" in row["kinds"] or (method, key_path) in _FLOW_WRITE_ROUTES:
+                declared[(method, key_path)] = row["kinds"]
+    assert {key for key, kinds in declared.items() if "flow_write" in kinds} == set(
+        _FLOW_WRITE_ROUTES
+    )
+
+
 def test_unguarded_routes_say_why() -> None:
     """The marker is only worth having if it carries a reason a reviewer can
     disagree with."""
@@ -442,3 +494,32 @@ def test_unguarded_routes_say_why() -> None:
         if kind == "unguarded" and len(detail.strip()) < 15
     ]
     assert not thin, f"unguarded() without a real reason: {thin}"
+
+
+#: The routes behind `require_flow_read`: `flow:view` held tenant-wide, or a
+#: seat anywhere, narrowed in the route body to the flows and runs whose
+#: owning department the caller sees (`oc8.authz.flow_access.may_view_flow`).
+_FLOW_READ_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/flows"),
+        ("GET", "/api/v1/flow-runs"),
+        ("GET", "/api/v1/flow-runs/{}"),
+        ("GET", "/api/v1/flow-runs/{}/stages/{}/table"),
+        ("GET", "/api/v1/flows/{}/triggers"),
+    }
+)
+
+
+def test_the_flow_read_routes_declare_require_flow_read() -> None:
+    """Exactly these carry `require_flow_read`'s gate kind: none still on the
+    plain `require_permission(flow:view)`, which no seat passes, and no other
+    route quietly reusing a door that admits every seat."""
+    declared: dict[tuple[str, str], set[str]] = {}
+    for row in _api_routes():
+        key_path = _normalised(row["path"])
+        for method in row["methods"]:
+            if "flow_read" in row["kinds"] or (method, key_path) in _FLOW_READ_ROUTES:
+                declared[(method, key_path)] = row["kinds"]
+    assert {key for key, kinds in declared.items() if "flow_read" in kinds} == set(
+        _FLOW_READ_ROUTES
+    )

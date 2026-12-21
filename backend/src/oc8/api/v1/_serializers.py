@@ -587,6 +587,7 @@ def seat_to_dto(seat: Seat) -> SeatDTO:
         department_name=seat.department_name,
         seat_role=seat.seat_role,
         agent_manage=seat.agent_manage,
+        flow_manage=seat.flow_manage,
         owner_permissions=sorted(PERSONAL_OWNER_PERMISSIONS) if seat.personal_owner else [],
     )
 

@@ -537,17 +537,45 @@ editor and switch them on yourself.
 A webhook Oscar creates has no URL until someone chooses **New URL**
 on its card (the card says "Get a URL with New URL").
 
+## Who sees and manages flows
+
+Every flow belongs to one department: its **From department**, the setting
+in the flow panel of the editor (in the spec, `trigger.from_department_id`).
+
+- **Seeing:** every member with a seat in that department sees the flow, its
+  runs and their results. Organisation admins and other tenant-wide roles see
+  all flows. A member without a seat there does not see the flow at all; its
+  runs answer "not found".
+- **Managing:** publishing, changing, archiving, cancelling runs and managing
+  triggers need the **Manage flows** switch on a seat in that department (set
+  under [Users](users.md)), or the tenant-wide right to manage flows. Without
+  it you get a refusal, or "not found" if you cannot see the flow. Moving a
+  flow to another department needs the right in both.
+- **Hidden stages:** a run shows each agent stage's result only to people who
+  may see that agent's work. Everyone else sees the stage itself, but its
+  result reads **Result not visible**. The same holds for the failure detail in
+  the "flow finished" notice.
+- **Integration tokens:** a plugin or other non-member token gets 403 on the
+  flow routes.
+- **Triggers:** only someone who manages the flow's department may create,
+  change, enable or take over a trigger. A trigger runs as its creator. When
+  the creator loses the right (the switch is turned off, the seat is removed,
+  the role is lowered, the member leaves, or the flow moves to a department
+  they do not manage), the trigger is **paused** with the reason
+  `creator_flow_rights_lost`, and the creator and the flow managers are
+  notified. Another manager can enable it again, which takes it over.
+
 ## Rights
 
-- **Publishing** needs permission to manage flows, plus your own right to start
-  every agent used in an agent stage.
+- **Publishing** needs permission to manage flows (see above), plus your own
+  right to start every agent used in an agent stage.
 - **Starting** needs permission to start runs, plus your right to start every
   agent in the flow. This is checked before anything starts.
 - **Agent stages act as the person who started the run**, not as whoever
   published the flow. If that person has since lost the right, the stage
   fails with a readable reason instead of running.
-- **Anyone who can view flows sees the results**, including every stage's
-  result fields. Do not put in a result field what that audience should not
+- **Anyone who can see the flow sees the results** of the stages whose agent
+  they may see, including those stages' result fields. Do not put in a result field what that audience should not
   read.
 
 ## How a run ends

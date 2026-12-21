@@ -93,6 +93,24 @@ export function describeFlowRefusal(
       ),
     };
   }
+  if (detail && typeof detail === "object" && detail.error === "flow_department_forbidden") {
+    return {
+      message: t(
+        "You may not manage flows in this department",
+        "Du darfst in dieser Abteilung keine Flows verwalten",
+      ),
+      lines: [],
+    };
+  }
+  if (detail && typeof detail === "object" && detail.error === "open_runs_in_other_department") {
+    return {
+      message: t(
+        "This flow has open runs in a department where you may not manage flows",
+        "Dieser Flow hat offene Runs in einer Abteilung, in der du keine Flows verwalten darfst",
+      ),
+      lines: [],
+    };
+  }
   return { message: err instanceof Error ? err.message : String(err), lines: [] };
 }
 

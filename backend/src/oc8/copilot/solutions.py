@@ -51,6 +51,7 @@ from oc8.agents.repo import visible_agent
 from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.authority import Authority, authority_for_member, tenant_wide_read
+from oc8.authz.flow_access import flow_department, may_manage_flow, may_view_flow
 from oc8.authz.permissions import (
     AGENT,
     AGENT_VERSION_PUBLISH,
@@ -136,6 +137,7 @@ from oc8.copilot.solution_triggers import (
     apply_triggers,
     check_triggers,
     normalized,
+    part_departments,
 )
 from oc8.db.base import Base
 from oc8.departments.repo import department_visible, visible_department
@@ -228,7 +230,7 @@ _HINTS: Final[dict[str, str]] = {
     "skill_not_allowed": "use a current skill version from builder_options",
     "connection_not_allowed": "use a system the agent's department can use",
     "flow_unknown": "no such flow to change",
-    "flow_not_visible": ("this person may not see flows (flow:view); propose a new flow instead"),
+    "flow_not_visible": ("this person may not see this flow; propose a new flow instead"),
     "invalid_flow": "the flow part needs a spec object",
     "invalid_spec": "fix the flow spec as the message says",
     "unknown_new_agent": "a new:<key> ref must name an agent part of this solution",
@@ -837,9 +839,61 @@ def agent_namer(
 
 
 def may_view_flows(authority: Authority) -> bool:
-    """`GET /flows`' own gate (`require_permission(flow:view)`): who may see
-    flows -- list them, read one, propose an edit of one, see its diff."""
-    return perm(FLOW, VIEW) in authority.tenant_wide
+    """Who may see EVERY flow, those without an owner too: `flow:view` held
+    tenant-wide in the sense of `tenant_wide_read` (the token floor or a
+    built-in role), as `authz.flow_access.may_view_flow` reads it. A seat
+    sees its departments' flows besides: ask `sees_flow` for one."""
+    return tenant_wide_read(authority, perm(FLOW, VIEW))
+
+
+async def sees_flow(
+    db: AsyncSession,
+    authority: Authority,
+    scope: DepartmentScope,
+    flow_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+) -> bool:
+    """May the person see the live flow `flow_id` -- read its spec, propose an
+    edit of it, see its diff? `may_view_flow` by its owning department, as
+    `GET /flows` lists it. False for a flow that is gone or archived."""
+    flow = await tenant_row(db, m.Flow, flow_id, tenant_id)
+    if flow is None or flow.archived_at is not None:
+        return False
+    return may_view_flow(authority, scope, await flow_department(db, flow))
+
+
+async def named_department(
+    db: AsyncSession,
+    authority: Authority,
+    scope: DepartmentScope,
+    department_id: uuid.UUID | None,
+    tenant_id: uuid.UUID,
+) -> str | None:
+    """A department's name for a verdict, only when the person may see it."""
+    if department_id is None:
+        return None
+    if not (tenant_wide_read(authority, perm(DEPARTMENT, VIEW)) or scope.may_view(department_id)):
+        return None
+    return await _department_name(db, department_id, tenant_id)
+
+
+async def flow_manage_refusals(
+    db: AsyncSession,
+    authority: Authority,
+    scope: DepartmentScope,
+    spec: Mapping[str, Any],
+    flow_id: uuid.UUID | None,
+    tenant_id: uuid.UUID,
+) -> list[uuid.UUID | None]:
+    """The departments where publishing `spec` (onto `flow_id`, for an edit)
+    would refuse this person, as `POST /flows` asks it: management rights in
+    the draft spec's owning department and, for an edit, in the one owning
+    the flow now. Empty when they may publish it."""
+    return [
+        department_id
+        for department_id in await part_departments(db, spec, flow_id, tenant_id)
+        if not may_manage_flow(authority, scope, department_id)
+    ]
 
 
 def change_permission(operation: Operation) -> str:
@@ -922,12 +976,18 @@ async def solution_verdicts(
             and not holds_in_department(authority, scope, AGENT_VERSION_PUBLISH, department_id),
         )
     if solution.flow is not None:
-        allowed = perm(FLOW, MANAGE) in authority.tenant_wide
+        refused = await flow_manage_refusals(
+            db, authority, scope, solution.flow.spec, solution.flow.flow_id, tenant_id
+        )
+        allowed = not refused
+        where = refused[0] if refused else None
         own[FLOW_PART] = Verdict(
             FLOW_PART,
             "flow",
             allowed,
             needs=None if allowed else perm(FLOW, MANAGE),
+            department_id=where,
+            department_name=await named_department(db, authority, scope, where, tenant_id),
             depends_on=solution.flow.agent_keys(),
         )
     # Dependencies point backwards (departments <- agents <- flow): one pass
@@ -1046,7 +1106,8 @@ async def check_solution(
             principal=principal,
             member=member,
             verdicts=verdicts,
-            sees_flows=may_view_flows(authority),
+            authority=authority,
+            scope=scope,
             sees_department=department_namer(authority, scope, member.id),
             sees_agent=agent_namer(db, authority, scope, member.id),
         )
@@ -1120,7 +1181,8 @@ async def _check_flow(
     principal: Principal,
     member: m.OrgMember,
     verdicts: Mapping[str, Verdict],
-    sees_flows: bool,
+    authority: Authority,
+    scope: DepartmentScope,
     sees_department: SeesDepartment,
     sees_agent: SeesAgent,
 ) -> tuple[list[SolutionIssue], str | None]:
@@ -1129,9 +1191,9 @@ async def _check_flow(
     placeholder's agent is that part's verdict, not an issue of the flow.
     Also returns the semver of the changed flow's current version: the base
     the draft is an edit of, so the editor can tell when somebody published
-    since. The server's reading, never the model's. Only who may see flows
-    (`flow:view`, `GET /flows`' gate) may edit one: the card would show the
-    flow's stages."""
+    since. The server's reading, never the model's. Only who may see the
+    flow (`may_view_flow` by its owning department, as `GET /flows` lists
+    it) may edit it: the card would show the flow's stages."""
     flow = solution.flow
     assert flow is not None
     issues: list[SolutionIssue] = []
@@ -1140,12 +1202,18 @@ async def _check_flow(
         carries_secret_value(text) for text in (*leaf_texts(flow.spec), *leaf_texts(flow.triggers))
     ):
         issues.append(_issue("secret_value", FLOW_PART))
-    if flow.flow_id is not None and not sees_flows:
-        issues.append(_issue("flow_not_visible", FLOW_PART))
-    elif flow.flow_id is not None:
+    if flow.flow_id is not None:
         existing = await tenant_row(db, m.Flow, flow.flow_id, principal.tenant_id)
         if existing is None or existing.archived_at is not None:
-            issues.append(_issue("flow_unknown", FLOW_PART))
+            # Gone, or never there: the same answer whoever asks, so it
+            # tells nobody about a flow they may not see.
+            issues.append(
+                _issue(
+                    "flow_unknown" if may_view_flows(authority) else "flow_not_visible", FLOW_PART
+                )
+            )
+        elif not may_view_flow(authority, scope, await flow_department(db, existing)):
+            issues.append(_issue("flow_not_visible", FLOW_PART))
         elif existing.current_version_id is not None:
             current = await tenant_row(
                 db, m.FlowVersion, existing.current_version_id, principal.tenant_id
@@ -1672,6 +1740,10 @@ async def apply_solution(
                         flow_id=solution.flow.flow_id,
                         created_agents=created_agents,
                         authority=authority,
+                        scope=scope,
+                        departments=await part_departments(
+                            db, solution.flow.spec, solution.flow.flow_id, tenant_id
+                        ),
                     )
                     draft[TRIGGERS_KEY] = waiting
     except _PartFailed as failed:

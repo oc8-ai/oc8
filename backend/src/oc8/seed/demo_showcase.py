@@ -128,7 +128,7 @@ async def seed_showcase_capas(session: AsyncSession, *, tenant_id: uuid.UUID) ->
                 capa_id=version.capa_id,
                 granted_permissions=consent_required(version),
             )
-        except Exception as err:  # noqa: BLE001 — showcase seed must not abort ACME
+        except Exception as err:  # the showcase seed must not abort ACME
             print(f"demo seed: skipped capa {name}: {err}")
             continue
 
@@ -502,6 +502,8 @@ async def seed_demo_collab(session: AsyncSession, *, tenant_id: uuid.UUID) -> No
             semver=spec["version"],
             spec=spec,
             artifact_hash=_hash_spec(spec),
+            # Both showcase flows start in Vertrieb, which owns them.
+            department_id=vertrieb,
         )
         session.add(ver)
         await session.flush()

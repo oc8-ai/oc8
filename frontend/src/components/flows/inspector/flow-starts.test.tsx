@@ -81,6 +81,8 @@ const mailEvent: TriggerEventDTO = {
 
 let triggers: FlowTriggerDTO[] = [];
 let permissions = ["flow:view", "flow:manage", "trigger:manage"];
+/** The flow's own `mayManageTriggers`, which alone decides whether triggers change. */
+let mayManageTriggers = true;
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -90,6 +92,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   triggers = [];
   permissions = ["flow:view", "flow:manage", "trigger:manage"];
+  mayManageTriggers = true;
   vi.mocked(api.get).mockReset();
   vi.mocked(api.post).mockReset();
   vi.mocked(api.patch).mockReset();
@@ -97,7 +100,8 @@ beforeEach(() => {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path === "/governance") return { callerPermissions: permissions, permissions };
     if (path === `/flows/${FLOW}/triggers`) return triggers;
-    if (path === "/trigger-events")
+    // The flow's own catalogue: a `flow_manage` seat holds no `trigger:view`.
+    if (path === `/flows/${FLOW}/trigger-events`)
       return [
         mailEvent,
         { ...mailEvent, source: "core", type: "agent_run.finished", flowOnly: true, config: [] },
@@ -115,7 +119,12 @@ beforeEach(() => {
 });
 
 function renderStarts(published = true, flowId: string | null = FLOW) {
-  render(<FlowStarts flowId={flowId} published={published} />, { wrapper });
+  render(
+    <FlowStarts flowId={flowId} published={published} mayManageTriggers={mayManageTriggers} />,
+    {
+      wrapper,
+    },
+  );
 }
 
 async function openAdd(kind: string) {
@@ -159,13 +168,24 @@ describe("FlowStarts", () => {
     );
   });
 
-  it("reads only, without the rights to change triggers", async () => {
-    permissions = ["flow:view"];
+  it("reads only where the flow says its reader may not manage it", async () => {
+    // Tenant-wide rights in governance change nothing: the flow decides.
+    mayManageTriggers = false;
     triggers = [trigger({ name: "Weekdays" })];
     renderStarts();
     const row = await screen.findByTestId("flow-trigger");
     await waitFor(() => expect(within(row).getByRole("switch")).toBeDisabled());
     expect(screen.queryByRole("button", { name: "Add trigger" })).not.toBeInTheDocument();
+  });
+
+  it("lets a flow seat holder change triggers with no tenant-wide right", async () => {
+    // A `flow_manage` seat: nothing flow- or trigger-related in governance.
+    permissions = [];
+    triggers = [trigger({ name: "Weekdays" })];
+    renderStarts();
+    const row = await screen.findByTestId("flow-trigger");
+    await waitFor(() => expect(within(row).getByRole("switch")).toBeEnabled());
+    expect(await screen.findByRole("button", { name: "Add trigger" })).toBeInTheDocument();
   });
 
   it("adds a schedule with its start data", async () => {
@@ -255,11 +275,39 @@ describe("FlowStarts", () => {
     });
   });
 
+  it("reads a setting's choices through the flow, by its listening agent", async () => {
+    const listed: TriggerEventDTO = {
+      ...mailEvent,
+      config: [{ ...mailEvent.config[0], kind: "select", optionsFrom: "folders" }],
+    };
+    const optionsPath = `/flows/${FLOW}/trigger-listeners/a-1/trigger-events/mail/message.received/options/folder`;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/governance") return { callerPermissions: permissions, permissions };
+      if (path === `/flows/${FLOW}/triggers`) return [];
+      if (path === `/flows/${FLOW}/trigger-events`) return [listed];
+      if (path.startsWith(`/flows/${FLOW}/trigger-listeners?`))
+        return [{ id: "a-1", name: "Postfach" }];
+      if (path === optionsPath)
+        return { options: [{ value: "INBOX", label: "Inbox" }], available: true, truncated: false };
+      throw new Error(`unexpected GET ${path}`);
+    });
+    renderStarts();
+    await openAdd("Capa event");
+    fireEvent.change(await screen.findByLabelText("Event"), {
+      target: { value: "mail/message.received" },
+    });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(optionsPath));
+    expect(api.get).not.toHaveBeenCalledWith("/trigger-events");
+    expect(
+      vi.mocked(api.get).mock.calls.some(([path]) => String(path).startsWith("/agents/")),
+    ).toBe(false);
+  });
+
   it("says when no agent of the flow has a login for the capa", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/governance") return { callerPermissions: permissions, permissions };
       if (path === `/flows/${FLOW}/triggers`) return [];
-      if (path === "/trigger-events") return [mailEvent];
+      if (path === `/flows/${FLOW}/trigger-events`) return [mailEvent];
       if (path.startsWith(`/flows/${FLOW}/trigger-listeners?`)) return [];
       throw new Error(`unexpected GET ${path}`);
     });

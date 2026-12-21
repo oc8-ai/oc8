@@ -16,10 +16,19 @@ from oc8.collab.handoff import create_handoff_type
 from oc8.constants import ACME_TENANT_ID, GLOBEX_TENANT_ID
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
+from tests.factories import flow_owner_department
 
 pytestmark = pytest.mark.asyncio
 
 TENANT = uuid.UUID(str(ACME_TENANT_ID))
+#: The department every spec here names as its owner; publishing refuses one
+#: that does not exist (`flow_department_unusable`).
+FLOW_OWNER = uuid.uuid5(TENANT, "tests/flow-owner")
+
+
+@pytest.fixture(autouse=True)
+async def _flow_owner(app_session: AppSessionFactory) -> None:
+    await flow_owner_department(app_session, TENANT)
 
 
 def _headers(role: str = "org_admin", tenant: uuid.UUID = TENANT) -> dict[str, str]:
@@ -39,12 +48,14 @@ def _suffix() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def _spec(flow_id: str, first: str, second: str, version: str = "1.0.0") -> dict[str, object]:
+def _spec(
+    flow_id: str, first: str, second: str, version: str = "1.0.0", owner: uuid.UUID = FLOW_OWNER
+) -> dict[str, object]:
     to_dept = str(uuid.uuid4())
     return {
         "id": flow_id,
         "version": version,
-        "trigger": {"event": "x.happened", "from_department_id": str(uuid.uuid4())},
+        "trigger": {"event": "x.happened", "from_department_id": str(owner)},
         "stages": [
             {"id": "kickoff", "handoff": {"type": first, "to_department_id": to_dept}},
             {
