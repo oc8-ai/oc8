@@ -429,3 +429,87 @@ async def test_the_grant_writer_stays_in_the_tenant_and_takes_no_personal_login(
         await grant_to_agent(db, org, agent)  # idempotent
     (grant,) = await _rows(app_session, tenant, m.CredentialAgent)
     assert (grant.credential_id, grant.agent_id) == (org_login, agent_id)
+
+
+async def test_a_login_committed_while_waiting_for_the_lock_is_refused(
+    app_session: AppSessionFactory,
+    system_validator: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second org connect of an installed system that passed the scope
+    check before the first one committed its org login is refused once it
+    holds the capa lock -- never two logins for every department."""
+    import oc8.api.v1.capas as capas_api
+
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        await install(c, admin, "odoo_mcp")
+    first = await credential_row(app_session, tenant, owner=None, name="Odoo first")
+    real_lock = capas_api._lock_capa
+
+    async def lock_after_a_concurrent_connect(db: Any, tenant_id: Any, capa_id: Any) -> Any:
+        # The other connect commits its org login while this one waits.
+        async with app_session(tenant) as other:
+            cred = await other.get(m.Credential, first)
+            assert cred is not None
+            cred.all_departments = True
+        return await real_lock(db, tenant_id, capa_id)
+
+    monkeypatch.setattr(capas_api, "_lock_capa", lock_after_a_concurrent_connect)
+    async with api() as c:
+        r = await _connect(c, admin, scope="org")
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == {"code": "scope_not_allowed", "reason": "org_has_login"}
+    assert [c.id for c in await _rows(app_session, tenant, m.Credential)] == [first]
+    assert "system.connected" not in await _actions(app_session, tenant)
+    assert system_validator == []
+
+
+async def test_a_concurrent_first_install_answers_409(
+    app_session: AppSessionFactory,
+    system_validator: list[dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The capa was installed by a concurrent connect after this one looked:
+    the unique name answers 409 `connect_in_progress`, and nothing of this
+    request stays."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+
+    async def installed_meanwhile(db: Any, *, tenant_id: Any, found: Any, origin: str) -> Any:
+        async with app_session(tenant) as other:
+            other.add(m.Capa(tenant_id=tenant, name="odoo_mcp", type="tool_pack"))
+        db.add(m.Capa(tenant_id=tenant_id, name="odoo_mcp", type="tool_pack"))
+        await db.flush()  # the insert the race ends in
+
+    monkeypatch.setattr("oc8.connections.connect.install_with_dependencies", installed_meanwhile)
+    async with api() as c:
+        r = await _connect(c, admin, scope="org")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": "connect_in_progress"}
+    assert len(await _rows(app_session, tenant, m.Capa)) == 1
+    assert await _rows(app_session, tenant, m.Credential) == []
+    assert await _rows(app_session, tenant, m.CapaInstallation) == []
+
+
+async def test_two_simultaneous_org_connects_leave_one_login(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    """A double click on "Verbinden": one connect succeeds, the other is
+    refused cleanly (409 while the first installs, else 403 `org_has_login`),
+    never a 500 and never a second organisation-wide login."""
+    import asyncio
+
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        await c.get("/api/v1/systems", headers=admin)  # mint the member first
+        results = await asyncio.gather(
+            _connect(c, admin, scope="org"), _connect(c, admin, scope="org")
+        )
+    codes = sorted(r.status_code for r in results)
+    assert codes[0] == 201 and codes[1] in (403, 409), [r.text for r in results]
+    (cred,) = await _rows(app_session, tenant, m.Credential)
+    assert cred.all_departments is True
+    assert len(await _rows(app_session, tenant, m.Capa)) == 1

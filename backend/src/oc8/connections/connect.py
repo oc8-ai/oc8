@@ -28,7 +28,12 @@ from oc8.authz.authority import authority_for_principal
 from oc8.authz.scope import HumanActor
 from oc8.capas.lifecycle import consent_required, enable_plugin, forget_plugin_runtime
 from oc8.capas.manifest import parse_manifest
-from oc8.capas.service import MissingDependencyError, PluginError, install_with_dependencies
+from oc8.capas.service import (
+    DuplicateVersionError,
+    MissingDependencyError,
+    PluginError,
+    install_with_dependencies,
+)
 from oc8.connections.integrations import Integration
 from oc8.connections.systems import SystemScope, allowed_scopes, connectable_system
 from oc8.connections.tool_connection import tool_connection
@@ -97,28 +102,39 @@ async def prepare_system(
     otherwise, before anything is written; 404 for a system the window does
     not connect). A capa oc8 ships is installed from disk when missing and
     enabled when installed only; one it does not ship must already be
-    enabled. An installed capa is never updated."""
+    enabled. An installed capa is never updated.
+
+    The scopes are checked again once the capa row is held (locked, or
+    inserted by this request): a concurrent connect of the same system that
+    committed a login meanwhile must not leave two logins of the type for
+    one department or for all of them -- every unbound agent there would be
+    ambiguous. A concurrent first install of the same capa answers 409
+    `connect_in_progress`; nothing is written and a retry connects."""
     from oc8.api.v1.capas import _lock_capa
 
     found = await connectable_system(db, capa)
-    if found is None or found[1].credential_type is None:
+    credential_type = found[1].credential_type if found is not None else None
+    if found is None or credential_type is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
     plugin, integration = found
-    assert integration.credential_type is not None
     authority = await authority_for_principal(request, db, actor.principal)
-    refusal = (
-        await allowed_scopes(
-            db,
-            authority=authority,
-            scope=actor.scope,
-            department=department,
-            credential_type=integration.credential_type,
-        )
-    )[scope]
-    if refusal is not None:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, {"code": "scope_not_allowed", "reason": refusal}
-        )
+
+    async def refuse_unless_allowed() -> None:
+        refusal = (
+            await allowed_scopes(
+                db,
+                authority=authority,
+                scope=actor.scope,
+                department=department,
+                credential_type=credential_type,
+            )
+        )[scope]
+        if refusal is not None:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, {"code": "scope_not_allowed", "reason": refusal}
+            )
+
+    await refuse_unless_allowed()
 
     tenant_id = actor.principal.tenant_id
     row = await db.scalar(select(m.Capa).where(m.Capa.name == integration.name))
@@ -127,9 +143,15 @@ async def prepare_system(
         row = await _lock_capa(db, tenant_id, row.id)
     elif plugin is not None:
         try:
-            installed = await install_with_dependencies(
-                db, tenant_id=tenant_id, found=plugin, origin="local"
-            )
+            # A savepoint: a concurrent first install of the same capa ends
+            # in the unique name (or, once it committed, a duplicate
+            # version), which answers 409 instead of failing the request.
+            async with db.begin_nested():
+                installed = await install_with_dependencies(
+                    db, tenant_id=tenant_id, found=plugin, origin="local"
+                )
+        except (IntegrityError, DuplicateVersionError) as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, {"code": "connect_in_progress"}) from exc
         except MissingDependencyError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
         except PluginError as exc:
@@ -139,6 +161,8 @@ async def prepare_system(
         installed_now = True
     if row is None or row.current_version_id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "system not available")
+    # Held now: a connect of this system that ran meanwhile has committed.
+    await refuse_unless_allowed()
     version = await db.get(m.CapaVersion, row.current_version_id)
     assert version is not None
     installation = await db.scalar(
