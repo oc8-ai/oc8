@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from sqlalchemy import select
@@ -32,7 +32,7 @@ from oc8.api.v1._template_preview import (
 from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.permissions import MANAGE, PLUGIN, VIEW, perm
-from oc8.authz.scope import scope_for_principal
+from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.capas.discovery import discover_plugins, find_plugin
 from oc8.capas.i18n import translations_for
 from oc8.capas.lifecycle import (
@@ -75,9 +75,20 @@ from oc8.capas.service import (
     template_scope,
     validate_setup_values,
 )
+from oc8.connections.connect import (
+    PreparedSystem,
+    create_system_login,
+    hire_connects,
+    prepare_system,
+    refuse_duplicate_systems,
+)
 from oc8.connections.credential_env import credential_env_targets
 from oc8.connections.tool_connection import not_retired, without_reserved
-from oc8.credentials.enablement import choose_for_department, enable_for_department
+from oc8.credentials.enablement import (
+    choose_for_department,
+    enable_for_department,
+    grant_to_agent,
+)
 from oc8.credentials.registry import get_credential_type
 from oc8.credentials.service import (
     CredentialFieldNotSet,
@@ -105,6 +116,7 @@ from oc8.oauth.provisioning import provision_oauth_connection, provisioned_field
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import DepartmentDTO, OAuthConnectionDTO
 from oc8.schemas.paging import Page
+from oc8.schemas.requests import SystemConnectItem
 from oc8.secrets.keyprovider import SecretStoreUnavailable
 from oc8.secrets.service import store_secret
 
@@ -137,6 +149,11 @@ class InstantiateRequest(CamelModel):
     #: What the person hiring filled in for the template's event triggers; a
     #: trigger not named keeps the template's settings.
     trigger_settings: HireTriggerSettingsList = Field(default_factory=list)
+    #: Systems to connect as part of the hire ("System verbinden"): each login
+    #: is created and tested here, then bound like a named `connection` (the
+    #: entry for its capa without a login, or a new one). A failed test hires
+    #: nobody.
+    connect: list[SystemConnectItem] = Field(default_factory=list, max_length=20)
 
 
 class AgentTemplateDTO(CamelModel):
@@ -1680,6 +1697,7 @@ async def plugin_icon(capa_id: uuid.UUID, db: DbSession) -> Response:
 async def instantiate(
     capa_id: uuid.UUID,
     body: InstantiateRequest,
+    request: Request,
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> InstantiateResponse:
@@ -1693,59 +1711,151 @@ async def instantiate(
         if reason is not None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason)
     trigger_settings = trigger_settings_by_position(body.trigger_settings)
-    bindings = await _department_hire_bindings(db, principal, version, body)
-    report = HireReport()
-    # Who hires: named on the login bindings and their audit events.
-    try:
-        member, _scope = await scope_for_principal(db, principal, upsert=True)
-    except PermissionError:
-        member = None
-    try:
-        agent = await instantiate_agent(
+    refuse_duplicate_systems(body.connect)
+    async with hire_connects(principal.tenant_id) as prepared:
+        body, fresh, granted = await _hire_connects(request, db, principal, body, prepared)
+        bindings = await _department_hire_bindings(db, principal, version, body, fresh=fresh)
+        report = HireReport()
+        # Who hires: named on the login bindings and their audit events.
+        try:
+            member, _scope = await scope_for_principal(db, principal, upsert=True)
+        except PermissionError:
+            member = None
+        try:
+            agent = await instantiate_agent(
+                db,
+                tenant_id=principal.tenant_id,
+                version=version,
+                department_id=body.department_id,
+                name=body.name,
+                bindings=bindings,
+                overrides=HireOverrides(
+                    role_title=body.role_title,
+                    mission=body.mission,
+                    model_config_id=body.model_config_id,
+                    avatar_color=body.avatar_color,
+                ),
+                trigger_settings=trigger_settings,
+                report=report,
+                actor_id=member.id if member is not None else None,
+                principal=principal,
+            )
+        except PersonalDepartmentRefused as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc
+        except HireSettingsRefused as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+        except PluginError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        # As every other hire is recorded (`POST /agents`, the personal hire).
+        await append_event(
             db,
             tenant_id=principal.tenant_id,
-            version=version,
-            department_id=body.department_id,
-            name=body.name,
-            bindings=bindings,
-            overrides=HireOverrides(
-                role_title=body.role_title,
-                mission=body.mission,
-                model_config_id=body.model_config_id,
-                avatar_color=body.avatar_color,
-            ),
-            trigger_settings=trigger_settings,
-            report=report,
-            actor_id=member.id if member is not None else None,
+            actor_type="operator",
+            actor_id=None,
+            category="admin",
+            action="agent.hire_requested"
+            if agent.status == "pending_approval"
+            else "agent.created",
+            resource={
+                "agent_id": str(agent.id),
+                "department_id": str(agent.department_id),
+                "template": plugin.name,
+                "by": principal.subject,
+            },
             principal=principal,
         )
-    except PersonalDepartmentRefused as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc
-    except HireSettingsRefused as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    except PluginError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    # As every other hire is recorded (`POST /agents`, the personal hire).
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="admin",
-        action="agent.hire_requested" if agent.status == "pending_approval" else "agent.created",
-        resource={
-            "agent_id": str(agent.id),
-            "department_id": str(agent.department_id),
-            "template": plugin.name,
-            "by": principal.subject,
-        },
-        principal=principal,
+        # The logins made for this agent alone are granted to it (the runtime
+        # accepts them there through the grant, `department_targets`).
+        for cred in granted:
+            await grant_to_agent(db, cred, agent)
+        out = InstantiateResponse(agent_id=str(agent.id), triggers_off=triggers_off_dtos(report))
+        if prepared:
+            # Inside the guard: a failed commit must forget the enables too.
+            await db.commit()
+    return out
+
+
+async def _hire_connects(
+    request: Request,
+    db: AsyncSession,
+    principal: Principal,
+    body: InstantiateRequest,
+    prepared: list[PreparedSystem],
+) -> tuple[InstantiateRequest, frozenset[uuid.UUID], list[m.Credential]]:
+    """Connect the systems a template hire names in `connect`: make each
+    available (installed, enabled and set up on its first connect), create
+    and test its login, and share it at its scope -- a login for the agent
+    alone is shared with nobody yet. Each login is then named for its capa
+    as the hire's `connection` (the entry for it without a login, or a new
+    one) and bound like any chosen login. Returns the request with the logins
+    named, the ids of the agent-scope logins (which count as enabled for the
+    department, `resolve_department_bindings`) and those logins, to grant to
+    the agent once it exists."""
+    if not body.connect:
+        return body, frozenset(), []
+    try:
+        member, scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    if member is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "no member record for this caller")
+    actor = HumanActor(principal=principal, member=member, scope=scope)
+    dept = await live_department(
+        db, tenant_id=principal.tenant_id, department_id=body.department_id
     )
-    return InstantiateResponse(agent_id=str(agent.id), triggers_off=triggers_off_dtos(report))
+    # As the hire itself answers for a department this route may not hire into.
+    if dept is None or dept.kind == DEPARTMENT_KIND_PERSONAL:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "department not found")
+    connection = body.connection
+    optional = list(body.optional_connections)
+    fresh: set[uuid.UUID] = set()
+    granted: list[m.Credential] = []
+    for item in body.connect:
+        ready = await prepare_system(
+            request, db, actor, capa=item.capa, scope=item.scope, department=dept
+        )
+        prepared.append(ready)
+        login = await create_system_login(
+            db, actor, ready, item=item, department=dept, share=item.scope != "agent"
+        )
+        cred_id = login.credential.id
+        if item.scope == "agent":
+            fresh.add(cred_id)
+            granted.append(login.credential)
+        named = {"credential_id": cred_id}
+        if (
+            connection is not None
+            and connection.integration == item.capa
+            and connection.credential_id is None
+            and connection.oauth_connection_id is None
+        ):
+            connection = connection.model_copy(update=named)
+            continue
+        for i, entry in enumerate(optional):
+            if (
+                entry.integration == item.capa
+                and entry.credential_id is None
+                and entry.oauth_connection_id is None
+            ):
+                optional[i] = entry.model_copy(update=named)
+                break
+        else:
+            entry = HireConnection(integration=item.capa, credential_id=cred_id)
+            if connection is None:
+                connection = entry
+            else:
+                optional.append(entry)
+    body = body.model_copy(update={"connection": connection, "optional_connections": optional})
+    return body, frozenset(fresh), granted
 
 
 async def _department_hire_bindings(
-    db: AsyncSession, principal: Principal, version: m.CapaVersion, body: InstantiateRequest
+    db: AsyncSession,
+    principal: Principal,
+    version: m.CapaVersion,
+    body: InstantiateRequest,
+    *,
+    fresh: frozenset[uuid.UUID] = frozenset(),
 ) -> list[HireBinding]:
     """The logins the hire names, each checked before anything is written
     (`resolve_department_bindings`). A template that connects to nothing
@@ -1770,6 +1880,7 @@ async def _department_hire_bindings(
             spec=spec,
             connection=body.connection.chosen() if body.connection is not None else None,
             optional=[c.chosen() for c in body.optional_connections],
+            fresh=fresh,
         )
     except HireBindingRefused as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"error": exc.error}) from exc

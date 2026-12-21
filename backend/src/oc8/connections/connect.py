@@ -16,6 +16,8 @@ this module, and importing it first must not import them.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request, status
@@ -76,9 +78,11 @@ class CreatedLogin:
 class SystemTestFailed(Exception):
     """The server's final test of the new login failed: nothing may stay."""
 
-    def __init__(self, check: CredentialCheckDTO) -> None:
+    def __init__(self, check: CredentialCheckDTO, capa: str = "") -> None:
         super().__init__(check.reason or "connection test failed")
         self.check = check
+        #: The system whose login failed (a hire may connect several).
+        self.capa = capa
 
 
 def personal_scope(scope: SystemScope, department: m.Department | None) -> bool:
@@ -238,7 +242,7 @@ async def create_system_login(
     try:
         label = await test_credential(db, tenant_id=tenant_id, credential_id=cred.id)
     except (CredentialCheckFailed, CredentialFieldNotSet) as exc:
-        raise SystemTestFailed(check_result(exc)) from exc
+        raise SystemTestFailed(check_result(exc), capa=item.capa) from exc
 
     connection_id: uuid.UUID | None = None
     setup_ran = False
@@ -324,3 +328,38 @@ async def forget_if_enabled_now(tenant_id: uuid.UUID, prepared: PreparedSystem |
     enabled before."""
     if prepared is not None and prepared.first_connect:
         await forget_plugin_runtime(tenant_id, prepared.capa.id)
+
+
+def refuse_duplicate_systems(items: Sequence[SystemConnectItem]) -> None:
+    """422 `duplicate_system` for a hire that names one system twice: an
+    agent has one login per system. Checked before anything is written."""
+    names = [item.capa for item in items]
+    if len(names) != len(set(names)):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "duplicate_system"})
+
+
+@asynccontextmanager
+async def hire_connects(tenant_id: uuid.UUID) -> AsyncIterator[list[PreparedSystem]]:
+    """The part of a hire that connects systems and everything after it: the
+    caller appends each `PreparedSystem` as soon as `prepare_system` returns
+    it. A failed test answers 422 `connection_test_failed` naming the system;
+    on any failure the enables this hire made are forgotten in process, as
+    the transaction that made them rolls back."""
+    prepared: list[PreparedSystem] = []
+    try:
+        yield prepared
+    except SystemTestFailed as exc:
+        for ready in prepared:
+            await forget_if_enabled_now(tenant_id, ready)
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            {
+                "code": "connection_test_failed",
+                "capa": exc.capa,
+                "check": exc.check.model_dump(by_alias=True),
+            },
+        ) from exc
+    except BaseException:
+        for ready in prepared:
+            await forget_if_enabled_now(tenant_id, ready)
+        raise

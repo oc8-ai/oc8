@@ -63,6 +63,13 @@ from oc8.authz.pdp import (
 from oc8.authz.permissions import AGENT_VERSION_PUBLISH, KNOWLEDGE, MANAGE, perm
 from oc8.authz.scope import HumanActor
 from oc8.connections.confirmation import record_created_skills
+from oc8.connections.connect import (
+    bind_system_login,
+    create_system_login,
+    hire_connects,
+    prepare_system,
+    refuse_duplicate_systems,
+)
 from oc8.connections.limit_tools import unknown_limit_tools
 from oc8.connections.login import login_chosen
 from oc8.connections.value_spec import check_agent_narrowing
@@ -469,6 +476,7 @@ async def create_agent(
     )
 
     await _ensure_personal_capacity(db, dept)
+    refuse_duplicate_systems(body.connect)
     narrowing: dict[str, Any] = {}
     if body.narrowing:
         reject_malformed_policies(body.narrowing)
@@ -556,37 +564,55 @@ async def create_agent(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, _violation_body(exc.violations)
             ) from exc
 
-    # Publish v1 in the same transaction as the create -- after runtime
-    # assignment, so a caller-requested runtime is already reflected in the
-    # snapshot, and before the audit event below (skills_write.py's
-    # create_skill follows the same create-and-publish-atomically shape).
-    await publish_version(db, agent, published_by=actor.member.id, at_hire=True, origin="person")
-    # Ruling FR-I2: in a department with an owner the agent starts from the
-    # skills it was created with; one an administrator adds later waits.
-    await record_created_skills(db, agent)
+    async with hire_connects(principal.tenant_id) as prepared:
+        # The systems the hire connects ("System verbinden"): each login is
+        # created, tested and bound in this transaction -- before v1, so the
+        # snapshot carries the bindings. A failed test hires nobody.
+        for item in body.connect:
+            ready = await prepare_system(
+                request, db, actor, capa=item.capa, scope=item.scope, department=dept
+            )
+            prepared.append(ready)
+            login = await create_system_login(db, actor, ready, item=item, department=dept)
+            await bind_system_login(request, db, actor, ready, login, agent=agent, scope=item.scope)
 
-    if gated:
-        await create_hire_request(db, agent=agent)
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="admin",
-        action="agent.hire_requested" if gated else "agent.created",
-        resource={
-            "agent_id": str(agent.id),
-            "name": agent.name,
-            "by": principal.subject,
-            # The rules it starts with (ids; the set itself is in v1).
-            "guardrails": {
-                "basic": agent.guardrails.get("basic"),
-                "rules": [r.get("id") for r in agent.guardrails.get("rules", [])],
+        # Publish v1 in the same transaction as the create -- after runtime
+        # assignment, so a caller-requested runtime is already reflected in the
+        # snapshot, and before the audit event below (skills_write.py's
+        # create_skill follows the same create-and-publish-atomically shape).
+        await publish_version(
+            db, agent, published_by=actor.member.id, at_hire=True, origin="person"
+        )
+        # Ruling FR-I2: in a department with an owner the agent starts from the
+        # skills it was created with; one an administrator adds later waits.
+        await record_created_skills(db, agent)
+
+        if gated:
+            await create_hire_request(db, agent=agent)
+        await append_event(
+            db,
+            tenant_id=principal.tenant_id,
+            actor_type="operator",
+            actor_id=None,
+            category="admin",
+            action="agent.hire_requested" if gated else "agent.created",
+            resource={
+                "agent_id": str(agent.id),
+                "name": agent.name,
+                "by": principal.subject,
+                # The rules it starts with (ids; the set itself is in v1).
+                "guardrails": {
+                    "basic": agent.guardrails.get("basic"),
+                    "rules": [r.get("id") for r in agent.guardrails.get("rules", [])],
+                },
             },
-        },
-        principal=principal,
-    )
-    return await _agent_detail_dto(db, agent, reader_scope=None)
+            principal=principal,
+        )
+        out = await _agent_detail_dto(db, agent, reader_scope=None)
+        if prepared:
+            # Inside the guard: a failed commit must forget the enables too.
+            await db.commit()
+    return out
 
 
 @router.post(

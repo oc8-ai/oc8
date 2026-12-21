@@ -167,6 +167,10 @@ class CreateAgentRequest(CamelModel):
     #: agent never starts without one (it would fall back to its
     #: department's dormant frame).
     guardrails: GuardrailSetRequest | None = None
+    #: Systems to connect as part of the hire ("System verbinden"): each login
+    #: is created, tested and bound to the new agent in the hire's own
+    #: transaction. A failed test hires nobody.
+    connect: list[SystemConnectItem] = Field(default_factory=list, max_length=20)
 
 
 class NarrowingRequest(CamelModel):
