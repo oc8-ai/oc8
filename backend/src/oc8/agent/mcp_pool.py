@@ -255,6 +255,13 @@ _LANES: dict[PoolKey, _Lane] = {}
 #: The background sweep of this process's event loop, while the pool holds
 #: anything.
 _REAPER: asyncio.Task[None] | None = None
+#: Closes running in the background, off the calls' critical path
+#: (`drain_closes` awaits them).
+_CLOSING: set[asyncio.Task[None]] = set()
+#: The fingerprint each (connection, identity) last opened a session with.
+#: A session of another fingerprint is stale: one still opening when a newer
+#: one arrived is retired as soon as it is opened.
+_CURRENT: dict[tuple[uuid.UUID, SessionIdentity], str] = {}
 
 
 async def _own(
@@ -339,7 +346,9 @@ async def _open(
     loop = asyncio.get_running_loop()
     ready: asyncio.Future[McpSession | HttpToolSession] = loop.create_future()
     stop = asyncio.Event()
-    owner = asyncio.create_task(
+    # In a context of its own: the owner outlives the call that opened it and
+    # must carry nothing of it (no run's files).
+    owner = loop.create_task(
         _own(
             command,
             args,
@@ -351,7 +360,8 @@ async def _open(
             headers=headers,
             http_tools=http_tools,
             login=login,
-        )
+        ),
+        context=contextvars.Context(),
     )
     try:
         session = await ready
@@ -386,8 +396,47 @@ async def _close(entry: _Live, connection_id: uuid.UUID, why: str) -> None:
 
 
 async def _close_each(entries: list[tuple[PoolKey, _Live]], why: str) -> None:
+    # Every owner is asked to stop before the first is awaited: a cancel
+    # part-way through must not leave the rest open.
+    for _key, entry in entries:
+        entry.stop.set()
     for key, entry in entries:
         await _close(entry, key.connection_id, why)
+
+
+def _close_soon(entries: list[tuple[PoolKey, _Live]], why: str) -> asyncio.Task[None] | None:
+    """Close `entries` in a task of their own, in an empty context. Their
+    owners are asked to stop at once; nothing a caller does (a cancel) can
+    leave one of them open."""
+    if not entries:
+        return None
+    for _key, entry in entries:
+        entry.stop.set()
+    task = asyncio.get_running_loop().create_task(
+        _close_each(entries, why), context=contextvars.Context()
+    )
+    _CLOSING.add(task)
+    task.add_done_callback(_CLOSING.discard)
+    return task
+
+
+async def _close_now(entries: list[tuple[PoolKey, _Live]], why: str) -> None:
+    """Close `entries` and wait for it. A cancel stops the waiting, not the
+    closing."""
+    task = _close_soon(entries, why)
+    if task is not None:
+        await asyncio.shield(task)
+
+
+async def drain_closes() -> None:
+    """Wait until every background close of this event loop has finished.
+    For tests and `close_all`."""
+    current = asyncio.get_running_loop()
+    while True:
+        pending = [t for t in _CLOSING if not t.done() and t.get_loop() is current]
+        if not pending:
+            return
+        await asyncio.wait(pending)
 
 
 # ------------------------------------------------------------ bookkeeping
@@ -434,6 +483,15 @@ def _prune(key: PoolKey, lane: _Lane) -> None:
         return
     if _LANES.get(key) is lane:
         _LANES.pop(key, None)
+    group = (key.connection_id, key.identity)
+    if not any((k.connection_id, k.identity) == group for k in _LANES):
+        _CURRENT.pop(group, None)
+
+
+def _stale(key: PoolKey) -> bool:
+    """A newer environment was opened for `key`'s connection and identity."""
+    current = _CURRENT.get((key.connection_id, key.identity))
+    return current is not None and current != key.fingerprint
 
 
 def _spent(live: _Live, stamp: dt.datetime, limits: PoolLimits) -> bool:
@@ -446,13 +504,21 @@ def _spent(live: _Live, stamp: dt.datetime, limits: PoolLimits) -> bool:
 
 
 def _wake(key: PoolKey, lane: _Lane) -> None:
-    """Wake as many waiting calls as there are free slots."""
-    free = _capacity(key) - lane.in_use
-    while free > 0 and lane.waiters:
+    """Hand the free slots to waiting calls, first come first served. The slot
+    is taken for the waiter here, so a fresh caller cannot snatch it before
+    the waiter runs."""
+    while lane.waiters and lane.in_use < _capacity(key):
         waiter = lane.waiters.popleft()
         if not waiter.done():
             waiter.set_result(None)
-            free -= 1
+            lane.in_use += 1
+
+
+def _give_slot(key: PoolKey, lane: _Lane) -> None:
+    """Give a slot back: to the next waiting call, else to the lane."""
+    lane.in_use -= 1
+    _wake(key, lane)
+    _prune(key, lane)
 
 
 def _detach_idle(key: PoolKey, lane: _Lane) -> list[tuple[PoolKey, _Live]]:
@@ -502,21 +568,27 @@ def _over_cap() -> list[tuple[PoolKey, _Live]]:
 def _check_in(
     key: PoolKey, lane: _Lane, live: _Live, *, keep: bool, at: dt.datetime
 ) -> list[tuple[PoolKey, _Live]]:
-    """Hand a session back after its call and give up the call's slot."""
+    """Hand a session back after its call and give up the call's slot.
+    Returns the session itself when it must be closed instead."""
     live.busy = False
     gone: list[tuple[PoolKey, _Live]] = []
     pooled = _LANES.get(key) is lane
-    if keep and pooled and not live.retired and not live.owner.done():
-        live.last_used = at
+    if keep and pooled and not live.retired and not live.owner.done() and not _stale(key):
+        live.last_used = max(live.last_used, at)
     else:
         if live in lane.sessions:
             lane.sessions.remove(live)
         gone.append((key, live))
-    lane.in_use -= 1
-    _wake(key, lane)
-    gone += _over_cap()
-    _prune(key, lane)
+    _give_slot(key, lane)
     return gone
+
+
+def _drop(key: PoolKey, lane: _Lane, live: _Live) -> list[tuple[PoolKey, _Live]]:
+    """Take a session the call could not use out of its lane."""
+    live.busy = False
+    if live in lane.sessions:
+        lane.sessions.remove(live)
+    return [(key, live)]
 
 
 # ------------------------------------------------------------ the lanes
@@ -524,33 +596,50 @@ def _check_in(
 
 async def _take_slot(key: PoolKey, lane: _Lane) -> bool:
     """Hold one of `key`'s slots; True when the call had to wait for it."""
-    waited = False
+    if not lane.waiters and lane.in_use < _capacity(key):
+        lane.in_use += 1
+        return False
+    waiter: asyncio.Future[None] = lane.loop.create_future()
+    lane.waiters.append(waiter)
     lane.waiting += 1
     try:
-        while lane.in_use >= _capacity(key):
-            waited = True
-            waiter: asyncio.Future[None] = lane.loop.create_future()
-            lane.waiters.append(waiter)
-            try:
-                await waiter
-            except asyncio.CancelledError:
-                if waiter.done() and not waiter.cancelled():
-                    _wake(key, lane)  # woken, then cancelled: pass the turn on
-                raise
-            finally:
-                with suppress(ValueError):
-                    lane.waiters.remove(waiter)
-        lane.in_use += 1
-    finally:
+        await waiter  # `_wake` took the slot for us
+    except asyncio.CancelledError:
         lane.waiting -= 1
-    return waited
+        if waiter.done() and not waiter.cancelled():
+            _give_slot(key, lane)  # handed a slot, then cancelled: pass it on
+        else:
+            with suppress(ValueError):
+                lane.waiters.remove(waiter)
+            _prune(key, lane)
+        raise
+    lane.waiting -= 1
+    return True
+
+
+def _sweep_detach(stamp: dt.datetime) -> list[tuple[PoolKey, _Live]]:
+    """Take every idle, spent session out of its lane."""
+    limits = _limits()
+    _drop_foreign_lanes()
+    gone: list[tuple[PoolKey, _Live]] = []
+    for key, lane in _lanes_here():
+        kept: list[_Live] = []
+        for live in lane.sessions:
+            if not live.busy and _spent(live, stamp, limits):
+                gone.append((key, live))
+            else:
+                kept.append(live)
+        lane.sessions = kept
+        _prune(key, lane)
+    return gone
 
 
 async def _check_out(
     key: PoolKey, lane: _Lane, launch: dict[str, Any], stamp: dt.datetime
 ) -> tuple[_Live, bool]:
     """A session for a call holding one of `key`'s slots: the least recently
-    used free one, else a new one. True when it was opened."""
+    used free one, else a new one. True when it was opened. Closing what it
+    finds stale runs in the background, off the call's critical path."""
     limits = _limits()
     while True:
         stale: list[tuple[PoolKey, _Live]] = []
@@ -558,35 +647,46 @@ async def _check_out(
         for live in sorted(lane.sessions, key=lambda entry: entry.last_used):
             if live.busy:
                 continue
-            if _spent(live, stamp, limits):
+            if _spent(live, stamp, limits) or _stale(key):
                 stale.append((key, live))
             elif found is None:
                 found = live
         for _key, live in stale:
             lane.sessions.remove(live)
-        if found is not None:
-            found.busy = True
-        await _close_each(stale, "idle or aged")
+        _close_soon(stale, "idle or aged")
         if found is None:
             break
-        idle_s = (stamp - found.last_used).total_seconds()
-        if idle_s > PING_AFTER_IDLE_S and not await mcp_warm.answers_ping(
-            found.session, found.owner
-        ):
-            if found in lane.sessions:
-                lane.sessions.remove(found)
-            await _close(found, key.connection_id, "did not answer a ping")
+        found.busy = True
+        try:
+            idle_s = (stamp - found.last_used).total_seconds()
+            alive = idle_s <= PING_AFTER_IDLE_S or await mcp_warm.answers_ping(
+                found.session, found.owner
+            )
+        except BaseException:
+            _close_soon(_drop(key, lane, found), "cancelled during a ping")
+            raise
+        if not alive:
+            _close_soon(_drop(key, lane, found), "did not answer a ping")
             continue
-        found.last_used = stamp
+        found.last_used = max(found.last_used, stamp)
         return found, False
 
-    await _close_each(_evict_siblings(key), "a newer environment")
+    _CURRENT[(key.connection_id, key.identity)] = key.fingerprint
+    _close_soon(_evict_siblings(key), "a newer environment")
     live = await _start(key.connection_id, stamp=stamp, **launch)
     live.busy = True
     lane.sessions.append(live)
-    _ensure_reaper()
-    await sweep(now=stamp)
-    await _close_each(_over_cap(), "over the cap")
+    try:
+        if _stale(key):
+            # A newer environment arrived while this one was opening: it
+            # serves this call and closes after it.
+            live.retired = True
+        _ensure_reaper()
+        _close_soon(_sweep_detach(stamp), "swept")
+        _close_soon(_over_cap(), "over the cap")
+    except BaseException:
+        _close_soon(_drop(key, lane, live), "cancelled while opening")
+        raise
     return live, True
 
 
@@ -602,16 +702,15 @@ async def _lease(
     raised below the tool level or was cancelled -- that may have left the
     pipe unusable -- or the session was retired meanwhile."""
     started = time.perf_counter()
-    stamp = now or dt.datetime.now(tz=dt.UTC)
     _drop_foreign_lanes()
     lane = _lane_for(key)
     waited = await _take_slot(key, lane)
+    # Stamped once the call holds a slot, not when it started waiting.
+    stamp = now or dt.datetime.now(tz=dt.UTC)
     try:
         live, opened = await _check_out(key, lane, launch, stamp)
     except BaseException:
-        lane.in_use -= 1
-        _wake(key, lane)
-        _prune(key, lane)
+        _give_slot(key, lane)
         raise
     if timing is not None:
         timing.session = "waited" if waited else "opened" if opened else "reused"
@@ -630,7 +729,9 @@ async def _lease(
         raise
     finally:
         at = now or dt.datetime.now(tz=dt.UTC)
-        await _close_each(_check_in(key, lane, live, keep=keep, at=at), "returned")
+        own = _check_in(key, lane, live, keep=keep, at=at)
+        _close_soon(_over_cap(), "over the cap")
+        await _close_now(own, "returned")
 
 
 @asynccontextmanager
@@ -644,12 +745,12 @@ async def _single_use(
     if lane is not None and lane.loop is _running_loop():
         stale = _detach_idle(key, lane)
         _prune(key, lane)
-        await _close_each(stale, "environment expires")
+        await _close_now(stale, "environment expires")
     entry = await _start(key.connection_id, stamp=stamp, **launch)
     try:
         yield entry.session
     finally:
-        await _close(entry, key.connection_id, "single use")
+        await _close_now([(key, entry)], "single use")
 
 
 async def _use[T](
@@ -713,20 +814,8 @@ def _launch(
 async def sweep(now: dt.datetime | None = None) -> int:
     """Close every idle session that is spent (idle too long, aged, dead or
     retired) and return how many. A busy session is never touched."""
-    stamp = now or dt.datetime.now(tz=dt.UTC)
-    limits = _limits()
-    _drop_foreign_lanes()
-    gone: list[tuple[PoolKey, _Live]] = []
-    for key, lane in _lanes_here():
-        kept: list[_Live] = []
-        for live in lane.sessions:
-            if not live.busy and _spent(live, stamp, limits):
-                gone.append((key, live))
-            else:
-                kept.append(live)
-        lane.sessions = kept
-        _prune(key, lane)
-    await _close_each(gone, "swept")
+    gone = _sweep_detach(now or dt.datetime.now(tz=dt.UTC))
+    await _close_now(gone, "swept")
     return len(gone)
 
 
@@ -992,7 +1081,10 @@ async def close_all() -> None:
         _LANES.pop(key, None)
         if lane.loop is current:
             gone += _detach_idle(key, lane)
-    await _close_each(gone, "closing")
+    _CURRENT.clear()
+    await _close_now(gone, "closing")
+    if current is not None:
+        await drain_closes()
 
 
 async def close(connection_id: uuid.UUID) -> None:
@@ -1003,5 +1095,6 @@ async def close(connection_id: uuid.UUID) -> None:
     for key, lane in _lanes_here():
         if key.connection_id == connection_id:
             _LANES.pop(key, None)
+            _CURRENT.pop((key.connection_id, key.identity), None)
             gone += _detach_idle(key, lane)
-    await _close_each(gone, "closed")
+    await _close_now(gone, "closed")

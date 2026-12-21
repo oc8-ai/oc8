@@ -212,6 +212,7 @@ async def test_another_identity_is_not_evicted_by_a_new_fingerprint() -> None:
     await _call(conn, identity=b, env={"K": "x"})
     await _call(conn, identity=a, env={"K": "y"})
     assert mcp_pool.live_count(conn) == 2
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 0
 
 
@@ -226,6 +227,7 @@ async def test_a_read_and_a_modify_account_of_one_member_never_evict_each_other(
         assert await _call(conn, identity=reader, env={"LOGIN": "reader"}) == "ok:t"
         assert await _call(conn, identity=writer, env={"LOGIN": "writer"}) == "ok:t"
     assert _FakeSession.opened == 2
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 0
     assert mcp_pool.live_count(conn) == 2
 
@@ -252,6 +254,7 @@ async def test_the_cap_closes_the_least_recently_used_idle_session() -> None:
         await _call(conn, identity=person, now=T0 + dt.timedelta(seconds=i))
     k1, k2, k3, k4, k5 = keys
     assert mcp_pool.live_count() == 4
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 1
     assert not mcp_pool.has_live(k1)
     assert all(mcp_pool.has_live(k) for k in (k2, k3, k4, k5))
@@ -275,6 +278,7 @@ async def test_a_busy_session_is_never_closed_by_the_cap_or_the_sweep(
     assert _FakeSession.opened == 2, "over the cap, the second call opens anyway"
     swept = await mcp_pool.sweep(now=dt.datetime.now(tz=dt.UTC) + dt.timedelta(hours=1))
     assert swept == 0, "the sweep leaves busy sessions alone"
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 0, "and so does the cap"
     assert mcp_pool.has_live(k1)
     k1_call_result = await first
@@ -299,6 +303,7 @@ async def test_an_idle_session_is_also_dropped_on_use() -> None:
     await _call(conn, identity=a, now=T0)
     await _call(conn, identity=a, now=T0 + dt.timedelta(minutes=6))
     assert _FakeSession.opened == 2
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 1
 
 
@@ -309,6 +314,7 @@ async def test_an_idle_session_that_does_not_answer_a_ping_is_replaced() -> None
     _only_session(conn).ping_fails = True
     assert await _call(conn, identity=a, now=T0 + dt.timedelta(seconds=31)) == "ok:t"
     assert _FakeSession.opened == 2
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 1
     assert _only_session(conn).pings == 0, "the new session needed no ping"
 
@@ -395,3 +401,185 @@ async def test_the_capacity_is_read_on_every_acquire(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(mcp_pool, "_capacity", lambda key: 3)
     await asyncio.gather(*(_call(conn, identity=a, delay=0.02) for _ in range(3)))
     assert _FakeSession.opened == 3
+
+
+# ------------------------------------------------- cancellation and closing
+
+
+def _owners_alive() -> list[asyncio.Task[Any]]:
+    return [
+        t
+        for t in asyncio.all_tasks()
+        if not t.done() and t.get_coro().__name__ == "_own"  # type: ignore[union-attr]
+    ]
+
+
+async def test_a_call_cancelled_during_a_slow_ping_closes_its_session() -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a, now=T0)
+    _only_session(conn).ping_delay = 1.0
+    task = asyncio.create_task(_call(conn, identity=a, now=T0 + dt.timedelta(seconds=31)))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await mcp_pool.drain_closes()
+    assert mcp_pool.live_count(conn) == 0
+    assert _FakeSession.closed == 1
+    assert not _owners_alive()
+
+
+async def test_a_call_cancelled_right_after_its_session_opened_closes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancel landing after the new session joined its lane, while the
+    open path's sweep and cap run."""
+    conn = uuid.uuid4()
+    a, _b = _people()
+
+    def cancelled_here() -> list[Any]:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(mcp_pool, "_over_cap", cancelled_here)
+    with pytest.raises(asyncio.CancelledError):
+        await _call(conn, identity=a)
+    monkeypatch.undo()
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeSession)
+    await mcp_pool.drain_closes()
+    assert _FakeSession.opened == 1
+    assert _FakeSession.closed == 1
+    assert mcp_pool.live_count(conn) == 0
+    assert not _owners_alive()
+
+
+async def test_a_call_cancelled_while_its_session_opens_leaves_no_owner() -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    task = asyncio.create_task(_call(conn, identity=a, env={"OPEN_DELAY": "1.0"}))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await mcp_pool.drain_closes()
+    assert mcp_pool.live_count(conn) == 0
+    assert not _owners_alive()
+    assert not mcp_pool._LANES, "and its empty lane is forgotten"
+
+
+async def test_an_old_session_still_opening_when_a_new_fingerprint_arrives_is_never_reused() -> (
+    None
+):
+    conn = uuid.uuid4()
+    a, _b = _people()
+    old_env = {"K": "old", "OPEN_DELAY": "0.1"}
+    old = asyncio.create_task(_call(conn, identity=a, env=old_env))
+    await asyncio.sleep(0.02)  # the old session is still opening
+    assert await _call(conn, identity=a, env={"K": "new"}) == "ok:t"
+    assert await old == "ok:t", "the old call is still served"
+    await mcp_pool.drain_closes()
+    assert _FakeSession.opened == 2
+    assert _FakeSession.closed == 1, "the old session closed when its call returned"
+    assert mcp_pool.live_count(conn) == 1
+    assert not mcp_pool.has_live(mcp_pool.pool_key(conn, a, **launch(env=old_env)))
+    assert mcp_pool.has_live(mcp_pool.pool_key(conn, a, **launch(env={"K": "new"})))
+
+
+async def test_a_cancel_during_the_first_close_still_closes_every_session() -> None:
+    conn, other = uuid.uuid4(), uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a, now=T0)
+    await _call(other, identity=a, now=T0)
+    _only_session(conn).close_delay = 0.2
+    _only_session(other).close_delay = 0.2
+    sweeping = asyncio.create_task(mcp_pool.sweep(now=T0 + dt.timedelta(minutes=10)))
+    await asyncio.sleep(0.05)
+    sweeping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sweeping
+    await mcp_pool.drain_closes()
+    assert _FakeSession.closed == 2
+    assert mcp_pool.live_count() == 0
+    assert not _owners_alive()
+
+
+async def test_closing_stale_sessions_is_off_the_calls_critical_path() -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a, env={"K": "old"})
+    _only_session(conn).close_delay = 0.5
+    started = asyncio.get_running_loop().time()
+    assert await _call(conn, identity=a, env={"K": "new"}) == "ok:t"
+    assert asyncio.get_running_loop().time() - started < 0.3
+    assert _FakeSession.closed == 0, "still closing in the background"
+    await mcp_pool.drain_closes()
+    assert _FakeSession.closed == 1
+
+
+async def test_a_woken_waiter_keeps_its_slot_against_a_fresh_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_capacity", lambda key: 1)
+    a, _b = _people()
+    key = mcp_pool.pool_key(uuid.uuid4(), a, **SAME_LAUNCH)
+    lane = mcp_pool._lane_for(key)
+    assert await mcp_pool._take_slot(key, lane) is False
+    waiter = asyncio.create_task(mcp_pool._take_slot(key, lane))
+    await asyncio.sleep(0)
+    assert lane.waiting == 1
+    mcp_pool._give_slot(key, lane)  # the holder is done
+    fresh = asyncio.create_task(mcp_pool._take_slot(key, lane))
+    await asyncio.sleep(0)
+    assert await waiter is True
+    assert not fresh.done(), "the fresh caller queues behind the woken one"
+    mcp_pool._give_slot(key, lane)
+    assert await fresh is True
+    mcp_pool._give_slot(key, lane)
+    assert key not in mcp_pool._LANES
+
+
+async def test_a_waiter_cancelled_after_it_was_handed_a_slot_frees_the_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_capacity", lambda key: 1)
+    a, _b = _people()
+    key = mcp_pool.pool_key(uuid.uuid4(), a, **SAME_LAUNCH)
+    lane = mcp_pool._lane_for(key)
+    assert await mcp_pool._take_slot(key, lane) is False
+    waiter = asyncio.create_task(mcp_pool._take_slot(key, lane))
+    await asyncio.sleep(0)
+    mcp_pool._give_slot(key, lane)  # hands the slot to the waiter
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert lane.in_use == 0
+    assert key not in mcp_pool._LANES, "a lane nobody holds is forgotten, so the reaper can stop"
+
+
+async def test_a_call_that_waited_is_not_stamped_with_the_time_it_started_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_capacity", lambda key: 1)
+    conn = uuid.uuid4()
+    a, _b = _people()
+    first = asyncio.create_task(_call(conn, identity=a, delay=0.2))
+    await asyncio.sleep(0.01)
+    asked = dt.datetime.now(tz=dt.UTC)
+    second = asyncio.create_task(_call(conn, identity=a, delay=0.2))
+    await first
+    await asyncio.sleep(0.05)  # the second call now holds the session
+    assert _only_live(conn).last_used - asked >= dt.timedelta(seconds=0.15)
+    await second
+
+
+async def test_a_session_owner_carries_no_run_files() -> None:
+    from oc8.agent.run_files import RunFiles, current_run_files
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    files = RunFiles(tenant_id=uuid.uuid4(), run_id=uuid.uuid4(), agent_id=uuid.uuid4())
+    await _call(conn, identity=a, files=files)
+    owner = _only_live(conn).owner
+    assert owner.get_context().run(current_run_files) is None
+    assert mcp_pool._REAPER is not None
+    assert mcp_pool._REAPER.get_context().run(current_run_files) is None

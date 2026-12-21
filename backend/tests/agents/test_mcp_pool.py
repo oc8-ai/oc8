@@ -27,7 +27,9 @@ class _FakeSession:
     """Stands in for a bridge. Counts handshakes, which is the thing that costs.
 
     A call sleeps for `arguments["delay"]` when given (else 10 ms), and the
-    class keeps the most calls one session ever served at once."""
+    class keeps the most calls one session ever served at once. Opening takes
+    `env["OPEN_DELAY"]` seconds; `ping_delay` and `close_delay` slow a ping
+    and a close down."""
 
     opened = 0
     closed = 0
@@ -49,16 +51,25 @@ class _FakeSession:
         self.pings = 0
         self.ping_fails = False
         self.inflight = 0
+        self.open_delay = float((env or {}).get("OPEN_DELAY", 0))
+        self.ping_delay = 0.0
+        self.close_delay = 0.0
 
     async def __aenter__(self) -> _FakeSession:
+        if self.open_delay:
+            await asyncio.sleep(self.open_delay)
         type(self).opened += 1
         return self
 
     async def __aexit__(self, *a: Any) -> None:
+        if self.close_delay:
+            await asyncio.sleep(self.close_delay)
         type(self).closed += 1
 
     async def ping(self) -> None:
         self.pings += 1
+        if self.ping_delay:
+            await asyncio.sleep(self.ping_delay)
         if self.ping_fails:
             raise RuntimeError("no pong")
 
@@ -144,6 +155,7 @@ async def test_a_session_is_rebuilt_once_it_is_old_enough() -> None:
     assert _FakeSession.opened == 1
     await _call(conn, now=t0 + mcp_pool.MAX_AGE + dt.timedelta(seconds=1))
     assert _FakeSession.opened == 2
+    await mcp_pool.drain_closes()
     assert _FakeSession.closed == 1
 
 
