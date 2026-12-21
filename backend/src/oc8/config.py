@@ -88,9 +88,17 @@ class Settings(BaseSettings):
     # process. A session belongs to one connection, one identity (the person
     # it acts for, the agent's department and the access right) and one
     # environment; it never serves another. How many sessions one such key
-    # may hold at once: parallel calls beyond it wait for a free one. Five
-    # matches the most reads one agent step runs in parallel.
+    # may hold at once. The calls in flight on them are bounded by the
+    # adaptive limit below, and by each session's `concurrent_calls`.
     mcp_sessions_per_login: int = Field(default=5, ge=1, le=32)
+    # The calls one key family (connection, identity) may have in flight at
+    # once. It starts at `mcp_limit_initial`, grows by one per round of
+    # successful calls up to `mcp_limit_max`, and halves when the far system
+    # throttles (429/503, Retry-After, a rate-limit message, a timeout or a
+    # latency spike). `mcp_limit_max` is also the most leading reads one agent
+    # step starts at once.
+    mcp_limit_initial: int = Field(default=2, ge=1, le=64)
+    mcp_limit_max: int = Field(default=16, ge=1, le=64)
     # A session nobody used for this long is closed, by the next call of its
     # key or by the pool's sweep. Keys grow with members x connections, and
     # each open session holds a subprocess or an HTTP client.
@@ -99,6 +107,10 @@ class Settings(BaseSettings):
     # least recently used idle ones are closed; a session in a call never is,
     # so a burst may overshoot until its calls return.
     mcp_sessions_max: int = Field(default=64, ge=1, le=1024)
+    # The most sessions one tenant may hold in this process, enforced like
+    # `mcp_sessions_max`. Unset: the same as `mcp_sessions_max`, so off. The
+    # SaaS edition sets it per plan.
+    mcp_sessions_per_tenant: int | None = Field(default=None, ge=1, le=1024)
 
     # Web search for every tenant that has not chosen a provider of its own
     # (oc8.websearch): "searxng" (with web_search_base_url, which may be an

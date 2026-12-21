@@ -33,10 +33,12 @@ connection alone, the number of sessions was bounded by configuration and
 none of that earned its keep. Keyed by identity, it grows with members x
 connections, so:
 
-* **up to `per_key` sessions per key** -- one stdio pipe serves one call at
-  a time, and one agent step runs up to five reads in parallel. Calls beyond
-  that wait for a free session. The limit is read on every acquire
-  (`_capacity`), so it can be made adaptive;
+* **up to `per_key` sessions per key**, each serving up to its connection's
+  `concurrent_calls` at once (the capa declares it; 1 unless the bridge was
+  checked to be safe with more). A call takes a free slot of a live session
+  -- or of one still opening -- before another session is opened. Calls
+  beyond the key's capacity wait, first come first served. The capacity is
+  read on every acquire (`_capacity`);
 * **an idle timeout** -- a session nobody used for `mcp_session_idle_s` is
   closed, by the next call of its key or by the sweep;
 * **a cap** -- above `mcp_sessions_max`, the least recently used idle
@@ -171,6 +173,12 @@ class PoolLimits:
     idle: dt.timedelta
     #: The most sessions kept in this process.
     cap: int
+    #: Where a key family's adaptive limit of calls in flight starts.
+    limit_initial: int = 2
+    #: The most calls in flight one key family may reach.
+    limit_max: int = 16
+    #: The most sessions one tenant may hold; None: no cap of its own.
+    per_tenant: int | None = None
 
 
 def _limits() -> PoolLimits:
@@ -181,13 +189,18 @@ def _limits() -> PoolLimits:
         per_key=settings.mcp_sessions_per_login,
         idle=dt.timedelta(seconds=settings.mcp_session_idle_s),
         cap=settings.mcp_sessions_max,
+        limit_initial=settings.mcp_limit_initial,
+        limit_max=settings.mcp_limit_max,
+        per_tenant=settings.mcp_sessions_per_tenant,
     )
 
 
 def _capacity(key: PoolKey) -> int:
-    """How many sessions `key` may hold right now. Read on every acquire, so
-    a limiter that adapts to the far system can replace it."""
-    return _limits().per_key
+    """How many calls `key` may have in flight right now: as many as its
+    sessions can serve at once. Read on every acquire."""
+    lane = _LANES.get(key)
+    per_session = lane.per_session if lane is not None else 1
+    return _limits().per_key * per_session
 
 
 class McpSessionFailed(RuntimeError):
@@ -226,12 +239,28 @@ class _Live:
     #: Set to ask the owner to close.
     stop: asyncio.Event
     last_used: dt.datetime
-    #: In a call. One stdio pipe cannot serve two calls at once, and a busy
-    #: session is never closed under its call.
-    busy: bool = False
-    #: Closed when its call returns: its key went stale, or its connection
-    #: was closed, while it was busy.
+    #: Calls running on it now, at most its lane's `per_session`. A busy
+    #: session is never closed under a call.
+    in_flight: int = 0
+    #: Takes no new call, and is closed when its last call returns: its key
+    #: went stale, its connection was closed, or a call on it failed below
+    #: the tool level, while other calls were still running on it.
     retired: bool = False
+
+    @property
+    def busy(self) -> bool:
+        return self.in_flight > 0
+
+
+@dataclass
+class _Opening:
+    """A session being opened. Calls may count on its free slots instead of
+    opening one more: `ready` gets the session, or None when it failed."""
+
+    ready: asyncio.Future[_Live | None]
+    slots: int
+    #: Calls counting on it, its opener included.
+    claimed: int = 1
 
 
 @dataclass
@@ -240,6 +269,10 @@ class _Lane:
 
     loop: asyncio.AbstractEventLoop
     sessions: list[_Live] = field(default_factory=list)
+    #: How many calls one session of this key serves at once (the
+    #: connection's `concurrent_calls`), as its latest call declared it.
+    per_session: int = 1
+    opening: list[_Opening] = field(default_factory=list)
     #: Calls holding a slot of this key.
     in_use: int = 0
     #: Calls waiting for a slot, until they hold one.
@@ -565,30 +598,35 @@ def _over_cap() -> list[tuple[PoolKey, _Live]]:
     return gone
 
 
+def _release(
+    key: PoolKey, lane: _Lane, live: _Live, *, keep: bool, at: dt.datetime
+) -> list[tuple[PoolKey, _Live]]:
+    """A call is done with `live`. `keep=False`: the call may have left it
+    unusable, so it takes no new call. Returns the session when it must be
+    closed now -- never while another call still runs on it; that call
+    closes it when it returns."""
+    live.in_flight -= 1
+    pooled = _LANES.get(key) is lane
+    if not keep or not pooled or live.owner.done() or _stale(key):
+        live.retired = True
+    if not live.retired:
+        live.last_used = max(live.last_used, at)
+        return []
+    if live.in_flight > 0:
+        return []
+    if live in lane.sessions:
+        lane.sessions.remove(live)
+    return [(key, live)]
+
+
 def _check_in(
     key: PoolKey, lane: _Lane, live: _Live, *, keep: bool, at: dt.datetime
 ) -> list[tuple[PoolKey, _Live]]:
     """Hand a session back after its call and give up the call's slot.
     Returns the session itself when it must be closed instead."""
-    live.busy = False
-    gone: list[tuple[PoolKey, _Live]] = []
-    pooled = _LANES.get(key) is lane
-    if keep and pooled and not live.retired and not live.owner.done() and not _stale(key):
-        live.last_used = max(live.last_used, at)
-    else:
-        if live in lane.sessions:
-            lane.sessions.remove(live)
-        gone.append((key, live))
+    gone = _release(key, lane, live, keep=keep, at=at)
     _give_slot(key, lane)
     return gone
-
-
-def _drop(key: PoolKey, lane: _Lane, live: _Live) -> list[tuple[PoolKey, _Live]]:
-    """Take a session the call could not use out of its lane."""
-    live.busy = False
-    if live in lane.sessions:
-        lane.sessions.remove(live)
-    return [(key, live)]
 
 
 # ------------------------------------------------------------ the lanes
@@ -634,48 +672,99 @@ def _sweep_detach(stamp: dt.datetime) -> list[tuple[PoolKey, _Live]]:
     return gone
 
 
+def _free_session(key: PoolKey, lane: _Lane, stamp: dt.datetime) -> _Live | None:
+    """The least recently used session of `lane` with a free slot. Idle
+    spent or stale sessions are taken out and closed in the background;
+    busy ones are retired, to close when their calls return."""
+    limits = _limits()
+    stale: list[tuple[PoolKey, _Live]] = []
+    found: _Live | None = None
+    for live in sorted(lane.sessions, key=lambda entry: entry.last_used):
+        if live.retired or live.in_flight >= lane.per_session:
+            continue
+        if _spent(live, stamp, limits) or _stale(key):
+            if live.busy:
+                live.retired = True
+            else:
+                stale.append((key, live))
+        elif found is None:
+            found = live
+    for _key, live in stale:
+        lane.sessions.remove(live)
+    _close_soon(stale, "idle or aged")
+    return found
+
+
+async def _claim_opening(lane: _Lane) -> _Live | None:
+    """Count on a free slot of a session still opening, and wait for it.
+    None when there is none to count on, or the session did not open."""
+    opening = next((o for o in lane.opening if o.claimed < o.slots), None)
+    if opening is None:
+        return None
+    opening.claimed += 1
+    try:
+        # Shielded: a cancel of this call must not cancel the opener's future.
+        live = await asyncio.shield(opening.ready)
+    except asyncio.CancelledError:
+        opening.claimed -= 1
+        raise
+    if (
+        live is None
+        or live.retired
+        or live.owner.done()
+        or live not in lane.sessions
+        or live.in_flight >= lane.per_session
+    ):
+        return None
+    live.in_flight += 1
+    return live
+
+
 async def _check_out(
     key: PoolKey, lane: _Lane, launch: dict[str, Any], stamp: dt.datetime
 ) -> tuple[_Live, bool]:
-    """A session for a call holding one of `key`'s slots: the least recently
-    used free one, else a new one. True when it was opened. Closing what it
-    finds stale runs in the background, off the call's critical path."""
-    limits = _limits()
+    """A session for a call holding one of `key`'s slots: a free slot of a
+    live session (the least recently used), else of one still opening, else
+    a new session. True when it was opened. Closing what it finds stale runs
+    in the background, off the call's critical path."""
     while True:
-        stale: list[tuple[PoolKey, _Live]] = []
-        found: _Live | None = None
-        for live in sorted(lane.sessions, key=lambda entry: entry.last_used):
-            if live.busy:
-                continue
-            if _spent(live, stamp, limits) or _stale(key):
-                stale.append((key, live))
-            elif found is None:
-                found = live
-        for _key, live in stale:
-            lane.sessions.remove(live)
-        _close_soon(stale, "idle or aged")
+        found = _free_session(key, lane, stamp)
         if found is None:
+            claimed = await _claim_opening(lane) if lane.opening else None
+            if claimed is not None:
+                claimed.last_used = max(claimed.last_used, stamp)
+                return claimed, False
+            if lane.opening and any(o.claimed < o.slots for o in lane.opening):
+                continue
             break
-        found.busy = True
-        try:
-            idle_s = (stamp - found.last_used).total_seconds()
-            alive = idle_s <= PING_AFTER_IDLE_S or await mcp_warm.answers_ping(
-                found.session, found.owner
-            )
-        except BaseException:
-            _close_soon(_drop(key, lane, found), "cancelled during a ping")
-            raise
-        if not alive:
-            _close_soon(_drop(key, lane, found), "did not answer a ping")
-            continue
+        found.in_flight += 1
+        if found.in_flight == 1 and (stamp - found.last_used).total_seconds() > PING_AFTER_IDLE_S:
+            # Idle a while: is it still there? One in use is known to be.
+            try:
+                alive = await mcp_warm.answers_ping(found.session, found.owner)
+            except BaseException:
+                _close_soon(_release(key, lane, found, keep=False, at=stamp), "cancelled in a ping")
+                raise
+            if not alive:
+                _close_soon(_release(key, lane, found, keep=False, at=stamp), "no answer to a ping")
+                continue
         found.last_used = max(found.last_used, stamp)
         return found, False
 
     _CURRENT[(key.connection_id, key.identity)] = key.fingerprint
     _close_soon(_evict_siblings(key), "a newer environment")
-    live = await _start(key.connection_id, stamp=stamp, **launch)
-    live.busy = True
+    opening = _Opening(ready=lane.loop.create_future(), slots=lane.per_session)
+    lane.opening.append(opening)
+    try:
+        live = await _start(key.connection_id, stamp=stamp, **launch)
+    except BaseException:
+        lane.opening.remove(opening)
+        opening.ready.set_result(None)
+        raise
+    live.in_flight = 1
     lane.sessions.append(live)
+    lane.opening.remove(opening)
+    opening.ready.set_result(live)
     try:
         if _stale(key):
             # A newer environment arrived while this one was opening: it
@@ -685,7 +774,7 @@ async def _check_out(
         _close_soon(_sweep_detach(stamp), "swept")
         _close_soon(_over_cap(), "over the cap")
     except BaseException:
-        _close_soon(_drop(key, lane, live), "cancelled while opening")
+        _close_soon(_release(key, lane, live, keep=False, at=stamp), "cancelled while opening")
         raise
     return live, True
 
@@ -697,6 +786,7 @@ async def _lease(
     *,
     now: dt.datetime | None,
     timing: CallTiming | None,
+    concurrent_calls: int = 1,
 ) -> AsyncIterator[_Live]:
     """A session of `key` for one use. Handed back afterwards, unless the use
     raised below the tool level or was cancelled -- that may have left the
@@ -704,6 +794,7 @@ async def _lease(
     started = time.perf_counter()
     _drop_foreign_lanes()
     lane = _lane_for(key)
+    lane.per_session = max(1, concurrent_calls)
     waited = await _take_slot(key, lane)
     # Stamped once the call holds a slot, not when it started waiting.
     stamp = now or dt.datetime.now(tz=dt.UTC)
@@ -762,6 +853,7 @@ async def _use[T](
     now: dt.datetime | None,
     reusable: bool,
     timing: CallTiming | None = None,
+    concurrent_calls: int = 1,
 ) -> T:
     key = pool_key(connection_id, identity, **launch)
     if not reusable:
@@ -772,7 +864,9 @@ async def _use[T](
                 timing.session = "opened"
                 timing.session_ms = int((time.perf_counter() - started) * 1000)
             return await _timed(use(session), timing)
-    async with _lease(key, launch, now=now, timing=timing) as live:
+    async with _lease(
+        key, launch, now=now, timing=timing, concurrent_calls=concurrent_calls
+    ) as live:
         return await _timed(use(live.session), timing)
 
 
@@ -872,6 +966,7 @@ async def call(
     files: RunFiles | None = None,
     identity: SessionIdentity,
     timing: CallTiming | None = None,
+    concurrent_calls: int = 1,
 ) -> str:
     """Run one tool call on a session of this connection, identity and
     environment, reusing one where possible.
@@ -906,7 +1001,14 @@ async def call(
 
     with bind_run_files(files):
         return await _use(
-            connection_id, identity, launch, run, now=now, reusable=reusable, timing=timing
+            connection_id,
+            identity,
+            launch,
+            run,
+            now=now,
+            reusable=reusable,
+            timing=timing,
+            concurrent_calls=concurrent_calls,
         )
 
 
@@ -924,6 +1026,7 @@ async def tools(
     now: dt.datetime | None = None,
     reusable: bool = True,
     identity: SessionIdentity,
+    concurrent_calls: int = 1,
 ) -> list[Any]:
     """The tools this connection offers, from a session of the same key a
     call would use. `reusable=False` as in `call`."""
@@ -941,7 +1044,15 @@ async def tools(
     async def listing(session: McpSession | HttpToolSession) -> list[Any]:
         return list(session.tools)
 
-    return await _use(connection_id, identity, launch, listing, now=now, reusable=reusable)
+    return await _use(
+        connection_id,
+        identity,
+        launch,
+        listing,
+        now=now,
+        reusable=reusable,
+        concurrent_calls=concurrent_calls,
+    )
 
 
 def _listed_session(key: PoolKey) -> McpSession | HttpToolSession | None:
@@ -1023,6 +1134,7 @@ async def resources(
     now: dt.datetime | None = None,
     reusable: bool = True,
     identity: SessionIdentity,
+    concurrent_calls: int = 1,
 ) -> list[dict[str, str]]:
     """Resource names already collected when the session listed its tools."""
     launch = _launch(
@@ -1060,6 +1172,7 @@ async def prompt_names(
     now: dt.datetime | None = None,
     reusable: bool = True,
     identity: SessionIdentity,
+    concurrent_calls: int = 1,
 ) -> list[str]:
     launch = _launch(
         command,
@@ -1097,6 +1210,7 @@ async def read_resource(
     now: dt.datetime | None = None,
     reusable: bool = True,
     identity: SessionIdentity,
+    concurrent_calls: int = 1,
 ) -> str:
     """The body of one resource, on the session a tool call of the same
     launch uses: every launch argument goes into the key, so a read that left
@@ -1115,7 +1229,15 @@ async def read_resource(
     async def read(session: McpSession | HttpToolSession) -> str:
         return await session.read_resource(uri)
 
-    return await _use(connection_id, identity, launch, read, now=now, reusable=reusable)
+    return await _use(
+        connection_id,
+        identity,
+        launch,
+        read,
+        now=now,
+        reusable=reusable,
+        concurrent_calls=concurrent_calls,
+    )
 
 
 def live_count(connection_id: uuid.UUID | None = None) -> int:

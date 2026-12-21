@@ -139,7 +139,11 @@ def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
     The one place they are built. The pool keys a session on all of them, so
     a call, a listing, a resource read and a warm-up of one launch must build
     them alike -- one that left out the server's address or headers landed on
-    another key and evicted the session the calls were using."""
+    another key and evicted the session the calls were using.
+
+    `concurrent_calls`: how many calls one session may run at once, as the
+    capa declares it for this connection (1 when it declares nothing, or the
+    connection is not a capa's)."""
     cfg = _cfg(conn)
     env = launch.env
     command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
@@ -154,7 +158,15 @@ def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
         "login": resolve_http_login(cfg, env),
         "reusable": launch.reusable,
         "identity": launch.identity,
+        "concurrent_calls": _concurrent_calls(cfg),
     }
+
+
+def _concurrent_calls(cfg: dict[str, Any]) -> int:
+    declared = resolve_tool_pack_connection(
+        str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
+    )
+    return declared.concurrent_calls if declared is not None else 1
 
 
 def _without_identity(conn: m.McpConnection) -> dict[str, Any]:

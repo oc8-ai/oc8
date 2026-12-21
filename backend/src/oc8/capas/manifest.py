@@ -724,6 +724,12 @@ class ToolPackConnection(BaseModel):
     # env var name -> the credential_type's own field key, mirroring
     # PluginSetupSpec.mcp.secret_env_fields' existing convention exactly.
     credential_env_fields: dict[str, str] = {}
+    #: How many calls one session of this connection's server may run at
+    #: once. MCP matches answers to requests by id and the SDK's server runs
+    #: each request in a task of its own, so a server that shares no unsafe
+    #: client or state between calls may take several. 1 (the default) keeps
+    #: one call per session; declare more only for a server checked for it.
+    concurrent_calls: int = Field(default=1, ge=1, le=16)
     #: Named permission sets this connection's plugin author recommends.
     #: Offered as a choice by the picker; free configuration stays available.
     guardrail_presets: list[GuardrailPreset] = []

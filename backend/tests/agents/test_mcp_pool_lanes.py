@@ -612,3 +612,78 @@ async def test_a_session_owner_carries_no_run_files() -> None:
     assert owner.get_context().run(current_run_files) is None
     assert mcp_pool._REAPER is not None
     assert mcp_pool._REAPER.get_context().run(current_run_files) is None
+
+
+# ------------------------------------------- several calls on one session
+
+
+def _limits(**kw: Any) -> Any:
+    values: dict[str, Any] = {"per_key": 2, "idle": dt.timedelta(minutes=5), "cap": 4}
+    values.update(kw)
+    return lambda: mcp_pool.PoolLimits(**values)
+
+
+async def test_one_session_serves_concurrent_calls_up_to_its_declared_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(limit_initial=3))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    results = await asyncio.gather(
+        *(_call(conn, identity=a, delay=0.05, concurrent_calls=3) for _ in range(3))
+    )
+    assert results == ["ok:t"] * 3
+    assert _FakeSession.opened == 1, "one session took all three"
+    assert _FakeSession.max_inflight == 3, "and ran them at once"
+    assert mcp_pool.live_count(conn) == 1
+
+
+async def test_default_concurrent_calls_of_one_keeps_calls_serial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(per_key=3, limit_initial=3))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await asyncio.gather(*(_call(conn, identity=a, delay=0.05) for _ in range(3)))
+    assert _FakeSession.opened == 3
+    assert _FakeSession.max_inflight == 1, "a session still serves one call at a time"
+
+
+async def test_a_new_session_opens_only_when_all_slots_are_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(limit_initial=4))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    first = asyncio.create_task(_call(conn, identity=a, delay=0.2, concurrent_calls=2))
+    await asyncio.sleep(0.05)
+    second = asyncio.create_task(_call(conn, identity=a, delay=0.2, concurrent_calls=2))
+    await asyncio.sleep(0.05)
+    assert _FakeSession.opened == 1, "the second call took the first session's free slot"
+    assert _only_live(conn).in_flight == 2
+    third = asyncio.create_task(_call(conn, identity=a, delay=0.2, concurrent_calls=2))
+    await asyncio.sleep(0.05)
+    assert _FakeSession.opened == 2, "both slots busy: a second session opened"
+    assert await asyncio.gather(first, second, third) == ["ok:t"] * 3
+    assert _FakeSession.max_inflight == 2
+
+
+async def test_a_failed_call_on_a_shared_session_closes_it_after_the_others_return(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(limit_initial=4))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    slow = asyncio.create_task(_call(conn, identity=a, delay=0.2, concurrent_calls=2))
+    await asyncio.sleep(0.05)
+    doomed = asyncio.create_task(_call(conn, identity=a, delay=1.0, concurrent_calls=2))
+    await asyncio.sleep(0.05)
+    doomed.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await doomed
+    await mcp_pool.drain_closes()
+    assert _FakeSession.closed == 0, "never closed under the other call"
+    assert await slow == "ok:t"
+    await mcp_pool.drain_closes()
+    assert _FakeSession.closed == 1, "closed once the last call returned"
+    assert mcp_pool.live_count(conn) == 0
