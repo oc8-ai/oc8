@@ -86,6 +86,59 @@ async def choose_for_department(
     await enable_for_department(db, cred, department_id)
 
 
+async def grant_to_agent(db: AsyncSession, cred: m.Credential, agent: m.Agent) -> None:
+    """Grant an organisation login to one agent alone (`credential_agent`).
+    The foreign keys do not hold the two to one tenant, so this does: raises
+    `ValueError("tenant")` for an agent of another tenant and
+    `ValueError("personal")` for a personal login. Granting twice is a no-op."""
+    if cred.tenant_id != agent.tenant_id:
+        raise ValueError("tenant")
+    if cred.owner_member_id is not None:
+        raise ValueError("personal")
+    exists = await db.scalar(
+        select(m.CredentialAgent.id).where(
+            m.CredentialAgent.credential_id == cred.id, m.CredentialAgent.agent_id == agent.id
+        )
+    )
+    if exists is None:
+        db.add(
+            m.CredentialAgent(tenant_id=cred.tenant_id, credential_id=cred.id, agent_id=agent.id)
+        )
+        await db.flush()
+
+
+async def agent_ids_by_credential(
+    db: AsyncSession, credential_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """The agents each of `credential_ids` is granted to alone
+    (`credential_agent`)."""
+    out: dict[uuid.UUID, list[uuid.UUID]] = {cid: [] for cid in credential_ids}
+    if not credential_ids:
+        return out
+    rows = await db.execute(
+        select(m.CredentialAgent.credential_id, m.CredentialAgent.agent_id).where(
+            m.CredentialAgent.credential_id.in_(credential_ids)
+        )
+    )
+    for credential_id, agent_id in rows:
+        out[credential_id].append(agent_id)
+    return out
+
+
+async def for_another_agent(db: AsyncSession, cred: m.Credential, agent: m.Agent) -> bool:
+    """Whether `cred` is another agent's login alone: granted to agents
+    (`credential_agent`), not to `agent`, and enabled for no department. Such
+    a login ("only this agent") is bound to nobody else, an administrator's
+    choice included."""
+    if cred.owner_member_id is not None or cred.all_departments:
+        return False
+    agents = (await agent_ids_by_credential(db, [cred.id]))[cred.id]
+    if not agents or agent.id in agents:
+        return False
+    departments = (await department_ids_by_credential(db, [cred.id]))[cred.id]
+    return not departments
+
+
 async def department_ids_by_credential(
     db: AsyncSession, credential_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, list[uuid.UUID]]:

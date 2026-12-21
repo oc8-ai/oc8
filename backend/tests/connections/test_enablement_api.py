@@ -111,7 +111,12 @@ async def test_creating_an_incomplete_login_names_what_is_missing(
             json={
                 "integration": "odoo_mcp",
                 "owner": "organisation",
-                "fieldValues": {"url": "", "password": "pw"},
+                "fieldValues": {
+                    "url": "",
+                    "database": "acme",
+                    "username": "anna",
+                    "password": "pw",
+                },
             },
             headers=admin,
         )

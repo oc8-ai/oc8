@@ -37,7 +37,7 @@ from oc8.models.core import (
     Role,
     RolePermission,
 )
-from oc8.models.credentials import Credential, CredentialDepartment
+from oc8.models.credentials import Credential, CredentialAgent, CredentialDepartment
 from oc8.models.direct_access import DirectAccessGrant
 from oc8.models.flow import Flow, FlowRun, FlowVersion
 from oc8.models.guardrails import (
@@ -154,6 +154,7 @@ __all__ = [
     "CopilotProfile",
     "CopilotProposal",
     "Credential",
+    "CredentialAgent",
     "CredentialDepartment",
     "DashboardPreset",
     "DataBoard",

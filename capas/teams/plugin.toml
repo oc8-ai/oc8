@@ -34,8 +34,9 @@
 
 [plugin]
 name = "teams"
+category = "communication"
 label = "Microsoft Teams"
-version = "1.0.0"
+version = "1.0.1"
 type = "tool_pack"
 trust = "first_party"
 summary = "Run an agent as a Microsoft Teams bot: read channels and chats, answer messages in their thread, send cards and files, and start on a mention or a direct message"

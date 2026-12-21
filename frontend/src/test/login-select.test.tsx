@@ -59,7 +59,9 @@ const ODOO = {
   provider: null,
 };
 
-function renderSelect(props: { organisationOnly?: boolean; personal?: boolean } = {}) {
+function renderSelect(
+  props: { organisationOnly?: boolean; personal?: boolean; agentId?: string } = {},
+) {
   const onChange = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Harness() {
@@ -70,6 +72,7 @@ function renderSelect(props: { organisationOnly?: boolean; personal?: boolean } 
         departmentId="d1"
         personal={props.personal ?? false}
         organisationOnly={props.organisationOnly}
+        agentId={props.agentId}
         value={value}
         onChange={(id, owner) => {
           setValue(id);
@@ -174,5 +177,46 @@ describe("LoginSelect connecting a new login", () => {
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     expect(screen.queryByRole("option", { name: /Connect a new one/ })).toBeNull();
     expect(screen.getByText(/Only an administrator can connect/)).toBeInTheDocument();
+  });
+});
+
+describe("LoginSelect and another agent's own login", () => {
+  const agentOnly = {
+    id: "agent-1-odoo",
+    name: "Odoo (Agent 1)",
+    credentialType: "odoo_login",
+    departmentIds: [],
+    allDepartments: false,
+    agentIds: ["agent-1"],
+  };
+  const orgWide = {
+    id: "org-odoo",
+    name: "Odoo (Organisation)",
+    credentialType: "odoo_login",
+    departmentIds: [],
+    allDepartments: true,
+    agentIds: [],
+  };
+
+  function options() {
+    const trigger = screen.getByRole("combobox", { name: /Login for Odoo/ });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    return screen.getAllByRole("option").map((o) => o.textContent ?? "");
+  }
+
+  it("is not offered to an administrator choosing for a new or other agent", () => {
+    state.org = [agentOnly, orgWide];
+    renderSelect();
+    const offered = options();
+    expect(offered.some((o) => o.includes("Odoo (Organisation)"))).toBe(true);
+    expect(offered.some((o) => o.includes("Odoo (Agent 1)"))).toBe(false);
+  });
+
+  it("is offered for the agent it was connected for", () => {
+    state.org = [agentOnly];
+    state.may = new Set(["secret:view"]); // no administrator: enabled logins only
+    renderSelect({ agentId: "agent-1" });
+    expect(options().some((o) => o.includes("Odoo (Agent 1)"))).toBe(true);
   });
 });

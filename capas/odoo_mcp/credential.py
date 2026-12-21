@@ -35,7 +35,8 @@ from oc8.net.outbound import OutboundBlocked, PinnedTransport, guard_outbound_ur
 _TIMEOUT = 15.0
 
 
-async def validate_odoo_login(values: dict[str, str]) -> None:
+async def validate_odoo_login(values: dict[str, str]) -> str:
+    """Check the login; return the user name it authenticated as."""
     url = (values.get("url") or "").rstrip("/")
     database = values.get("database") or ""
     username = values.get("username") or ""
@@ -105,3 +106,4 @@ async def validate_odoo_login(values: dict[str, str]) -> None:
         raise CredentialCheckFailed(
             "Odoo rejected this login: invalid username, password, or API key", reason="auth"
         )
+    return username

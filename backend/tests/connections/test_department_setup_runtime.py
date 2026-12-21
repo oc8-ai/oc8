@@ -153,7 +153,12 @@ async def _second_org_login(app_session: AppSessionFactory, tenant: uuid.UUID) -
             tenant_id=tenant,
             name="Other Odoo",
             credential_type="odoo_login",
-            field_values={"url": "https://other.acme.test", "username": "x", "password": "y"},
+            field_values={
+                "url": "https://other.acme.test",
+                "database": "other",
+                "username": "x",
+                "password": "y",
+            },
         )
 
 

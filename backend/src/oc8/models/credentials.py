@@ -71,3 +71,19 @@ class CredentialDepartment(Base, PkMixin, TenantMixin):
     __table_args__ = (
         UniqueConstraint("credential_id", "department_id", name="uq_credential_department"),
     )
+
+
+class CredentialAgent(Base, PkMixin, TenantMixin):
+    """One organisation login granted to one agent alone ("Nur dieser Agent"):
+    that agent's department setup includes it, no other agent's does."""
+
+    __tablename__ = "credential_agent"
+
+    credential_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("credential.id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agent.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+    __table_args__ = (UniqueConstraint("credential_id", "agent_id", name="uq_credential_agent"),)

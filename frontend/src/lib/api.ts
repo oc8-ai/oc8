@@ -723,6 +723,18 @@ export async function fetchCapaIcon(pluginId: string): Promise<Blob | null> {
   return res.blob();
 }
 
+/** A catalogue system's icon (`GET /systems/{name}/icon`), installed or not;
+ *  null when it has none. */
+export async function fetchSystemIcon(name: string): Promise<Blob | null> {
+  const token = await getToken();
+  const res = await fetch(`${API_URL}/systems/${encodeURIComponent(name)}/icon`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw await toError(res);
+  return res.blob();
+}
+
 // GET /files/{id} answers `Content-Disposition: attachment` with no filename
 // (see files.py's download_file -- it never trusted the client-declared name
 // for the header), so the caller supplies the filename it already knows from

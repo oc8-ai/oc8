@@ -78,6 +78,9 @@ class CapaInstallation(Base, PkMixin, TenantMixin, TimestampMixin):
     # them). Secrets never land here -- see configure_plugin's store_secret
     # call; this is only what channels/registry.py may read back in plain.
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    # The member who installed or enabled it as part of connecting a system
+    # ("System verbinden"), not through the Capas page; None otherwise.
+    installed_on_connect_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
     __table_args__ = (
         CheckConstraint(

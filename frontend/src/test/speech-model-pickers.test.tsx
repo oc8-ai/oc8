@@ -54,7 +54,7 @@ vi.mock("@/lib/hooks", () => ({
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false, reset: () => {} }),
   // The speech model comes first: it must be neither listed nor preselected.
   useModels: () => ({
     data: [
@@ -71,7 +71,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateMcpLogin: () => ({ mutateAsync: createLoginMock }),
   useDepartmentTools: () => departmentToolsMock(),
   useDepartments: () => ({ data: { items: departments, totalCount: departments.length } }),
-  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: createAgentMock, isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: createTriggerMock }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
 }));

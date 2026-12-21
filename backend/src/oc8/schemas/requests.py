@@ -167,6 +167,10 @@ class CreateAgentRequest(CamelModel):
     #: agent never starts without one (it would fall back to its
     #: department's dormant frame).
     guardrails: GuardrailSetRequest | None = None
+    #: Systems to connect as part of the hire ("System verbinden"): each login
+    #: is created, tested and bound to the new agent in the hire's own
+    #: transaction. A failed test hires nobody.
+    connect: list[SystemConnectItem] = Field(default_factory=list, max_length=20)
 
 
 class NarrowingRequest(CamelModel):
@@ -861,6 +865,37 @@ class CheckConnectionCredentialRequest(CamelModel):
     #: The stored login these values edit: a field left out, or a secret
     #: left blank, is checked with its stored value.
     credential_id: uuid.UUID | None = None
+
+
+class SystemCheckRequest(CamelModel):
+    """Test the values of a system that may not be installed yet. Deliberately
+    no credential id: a stored secret must never be part of this check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    capa: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    field_values: dict[str, Any]
+
+
+class SystemConnectItem(CamelModel):
+    """One system to connect: its values (tested on the server once more) and
+    who may use the login. The connect window's form, also part of a hire."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    capa: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    field_values: dict[str, Any]
+    scope: Literal["agent", "department", "org"]
+    #: The login's name; the system's label when left out.
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+
+
+class SystemConnectRequest(SystemConnectItem):
+    """`POST /systems/connect`: the agent to bind (needed for scope `agent`),
+    or the department (scope `department` without an agent)."""
+
+    agent_id: uuid.UUID | None = None
+    department_id: uuid.UUID | None = None
 
 
 class DevicePollRequest(CamelModel):

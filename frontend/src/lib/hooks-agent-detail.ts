@@ -121,6 +121,33 @@ export interface ToolUsage {
   resetsAt: string;
 }
 
+/** The agent's tool narrowing with `key` switched to `enabled` and every
+ *  other tool it uses kept as it is -- the body the Tools tab writes. The PUT
+ *  replaces the whole narrowing, so every key in use goes in. */
+export function toolNarrowing(
+  agent: Pick<AgentDetail, "departmentFrameTools" | "effectiveTools" | "narrowingTools">,
+  key: string,
+  enabled: boolean,
+): Record<string, { enabled: boolean; connection_id: string | null }> {
+  const frame = agent.departmentFrameTools;
+  const effective = agent.effectiveTools;
+  const narrowing = agent.narrowingTools;
+  const keys = new Set([
+    ...Object.keys(frame).filter((k) => frame[k]?.enabled),
+    ...Object.keys(effective).filter((k) => !(k in frame)),
+    key,
+  ]);
+  const tools: Record<string, { enabled: boolean; connection_id: string | null }> = {};
+  for (const k of keys) {
+    const src = narrowing[k] ?? effective[k];
+    tools[k] = {
+      enabled: k === key ? enabled : !!effective[k]?.enabled,
+      connection_id: src?.connectionId ?? null,
+    };
+  }
+  return tools;
+}
+
 // PUT /agents/{id}/narrowing expects { narrowing: Record<string, unknown> }
 // (NarrowingRequest in backend/src/oc8/schemas/requests.py:23).
 export function useUpdateNarrowing(agentId: string) {
