@@ -84,6 +84,22 @@ class Settings(BaseSettings):
     # kept short: the sender waits for the answer and may retry on a slow one.
     decision_push_budget_s: float = Field(default=5.0, gt=0, le=60)
 
+    # MCP sessions kept open between tool calls (oc8.agent.mcp_pool), per
+    # process. A session belongs to one connection, one identity (the person
+    # it acts for, the agent's department and the access right) and one
+    # environment; it never serves another. How many sessions one such key
+    # may hold at once: parallel calls beyond it wait for a free one. Five
+    # matches the most reads one agent step runs in parallel.
+    mcp_sessions_per_login: int = Field(default=5, ge=1, le=32)
+    # A session nobody used for this long is closed, by the next call of its
+    # key or by the pool's sweep. Keys grow with members x connections, and
+    # each open session holds a subprocess or an HTTP client.
+    mcp_session_idle_s: float = Field(default=300.0, gt=0, le=3600)
+    # The most sessions the pool keeps open in one process. Above it, the
+    # least recently used idle ones are closed; a session in a call never is,
+    # so a burst may overshoot until its calls return.
+    mcp_sessions_max: int = Field(default=64, ge=1, le=1024)
+
     # Web search for every tenant that has not chosen a provider of its own
     # (oc8.websearch): "searxng" (with web_search_base_url, which may be an
     # internal cluster address), "brave" or "tavily" (with web_search_api_key).

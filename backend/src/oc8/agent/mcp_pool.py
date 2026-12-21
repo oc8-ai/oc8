@@ -12,52 +12,182 @@ the MCP handshake, which for a bridge like Odoo's includes authenticating
 against the far system. Paying it per call turned a 50ms query into ~1.7s, and
 a run making ten calls into seventeen seconds of waiting for nothing.
 
-**The smallest thing that holds** (§1.4). The obvious answer is a pool with a
-lifetime, an eviction loop, a size cap and health checks. Almost none of that
-earns its keep here, because the cache is keyed by CONNECTION and a deployment
-has a handful of those -- one or two per department, set up by an operator. The
-number of live sessions is therefore bounded by configuration, not by traffic,
-which is what makes the missing pieces safe to leave out:
+**What the pool is keyed by.** A session is started with an environment
+(a login, a token, a password) and then acts as whoever that environment
+names, for as long as it lives. So a session is kept per `PoolKey`:
 
-* no eviction loop -- an idle session costs a subprocess, and there can only
-  ever be as many as there are connections;
-* no size cap -- same reason;
-* no health probe -- a broken session announces itself by raising on the next
-  call, and that is when it is rebuilt.
+* the connection;
+* the identity -- the person the call acts for, the agent's department and
+  the access right (a member may hold a read account and a modify account
+  on one connection). Two people, even with byte-identical environments,
+  never share a session;
+* a fingerprint of everything the session was started with, secrets
+  included. Only the digest is kept, and it is never logged. A rotated
+  secret, a refreshed token or an edited connection is a new fingerprint:
+  the call that brings it opens a new session and closes the old ones of
+  the same connection and identity -- idle ones at once, busy ones as soon
+  as their call returns.
 
-What it does need, and why:
+**Why it needs a lifetime, a cap and a sweep** (spec D1). Keyed by
+connection alone, the number of sessions was bounded by configuration and
+none of that earned its keep. Keyed by identity, it grows with members x
+connections, so:
 
-* **a lock per session** -- two tool calls for one connection can arrive at
-  once, and one stdio pipe cannot serve both halfway through;
-* **rebuild on failure** -- a bridge that died leaves a cached session that
-  fails every call after it, forever, which is worse than no cache at all;
-* **a maximum age** -- checked when the session is next used rather than by a
-  timer, so a rotated credential or a changed config eventually takes effect
-  without anything having to watch for it.
+* **up to `per_key` sessions per key** -- one stdio pipe serves one call at
+  a time, and one agent step runs up to five reads in parallel. Calls beyond
+  that wait for a free session. The limit is read on every acquire
+  (`_capacity`), so it can be made adaptive;
+* **an idle timeout** -- a session nobody used for `mcp_session_idle_s` is
+  closed, by the next call of its key or by the sweep;
+* **a cap** -- above `mcp_sessions_max`, the least recently used idle
+  sessions are closed. A busy session is never closed under its call, so a
+  burst may overshoot until its calls return; nothing ever waits on the cap;
+* **a sweep** -- on every open, and from a light background task while the
+  pool holds anything;
+* **a ping after `PING_AFTER_IDLE_S`** -- a session used moments ago is known
+  to answer; one idle longer is pinged before reuse and replaced when it
+  does not answer;
+* **rebuild on failure** -- a call that raised below the tool level, or was
+  cancelled, may have left the pipe unusable: its session is closed rather
+  than handed back;
+* **a maximum age** -- a session is rebuilt after `MAX_AGE`, used or not.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import dataclasses
 import datetime as dt
 import logging
+import time
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
+from oc8.agent import mcp_warm
 from oc8.agent.http_tools import HttpLogin
 from oc8.agent.mcp_client import HttpToolSession, McpSession, open_tool_session
 from oc8.agent.run_files import RunFiles, bind_run_files
 
 logger = logging.getLogger(__name__)
 
-#: How long a session may be reused before it is rebuilt. Not a health measure
-#: -- a dead session is caught by its next call raising. This is what lets a
-#: rotated secret or an edited connection take effect without a restart, and it
-#: bounds how stale the far system's view of us can get.
+#: How long a session may be reused before it is rebuilt, used or not. Not a
+#: health measure -- a dead session is caught by its next call raising, or by
+#: the ping. It bounds how stale the far system's view of us can get.
 MAX_AGE = dt.timedelta(minutes=30)
+#: A session idle longer than this is pinged before it is reused. One used
+#: moments ago is known to answer: pinging it would add a round trip to a
+#: ~50 ms call.
+PING_AFTER_IDLE_S = 30.0
+#: The longest the background sweep sleeps between two runs.
+SWEEP_EVERY_S = 60.0
+
+
+@dataclass(frozen=True)
+class SessionIdentity:
+    """Who a session acts as, beyond its environment: the person a call acts
+    for, the agent's department and the access right the environment was
+    resolved for. Two identities never share a session, even when their
+    environments are byte-identical."""
+
+    on_behalf_of: uuid.UUID | None = None
+    department_id: uuid.UUID | None = None
+    #: A member may hold a read account and a modify account on one
+    #: connection. Both are current, so they must not evict each other.
+    right: Literal["read", "modify"] | None = None
+
+
+#: No person, no department: a shared account.
+NOBODY = SessionIdentity()
+
+
+@dataclass(frozen=True)
+class PoolKey:
+    """What a pooled session is kept under. `fingerprint` is a digest of the
+    whole launch, secrets included; it is never logged or shown."""
+
+    connection_id: uuid.UUID
+    identity: SessionIdentity
+    fingerprint: str = field(repr=False)
+
+    def sibling_of(self, other: PoolKey) -> bool:
+        """Same connection and identity, another environment: `other` is stale
+        once this one is opened."""
+        return (
+            self.connection_id == other.connection_id
+            and self.identity == other.identity
+            and self.fingerprint != other.fingerprint
+        )
+
+
+def pool_key(
+    connection_id: uuid.UUID,
+    identity: SessionIdentity,
+    *,
+    command: str,
+    args: list[str],
+    env: dict[str, str],
+    transport: str,
+    server_url: str,
+    headers: dict[str, str] | None,
+    http_tools: list[dict[str, Any]] | None,
+    login: HttpLogin | None,
+) -> PoolKey:
+    """The key a session launched with these arguments is pooled under. Every
+    argument goes into the fingerprint, the login's secret too (its `repr`
+    hides it, so it is read field by field)."""
+    digest = mcp_warm.fingerprint(
+        command=command,
+        args=list(args),
+        env=dict(env),
+        transport=transport,
+        server_url=server_url,
+        headers=dict(headers) if headers is not None else None,
+        http_tools=http_tools,
+        login=dataclasses.asdict(login) if login is not None else None,
+    )
+    return PoolKey(connection_id=connection_id, identity=identity, fingerprint=digest)
+
+
+@dataclass
+class CallTiming:
+    """Where one call's time went: getting a session, and the call on it.
+    `session` says how the session was got."""
+
+    session_ms: int = 0
+    call_ms: int = 0
+    session: Literal["reused", "opened", "waited"] = "opened"
+
+
+@dataclass(frozen=True)
+class PoolLimits:
+    #: Sessions one key may hold at once.
+    per_key: int
+    #: A session unused for longer is closed.
+    idle: dt.timedelta
+    #: The most sessions kept in this process.
+    cap: int
+
+
+def _limits() -> PoolLimits:
+    from oc8.config import get_settings
+
+    settings = get_settings()
+    return PoolLimits(
+        per_key=settings.mcp_sessions_per_login,
+        idle=dt.timedelta(seconds=settings.mcp_session_idle_s),
+        cap=settings.mcp_sessions_max,
+    )
+
+
+def _capacity(key: PoolKey) -> int:
+    """How many sessions `key` may hold right now. Read on every acquire, so
+    a limiter that adapts to the far system can replace it."""
+    return _limits().per_key
 
 
 class McpSessionFailed(RuntimeError):
@@ -95,8 +225,36 @@ class _Live:
     owner: asyncio.Task[None]
     #: Set to ask the owner to close.
     stop: asyncio.Event
-    #: One stdio pipe cannot serve two calls at once.
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    last_used: dt.datetime
+    #: In a call. One stdio pipe cannot serve two calls at once, and a busy
+    #: session is never closed under its call.
+    busy: bool = False
+    #: Closed when its call returns: its key went stale, or its connection
+    #: was closed, while it was busy.
+    retired: bool = False
+
+
+@dataclass
+class _Lane:
+    """The sessions of one key, and the slots its calls take."""
+
+    loop: asyncio.AbstractEventLoop
+    sessions: list[_Live] = field(default_factory=list)
+    #: Calls holding a slot of this key.
+    in_use: int = 0
+    #: Calls waiting for a slot, until they hold one.
+    waiting: int = 0
+    waiters: deque[asyncio.Future[None]] = field(default_factory=deque)
+
+
+#: Per process. The gateway, the isolated step API and the in-process engine each
+#: keep their own, which is correct: a session belongs to the process holding the
+#: pipe, and sharing one across processes would need a broker nobody needs. No
+#: lock: nothing below awaits while it reads or changes this.
+_LANES: dict[PoolKey, _Lane] = {}
+#: The background sweep of this process's event loop, while the pool holds
+#: anything.
+_REAPER: asyncio.Task[None] | None = None
 
 
 async def _own(
@@ -174,14 +332,10 @@ async def _open(
     headers: dict[str, str] | None = None,
     http_tools: list[dict[str, Any]] | None = None,
     login: HttpLogin | None = None,
-    keep: bool = True,
 ) -> _Live:
-    """Open a session and return it, or raise what the far system raised.
-
-    `keep=False` leaves it out of the cache -- it is still owned by its own
-    task (that is what `_own` is for and has nothing to do with pooling), the
-    caller simply closes it when done.
-    """
+    """Open a session and return it, or raise what the far system raised. The
+    caller decides whether it is pooled; it is owned by its own task either
+    way (that is what `_own` is for and has nothing to do with pooling)."""
     loop = asyncio.get_running_loop()
     ready: asyncio.Future[McpSession | HttpToolSession] = loop.create_future()
     stop = asyncio.Event()
@@ -217,16 +371,7 @@ async def _open(
         stop.set()
         owner.cancel()
         raise
-    entry = _Live(session=session, opened_at=stamp, owner=owner, stop=stop)
-    if keep:
-        _LIVE[connection_id] = entry
-    return entry
-
-
-#: Per process. The gateway, the isolated step API and the in-process engine each
-#: keep their own, which is correct: a session belongs to the process holding the
-#: pipe, and sharing one across processes would need a broker nobody needs.
-_LIVE: dict[uuid.UUID, _Live] = {}
+    return _Live(session=session, opened_at=stamp, owner=owner, stop=stop, last_used=stamp)
 
 
 async def _close(entry: _Live, connection_id: uuid.UUID, why: str) -> None:
@@ -240,43 +385,384 @@ async def _close(entry: _Live, connection_id: uuid.UUID, why: str) -> None:
         logger.debug("closing session for %s (%s) raised", connection_id, why, exc_info=True)
 
 
+async def _close_each(entries: list[tuple[PoolKey, _Live]], why: str) -> None:
+    for key, entry in entries:
+        await _close(entry, key.connection_id, why)
+
+
+# ------------------------------------------------------------ bookkeeping
+#
+# Every function in this section is synchronous: the dicts and lists change
+# with no await in between, and what is to be closed is returned to the
+# caller, which closes it afterwards.
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _lanes_here() -> list[tuple[PoolKey, _Lane]]:
+    """The lanes of the running event loop (all of them outside one)."""
+    current = _running_loop()
+    return [(k, lane) for k, lane in _LANES.items() if current is None or lane.loop is current]
+
+
+def _drop_foreign_lanes() -> None:
+    """Forget lanes left by an event loop other than this one (tests run one
+    per test): their tasks cannot be awaited from here, only dropped."""
+    current = _running_loop()
+    for key, lane in list(_LANES.items()):
+        if lane.loop is not current:
+            _LANES.pop(key, None)
+
+
+def _lane_for(key: PoolKey) -> _Lane:
+    current = asyncio.get_running_loop()
+    lane = _LANES.get(key)
+    if lane is None or lane.loop is not current:
+        lane = _Lane(loop=current)
+        _LANES[key] = lane
+    return lane
+
+
+def _prune(key: PoolKey, lane: _Lane) -> None:
+    """Forget a lane nobody holds, waits on or has a session in."""
+    if lane.sessions or lane.in_use or lane.waiting:
+        return
+    if _LANES.get(key) is lane:
+        _LANES.pop(key, None)
+
+
+def _spent(live: _Live, stamp: dt.datetime, limits: PoolLimits) -> bool:
+    return (
+        live.retired
+        or live.owner.done()
+        or stamp - live.opened_at > MAX_AGE
+        or stamp - live.last_used > limits.idle
+    )
+
+
+def _wake(key: PoolKey, lane: _Lane) -> None:
+    """Wake as many waiting calls as there are free slots."""
+    free = _capacity(key) - lane.in_use
+    while free > 0 and lane.waiters:
+        waiter = lane.waiters.popleft()
+        if not waiter.done():
+            waiter.set_result(None)
+            free -= 1
+
+
+def _detach_idle(key: PoolKey, lane: _Lane) -> list[tuple[PoolKey, _Live]]:
+    """Take every idle session out of `lane` and retire the busy ones."""
+    gone: list[tuple[PoolKey, _Live]] = []
+    kept: list[_Live] = []
+    for live in lane.sessions:
+        if live.busy:
+            live.retired = True
+            kept.append(live)
+        else:
+            gone.append((key, live))
+    lane.sessions = kept
+    return gone
+
+
+def _evict_siblings(key: PoolKey) -> list[tuple[PoolKey, _Live]]:
+    """A new environment for `key`'s connection and identity makes the older
+    ones stale: idle sessions go now, busy ones when their call returns."""
+    gone: list[tuple[PoolKey, _Live]] = []
+    for other, lane in _lanes_here():
+        if key.sibling_of(other):
+            gone += _detach_idle(other, lane)
+            _prune(other, lane)
+    return gone
+
+
+def _over_cap() -> list[tuple[PoolKey, _Live]]:
+    """The least recently used idle sessions above the cap, taken out."""
+    cap = _limits().cap
+    lanes = _lanes_here()
+    total = sum(len(lane.sessions) for _key, lane in lanes)
+    if total <= cap:
+        return []
+    idle = sorted(
+        ((key, lane, live) for key, lane in lanes for live in lane.sessions if not live.busy),
+        key=lambda item: item[2].last_used,
+    )
+    gone: list[tuple[PoolKey, _Live]] = []
+    for key, lane, live in idle[: total - cap]:
+        lane.sessions.remove(live)
+        gone.append((key, live))
+        _prune(key, lane)
+    return gone
+
+
+def _check_in(
+    key: PoolKey, lane: _Lane, live: _Live, *, keep: bool, at: dt.datetime
+) -> list[tuple[PoolKey, _Live]]:
+    """Hand a session back after its call and give up the call's slot."""
+    live.busy = False
+    gone: list[tuple[PoolKey, _Live]] = []
+    pooled = _LANES.get(key) is lane
+    if keep and pooled and not live.retired and not live.owner.done():
+        live.last_used = at
+    else:
+        if live in lane.sessions:
+            lane.sessions.remove(live)
+        gone.append((key, live))
+    lane.in_use -= 1
+    _wake(key, lane)
+    gone += _over_cap()
+    _prune(key, lane)
+    return gone
+
+
+# ------------------------------------------------------------ the lanes
+
+
+async def _take_slot(key: PoolKey, lane: _Lane) -> bool:
+    """Hold one of `key`'s slots; True when the call had to wait for it."""
+    waited = False
+    lane.waiting += 1
+    try:
+        while lane.in_use >= _capacity(key):
+            waited = True
+            waiter: asyncio.Future[None] = lane.loop.create_future()
+            lane.waiters.append(waiter)
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                if waiter.done() and not waiter.cancelled():
+                    _wake(key, lane)  # woken, then cancelled: pass the turn on
+                raise
+            finally:
+                with suppress(ValueError):
+                    lane.waiters.remove(waiter)
+        lane.in_use += 1
+    finally:
+        lane.waiting -= 1
+    return waited
+
+
+async def _check_out(
+    key: PoolKey, lane: _Lane, launch: dict[str, Any], stamp: dt.datetime
+) -> tuple[_Live, bool]:
+    """A session for a call holding one of `key`'s slots: the least recently
+    used free one, else a new one. True when it was opened."""
+    limits = _limits()
+    while True:
+        stale: list[tuple[PoolKey, _Live]] = []
+        found: _Live | None = None
+        for live in sorted(lane.sessions, key=lambda entry: entry.last_used):
+            if live.busy:
+                continue
+            if _spent(live, stamp, limits):
+                stale.append((key, live))
+            elif found is None:
+                found = live
+        for _key, live in stale:
+            lane.sessions.remove(live)
+        if found is not None:
+            found.busy = True
+        await _close_each(stale, "idle or aged")
+        if found is None:
+            break
+        idle_s = (stamp - found.last_used).total_seconds()
+        if idle_s > PING_AFTER_IDLE_S and not await mcp_warm.answers_ping(
+            found.session, found.owner
+        ):
+            if found in lane.sessions:
+                lane.sessions.remove(found)
+            await _close(found, key.connection_id, "did not answer a ping")
+            continue
+        found.last_used = stamp
+        return found, False
+
+    await _close_each(_evict_siblings(key), "a newer environment")
+    live = await _start(key.connection_id, stamp=stamp, **launch)
+    live.busy = True
+    lane.sessions.append(live)
+    _ensure_reaper()
+    await sweep(now=stamp)
+    await _close_each(_over_cap(), "over the cap")
+    return live, True
+
+
+@asynccontextmanager
+async def _lease(
+    key: PoolKey,
+    launch: dict[str, Any],
+    *,
+    now: dt.datetime | None,
+    timing: CallTiming | None,
+) -> AsyncIterator[_Live]:
+    """A session of `key` for one use. Handed back afterwards, unless the use
+    raised below the tool level or was cancelled -- that may have left the
+    pipe unusable -- or the session was retired meanwhile."""
+    started = time.perf_counter()
+    stamp = now or dt.datetime.now(tz=dt.UTC)
+    _drop_foreign_lanes()
+    lane = _lane_for(key)
+    waited = await _take_slot(key, lane)
+    try:
+        live, opened = await _check_out(key, lane, launch, stamp)
+    except BaseException:
+        lane.in_use -= 1
+        _wake(key, lane)
+        _prune(key, lane)
+        raise
+    if timing is not None:
+        timing.session = "waited" if waited else "opened" if opened else "reused"
+        timing.session_ms = int((time.perf_counter() - started) * 1000)
+    keep = True
+    try:
+        yield live
+    except Exception as exc:
+        # A failure the far system reported for this one call leaves the
+        # session fine. Anything else may have poisoned it: every later call
+        # would fail the same way, and dropping it costs one handshake.
+        keep = mcp_warm._tool_level(exc)
+        raise
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        at = now or dt.datetime.now(tz=dt.UTC)
+        await _close_each(_check_in(key, lane, live, keep=keep, at=at), "returned")
+
+
 @asynccontextmanager
 async def _single_use(
+    key: PoolKey, launch: dict[str, Any], *, stamp: dt.datetime
+) -> AsyncIterator[McpSession | HttpToolSession]:
+    """A session for exactly one use, then closed. The pooled sessions of its
+    own key are dropped first: they were started with an environment we have
+    now decided not to trust. Other identities' sessions are not touched."""
+    lane = _LANES.get(key)
+    if lane is not None and lane.loop is _running_loop():
+        stale = _detach_idle(key, lane)
+        _prune(key, lane)
+        await _close_each(stale, "environment expires")
+    entry = await _start(key.connection_id, stamp=stamp, **launch)
+    try:
+        yield entry.session
+    finally:
+        await _close(entry, key.connection_id, "single use")
+
+
+async def _use[T](
     connection_id: uuid.UUID,
+    identity: SessionIdentity,
+    launch: dict[str, Any],
+    use: Callable[[McpSession | HttpToolSession], Awaitable[T]],
     *,
+    now: dt.datetime | None,
+    reusable: bool,
+    timing: CallTiming | None = None,
+) -> T:
+    key = pool_key(connection_id, identity, **launch)
+    if not reusable:
+        started = time.perf_counter()
+        stamp = now or dt.datetime.now(tz=dt.UTC)
+        async with _single_use(key, launch, stamp=stamp) as session:
+            if timing is not None:
+                timing.session = "opened"
+                timing.session_ms = int((time.perf_counter() - started) * 1000)
+            return await _timed(use(session), timing)
+    async with _lease(key, launch, now=now, timing=timing) as live:
+        return await _timed(use(live.session), timing)
+
+
+async def _timed[T](work: Awaitable[T], timing: CallTiming | None) -> T:
+    started = time.perf_counter()
+    try:
+        return await work
+    finally:
+        if timing is not None:
+            timing.call_ms = int((time.perf_counter() - started) * 1000)
+
+
+def _launch(
     command: str,
     args: list[str],
     env: dict[str, str],
-    stamp: dt.datetime,
+    *,
     transport: str = "stdio",
     server_url: str = "",
     headers: dict[str, str] | None = None,
     http_tools: list[dict[str, Any]] | None = None,
     login: HttpLogin | None = None,
-) -> AsyncIterator[McpSession | HttpToolSession]:
-    """A session for exactly one use, then closed. Any cached one is dropped
-    first: it was started with an environment we have now decided not to trust.
-    """
-    stale = _LIVE.pop(connection_id, None)
-    if stale is not None:
-        await _close(stale, connection_id, "environment expires")
-    entry = await _start(
-        connection_id,
-        command=command,
-        args=args,
-        env=env,
-        stamp=stamp,
-        transport=transport,
-        server_url=server_url,
-        headers=headers,
-        http_tools=http_tools,
-        login=login,
-        keep=False,
-    )
+) -> dict[str, Any]:
+    return {
+        "command": command,
+        "args": args,
+        "env": env,
+        "transport": transport,
+        "server_url": server_url,
+        "headers": headers,
+        "http_tools": http_tools,
+        "login": login,
+    }
+
+
+# ------------------------------------------------------------ the sweep
+
+
+async def sweep(now: dt.datetime | None = None) -> int:
+    """Close every idle session that is spent (idle too long, aged, dead or
+    retired) and return how many. A busy session is never touched."""
+    stamp = now or dt.datetime.now(tz=dt.UTC)
+    limits = _limits()
+    _drop_foreign_lanes()
+    gone: list[tuple[PoolKey, _Live]] = []
+    for key, lane in _lanes_here():
+        kept: list[_Live] = []
+        for live in lane.sessions:
+            if not live.busy and _spent(live, stamp, limits):
+                gone.append((key, live))
+            else:
+                kept.append(live)
+        lane.sessions = kept
+        _prune(key, lane)
+    await _close_each(gone, "swept")
+    return len(gone)
+
+
+def _sweep_every_s() -> float:
+    return min(SWEEP_EVERY_S, _limits().idle.total_seconds() / 2)
+
+
+def _ensure_reaper() -> None:
+    """Start this event loop's background sweep unless it runs. In a context
+    of its own: it must carry nothing of the call that happened to start it
+    (no run's files)."""
+    global _REAPER
+    current = asyncio.get_running_loop()
+    if _REAPER is not None and not _REAPER.done() and _REAPER.get_loop() is current:
+        return
+    _REAPER = current.create_task(_reap(), context=contextvars.Context())
+
+
+async def _reap() -> None:
+    """Sweep now and then, until the pool is empty."""
+    global _REAPER
     try:
-        yield entry.session
+        while True:
+            await asyncio.sleep(_sweep_every_s())
+            try:
+                await sweep()
+            except Exception:
+                logger.warning("sweeping the MCP session pool failed", exc_info=True)
+            if not _lanes_here():
+                return
     finally:
-        await _close(entry, connection_id, "single use")
+        if _REAPER is asyncio.current_task():
+            _REAPER = None
+
+
+# ------------------------------------------------------------ public
 
 
 async def call(
@@ -295,111 +781,44 @@ async def call(
     now: dt.datetime | None = None,
     reusable: bool = True,
     files: RunFiles | None = None,
+    identity: SessionIdentity = NOBODY,
+    timing: CallTiming | None = None,
 ) -> str:
-    """Run one tool call, reusing this connection's session where possible.
+    """Run one tool call on a session of this connection, identity and
+    environment, reusing one where possible.
 
     `files` is the run the call belongs to: binary content it returns becomes
     that run's files, and file arguments resolve against them
-    (oc8.agent.run_files). The session is shared between runs, so this is
-    bound per call, never per session.
+    (oc8.agent.run_files). A session serves many runs, so this is bound per
+    call, in the caller's task, never per session.
 
-    Raises whatever the bridge raises, having first dropped the session so the
-    next caller starts a fresh one. Callers already turn an exception here into
-    a readable tool error; hiding it would only lose the reason.
+    Raises whatever the bridge raises, having first dropped the session when
+    the failure was below the tool level, so the next caller starts a fresh
+    one. Callers already turn an exception here into a readable tool error;
+    hiding it would only lose the reason.
 
-    `reusable=False` opts a connection out of the cache entirely, and is what
-    an expiring environment needs: `env` is applied when the session STARTS and
-    never revisited, so a connection holding a minted OAuth token would keep
-    presenting an expired one for the rest of `MAX_AGE`. Nothing here could
-    notice, either -- a bridge that answers `401` returns an error *result*,
-    which is not an exception, so the poisoned-session eviction below never
-    fires. The handshake is paid per call for these; correctness is worth more
-    than the ~3s it saves, and a token-bearing bridge does no far-system
-    authentication during startup anyway (that cost was Odoo's).
+    `reusable=False` opens a session for this call alone and closes it after,
+    dropping the pooled sessions of the same key first. `timing`, when given,
+    is filled in with where the call's time went.
     """
+    launch = _launch(
+        command,
+        args,
+        env,
+        transport=transport,
+        server_url=server_url,
+        headers=headers,
+        http_tools=http_tools,
+        login=login,
+    )
+
+    async def run(session: McpSession | HttpToolSession) -> str:
+        return await session.call(tool, arguments)
+
     with bind_run_files(files):
-        return await _call(
-            connection_id,
-            command=command,
-            args=args,
-            env=env,
-            tool=tool,
-            arguments=arguments,
-            transport=transport,
-            server_url=server_url,
-            headers=headers,
-            http_tools=http_tools,
-            login=login,
-            now=now,
-            reusable=reusable,
+        return await _use(
+            connection_id, identity, launch, run, now=now, reusable=reusable, timing=timing
         )
-
-
-async def _call(
-    connection_id: uuid.UUID,
-    *,
-    command: str,
-    args: list[str],
-    env: dict[str, str],
-    tool: str,
-    arguments: dict[str, Any],
-    transport: str,
-    server_url: str,
-    headers: dict[str, str] | None,
-    http_tools: list[dict[str, Any]] | None,
-    login: HttpLogin | None,
-    now: dt.datetime | None,
-    reusable: bool,
-) -> str:
-    stamp = now or dt.datetime.now(tz=dt.UTC)
-
-    if not reusable:
-        async with _single_use(
-            connection_id,
-            command=command,
-            args=args,
-            env=env,
-            stamp=stamp,
-            transport=transport,
-            server_url=server_url,
-            headers=headers,
-            http_tools=http_tools,
-            login=login,
-        ) as session:
-            return await session.call(tool, arguments)
-
-    entry = _LIVE.get(connection_id)
-
-    if entry is not None and stamp - entry.opened_at > MAX_AGE:
-        _LIVE.pop(connection_id, None)
-        await _close(entry, connection_id, "aged out")
-        entry = None
-
-    if entry is None:
-        entry = await _start(
-            connection_id,
-            command=command,
-            args=args,
-            env=env,
-            stamp=stamp,
-            transport=transport,
-            server_url=server_url,
-            headers=headers,
-            http_tools=http_tools,
-            login=login,
-        )
-
-    async with entry.lock:
-        try:
-            return await entry.session.call(tool, arguments)
-        except Exception:
-            # Poisoned: every later call on this session would fail the same
-            # way. Dropping it costs one handshake; keeping it costs the
-            # connection until the process restarts.
-            if _LIVE.get(connection_id) is entry:
-                _LIVE.pop(connection_id, None)
-            await _close(entry, connection_id, "call failed")
-            raise
 
 
 async def tools(
@@ -415,59 +834,63 @@ async def tools(
     login: HttpLogin | None = None,
     now: dt.datetime | None = None,
     reusable: bool = True,
+    identity: SessionIdentity = NOBODY,
 ) -> list[Any]:
-    """The tools this connection offers, from the same reused session.
+    """The tools this connection offers, from a session of the same key a
+    call would use. `reusable=False` as in `call`."""
+    launch = _launch(
+        command,
+        args,
+        env,
+        transport=transport,
+        server_url=server_url,
+        headers=headers,
+        http_tools=http_tools,
+        login=login,
+    )
 
-    `reusable=False` as in `call` above: an expiring environment must not be
-    left holding a session open behind it.
-    """
-    stamp = now or dt.datetime.now(tz=dt.UTC)
-    if not reusable:
-        async with _single_use(
-            connection_id,
-            command=command,
-            args=args,
-            env=env,
-            stamp=stamp,
-            transport=transport,
-            server_url=server_url,
-            headers=headers,
-            http_tools=http_tools,
-            login=login,
-        ) as session:
-            return list(session.tools)
+    async def listing(session: McpSession | HttpToolSession) -> list[Any]:
+        return list(session.tools)
 
-    entry = _LIVE.get(connection_id)
-    if entry is not None and stamp - entry.opened_at > MAX_AGE:
-        _LIVE.pop(connection_id, None)
-        await _close(entry, connection_id, "aged out")
-        entry = None
-    if entry is None:
-        entry = await _start(
-            connection_id,
-            command=command,
-            args=args,
-            env=env,
-            stamp=stamp,
-            transport=transport,
-            server_url=server_url,
-            headers=headers,
-            http_tools=http_tools,
-            login=login,
-        )
-    return list(entry.session.tools)
+    return await _use(connection_id, identity, launch, listing, now=now, reusable=reusable)
+
+
+def _listed_session(key: PoolKey) -> McpSession | HttpToolSession | None:
+    """A live session of `key`, else of its connection and identity under
+    another launch (a listing of names asks with fewer launch arguments than
+    the call that opened it). Never opens one."""
+    candidates: list[_Live] = []
+    for other, lane in _lanes_here():
+        if other == key or (
+            other.connection_id == key.connection_id and other.identity == key.identity
+        ):
+            exact = other == key
+            for live in lane.sessions:
+                if not live.retired and not live.owner.done():
+                    if exact:
+                        return live.session
+                    candidates.append(live)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda live: live.last_used).session
 
 
 def warm_tools(connection_id: uuid.UUID, *, now: dt.datetime | None = None) -> list[Any] | None:
     """The tools a connection listed, when this process holds a live session
-    to it that has not aged out; None otherwise. Never opens one: a reader
-    that only shows the listing (the guardrail action catalog) must not
-    start a server for it."""
-    entry = _LIVE.get(connection_id)
+    to it, of any identity, that has not aged out; None otherwise. Never
+    opens one: a reader that only shows the listing (the guardrail action
+    catalog) must not start a server for it."""
     stamp = now or dt.datetime.now(tz=dt.UTC)
-    if entry is None or stamp - entry.opened_at > MAX_AGE:
+    live = [
+        entry
+        for key, lane in _lanes_here()
+        if key.connection_id == connection_id
+        for entry in lane.sessions
+        if not entry.retired and not entry.owner.done() and stamp - entry.opened_at <= MAX_AGE
+    ]
+    if not live:
         return None
-    return list(entry.session.tools)
+    return list(max(live, key=lambda entry: entry.last_used).session.tools)
 
 
 async def resources(
@@ -478,18 +901,19 @@ async def resources(
     env: dict[str, str],
     now: dt.datetime | None = None,
     reusable: bool = True,
+    identity: SessionIdentity = NOBODY,
 ) -> list[dict[str, str]]:
     """Resource names already collected when the session listed its tools."""
-    stamp = now or dt.datetime.now(tz=dt.UTC)
+    launch = _launch(command, args, env)
     if not reusable:
-        async with _single_use(
-            connection_id, command=command, args=args, env=env, stamp=stamp
-        ) as session:
+        stamp = now or dt.datetime.now(tz=dt.UTC)
+        key = pool_key(connection_id, identity, **launch)
+        async with _single_use(key, launch, stamp=stamp) as session:
             return list(getattr(session, "resources", []))
-    entry = _LIVE.get(connection_id)
-    if entry is None:
+    listed = _listed_session(pool_key(connection_id, identity, **launch))
+    if listed is None:
         return []
-    return list(getattr(entry.session, "resources", []))
+    return list(getattr(listed, "resources", []))
 
 
 async def prompt_names(
@@ -500,17 +924,18 @@ async def prompt_names(
     env: dict[str, str],
     now: dt.datetime | None = None,
     reusable: bool = True,
+    identity: SessionIdentity = NOBODY,
 ) -> list[str]:
-    stamp = now or dt.datetime.now(tz=dt.UTC)
+    launch = _launch(command, args, env)
     if not reusable:
-        async with _single_use(
-            connection_id, command=command, args=args, env=env, stamp=stamp
-        ) as session:
+        stamp = now or dt.datetime.now(tz=dt.UTC)
+        key = pool_key(connection_id, identity, **launch)
+        async with _single_use(key, launch, stamp=stamp) as session:
             return list(getattr(session, "prompt_names", []))
-    entry = _LIVE.get(connection_id)
-    if entry is None:
+    listed = _listed_session(pool_key(connection_id, identity, **launch))
+    if listed is None:
         return []
-    return list(getattr(entry.session, "prompt_names", []))
+    return list(getattr(listed, "prompt_names", []))
 
 
 async def read_resource(
@@ -522,45 +947,61 @@ async def read_resource(
     uri: str,
     now: dt.datetime | None = None,
     reusable: bool = True,
+    identity: SessionIdentity = NOBODY,
 ) -> str:
-    """The body of one resource, on the same pooled session as a tool call."""
-    stamp = now or dt.datetime.now(tz=dt.UTC)
-    if not reusable:
-        async with _single_use(
-            connection_id, command=command, args=args, env=env, stamp=stamp
-        ) as session:
-            return await session.read_resource(uri)
-    entry = _LIVE.get(connection_id)
-    if entry is not None and stamp - entry.opened_at > MAX_AGE:
-        _LIVE.pop(connection_id, None)
-        await _close(entry, connection_id, "aged out")
-        entry = None
-    if entry is None:
-        entry = await _start(connection_id, command=command, args=args, env=env, stamp=stamp)
-    async with entry.lock:
-        try:
-            return await entry.session.read_resource(uri)
-        except Exception:
-            if _LIVE.get(connection_id) is entry:
-                _LIVE.pop(connection_id, None)
-            await _close(entry, connection_id, "read_resource failed")
-            raise
+    """The body of one resource, on a pooled session like a tool call's."""
+
+    async def read(session: McpSession | HttpToolSession) -> str:
+        return await session.read_resource(uri)
+
+    return await _use(
+        connection_id, identity, _launch(command, args, env), read, now=now, reusable=reusable
+    )
+
+
+def live_count(connection_id: uuid.UUID | None = None) -> int:
+    """How many sessions this process holds (of one connection), busy and
+    retired ones included. For tests and warm-up."""
+    return sum(
+        len(lane.sessions)
+        for key, lane in _lanes_here()
+        if connection_id is None or key.connection_id == connection_id
+    )
+
+
+def has_live(key: PoolKey) -> bool:
+    """Whether `key` has a session that a call could still be given."""
+    lane = _LANES.get(key)
+    if lane is None or lane.loop is not _running_loop():
+        return False
+    return any(not live.retired and not live.owner.done() for live in lane.sessions)
 
 
 async def close_all() -> None:
-    """Give up every session. For shutdown and for tests."""
-    for connection_id, entry in list(_LIVE.items()):
-        _LIVE.pop(connection_id, None)
-        await _close(entry, connection_id, "closing")
+    """Give up every session and stop the sweep. For shutdown and for tests.
+    A session in a call is closed when the call returns."""
+    global _REAPER
+    current = _running_loop()
+    reaper, _REAPER = _REAPER, None
+    if reaper is not None and not reaper.done() and reaper.get_loop() is current:
+        reaper.cancel()
+        with suppress(asyncio.CancelledError):
+            await reaper
+    gone: list[tuple[PoolKey, _Live]] = []
+    for key, lane in list(_LANES.items()):
+        _LANES.pop(key, None)
+        if lane.loop is current:
+            gone += _detach_idle(key, lane)
+    await _close_each(gone, "closing")
 
 
 async def close(connection_id: uuid.UUID) -> None:
-    """Drop one cached session. No-op when this process is not holding it.
-
-    Isolated `/finish` calls this so a per-run eval connection does not leave
-    a stdio child until MAX_AGE. The gateway does not have to call it.
-    """
-    entry = _LIVE.pop(connection_id, None)
-    if entry is None:
-        return
-    await _close(entry, connection_id, "closed")
+    """Close every session of one connection, of every identity: its config
+    changed. A session in a call is closed when the call returns. No-op when
+    this process holds none."""
+    gone: list[tuple[PoolKey, _Live]] = []
+    for key, lane in _lanes_here():
+        if key.connection_id == connection_id:
+            _LANES.pop(key, None)
+            gone += _detach_idle(key, lane)
+    await _close_each(gone, "closed")

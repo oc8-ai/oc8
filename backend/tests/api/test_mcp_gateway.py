@@ -517,7 +517,7 @@ async def test_an_oauth_backed_connection_is_not_left_pooled(
     assert code == 200, body
     assert body["result"]["isError"] is False
     assert _FakeMcp.calls[0][0] == "search_records"
-    assert not mcp_pool._LIVE, "a session launched with a minted token must not be kept"
+    assert mcp_pool.live_count() == 0, "a session launched with a minted token must not be kept"
 
 
 async def test_a_connection_whose_token_cannot_be_minted_does_not_blank_tools_list(
