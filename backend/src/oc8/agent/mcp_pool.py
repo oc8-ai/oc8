@@ -39,6 +39,14 @@ connections, so:
   -- or of one still opening -- before another session is opened. Calls
   beyond the key's capacity wait, first come first served. The capacity is
   read on every acquire (`_capacity`);
+* **an adaptive limit per key family** (`AdaptiveLimit`): the calls one
+  (connection, identity) may have in flight across its sessions. It starts
+  at `mcp_limit_initial`, grows by one per round of successful calls up to
+  `mcp_limit_max`, and halves -- at most once a second, never below one --
+  when the far system throttles: a 429 or 503, a `Retry-After` (which also
+  holds new calls of the family until it passes), a rate-limit message, a
+  timeout, or a call far slower than the family's average. It lives as
+  long as the family has a session;
 * **an idle timeout** -- a session nobody used for `mcp_session_idle_s` is
   closed, by the next call of its key or by the sweep;
 * **a cap** -- above `mcp_sessions_max`, the least recently used idle
@@ -62,18 +70,21 @@ import contextvars
 import dataclasses
 import datetime as dt
 import logging
+import re
 import time
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 from oc8.agent import mcp_warm
 from oc8.agent.http_tools import HttpLogin
 from oc8.agent.mcp_client import HttpToolSession, McpSession, open_tool_session
 from oc8.agent.run_files import RunFiles, bind_run_files
+from oc8.observability import record_mcp_limit, record_mcp_throttled
 
 logger = logging.getLogger(__name__)
 
@@ -158,11 +169,184 @@ def pool_key(
 @dataclass
 class CallTiming:
     """Where one call's time went: getting a session, and the call on it.
-    `session` says how the session was got."""
+    `session` says how the session was got. `limit_at_start`: the family's
+    adaptive limit when the call took its slot; `throttled`: the far system
+    throttled it (an attempt of it); `retries`: how often it was sent again."""
 
     session_ms: int = 0
     call_ms: int = 0
     session: Literal["reused", "opened", "waited"] = "opened"
+    limit_at_start: int = 0
+    throttled: bool = False
+    retries: int = 0
+
+
+# ------------------------------------------------------------ throttling
+
+#: The longest a `Retry-After` holds a family's calls back.
+MAX_RETRY_AFTER_S = 60.0
+#: Error text that says the far system is limiting us. Only an error's own
+#: text is read -- never a successful result -- and it is never logged.
+_RATE_LIMIT_TEXT = re.compile(
+    r"rate[ -]?limit|too many requests|\b429\b|throttl|quota exceeded|try again later",
+    re.IGNORECASE,
+)
+_THROTTLE_STATUS = frozenset({429, 503})
+#: JSON-RPC's request timeout (the MCP SDK's `REQUEST_TIMEOUT`).
+_MCP_REQUEST_TIMEOUT = -32001
+
+
+@dataclass(frozen=True)
+class Throttle:
+    """The far system throttled a call. `kind="timeout"`: it did not answer
+    in time -- for a write, it may still have acted."""
+
+    kind: Literal["rate_limit", "timeout"]
+    retry_after_s: float | None = None
+
+
+def retry_after_seconds(value: object) -> float | None:
+    """A `Retry-After` value -- seconds, or an HTTP date -- as seconds from
+    now, capped at `MAX_RETRY_AFTER_S`. None when it says nothing usable."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.UTC)
+        seconds = (when - dt.datetime.now(tz=dt.UTC)).total_seconds()
+    if seconds != seconds:  # NaN
+        return None
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER_S)
+
+
+def _timed_out(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    error = getattr(exc, "error", None)
+    if getattr(exc, "code", None) == _MCP_REQUEST_TIMEOUT:
+        return True
+    if getattr(error, "code", None) == _MCP_REQUEST_TIMEOUT:
+        return True
+    # HttpToolError's own wording for its deadline.
+    return getattr(exc, "kind", None) == "unreachable" and "did not answer within" in str(exc)
+
+
+def _status_and_retry_after(exc: BaseException) -> tuple[int | None, float | None]:
+    status = getattr(exc, "status", None)
+    raw = getattr(exc, "retry_after", None)
+    response = getattr(exc, "response", None)
+    if response is not None:
+        status = getattr(response, "status_code", status)
+        headers = getattr(response, "headers", None)
+        if raw is None and headers is not None:
+            with suppress(Exception):
+                raw = headers.get("retry-after")
+    return (status if isinstance(status, int) else None), retry_after_seconds(raw)
+
+
+def throttle_signal(exc: BaseException) -> Throttle | None:
+    """Whether a failed call says the far system is throttling us. Reads the
+    exception's type, status, `Retry-After` and own text -- never a secret,
+    never a successful result -- and logs nothing."""
+    from oc8.agent.elicitation import ElicitationNeeded
+
+    if isinstance(exc, ElicitationNeeded):
+        return None
+    if _timed_out(exc):
+        return Throttle("timeout")
+    status, retry_after = _status_and_retry_after(exc)
+    if status in _THROTTLE_STATUS or retry_after is not None:
+        return Throttle("rate_limit", retry_after)
+    if _RATE_LIMIT_TEXT.search(str(exc)):
+        return Throttle("rate_limit")
+    return None
+
+
+class AdaptiveLimit:
+    """How many calls one key family may have in flight (AIMD).
+
+    Grows by one after each round of `value` successful calls, up to
+    `maximum`; halves (never below one) on a throttle, at most once per
+    `DECREASE_WINDOW_S`, so one burst of throttled calls counts once. A call
+    slower than `SPIKE_FACTOR` times the family's average latency (an EWMA
+    over at least `MIN_SAMPLES` calls) is congestion too, at most once per
+    `value` calls. A `Retry-After` holds every new call back until it
+    passes (`blocked_for`)."""
+
+    DECREASE_WINDOW_S = 1.0
+    EWMA_ALPHA = 0.2
+    SPIKE_FACTOR = 3.0
+    MIN_SAMPLES = 5
+
+    def __init__(
+        self, *, initial: int, maximum: int, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self.maximum = max(1, maximum)
+        self.value = min(max(1, initial), self.maximum)
+        self._clock = clock
+        self._successes = 0
+        self._last_decrease: float | None = None
+        self._ewma: float | None = None
+        self._samples = 0
+        self._since_spike = 0
+        self._blocked_until = 0.0
+
+    def succeeded(self, latency_s: float | None = None) -> bool:
+        """A call returned. True when its latency counted as congestion."""
+        if latency_s is not None and self._spike(latency_s):
+            self.decrease()
+            return True
+        self._successes += 1
+        if self._successes >= self.value:
+            self._successes = 0
+            self.value = min(self.maximum, self.value + 1)
+        return False
+
+    def throttled(self, retry_after_s: float | None = None) -> None:
+        """The far system throttled a call."""
+        self.decrease()
+        if retry_after_s:
+            until = self._clock() + min(retry_after_s, MAX_RETRY_AFTER_S)
+            self._blocked_until = max(self._blocked_until, until)
+
+    def decrease(self) -> bool:
+        """Halve, unless it was halved less than a window ago."""
+        now = self._clock()
+        if self._last_decrease is not None and now - self._last_decrease < self.DECREASE_WINDOW_S:
+            return False
+        self._last_decrease = now
+        self.value = max(1, self.value // 2)
+        self._successes = 0
+        return True
+
+    def blocked_for(self) -> float:
+        """Seconds until a `Retry-After` lets new calls through."""
+        return max(0.0, self._blocked_until - self._clock())
+
+    def _spike(self, latency_s: float) -> bool:
+        self._since_spike += 1
+        spike = (
+            self._ewma is not None
+            and self._samples >= self.MIN_SAMPLES
+            and latency_s > self.SPIKE_FACTOR * self._ewma
+            and self._since_spike >= self.value
+        )
+        self._ewma = (
+            latency_s
+            if self._ewma is None
+            else self.EWMA_ALPHA * latency_s + (1 - self.EWMA_ALPHA) * self._ewma
+        )
+        self._samples += 1
+        if spike:
+            self._since_spike = 0
+        return spike
 
 
 @dataclass(frozen=True)
@@ -196,11 +380,27 @@ def _limits() -> PoolLimits:
 
 
 def _capacity(key: PoolKey) -> int:
-    """How many calls `key` may have in flight right now: as many as its
-    sessions can serve at once. Read on every acquire."""
+    """How many calls `key` may have in flight right now: its family's
+    adaptive limit, and no more than its sessions can serve at once. Read on
+    every acquire."""
     lane = _LANES.get(key)
     per_session = lane.per_session if lane is not None else 1
-    return _limits().per_key * per_session
+    return min(_limit_of(key).value, _limits().per_key * per_session)
+
+
+def _family(key: PoolKey) -> tuple[uuid.UUID, SessionIdentity]:
+    return (key.connection_id, key.identity)
+
+
+def _limit_of(key: PoolKey) -> AdaptiveLimit:
+    """The adaptive limit of `key`'s family, made when first asked for."""
+    family = _family(key)
+    limit = _FAMILIES.get(family)
+    if limit is None:
+        limits = _limits()
+        limit = AdaptiveLimit(initial=limits.limit_initial, maximum=limits.limit_max)
+        _FAMILIES[family] = limit
+    return limit
 
 
 class McpSessionFailed(RuntimeError):
@@ -295,6 +495,11 @@ _CLOSING: set[asyncio.Task[None]] = set()
 #: A session of another fingerprint is stale: one still opening when a newer
 #: one arrived is retired as soon as it is opened.
 _CURRENT: dict[tuple[uuid.UUID, SessionIdentity], str] = {}
+#: The adaptive limit of each (connection, identity), for as long as it has
+#: a session: learned across runs, forgotten with its last session.
+_FAMILIES: dict[tuple[uuid.UUID, SessionIdentity], AdaptiveLimit] = {}
+#: How the pool waits (a seam for tests).
+_sleep = asyncio.sleep
 
 
 async def _own(
@@ -519,6 +724,11 @@ def _prune(key: PoolKey, lane: _Lane) -> None:
     group = (key.connection_id, key.identity)
     if not any((k.connection_id, k.identity) == group for k in _LANES):
         _CURRENT.pop(group, None)
+        limit = _FAMILIES.get(group)
+        if limit is not None and not limit.blocked_for():
+            # Kept while a Retry-After holds: forgetting it would let the
+            # next call straight through.
+            _FAMILIES.pop(group, None)
 
 
 def _stale(key: PoolKey) -> bool:
@@ -793,9 +1003,14 @@ async def _lease(
     pipe unusable -- or the session was retired meanwhile."""
     started = time.perf_counter()
     _drop_foreign_lanes()
+    # A `Retry-After` holds every new call of the family back until it passes.
+    while (blocked_s := _limit_of(key).blocked_for()) > 0:
+        await _sleep(blocked_s)
     lane = _lane_for(key)
     lane.per_session = max(1, concurrent_calls)
     waited = await _take_slot(key, lane)
+    limit_at_start = _limit_of(key).value
+    record_mcp_limit(limit_at_start)
     # Stamped once the call holds a slot, not when it started waiting.
     stamp = now or dt.datetime.now(tz=dt.UTC)
     try:
@@ -806,14 +1021,17 @@ async def _lease(
     if timing is not None:
         timing.session = "waited" if waited else "opened" if opened else "reused"
         timing.session_ms = int((time.perf_counter() - started) * 1000)
+        timing.limit_at_start = limit_at_start
     keep = True
     try:
         yield live
     except Exception as exc:
         # A failure the far system reported for this one call leaves the
-        # session fine. Anything else may have poisoned it: every later call
-        # would fail the same way, and dropping it costs one handshake.
-        keep = mcp_warm._tool_level(exc)
+        # session fine, and so does a rate limit: the pipe answered. Anything
+        # else may have poisoned it: every later call would fail the same
+        # way, and dropping it costs one handshake.
+        signal = throttle_signal(exc)
+        keep = mcp_warm._tool_level(exc) or (signal is not None and signal.kind == "rate_limit")
         raise
     except BaseException:
         keep = False
@@ -854,7 +1072,10 @@ async def _use[T](
     reusable: bool,
     timing: CallTiming | None = None,
     concurrent_calls: int = 1,
+    adaptive: bool = False,
 ) -> T:
+    """Run `use` on a session of the key. `adaptive`: the use is a tool
+    call, whose outcome and latency feed the family's adaptive limit."""
     key = pool_key(connection_id, identity, **launch)
     if not reusable:
         started = time.perf_counter()
@@ -867,7 +1088,24 @@ async def _use[T](
     async with _lease(
         key, launch, now=now, timing=timing, concurrent_calls=concurrent_calls
     ) as live:
-        return await _timed(use(live.session), timing)
+        if not adaptive:
+            return await _timed(use(live.session), timing)
+        started = time.perf_counter()
+        try:
+            result = await _timed(use(live.session), timing)
+        except Exception as exc:
+            signal = throttle_signal(exc)
+            if signal is not None:
+                # Before the slot is given back: a waiter is woken under the
+                # lowered limit.
+                _limit_of(key).throttled(signal.retry_after_s)
+                record_mcp_throttled(signal.kind)
+                if timing is not None:
+                    timing.throttled = True
+            raise
+        if _limit_of(key).succeeded(time.perf_counter() - started):
+            record_mcp_throttled("latency")
+        return result
 
 
 async def _timed[T](work: Awaitable[T], timing: CallTiming | None) -> T:
@@ -1009,6 +1247,7 @@ async def call(
             reusable=reusable,
             timing=timing,
             concurrent_calls=concurrent_calls,
+            adaptive=True,
         )
 
 
@@ -1274,6 +1513,7 @@ async def close_all() -> None:
         if lane.loop is current:
             gone += _detach_idle(key, lane)
     _CURRENT.clear()
+    _FAMILIES.clear()
     await _close_now(gone, "closing")
     if current is not None:
         await drain_closes()
@@ -1293,6 +1533,7 @@ async def close_identity(on_behalf_of: uuid.UUID, connection_id: uuid.UUID | Non
             continue
         _LANES.pop(key, None)
         _CURRENT.pop((key.connection_id, key.identity), None)
+        _FAMILIES.pop((key.connection_id, key.identity), None)
         gone += _detach_idle(key, lane)
     await _close_now(gone, "login revoked")
 
@@ -1306,5 +1547,6 @@ async def close(connection_id: uuid.UUID) -> None:
         if key.connection_id == connection_id:
             _LANES.pop(key, None)
             _CURRENT.pop((key.connection_id, key.identity), None)
+            _FAMILIES.pop((key.connection_id, key.identity), None)
             gone += _detach_idle(key, lane)
     await _close_now(gone, "closed")

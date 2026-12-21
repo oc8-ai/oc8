@@ -49,6 +49,12 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"internal error")
             return
+        if self.path == "/busy":
+            self.send_response(429)
+            self.send_header("Retry-After", "7")
+            self.end_headers()
+            self.wfile.write(b"slow down")
+            return
         self.send_response(404)
         self.end_headers()
 
@@ -87,12 +93,19 @@ _TOOLS = [
         "url_template": "/boom",
         "param_schema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "busy",
+        "description": "Always rate limited.",
+        "method": "POST",
+        "url_template": "/busy",
+        "param_schema": {"type": "object", "properties": {}},
+    },
 ]
 
 
 async def test_discovers_tools_without_any_handshake(http_server: str) -> None:
     async with HttpToolSession(http_server, _TOOLS) as session:
-        assert {t.name for t in session.tools} == {"get_user", "create_user", "boom"}
+        assert {t.name for t in session.tools} == {"get_user", "create_user", "boom", "busy"}
 
 
 async def test_url_template_and_auth_header(http_server: str) -> None:
@@ -135,3 +148,13 @@ async def test_url_template_argument_cannot_escape_its_path_segment(http_server:
     ) as session:
         result = await session.call("get_user", {"id": "42/../secret"})
         assert '"id": "42%2F..%2Fsecret"' in result
+
+
+async def test_a_rate_limited_answer_carries_its_retry_after(http_server: str) -> None:
+    from oc8.agent.http_tools import HttpToolError
+
+    async with HttpToolSession(http_server, _TOOLS) as session:
+        with pytest.raises(HttpToolError) as caught:
+            await session.call("busy", {})
+    assert caught.value.status == 429
+    assert caught.value.retry_after == "7"

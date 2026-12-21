@@ -91,6 +91,24 @@ def record_tool_call(*, tool: str, decision: str) -> None:
     )
 
 
+def record_mcp_limit(limit: int) -> None:
+    """The adaptive limit of calls in flight a pooled MCP call started under
+    (`oc8.agent.mcp_pool.AdaptiveLimit`). No labels: a connection or an
+    identity would be unbounded cardinality."""
+    _histogram("oc8.mcp.limit", "1", desc="adaptive MCP call limit at a call's start").record(limit)
+
+
+def record_mcp_throttled(kind: str) -> None:
+    """The far system throttled a pooled MCP call. `kind`: rate_limit,
+    timeout or latency."""
+    _counter("oc8.mcp.throttled", desc="throttled MCP calls").add(1, {"kind": kind})
+
+
+def record_mcp_retry() -> None:
+    """A throttled MCP read was sent again."""
+    _counter("oc8.mcp.retries", desc="automatic retries of throttled MCP reads").add(1)
+
+
 def record_ingestion_job(status: str) -> None:
     _counter("oc8.ingestion.jobs", desc="ingestion job outcomes").add(1, {"status": status})
 

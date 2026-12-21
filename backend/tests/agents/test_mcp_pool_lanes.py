@@ -687,3 +687,148 @@ async def test_a_failed_call_on_a_shared_session_closes_it_after_the_others_retu
     await mcp_pool.drain_closes()
     assert _FakeSession.closed == 1, "closed once the last call returned"
     assert mcp_pool.live_count(conn) == 0
+
+
+# ------------------------------------------------ the adaptive limit (AIMD)
+
+
+class _Clock:
+    """A monotonic clock a test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_limit_grows_additively_on_success_and_halves_on_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock()
+    limit = mcp_pool.AdaptiveLimit(initial=2, maximum=16, clock=clock)
+    limit.succeeded()
+    assert limit.value == 2, "one success of two is not yet a round"
+    limit.succeeded()
+    assert limit.value == 3, "a round of `limit` successes adds one"
+    for _ in range(3):
+        limit.succeeded()
+    assert limit.value == 4
+    limit.throttled()
+    assert limit.value == 2, "a throttle halves it"
+
+    # The same through the pool: a 429 from the far system halves the
+    # family's limit, a success grows it.
+    from oc8.agent.mcp_client import McpToolError
+
+    monkeypatch.setattr(mcp_pool, "_limits", _limits(per_key=4, limit_initial=4))
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    key = mcp_pool.pool_key(conn, a, **SAME_LAUNCH)
+    assert mcp_pool._limit_of(key).value == 4
+
+    async def too_many(tool: str, arguments: dict[str, Any]) -> str:
+        raise McpToolError("HTTP 429 Too Many Requests")
+
+    _only_session(conn).call = too_many  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await _call(conn, identity=a)
+    assert mcp_pool._limit_of(key).value == 2
+
+
+async def test_limit_never_drops_below_one_and_never_exceeds_max() -> None:
+    clock = _Clock()
+    limit = mcp_pool.AdaptiveLimit(initial=2, maximum=3, clock=clock)
+    for _ in range(50):
+        limit.succeeded()
+    assert limit.value == 3, "capped at the maximum"
+    for _ in range(10):
+        clock.now += 2.0  # each throttle in a window of its own
+        limit.throttled()
+    assert limit.value == 1, "never below one"
+    assert mcp_pool.AdaptiveLimit(initial=40, maximum=16, clock=clock).value == 16
+    assert mcp_pool.AdaptiveLimit(initial=0, maximum=16, clock=clock).value == 1
+
+
+async def test_one_burst_of_throttles_decreases_once_per_window() -> None:
+    clock = _Clock()
+    limit = mcp_pool.AdaptiveLimit(initial=8, maximum=16, clock=clock)
+    for _ in range(5):
+        limit.throttled()
+    assert limit.value == 4, "one burst halves it once"
+    clock.now += 0.9
+    limit.throttled()
+    assert limit.value == 4, "still the same window"
+    clock.now += 0.2
+    limit.throttled()
+    assert limit.value == 2, "a new window may halve it again"
+
+
+async def test_a_latency_spike_counts_as_congestion_at_most_once_per_limit_calls() -> None:
+    clock = _Clock()
+    limit = mcp_pool.AdaptiveLimit(initial=4, maximum=16, clock=clock)
+    for _ in range(5):
+        limit.succeeded(latency_s=0.1)
+    grown = limit.value
+    assert limit.succeeded(latency_s=1.0) is True, "over 3x the average"
+    assert limit.value == grown // 2
+    clock.now += 5.0
+    assert limit.succeeded(latency_s=5.0) is False, "not again before `limit` more calls"
+
+
+async def test_retry_after_blocks_new_calls_until_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.agent.http_tools import HttpToolError
+
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a)
+    session = _only_session(conn)
+    original = session.call
+
+    async def slow_down(tool: str, arguments: dict[str, Any]) -> str:
+        session.call = original  # type: ignore[method-assign]
+        raise HttpToolError("http", "429: slow down", status=429, retry_after="1")
+
+    session.call = slow_down  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await _call(conn, identity=a)
+    started = asyncio.get_running_loop().time()
+    assert await _call(conn, identity=a) == "ok:t"
+    waited = asyncio.get_running_loop().time() - started
+    assert waited >= 0.9, f"the next call waited for Retry-After (waited {waited:.2f}s)"
+    assert waited < 2.0
+
+
+async def test_retry_after_is_capped_and_read_as_seconds_or_a_date() -> None:
+    from email.utils import format_datetime
+
+    assert mcp_pool.retry_after_seconds("7") == 7.0
+    assert mcp_pool.retry_after_seconds("3600") == 60.0, "capped at a minute"
+    assert mcp_pool.retry_after_seconds("soon") is None
+    later = dt.datetime.now(tz=dt.UTC) + dt.timedelta(seconds=30)
+    from_date = mcp_pool.retry_after_seconds(format_datetime(later, usegmt=True))
+    assert from_date is not None and 25 <= from_date <= 31
+
+
+async def test_the_limit_of_a_family_is_forgotten_with_its_last_session() -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    await _call(conn, identity=a, now=T0)
+    key = mcp_pool.pool_key(conn, a, **SAME_LAUNCH)
+    mcp_pool._limit_of(key).value = 7
+    await _call(conn, identity=a, now=T0)
+    assert mcp_pool._limit_of(key).value >= 7, "kept while the family has a session"
+    assert await mcp_pool.sweep(now=T0 + dt.timedelta(hours=1)) == 1
+    assert (conn, a) not in mcp_pool._FAMILIES
+    assert mcp_pool._limit_of(key).value == 2, "a fresh family starts over"
+
+
+async def test_a_call_records_the_limit_it_started_under() -> None:
+    conn = uuid.uuid4()
+    a, _b = _people()
+    timing = mcp_pool.CallTiming()
+    await _call(conn, identity=a, timing=timing)
+    assert timing.limit_at_start == 2
