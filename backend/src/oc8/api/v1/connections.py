@@ -434,7 +434,7 @@ async def _credential_integration(db: AsyncSession, name: str) -> Integration:
     raise HTTPException(status.HTTP_404_NOT_FOUND, "integration not available")
 
 
-async def _free_name(
+async def free_credential_name(
     db: AsyncSession, tenant_id: uuid.UUID, owner: uuid.UUID | None, base: str
 ) -> str:
     stmt = select(m.Credential.name).where(
@@ -452,7 +452,7 @@ async def _free_name(
     return f"{base} {n}"
 
 
-def _check_result(exc: Exception | None, label: str | None = None) -> CredentialCheckDTO:
+def check_result(exc: Exception | None, label: str | None = None) -> CredentialCheckDTO:
     if exc is None:
         return CredentialCheckDTO(ok=True, label=label)
     if isinstance(exc, CredentialCheckFailed):
@@ -515,13 +515,13 @@ async def check_credential(
             credential_id=body.credential_id,
         )
     except CredentialCheckFailed as exc:
-        return _check_result(exc)
+        return check_result(exc)
     except StoredSecretNeedsSameAccount as exc:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             {"code": "credential_secret_required", "fields": exc.fields},
         ) from exc
-    return _check_result(None, label)
+    return check_result(None, label)
 
 
 @router.post(
@@ -547,7 +547,7 @@ async def create_credential_connection(
     base = (body.name or "").strip() or integration.label
     cred = None
     for _attempt in range(5):
-        name = await _free_name(db, principal.tenant_id, owner, base)
+        name = await free_credential_name(db, principal.tenant_id, owner, base)
         try:
             # A savepoint: a name taken by a concurrent request since the
             # lookup must retry with the next suffix, not fail the request.
@@ -622,9 +622,9 @@ async def test_credential_connection(
         )
     except (CredentialCheckFailed, CredentialFieldNotSet) as exc:
         await db.commit()
-        return _check_result(exc)
+        return check_result(exc)
     await db.commit()
-    return _check_result(None, label)
+    return check_result(None, label)
 
 
 @router.get(

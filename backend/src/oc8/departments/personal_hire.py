@@ -168,10 +168,13 @@ async def _hire_login(
     integ: Integration,
     chosen: ChosenLogin,
     department_id: uuid.UUID | None,
+    fresh: frozenset[uuid.UUID] = frozenset(),
 ) -> HireBinding:
     """The member's own usable login of `integ`'s kind, or an organisation
     login enabled for the department; anything else is refused. Without a
-    `member` (a hire into a standard department) only the latter."""
+    `member` (a hire into a standard department) only the latter. `fresh`:
+    organisation logins this hire just created for the agent alone (scope
+    `agent`), which count as enabled -- the hire grants them to the agent."""
     if integ.kind == "credential":
         if chosen.credential_id is None or chosen.oauth_connection_id is not None:
             raise HireBindingRefused("login_not_usable")
@@ -184,10 +187,19 @@ async def _hire_login(
             raise HireBindingRefused("login_not_usable")
         organisation = cred.owner_member_id is None
         if organisation:
-            enabled = await organisation_logins(
-                db, credential_type=integ.credential_type or "", department_id=department_id
+            enabled = (
+                {cred.id}
+                if cred.id in fresh
+                else {
+                    c.id
+                    for c in await organisation_logins(
+                        db,
+                        credential_type=integ.credential_type or "",
+                        department_id=department_id,
+                    )
+                }
             )
-            if cred.id not in {c.id for c in enabled}:
+            if cred.id not in enabled:
                 raise HireBindingRefused("login_not_usable")
         elif member is None or cred.owner_member_id != member.id:
             raise HireBindingRefused("login_not_usable")
@@ -282,11 +294,13 @@ async def resolve_department_bindings(
     spec: TemplateAgent,
     connection: ChosenLogin | None,
     optional: Sequence[ChosenLogin],
+    fresh: frozenset[uuid.UUID] = frozenset(),
 ) -> list[HireBinding]:
     """The bindings a hire of the department template `spec` into
     `department` writes, every choice checked before anything is written
     (`HireBindingRefused`, `IncompleteCredential`). Each login is an
-    organisation login enabled for the department: nobody's own account is
+    organisation login enabled for the department, or one in `fresh` (made
+    by this hire for the agent alone, `_hire_login`): nobody's own account is
     shared by a hire into a standard department. The capa is installed and
     enabled, and the department has not switched its tools off -- a
     department that does not name them leaves the grant to the template's
@@ -317,6 +331,7 @@ async def resolve_department_bindings(
                 integ=integ,
                 chosen=chosen,
                 department_id=department.id,
+                fresh=fresh,
             )
         )
     return bindings

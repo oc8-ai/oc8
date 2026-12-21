@@ -69,7 +69,7 @@ def _patch_post(monkeypatch: pytest.MonkeyPatch, json_body: dict[str, object]) -
 
 async def test_a_truthy_uid_result_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_post(monkeypatch, {"jsonrpc": "2.0", "id": None, "result": 2})
-    await validate_odoo_login(_VALUES)  # must not raise
+    assert await validate_odoo_login(_VALUES) == _VALUES["username"]
 
 
 async def test_an_access_denied_error_body_is_rejected_with_the_real_message(

@@ -684,3 +684,24 @@ msgstr "Odoo hat in einer nicht unterstützten Kodierung geantwortet."
 
 msgid "Not a valid Odoo model or method name."
 msgstr "Kein gültiger Odoo-Modell- oder Methodenname."
+
+msgid "Odoo system"
+msgstr "Odoo-System"
+
+msgid "Odoo address"
+msgstr "Odoo-Adresse"
+
+msgid "Database"
+msgstr "Datenbank"
+
+msgid "User (email)"
+msgstr "Benutzer (E-Mail)"
+
+msgid "Password or API key"
+msgstr "Passwort oder API-Schlüssel"
+
+msgid "your-company"
+msgstr "ihre-firma"
+
+msgid "name@your-company.com"
+msgstr "name@ihre-firma.de"

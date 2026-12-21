@@ -1065,7 +1065,7 @@ async def _write_custom_manifest(
             "this connection is no longer in its plugin's manifest; install it again",
         )
     # A setup form's own `scopes` (a flat list) wins over the connection's when
-    # a further department is set up (api/v1/capas.py `_apply_plugin_setup`),
+    # a further department is set up (api/v1/capas.py `apply_plugin_setup`),
     # and it cannot hold a read/modify classification: clear it, so the edited
     # classification above is the one every department gets.
     setup_mcp = (manifest.get("setup") or {}).get("mcp")

@@ -1521,6 +1521,11 @@ class Manifest(BaseModel):
     # GET /plugins/{plugin_id}/icon for the Capas UI. None (the default)
     # means the UI falls back to a generic icon for `type`.
     icon: str | None = None
+    # Which chip the "System verbinden" gallery files a tool pack under. A fixed
+    # vocabulary (the frontend owns the labels); None goes under "Weitere".
+    category: Literal["erp", "crm", "communication", "office", "development", "content"] | None = (
+        None
+    )
     permissions: list[str] = []
     # The subset of `permissions` a tenant grants later, when it first uses
     # the contribution that needs it (e.g. `knowledge:write` for a capa's

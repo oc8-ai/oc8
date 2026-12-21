@@ -21,7 +21,7 @@ credential_type = "odoo_login"
 # sees them.
 #
 # ODOO_API_KEY carries the SAME value as ODOO_PASSWORD (the credential's one
-# `password` field, labelled "Odoo password or API key") under a second env
+# `password` field, labelled "Password or API key") under a second env
 # var name -- not a second secret. mcp-server-odoo treats the two as
 # different AUTH MODES, not interchangeable names for one value:
 # ODOO_API_KEY alone selects its dedicated, correct API-key auth path;

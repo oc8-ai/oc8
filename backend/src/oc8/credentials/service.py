@@ -20,11 +20,16 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.capas.discovery import DiscoveredPlugin
 from oc8.capas.loader import TRUSTED, import_entry_point
-from oc8.capas.manifest import field_shown
+from oc8.capas.manifest import field_shown, parse_manifest
 from oc8.connections.checks import reason_for_exception
 from oc8.credentials.errors import CredentialCheckFailed
-from oc8.credentials.registry import find_credential_type_owner, get_credential_type
+from oc8.credentials.registry import (
+    CredentialTypeNotFound,
+    find_credential_type_owner,
+    get_credential_type,
+)
 from oc8.net.outbound import OutboundBlocked, guard_outbound_host, guard_outbound_url
 from oc8.secrets.service import SecretNotFound, delete_secret, resolve_secret, store_secret
 
@@ -600,6 +605,15 @@ async def _load_validator(
     return getattr(importlib.import_module(module_path), attr)
 
 
+async def _load_owner_validator(owner: DiscoveredPlugin, cred_type: Any) -> Any:
+    """The type's `validate_entry_point`, from a plugin found on disk that need
+    not be installed (`check_system_values`). Only a trusted plugin's code is
+    imported; the entry point names a module relative to the plugin's folder."""
+    if owner.trust not in TRUSTED:
+        raise PermissionError(f"{owner.name} is not a trusted plugin")
+    return import_entry_point(owner.path, cred_type.validate_entry_point)
+
+
 #: Longest label a validator may answer with.
 CHECK_LABEL_MAX = 80
 
@@ -622,8 +636,10 @@ async def _run_validate(
     credential_type: str,
     cred_type: Any,
     values: dict[str, str],
+    owner: DiscoveredPlugin | None = None,
 ) -> str | None:
-    """Run the type's validator. Raises CredentialCheckFailed only. A
+    """Run the type's validator (`owner`: the plugin on disk that declares the
+    type, when it is not installed). Raises CredentialCheckFailed only. A
     validator may return a short label for the login it checked (the
     account's or bot's name, `check_label`); most return nothing. A
     validator that declares a `tenant_id` keyword is told whose login it
@@ -632,9 +648,12 @@ async def _run_validate(
         return None
     await asyncio.to_thread(_guard_url_fields, cred_type, values)
     try:
-        validate = await _load_validator(
-            db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
-        )
+        if owner is not None:
+            validate = await _load_owner_validator(owner, cred_type)
+        else:
+            validate = await _load_validator(
+                db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
+            )
         if "tenant_id" in inspect.signature(validate).parameters:
             return check_label(await validate(values, tenant_id=tenant_id))
         return check_label(await validate(values))
@@ -680,6 +699,39 @@ async def check_credential_values(
     values = collect_required_values(cred_type, field_values)
     return await _run_validate(
         db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type, values=values
+    )
+
+
+async def check_system_values(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    credential_type: str,
+    field_values: dict[str, Any],
+    owner: DiscoveredPlugin | None,
+) -> str | None:
+    """`check_credential_values` for a system that may not be installed yet.
+    With `owner` -- the plugin on disk -- the type's spec comes from its
+    manifest and its validator from its folder, so nothing needs to be
+    installed or enabled; without, it is `check_credential_values`. Never takes
+    a stored login: nothing but the given values is sent anywhere."""
+    if owner is None:
+        return await check_credential_values(
+            db, tenant_id=tenant_id, credential_type=credential_type, field_values=field_values
+        )
+    manifest = parse_manifest(owner.manifest or {})
+    cred_type = next((t for t in manifest.credential_types if t.name == credential_type), None)
+    if cred_type is None:
+        raise CredentialTypeNotFound(credential_type)
+    refuse_urls_without_scheme(cred_type, field_values)
+    values = collect_required_values(cred_type, field_values)
+    return await _run_validate(
+        db,
+        tenant_id=tenant_id,
+        credential_type=credential_type,
+        cred_type=cred_type,
+        values=values,
+        owner=owner,
     )
 
 

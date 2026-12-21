@@ -28,13 +28,15 @@ import {
   type AgentIdentity,
 } from "@/components/agent-identity-fields";
 import { AgentAvatar, hueFromOklch } from "@/components/agent-avatar";
-import { AddToolPicker } from "@/components/add-tool-picker";
+import { SystemConnectDialog } from "@/components/systems/system-connect-dialog";
+import { type GallerySystem, SystemGallery } from "@/components/systems/system-gallery";
+import { connectErrorText, refusalText } from "@/components/systems/system-texts";
 import { ModelPicker } from "@/components/model-picker";
 import { chatModels } from "@/lib/model-capability";
 import { CronBuilder } from "@/components/cron-builder";
 import { LoginSelect } from "@/components/login-select";
 import { CredentialPicker } from "@/components/credential-picker";
-import type { LoginOwner } from "@/lib/login-options";
+import { type LoginOwner, useHasLogin } from "@/lib/login-options";
 import { AgentTemplateGallery, type GalleryView } from "@/components/agent-template-gallery";
 import {
   CapaTriggerChoices,
@@ -87,7 +89,15 @@ import {
 } from "@/lib/hooks-agent-templates";
 import { useSetAgentNarrowing } from "@/lib/hooks-agent-detail";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
-import { useLang, useT } from "@/lib/i18n";
+import { resolveTranslation, useLang, useT } from "@/lib/i18n";
+import { connectionKeys, loginForAnotherAgent } from "@/lib/connections";
+import {
+  type PendingSystemConnect,
+  type SystemEntry,
+  connectTestFailure,
+  systemKeys,
+  useSystems,
+} from "@/lib/systems";
 import { WasDarfErSection } from "@/components/guardrails/was-darf-er-section";
 import {
   ruleForSave,
@@ -434,7 +444,11 @@ export function NewAgentDialog({
   // "Was darf er?": the new agent's rules, sent with the hire. Starts at the
   // Ausgewogen tile; the server adds the department's own on top.
   const [rulesSet, setRulesSet] = useState<GuardrailSet>(NO_RULES);
-  const [pickerOpen, setPickerOpen] = useState(false);
+  // Systems checked in "System verbinden" during this hire, by tool key:
+  // the hire call connects them (`connect`). Nothing is saved before it.
+  const [pendingConnects, setPendingConnects] = useState<Record<string, PendingSystemConnect>>({});
+  // The system "System verbinden" is open for.
+  const [connecting, setConnecting] = useState<SystemEntry | null>(null);
   const { lang } = useLang();
   const [trigger, setTrigger] = useState("on-demand");
   // A trigger a capa brings (`capaTriggerId`): its settings and task.
@@ -467,6 +481,16 @@ export function NewAgentDialog({
   // department.
   const { data: deptTools } = useDepartmentTools(targetId);
   const frameTools = (deptTools?.tools ?? {}) as Record<string, Record<string, unknown>>;
+  // Every system oc8 offers, as the department hired into sees it: what is
+  // connected for it already and who may connect the rest.
+  const systemsQuery = useSystems({ departmentId: targetId || undefined }, open && !template);
+  // Whether the hire has a login to reuse for a system: the same ones the
+  // card's login dropdown offers (the person's own, the organisation's).
+  const hasLogin = useHasLogin({
+    departmentId: identity.departmentId,
+    personal: isPersonalDept,
+    enabled: open && !template,
+  });
   const [credentialId, setCredentialId] = useState<Record<string, string>>({});
   // Whose login was picked per tool: the person's own is bound with their
   // consent to share it, an organisation one through the login endpoint.
@@ -596,6 +620,22 @@ export function NewAgentDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialTemplate, initialApplied, templateOptions]);
 
+  // Closed without hiring: the values checked for the hire are dropped with
+  // the systems they were picked for. Cancel leaves nothing behind.
+  useEffect(() => {
+    if (open) return;
+    setConnecting(null);
+    // A finished or abandoned hire's request (passwords included) is let go.
+    createAgent.reset();
+    instantiate.reset();
+    const keys = Object.keys(pendingConnects);
+    if (keys.length === 0) return;
+    setTools((prev) => prev.filter((key) => !keys.includes(key)));
+    setPendingConnects({});
+    // Only closing drops them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
   // Deterministic-ish avatar color based on name
   useEffect(() => {
     if (!identity.name) return;
@@ -614,14 +654,28 @@ export function NewAgentDialog({
     }));
   }
 
+  /** Forgets the values checked for a system this hire was to connect. */
+  function dropPending(id: string) {
+    setPendingConnects((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+
   function toggleTool(id: string) {
-    if (tools.includes(id)) dropRulesOn(id);
+    if (tools.includes(id)) {
+      dropRulesOn(id);
+      dropPending(id);
+    }
     setTools((t) => (t.includes(id) ? t.filter((x) => x !== id) : [...t, id]));
   }
 
   function removeTool(id: string) {
     setTools((t) => t.filter((x) => x !== id));
     dropRulesOn(id);
+    dropPending(id);
     setCredentialId((s) => {
       const next = { ...s };
       delete next[id];
@@ -650,6 +704,8 @@ export function NewAgentDialog({
     setCronExpression(DEFAULT_CRON);
     setCredentialId({});
     setCredentialOwner({});
+    setPendingConnects({});
+    setConnecting(null);
   }
 
   function pickCredential(toolKey: string, picked: string, owner: LoginOwner = "organisation") {
@@ -666,6 +722,8 @@ export function NewAgentDialog({
   async function fixLogins(agentId: string) {
     for (const [toolKey, picked] of Object.entries(credentialId)) {
       if (!tools.includes(toolKey)) continue;
+      // The hire call connected it and bound its new login already.
+      if (toolKey in pendingConnects) continue;
       const credentialType = connections.find((c) => c.name === toolKey)?.credentialType;
       if (!credentialType) continue;
       const own = credentialOwner[toolKey] === "me";
@@ -690,14 +748,19 @@ export function NewAgentDialog({
           ),
           {
             description: `${toolKey}: ${
-              refused && !own
+              loginForAnotherAgent(err)
                 ? t(
-                    "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login.",
-                    "Dieser Organisationszugang ist für diese Abteilung nicht freigegeben. Eine Administratorin oder ein Administrator kann ihn unter Verbindungen freigeben; bis dahin nutzt der Agent den Zugang der Abteilung.",
+                    "This login belongs to another agent alone. Connect a new one for this agent.",
+                    "Dieser Zugang gehört allein einem anderen Agenten. Verbinde einen neuen für diesen Agenten.",
                   )
-                : err instanceof Error
-                  ? err.message
-                  : String(err)
+                : refused && !own
+                  ? t(
+                      "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login.",
+                      "Dieser Organisationszugang ist für diese Abteilung nicht freigegeben. Eine Administratorin oder ein Administrator kann ihn unter Verbindungen freigeben; bis dahin nutzt der Agent den Zugang der Abteilung.",
+                    )
+                  : err instanceof Error
+                    ? err.message
+                    : String(err)
             }`,
           },
         );
@@ -720,6 +783,110 @@ export function NewAgentDialog({
   // offers, an administrator from everything (added to the frame on hire).
   function mayPick(key: string): boolean {
     return !isPersonalDept || isAdmin || frameState(key) === "enabled";
+  }
+
+  // "Womit soll er arbeiten?": every system oc8 offers, then the custom MCP
+  // servers that are no catalogue system (R14), which toggle only.
+  const catalogue = Array.isArray(systemsQuery.data) ? systemsQuery.data : [];
+  const catalogueKeys = new Set(catalogue.map((entry) => entry.toolKey));
+  const connectionNames = new Set(connections.map((c) => c.name));
+  const notOffered = t(
+    "Your personal department does not offer this system.",
+    "Deine persönliche Abteilung bietet dieses System nicht an.",
+  );
+
+  /** Signed in to elsewhere (OAuth) and already there: it toggles. */
+  function signedInAlready(entry: SystemEntry): boolean {
+    return entry.connectVia === "oauth" && connectionNames.has(entry.toolKey);
+  }
+
+  /** Installed, and the hire has a login for it to reuse: picked like a
+   *  connected one, its login chosen on its card. */
+  function reusable(entry: SystemEntry): boolean {
+    return (
+      entry.connectVia === "window" &&
+      connectionNames.has(entry.toolKey) &&
+      hasLogin(entry.credentialType)
+    );
+  }
+
+  /** The catalogue system behind a tool key, when "System verbinden"
+   *  connects it. */
+  function windowSystem(key: string): SystemEntry | undefined {
+    const entry = catalogue.find((e) => e.toolKey === key);
+    return entry?.connectVia === "window" ? entry : undefined;
+  }
+
+  /** Why a catalogue system can't be picked here, or undefined. */
+  function systemMuted(entry: SystemEntry): string | undefined {
+    if (!mayPick(entry.toolKey)) return notOffered;
+    if (entry.connectedScope !== null || entry.connectVia === "window") return undefined;
+    if (signedInAlready(entry)) return undefined;
+    return entry.connectVia === "oauth"
+      ? t(
+          "A person signs in to connect it, under Connections.",
+          "Zum Verbinden meldet sich eine Person an, unter Verbindungen.",
+        )
+      : refusalText("not_allowed", t);
+  }
+
+  const gallerySystems: GallerySystem[] = [
+    ...catalogue.map((entry) => {
+      const pending = entry.toolKey in pendingConnects && tools.includes(entry.toolKey);
+      return {
+        entry,
+        key: entry.toolKey,
+        label: entry.label,
+        summary: resolveTranslation(entry.summary, entry.summaryTranslations, lang),
+        category: entry.category,
+        inUse: tools.includes(entry.toolKey) && !pending,
+        pending,
+        muted: systemMuted(entry),
+        ...(signedInAlready(entry) || reusable(entry) ? { connected: true } : {}),
+      };
+    }),
+    ...mcpTools
+      .filter((tool) => !catalogueKeys.has(tool.id))
+      .map((tool) => ({
+        entry: null,
+        key: tool.id,
+        label: tool.name,
+        summary: tool.desc,
+        category: null,
+        inUse: tools.includes(tool.id),
+        pending: false,
+        muted: mayPick(tool.id) ? undefined : notOffered,
+      })),
+  ];
+
+  // The picked systems as cards below the gallery: a login to choose, or
+  // "Connecting on hire" for one the hire connects.
+  const selectedCards = [
+    ...mcpTools.filter((i) => tools.includes(i.id)),
+    ...tools
+      .filter((key) => !mcpTools.some((i) => i.id === key))
+      .map((key) => ({
+        id: key,
+        name:
+          pendingConnects[key]?.label ??
+          catalogue.find((entry) => entry.toolKey === key)?.label ??
+          key,
+        icon: Plug,
+      })),
+  ];
+
+  function pickSystem(system: GallerySystem) {
+    const { entry, key } = system;
+    if (system.inUse || system.pending) {
+      removeTool(key);
+      return;
+    }
+    if (!entry || entry.connectedScope !== null || signedInAlready(entry) || reusable(entry)) {
+      toggleTool(key);
+      if (entry?.connectedCredentialId) pickCredential(key, entry.connectedCredentialId);
+      return;
+    }
+    if (entry.connectVia === "window") setConnecting(entry);
   }
 
   // Adds tools to the personal department's frame (an administrator hiring
@@ -790,6 +957,7 @@ export function NewAgentDialog({
     setTemplateSettings({});
     setShowTemplateProblems(false);
     setTools([]);
+    setPendingConnects({});
     setRulesSet(NO_RULES);
     setChecked({});
     setCredentialId({});
@@ -934,10 +1102,12 @@ export function NewAgentDialog({
           ...(picked.connections ? logins.body() : {}),
           ...changed,
         });
+        instantiate.reset();
         agentId = hired.agentId;
         triggersOff = hired.triggersOff ?? [];
       }
     } catch (err) {
+      instantiate.reset();
       toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
         description: picked.copy
           ? copyErrorText(err)
@@ -1121,11 +1291,23 @@ export function NewAgentDialog({
     // configured and simply can't reach the tool the first time it tries.
     // An administrator hiring into their own personal department: the
     // tools its (closed) frame lacks are added to it first.
+    // The systems checked in "System verbinden" for this hire: the hire
+    // call connects them, without the window's own `label` and `toolKey`
+    // (the server takes no other keys).
+    const pendingKeys = tools.filter((key) => key in pendingConnects);
+    const connect = pendingKeys.map((key) => {
+      const { capa, fieldValues, scope, name } = pendingConnects[key];
+      return { capa, fieldValues, scope, ...(name ? { name } : {}) };
+    });
     const widened =
       isPersonalDept && isAdmin ? tools.filter((key) => frameState(key) !== "enabled") : [];
-    if (widened.length > 0) {
+    // A system the hire connects may not be installed yet: the frame names
+    // it only once the hire has.
+    const widenNow = widened.filter((key) => !pendingKeys.includes(key));
+    const widenAfter = widened.filter((key) => pendingKeys.includes(key));
+    if (widenNow.length > 0) {
       try {
-        await widenPersonalFrame(widened);
+        await widenPersonalFrame(widenNow);
       } catch (err) {
         toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
           description: err instanceof Error ? err.message : String(err),
@@ -1158,14 +1340,47 @@ export function NewAgentDialog({
         modelConfigId: llm || null,
         narrowing: Object.keys(inherited).length > 0 ? { tools: inherited } : undefined,
         guardrails: setForSave({ ...rulesSet, rules: hireRules }),
+        ...(connect.length > 0 ? { connect } : {}),
         presentation: {
           provider: model?.provider ?? "Ollama",
           llm: model?.name ?? "",
-          tools: selectedTools.map((i) => i.name),
+          tools: [
+            ...selectedTools.map((i) => i.name),
+            ...pendingKeys
+              .filter((key) => !selectedTools.some((i) => i.id === key))
+              .map((key) => pendingConnects[key].label),
+          ],
           schedule: trigger,
           avatar_color: AVATAR_COLORS[identity.avatarIdx],
         },
       });
+      // The request may carry a system's password: the mutation lets go of it.
+      createAgent.reset();
+      if (connect.length > 0) {
+        // The hire installed, connected and bound them: every list showing
+        // systems, logins or capas is stale.
+        void Promise.all([
+          qc.invalidateQueries({ queryKey: systemKeys.all }),
+          qc.invalidateQueries({ queryKey: connectionKeys.all }),
+          qc.invalidateQueries({ queryKey: ["mcp", "connections"] }),
+          qc.invalidateQueries({ queryKey: ["plugins", "available"] }),
+        ]);
+      }
+      if (widenAfter.length > 0) {
+        try {
+          await widenPersonalFrame(widenAfter);
+        } catch (err) {
+          toast.error(
+            t(
+              "Agent hired, but its tools could not be granted",
+              "Agent eingestellt, aber seine Tools konnten nicht freigegeben werden",
+            ),
+            {
+              description: `${widenAfter.join(", ")}: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          );
+        }
+      }
       await fixLogins(agent.id);
       // After the logins: a tool that takes one is granted only once the
       // agent's login for it is fixed.
@@ -1333,8 +1548,29 @@ export function NewAgentDialog({
       if (onHired) onHired({ id: agent.id, name: hiredName });
       else if (webhookCreated) navigate({ to: "/agents/$id", params: { id: agent.id } });
     } catch (err) {
+      createAgent.reset();
+      // A system's own test failed on the server: nobody was hired. Its
+      // tile still waits on the tools step: the person removes it and
+      // connects it again with the right values.
+      if (connectTestFailure(err)) {
+        const capa = ((err as ApiError).body as { detail?: { capa?: unknown } } | undefined)?.detail
+          ?.capa;
+        const system =
+          Object.values(pendingConnects).find((p) => p.capa === capa)?.label ??
+          (typeof capa === "string" ? capa : "");
+        toast.error(
+          fill(t("Could not connect {system}", "{system} konnte nicht verbunden werden"), {
+            system,
+          }),
+          { description: connectErrorText(err, t) },
+        );
+        const toolsStep = steps.findIndex((s) => s.key === "tools");
+        if (toolsStep >= 0) setStep(toolsStep);
+        return;
+      }
       toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
-        description: String(err),
+        description:
+          connect.length > 0 && err instanceof ApiError ? connectErrorText(err, t) : String(err),
       });
     }
   }
@@ -1575,145 +1811,132 @@ export function NewAgentDialog({
 
           {stepKey === "tools" && !template && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1.5">
-                  <Plug className="h-3.5 w-3.5 text-primary" />
-                  {fill(
-                    tools.length === 1
-                      ? t("{count} tool selected", "{count} Tool ausgewählt")
-                      : t("{count} tools selected", "{count} Tools ausgewählt"),
-                    { count: String(tools.length) },
-                  )}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setPickerOpen(true)}
-                  disabled={connections.filter((c) => !tools.includes(c.name)).length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/40 px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-background/70 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Wrench className="h-3.5 w-3.5" /> {t("Add tool", "Tool hinzufügen")}
-                </button>
-              </div>
-              {mcpTools.length === 0 && (
-                <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                  {t(
-                    "No MCP connections yet. Add one under Capas to offer it here.",
-                    "Noch keine MCP-Verbindungen. Füge unter Capas eine hinzu, um sie hier anzubieten.",
-                  )}
-                </p>
-              )}
-              {tools.length === 0 && mcpTools.length > 0 && (
-                <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                  {t(
-                    'No tools selected yet — click "Add tool" to pick one.',
-                    'Noch keine Tools ausgewählt — klicke auf "Tool hinzufügen", um eines zu wählen.',
-                  )}
-                </p>
-              )}
+              <SystemGallery
+                systems={gallerySystems}
+                onPick={pickSystem}
+                heading={fill(
+                  tools.length === 1
+                    ? t("{count} tool selected", "{count} Tool ausgewählt")
+                    : t("{count} tools selected", "{count} Tools ausgewählt"),
+                  { count: String(tools.length) },
+                )}
+              />
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                {mcpTools
-                  .filter((i) => tools.includes(i.id))
-                  .map((i) => {
-                    const Icon = i.icon;
-                    const inFrame = frameState(i.id);
-                    const conn = connections.find((c) => c.name === i.id);
-                    const credentialType = conn?.credentialType;
-                    const pickedCredentialId = credentialId[i.id] ?? "";
-                    return (
-                      <div
-                        key={i.id}
-                        className="group relative flex flex-col items-start gap-2 rounded-xl border border-primary bg-primary/10 glow-teal p-3 text-left"
-                      >
-                        <div className="flex w-full items-center justify-between">
-                          <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/15 text-primary">
-                            <Icon className="h-4 w-4" />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => removeTool(i.id)}
-                            title={t("Remove tool", "Tool entfernen")}
-                            className="grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition hover:text-destructive"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                {selectedCards.map((i) => {
+                  const Icon = i.icon;
+                  const inFrame = frameState(i.id);
+                  const pendingHere = i.id in pendingConnects;
+                  const conn = connections.find((c) => c.name === i.id);
+                  const credentialType = pendingHere ? undefined : conn?.credentialType;
+                  const pickedCredentialId = credentialId[i.id] ?? "";
+                  return (
+                    <div
+                      key={i.id}
+                      className="group relative flex flex-col items-start gap-2 rounded-xl border border-primary bg-primary/10 glow-teal p-3 text-left"
+                    >
+                      <div className="flex w-full items-center justify-between">
+                        <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/15 text-primary">
+                          <Icon className="h-4 w-4" />
                         </div>
-                        <div className="w-full min-w-0">
-                          <div className="truncate text-sm font-medium">{i.name}</div>
-                          <div className="truncate text-[10px] text-muted-foreground">
-                            {connectedNames.has(i.id)
+                        <button
+                          type="button"
+                          onClick={() => removeTool(i.id)}
+                          title={t("Remove tool", "Tool entfernen")}
+                          className="grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition hover:text-destructive"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="w-full min-w-0">
+                        <div className="truncate text-sm font-medium">{i.name}</div>
+                        <div className="truncate text-[10px] text-muted-foreground">
+                          {pendingHere
+                            ? t("Connecting on hire", "Wird verbunden")
+                            : connectedNames.has(i.id)
                               ? t("via MCP", "über MCP")
                               : t("not connected", "nicht verbunden")}
-                          </div>
                         </div>
-                        {credentialType && (
-                          <div className="w-full min-w-0 border-t border-border/60 pt-2">
-                            {creatingLoginFor === i.id ? (
-                              <CredentialPicker
-                                credentialType={credentialType}
-                                value={pickedCredentialId}
-                                createOnly
-                                onCancelCreate={() => setCreatingLoginFor(null)}
-                                onChange={(picked) => {
-                                  pickCredential(i.id, picked, "organisation");
-                                  setCreatingLoginFor(null);
-                                }}
-                              />
-                            ) : (
-                              <LoginSelect
-                                onConnectNew={
-                                  isPersonalDept || !mayCreateOrgLogin
+                      </div>
+                      {credentialType && (
+                        <div className="w-full min-w-0 border-t border-border/60 pt-2">
+                          {creatingLoginFor === i.id ? (
+                            <CredentialPicker
+                              credentialType={credentialType}
+                              value={pickedCredentialId}
+                              createOnly
+                              onCancelCreate={() => setCreatingLoginFor(null)}
+                              onChange={(picked) => {
+                                pickCredential(i.id, picked, "organisation");
+                                setCreatingLoginFor(null);
+                              }}
+                            />
+                          ) : (
+                            <LoginSelect
+                              onConnectNew={
+                                // A catalogue system: a new login is
+                                // checked in "System verbinden", and the
+                                // hire connects it.
+                                windowSystem(i.id)
+                                  ? () => setConnecting(windowSystem(i.id) ?? null)
+                                  : isPersonalDept || !mayCreateOrgLogin
                                     ? undefined
                                     : () => setCreatingLoginFor(i.id)
-                                }
-                                service={{
-                                  integration: conn?.pluginName ?? null,
-                                  kind: "credential",
-                                  credentialType,
-                                  provider: null,
-                                }}
-                                departmentId={identity.departmentId}
-                                personal={isPersonalDept}
-                                value={pickedCredentialId}
-                                onChange={(picked, owner) => pickCredential(i.id, picked, owner)}
-                                ariaLabel={fill(t("Login for {tool}", "Zugang für {tool}"), {
-                                  tool: i.name,
-                                })}
-                              />
-                            )}
-                          </div>
-                        )}
-                        {inFrame !== "enabled" && (
-                          <p className="text-[10px] text-muted-foreground">
-                            {inFrame === "absent"
-                              ? t(
-                                  "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone.",
-                                  "Nur für diesen Agenten: Die Abteilung bietet dieses Tool nicht an, darum bekommt es nur dieser Agent.",
-                                )
-                              : t(
-                                  "Turned off for this department: the agent can use it once the department turns it on.",
-                                  "Für diese Abteilung abgeschaltet: Der Agent kann es nutzen, sobald die Abteilung es einschaltet.",
-                                )}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
+                              }
+                              service={{
+                                integration: conn?.pluginName ?? null,
+                                kind: "credential",
+                                credentialType,
+                                provider: null,
+                              }}
+                              departmentId={identity.departmentId}
+                              personal={isPersonalDept}
+                              value={pickedCredentialId}
+                              onChange={(picked, owner) => pickCredential(i.id, picked, owner)}
+                              ariaLabel={fill(t("Login for {tool}", "Zugang für {tool}"), {
+                                tool: i.name,
+                              })}
+                            />
+                          )}
+                        </div>
+                      )}
+                      {inFrame !== "enabled" && (
+                        <p className="text-[10px] text-muted-foreground">
+                          {inFrame === "absent"
+                            ? t(
+                                "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone.",
+                                "Nur für diesen Agenten: Die Abteilung bietet dieses Tool nicht an, darum bekommt es nur dieser Agent.",
+                              )
+                            : t(
+                                "Turned off for this department: the agent can use it once the department turns it on.",
+                                "Für diese Abteilung abgeschaltet: Der Agent kann es nutzen, sobald die Abteilung es einschaltet.",
+                              )}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
+              {connecting && (
+                <SystemConnectDialog
+                  open
+                  onOpenChange={(next) => {
+                    if (!next) setConnecting(null);
+                  }}
+                  system={connecting}
+                  context={{ departmentId: targetId || undefined }}
+                  defaultScope="agent"
+                  pending
+                  onPending={(item) => {
+                    setPendingConnects((prev) => ({ ...prev, [item.toolKey]: item }));
+                    // The hire connects a new login: none is chosen for it.
+                    pickCredential(item.toolKey, "");
+                    setTools((prev) =>
+                      prev.includes(item.toolKey) ? prev : [...prev, item.toolKey],
+                    );
+                  }}
+                />
+              )}
             </div>
-          )}
-
-          {pickerOpen && (
-            <AddToolPicker
-              addableNames={connections
-                .filter((c) => !tools.includes(c.name) && mayPick(c.name))
-                .map((c) => c.name)}
-              connections={connections}
-              onAdd={(name) => {
-                toggleTool(name);
-                setPickerOpen(false);
-              }}
-              onClose={() => setPickerOpen(false)}
-            />
           )}
 
           {stepKey === "rules" && !rulesTarget && (

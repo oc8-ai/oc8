@@ -287,7 +287,7 @@ async def test_a_name_taken_in_a_race_gets_the_next_suffix_not_a_500(
     await credential_row(app_session, tenant, owner=anna_id, name="Odoo")
     import oc8.api.v1.connections as conns
 
-    real = conns._free_name
+    real = conns.free_credential_name
     first = {"done": False}
 
     async def racy(db: Any, tenant_id: Any, owner: Any, base: str) -> str:
@@ -296,7 +296,7 @@ async def test_a_name_taken_in_a_race_gets_the_next_suffix_not_a_500(
             return base  # as if the other request had not committed yet
         return await real(db, tenant_id, owner, base)
 
-    monkeypatch.setattr(conns, "_free_name", racy)
+    monkeypatch.setattr(conns, "free_credential_name", racy)
     async with api() as c:
         await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
         r = await c.post(

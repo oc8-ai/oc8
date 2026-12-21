@@ -182,6 +182,9 @@ msgstr ""
 msgid "{skills} skills not carried over — no access"
 msgstr ""
 
+msgid "{system} is connected."
+msgstr ""
+
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
 msgstr ""
 
@@ -399,6 +402,12 @@ msgid "A newer shipped version is available. Your changes stay until you reset t
 msgstr ""
 
 msgid "A newer version was published after the test."
+msgstr ""
+
+msgid "A person signs in to connect it, under Connections."
+msgstr ""
+
+msgid "A personal department cannot share a login. Connect it for this agent only."
 msgstr ""
 
 msgid "A published flow keeps its id. To use another, save it as a new flow."
@@ -1859,6 +1868,9 @@ msgstr ""
 msgid "Checking the budget"
 msgstr ""
 
+msgid "Checking the connection to {host} …"
+msgstr ""
+
 msgid "Checking the department"
 msgstr ""
 
@@ -1884,6 +1896,9 @@ msgid "Choose a company, or create a safely isolated one for local testing."
 msgstr ""
 
 msgid "Choose a department"
+msgstr ""
+
+msgid "Choose a department to connect it for."
 msgstr ""
 
 msgid "Choose a department."
@@ -2006,6 +2021,9 @@ msgstr ""
 msgid "Commands"
 msgstr ""
 
+msgid "Communication"
+msgstr ""
+
 msgid "Company"
 msgstr ""
 
@@ -2126,10 +2144,16 @@ msgstr ""
 msgid "Connect {app} for this agent to use this trigger"
 msgstr ""
 
+msgid "Connect {system}"
+msgstr ""
+
 msgid "Connect a new one"
 msgstr ""
 
 msgid "Connect a provider"
+msgstr ""
+
+msgid "Connect a system"
 msgstr ""
 
 msgid "Connect admin key for cost validation (optional)"
@@ -2150,6 +2174,9 @@ msgstr ""
 msgid "Connect model"
 msgstr ""
 
+msgid "Connect new"
+msgstr ""
+
 msgid "Connect now →"
 msgstr ""
 
@@ -2165,6 +2192,9 @@ msgstr ""
 msgid "Connected"
 msgstr ""
 
+msgid "Connected as {name}"
+msgstr ""
+
 msgid "Connected LLMs"
 msgstr ""
 
@@ -2178,6 +2208,9 @@ msgid "Connecting could not start. Please try again."
 msgstr ""
 
 msgid "Connecting did not work. Please try again."
+msgstr ""
+
+msgid "Connecting on hire"
 msgstr ""
 
 msgid "Connecting…"
@@ -2342,10 +2375,10 @@ msgstr ""
 msgid "Could not change your password."
 msgstr ""
 
-msgid "Could not connect model"
+msgid "Could not connect {system}"
 msgstr ""
 
-msgid "Could not connect tool"
+msgid "Could not connect model"
 msgstr ""
 
 msgid "Could not copy."
@@ -2918,6 +2951,9 @@ msgstr ""
 msgid "Credentials restored:"
 msgstr ""
 
+msgid "CRM"
+msgstr ""
+
 msgid "Cross-department handoffs — contracts, gates, provenance."
 msgstr ""
 
@@ -3276,6 +3312,9 @@ msgid "Detail"
 msgstr ""
 
 msgid "Details"
+msgstr ""
+
+msgid "Development"
 msgstr ""
 
 msgid "Development only. A person's authority comes from their seats and any tenant role assigned to them, never from this screen."
@@ -3692,6 +3731,9 @@ msgstr ""
 msgid "Entries are missing from this log."
 msgstr ""
 
+msgid "ERP"
+msgstr ""
+
 msgid "error"
 msgstr ""
 
@@ -3951,6 +3993,9 @@ msgid "Fill in provider, model pattern, and valid prices."
 msgstr ""
 
 msgid "Fill in the other required fields first."
+msgstr ""
+
+msgid "Filter"
 msgstr ""
 
 msgid "Filter by status"
@@ -4442,6 +4487,12 @@ msgstr ""
 msgid "In the user's context"
 msgstr ""
 
+msgid "In use"
+msgstr ""
+
+msgid "In use · {scope}"
+msgstr ""
+
 msgid "In use: local transcription (Whisper)"
 msgstr ""
 
@@ -4881,6 +4932,9 @@ msgid "Loading run…"
 msgstr ""
 
 msgid "Loading runs…"
+msgstr ""
+
+msgid "Loading systems …"
 msgstr ""
 
 msgid "Loading the diagram…"
@@ -5570,9 +5624,6 @@ msgstr ""
 msgid "No connection was created to test."
 msgstr ""
 
-msgid "No connections yet — add one directly for this agent, or grant it to the whole department first."
-msgstr ""
-
 msgid "No connections yet."
 msgstr ""
 
@@ -5604,6 +5655,9 @@ msgid "No department"
 msgstr ""
 
 msgid "No department (strict default)"
+msgstr ""
+
+msgid "No department can get a login for this system."
 msgstr ""
 
 msgid "No department matches."
@@ -5697,9 +5751,6 @@ msgid "No matching record came back for this number"
 msgstr ""
 
 msgid "No MCP connections yet."
-msgstr ""
-
-msgid "No MCP connections yet. Add one under Capas to offer it here."
 msgstr ""
 
 msgid "No member has connected an account yet."
@@ -5822,6 +5873,9 @@ msgstr ""
 msgid "No speech was recognized."
 msgstr ""
 
+msgid "No system matches."
+msgstr ""
+
 msgid "No tasks yet — start one below."
 msgstr ""
 
@@ -5841,9 +5895,6 @@ msgid "No tools enabled yet."
 msgstr ""
 
 msgid "No tools match your search."
-msgstr ""
-
-msgid "No tools selected yet — click \"Add tool\" to pick one."
 msgstr ""
 
 msgid "No tools selected yet."
@@ -6278,6 +6329,12 @@ msgstr ""
 msgid "Only these surfaces (optional)"
 msgstr ""
 
+msgid "Only this agent"
+msgstr ""
+
+msgid "Only this agent needs an agent. Open the window from the agent."
+msgstr ""
+
 msgid "Only this host, only for you, for this agent."
 msgstr ""
 
@@ -6447,6 +6504,9 @@ msgid "Oscar settings updated"
 msgstr ""
 
 msgid "other"
+msgstr ""
+
+msgid "Other"
 msgstr ""
 
 msgid "Other answer"
@@ -6729,6 +6789,9 @@ msgid "pick the department and the handoff type."
 msgstr ""
 
 msgid "pick the department and write a title."
+msgstr ""
+
+msgid "Pick the system to connect. You enter its login next."
 msgstr ""
 
 msgid "Pick what to connect for the organisation."
@@ -7802,6 +7865,9 @@ msgstr ""
 msgid "Search sources …"
 msgstr ""
 
+msgid "Search systems"
+msgstr ""
+
 msgid "Search templates"
 msgstr ""
 
@@ -7965,6 +8031,9 @@ msgid "Set password"
 msgstr ""
 
 msgid "Set up a new agent together, step by step. Changes nothing until you confirm."
+msgstr ""
+
+msgid "Set up by {name} while connecting"
 msgstr ""
 
 msgid "Set up now →"
@@ -8300,6 +8369,9 @@ msgstr ""
 msgid "Someone else has decided already."
 msgstr ""
 
+msgid "Someone is connecting this system right now. Please try again in a moment."
+msgstr ""
+
 msgid "Someone published a newer version of this flow since. Check the draft in the editor before you publish it."
 msgstr ""
 
@@ -8595,6 +8667,9 @@ msgid "Syncing…"
 msgstr ""
 
 msgid "System"
+msgstr ""
+
+msgid "Systems"
 msgstr ""
 
 msgid "Table"
@@ -9023,6 +9098,12 @@ msgstr ""
 msgid "The decision was not saved. Try again."
 msgstr ""
 
+msgid "The department"
+msgstr ""
+
+msgid "The department already has a login for this system. Its agents use it."
+msgstr ""
+
 msgid "The edit was not sent. Try again."
 msgstr ""
 
@@ -9168,6 +9249,9 @@ msgid "The office floor is for administrators. What is waiting on you — decisi
 msgstr ""
 
 msgid "The org_admin role is not set up for this tenant."
+msgstr ""
+
+msgid "The organisation already has a login for this system. Every department uses it."
 msgstr ""
 
 msgid "The Oscar draft could not be opened."
@@ -9383,6 +9467,9 @@ msgstr ""
 msgid "The value for “{path}” is the wrong kind, for example text instead of a number"
 msgstr ""
 
+msgid "The whole organisation"
+msgstr ""
+
 msgid "their own login"
 msgstr ""
 
@@ -9392,7 +9479,13 @@ msgstr ""
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
 msgstr ""
 
+msgid "There is no department here to connect it for."
+msgstr ""
+
 msgid "There is no preview for this type of file."
+msgstr ""
+
+msgid "There is no system to connect here."
 msgstr ""
 
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
@@ -9458,7 +9551,13 @@ msgstr ""
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
+msgid "This agent cannot use this system."
+msgstr ""
+
 msgid "This agent changed while you were looking at it. Please review it again."
+msgstr ""
+
+msgid "This agent doesn't use a system yet"
 msgstr ""
 
 msgid "This agent has no published versions yet."
@@ -9710,6 +9809,9 @@ msgstr ""
 msgid "This log's tamper-proof seal is missing or does not match."
 msgstr ""
 
+msgid "This login belongs to another agent alone. Connect a new one for this agent."
+msgstr ""
+
 msgid "This member"
 msgstr ""
 
@@ -9825,6 +9927,12 @@ msgid "This suggestion has no limit to change."
 msgstr ""
 
 msgid "This suggestion is no longer current."
+msgstr ""
+
+msgid "This system is listed twice. Connect it only once."
+msgstr ""
+
+msgid "This system is not available here. Ask an administrator."
 msgstr ""
 
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
@@ -10340,6 +10448,9 @@ msgstr ""
 msgid "Use this model for Oscar"
 msgstr ""
 
+msgid "Use when hiring"
+msgstr ""
+
 msgid "Use your authenticator app, or a backup code."
 msgstr ""
 
@@ -10781,6 +10892,9 @@ msgstr ""
 msgid "Which action?"
 msgstr ""
 
+msgid "Which department?"
+msgstr ""
+
 msgid "Which model should think?"
 msgstr ""
 
@@ -10797,6 +10911,9 @@ msgid "Who is this agent?"
 msgstr ""
 
 msgid "Who may do what — and why you were refused."
+msgstr ""
+
+msgid "Who may use it?"
 msgstr ""
 
 msgid "Who must confirm their sign-in with a second factor, and how."
@@ -11006,6 +11123,12 @@ msgstr ""
 msgid "You may not change this agent's rules."
 msgstr ""
 
+msgid "You may not connect this system for them. Ask an administrator."
+msgstr ""
+
+msgid "You may not connect this system here. Ask an administrator."
+msgstr ""
+
 msgid "You may not decide this."
 msgstr ""
 
@@ -11136,6 +11259,9 @@ msgid "Your own answer replaces the ticked options."
 msgstr ""
 
 msgid "Your password"
+msgstr ""
+
+msgid "Your personal department does not offer this system."
 msgstr ""
 
 msgid "Your personal department is open. Check the triggers, logins and model below, then hire the agent."

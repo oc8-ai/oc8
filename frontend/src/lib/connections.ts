@@ -379,6 +379,14 @@ export function incompleteFields(err: unknown): string[] | null {
   return detail.missing.filter((k): k is string => typeof k === "string");
 }
 
+/** A binding refused with 422 `login_for_another_agent`: the login was
+ *  connected for another agent alone ("only this agent"). */
+export function loginForAnotherAgent(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 422) return false;
+  const detail = (err.body as { detail?: { code?: unknown } } | undefined)?.detail;
+  return detail?.code === "login_for_another_agent";
+}
+
 /** A check of an edited login refused a 422 `credential_secret_required`:
  *  its values changed where the stored secret would go, so the secret must
  *  be typed again. */

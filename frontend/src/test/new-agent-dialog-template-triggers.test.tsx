@@ -138,7 +138,7 @@ vi.mock("@/lib/hooks", () => ({
   useCreateMcpLogin: () => ({ mutateAsync: vi.fn() }),
   useDepartmentTools: () => ({ data: { tools: {} } }),
   useDepartments: () => ({ data: { items: [COMMUNITY], totalCount: 1 } }),
-  useCreateAgent: () => ({ mutateAsync: m.createAgent, isPending: false }),
+  useCreateAgent: () => ({ mutateAsync: m.createAgent, isPending: false, reset: () => {} }),
   useCreateAgentTrigger: () => ({ mutateAsync: vi.fn() }),
   useAuth: () => ({ data: { organisationTimezone: "Europe/Berlin" } }),
   useMyPersonalDepartment: () => ({ data: { enabled: false, department: null } }),
@@ -146,7 +146,11 @@ vi.mock("@/lib/hooks", () => ({
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [BOT] }),
   useHirePersonalTemplate: () => ({ mutateAsync: m.hirePersonal, isPending: false }),
-  useInstantiateAgentTemplate: () => ({ mutateAsync: m.instantiate, isPending: false }),
+  useInstantiateAgentTemplate: () => ({
+    mutateAsync: m.instantiate,
+    isPending: false,
+    reset: () => {},
+  }),
 }));
 
 vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));

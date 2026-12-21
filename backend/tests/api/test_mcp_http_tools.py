@@ -322,7 +322,7 @@ async def test_second_department_gets_the_edited_tools(
     app_session: AppSessionFactory, setup_scopes: list[str] | None
 ) -> None:
     """A second department's row is seeded from the manifest's connection
-    (api/v1/capas.py `_apply_plugin_setup`), and a setup form's own
+    (api/v1/capas.py `apply_plugin_setup`), and a setup form's own
     `setup.mcp.scopes` wins over the connection's: the edit has to reach both,
     or that department gets the old tools or the old classification."""
     tenant = uuid.uuid4()

@@ -32,6 +32,7 @@ from oc8.connections.credential_env import copied_missing
 from oc8.connections.integrations import Integration, installed_integrations
 from oc8.connections.login import holds_copied_login
 from oc8.connections.tool_connection import connection_for_context, tool_connection
+from oc8.credentials.enablement import for_another_agent
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required, require_complete
 from oc8.schemas.dto import AccessOptionDTO, AgentToolAccessDTO, EffectiveLoginDTO
@@ -402,6 +403,10 @@ async def save_tool_access(
                     status.HTTP_403_FORBIDDEN,
                     "only an administrator may bind an agent to an organisation account",
                 )
+            # Another agent's "only this agent" login stays its own: an
+            # administrator binds it to no other agent either.
+            if chosen_login is not None and await for_another_agent(db, chosen_login, agent):
+                raise HTTPException(unprocessable, {"code": "login_for_another_agent"})
             consent = "organisation"
         elif owner == actor.member.id:
             if not body.confirm_share:

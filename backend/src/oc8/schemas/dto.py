@@ -2489,6 +2489,9 @@ class CredentialDTO(CamelModel):
     #: The departments this login is enabled for, or all of them.
     department_ids: list[str] = []
     all_departments: bool = False
+    #: The agents it is granted to alone ("only this agent"): offered to
+    #: no other agent while it is enabled for no department.
+    agent_ids: list[str] = []
     #: Required field keys without a value.
     incomplete: list[str] = []
     used_by: ConnectionUsedByDTO = ConnectionUsedByDTO()
@@ -2602,6 +2605,34 @@ class ConnectableIntegrationDTO(CamelModel):
     scope_options: list[dict[str, Any]] = []
 
 
+class SystemDTO(CamelModel):
+    """A system the "System verbinden" window can offer, installed or not
+    (`GET /systems`). `scopes` says per scope whether this caller may connect it
+    there (`None`) or why not (a refusal code), so the window never offers an
+    option that would fail."""
+
+    name: str
+    label: str
+    summary: str
+    summary_translations: dict[str, str] = {}
+    category: str | None = None
+    kind: str  # "oauth" | "credential"
+    tool_key: str
+    credential_type: str | None = None
+    #: The credential type's fields (label/help/placeholder plus translations).
+    credential_fields: list[dict[str, Any]] = []
+    installed: bool
+    enabled: bool
+    capa_id: str | None = None
+    #: "window": the window connects it; "oauth": a person signs in (the existing
+    #: flow); "admin": an administrator must make it available first.
+    connect_via: Literal["window", "oauth", "admin"]
+    scopes: dict[str, str | None]
+    #: The login the asked-for context would use, and at which scope.
+    connected_scope: str | None = None
+    connected_credential_id: str | None = None
+
+
 class ConnectionDTO(CamelModel):
     """One OAuth connection or credential as the Connections page shows it --
     metadata only, never a token, a secret ref or a secret value."""
@@ -2640,6 +2671,19 @@ class CredentialCheckDTO(CamelModel):
     #: When ok and the login's validator said who it is (a bot's or an
     #: account's name): one short line, the far system's own word.
     label: str | None = None
+
+
+class SystemConnectResultDTO(CamelModel):
+    """What `POST /systems/connect` made: the tool, its connection row, the
+    new login, the server's own test of it and whether the system was
+    installed by this connect."""
+
+    tool_key: str
+    connection_id: str | None
+    credential: ConnectionDTO
+    check: CredentialCheckDTO
+    installed_now: bool
+    scope: str
 
 
 class AgentToolAccessDTO(CamelModel):
