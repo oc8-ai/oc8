@@ -90,6 +90,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await app.state.realtime_manager.close()
+        # A warm-up still opening must not outlive the loop it runs on. The
+        # pool itself is per process, not per app: its idle sessions go with
+        # the process (a test app per request must not close them).
+        from oc8.agent import mcp_warmup
+
+        await mcp_warmup.cancel_all()
         # Decisions' usage and audit writes still in the background (Auto):
         # a short wait before the pool goes away.
         from oc8.decide import service as decide_service

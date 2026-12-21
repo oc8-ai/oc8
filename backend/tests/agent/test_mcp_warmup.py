@@ -327,3 +327,26 @@ async def test_warm_up_leaves_a_stale_prompt_and_notice_on_the_run(
 
     async with app_session(tenant) as db:  # type: ignore[operator]
         assert (await db.get(m.AgentRun, run_id)).context == before
+
+
+async def test_app_shutdown_cancels_and_awaits_running_warm_ups(
+    app_session: object, pool: Any
+) -> None:
+    """A warm-up still opening when the app stops is cancelled and awaited:
+    no warm-up task outlives the app's loop."""
+    from asgi_lifespan import LifespanManager
+
+    from oc8.main import create_app
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        _agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant)
+    _Bridge.gate = asyncio.Event()
+    _Bridge.entered = asyncio.Event()
+
+    async with LifespanManager(create_app()):
+        task = mcp_warmup.start_warm_up(tenant, run_id)
+        await asyncio.wait_for(_Bridge.entered.wait(), timeout=5)
+
+    assert task.done()
+    assert not mcp_warmup._TASKS

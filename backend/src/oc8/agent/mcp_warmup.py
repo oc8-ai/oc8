@@ -64,6 +64,16 @@ def start_warm_up(tenant_id: uuid.UUID, run_id: uuid.UUID) -> asyncio.Task[int]:
     return task
 
 
+async def cancel_all() -> None:
+    """Cancel the warm-ups still running and wait for them to end. For the
+    app's shutdown: a warm-up must not outlive the loop that holds its
+    bridge."""
+    tasks = list(_TASKS)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def warm_run(tenant_id: uuid.UUID, run_id: uuid.UUID) -> int:
     """Open a session for each connection the run may use and has none for
     yet; return how many were opened. Never raises."""
