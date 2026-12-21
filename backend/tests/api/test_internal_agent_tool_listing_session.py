@@ -38,7 +38,13 @@ FRAME = {
 
 def _conn(name: str) -> Any:
     return SimpleNamespace(
-        id=uuid.uuid4(), name=name, transport="stdio", server_url="", config={}, scopes=None
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        name=name,
+        transport="stdio",
+        server_url="",
+        config={},
+        scopes=None,
     )
 
 
