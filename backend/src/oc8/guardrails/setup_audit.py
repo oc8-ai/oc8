@@ -164,7 +164,6 @@ def read_resource(agent: m.Agent, endpoint: str, connection: str, **more: Any) -
         "read_tool": None,
         "entity": None,
         "field": None,
-        "example_id": None,
         "outcome": None,
         **more,
     }

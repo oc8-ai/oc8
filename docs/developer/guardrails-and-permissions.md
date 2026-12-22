@@ -184,9 +184,11 @@ a new test. No model runs at run time.
   access is "user" (each person's own login) has no one identity to test
   with: the read is refused as `personal_login`. The picker gets field names and
   types, and only the chosen field's value; examples are shown by id, never
-  by label. Test evidence (the compared value) goes only to people who may
+  by label. For somebody who may not see the record nothing is read, and the
+  answer is `no_data_access` whichever record they name: field names then come
+  from the capa's schema resource only, or the person types the field. Test evidence (the compared value) goes only to people who may
   edit the agent. Every setup read is audited (`agent.guardrail_setup_read`:
-  who, connection, tool, entity, field, example id; never values), and a
+  who, connection, tool, entity, field; never values nor the example id), and a
   retest as `agent.guardrail_rule.retested`. Setup reads are rate-limited
   per agent: `SETUP_READS_PER_WINDOW` = 20 per `SETUP_READ_WINDOW_S` = 60 s,
   one budget shared by every API process (a Redis sliding window,

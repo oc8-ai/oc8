@@ -118,8 +118,9 @@ with conditions, a limit or only text -- and `schedule_refresh` starts
    and when -- nothing else of the record); a structural failure makes it
    `uncheckable` (`test_failed`); anything else (a timeout, an unreachable
    system, no answer) leaves it `pending` for the next refresh. Each
-   decided test is audited (`agent.guardrail_rule.tested`: the read tool,
-   the example's id and the compared value). `retest` puts a rule back to
+   decided test is audited (`agent.guardrail_rule.tested`: who asked for
+   it, the field, the read tool and the outcome; not the example's id, not
+   the compared value). `retest` puts a rule back to
    `test_pending`, optionally with the person's example id (on the row,
    never in the rule). Editing the rule is a new hash, so a new row and a
    new test: no evidence carries over;
@@ -973,6 +974,11 @@ def _evidence(test: RecordTest) -> list[dict[str, Any]]:
     return out
 
 
+def _compared_field(rule: GuardrailRule, index: int) -> str | None:
+    cp = rule.conditions[index].field.check_path
+    return cp.field if cp is not None else None
+
+
 async def _audit_test(
     db: AsyncSession,
     agent: m.Agent,
@@ -980,10 +986,13 @@ async def _audit_test(
     row: m.AgentGuardrailRuleStatus,
     test: RecordTest,
     evidence: list[dict[str, Any]],
+    *,
+    asked_by: uuid.UUID | None,
 ) -> None:
-    """One audit event per test: whether it passed, and per condition the
-    read tool, the example's id, the entity it was read as and the compared
-    value -- never the record."""
+    """One audit event per test: who asked for it, whether it passed, and per
+    condition the field, the read tool and the entity it was read as. Neither
+    the compared value nor the example's id: people without a right to the
+    record read the audit."""
     await append_event(
         db,
         tenant_id=agent.tenant_id,
@@ -995,10 +1004,16 @@ async def _audit_test(
             "agent_id": str(agent.id),
             "rule_id": rule.id,
             "rule_hash": row.rule_hash,
+            "asked_by": str(asked_by) if asked_by is not None else None,
             "ok": test.ok,
             "failure": None if test.ok else test.reason,
             "conditions": [
-                {k: item[k] for k in ("index", "read_tool", "example_id", "entity", "value")}
+                {
+                    "index": item["index"],
+                    "field": _compared_field(rule, item["index"]),
+                    "read_tool": item["read_tool"],
+                    "entity": item["entity"],
+                }
                 for item in evidence
             ],
         },
@@ -1066,6 +1081,7 @@ async def _apply_test(
         # A pass must speak for exactly the rule's record conditions.
         test = RecordTest(ok=False, reason="incomplete", evidence=[])
     prior = _kept_tested(row)
+    asked_by = _asked_by(row.detail or {})
     if test.ok:
         status = _check(rule, catalog, own_actions, tested=True)
         if status.check != "checkable":
@@ -1084,7 +1100,7 @@ async def _apply_test(
         row.check_path = None
     else:
         return False
-    await _audit_test(db, agent, rule, row, test, evidence)
+    await _audit_test(db, agent, rule, row, test, evidence, asked_by=asked_by)
     return True
 
 

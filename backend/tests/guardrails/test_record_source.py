@@ -130,7 +130,6 @@ class _Reads:
         connection: str,
         tool: str,
         arguments: dict[str, Any],
-        field_names_only: bool = False,
     ) -> str:
         assert member_id == READER
         self.calls.append((tool, dict(arguments)))

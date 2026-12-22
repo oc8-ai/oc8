@@ -185,6 +185,67 @@ class SessionLogin:
 
 
 @dataclass(frozen=True)
+class Reader:
+    """Whom a call is judged for, when it finds a result stored earlier.
+    Without anything known it reads nothing."""
+
+    #: The login the call would run on (`account_of`).
+    account: uuid.UUID | None = None
+    #: Nobody asked: a schedule's work, or a call without a run.
+    automatic: bool = False
+
+    def may_read(self, account: uuid.UUID | None) -> bool:
+        """Whether a result made with `account` (None: not known) is theirs."""
+        return self.automatic or (account is not None and account == self.account)
+
+
+def account_of(conn: m.McpConnection, login: uuid.UUID | None) -> uuid.UUID:
+    """Which login a call on `conn` runs on, as an id to compare: `login`, or
+    else the one the connection is pinned to, or the connection itself, whose
+    settings hold it."""
+    return login or _pinned_login(conn) or conn.id
+
+
+async def stored_reader(
+    db: AsyncSession,
+    check: DataCheck,
+    *,
+    run: m.AgentRun,
+    agent: m.Agent,
+    conn: m.McpConnection,
+    tool: str,
+    session: SessionLogin | None = None,
+) -> Reader:
+    """Who would read what an earlier call of the checked one left. A check
+    that had nothing to judge did not ask for the login; it is resolved here."""
+    from oc8.connections.access import ConnectionRequired, resolve_tool_access
+
+    if check.reads_data:
+        if check.asker.kind == "automatic":
+            return Reader(automatic=True)
+        return Reader(account_of(conn, check.login))
+    if check.refusal is not None or check.no_login:
+        return Reader()
+    try:
+        async with _contained(db):
+            asker = await resolve_asker(db, run)
+            if asker.kind == "automatic":
+                return Reader(automatic=True)
+            if session is not None:
+                return Reader(account_of(conn, session.login))
+            access = await resolve_tool_access(
+                db, run=run, agent=agent, conn=conn, tool=tool, asker=asker
+            )
+            found = access.oauth_connection or access.credential
+            return Reader(account_of(conn, found.id if found is not None else None))
+    except ConnectionRequired:
+        return Reader()
+    except Exception as exc:
+        logger.warning("login of %s not resolved: %s", conn.name, type(exc).__name__)
+        return Reader()
+
+
+@dataclass(frozen=True)
 class DataCheck:
     """What `check_data` found, before the rest of the gate has decided."""
 
@@ -350,15 +411,19 @@ async def _check(
     return DataCheck(refusal, verdict.areas, asker, own_account)
 
 
+def _pinned_login(conn: m.McpConnection) -> uuid.UUID | None:
+    from oc8.ids import uuid_or_none
+
+    config = conn.config if isinstance(conn.config, dict) else {}
+    return conn.credential_id or uuid_or_none(config.get("oauth_connection_id"))
+
+
 async def _login_owner(
     db: AsyncSession, conn: m.McpConnection, login: uuid.UUID | None
 ) -> uuid.UUID | None:
     """The member a login or sign-in belongs to; None: the organisation's, or
     gone. `login` None: the one the connection is pinned to."""
-    from oc8.ids import uuid_or_none
-
-    config = conn.config if isinstance(conn.config, dict) else {}
-    login = login or conn.credential_id or uuid_or_none(config.get("oauth_connection_id"))
+    login = login or _pinned_login(conn)
     if login is None:
         return None
     owner: uuid.UUID | None = await db.scalar(

@@ -420,7 +420,6 @@ async def _read_example(
     example_id: Any,
     member_id: uuid.UUID | None,
     unpinned: bool = False,
-    field_names_only: bool = False,
 ) -> tuple[str, ConnectionActions]:
     """The read's text output and the connection's entry. `unpinned`: read
     without the seam's field list (`fields_arg`), so the system answers with
@@ -444,7 +443,6 @@ async def _read_example(
         connection=connection,
         tool=req.read_tool,
         arguments=req.arguments,
-        field_names_only=field_names_only,
     )
     return output, entry
 
@@ -476,8 +474,7 @@ class SampleField:
 
     path: str
     #: None when the value does not say (an empty field on a capa
-    #: connection: Odoo writes `False` for any empty field), or when the
-    #: person may not see the record.
+    #: connection: Odoo writes `False` for any empty field).
     type: FieldType | None
 
 
@@ -522,29 +519,18 @@ async def sample_fields(
     agent or the capa does not allow), `SetupReadFailed` or `RecordUnusable`
     (not that record). Read without the seam's field list, so the system
     answers with its default fields, not only the one the check path
-    compares. Somebody who may not see the record (`member_id`) gets the
-    names alone: a type says whether the field is empty."""
-
-    async def _read(*, field_names_only: bool) -> tuple[str, ConnectionActions]:
-        return await _read_example(
-            db,
-            agent,
-            connection=connection,
-            cp=check_path,
-            example_id=example_id,
-            member_id=member_id,
-            unpinned=True,
-            field_names_only=field_names_only,
-        )
-
-    typed = True
-    try:
-        output, entry = await _read(field_names_only=False)
-    except SetupReadRefused as exc:
-        if exc.reason != NO_DATA_ACCESS:
-            raise
-        typed = False
-        output, entry = await _read(field_names_only=True)
+    compares. For somebody who may not see the record (`member_id`) nothing
+    is read (`NO_DATA_ACCESS`): field names without a record come from the
+    schema only (`field_options_read`)."""
+    output, entry = await _read_example(
+        db,
+        agent,
+        connection=connection,
+        cp=check_path,
+        example_id=example_id,
+        member_id=member_id,
+        unpinned=True,
+    )
     data = _json(output)
     del output
     got_id = dig(data, check_path.response_id.split("."))
@@ -557,7 +543,7 @@ async def sample_fields(
     out: list[SampleField] = []
     depth = record_path.count(".") + 1 if record_path else 0
     _leaves(record, record_path, depth, out, capa=entry.capa)
-    return out if typed else [SampleField(f.path, None) for f in out]
+    return out
 
 
 @dataclass(frozen=True)
@@ -611,8 +597,8 @@ async def record_value(
 @dataclass(frozen=True)
 class FieldOptionsRead:
     """`field_options_read`'s answer: the options, how the read went
-    (`outcome`: `ok`; `no_schema_resource`, `unknown_tool` or
-    `entity_required` when nothing was read; `read_not_allowed`,
+    (`outcome`: `ok`; `no_schema_resource`, `unknown_tool`, `invalid_entity`
+    or `entity_required` when nothing was read; `read_not_allowed`,
     `read_failed`, `unparseable` or `unusable` when the read gave no field
     list) and the schema resource read (None when none was)."""
 
@@ -629,7 +615,9 @@ async def field_options_read(
     tool: str,
     entity: str | None,
 ) -> FieldOptionsRead:
-    """`record_field_options` with how the read went, for the audit."""
+    """`record_field_options` with how the read went, for the audit. It asks
+    for no data right, so the caller decides nothing about which resource is
+    read but the entity, and that must be a plain name (`usable_entity`)."""
     entry = await _connection_entry(db, agent, connection)
     spec = entry.record_lookup if entry is not None else None
     if entry is None or spec is None or spec.schema_resource is None:
@@ -637,6 +625,8 @@ async def field_options_read(
     acting = next((a for a in entry.actions if a.tool == tool), None)
     if acting is None:
         return FieldOptionsRead([], "unknown_tool")
+    if entity is not None and not usable_entity(entity):
+        return FieldOptionsRead([], "invalid_entity")
     try:
         uri = _filled(spec.schema_resource, entity)
     except LookupError:

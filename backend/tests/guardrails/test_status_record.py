@@ -483,7 +483,7 @@ async def test_passing_test_makes_it_checkable(
 
 
 @pytest.mark.asyncio
-async def test_the_test_is_audited_with_the_compared_value_and_the_id_only(
+async def test_the_test_is_audited_without_the_value_or_the_id(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     long_id = "x" * 100
@@ -500,12 +500,12 @@ async def test_the_test_is_audited_with_the_compared_value_and_the_id_only(
     assert event.resource["conditions"] == [
         {
             "index": 0,
+            "field": "record.amount_total",
             "read_tool": "get_record",
-            "example_id": "x" * 64,
             "entity": None,
-            "value": 3240.0,
         }
     ]
+    assert event.resource["asked_by"] is None
     assert event.resource["ok"] is True
     assert "leak" not in repr(event.resource)
 

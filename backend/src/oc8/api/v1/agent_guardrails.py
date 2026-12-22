@@ -57,10 +57,10 @@ Setting up a record rule, on an agent the caller may edit
 Nothing of a record is stored or logged. Each setup read is audited
 (`agent.guardrail_setup_read`: the actor, the agent, the connection, the
 read tool, the entity when the check path fixes it, the field for
-`record-value`, the example's id capped at 64 characters and the outcome
-code -- never a value of the record), on a session of its own so a refused
+`record-value` and the outcome code -- neither the example's id nor a value
+of the record), on a session of its own so a refused
 or failed read is audited too; a retest as
-`agent.guardrail_rule.retested` (rule, read tools, example id, entity
+`agent.guardrail_rule.retested` (rule, read tools, entity
 capped at 64 characters, outcome).
 They answer 404 for
 an agent the caller cannot edit; 422 `read_not_allowed` for a read the
@@ -915,16 +915,6 @@ def _read_refused(exc: Exception) -> HTTPException:
 _ID_MAX: Final = 64
 
 
-def _audited_id(value: Any) -> str | int | None:
-    """An example id as the audit keeps it: a text capped at 64 characters,
-    an integer, else nothing."""
-    if isinstance(value, str):
-        return value[:_ID_MAX]
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    return None
-
-
 def _setup_actor(actor: HumanActor) -> SetupActor:
     return SetupActor(actor_type="operator", actor_id=actor.member.id, principal=actor.principal)
 
@@ -1044,13 +1034,12 @@ async def guardrail_record_sample(
 ) -> list[SampleFieldDTO]:
     """The field names and types of record `exampleId` as `checkPath` reads
     it (`record_source.sample_fields`, read without the seam's field list):
-    never a value (D1), and no type for a caller who may not see the record.
+    never a value (D1). 422 `no_data_access`, with nothing read, when the
+    caller may not see it.
     `checkPath.field` may be empty. Nothing of the
     record is stored; the request is audited (without any value)."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    resource = read_resource(
-        agent, "record_sample", body.connection, example_id=_audited_id(body.example_id)
-    )
+    resource = read_resource(agent, "record_sample", body.connection)
     async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
         await _assigned(db, agent, body.connection)
         raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
@@ -1091,9 +1080,7 @@ async def guardrail_record_value(
     for another record. Nothing of the record is stored; the request is
     audited (the field's path, never its value)."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    resource = read_resource(
-        agent, "record_value", body.connection, example_id=_audited_id(body.example_id)
-    )
+    resource = read_resource(agent, "record_value", body.connection)
     async with _audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
         await _assigned(db, agent, body.connection)
         raw = body.check_path.model_dump(by_alias=False, exclude_unset=True)
@@ -1160,7 +1147,6 @@ async def guardrail_retest(
                 if c.field.check_path
             }
         ),
-        "example_id": _audited_id(example_id),
         "entity": entity[:_ID_MAX] if isinstance(entity, str) else None,
     }
     async with _audited(actor, agent, RETESTED_AUDIT, resource, ok_db=db):

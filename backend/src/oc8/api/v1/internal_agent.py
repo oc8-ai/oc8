@@ -191,7 +191,15 @@ from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.data_rights.asker import with_text_author
-from oc8.data_rights.decide import DataCheck, apply_check, check_data, no_access_text
+from oc8.data_rights.decide import (
+    DataCheck,
+    Reader,
+    account_of,
+    apply_check,
+    check_data,
+    no_access_text,
+    stored_reader,
+)
 from oc8.edition.tools import EditionOffer, edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -1834,6 +1842,11 @@ async def _finish_elicitation(
             tc=held_tc,
             # Without a login nothing was judged: no earlier answer either.
             writes=held_writes and not held_check.no_login,
+            reader=(
+                await stored_reader(db, held_check, run=run, agent=agent, conn=conn, tool=tool)
+                if held_writes
+                else Reader()
+            ),
             idempotent=held_idempotent,
         )
         held_hold = (
@@ -1909,6 +1922,7 @@ async def _finish_elicitation(
                     writes=held_writes,
                     output=output,
                     idempotent=held_idempotent,
+                    account=account_of(conn, launch.identity.login),
                 )
             except ElicitationNeeded as exc:
                 # Asked again: suspend for the operator, as the engine does and
@@ -5319,6 +5333,13 @@ async def _dispatch_one_tool(
             # A person approved this very call: their decision, not a repeat
             # to refuse (E2E N1).
             approved=approved_call or not may_answer,
+            reader=(
+                reader := await stored_reader(
+                    db, data_check, run=run, agent=agent, conn=conn, tool=tc.name
+                )
+                if may_answer and (writes or tc.name in (outward_tools or ()))
+                else Reader()
+            ),
         )
     ).refusal is not None:
         # Checked before the call, not after: the point is that the recipient is
@@ -5345,6 +5366,7 @@ async def _dispatch_one_tool(
                     task_id=run.task_id,
                     tc=tc,
                     writes=writes and may_answer,
+                    reader=reader,
                     idempotent=idempotent,
                 )
             )
@@ -5401,6 +5423,8 @@ async def _dispatch_one_tool(
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
             reached_tool = precomputed is not None
+            #: The login the call ran on; None for a read made ahead.
+            ran_on: uuid.UUID | None = None
             if precomputed is not None:
                 output = precomputed.text
                 tool_error = precomputed.error
@@ -5426,6 +5450,7 @@ async def _dispatch_one_tool(
                     launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx)
                     if not data_check.covers(launch.identity.login):
                         raise PermissionError(no_access_text(conn))
+                    ran_on = account_of(conn, launch.identity.login)
                     clock.mark("access")
                     in_pool = True
                     pool = pool_launch(conn, launch)
@@ -5504,6 +5529,7 @@ async def _dispatch_one_tool(
                     task_id=run.task_id,
                     target=outward.target,
                     output=output,
+                    account=ran_on,
                 )
                 await record_for(
                     db,
@@ -5513,6 +5539,7 @@ async def _dispatch_one_tool(
                     writes=writes,
                     output=output,
                     idempotent=idempotent,
+                    account=ran_on,
                 )
         # After the replay record (it stays raw) and before shaping (the fence
         # wraps the links too); a replay passes here as well, so a resume sees

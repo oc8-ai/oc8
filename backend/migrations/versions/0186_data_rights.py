@@ -6,6 +6,8 @@
   as before for 14 days, so that an administrator can decide. Oscar does not,
   and an agent made later has no date.
 - `trigger.carries_messages`: a webhook that delivers what people wrote.
+- `tool_invocation.account_id`: the login a stored result was made with. The
+  ones there are stay without.
 - The connections of custom capas get the mark new ones are created with
   (`_custom_capa`); without it their system belongs to no data area. A
   downgrade leaves it: nothing older reads it.
@@ -117,6 +119,8 @@ def upgrade() -> None:
         "CHECK (NOT carries_messages OR kind = 'webhook')"
     )
 
+    op.execute("ALTER TABLE tool_invocation ADD COLUMN IF NOT EXISTS account_id uuid")
+
     op.execute("""
         UPDATE mcp_connection c
         SET config = c.config || '{"_custom_capa": true}'
@@ -129,6 +133,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE tool_invocation DROP COLUMN IF EXISTS account_id")
     op.execute("ALTER TABLE trigger DROP CONSTRAINT IF EXISTS ck_trigger_carries_messages")
     op.execute("ALTER TABLE trigger DROP COLUMN IF EXISTS carries_messages")
     op.execute("ALTER TABLE agent DROP COLUMN IF EXISTS data_rights_review_until")

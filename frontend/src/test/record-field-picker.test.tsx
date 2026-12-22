@@ -199,6 +199,46 @@ describe("RecordFieldPicker", () => {
     expect(screen.getByRole("button", { name: "record.note" })).toBeDisabled();
   });
 
+  it("lets a person who may not see the record type the field", async () => {
+    serve({
+      "record-fields": () => [],
+      "record-check-path": (body) => {
+        if (!body.entity) {
+          throw new ApiError("x", 422, { detail: { error: "entity_required" } });
+        }
+        return body.field ? CHOSEN : BASE;
+      },
+      "record-sample": () => {
+        throw new ApiError("x", 422, { detail: { error: "no_data_access" } });
+      },
+    });
+    const onPick = renderPicker();
+    await readExample();
+    await readExample("account.move");
+    expect(
+      await screen.findByText("Du darfst diese Daten im System nicht sehen"),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Technischer Feldname"), {
+      target: { value: "amount_total" },
+    });
+    fireEvent.change(screen.getByLabelText("Art des Feldes"), { target: { value: "number" } });
+    fireEvent.click(screen.getByRole("button", { name: "Feld verwenden" }));
+    await waitFor(() =>
+      expect(onPick).toHaveBeenCalledWith(
+        { source: "record", checkPath: CHOSEN },
+        "record.amount_total",
+        "number",
+      ),
+    );
+    expect(calls("record-check-path").at(-1)).toEqual({
+      connection: "odoo",
+      tool: "update_record",
+      entity: "account.move",
+      field: "record.amount_total",
+    });
+    expect(calls("record-value")).toEqual([]);
+  });
+
   it("says why the sample could not be read", async () => {
     serve({
       "record-fields": () => [],

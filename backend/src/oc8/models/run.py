@@ -177,6 +177,9 @@ class ToolInvocation(Base, PkMixin, TenantMixin, TimestampMixin):
     # call differently between attempts, and that must still count as the same call.
     args_hash: Mapped[str] = mapped_column(Text, nullable=False)
     result: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The login the call ran on (`data_rights.decide.account_of`): only for it
+    #: is the result given back. None: not known, or not a call.
+    account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(

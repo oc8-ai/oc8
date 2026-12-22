@@ -23,7 +23,11 @@ from oc8.agent.tool_idempotency import (
     record_invocation,
     replayed_result,
 )
+from oc8.data_rights.decide import Reader
 from tests.conftest import AppSessionFactory
+
+#: Nobody asked: a stored answer is given as it is.
+ANYONE = Reader(automatic=True)
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,7 +70,8 @@ async def test_a_repeated_write_returns_the_first_result_without_acting_again(
         args = {"model": "sale.order", "values": {"partner_id": 7}}
 
         assert await replayed_result(
-            db, tenant_id=tenant, task_id=task.id, tool="create_record", arguments=args
+            db, tenant_id=tenant, task_id=task.id, tool="create_record", arguments=args,
+            reader=ANYONE,
         ) is None
 
         await record_invocation(
@@ -75,7 +80,8 @@ async def test_a_repeated_write_returns_the_first_result_without_acting_again(
         )
 
         again = await replayed_result(
-            db, tenant_id=tenant, task_id=task.id, tool="create_record", arguments=args
+            db, tenant_id=tenant, task_id=task.id, tool="create_record", arguments=args,
+            reader=ANYONE,
         )
     assert again is not None
     assert "created id=28" in again
@@ -98,6 +104,7 @@ async def test_a_different_argument_is_a_different_call(
         other = await replayed_result(
             db, tenant_id=tenant, task_id=task.id, tool="create_record",
             arguments={"qty": 21},
+            reader=ANYONE,
         )
     assert other is None
 
@@ -116,7 +123,8 @@ async def test_another_task_is_not_deduplicated_against_this_one(
             arguments=args, result="id=1",
         )
         assert await replayed_result(
-            db, tenant_id=tenant, task_id=second.id, tool="create_record", arguments=args
+            db, tenant_id=tenant, task_id=second.id, tool="create_record", arguments=args,
+            reader=ANYONE,
         ) is None
 
 
@@ -138,7 +146,8 @@ async def test_recording_the_same_call_twice_does_not_explode(
             arguments=args, result="second",
         )
         got = await replayed_result(
-            db, tenant_id=tenant, task_id=task.id, tool="create_record", arguments=args
+            db, tenant_id=tenant, task_id=task.id, tool="create_record", arguments=args,
+            reader=ANYONE,
         )
     assert got is not None
     # The FIRST result is what actually happened; the loser must not overwrite it.

@@ -209,7 +209,6 @@ class _Reads:
         connection: str,
         tool: str,
         arguments: dict[str, Any],
-        field_names_only: bool = False,
     ) -> str:
         self.calls.append((tool, dict(arguments)))
         if isinstance(self.answer, Exception):
@@ -932,7 +931,6 @@ SETUP_READ_KEYS = {
     "read_tool",
     "entity",
     "field",
-    "example_id",
     "outcome",
 }
 
@@ -981,7 +979,6 @@ async def test_setup_reads_are_audited_without_record_values(
     assert _fields["outcome"] == "no_schema_resource" and _fields["read_tool"] is None
     assert got_sample["read_tool"] == "get_record"
     assert got_sample["entity"] == "account.move"
-    assert got_sample["example_id"] == 412
     assert got_sample["field"] is None  # the sample reads every field name
     assert got_sample["outcome"] == "ok"
     assert got_value["field"] == "record.amount_total"
@@ -1009,7 +1006,6 @@ async def test_retest_is_audited(
         "rule_id",
         "connection",
         "read_tools",
-        "example_id",
         "entity",
         "outcome",
     }
@@ -1017,7 +1013,6 @@ async def test_retest_is_audited(
     assert first["rule_id"] == "rec"
     assert first["connection"] == "odoo"
     assert first["read_tools"] == ["get_record"]
-    assert first["example_id"] == "y" * 64
     assert events[0].actor_id is not None
 
 
@@ -1406,7 +1401,7 @@ async def test_record_check_path_is_for_editors_and_audited_without_values(
     assert got["endpoint"] == "record_check_path"
     assert got["outcome"] == "check_path_only"
     assert got["read_tool"] == "get_record" and got["entity"] == "account.move"
-    assert got["field"] == "record.ref" and got["example_id"] is None
+    assert got["field"] == "record.ref"
     assert all(s not in json.dumps(got) for s in ("3240", "SECRET-PARTNER", "INTERN-77"))
 
 

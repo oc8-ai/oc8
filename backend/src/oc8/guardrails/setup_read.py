@@ -31,8 +31,10 @@ Safety properties, the same as the lookup before a call
   what it tells -- a value, or whether a record matches -- is held to the
   signed-in person who asks for it (`member_id`), by the decision a run's
   call gets (`data_rights.decide`), the agent's review period included.
-  Nobody known is refused (`NO_DATA_ACCESS`). Field names are for every
-  editor: `field_names_only`, and a schema resource.
+  Nobody known is refused (`NO_DATA_ACCESS`), and nothing is read for
+  them, not even for the field names: which record they name must make no
+  difference to the answer. A schema resource, which holds no record, is
+  for every editor.
 - **Strict limit.** `SETUP_TIMEOUT_S` per read (10 s: a setup read may
   have to open the bridge session and pay its handshake); on the deadline
   the read is cancelled and not awaited (`lookup.within_deadline`).
@@ -260,7 +262,6 @@ async def _may_see(
     member_id: uuid.UUID | None,
     tool: str,
     arguments: Mapping[str, Any],
-    field_names_only: bool = False,
 ) -> bool:
     from oc8.data_rights.asker import Asker
     from oc8.data_rights.decide import decide_data
@@ -268,8 +269,6 @@ async def _may_see(
 
     if member_id is None or await live_member(db, member_id) is None:
         return False
-    if field_names_only:
-        return True
     verdict = await decide_data(
         db,
         asker=Asker("person", member_id),
@@ -310,13 +309,10 @@ async def setup_read(
     connection: str,
     tool: str,
     arguments: dict[str, Any],
-    field_names_only: bool = False,
 ) -> str:
     """The text output of read tool `tool` of the agent's `connection`
     called with `arguments` for the signed-in person `member_id`; see the
-    module docstring. `field_names_only`: the caller gives nothing but field
-    names on, so no data right is needed. Raises `SetupReadRefused` or
-    `SetupReadFailed`."""
+    module docstring. Raises `SetupReadRefused` or `SetupReadFailed`."""
     if agent.is_tenant_assistant:
         raise SetupReadRefused(tool)
 
@@ -345,13 +341,7 @@ async def setup_read(
         # no account (annotations only ever refuse more).
         permitted = _permitted(None)
         may_see = permitted and await _may_see(
-            db,
-            agent,
-            conn,
-            member_id=member_id,
-            tool=tool,
-            arguments=arguments,
-            field_names_only=field_names_only,
+            db, agent, conn, member_id=member_id, tool=tool, arguments=arguments
         )
     except SetupReadError:
         raise
@@ -420,7 +410,9 @@ async def setup_read_resource(
     """The body of MCP resource `uri` of the agent's `connection`, through
     the same connection, environment and timeout as `setup_read`. Refused
     unless the connection is assigned to the agent with the right to read.
-    For a resource that describes fields only: no data right is asked for."""
+    For a resource that describes fields only: no data right is asked for, so
+    `uri` must be one the connection's capa declares, never a caller's
+    (`record_source.field_options_read` is the only user)."""
     if agent.is_tenant_assistant:
         raise SetupReadRefused(uri)
     try:

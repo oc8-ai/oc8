@@ -15,12 +15,11 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.agent.outward import (
-    already_delivered,
-    is_unparsable,
+    delivery_refusal,
     outward_target,
-    refusal_for,
     remember_delivery,
 )
+from oc8.data_rights.decide import Reader
 from oc8.modelrouter import ToolCall
 
 
@@ -41,6 +40,7 @@ async def check_outward(
     tc: ToolCall,
     focus_spec: dict[str, Any] | None,
     outward_tools: list[str] | None,
+    reader: Reader,
     skip_spec: dict[str, Any] | None = None,
     approved: bool = False,
 ) -> OutwardCheck:
@@ -50,15 +50,12 @@ async def check_outward(
     target = outward_target(tc.name, tc.arguments, focus_spec, outward_tools, skip_spec=skip_spec)
     if target is None or approved:
         return OutwardCheck(target=target, refusal=None)
-    if is_unparsable(target):
-        # Unattended, to recipients nobody could read: refused even without
-        # a task, and on the first send (security scan, fail closed).
-        return OutwardCheck(target=target, refusal=refusal_for(target))
-    if task_id is None:
-        return OutwardCheck(target=target, refusal=None)
-    if await already_delivered(db, tenant_id=tenant_id, task_id=task_id, target=target):
-        return OutwardCheck(target=target, refusal=refusal_for(target))
-    return OutwardCheck(target=target, refusal=None)
+    # Unattended, to recipients nobody could read: refused even without a
+    # task, and on the first send (security scan, fail closed).
+    refusal = await delivery_refusal(
+        db, tenant_id=tenant_id, task_id=task_id, target=target, reader=reader
+    )
+    return OutwardCheck(target=target, refusal=refusal)
 
 
 async def remember_outward(
@@ -68,9 +65,12 @@ async def remember_outward(
     task_id: uuid.UUID | None,
     target: str | None,
     output: str,
+    account: uuid.UUID | None = None,
 ) -> None:
     """Record a delivery -- only a successful one; a failed send did not reach
     anybody and must stay retryable."""
     if target is None or task_id is None or output.startswith("ERROR:"):
         return
-    await remember_delivery(db, tenant_id=tenant_id, task_id=task_id, target=target)
+    await remember_delivery(
+        db, tenant_id=tenant_id, task_id=task_id, target=target, account=account
+    )

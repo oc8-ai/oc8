@@ -211,11 +211,14 @@ from oc8.copilot.notes import member_behind_run_task
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
     DataCheck,
+    Reader,
     SessionLogin,
+    account_of,
     apply_check,
     check_data,
     lookups_allowed,
     no_access_text,
+    stored_reader,
 )
 from oc8.edition.tools import edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
@@ -1776,6 +1779,30 @@ async def run_agent(
                     session=session_logins.get(conn.id),
                 )
 
+            async def _stored_reader(check: DataCheck, real: str, call_key: str | None) -> Reader:
+                """Who would read an earlier result of the checked call.
+                Without a run or a connection there is no login to compare."""
+                conn = next((c for c in extra_conns if c.name == call_key), None)
+                if conn is None or run_row is None or toolset is not None:
+                    return Reader(automatic=True)
+                return await stored_reader(
+                    db,
+                    check,
+                    run=run_row,
+                    agent=agent,
+                    conn=conn,
+                    tool=real,
+                    session=session_logins.get(conn.id),
+                )
+
+            def _ran_on(call_key: str | None) -> uuid.UUID | None:
+                """The login a call just made ran on, where one is known."""
+                conn = next((c for c in extra_conns if c.name == call_key), None)
+                session = session_logins.get(conn.id) if conn is not None else None
+                if conn is None or session is None:
+                    return None
+                return account_of(conn, session.login)
+
             async def _apply_data_check(
                 decision: Decision, check: DataCheck, call_key: str | None
             ) -> Decision:
@@ -2385,6 +2412,9 @@ async def run_agent(
                                 # Without a login nothing was judged: no
                                 # earlier answer either.
                                 writes=held_writes and not held_check.no_login,
+                                reader=await _stored_reader(
+                                    held_check, held_route[6], held_route[0]
+                                ),
                                 idempotent=held_idempotent,
                             )
                             if effect == "run"
@@ -2475,6 +2505,7 @@ async def run_agent(
                                     writes=held_writes,
                                     output=finished,
                                     idempotent=held_idempotent,
+                                    account=_ran_on(held_route[0]),
                                 )
                             except ElicitationNeeded as exc:
                                 parked_ctx["pending_elicitation"] = {
@@ -4721,6 +4752,13 @@ async def run_agent(
                                 # A person approved this very call: their
                                 # decision, not a repeat to refuse (E2E N1).
                                 approved=_approved(tc.id, _call_sig(tc)) or not may_answer,
+                                reader=(
+                                    reader := await _stored_reader(
+                                        data_check, auth_tc.name, call_key
+                                    )
+                                    if writes or auth_tc.name in (call_outward or ())
+                                    else Reader()
+                                ),
                             )
                         ).refusal is not None:
                             # Before the call, not after: the point is that the
@@ -4752,6 +4790,7 @@ async def run_agent(
                                             task_id=task.id,
                                             tc=tc,
                                             writes=writes and may_answer,
+                                            reader=reader,
                                             idempotent=idempotent,
                                         )
                                     )
@@ -4908,6 +4947,7 @@ async def run_agent(
                                     task_id=task.id,
                                     target=outward.target,
                                     output=output,
+                                    account=_ran_on(call_key),
                                 )
                                 await record_for(
                                     db,
@@ -4917,6 +4957,7 @@ async def run_agent(
                                     writes=writes,
                                     output=output,
                                     idempotent=idempotent,
+                                    account=_ran_on(call_key),
                                 )
                             # After the replay record (it stays raw) and before
                             # shaping (the fence wraps the links too); a replay

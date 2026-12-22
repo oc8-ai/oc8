@@ -9,11 +9,13 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
+from oc8.agent.harness.calls import call_sig
 from oc8.agent.outward import outward_target, remember_delivery
 from oc8.data_rights.decide import DataCheck
 from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.guardrails.runtime import context_from
 from oc8.modelrouter import ToolCall
+from oc8.runtime.approval_resume import live_decisions
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import credential_row
 from tests.data_rights.gates import (
@@ -235,13 +237,66 @@ async def test_without_any_login_nobody_learns_whom_the_task_reached(gate: Gate)
     assert gate.bridge.calls == []
 
 
-async def test_an_earlier_answer_is_still_given_with_a_release(gate: Gate) -> None:
-    await gate.office()
-    await gate.world.release(gate.team, "odoo", {"accounting"})
+async def _two_people(gate: Gate, *, own: bool) -> uuid.UUID:
+    """Anna asks, on her own login if `own`, else on the organisation's, which
+    her colleague Ben gets too; he is returned."""
+    # Off: a model call of its own before a message goes out.
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.writes_unread()
+    await gate.world.release(gate.team, "odoo", {"accounting", "sales"})
+    if own:
+        await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna)
+    return await gate.world.person("ben@acme.test", gate.team)
+
+
+async def test_a_repeated_write_gives_the_first_answer_on_the_same_login(gate: Gate) -> None:
+    ben = await _two_people(gate, own=False)
+    await gate.call("create_record", WRITE_INVOICE)
+    await gate.next_run(ben)
+    result = await gate.call("create_record", WRITE_INVOICE)
+    assert "INV-1" in result.text
+    assert len(gate.bridge.calls) == 1
+
+
+async def test_a_repeated_write_on_another_login_says_only_that_it_was_done(gate: Gate) -> None:
+    ben = await _two_people(gate, own=True)
+    await gate.call("create_record", WRITE_INVOICE)
+    await gate.next_run(ben)
+    result = await gate.call("create_record", WRITE_INVOICE)
+    assert "already carried out in this task" in result.text
+    assert "INV-1" not in result.text
+    assert len(gate.bridge.calls) == 1
+
+
+async def test_an_answer_of_an_unknown_login_is_another_logins(gate: Gate) -> None:
+    await _two_people(gate, own=False)
     await gate.ran_before("create_record", WRITE_INVOICE, STORED)
+    result = await gate.call("create_record", WRITE_INVOICE)
+    assert "already carried out in this task" in result.text
+    assert "STORED-INVOICE" not in result.text
+    assert gate.bridge.calls == []
+
+
+async def test_automatic_work_gets_the_first_answer_as_before(gate: Gate) -> None:
+    await _two_people(gate, own=False)
+    await gate.ran_before("create_record", WRITE_INVOICE, STORED)
+    await gate.next_run(None)
     result = await gate.call("create_record", WRITE_INVOICE)
     assert "STORED-INVOICE" in result.text
     assert gate.bridge.calls == []
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["same-login", "other-login"])
+async def test_who_was_written_to_is_told_only_on_the_same_login(gate: Gate, own: bool) -> None:
+    ben = await _two_people(gate, own=own)
+    message = {"model": "sale.order", "record_id": 5, "body": "Hello"}
+    await gate.call("post_message", message)
+    assert len(gate.bridge.calls) == 1
+    await gate.next_run(ben)
+    result = await gate.call("post_message", {**message, "body": "Hello again"})
+    assert "already sent" in result.text
+    assert ("sale.order#5" in result.text) is not own
+    assert len(gate.bridge.calls) == 1
 
 
 async def test_an_error_while_checking_blocks_the_call(
@@ -382,6 +437,37 @@ async def test_an_answered_question_gives_no_earlier_answer_without_a_login(gate
     assert "STORED-INVOICE" not in text
     assert "connection_required" in text
     assert gate.bridge.calls == []
+
+
+async def test_an_answered_question_gives_no_answer_of_another_login(gate: Gate) -> None:
+    if gate.kind == "gateway":
+        pytest.skip("the gateway repeats the call itself")
+    ben = await _two_people(gate, own=True)
+    await gate.call("create_record", WRITE_INVOICE)
+    await gate.next_run(ben)
+    await _answer_held(gate)
+    text = await (_engine_finishes_held(gate) if gate.kind == "engine" else _finish_held(gate))
+    assert "The same call create_record finished" in text
+    assert "already carried out in this task" in text
+    assert "INV-1" not in text
+    assert len(gate.bridge.calls) == 1
+
+
+async def test_an_approval_is_kept_when_there_is_no_login(engine: Gate) -> None:
+    """The approved call never ran, so the "yes" still stands."""
+    await engine.office(frame={"approval_actions": ["modify"]})
+    await engine.approve("create_record", WRITE_INVOICE)
+    await engine.no_login()
+    result = await engine.call("create_record", WRITE_INVOICE)
+    assert "connection_required" in result.text
+    assert engine.bridge.calls == []
+    sig = call_sig(ToolCall(id="x", name="create_record", arguments=WRITE_INVOICE))
+    async with engine.world.app_session(engine.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, engine.run_id)
+        left = await live_decisions(
+            db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
+        )
+    assert left.available(sig) == 1
 
 
 async def _answer_held(gate: Gate) -> None:

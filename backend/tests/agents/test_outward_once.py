@@ -22,12 +22,17 @@ from oc8 import models as m
 from oc8.agent.harness.stages.b_outward import check_outward
 from oc8.agent.outward import (
     already_delivered,
+    delivery_refusal,
     is_unparsable,
     outward_target,
     remember_delivery,
 )
+from oc8.data_rights.decide import Reader
 from oc8.modelrouter import ToolCall
 from tests.conftest import AppSessionFactory
+
+#: Nobody asked: a stored answer is given as it is.
+ANYONE = Reader(automatic=True)
 
 pytestmark = pytest.mark.asyncio
 
@@ -324,10 +329,38 @@ async def test_an_unattended_send_to_an_unreadable_recipient_is_refused(
             check = await check_outward(
                 db, tenant_id=tenant, task_id=task_id, tc=tc,
                 focus_spec=SEND_SPEC, outward_tools=SENDS,
+                reader=ANYONE,
             )
             assert check.refusal is not None and "could not be read" in check.refusal
         approved = await check_outward(
             db, tenant_id=tenant, task_id=task.id, tc=tc,
             focus_spec=SEND_SPEC, outward_tools=SENDS, approved=True,
+            reader=ANYONE,
         )
         assert approved.refusal is None
+
+
+async def test_a_refusal_names_people_only_to_the_login_that_wrote_to_them(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, mine, theirs = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    ann, bob = _send(to=["ann@example.com"]), _send(to=["bob@example.com"])
+    both = _send(to=["ann@example.com", "bob@example.com"])
+    assert ann and bob and both
+    async with app_session(tenant) as db:
+        task = await _task(db, tenant)
+        await remember_delivery(db, tenant_id=tenant, task_id=task.id, target=ann, account=mine)
+        await remember_delivery(db, tenant_id=tenant, task_id=task.id, target=bob, account=theirs)
+
+        async def refusal(target: str, reader: Reader) -> str:
+            found = await delivery_refusal(
+                db, tenant_id=tenant, task_id=task.id, target=target, reader=reader
+            )
+            assert found is not None and "already sent" in found
+            return found
+
+        assert "ann@example.com" in await refusal(ann, Reader(mine))
+        # One of the two was written to on another login.
+        assert "@example.com" not in await refusal(both, Reader(mine))
+        assert "@example.com" not in await refusal(ann, Reader())
+        assert "bob@example.com" in await refusal(both, ANYONE)

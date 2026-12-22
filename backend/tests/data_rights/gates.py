@@ -35,7 +35,14 @@ from tests.connections.helpers import credential_row, enable_plugin_row
 from tests.data_rights.rights import World, custom, odoo
 
 GATES = ["engine", "gateway", "internal_agent"]
-TOOLS = ["search_records", "get_record", "create_record", "update_record", "list_models"]
+TOOLS = [
+    "search_records",
+    "get_record",
+    "create_record",
+    "update_record",
+    "list_models",
+    "post_message",
+]
 #: Calls the shipped mapping can place.
 READ_INVOICES = {"model": "account.move", "fields": ["name", "amount_total"]}
 READ_CONTACTS = {"model": "res.partner", "fields": ["name"]}
@@ -283,8 +290,25 @@ class Gate:
             run.context = {**kept, "resolved_tool_approvals": [entry]}
             run.state = "running"
 
+    async def next_run(self, who: uuid.UUID | None) -> None:
+        """The run is over; another of the same task: `who` asks (None: a schedule does)."""
+        first = self.run_id
+        self.run_id = await (self.scheduled() if who is None else self.asked_by(who))
+        async with self.world.app_session(self.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, self.run_id)
+            before = await db.get_one(m.AgentRun, first)
+            before.state = "done"  # else it still works on the record
+            run.task_id = before.task_id
+
+    async def writes_unread(self) -> None:
+        """Lets a change through without its record read first."""
+        async with self.world.app_session(self.world.tenant) as db:
+            conn = await db.get_one(m.McpConnection, self.conn.id)
+            conn.config = {**conn.config, "read_before_write": False}
+
     async def ran_before(self, tool: str, arguments: dict[str, Any], result: str) -> None:
-        """An earlier run of the same task made this very call."""
+        """An earlier run of the same task made this very call; nobody noted
+        on which login."""
         async with self.world.app_session(self.world.tenant) as db:
             run = await db.get(m.AgentRun, self.run_id)
             assert run is not None and run.task_id is not None
@@ -299,12 +323,10 @@ class Gate:
 
     async def no_login(self) -> None:
         """No login left for the system; the engine still has another one."""
+        await self.writes_unread()
         async with self.world.app_session(self.world.tenant) as db:
             await db.delete(await db.get_one(m.Credential, self.org_login))
             dept = await db.get_one(m.Department, self.team)
-            conn = await db.get_one(m.McpConnection, self.conn.id)
-            # Not what is tested: a change wants its record read first.
-            conn.config = {**conn.config, "read_before_write": False}
             policy = {"enabled": True, "read": True, "modify": True}
             dept.frame = {**dept.frame, "tools": {**dept.frame["tools"], "billing": policy}}
         if self.kind == "engine":

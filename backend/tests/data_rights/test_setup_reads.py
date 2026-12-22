@@ -155,8 +155,7 @@ async def test_an_own_login_does_not_lift_a_read_with_the_organisations(setup: S
     assert setup.reads == []
 
 
-@pytest.mark.parametrize("names_only", [False, True])
-async def test_nobody_known_reads_nothing(setup: Setup, names_only: bool) -> None:
+async def test_nobody_known_reads_nothing(setup: Setup) -> None:
     """Not even while the agent's review runs: a run is somebody's, a setup
     read without a person is not."""
     await setup.world.change(m.Agent, setup.agent.id, data_rights_review_until=in_days(1))
@@ -174,26 +173,103 @@ async def test_nobody_known_reads_nothing(setup: Setup, names_only: bool) -> Non
                     connection="odoo",
                     tool="get_record",
                     arguments=READ,
-                    field_names_only=names_only,
                 )
         assert caught.value.reason == NO_DATA_ACCESS
     assert setup.reads == []
 
 
-async def test_field_names_stay_readable(setup: Setup) -> None:
-    """The kind of a value, or that there is none, is something the record
-    says: only the names go to somebody without a release."""
+@pytest.mark.parametrize("path", ["record-sample", "record-value"])
+async def test_no_record_is_read_without_the_right_to_it(setup: Setup, path: str) -> None:
+    """Whatever is stored, and whichever record is named, the answer is the
+    same: one that differs would say what the record holds."""
+    records: list[dict[str, Any]] = [
+        {"id": 412, "partner_id": [7, "Deco"], "line_ids": [1, 2]},
+        {"id": 412, "partner_id": False, "line_ids": []},
+        {"id": 5},
+        {},
+    ]
+    answers = set()
+    for record in records:
+        setup.record = record
+        for example in (412, 5, 999_999, "gone"):
+            r = await setup.post(path, _read_body() | {"exampleId": example})
+            answers.add((r.status_code, r.content))
+    [(code, content)] = answers
+    assert (code, json.loads(content)) == (422, {"detail": {"error": NO_DATA_ACCESS}})
+    assert setup.reads == []
+    async with setup.world.app_session(setup.world.tenant) as db:
+        found = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "agent.guardrail_setup_read")
+        )
+        assert len({json.dumps(e.resource, sort_keys=True) for e in found}) == 1
+
+
+async def test_a_sample_is_read_with_a_release(setup: Setup) -> None:
+    await setup.world.release_agent(setup.agent, "odoo", {"all"}, setup.team)
     setup.record = {"id": 412, "amount_total": 3240.0, "ref": False}
     r = await setup.post("record-sample", _read_body(field=""))
     assert r.status_code == 200, r.text
     assert r.json() == [
-        {"path": "record.id", "type": None},
-        {"path": "record.amount_total", "type": None},
+        {"path": "record.id", "type": "number"},
+        {"path": "record.amount_total", "type": "number"},
         {"path": "record.ref", "type": None},
     ]
-    await setup.world.release_agent(setup.agent, "odoo", {"all"}, setup.team)
-    released = await setup.post("record-sample", _read_body(field=""))
-    assert {"path": "record.amount_total", "type": "number"} in released.json()
+
+
+@pytest.fixture
+def schema_reads(setup: Setup, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The system describes its fields in a resource; the ones read."""
+    from oc8.guardrails import record_source
+
+    uris: list[str] = []
+    declared = record_source.lookup_spec
+
+    def with_schema(config: Any) -> Any:
+        spec = declared(config)
+        update = {"schema_resource": "odoo://{entity}/fields", "schema_path": "fields"}
+        return spec.model_copy(update=update) if spec is not None else None
+
+    async def read_resource(_conn: uuid.UUID, *, uri: str, **_: Any) -> str:
+        uris.append(uri)
+        return json.dumps({"fields": {"amount_total": {"string": "Total", "type": "monetary"}}})
+
+    monkeypatch.setattr(record_source, "lookup_spec", with_schema)
+    monkeypatch.setattr(mcp_pool, "read_resource", read_resource)
+    return uris
+
+
+async def test_the_schemas_field_names_need_no_release(
+    setup: Setup, schema_reads: list[str]
+) -> None:
+    body = {"connection": "odoo", "tool": "update_record", "entity": "account.move"}
+    r = await setup.post("record-fields", body)
+    assert r.status_code == 200, r.text
+    assert [(f["label"], f["type"]) for f in r.json()] == [("Total", "number")]
+    assert schema_reads == ["odoo://account.move/fields"]
+    assert setup.reads == []
+
+
+@pytest.mark.parametrize(
+    "entity",
+    ["account.move/record/412?", "account.move/412#", "../x", "a%2Fb", "account.move\n"],
+)
+async def test_only_the_declared_schema_resource_is_read(
+    setup: Setup, schema_reads: list[str], entity: str
+) -> None:
+    """The entity goes into the address: it must not lead elsewhere."""
+    from oc8.copilot.guardrail_rules import record_fields_text
+
+    r = await setup.post(
+        "record-fields", {"connection": "odoo", "tool": "update_record", "entity": entity}
+    )
+    assert r.json() == []
+    async with setup.world.app_session(setup.world.tenant) as db:
+        agent = await db.get_one(m.Agent, setup.agent.id)
+        text = await record_fields_text(
+            db, agent, connection="odoo", tool="update_record", entity=entity, field=None
+        )
+    assert "This system lists no fields for that action" in text
+    assert schema_reads == []
 
 
 async def test_a_rule_is_not_tested_for_somebody_without_a_release(setup: Setup) -> None:
@@ -250,6 +326,38 @@ async def test_a_tested_value_is_shown_only_to_who_may_see_it(setup: Setup) -> N
     [theirs] = (await setup.status("ben"))["checkPath"]
     assert mine["value"] == 3240.0
     assert theirs == {**mine, "value": None}
+
+
+async def test_the_audit_names_no_record(setup: Setup) -> None:
+    """It is read by people without a release: who, which rule and field, and
+    the outcome, but neither the value nor the example."""
+    await setup.world.release_agent(setup.agent, "odoo", {"all"}, setup.team)
+    await setup.save_rule("ada")
+    await setup.run_checks()
+    await setup.post("record-value", _read_body())
+    await setup.post("record-sample", _read_body(field=""))
+    await setup.post("rules/rec/retest", {"exampleId": 412})
+    async with setup.world.app_session(setup.world.tenant) as db:
+        found = await db.scalars(
+            select(m.AuditEvent).where(
+                m.AuditEvent.action.startswith("agent.guardrail_", autoescape=True)
+            )
+        )
+        events = {(e.action, e.resource.get("endpoint")): e.resource for e in found}
+    assert set(events) == {
+        ("agent.guardrail_rule.tested", None),
+        ("agent.guardrail_setup_read", "record_value"),
+        ("agent.guardrail_setup_read", "record_sample"),
+        ("agent.guardrail_rule.retested", None),
+    }
+    tested = events["agent.guardrail_rule.tested", None]
+    assert (tested["asked_by"], tested["rule_id"], tested["ok"]) == (str(setup.ada), "rec", True)
+    assert tested["conditions"][0]["field"] == "record.amount_total"
+    for resource in events.values():
+        said = json.dumps(
+            {k: v for k, v in resource.items() if k not in ("agent_id", "asked_by", "rule_hash")}
+        )
+        assert not any(told in said for told in ("412", "3240", "example_id"))
 
 
 async def test_a_page_view_tests_for_the_person_who_saved(setup: Setup) -> None:

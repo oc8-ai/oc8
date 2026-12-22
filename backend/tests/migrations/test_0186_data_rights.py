@@ -86,7 +86,8 @@ def test_0186_reviews_existing_agents_and_marks_custom_capas(pg_url: str) -> Non
                 assert _one(conn, "SELECT to_regclass(%s) IS NULL", table)
             columns = conn.execute(
                 "SELECT table_name, column_name FROM information_schema.columns "
-                "WHERE column_name IN ('data_rights_review_until', 'carries_messages')"
+                "WHERE column_name IN ('data_rights_review_until', 'carries_messages') "
+                "OR (table_name = 'tool_invocation' AND column_name = 'account_id')"
             ).fetchall()
             assert columns == []
             existing, oscar = _agent(conn, assistant=False), _agent(conn, assistant=True)

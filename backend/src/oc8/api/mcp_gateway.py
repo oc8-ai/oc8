@@ -66,10 +66,8 @@ from oc8.agent.harness.stages.b_usage_limit import (
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
 from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
 from oc8.agent.outward import (
-    already_delivered,
-    is_unparsable,
+    delivery_refusal,
     outward_target,
-    refusal_for,
     remember_delivery,
 )
 from oc8.agent.provenance import fence, shorten_long_strings
@@ -127,10 +125,13 @@ from oc8.copilot.door import chat_door
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
     DataCheck,
+    Reader,
+    account_of,
     apply_check,
     check_data,
     lookups_allowed,
     no_access_text,
+    stored_reader,
 )
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
@@ -1774,6 +1775,18 @@ async def _call_tool(
             await _rebind_tenant(db, run.tenant_id)
             return _tool_result(claim_refusal(label, holder), is_error=True)
 
+    target = outward_target(
+        tc.name,
+        tc.arguments,
+        focus_spec,
+        outward_tools,
+        skip_spec=cfg.get("outward_skip_spec"),
+    )
+    reader = (
+        await stored_reader(db, data_check, run=run, agent=agent, conn=conn, tool=tc.name)
+        if may_answer and (writes or target is not None)
+        else Reader()
+    )
     if writes and may_answer and run.task_id is not None:
         replay = await replayed_result(
             db,
@@ -1781,6 +1794,7 @@ async def _call_tool(
             task_id=run.task_id,
             tool=tc.name,
             arguments=tc.arguments,
+            reader=reader,
         )
         if replay is not None:
             # Enriched like the first result, so a resumed harness sees the
@@ -1820,23 +1834,14 @@ async def _call_tool(
     # Before the call, never after: the point is that the recipient is not
     # reached a second time, and a check that ran afterwards would only be able
     # to report it.
-    target = outward_target(
-        tc.name,
-        tc.arguments,
-        focus_spec,
-        outward_tools,
-        skip_spec=cfg.get("outward_skip_spec"),
-    )
     # A call a person approved through its card is the person's decision: the
     # guard stops unattended repeats, never a human's "yes" (E2E N1).
     if target is not None and may_answer and not approved_call:
-        if is_unparsable(target) or (
-            run.task_id is not None
-            and await already_delivered(
-                db, tenant_id=run.tenant_id, task_id=run.task_id, target=target
-            )
-        ):
-            return _tool_result(refusal_for(target), is_error=True)
+        sent_before = await delivery_refusal(
+            db, tenant_id=run.tenant_id, task_id=run.task_id, target=target, reader=reader
+        )
+        if sent_before is not None:
+            return _tool_result(sent_before, is_error=True)
 
     # Usage limits, last before the call: anything refused above never used up
     # the agent's budget. Settled below -- given back only for a call that
@@ -1992,7 +1997,13 @@ async def _call_tool(
             )
 
     if target is not None and run.task_id is not None:
-        await remember_delivery(db, tenant_id=run.tenant_id, task_id=run.task_id, target=target)
+        await remember_delivery(
+            db,
+            tenant_id=run.tenant_id,
+            task_id=run.task_id,
+            target=target,
+            account=account_of(conn, launch.identity.login),
+        )
     if writes and run.task_id is not None:
         # Only a SUCCESSFUL side effect is worth replaying; recording a failure
         # would answer a legitimate retry with the old error forever.
@@ -2003,6 +2014,7 @@ async def _call_tool(
             tool=tc.name,
             arguments=tc.arguments,
             result=output,
+            account=account_of(conn, launch.identity.login),
         )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.
