@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Any
 
 from sqlalchemy import delete, func, insert, select
@@ -29,6 +30,7 @@ from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
 from oc8.backup.errors import BackupError
+from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
 from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
@@ -143,6 +145,12 @@ async def restore_from_archive(
                 # date from it would lift the data rights here.
                 row["data_rights_review_until"] = None
             payload.append(row)
+        # A number the database gives out (`run_input.seq`) cannot be set: the
+        # rows get new ones, in the order of their old ones.
+        for column in (c.name for c in table.columns if c.identity is not None):
+            payload.sort(key=itemgetter(column))
+            for row in payload:
+                del row[column]
         if payload:
             await db.execute(insert(table), payload)
         rows_written[name] = len(payload)
@@ -193,5 +201,10 @@ async def restore_from_archive(
     # passphrase raises before any of this runs), so the credentials really
     # did travel and it would be self-contradictory to report them as "not
     # restored" beside a `secrets_restored` count above zero.
-    excluded = excluded_for_manifest(secrets_included=parsed.secrets_ciphertext is not None)
+    # An archive from before the chats with Oscar stayed out does not say so,
+    # and brought them back.
+    excluded = excluded_for_manifest(
+        secrets_included=parsed.secrets_ciphertext is not None,
+        oscar_chats_included=OSCAR_CHATS not in parsed.manifest.get("excluded", ()),
+    )
     return RestoreResult(tables=rows_written, secrets_restored=secrets_restored, excluded=excluded)

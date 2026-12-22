@@ -1,0 +1,759 @@
+"""Conversations with Oscar are not part of the company backup: an archive is
+readable, and an admin must not read a colleague's (`oc8.backup.oscar`)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import gzip
+import hashlib
+import io
+import json
+import tarfile
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from sqlalchemy import Boolean, DateTime, Integer, Numeric, Uuid, insert, select, update
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agent.assistant import get_or_create_assistant
+from oc8.backup import oscar
+from oc8.backup.archive import current_alembic_revision, export_archive
+from oc8.backup.serialization import serialize_row
+from oc8.backup.service import restore_from_archive
+from oc8.backup.tables import exported_tables, table_by_name
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+OSCAR = "OSCARMARK7f3a"
+PLAIN = "PLAINMARK91bc"
+_NOW = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+
+
+@dataclass
+class World:
+    tenant: uuid.UUID
+    #: Every row seeded, by table and whether it is Oscar's.
+    oscars: dict[str, list[uuid.UUID]]
+    plain: dict[str, list[uuid.UUID]]
+    assistant: uuid.UUID
+    nora: uuid.UUID
+
+
+async def _add(
+    db: AsyncSession, seeded: dict[str, list[uuid.UUID]], table: str, mark: str, **given: Any
+) -> uuid.UUID:
+    """One row of `table`: what is not given is filled where the column needs
+    it, and every free text and JSON column without a value rule says `mark`."""
+    t = table_by_name(table)
+    row: dict[str, Any] = {"id": uuid.uuid4(), **given}
+    for col in t.columns:
+        if col.name in row or col.computed is not None or col.identity is not None:
+            continue
+        if col.name in _MARKED.get(table, ()):
+            row[col.name] = (
+                {"text": mark} if isinstance(col.type, JSONB) else f"{mark} {uuid.uuid4()}"
+            )
+        elif col.nullable or col.server_default is not None:
+            continue
+        elif col.default is not None and not callable(getattr(col.default, "arg", None)):
+            row[col.name] = col.default.arg
+        elif isinstance(col.type, Uuid):
+            row[col.name] = uuid.uuid4()
+        elif isinstance(col.type, JSONB):
+            row[col.name] = {}
+        elif isinstance(col.type, DateTime):
+            row[col.name] = _NOW
+        elif isinstance(col.type, Boolean):
+            row[col.name] = False
+        elif isinstance(col.type, Integer | Numeric):
+            row[col.name] = 1
+        else:
+            row[col.name] = mark
+    await db.execute(insert(t).values(**row))
+    seeded.setdefault(table, []).append(row["id"])
+    return uuid.UUID(str(row["id"]))
+
+
+#: The columns that carry somebody's words, per table.
+_MARKED: dict[str, tuple[str, ...]] = {
+    "activity_event": ("message", "detail"),
+    "agent_batch": ("name", "instruction", "error"),
+    "agent_batch_row": ("input", "result", "error"),
+    "agent_rule_signal": ("recipient_domains",),
+    "agent_rule_suggestion": ("evidence",),
+    "agent_run": ("cursor", "messages"),
+    "agent_test_case": ("title", "input", "expectation"),
+    "agent_test_result": ("reason",),
+    "approval_request": ("title", "detail", "reason", "reason_context", "record_url"),
+    "chat_checkpoint": ("summary",),
+    "chat_message": ("content", "rendered_components", "parts", "work_digest"),
+    "chat_session": ("title",),
+    "clarification": ("question", "answer"),
+    "conversation_messages": ("text",),
+    "copilot_operation": ("configuration",),
+    "copilot_proposal": ("result",),
+    "data_board_batch": ("note",),
+    "data_board_record": ("values",),
+    "data_source": ("name",),
+    "file_attachment": ("filename", "extracted_text", "bucket_key"),
+    "handoff": ("payload",),
+    "ingestion_job": ("stats",),
+    "kb_chunk": ("content", "source_uri", "metadata"),
+    "kb_document_access": ("source_uri",),
+    "knowledge_base": ("name", "description"),
+    "memory_record": ("content", "reason"),
+    "record_claim": ("entity", "record_ref"),
+    "record_link": ("url",),
+    "responsibility": ("title", "goal", "next_step", "close_reason"),
+    "run_input": ("text",),
+    "run_message": ("body",),
+    "run_outcome": ("detail",),
+    "task": ("title", "payload", "meta_label"),
+    "tool_allow_rule": ("scope",),
+    "tool_invocation": ("result",),
+    "trigger": ("task_text", "name"),
+}
+
+
+async def _conversation(
+    db: AsyncSession,
+    seeded: dict[str, list[uuid.UUID]],
+    *,
+    tenant: uuid.UUID,
+    agent: uuid.UUID,
+    department: uuid.UUID,
+    member: uuid.UUID,
+    mark: str,
+    chat_exists: bool = True,
+) -> dict[str, uuid.UUID]:
+    """A chat with `agent` and everything that can hang on it. Without
+    `chat_exists` the chat was deleted and its run, task and card remain."""
+
+    async def add(table: str, **given: Any) -> uuid.UUID:
+        return await _add(db, seeded, table, mark, tenant_id=tenant, **given)
+
+    task = await add(
+        "task", department_id=department, assigned_agent_id=agent, state="done", delegation_depth=0
+    )
+    session = uuid.uuid4()
+    run = await add(
+        "agent_run",
+        agent_id=agent,
+        task_id=task,
+        state="done",
+        source="chat",
+        context={"task": mark, "chat_session_id": str(session)},
+    )
+    card = await add(
+        "approval_request",
+        agent_id=agent,
+        department_id=department,
+        task_id=task,
+        action_type="tool_send",
+        payload={"run_id": str(run), "arguments": {"body": mark}},
+        status="pending",
+        related_links=[],
+    )
+    await add("activity_event", agent_id=agent, status="info", i18n={}, cache_hit=False)
+    await add("tool_invocation", task_id=task, tool="send", args_hash="x")
+    # Links stay when a chat is deleted, and its files' index as tombstones that
+    # still name the files.
+    await add("record_link", scope=f"chat:{session}", host="x.example")
+    await add("record_link", scope=f"task:{task}", host="x.example")
+    kb = await add(
+        "knowledge_base",
+        chat_session_id=session,
+        embedding_model="x",
+        kind="chat",
+        status="ready",
+        classification="internal",
+        index_type="hnsw",
+    )
+    source = await add(
+        "data_source",
+        connector_type="upload",
+        config={"chat_session_id": str(session)},
+        classification="internal",
+        connected=True,
+    )
+    await add("kb_chunk", kb_id=kb, data_source_id=source, classification="internal")
+    await add("kb_document_access", kb_id=kb, data_source_id=source, principals=[], complete=True)
+    await add("knowledge_grant", kb_id=kb, grantee_type="agent", grantee_id=agent, scope={})
+    await add("ingestion_job", data_source_id=source, kb_id=kb, status="succeeded")
+    ids = {"task": task, "run": run, "card": card, "session": session}
+    if not chat_exists:
+        return ids
+
+    await add(
+        "chat_session", id=session, agent_id=agent, member_id=member, task_id=task, kind="chat"
+    )
+    message = await add("chat_message", session_id=session, role="user", context_refs=[])
+    answer = await add(
+        "chat_message", session_id=session, role="assistant", run_id=run, context_refs=[]
+    )
+    await add(
+        "chat_checkpoint", session_id=session, upto_message_id=answer, token_estimate=1, model="x"
+    )
+    for owner_type, owner in (
+        ("chat_message", session),
+        ("chat_message", message),
+        ("agent_run", run),
+    ):
+        await add(
+            "file_attachment",
+            owner_type=owner_type,
+            owner_id=owner,
+            content_type="text/plain",
+            size_bytes=3,
+            is_image=False,
+        )
+    await add("clarification", run_id=run, agent_id=agent, status="open")
+    await add("run_input", run_id=run, author_member_id=member, delivery="next_turn", web=False)
+    await add("run_message", run_id=run, author="user", delivered=True)
+    await add("run_state_transition", run_id=run, to_state="done", at=_NOW)
+    await add("run_cancellation", run_id=run, cancellation_kind="stop", force=False)
+    await add("record_claim", run_id=run, agent_id=agent)
+    store = await db.scalar(select(m.MemoryStore.id).where(m.MemoryStore.owner_id == agent))
+    if store is None:
+        store = await _add(
+            db, {}, "memory_store", mark, tenant_id=tenant, tier="agent", owner_id=agent
+        )
+    record = await add(
+        "memory_record",
+        store_id=store,
+        written_by=agent,
+        metadata={"member_id": str(member)},
+        origin="learned",
+        status="approved",
+        source_run_id=run,
+    )
+    await add(
+        "run_outcome",
+        run_id=run,
+        agent_id=agent,
+        kind="feedback_down",
+        verdict="good",
+        lesson_record_id=record,
+    )
+    await add(
+        "direct_access_grant",
+        chat_session_id=session,
+        member_id=member,
+        tool_key="mail",
+        approval_id=card,
+        granted_at=_NOW,
+        actions=0,
+    )
+    await add(
+        "tool_allow_rule",
+        member_id=member,
+        agent_id=agent,
+        tool_key="web_fetch",
+        created_from_approval_id=card,
+    )
+    case = await add(
+        "agent_test_case",
+        agent_id=agent,
+        source="feedback",
+        source_message_id=message,
+        input_by=member,
+        expectation_by=member,
+    )
+    suite = await add(
+        "agent_test_suite_run",
+        agent_id=agent,
+        payload={},
+        payload_hash=b"x",
+        trigger="manual",
+        state="done",
+        started_at=_NOW,
+    )
+    await add(
+        "agent_test_result", suite_run_id=suite, case_id=case, agent_run_id=run, verdict="pass"
+    )
+    batch = await add(
+        "agent_batch",
+        agent_id=agent,
+        created_by=member,
+        status="draft",
+        columns=[],
+        result_columns=[],
+        token_cap=1,
+        row_count=1,
+    )
+    await add("agent_batch_row", batch_id=batch, row_index=0, status="queued", agent_run_id=run)
+    await add(
+        "agent_rule_signal",
+        agent_id=agent,
+        approval_id=card,
+        connection="mail",
+        tool="send",
+        own_action="",
+        tier="outward",
+        decision="approved",
+        hold="plain",
+        decided_by=member,
+        marker="m",
+        decided_at=_NOW,
+    )
+    await add(
+        "agent_rule_suggestion",
+        agent_id=agent,
+        connection="mail",
+        tool="send",
+        own_action="",
+        tier="outward",
+        pattern="always",
+        state="accepted",
+        marker="m",
+    )
+    await add(
+        "handoff",
+        handoff_type_id=uuid.uuid4(),
+        source_department_id=department,
+        target_department_id=department,
+        source_task_id=task,
+        status="pending",
+        gate="auto",
+        attachments=[],
+        created_by=agent,
+    )
+    login = await _add(
+        db, {}, "credential", "login", tenant_id=tenant, name=f"login {uuid.uuid4()}"
+    )
+    await add(
+        "conversation_messages",
+        source="whatsapp",
+        login_id=login,
+        conversation_key="1",
+        direction="in",
+        kind="text",
+        run_id=run,
+    )
+    board = await _add(
+        db, {}, "data_board", "Sales", tenant_id=tenant, department_id=department, spec={}
+    )
+    rows = await add(
+        "data_board_batch", board_id=board, dataset="d", as_of=_NOW, run_id=run, row_count=1
+    )
+    await add(
+        "data_board_record",
+        board_id=board,
+        batch_id=rows,
+        dataset="d",
+        as_of=_NOW,
+        recorded_at=_NOW,
+        run_id=run,
+    )
+    responsibility = await add(
+        "responsibility",
+        member_id=member,
+        chat_session_id=session,
+        state="active",
+        notify_rule="risks_and_decisions",
+        created_by_run_id=run,
+    )
+    await add(
+        "trigger",
+        agent_id=agent,
+        kind="cron",
+        enabled=False,
+        chat_session_id=session,
+        responsibility_id=responsibility,
+        cron_expression="0 9 * * *",
+        timezone="Europe/Berlin",
+        ends_at=_NOW,
+        event_config={},
+    )
+    proposal = await add(
+        "copilot_proposal",
+        status="draft",
+        created_by="mona",
+        revision=1,
+        kind="agent_builder",
+        session_id=session,
+    )
+    await add("copilot_operation", proposal_id=proposal, ordinal=0, operation_type="create_agent")
+    return ids | {"message": message, "responsibility": responsibility}
+
+
+#: What only a chat with Oscar has: an ordinary one's rows of these are his too.
+_ONLY_OSCAR = ("responsibility", "trigger", "copilot_proposal", "copilot_operation")
+
+
+@pytest.fixture
+async def world(app_session: AppSessionFactory) -> World:
+    tenant = uuid.uuid4()
+    oscars: dict[str, list[uuid.UUID]] = {}
+    plain: dict[str, list[uuid.UUID]] = {}
+    async with app_session(tenant) as db:
+        db.add(
+            m.Organization(id=tenant, slug=f"acme-{tenant.hex[:8]}", name="Acme GmbH", region="eu")
+        )
+        await db.flush()
+        assistant = await get_or_create_assistant(db, tenant_id=tenant)
+        dept = m.Department(tenant_id=tenant, name="Sales", frame={})
+        db.add(dept)
+        await db.flush()
+        nora = m.Agent(tenant_id=tenant, department_id=dept.id, name="Nora")
+        db.add(nora)
+        members = [
+            m.OrgMember(tenant_id=tenant, subject=s, subject_uuid=uuid.uuid4())
+            for s in ("mona", "ben")
+        ]
+        db.add_all(members)
+        await db.flush()
+        mona, ben = members
+        for member in members:
+            hers = await _conversation(
+                db,
+                oscars,
+                tenant=tenant,
+                agent=assistant.id,
+                department=assistant.department_id,
+                member=member.id,
+                mark=OSCAR,
+            )
+        await _conversation(
+            db,
+            oscars,
+            tenant=tenant,
+            agent=assistant.id,
+            department=assistant.department_id,
+            member=ben.id,
+            mark=OSCAR,
+            chat_exists=False,
+        )
+        ordinary = await _conversation(
+            db,
+            plain,
+            tenant=tenant,
+            agent=nora.id,
+            department=dept.id,
+            member=mona.id,
+            mark=PLAIN,
+        )
+        for table in _ONLY_OSCAR:
+            for row_id in plain.pop(table):
+                t = table_by_name(table)
+                await db.execute(t.delete().where(t.c.id == row_id))
+
+        async def add(table: str, **given: Any) -> uuid.UUID:
+            return await _add(db, plain, table, PLAIN, tenant_id=tenant, **given)
+
+        # What Oscar handed to Nora: an ordinary run that names his chat.
+        child = await add(
+            "task",
+            department_id=dept.id,
+            assigned_agent_id=nora.id,
+            parent_task_id=hers["task"],
+            state="done",
+            delegation_depth=1,
+        )
+        await add(
+            "agent_run",
+            agent_id=nora.id,
+            task_id=child,
+            state="done",
+            source="delegation",
+            context={
+                "task": PLAIN,
+                "door": "followup",
+                "chat_session_id": str(hers["session"]),
+                "parent_run_id": str(hers["run"]),
+                "parent_task_id": str(hers["task"]),
+                "followup": {"responsibility_id": str(hers["responsibility"])},
+            },
+        )
+        # A member pinned their run with Oscar into an ordinary chat.
+        pin = {"kind": "run", "id": str(hers["run"]), "label": OSCAR}
+        kept = {"kind": "agent", "id": str(nora.id), "label": PLAIN}
+        await db.execute(
+            update(m.ChatSession)
+            .where(m.ChatSession.id == ordinary["session"])
+            .values(pinned_refs=[pin, kept])
+        )
+    return World(tenant, oscars, plain, assistant.id, nora.id)
+
+
+async def _export(app_session: AppSessionFactory, tenant: uuid.UUID) -> bytes:
+    async with app_session(tenant) as db:
+        _, data = await export_archive(db, tenant_id=tenant, passphrase=None)
+    return data
+
+
+def _read(data: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        members = {i.name: tar.extractfile(i) for i in tar.getmembers()}
+        raw = {name: fh.read() for name, fh in members.items() if fh is not None}
+    manifest = json.loads(raw["manifest.json"])
+    tables: dict[str, list[dict[str, Any]]] = {}
+    for name, meta in manifest["tables"].items():
+        blob = raw[f"tables/{name}.ndjson"]
+        assert hashlib.sha256(blob).hexdigest() == meta["sha256"]
+        tables[name] = [json.loads(line) for line in blob.splitlines()]
+        assert len(tables[name]) == meta["rows"]
+    return manifest, tables
+
+
+async def test_no_word_of_an_oscar_chat_is_in_the_archive(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    assert set(world.oscars) == set(oscar.RULES), "seed the new table above"
+    data = await _export(app_session, world.tenant)
+    manifest, tables = _read(data)
+    left = {name for name, rows in tables.items() if OSCAR in json.dumps(rows)}
+    assert left == set()
+    raw = gzip.decompress(data)
+    assert OSCAR.encode() not in raw
+    # Nor the bare fact: no row of Oscar's, and nothing that names one.
+    for name, ids in world.oscars.items():
+        assert not {str(i) for i in ids} & {r["id"] for r in tables[name]}, name
+        for row_id in ids:
+            assert str(row_id).encode() not in raw, name
+    assert "oscar_chats" in manifest["excluded"]
+
+
+async def test_the_rest_of_the_company_is_in_the_archive(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    _, tables = _read(await _export(app_session, world.tenant))
+    for name, ids in world.plain.items():
+        assert {str(i) for i in ids} <= {r["id"] for r in tables[name]}, name
+        if name in _MARKED:
+            assert PLAIN in json.dumps(tables[name]), name
+    assert str(world.assistant) in {r["id"] for r in tables["agent"]}
+    assert [a["is_tenant_assistant"] for a in tables["agent"]].count(True) == 1
+    chat = next(r for r in tables["chat_session"])
+    assert [p["label"] for p in chat["pinned_refs"]] == [PLAIN]
+
+
+async def test_a_run_oscar_handed_on_keeps_what_binds_it(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    """The ids go, the keys stay: without `chat_session_id` the run would count
+    as the agent's own and show to more people, without `followup` it may do
+    more."""
+    _, tables = _read(await _export(app_session, world.tenant))
+    run = next(r for r in tables["agent_run"] if r["source"] == "delegation")
+    none = str(uuid.UUID(int=0))
+    assert run["context"] == {
+        "task": PLAIN,
+        "door": "followup",
+        "chat_session_id": none,
+        "parent_run_id": none,
+        "parent_task_id": none,
+        "followup": {"responsibility_id": none},
+    }
+    task = next(r for r in tables["task"] if r["id"] == run["task_id"])
+    assert task["parent_task_id"] is None
+
+
+async def _ids(db: AsyncSession, tenant: uuid.UUID) -> dict[str, set[uuid.UUID]]:
+    out: dict[str, set[uuid.UUID]] = {}
+    for name in exported_tables():
+        t = table_by_name(name)
+        rows = await db.scalars(select(t.c.id).where(t.c.tenant_id == tenant))
+        out[name] = set(rows.all())
+    return out
+
+
+async def test_a_restore_is_complete_and_nothing_dangles(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    data = await _export(app_session, world.tenant)
+    async with app_session(world.tenant) as db:
+        result = await restore_from_archive(
+            db,
+            tenant_id=world.tenant,
+            archive_bytes=data,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+        assert "oscar_chats" in result.excluded
+    async with app_session(world.tenant) as db:
+        after = await _ids(db, world.tenant)
+        for name, ids in world.plain.items():
+            assert set(ids) <= after[name], name
+        for name, rule in oscar.RULES.items():
+            t = table_by_name(name)
+            for col, target in (rule.omit | rule.clear).items():
+                known = after["agent" if target is oscar.OSCAR else str(target)]
+                refs = await db.scalars(select(t.c[col]).where(t.c.tenant_id == world.tenant))
+                assert {r for r in refs if r is not None} <= known, (name, col)
+
+
+async def test_a_restore_replaces_the_oscar_chats_the_organisation_has(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    """The owner's expectation: whatever was said to Oscar is gone afterwards,
+    his own row is not."""
+    data = await _export(app_session, world.tenant)
+    async with app_session(world.tenant) as db:
+        before = await _ids(db, world.tenant)
+        for name, ids in world.oscars.items():
+            assert set(ids) <= before[name], name
+        await restore_from_archive(
+            db,
+            tenant_id=world.tenant,
+            archive_bytes=data,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+    async with app_session(world.tenant) as db:
+        after = await _ids(db, world.tenant)
+        for name, ids in world.oscars.items():
+            assert not set(ids) & after[name], name
+        assert world.assistant in after["agent"]
+
+
+async def test_queued_messages_keep_their_order_over_a_restore(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    """`run_input.seq` is the database's to give: the archive's cannot be set."""
+    run_id = world.plain["agent_run"][0]
+    async with app_session(world.tenant) as db:
+        for word in ("second", "third"):
+            db.add(
+                m.RunInput(
+                    tenant_id=world.tenant, run_id=run_id, author_member_id=uuid.uuid4(), text=word
+                )
+            )
+            await db.flush()
+    data = await _export(app_session, world.tenant)
+    async with app_session(world.tenant) as db:
+        await restore_from_archive(
+            db,
+            tenant_id=world.tenant,
+            archive_bytes=data,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+        texts = await db.scalars(
+            select(m.RunInput.text).where(m.RunInput.run_id == run_id).order_by(m.RunInput.seq)
+        )
+        assert texts.all()[1:] == ["second", "third"]
+
+
+async def test_an_archive_from_before_still_restores_with_its_oscar_chats(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    data = await _old_archive(app_session, world.tenant)
+    async with app_session(world.tenant) as db:
+        before = await _ids(db, world.tenant)
+        result = await restore_from_archive(
+            db,
+            tenant_id=world.tenant,
+            archive_bytes=data,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+        assert "oscar_chats" not in result.excluded
+    async with app_session(world.tenant) as db:
+        assert await _ids(db, world.tenant) == before
+        titles = await db.scalars(
+            select(m.ChatSession.title).where(m.ChatSession.agent_id == world.assistant)
+        )
+        assert all(OSCAR in t for t in titles.all())
+
+
+async def _old_archive(app_session: AppSessionFactory, tenant: uuid.UUID) -> bytes:
+    """An archive as they were written before, built by hand: every row."""
+    async with app_session(tenant) as db:
+        blobs: dict[str, bytes] = {}
+        counts: dict[str, int] = {}
+        for name in exported_tables():
+            t = table_by_name(name)
+            rows = (await db.execute(select(t).where(t.c.tenant_id == tenant))).mappings().all()
+            lines = [json.dumps(serialize_row(t, dict(r))) + "\n" for r in rows]
+            blobs[name], counts[name] = "".join(lines).encode(), len(rows)
+        manifest = {
+            "format_version": 1,
+            "created_at": _NOW.isoformat(),
+            "alembic_revision": await current_alembic_revision(db),
+            "source": {"tenant_id": str(tenant), "slug": "acme", "name": "Acme", "region": "eu"},
+            "tables": {
+                name: {"rows": counts[name], "sha256": hashlib.sha256(blob).hexdigest()}
+                for name, blob in blobs.items()
+            },
+            "secrets": None,
+            "excluded": ["audit_event", "blobs"],
+        }
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for path, blob in {
+            "manifest.json": json.dumps(manifest).encode(),
+            **{f"tables/{name}.ndjson": blob for name, blob in blobs.items()},
+        }.items():
+            info = tarfile.TarInfo(path)
+            info.size = len(blob)
+            tar.addfile(info, io.BytesIO(blob))
+    return buf.getvalue()
+
+
+async def test_usage_figures_are_not_in_the_archive(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    manifest, tables = _read(await _export(app_session, world.tenant))
+    assert "token_usage_record" in manifest["excluded"]
+    assert "token_usage_record" not in tables
+
+
+# ---- The guard: a new table needs a decision ----
+
+
+async def test_every_exported_table_is_decided() -> None:
+    """A table that joins the export is read here first: can a row of it hold
+    what was said to Oscar? Then a rule in `oscar.RULES`, else the reason in
+    `oscar.KEPT`."""
+    decided = set(oscar.RULES) | set(oscar.KEPT)
+    assert set(oscar.RULES).isdisjoint(oscar.KEPT)
+    assert exported_tables() - decided == set(), "add these to backup/oscar.py"
+    assert decided - exported_tables() == set(), "no longer exported"
+    assert all(reason.strip() for reason in oscar.KEPT.values())
+
+
+#: UUID columns that name something no chat with Oscar can be: a person, an
+#: agent, a system, a setting.
+_NAMES_NO_CHAT = frozenset(
+    "account_id actor_member_id agent_version_id approved_by author_member_id board_id "
+    "cancelled_by capa_id connection_id created_by created_by_member_id created_by_user_id "
+    "credential_id current_version_id decided_by department_id event_target_credential_id "
+    "event_target_oauth_connection_id expectation_by flow_id flow_run_id flow_version_id "
+    "granted_by grantee_id handoff_type_id idempotency_key input_by installed_on_connect_by "
+    "login_id member_id model_config_id model_override_id oauth_connection_id "
+    "owner_member_id owner_user_id project_id published_by released_by resource_id role_id "
+    "row_id set_by_member_id shipped_version_id skill_id skill_version_id source_department_id "
+    "started_by started_by_trigger_id subject_uuid target_department_id team_lead_agent_id "
+    "user_id version_id".split()
+)
+
+
+async def test_every_reference_to_a_filtered_table_is_decided() -> None:
+    undecided = []
+    for name in sorted(exported_tables()):
+        rule = oscar.RULES.get(name)
+        known = set(rule.omit) | set(rule.clear) | set(rule.within) if rule else set()
+        for col in table_by_name(name).columns:
+            if col.name in {"id", "tenant_id"} | _NAMES_NO_CHAT | known:
+                continue
+            if name in oscar.KEPT and col.name in ("agent_id", "owner_id"):
+                continue
+            if isinstance(col.type, Uuid):
+                undecided.append(f"{name}.{col.name}")
+    assert undecided == []
+
+
+async def test_a_cleared_reference_can_be_empty() -> None:
+    for name, rule in oscar.RULES.items():
+        for col in rule.clear:
+            assert table_by_name(name).c[col].nullable, f"{name}.{col}"

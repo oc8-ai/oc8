@@ -63,7 +63,8 @@ assigned to.
 - **Personal skills** lists the skills people wrote for their own Oscar
   (see [Oscar — Your own skills](oscar.md#your-own-skills)): the name and
   whose it is. Their text stays with the person and is not shown to
-  administrators. A backup of the organisation contains it, like chats.
+  administrators. A backup of the organisation contains it, like chats with
+  agents. Chats with Oscar are not in a backup.
 
 ## Chat previews
 
