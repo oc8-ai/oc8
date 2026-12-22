@@ -1165,20 +1165,16 @@ connections themselves.
     If you clicked **Update** while the old app was still running, the bridge
     cannot start (`No module named mcp_bridge`): once the new app runs, turn
     Odoo off and on again under Capas.
-  - **Until you click, Odoo needs PyPI.** The image no longer contains
-    `mcp-server-odoo`, so a connection that is not updated yet downloads it
-    when it starts (a few seconds, once per container, with whatever versions
-    of its dependencies PyPI has that day) and asks PyPI again later
-    on. If the backend and worker cannot reach PyPI, or their user cannot
-    write to its home folder, the Odoo tools do not work until the update. The
-    message is then
-    `Connection closed: Caused by: ...`, for example `Connection refused` or a
-    DNS error. That means PyPI, not your Odoo; the log line above it names
-    `mcp-server-odoo`.
+  - **Until you click, Odoo keeps working on the old bridge**, but without
+    the new rules below. The image still contains `mcp-server-odoo` 0.9.0 for
+    this, and starts it without PyPI. **This is the last release that does.**
+    Update Odoo in every organisation soon, and before the next release: from
+    then on a connection that still starts `mcp-server-odoo` has to download
+    it from PyPI, and does not work where PyPI cannot be reached.
   - **Connections oc8 does not move.** A launch you set by hand stays as it
-    is, and so does a connection that was not created by the Odoo capa. Both
-    depend on PyPI from now on if they start `mcp-server-odoo`. This lists
-    every connection that still does; run it after the update, as the
+    is, and so does a connection that was not created by the Odoo capa. If
+    they start `mcp-server-odoo`, change them before the next release. This
+    lists every connection that still does; run it after the update, as the
     database's superuser:
 
     ```sql
@@ -1197,9 +1193,10 @@ connections themselves.
     - `capa` is empty: set Odoo up under Capas and delete the old connection.
       Do not only change its launch: it never gets the rules for bulk writes
       and linked records described below.
-    - To keep `mcp-server-odoo` without PyPI, install it in an image built on
-      oc8's: `uv tool install mcp-server-odoo==0.9.0`, with `UV_TOOL_DIR` set
-      to a folder the app's user can read. `uv tool run` then finds it there.
+    - To keep `mcp-server-odoo` beyond this release without PyPI, install it
+      in an image built on oc8's: `uv tool install mcp-server-odoo==0.9.0`,
+      with `UV_TOOL_DIR` set to a folder the app's user can read. `uv tool run`
+      then finds it there.
       `uvx mcp-server-odoo` does not work in the image, now or before.
   - **Bulk writes follow the rules for single writes.** A rule, limit or
     approval on `create_record` or `update_record` now also holds for
@@ -1222,14 +1219,17 @@ connections themselves.
     itself is never shown.
   - **Activities:** an agent that creates an activity with `res_model_id`
     needs the model `ir.model` enabled for reading in the add-on.
-  - One bridge now runs up to four calls at once.
+  - One bridge now runs up to four calls at once. The old bridge works through
+    them one after another, so until the capa is updated, several Odoo reads
+    in one step can take longer than under 0.83.0.
   - New optional variable `OC8_MCP_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`,
     `ERROR`; default `WARNING`): how much the Odoo bridge logs. oc8 copies a
     bridge's log to its own only when the bridge fails to start. In Helm, set
     it through `oc8.extraEnv`.
   - `/opt/uv-tools` and the build arguments `ODOO_MCP_VERSION` and
-    `ODOO_MCP_DEPS_AS_OF` are gone from the backend image. `uv` stays, for the
-    Gitea and Jira capas.
+    `ODOO_MCP_DEPS_AS_OF` leave the backend image with the next release. Until
+    then `/opt/uv-tools` must stay readable for the app's user, as under
+    0.83.0. `uv` stays, for the Gitea and Jira capas.
   The Helm chart goes to 0.33.0 (values unchanged), `appVersion` 0.84.0.
 - **Upgrading to 0.83.0:** a pinned, preinstalled Odoo bridge.
   **No migration**, no new environment variables. What changes:

@@ -25,6 +25,21 @@ COPY --from=build /opt/venv /opt/venv
 # into OC8; a declared package is fetched only when its connection is tested.
 COPY --from=uv /uv /usr/local/bin/uv
 RUN ln -s /usr/local/bin/uv /usr/local/bin/uvx
+# TO BE REMOVED in the release after 0.84.0. The Odoo bridge that connections
+# not yet updated to odoo_mcp 1.13.0 still launch (`uv tool run
+# mcp-server-odoo`, with or without `==0.9.0`); an updated or new one starts
+# the capa's own. Without this install they would fetch the package from PyPI,
+# or not start. UV_TOOL_DIR reaches the bridge's process
+# (oc8.agent.mcp_client._safe_env). The dependencies are frozen to what PyPI
+# had at ODOO_MCP_DEPS_AS_OF. /opt/uv-tools is root's: a deployment running as
+# another user must keep it readable (docs/DEPLOY.md).
+ARG ODOO_MCP_VERSION=0.9.0
+ARG ODOO_MCP_DEPS_AS_OF=2026-12-21T00:00:00Z
+ENV UV_TOOL_DIR=/opt/uv-tools \
+    UV_TOOL_BIN_DIR=/usr/local/bin
+RUN UV_COMPILE_BYTECODE=1 uv tool install --exclude-newer "${ODOO_MCP_DEPS_AS_OF}" \
+        "mcp-server-odoo==${ODOO_MCP_VERSION}" && \
+    rm -rf /root/.cache/uv
 # node/npx, for tool-pack plugins whose MCP bridge is only published as an npm
 # package (hubspot_mcp's official `@hubspot/mcp-server`). Copied from the
 # official Node image rather than apt-get, matching the uv binary above -- and

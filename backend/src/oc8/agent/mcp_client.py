@@ -74,9 +74,9 @@ except Exception:  # pragma: no cover - a missing dist would break the import an
 # are paths, not secrets: the trust store an operator points core at (a private
 # CA) is the tools' trust store too -- for every tool server, so it must be
 # the system bundle plus that CA, never the CA alone (docs/DEPLOY.md).
-# `UV_TOOL_DIR` is a path too: where an image keeps bridges it preinstalls with
-# `uv tool install`, so `uv tool run` starts them from there instead of
-# resolving them again. oc8's own image preinstalls none; one built on it may.
+# `UV_TOOL_DIR` is a path too: where the backend image keeps the bridges it
+# preinstalls (Dockerfile.backend), so `uv tool run` starts them from there
+# instead of resolving them again.
 _SAFE_ENV_KEYS = (
     "PATH",
     "HOME",
