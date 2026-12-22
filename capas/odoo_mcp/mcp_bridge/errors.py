@@ -58,6 +58,12 @@ class OdooAccessDenied(OdooRefused):
     default_message = "Access denied by Odoo."
 
 
+class OdooLoginRefused(OdooAccessDenied):
+    """Odoo does not take the login itself, so no other request will work."""
+
+    default_message = "Odoo refused the login."
+
+
 class OdooAnswerTooLarge(OdooRefused):
     """A read asked for more than the bridge takes in at once."""
 

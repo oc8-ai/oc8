@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from mcp_bridge.errors import OdooAnswerTooLarge, OdooRefused
+from mcp_bridge.errors import OdooAnswerTooLarge, OdooError, OdooLoginRefused, OdooRefused
 from mcp_bridge.fields import (
     ALL_FIELDS,
     ATTRIBUTES,
@@ -84,27 +85,26 @@ async def search_records(
     selection = select_fields(model, defs, fields)
     await check_query(backend, model, domain=conditions, order=order)
 
-    async def page() -> tuple[list[int], _Rows, list[str]]:
+    async def page() -> tuple[list[int], _Found]:
         paging = {"offset": offset, "limit": size, **({"order": order} if order else {})}
         found = _ids(await _ask(backend, model, "search", [conditions], paging | with_context))
         if not found:
-            return [], {}, []
-        rows, skipped = await _read(backend, model, found, selection, defs, with_context)
-        return found, rows, skipped
+            return [], _Found({})
+        return found, await _read(backend, model, found, selection, defs, with_context)
 
     # The page reads as soon as it knows its ids; it does not wait for the count.
-    (ids, rows, skipped), total = await together(
+    (ids, found), total = await together(
         [page(), _ask(backend, model, "search_count", [conditions], with_context)]
     )
     if not isinstance(total, int) or isinstance(total, bool):
         raise unexpected_answer()
     # `read` may sort differently or leave records out.
     records = [
-        record_values(model, rows[record_id], selection.names, defs)
+        record_values(model, found.rows[record_id], selection.names, defs)
         for record_id in ids
-        if record_id in rows
+        if record_id in found.rows
     ]
-    notes = [selection.withheld_note]
+    notes = [selection.withheld_note, found.note]
     if wanted > size and total > offset + size:
         notes.append(
             f"limit was cut to {size}, the most per call, and {total} records match. "
@@ -119,7 +119,7 @@ async def search_records(
         "offset": offset,
         "model": model,
         "note": _joined(notes),
-        "skipped_fields": skipped or None,
+        "skipped_fields": found.failed or None,
     }
 
 
@@ -135,15 +135,16 @@ async def get_record(
     if not 1 <= record_id <= MAX_RECORD_ID:
         raise OdooRefused(f"Invalid record ID {record_id}: must be between 1 and {MAX_RECORD_ID}")
     selection = select_fields(model, defs, fields)
-    rows, skipped = await _read(backend, model, [record_id], selection, defs, with_context)
-    if record_id not in rows:
+    found = await _read(backend, model, [record_id], selection, defs, with_context)
+    if record_id not in found.rows:
         raise OdooRefused(f"Record not found: {model} with ID {record_id}")
-    record = record_values(model, rows[record_id], selection.names, defs)
+    record = record_values(model, found.rows[record_id], selection.names, defs)
+    summaries, unnamed = await _summaries(backend, record, defs, with_context)
     return {
         "record": record,
-        "metadata": _selection_metadata(selection, len(record), len(defs)),
-        "related_summaries": await _summaries(backend, record, defs, with_context),
-        "skipped_fields": skipped or None,
+        "metadata": _selection_metadata(selection, len(record), len(defs), [found.note, unnamed]),
+        "related_summaries": summaries,
+        "skipped_fields": found.failed or None,
     }
 
 
@@ -299,6 +300,34 @@ async def _ask(
     return await backend.call(model, method, args, kwargs, write=False)
 
 
+@dataclass(frozen=True, slots=True)
+class _Found:
+    rows: _Rows
+    #: Fields Odoo refused, and fields nobody asked for one by one.
+    failed: list[str] = field(default_factory=list)
+    untried: list[str] = field(default_factory=list)
+    reason: str = ""
+
+    @property
+    def note(self) -> str | None:
+        """Why the records do not have all the fields they should."""
+        if not self.failed and not self.untried:
+            return None
+        parts = []
+        if self.failed:
+            parts.append(f"{len(self.failed)} field(s) could not be read (see skipped_fields).")
+        if self.untried:
+            parts.append(
+                f"{len(self.untried)} field(s) were not tried one by one, because that would take "
+                f"too many requests: {', '.join(self.untried)}. Name the ones you need in the "
+                "'fields' parameter."
+            )
+        return " ".join([*parts, f"Reason: {self.reason}"])
+
+
+_Attempt = Callable[[list[str]], Awaitable["_Rows | OdooRefused"]]
+
+
 async def _read(
     backend: Backend,
     model: str,
@@ -306,8 +335,8 @@ async def _read(
     selection: Selection,
     defs: Definitions,
     with_context: dict[str, Any],
-) -> tuple[_Rows, list[str]]:
-    """The rows by id, and the fields that had to be left out.
+) -> _Found:
+    """The rows by id. A record that does not exist (any more) is left out.
 
     A field Odoo cannot compute for this login fails the whole `read`. When
     the caller did not name the fields, the others are still worth having.
@@ -317,53 +346,57 @@ async def _read(
         context = {**with_context.get("context", {}), "bin_size": True}
         with_context = {"context": context}
 
-    async def rows(names: list[str]) -> _Rows:
-        return _by_id(await _ask(backend, model, "read", [ids, names], with_context))
-
-    async def attempt(names: list[str]) -> _Rows | None:
+    async def attempt(names: list[str]) -> _Rows | OdooRefused:
+        """The refusal is returned when it may be about these fields only."""
         try:
-            return await rows(names)
-        except OdooAnswerTooLarge:
+            return _by_id(await _ask(backend, model, "read", [ids, names], with_context))
+        except (OdooAnswerTooLarge, OdooLoginRefused):
             raise
-        except OdooRefused:
-            return None
+        except OdooRefused as exc:
+            return exc
 
-    try:
-        return await rows(selection.names), []
-    except OdooAnswerTooLarge:
-        raise
-    except OdooRefused:
-        if selection.method == "explicit" or await attempt(["id"]) is None:
-            raise
-        found, skipped = await _read_in_parts(attempt, selection.names)
-        if len(skipped) >= len(selection.names) - 1:
-            raise
-        return found, [name for name in selection.names if name in skipped]
+    everything = await attempt(selection.names)
+    if not isinstance(everything, OdooRefused):
+        return _Found(everything)
+    if selection.method == "explicit" or isinstance(await attempt(["id"]), OdooRefused):
+        raise everything
+    found = await _read_in_parts(attempt, selection.names, str(everything))
+    # A record deleted meanwhile looks like one whose last fields all failed.
+    left = await attempt(["id"])
+    if isinstance(left, OdooRefused):
+        raise left
+    if left and len(found.failed) + len(found.untried) >= len(selection.names) - 1:
+        raise everything
+    return replace(found, rows={i: row for i, row in found.rows.items() if i in left})
 
 
-async def _read_in_parts(
-    attempt: Callable[[list[str]], Awaitable[_Rows | None]], names: list[str]
-) -> tuple[_Rows, set[str]]:
-    """Halve the list until the fields that fail stand alone. What is still
-    unread when the requests are used up is skipped as well."""
-    found: _Rows = {}
-    skipped: set[str] = set()
+async def _read_in_parts(attempt: _Attempt, names: list[str], reason: str) -> _Found:
+    """Halve the list until the fields that fail stand alone, or the requests
+    are used up. Only records that every part had are returned."""
+    parts_read: list[_Rows] = []
+    failed: dict[str, str] = {}
+    untried: set[str] = set()
     left = MAX_SPLIT_READS
     parts = _halves([name for name in names if name != "id"])
     while parts:
         now, later = parts[:left], parts[left:]
         left -= len(now)
-        skipped.update(name for part in later for name in part)
+        untried.update(name for part in later for name in part)
         parts = []
-        for part, rows in zip(now, await together(attempt(part) for part in now), strict=True):
-            if rows is not None:
-                for record_id, row in rows.items():
-                    found.setdefault(record_id, {}).update(row)
+        for part, answer in zip(now, await together(attempt(part) for part in now), strict=True):
+            if not isinstance(answer, OdooRefused):
+                parts_read.append(answer)
             elif len(part) > 1:
                 parts += _halves(part)
             else:
-                skipped.update(part)
-    return found, skipped
+                failed[part[0]] = str(answer)
+    complete = set.intersection(*(set(rows) for rows in parts_read)) if parts_read else set()
+    return _Found(
+        {i: {k: v for rows in parts_read for k, v in rows[i].items()} for i in complete},
+        [name for name in names if name in failed],
+        [name for name in names if name in untried],
+        next(iter(failed.values()), reason),
+    )
 
 
 def _halves(names: list[str]) -> list[list[str]]:
@@ -373,9 +406,11 @@ def _halves(names: list[str]) -> list[list[str]]:
 
 async def _summaries(
     backend: Backend, record: Mapping[str, Any], defs: Definitions, with_context: dict[str, Any]
-) -> dict[str, list[dict[str, Any]]] | None:
-    """The names behind short lists of linked records. Left out where the
-    linked model may not be read: the ids are in the record anyway."""
+) -> tuple[dict[str, list[dict[str, Any]]] | None, str | None]:
+    """The names behind short lists of linked records, and a note when some
+    could not be fetched. They are an extra: the ids are in the record, so no
+    failure here may cost the caller the record. A closed model needs no note.
+    """
     linked = {
         name: (str(defs[name].get("relation")), value)
         for name, value in record.items()
@@ -390,10 +425,17 @@ async def _summaries(
     async def names(model: str, ids: list[int]) -> _Rows:
         try:
             await backend.check_access(model, "read")
+        except OdooError as exc:
+            if not isinstance(exc, OdooRefused) or isinstance(exc, OdooLoginRefused):
+                failed.add(model)
+            return {}
+        try:
             return _by_id(await _ask(backend, model, "read", [ids, ["display_name"]], with_context))
-        except OdooRefused:
+        except OdooError:
+            failed.add(model)
             return {}
 
+    failed: set[str] = set()
     found = await together(names(model, ids) for model, ids in wanted.items())
     by_model = dict(zip(wanted, found, strict=True))
     summaries = {
@@ -404,7 +446,14 @@ async def _summaries(
         ]
         for name, (model, ids) in linked.items()
     }
-    return {name: summary for name, summary in summaries.items() if summary} or None
+    unnamed = [name for name, (model, _) in linked.items() if model in failed]
+    note = None
+    if unnamed:
+        note = (
+            f"The names behind {', '.join(unnamed)} could not be fetched just now; the ids are "
+            "complete."
+        )
+    return {name: summary for name, summary in summaries.items() if summary} or None, note
 
 
 async def _own_record(backend: Backend, model: str, ids: list[int], names: list[str]) -> _Rows:
@@ -412,6 +461,8 @@ async def _own_record(backend: Backend, model: str, ids: list[int], names: list[
     try:
         await backend.check_access(model, "read")
         return _by_id(await _ask(backend, model, "read", [ids, names], {}))
+    except OdooLoginRefused:
+        raise
     except OdooRefused:
         return {}
 
@@ -426,6 +477,8 @@ async def _operations(backend: Backend, models: list[str]) -> dict[str, dict[Ope
         for model in todo:
             try:
                 found[model] = await backend.operations(model)
+            except OdooLoginRefused:
+                raise
             except OdooRefused:
                 continue
 
@@ -484,10 +537,10 @@ def _joined(notes: Iterable[str | None]) -> str | None:
 
 
 def _selection_metadata(
-    selection: Selection, returned: int, available: int
+    selection: Selection, returned: int, available: int, problems: Iterable[str | None]
 ) -> dict[str, Any] | None:
     """How the fields were chosen, when the caller may be missing some."""
-    notes = [selection.withheld_note]
+    notes = [selection.withheld_note, *problems]
     if selection.method == "smart_defaults":
         notes.insert(
             0,

@@ -37,6 +37,7 @@ from mcp_bridge.errors import (  # noqa: E402
     OdooAccessDenied,
     OdooAnswerTooLarge,
     OdooError,
+    OdooLoginRefused,
     OdooRateLimited,
     OdooRefused,
     OdooUnreachable,
@@ -1212,8 +1213,10 @@ async def test_a_field_odoo_cannot_read_is_skipped_unless_it_was_named(odoo: Fak
         k: v for k, v in GERMANY.items() if k not in ("phone_code", "vat_label")
     }
     assert record["metadata"]["fields_returned"] == 9
+    assert "Payslip" in record["metadata"]["note"]
     found = await reads.search_records(odoo, COUNTRY)
     assert found["skipped_fields"] == record["skipped_fields"]
+    assert "Payslip" in found["note"]
     assert found["records"] == [record["record"]]
     with pytest.raises(OdooAccessDenied, match="Payslip"):
         await reads.get_record(odoo, COUNTRY, 57, fields=["name", "vat_label"])
@@ -1227,20 +1230,27 @@ async def test_looking_for_unreadable_fields_has_an_end(odoo: FakeOdoo) -> None:
 
     def read(model: str, args: list[Any], kwargs: dict[str, Any]) -> Any:
         bad = any(name.startswith("x_") and int(name[2:]) % 20 == 0 for name in args[1])
-        return refusal if bad else [{"id": 57, **dict.fromkeys(args[1], 1)}]
+        return refusal if bad else [{**dict.fromkeys(args[1], 1), "id": 57}]
 
     odoo.answers = {"read": read}
     result = await reads.get_record(odoo, COUNTRY, 57, fields=["__all__"])
-    assert len(odoo.sent("read")) <= reads.MAX_SPLIT_READS + 2
-    assert {f"x_{n}" for n in range(0, 300, 20)} <= set(result["skipped_fields"])
-    assert len(result["record"]) + len(result["skipped_fields"]) == len(odoo.fields[COUNTRY])
+    assert len(odoo.sent("read")) <= reads.MAX_SPLIT_READS + 3
+    failing = {f"x_{n}" for n in range(0, 300, 20)}
+    skipped, note = set(result["skipped_fields"] or []), result["metadata"]["note"]
+    assert skipped < failing  # only what Odoo refused by itself
+    untried = odoo.fields[COUNTRY].keys() - result["record"].keys() - skipped
+    assert failing - skipped <= untried
+    assert f"{len(untried)} field(s) were not tried one by one" in note
+    listed = note.split("not tried one by one", 1)[1]
+    assert all(f"{name}," in listed or f"{name}." in listed for name in untried)
+    assert "Odoo error: no" in note
 
     # When no field at all can be read, the reason is the answer.
     odoo.answers = {"read": lambda _, args, __: [{"id": 57}] if args[1] == ["id"] else refusal}
     odoo.calls.clear()
     with pytest.raises(OdooRefused, match="Odoo error: no"):
         await reads.get_record(odoo, COUNTRY, 57, fields=["__all__"])
-    assert len(odoo.sent("read")) <= reads.MAX_SPLIT_READS + 2
+    assert len(odoo.sent("read")) <= reads.MAX_SPLIT_READS + 3
 
 
 @pytest.mark.asyncio
@@ -1261,6 +1271,95 @@ async def test_a_read_that_fails_as_a_whole_is_not_taken_apart(
         await reads.get_record(odoo, COUNTRY, 57)
     # Only for Odoo's own refusal is it worth asking whether the id is readable.
     assert len(odoo.sent("read")) == (2 if type(error) is OdooRefused else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_from", [2, 3, 5])
+async def test_a_login_refused_while_looking_for_fields_is_raised(
+    odoo: FakeOdoo, fails_from: int
+) -> None:
+    def read(model: str, args: list[Any], kwargs: dict[str, Any]) -> Any:
+        if len(odoo.sent("read")) >= fails_from:
+            return OdooLoginRefused("Odoo refused the login.")
+        if "phone_code" in args[1]:
+            return OdooRefused("Odoo error: no")
+        return odoo._read(model, args, kwargs)
+
+    odoo.answers = {"read": read}
+    with pytest.raises(OdooLoginRefused):
+        await reads.get_record(odoo, COUNTRY, 57)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone_after", range(1, 8))
+@pytest.mark.parametrize("raises", [False, True])
+async def test_a_record_that_vanishes_between_two_reads_is_missing(
+    odoo: FakeOdoo, gone_after: int, raises: bool
+) -> None:
+    """Odoo leaves a deleted record out, or refuses when it computes a field."""
+
+    def read(model: str, args: list[Any], kwargs: dict[str, Any]) -> Any:
+        if len(odoo.sent("read")) > gone_after:
+            if raises and args[1] != ["id"]:
+                return OdooRefused("Odoo error: Record does not exist or has been deleted.")
+            return []
+        if "phone_code" in args[1]:
+            return OdooRefused("Odoo error: no")
+        return odoo._read(model, args, kwargs)
+
+    odoo.answers = {"read": read, "search": [57], "search_count": 1}
+    with pytest.raises(OdooRefused, match=r"^Record not found: res\.country with ID 57$"):
+        await reads.get_record(odoo, COUNTRY, 57)
+    odoo.calls.clear()
+    found = await reads.search_records(odoo, COUNTRY)
+    assert found["records"] == []
+    assert "1 record(s) of this page could not be read." in found["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [OdooRateLimited(5), OdooUnreachable(), OdooRefused("Odoo error: no")]
+)
+@pytest.mark.parametrize("while_checking", [False, True])
+async def test_a_record_survives_a_failure_to_name_what_it_links_to(
+    odoo: FakeOdoo, monkeypatch: pytest.MonkeyPatch, error: OdooError, while_checking: bool
+) -> None:
+    check = odoo.check_access
+
+    async def check_access(model: str, operation: str) -> None:
+        if model == TAG and while_checking:
+            raise error
+        await check(model, operation)
+
+    def read(model: str, args: list[Any], kwargs: dict[str, Any]) -> Any:
+        return error if model == TAG else odoo._read(model, args, kwargs)
+
+    monkeypatch.setattr(odoo, "check_access", check_access)
+    odoo.answers = {"read": read}
+    result = await reads.get_record(odoo, PARTNER, 900001, fields=["category_id", "child_ids"])
+    assert result["record"]["category_id"] == [910001]
+    assert list(result["related_summaries"]) == ["child_ids"]  # the others still have theirs
+    refused_model = while_checking and isinstance(error, OdooRefused)
+    if refused_model:  # closed, as usual
+        assert result["metadata"] is None
+    else:
+        assert "names behind category_id could not be fetched" in result["metadata"]["note"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_login_is_not_an_empty_context_or_list(
+    odoo: FakeOdoo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refuse(*_: Any) -> Any:
+        raise OdooLoginRefused("Odoo refused the login.")
+
+    monkeypatch.setattr(odoo, "check_access", refuse)
+    monkeypatch.setattr(odoo, "operations", refuse)
+    odoo.listed = [{"model": COUNTRY, "name": "Country"}]
+    with pytest.raises(OdooLoginRefused):
+        await reads.get_current_context(odoo)
+    with pytest.raises(OdooLoginRefused):
+        await reads.list_models(odoo)
 
 
 @pytest.mark.asyncio

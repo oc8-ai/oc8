@@ -53,6 +53,7 @@ from mcp_bridge.errors import (  # noqa: E402
     OdooAccessDenied,
     OdooAnswerTooLarge,
     OdooError,
+    OdooLoginRefused,
     OdooNotConfigured,
     OdooRateLimited,
     OdooRefused,
@@ -847,7 +848,7 @@ async def test_a_missing_module_is_said_plainly(odoo: FakeOdoo, backend: Any) ->
         (
             500,
             "Internal Server Error in MCPObjectController: Access Denied",
-            OdooAccessDenied,
+            OdooLoginRefused,
             module_backend._LOGIN_REFUSED,
         ),
         (
@@ -1206,7 +1207,7 @@ async def test_an_expired_session_is_renewed_once(odoo: FakeOdoo, password_backe
 
     odoo.routes["/mcp/models"] = lambda r: refused(401, "Authentication required.")
     before = odoo.count("/mcp/models")
-    with pytest.raises(OdooAccessDenied, match="refused the login"):
+    with pytest.raises(OdooLoginRefused, match="refused the login"):
         await password_backend.models()
     assert odoo.count("/mcp/models") == before + 2
 
@@ -1253,7 +1254,7 @@ async def test_a_wrong_secret_is_not_hammered(
     monkeypatch.setattr(module_backend, "_now", lambda: now)
     odoo.key = "another"
     for _ in range(5):
-        with pytest.raises(OdooAccessDenied, match="refused the login"):
+        with pytest.raises(OdooLoginRefused, match="refused the login"):
             await _read(backend)
     assert odoo.count("/mcp/xmlrpc/common") == 1
     assert odoo.executed == 0
@@ -1282,9 +1283,9 @@ async def test_a_revoked_key_is_not_hammered(
     odoo.key = "another"
     asked = len(odoo.requests)
     for call in (_write, _read) * 10:
-        with pytest.raises(OdooAccessDenied, match="refused the login"):
+        with pytest.raises(OdooLoginRefused, match="refused the login"):
             await call(backend)
-    with pytest.raises(OdooAccessDenied, match="refused the login"):
+    with pytest.raises(OdooLoginRefused, match="refused the login"):
         await backend.models()
     assert len(odoo.requests) == asked + 1
     now += 61
@@ -1299,7 +1300,7 @@ async def test_a_changed_password_is_not_hammered(odoo: FakeOdoo, password_backe
     odoo.password = "changed"
     asked = len(odoo.requests)
     for _ in range(20):
-        with pytest.raises(OdooAccessDenied, match="refused the login"):
+        with pytest.raises(OdooLoginRefused, match="refused the login"):
             await _read(password_backend)
     assert len(odoo.requests) == asked + 1
 
@@ -1323,9 +1324,9 @@ async def test_a_rest_401_for_a_key_ends_the_login(odoo: FakeOdoo, backend: Any)
     odoo.key = "another"
     asked = len(odoo.requests)
     for _ in range(20):
-        with pytest.raises(OdooAccessDenied, match="refused the login"):
+        with pytest.raises(OdooLoginRefused, match="refused the login"):
             await backend.models()
-        with pytest.raises(OdooAccessDenied, match="refused the login"):
+        with pytest.raises(OdooLoginRefused, match="refused the login"):
             await backend.check_access("res.partner", "read")
     assert len(odoo.requests) == asked + 1
 

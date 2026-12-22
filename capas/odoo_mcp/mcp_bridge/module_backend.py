@@ -43,6 +43,7 @@ from mcp_bridge.errors import (
     OdooAccessDenied,
     OdooAnswerTooLarge,
     OdooError,
+    OdooLoginRefused,
     OdooRateLimited,
     OdooRefused,
     OdooUnreachable,
@@ -347,7 +348,7 @@ class ModuleBackend:
 
     async def _log_in(self) -> _Login:
         if self._login_refused_until > _now():
-            raise OdooAccessDenied(self._login_refusal)
+            raise OdooLoginRefused(self._login_refusal)
         try:
             login = None if self._password_only else await self._key_login()
             if login is None:
@@ -356,7 +357,7 @@ class ModuleBackend:
         except OdooAccessDenied as exc:
             self._login_refused_until = _now() + REFUSED_LOGIN_SECONDS
             self._login_refusal = str(exc)
-            raise
+            raise OdooLoginRefused(str(exc)) from None
         self._login = login
         return login
 
@@ -381,7 +382,7 @@ class ModuleBackend:
         data = await self._rest_data(answer)
         uid = data.get("user_id")
         if data.get("valid") is not True or not _is_id(uid):
-            raise OdooAccessDenied(_LOGIN_REFUSED)
+            raise OdooLoginRefused(_LOGIN_REFUSED)
         return _Login(uid, key, headers, is_session=False)
 
     async def _password_login(self) -> _Login:
@@ -390,12 +391,12 @@ class ModuleBackend:
         config = self._config
         password = config.password or config.api_key
         if not config.login:
-            raise OdooAccessDenied(_LOGIN_REFUSED)
+            raise OdooLoginRefused(_LOGIN_REFUSED)
         uid = await self._xmlrpc(
             _COMMON, "authenticate", (config.database, config.login, password, {}), write=False
         )
         if not _is_id(uid):
-            raise OdooAccessDenied(_LOGIN_REFUSED)
+            raise OdooLoginRefused(_LOGIN_REFUSED)
         params = {"db": config.database, "login": config.login, "password": password}
         async with self._slot():
             answer = await self._send(
@@ -409,7 +410,7 @@ class ModuleBackend:
         result = body.get("result") if isinstance(body, dict) else None
         session_uid = result.get("uid") if isinstance(result, dict) else None
         if session_uid != uid or "session_id" not in answer.cookies:
-            raise OdooAccessDenied(
+            raise OdooLoginRefused(
                 "Odoo did not open a session for this password. If the user signs in with a "
                 "second factor, use an API key instead."
             )
@@ -441,7 +442,7 @@ class ModuleBackend:
             if answer.status == 401:
                 if login is not None and not login.is_session:
                     self._refuse(login)
-                raise OdooAccessDenied(_LOGIN_REFUSED)
+                raise OdooLoginRefused(_LOGIN_REFUSED)
             uid = login.uid if login is not None else None
             message = readable(str(error.get("message") or ""), self._config, uid)
             if answer.status == 403:
@@ -495,7 +496,7 @@ class ModuleBackend:
         if message == "Access Denied":
             if login is not None:
                 self._refuse(login)
-            return OdooAccessDenied(_LOGIN_REFUSED)
+            return OdooLoginRefused(_LOGIN_REFUSED)
         if fault.faultCode == 403:
             return OdooAccessDenied(message)
         # Says whose words follow: the rest of the bridge's refusals are its own.
@@ -539,7 +540,7 @@ class ModuleBackend:
                 and login is not self._login
                 and self._login_refused_until > _now()
             ):
-                raise OdooAccessDenied(self._login_refusal)
+                raise OdooLoginRefused(self._login_refusal)
             yield
 
     async def _send(
