@@ -1220,16 +1220,38 @@ connections themselves.
     empties such a list, needs the approval `delete_record` needs, and is
     refused where deleting is forbidden. Replacing tags and similar plain
     links stays an ordinary update.
-  - **New records of a bulk create count towards the limit of changed records
-    per run** (5 by default). An agent that creates six or more records with
-    one call is refused unless its department allows more:
-    `limits.records_per_run` in the frame of the department template, where
-    `0` means no limit. Departments created from the template afterwards take
-    it over; for an existing department oc8 has no setting for it yet.
-    Creating records one by one does not count, as before.
+    Known limit: a change to linked records inside an update meets the rules
+    of the outer model, not a condition on the inner one. A rule "never change
+    `sale.order.line`" does not stop an update of `sale.order` that changes
+    its lines.
+  - **Records of a bulk write count towards the limit of changed records per
+    run** (5 by default), of a bulk update as well as of a bulk create. Under
+    0.83.0 neither counted. An agent that updates or creates six or more
+    records with one call is now refused, and nothing is changed, unless its
+    department allows more. Creating records one by one does not count, as
+    before.
+    - **Where to set it:** on the page of the department, tab **Connections**
+      (**Guardrails** for a personal department), "Records one run may
+      change". Empty means the default of 5, and "No limit" lifts it. It
+      holds from the next run on, and needs the right to manage departments.
+      In a personal department, the owner is asked to confirm a higher limit;
+      until they do, its agents cannot use the logins and triggers the owner
+      had confirmed.
+      Over the API: `PUT /api/v1/departments/{id}/limits` with
+      `{"recordsPerRun": 20}` (`0` is no limit, `null` the default). A
+      department template sets it for new departments with
+      `limits.records_per_run` in its frame.
+    - **Do this:** before you click **Update**, raise the limit in every
+      department whose agents change more than five records in a run.
+  - **Every record of a bulk update must have been read first**, one by one
+    with `get_record` and in the same run. A search does not count. Under
+    0.83.0 this was asked for single updates only. Large bulk updates
+    therefore take more steps than before. Agents whose tools run through
+    oc8's MCP gateway are not asked for it, as before.
   - **Counts, totals and sums on documents** may include a document that hangs
     on another document whose model is not enabled in the add-on. The document
-    itself is never shown.
+    itself is never shown, but a person who may use the agent can confirm a
+    guessed word in it through such a count.
   - **Activities:** an agent that creates an activity with `res_model_id`
     needs the model `ir.model` enabled for reading in the add-on.
   - The new bridge runs up to four calls at once. An Odoo connection with
@@ -1260,6 +1282,10 @@ connections themselves.
     enable it, and do not save its setup: oc8 still has the 1.13.0 capa stored
     and would write the new launch again, or refuse. If it happened, repeat
     step 2.
+    In an organisation that first installed Odoo at 1.13.0, that **Update**
+    goes through and stores 1.12.2; after upgrading again, its **Update** back
+    to 1.13.0 is refused as already installed, so it stays on 1.12.2, without
+    the rules for bulk writes, until the next version of the capa.
 
     **The rules for bulk writes are gone on 0.83.0.** `create_records` and
     `update_records` are then judged only by rules that name them, and an
