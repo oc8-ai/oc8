@@ -1054,6 +1054,17 @@ SECRET = {
     "x_studio_char_1": f("char", "Portal Password"),
     "x_studio_char_2": f("char", "Kennwort"),
     "x_certificate_private_key": f("binary"),
+    "adyen_hmac_key": f("char", "HMAC Key"),
+    "authorize_transaction_key": f("char", "API Transaction Key"),
+    "authorize_signature_key": f("char", "API Signature Key"),
+    "x_webhook_url": f("char", "Webhook"),
+    "x_license_key": f("char"),
+    "x_licence_keys": f("text"),
+    "x_merchant_key": f("char"),
+    "x_shared_key2": f("char"),
+    "x_studio_char_3": f("char", "Signature Key"),
+    "aps_sha_request": f("char", "APS SHA Request Phrase"),
+    "aps_access_code": f("char", "APS Access Code"),
 }
 HARMLESS = {
     "signup_type": f("char", "Signup Token Type"),
@@ -1062,6 +1073,12 @@ HARMLESS = {
     "x_compass": f("char", "Compass"),
     "has_password": f("boolean", "Has Password"),
     "max_tokens": f("integer", "Tokens"),
+    "signature": f("binary", "Signature"),
+    "signature_date": f("char", "Signature Date"),
+    "signed_by": f("char", "Signed By"),
+    "x_signature_keyword": f("char", "Signature Keyword"),
+    "transaction_id": f("char", "Transaction"),
+    "license_plate": f("char", "License Plate"),
     "x_key_account": f("char", "Key Account"),
 }
 
@@ -1077,7 +1094,8 @@ async def test_password_like_fields_are_left_out_of_default_and_all(odoo: FakeOd
         got = await reads.get_record(odoo, COUNTRY, 1, fields=fields)
         for record in (found["records"][0], got["record"]):
             assert not record.keys() & SECRET.keys()
-            assert HARMLESS.keys() <= record.keys()
+            if fields:  # the default has room for 15 only
+                assert HARMLESS.keys() <= record.keys()
         for note in (found["note"], got["metadata"]["note"]):
             assert f"withheld: {', '.join(sorted(SECRET))} —" in note
     for _, args, _ in odoo.sent("read"):

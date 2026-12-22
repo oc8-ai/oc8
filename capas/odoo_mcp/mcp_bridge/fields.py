@@ -102,8 +102,10 @@ _SECRET_TYPES = frozenset({"char", "text", "html", "json", "binary"})
 #: called x_studio_char_1 and only its label says "Password".
 _SECRET = re.compile(
     r"passw|passphrase|passcode|kennwort|token(?![ _]type)|credential|secret(?!ar)|signup_url"
+    r"|hmac|webhook|sha[ _](?:request|response)|access[ _]code"
     r"|(?<![^\W_])(?:pass|pwd|pin|otp|totp|cvv|cvc)(?![^\W_])"
-    r"|(?<![^\W_])(?:api|private|access|auth|client|encryption|signing)[ _-]?key",
+    r"|(?<![^\W_])(?:api|private|access|auth|client|encryption|signing|transaction|signature"
+    r"|licen[cs]e|merchant|shared|security|master)[ _-]?keys?(?![^\W\d_])",
     re.IGNORECASE,
 )
 
