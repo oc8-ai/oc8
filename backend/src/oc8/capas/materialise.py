@@ -276,7 +276,7 @@ def _with_python_path(config: dict[str, Any], declared: str) -> dict[str, Any]:
     }
 
 
-def _launch_of(config: Any) -> Launch | None:
+def launch_of(config: Any) -> Launch | None:
     if not isinstance(config, dict) or not isinstance(config.get("command"), str):
         return None
     args = config.get("args")
@@ -293,11 +293,11 @@ def _launches_shipped(manifest: Any) -> dict[str, set[Launch]]:
         return found
     pack = manifest.get("tool_pack")
     for conn in pack.get("connections", []) if isinstance(pack, dict) else []:
-        if isinstance(conn, dict) and (launch := _launch_of(conn.get("config"))) is not None:
+        if isinstance(conn, dict) and (launch := launch_of(conn.get("config"))) is not None:
             found.setdefault(str(conn.get("key", "default")), set()).add(launch)
     setup = manifest.get("setup")
     mcp = setup.get("mcp") if isinstance(setup, dict) else None
-    if isinstance(mcp, dict) and (launch := _launch_of(mcp)) is not None:
+    if isinstance(mcp, dict) and (launch := launch_of(mcp)) is not None:
         found.setdefault(str(mcp.get("connection_key", "default")), set()).add(launch)
     return found
 
@@ -361,8 +361,8 @@ def _refresh_declared_seams(
         if key in declared and config.get(key) != declared[key]:
             config[key] = declared[key]
             changed = True
-    new_launch = _launch_of(declared)
-    old_launch = _launch_of(config)
+    new_launch = launch_of(declared)
+    old_launch = launch_of(config)
     if (
         plugin
         and _owned_by(existing, plugin=plugin, key=conn.key)

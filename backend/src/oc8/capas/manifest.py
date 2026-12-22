@@ -792,6 +792,8 @@ class ToolPackConnection(BaseModel):
     #: each request in a task of its own, so a server that shares no unsafe
     #: client or state between calls may take several. 1 (the default) keeps
     #: one call per session; declare more only for a server checked for it.
+    #: Holds for the launch in `config`: a stdio connection with another
+    #: command or arguments gets 1.
     concurrent_calls: int = Field(default=1, ge=1, le=16)
     #: Named permission sets this connection's plugin author recommends.
     #: Offered as a choice by the picker; free configuration stays available.

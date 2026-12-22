@@ -1058,9 +1058,10 @@ that connection and identity is closed. The calls in flight are spread over
 up to `OC8_MCP_SESSIONS_PER_LOGIN` sessions per key, and each session takes
 as many calls at once as its capa declares in `concurrent_calls` in
 `tool_pack.toml` (default 1, at most 16; declare more only for a server that
-shares no unsafe client or state between calls). Of the bundled capas,
-`discord`, `google_workspace`, `microsoft365`, `moodle`, `odoo_mcp`, `slack`,
-`teams`, `whatsapp` and `wordpress` set 4; `email` and the external bridges
+shares no unsafe client or state between calls). A connection that starts
+another server than the capa declares, such as a launch set by hand, takes 1.
+Of the bundled capas, `discord`, `google_workspace`, `microsoft365`,
+`moodle`, `odoo_mcp`, `slack`, `teams`, `whatsapp` and `wordpress` set 4; `email` and the external bridges
 keep 1.
 
 **Warm-up.** When a run resumes (after an approval, a question or a pause),
@@ -1166,8 +1167,9 @@ connections themselves.
     cannot start (`No module named mcp_bridge`): once the new app runs, turn
     Odoo off and on again under Capas.
   - **Until you click, Odoo keeps working on the old bridge**, but without
-    the new rules below. The image still contains `mcp-server-odoo` 0.9.0 for
-    this, and starts it without PyPI. **This is the last release that does.**
+    the new rules below. An Odoo connection that is set up before the click
+    starts the old bridge too, and is moved with the others. The image still
+    contains `mcp-server-odoo` 0.9.0 for this, and starts it without PyPI. **This is the last release that does.**
     Update Odoo in every organisation soon, and before the next release: from
     then on a connection that still starts `mcp-server-odoo` has to download
     it from PyPI, and does not work where PyPI cannot be reached.
@@ -1219,9 +1221,10 @@ connections themselves.
     itself is never shown.
   - **Activities:** an agent that creates an activity with `res_model_id`
     needs the model `ir.model` enabled for reading in the add-on.
-  - One bridge now runs up to four calls at once. The old bridge works through
-    them one after another, so until the capa is updated, several Odoo reads
-    in one step can take longer than under 0.83.0.
+  - The new bridge runs up to four calls at once. An Odoo connection with
+    another launch keeps one call per session, as before. The same now holds
+    for every capa: a connection whose launch you set by hand gets one call
+    per session, also where the capa declares four.
   - New optional variable `OC8_MCP_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`,
     `ERROR`; default `WARNING`): how much the Odoo bridge logs. oc8 copies a
     bridge's log to its own only when the bridge fails to start. In Helm, set

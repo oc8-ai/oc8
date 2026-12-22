@@ -43,7 +43,7 @@ from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.audit import append_event
 from oc8.authz.pdp import ToolPolicy
 from oc8.capas.discovery import resolve_tool_pack_connection
-from oc8.capas.materialise import unbound_connection
+from oc8.capas.materialise import launch_of, unbound_connection
 from oc8.connections.access import (
     ConnectionRequired,
     ToolAccess,
@@ -142,8 +142,8 @@ def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
     another key and evicted the session the calls were using.
 
     `concurrent_calls`: how many calls one session may run at once, as the
-    capa declares it for this connection (1 when it declares nothing, or the
-    connection is not a capa's)."""
+    capa declares it for this connection (1 when it declares nothing, the
+    connection is not a capa's, or it starts another server)."""
     cfg = _cfg(conn)
     env = launch.env
     command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
@@ -158,17 +158,27 @@ def pool_launch(conn: m.McpConnection, launch: McpLaunchEnv) -> dict[str, Any]:
         "login": resolve_http_login(cfg, env),
         "reusable": launch.reusable,
         "identity": launch.identity,
-        "concurrent_calls": _concurrent_calls(cfg),
+        "concurrent_calls": _concurrent_calls(conn),
         # For the per-tenant session cap.
         "tenant_id": conn.tenant_id,
     }
 
 
-def _concurrent_calls(cfg: dict[str, Any]) -> int:
+def _concurrent_calls(conn: m.McpConnection) -> int:
+    """The declared number was checked for the server the capa ships. A row
+    with another launch -- one an earlier version shipped, or one set by hand
+    -- starts another server, which is given one call at a time."""
+    cfg = _cfg(conn)
     declared = resolve_tool_pack_connection(
         str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
     )
-    return declared.concurrent_calls if declared is not None else 1
+    if declared is None:
+        return 1
+    if conn.transport == declared.transport == "stdio":
+        launch = launch_of(declared.config)
+        if launch is not None and launch_of(cfg) != launch:
+            return 1
+    return declared.concurrent_calls
 
 
 def _without_identity(conn: m.McpConnection) -> dict[str, Any]:
