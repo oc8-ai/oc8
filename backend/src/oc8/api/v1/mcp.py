@@ -433,9 +433,10 @@ async def update_connection(
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
     old_name = conn.name
-    if body.model_fields_set & {"name", "command", "args", "env"}:
+    if body.model_fields_set - {"department_id", "scopes"}:
         # Which system has the name may change: compared with what is stored
-        # once a release being saved for it is through.
+        # once a release being saved for it is through. Named are the fields
+        # that are no part of it (`systems.target_of`), so a new one locks.
         await lock_systems(db, principal.tenant_id, {old_name, body.name or old_name})
         await _reread_locked(db, conn, name=old_name)
     renamed = body.name is not None and body.name != old_name

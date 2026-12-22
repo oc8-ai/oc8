@@ -420,13 +420,17 @@ async def test_a_setup_that_renames_the_last_row_withdraws(
 # ------------------------------------------------------------------------ race
 
 
-@pytest.mark.parametrize("how", ["rename", "delete", "target"])
+@pytest.mark.parametrize("how", ["rename", "delete", "target", "secret"])
 async def test_a_release_saved_meanwhile_does_not_outlive_its_system(
     world: World, client: AsyncClient, how: str
 ) -> None:
     """The save holds the system's name until it commits: the rename waits,
     and withdraws what was saved."""
-    changes = {"rename": {"name": "new"}, "target": {"command": "other"}}
+    changes: dict[str, dict[str, Any]] = {
+        "rename": {"name": "new"},
+        "target": {"command": "other"},
+        "secret": {"secretEnv": {"URL": "ref"}},
+    }
     team = await world.team()
     boss = await world.actor(await world.person("boss", team))
     conn = await world.system(custom(world.tenant))
@@ -443,6 +447,24 @@ async def test_a_release_saved_meanwhile_does_not_outlive_its_system(
         assert waiting
     assert (await leaving).status_code in (200, 204)
     assert await _names(world) == set()
+
+
+async def test_a_secret_change_waits_and_keeps_what_was_stored_meanwhile(
+    world: World, client: AsyncClient
+) -> None:
+    conn = await world.system(custom(world.tenant))
+    async with world.app_session(world.tenant) as db:
+        await lock_systems(db, world.tenant, {BILLING})
+        changing = asyncio.create_task(_patch(client, world, conn, secretEnv={"KEY": "ref"}))
+        _done, waiting = await asyncio.wait({changing}, timeout=1)
+        assert waiting
+        stored = await db.get(m.McpConnection, conn.id)
+        assert stored is not None
+        stored.config = {**(stored.config or {}), "env": {"URL": "https://b.example"}}
+    assert (await changing).status_code == 200
+    config = (await _row(world, BILLING)).config
+    assert config["env"] == {"URL": "https://b.example"}
+    assert config["secret_env"] == {"KEY": "ref"}
 
 
 async def test_a_name_is_not_given_away_while_it_is_released(
