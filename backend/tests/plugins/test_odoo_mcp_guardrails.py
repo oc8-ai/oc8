@@ -47,6 +47,10 @@ _READ_TOOLS = {
     "list_models",
     "list_resource_templates",
     "aggregate_records",
+    "get_fields",
+    "get_current_context",
+    "read_attachment",
+    "list_record_attachments",
 }
 
 
@@ -256,6 +260,25 @@ def test_a_guardrail_that_allows_a_single_write_allows_its_bulk_tool() -> None:
             ("update_record", "update_records"),
         ):
             assert (single in g.only) == (bulk in g.only), g.key
+
+
+def test_a_tool_list_that_allows_reading_allows_every_read_tool() -> None:
+    """The bridge's own texts send an agent to these tools (`get_fields` for a
+    field name, `read_attachment` for a file); a list without them would only
+    make it guess."""
+    lists = {e.key: set(e.only) for e in [*_library().guardrail, *_presets()] if e.only}
+    assert len(lists) > 15
+    for key, only in lists.items():
+        assert _READ_TOOLS <= only, f"{key} withholds {sorted(_READ_TOOLS - only)}"
+
+
+def test_the_read_tools_named_here_are_the_ones_the_connection_serves() -> None:
+    raw = _discovered().manifest
+    assert raw is not None
+    pack = parse_manifest(raw).tool_pack
+    assert pack is not None
+    scopes = pack.connections[0].scopes
+    assert isinstance(scopes, dict) and set(scopes["read"]) == _READ_TOOLS
 
 
 def test_helpdesk_reply_needs_approval_exact_values() -> None:
