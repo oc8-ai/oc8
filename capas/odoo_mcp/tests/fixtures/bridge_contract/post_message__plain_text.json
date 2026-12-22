@@ -1,0 +1,21 @@
+{
+  "tool": "post_message",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "body": "oc8 contract <b>note</b> & more\nsecond line\n\nthird",
+    "subtype": "note"
+  },
+  "result": {
+    "success": true,
+    "message_id": 930001
+  },
+  "is_error": false,
+  "stored_message": {
+    "body": "<p>oc8 contract &lt;b&gt;note&lt;/b&gt; &amp; more\nsecond line\n\nthird</p>",
+    "message_type": "comment",
+    "subject": false,
+    "is_internal": false,
+    "attachment_ids": []
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.partner",
+    "domain": [
+      [
+        "name",
+        "=like",
+        "oc8 contract 20260101-000000%"
+      ]
+    ],
+    "groupby": [
+      "category_id"
+    ]
+  },
+  "result": {
+    "groups": [
+      {
+        "category_id": [
+          910001,
+          "oc8 contract 20260101-000000 tag"
+        ],
+        "__extra_domain": [
+          [
+            "category_id",
+            "=",
+            910001
+          ]
+        ],
+        "__count": 1
+      },
+      {
+        "category_id": false,
+        "__extra_domain": [
+          [
+            "category_id",
+            "not any",
+            []
+          ]
+        ],
+        "__count": 2
+      }
+    ],
+    "model": "res.partner",
+    "groupby": [
+      "category_id"
+    ],
+    "aggregates": [
+      "__count"
+    ],
+    "has_more": false,
+    "next_hint": null
+  },
+  "is_error": false
+}

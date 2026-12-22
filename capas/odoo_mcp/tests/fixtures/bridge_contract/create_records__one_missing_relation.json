@@ -1,0 +1,18 @@
+{
+  "tool": "create_records",
+  "arguments": {
+    "model": "res.partner",
+    "records": [
+      {
+        "name": "oc8 contract 20260101-000000 bulk good"
+      },
+      {
+        "name": "oc8 contract 20260101-000000 bulk bad",
+        "parent_id": 999999999
+      }
+    ]
+  },
+  "result": "Error executing tool create_records: Odoo error: Record does not exist or has been deleted. (Record: res.partner(999999999,), User: 800001)",
+  "is_error": true,
+  "records_created": 0
+}

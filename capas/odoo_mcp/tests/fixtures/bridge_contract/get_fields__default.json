@@ -1,0 +1,204 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "res.country"
+  },
+  "result": {
+    "model": "res.country",
+    "fields": [
+      {
+        "name": "address_format",
+        "type": "text",
+        "string": "Layout in Reports",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "address_view_id",
+        "type": "many2one",
+        "string": "Input View",
+        "required": false,
+        "readonly": false,
+        "relation": "ir.ui.view",
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "code",
+        "type": "char",
+        "string": "Country Code",
+        "required": true,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "country_group_codes",
+        "type": "json",
+        "string": "Country Group Codes",
+        "required": false,
+        "readonly": true,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "country_group_ids",
+        "type": "many2many",
+        "string": "Country Groups",
+        "required": false,
+        "readonly": false,
+        "relation": "res.country.group",
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "currency_id",
+        "type": "many2one",
+        "string": "Currency",
+        "required": false,
+        "readonly": false,
+        "relation": "res.currency",
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "display_name",
+        "type": "char",
+        "string": "Display Name",
+        "required": false,
+        "readonly": true,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "id",
+        "type": "integer",
+        "string": "ID",
+        "required": false,
+        "readonly": true,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "image_url",
+        "type": "char",
+        "string": "Flag",
+        "required": false,
+        "readonly": true,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "is_mercado_pago_supported_country",
+        "type": "boolean",
+        "string": "Is Mercado Pago Supported Country",
+        "required": false,
+        "readonly": true,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "is_stripe_supported_country",
+        "type": "boolean",
+        "string": "Is Stripe Supported Country",
+        "required": false,
+        "readonly": true,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "name",
+        "type": "char",
+        "string": "Country Name",
+        "required": true,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "name_position",
+        "type": "selection",
+        "string": "Customer Name Position",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": [
+          [
+            "before",
+            "Before Address"
+          ],
+          [
+            "after",
+            "After Address"
+          ]
+        ],
+        "selection_more": null
+      },
+      {
+        "name": "phone_code",
+        "type": "integer",
+        "string": "Country Calling Code",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "state_ids",
+        "type": "one2many",
+        "string": "States",
+        "required": false,
+        "readonly": false,
+        "relation": "res.country.state",
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "state_required",
+        "type": "boolean",
+        "string": "State Required",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "vat_label",
+        "type": "char",
+        "string": "Vat Label",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "zip_required",
+        "type": "boolean",
+        "string": "Zip Required",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      }
+    ],
+    "total": 18,
+    "omitted": 4,
+    "note": "Showing 18 of 22 fields. Pass field_names=[...] for specific fields or [\"__all__\"] for the complete schema."
+  },
+  "is_error": false
+}

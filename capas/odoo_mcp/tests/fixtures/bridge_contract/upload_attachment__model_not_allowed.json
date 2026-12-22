@@ -1,0 +1,11 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "ir.ui.menu",
+    "record_id": 999999999,
+    "data": "b2M4",
+    "name": "oc8 contract 20260101-000000 model_not_allowed"
+  },
+  "result": "Error executing tool upload_attachment: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

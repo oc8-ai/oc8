@@ -1,0 +1,20 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      "|",
+      [
+        "code",
+        "=",
+        "DE"
+      ]
+    ],
+    "fields": [
+      "code"
+    ],
+    "limit": 1
+  },
+  "result": "Error executing tool search_records: Unbalanced domain: its '&'/'|'/'!' operators need 1 more condition(s)",
+  "is_error": true
+}

@@ -1,0 +1,27 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner.category",
+    "record_id": 910001
+  },
+  "result": {
+    "record": {
+      "id": 910001,
+      "display_name": "oc8 contract 20260101-000000 tag",
+      "name": "oc8 contract 20260101-000000 tag",
+      "active": true,
+      "parent_path": "910001/",
+      "color": 5,
+      "parent_id": false
+    },
+    "metadata": {
+      "fields_returned": 7,
+      "field_selection_method": "smart_defaults",
+      "total_fields_available": 13,
+      "note": "Limited fields returned for performance. Use fields=['__all__'] for all fields or get_fields for the available fields."
+    },
+    "related_summaries": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

@@ -1,0 +1,34 @@
+{
+  "tool": "create_records",
+  "arguments": {
+    "model": "res.partner",
+    "records": [
+      {
+        "name": "oc8 contract 20260101-000000 child 1",
+        "parent_id": 900001
+      },
+      {
+        "name": "oc8 contract 20260101-000000 child 2",
+        "parent_id": 900001
+      }
+    ]
+  },
+  "result": {
+    "success": true,
+    "created_count": 2,
+    "records": [
+      {
+        "id": 900003,
+        "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 1",
+        "url": "https://odoo.example.com/odoo/res.partner/900003"
+      },
+      {
+        "id": 900004,
+        "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 2",
+        "url": "https://odoo.example.com/odoo/res.partner/900004"
+      }
+    ],
+    "message": "Successfully created 2 res.partner record(s)"
+  },
+  "is_error": false
+}

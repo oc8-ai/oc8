@@ -1,0 +1,80 @@
+{
+  "tool": "list_resource_templates",
+  "arguments": {},
+  "result": {
+    "templates": [
+      {
+        "uri_template": "odoo://{model}/record/{record_id}",
+        "description": "Retrieve a specific record from an Odoo model by ID",
+        "parameters": {
+          "model": "Odoo model name (e.g., res.partner)",
+          "record_id": "Record ID (e.g., 10)"
+        },
+        "example": "odoo://res.partner/record/10",
+        "note": null
+      },
+      {
+        "uri_template": "odoo://{model}/search",
+        "description": "Search records with default settings (the first ODOO_MCP_DEFAULT_LIMIT records, 25 by default)",
+        "parameters": {
+          "model": "Odoo model name"
+        },
+        "example": "odoo://res.partner/search",
+        "note": "Query parameters are not supported. Use search_records tool for advanced queries."
+      },
+      {
+        "uri_template": "odoo://{model}/count",
+        "description": "Count all records in an Odoo model",
+        "parameters": {
+          "model": "Odoo model name"
+        },
+        "example": "odoo://res.partner/count",
+        "note": "Query parameters are not supported. Use search_records tool for filtered counts."
+      },
+      {
+        "uri_template": "odoo://{model}/fields",
+        "description": "Get field definitions and metadata for an Odoo model",
+        "parameters": {
+          "model": "Odoo model name"
+        },
+        "example": "odoo://res.partner/fields",
+        "note": null
+      },
+      {
+        "uri_template": "odoo://{model}/record/{record_id}/{field}",
+        "description": "Fetch a binary/image field from an Odoo record (e.g. an image or stored document) instead of inlining base64",
+        "parameters": {
+          "model": "Odoo model name (e.g., res.partner)",
+          "record_id": "Record ID (e.g., 10)",
+          "field": "Binary/image field name (e.g., image_128)"
+        },
+        "example": "odoo://res.partner/record/10/image_128",
+        "note": null
+      },
+      {
+        "uri_template": "odoo://attachment/{attachment_id}",
+        "description": "Fetch an ir.attachment by ID",
+        "parameters": {
+          "attachment_id": "ir.attachment record ID (e.g., 42)"
+        },
+        "example": "odoo://attachment/42",
+        "note": null
+      }
+    ],
+    "enabled_models": [
+      "account.account",
+      "account.return",
+      "account.return.type",
+      "account.analytic.account",
+      "knowledge.article.thread",
+      "account.asset",
+      "res.partner.bank",
+      "account.online.link",
+      "account.bank.statement",
+      "account.bank.statement.line"
+    ],
+    "total_models": 543,
+    "note": "Resource URIs do not support query parameters. Use tools (search_records, get_record) for advanced operations with filtering, pagination, and field selection."
+  },
+  "is_error": false
+}

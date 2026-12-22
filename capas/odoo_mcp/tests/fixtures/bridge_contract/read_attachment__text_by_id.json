@@ -1,0 +1,24 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "attachment_id": 920001
+  },
+  "result": {
+    "uri": "odoo://attachment/920001",
+    "name": "oc8 contract 20260101-000000 text",
+    "mimetype": "text/plain",
+    "size": 17,
+    "kind": "text",
+    "text": "oc8 contract text",
+    "truncated": false,
+    "download_url": "https://odoo.example.com/web/content/920001?download=true",
+    "note": null
+  },
+  "is_error": false,
+  "content": [
+    {
+      "text": "{\n  \"uri\": \"odoo://attachment/920001\",\n  \"name\": \"oc8 contract 20260101-000000 text\",\n  \"mimetype\": \"text/plain\",\n  \"size\": 17,\n  \"kind\": \"text\",\n  \"truncated\": false,\n  \"download_url\": \"https://odoo.example.com/web/content/920001?download=true\"\n}\n\noc8 contract text",
+      "type": "text"
+    }
+  ]
+}

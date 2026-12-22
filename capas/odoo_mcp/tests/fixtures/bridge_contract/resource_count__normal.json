@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://res.country/count"
+  },
+  "result": [
+    {
+      "mimeType": "text/plain",
+      "text": "============================================================\nCount Result: res.country\n============================================================\nSearch criteria: All records\n\nTotal count: 251 record(s)",
+      "uri": "odoo://res.country/count"
+    }
+  ],
+  "is_error": false
+}

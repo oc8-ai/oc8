@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://attachment/920001"
+  },
+  "result": [
+    {
+      "mimeType": "text/plain",
+      "text": "oc8 contract text",
+      "uri": "odoo://attachment/920001"
+    }
+  ],
+  "is_error": false
+}

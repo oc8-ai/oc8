@@ -1,0 +1,53 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "fields": [
+      "__all__"
+    ]
+  },
+  "result": {
+    "record": {
+      "id": 900001,
+      "name": "oc8 contract 20260101-000000",
+      "active": true,
+      "email": false,
+      "category_id": [
+        910001
+      ],
+      "child_ids": [
+        900003,
+        900004
+      ],
+      "image_1920": false
+    },
+    "metadata": {
+      "fields_returned": 230,
+      "field_selection_method": "all",
+      "total_fields_available": 231,
+      "note": "Credential-like field(s) withheld: ocn_token — request explicitly by name to include (use the 'fields' parameter)."
+    },
+    "related_summaries": {
+      "category_id": [
+        {
+          "id": 910001,
+          "display_name": "oc8 contract 20260101-000000 tag"
+        }
+      ],
+      "child_ids": [
+        {
+          "id": 900003,
+          "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 1"
+        },
+        {
+          "id": 900004,
+          "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 2"
+        }
+      ]
+    },
+    "skipped_fields": null
+  },
+  "is_error": false,
+  "normalised": "record and related_summaries cut to a few standard fields"
+}

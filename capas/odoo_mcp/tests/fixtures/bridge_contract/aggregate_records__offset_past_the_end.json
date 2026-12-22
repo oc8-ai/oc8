@@ -1,0 +1,34 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "in",
+        [
+          "AT",
+          "CH",
+          "DE"
+        ]
+      ]
+    ],
+    "groupby": [
+      "code"
+    ],
+    "offset": 50
+  },
+  "result": {
+    "groups": [],
+    "model": "res.country",
+    "groupby": [
+      "code"
+    ],
+    "aggregates": [
+      "__count"
+    ],
+    "has_more": false,
+    "next_hint": null
+  },
+  "is_error": false
+}

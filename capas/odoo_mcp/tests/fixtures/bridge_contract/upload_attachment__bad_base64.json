@@ -1,0 +1,11 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "data": "not base64!",
+    "name": "oc8 contract 20260101-000000 bad_base64"
+  },
+  "result": "Error executing tool upload_attachment: 'data' is not valid base64: Only base64 data is allowed",
+  "is_error": true
+}

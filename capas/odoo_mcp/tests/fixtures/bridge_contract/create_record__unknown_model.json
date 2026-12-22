@@ -1,0 +1,11 @@
+{
+  "tool": "create_record",
+  "arguments": {
+    "model": "x_oc8.no_such_model",
+    "values": {
+      "name": "oc8 contract 20260101-000000 refused"
+    }
+  },
+  "result": "Error executing tool create_record: Model 'x_oc8.no_such_model' not found in Odoo instance.",
+  "is_error": true
+}

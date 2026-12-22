@@ -1,0 +1,12 @@
+{
+  "tool": "update_record",
+  "arguments": {
+    "model": "account.account",
+    "record_id": 999999999,
+    "values": {
+      "name": "x"
+    }
+  },
+  "result": "Error executing tool update_record: Access denied: Operation 'write' not allowed on model 'account.account'",
+  "is_error": true
+}

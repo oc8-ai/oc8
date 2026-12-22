@@ -1,0 +1,9 @@
+{
+  "tool": "delete_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 999999999
+  },
+  "result": "Error executing tool delete_record: Access denied: Operation 'unlink' not allowed on model 'res.partner'",
+  "is_error": true
+}

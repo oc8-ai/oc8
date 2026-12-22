@@ -1,0 +1,22 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "updates": [
+      {
+        "id": 900003,
+        "values": {
+          "ref": "oc8 contract a"
+        }
+      },
+      {
+        "id": 900003,
+        "values": {
+          "ref": "oc8 contract b"
+        }
+      }
+    ]
+  },
+  "result": "Error executing tool update_records: Record 900003 appears more than once",
+  "is_error": true
+}

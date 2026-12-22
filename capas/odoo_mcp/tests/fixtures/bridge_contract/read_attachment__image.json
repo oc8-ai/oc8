@@ -1,0 +1,29 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "attachment_id": 920002
+  },
+  "result": {
+    "uri": "odoo://attachment/920002",
+    "name": "oc8 contract 20260101-000000 image",
+    "mimetype": "image/png",
+    "size": 69,
+    "kind": "image",
+    "text": null,
+    "truncated": false,
+    "download_url": "https://odoo.example.com/web/content/920002?download=true",
+    "note": null
+  },
+  "is_error": false,
+  "content": [
+    {
+      "text": "{\n  \"uri\": \"odoo://attachment/920002\",\n  \"name\": \"oc8 contract 20260101-000000 image\",\n  \"mimetype\": \"image/png\",\n  \"size\": 69,\n  \"kind\": \"image\",\n  \"truncated\": false,\n  \"download_url\": \"https://odoo.example.com/web/content/920002?download=true\"\n}",
+      "type": "text"
+    },
+    {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+      "mimeType": "image/png",
+      "type": "image"
+    }
+  ]
+}

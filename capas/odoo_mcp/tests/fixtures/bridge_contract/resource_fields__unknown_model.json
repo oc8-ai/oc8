@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://x_oc8.no_such_model/fields"
+  },
+  "result": {
+    "code": -32603,
+    "message": "Model 'x_oc8.no_such_model' not found in Odoo instance.",
+    "data": {
+      "uri": "odoo://x_oc8.no_such_model/fields"
+    }
+  },
+  "is_error": true
+}

@@ -1,0 +1,13 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "updates": [
+      {
+        "id": 900003
+      }
+    ]
+  },
+  "result": "Error executing tool update_records: Update 0: provide {\"id\": <record id>, \"values\": {...}}",
+  "is_error": true
+}

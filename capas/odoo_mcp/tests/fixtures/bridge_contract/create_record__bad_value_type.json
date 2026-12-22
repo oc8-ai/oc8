@@ -1,0 +1,12 @@
+{
+  "tool": "create_record",
+  "arguments": {
+    "model": "res.partner",
+    "values": {
+      "name": "oc8 contract 20260101-000000 refused",
+      "parent_id": "text"
+    }
+  },
+  "result": "Error executing tool create_record: Invalid value for values.parent_id: it links to res.partner and takes a record id or false, got 'text'. Find the id with search_records on res.partner first.",
+  "is_error": true
+}

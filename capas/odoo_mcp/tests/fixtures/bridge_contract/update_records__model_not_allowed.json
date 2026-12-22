@@ -1,0 +1,14 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "ir.ui.menu",
+    "record_ids": [
+      999999999
+    ],
+    "values": {
+      "name": "x"
+    }
+  },
+  "result": "Error executing tool update_records: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

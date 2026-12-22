@@ -1,0 +1,11 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "record_ids": [
+      900003
+    ]
+  },
+  "result": "Error executing tool update_records: Provide record_ids with values, or updates",
+  "is_error": true
+}

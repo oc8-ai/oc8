@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://res.partner/record/900001/image_1920"
+  },
+  "result": [
+    {
+      "blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+      "mimeType": "image/png",
+      "uri": "odoo://res.partner/record/900001/image_1920"
+    }
+  ],
+  "is_error": false
+}

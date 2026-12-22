@@ -1,0 +1,15 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "record_ids": [
+      999999999
+    ],
+    "values": {
+      "ref": "oc8 contract must not be written"
+    }
+  },
+  "result": "Error executing tool update_records: Too many records: 101 provided, maximum 100 per call",
+  "is_error": true,
+  "normalised": "101 different ids were sent"
+}

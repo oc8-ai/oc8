@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://res.country/search"
+  },
+  "result": [
+    {
+      "mimeType": "text/plain",
+      "text": "============================================================\nSearch Results: res.country\n============================================================\nPage 1 of 11\nShowing records 1-25 of 251\n\n[1] ID 3: Afghanistan\n\n[2] ID 15: Åland Islands\n\n[3] ID 6: Albania\n\n[4] ID 62: Algeria\n\n[5] ID 11: American Samoa\n\n[6] ID 1: Andorra\n\n[7] ID 8: Angola\n\n[8] ID 5: Anguilla\n\n[9] ID 9: Antarctica\n\n[10] ID 4: Antigua and Barbuda\n\n[11] ID 10: Argentina\n\n[12] ID 7: Armenia\n\n[13] ID 14: Aruba\n\n[14] ID 13: Australia\n\n[15] ID 12: Austria\n\n[16] ID 16: Azerbaijan\n\n[17] ID 32: Bahamas\n\n[18] ID 23: Bahrain\n\n[19] ID 19: Bangladesh\n\n[20] ID 18: Barbados\n\n[21] ID 36: Belarus\n\n[22] ID 20: Belgium\n\n[23] ID 37: Belize\n\n[24] ID 25: Benin\n\n[25] ID 27: Bermuda\n\n\nNavigation:\n→ Next page: use the search_records tool with offset=25, limit=25\n\nDataset Summary:\nTotal records: 251",
+      "uri": "odoo://res.country/search"
+    }
+  ],
+  "is_error": false
+}

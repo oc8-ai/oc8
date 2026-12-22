@@ -1,0 +1,26 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "=",
+        "ZZZ"
+      ]
+    ],
+    "fields": [
+      "code"
+    ]
+  },
+  "result": {
+    "records": [],
+    "total": 0,
+    "limit": 25,
+    "offset": 0,
+    "model": "res.country",
+    "note": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

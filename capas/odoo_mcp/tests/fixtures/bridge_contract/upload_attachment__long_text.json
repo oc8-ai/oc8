@@ -1,0 +1,19 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "data": "<100001 x 'x', base64>",
+    "name": "oc8 contract 20260101-000000 long_text",
+    "mimetype": "text/plain"
+  },
+  "result": {
+    "success": true,
+    "attachment_id": 920005,
+    "uri": "odoo://attachment/920005",
+    "name": "oc8 contract 20260101-000000 long_text",
+    "size": 100001,
+    "message": "Attached oc8 contract 20260101-000000 long_text to res.partner record 900001"
+  },
+  "is_error": false
+}

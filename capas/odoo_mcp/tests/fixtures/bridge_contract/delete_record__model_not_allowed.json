@@ -1,0 +1,9 @@
+{
+  "tool": "delete_record",
+  "arguments": {
+    "model": "ir.ui.menu",
+    "record_id": 999999999
+  },
+  "result": "Error executing tool delete_record: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

@@ -1,0 +1,8 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "attachment_id": 999999999
+  },
+  "result": "Error executing tool read_attachment: Attachment not found: 999999999",
+  "is_error": true
+}

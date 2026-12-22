@@ -1,0 +1,9 @@
+{
+  "tool": "list_record_attachments",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 999999999
+  },
+  "result": "Error executing tool list_record_attachments: Record not found: res.partner with ID 999999999",
+  "is_error": true
+}

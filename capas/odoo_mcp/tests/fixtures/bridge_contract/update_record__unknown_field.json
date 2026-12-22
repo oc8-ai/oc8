@@ -1,0 +1,12 @@
+{
+  "tool": "update_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "values": {
+      "no_such_field": 1
+    }
+  },
+  "result": "Error executing tool update_record: Invalid field 'no_such_field' on res.partner: it does not exist, or this user cannot see it",
+  "is_error": true
+}

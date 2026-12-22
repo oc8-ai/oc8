@@ -1,0 +1,70 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "in",
+        [
+          "AT",
+          "CH",
+          "DE"
+        ]
+      ]
+    ],
+    "groupby": [
+      "currency_id"
+    ],
+    "aggregates": [
+      "__count",
+      "phone_code:sum"
+    ],
+    "order": "phone_code:sum desc"
+  },
+  "result": {
+    "groups": [
+      {
+        "currency_id": [
+          125,
+          "EUR"
+        ],
+        "__extra_domain": [
+          [
+            "currency_id",
+            "=",
+            125
+          ]
+        ],
+        "__count": 2,
+        "phone_code:sum": 92
+      },
+      {
+        "currency_id": [
+          4,
+          "CHF"
+        ],
+        "__extra_domain": [
+          [
+            "currency_id",
+            "=",
+            4
+          ]
+        ],
+        "__count": 1,
+        "phone_code:sum": 41
+      }
+    ],
+    "model": "res.country",
+    "groupby": [
+      "currency_id"
+    ],
+    "aggregates": [
+      "__count",
+      "phone_code:sum"
+    ],
+    "has_more": false,
+    "next_hint": null
+  },
+  "is_error": false
+}
