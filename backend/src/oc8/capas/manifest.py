@@ -12,6 +12,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from oc8.authz.pdp import UsageLimit
+from oc8.data_rights.areas import Area
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
 
 logger = logging.getLogger(__name__)
@@ -755,6 +756,30 @@ class ToolPackConnection(BaseModel):
     #: label, and a label needing one falls back rather than printing the raw
     #: vendor identifier at a user.
     model_labels: dict[str, str] = {}
+    #: Which data area (`oc8.data_rights.areas.Area`) the records of an entity
+    #: belong to, keyed by the value `focus_spec` resolves for a call. Empty:
+    #: the whole system is the one area "all". Otherwise an entity not listed
+    #: here cannot be placed, and a call on it is blocked.
+    data_areas: dict[str, Area] = {}
+    #: Tools that return no records, so they touch no area.
+    metadata_tools: list[str] = []
+    #: Arguments that may hold field paths (filters, field lists, sorting). With
+    #: `data_areas`, a path leading to another entity in one of them cannot be
+    #: placed, so a mapping pack must list every such argument.
+    path_arguments: list[str] = []
+
+    @property
+    def served_tools(self) -> set[str]:
+        """The tool names `scopes` lists, classified or flat."""
+        if not isinstance(self.scopes, dict):
+            return set(self.scopes)
+        return {
+            name
+            for names in self.scopes.values()
+            if isinstance(names, list)
+            for name in names
+            if isinstance(name, str)
+        }
 
     @property
     def conversation_tools(self) -> dict[str, ConversationToolSpec]:
@@ -775,17 +800,7 @@ class ToolPackConnection(BaseModel):
             return self
         if not isinstance(raw, Mapping):
             raise ValueError(f"connection '{self.key}' conversation_tools must be a table of tools")
-        if isinstance(self.scopes, dict):
-            served = {
-                name
-                for names in self.scopes.values()
-                if isinstance(names, list)
-                for name in names
-                if isinstance(name, str)
-            }
-        else:
-            served = {name for name in self.scopes if isinstance(name, str)}
-        unknown = sorted(str(tool) for tool in raw if tool not in served)
+        unknown = sorted(str(tool) for tool in raw if tool not in self.served_tools)
         if unknown:
             raise ValueError(
                 f"connection '{self.key}' declares conversation_tools for tool(s) it does "

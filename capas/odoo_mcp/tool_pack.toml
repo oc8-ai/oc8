@@ -14,6 +14,12 @@ server_url = ""
 # design, Task 2).
 credential_type = "odoo_login"
 
+# Data rights (`data_areas` below): tools that return no records, and the
+# arguments of this bridge's read tools that can name a field path into another
+# model ("partner_id.invoice_ids.amount_total").
+metadata_tools = ["list_models", "list_resource_templates"]
+path_arguments = ["domain", "fields", "order", "groupby", "aggregates"]
+
 # env var name -> the credential_type's own field key (odoo_login.toml: url,
 # database, username, password). Without this a login created from that
 # credential lands in config.env/secret_env keyed "url"/"database"/... --
@@ -38,6 +44,26 @@ ODOO_DB = "database"
 ODOO_USER = "username"
 ODOO_PASSWORD = "password"
 ODOO_API_KEY = "password"
+
+# Which data area a model's records belong to. A model not listed here cannot
+# be placed and is blocked, on purpose for mail.message (a message can belong to
+# any record), res.users and everything else.
+[connections.data_areas]
+"res.partner" = "contacts"
+"crm.lead" = "sales"
+"crm.stage" = "sales"
+"crm.team" = "sales"
+"sale.order" = "sales"
+"sale.order.line" = "sales"
+"account.move" = "accounting"
+"account.move.line" = "accounting"
+"account.payment" = "accounting"
+"helpdesk.ticket" = "support"
+"helpdesk.stage" = "support"
+"helpdesk.team" = "support"
+"project.project" = "projects"
+"project.task" = "projects"
+"project.task.type" = "projects"
 
 # Right classification for the bridge's tools (drives the frame check): reads vs.
 # modifies. Modifies are the value-gated actions, so a department frame can
