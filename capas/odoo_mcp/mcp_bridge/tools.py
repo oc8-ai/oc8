@@ -378,7 +378,8 @@ TOOLS = (
     BridgeTool(
         "update_record",
         writes.update_record,
-        "Change one record. Fields you leave out stay as they are; false empties one. "
+        "Change one record. Fields you leave out stay as they are; false empties one, [[5]] a "
+        "list of records. "
         f"{_VALUES} {_UNKNOWN}",
         _object(
             {"model": _TEXT, "record_id": _NUMBER, "values": _ROW, "context": _CONTEXT},

@@ -660,8 +660,6 @@ COMMANDS: dict[str, tuple[Any, set[str], set[str]]] = {
     "clear, short": ([[5]], {"write", "unlink"}, set()),
     "replace": ([[6, 0, [3]]], {"write", "unlink"}, set()),
     "replace by nothing": ([[6, 0, []]], {"write", "unlink"}, set()),
-    "false": (False, {"write", "unlink"}, set()),
-    "null": (None, {"write", "unlink"}, set()),
     "ids": ([3, 4], {"write", "unlink"}, set()),
     "no command": ([], set(), set()),
     "hidden behind others": ([NEW, CHANGE, [2, 3]], {"create", "write", "unlink"}, ALL - {"read"}),
@@ -699,6 +697,34 @@ async def test_a_command_needs_the_right_for_what_it_does(
             await getattr(writes, tool)(odoo, ORDER, **arguments)
             ((_, _, (_, sent), _),) = odoo.changes
             assert sent == {field: value}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [False, None])
+@pytest.mark.parametrize("nested", [False, True])
+async def test_a_list_of_records_is_emptied_by_the_command_only(
+    odoo: FakeBackend, empty: Any, nested: bool
+) -> None:
+    """Whoever checks the call from outside sees that [[5]] deletes. `false`
+    looks like any empty value there, so it is refused with every right."""
+    odoo.access |= {LINE: ALL, SUB: ALL, TAG: ALL}
+
+    def values(value: Any) -> dict[str, Any]:
+        return {"order_line": [[1, 3, {"sub_ids": value}]]} if nested else {"order_line": value}
+
+    for send in _ways(odoo, ORDER)[2:]:
+        odoo.changes.clear()
+        with pytest.raises(OdooRefused, match=r"(order_line|sub_ids): .*Pass \[\[5\]\] to empty"):
+            await send(values(empty))
+        assert odoo.changes == []
+        await send(values([[5]]))
+        ((_, _, (_, sent), _),) = odoo.changes
+        assert sent == values([[5]])
+        # Links in a table of their own: no record is deleted with them.
+        odoo.changes.clear()
+        await send({"tag_ids": empty})
+        ((_, _, (_, sent), _),) = odoo.changes
+        assert sent == {"tag_ids": empty}
 
 
 @pytest.mark.asyncio
@@ -745,9 +771,9 @@ ONE_ORDER = {"name": "x"}
     "values",
     [
         {"order_line": [[1, 3, {"sub_ids": [[2, 4]]}]]},
-        {"order_line": [[1, 3, {"sub_ids": False}]]},
+        {"order_line": [[1, 3, {"sub_ids": [[5]]}]]},
         {"order_line": [[0, 0, {"sub_ids": [[2, 4]]}]]},
-        {"order_line": [[0, 0, {"sub_ids": [[1, 4, {"sub_ids": False}]]}]]},
+        {"order_line": [[0, 0, {"sub_ids": [[1, 4, {"sub_ids": [[5]]}]]}]]},
         {"order_line": [NEW, [0, 0, {"sub_ids": [[0, 0, {"sub_ids": [[3, 4]]}]]}]]},
     ],
 )
@@ -770,6 +796,9 @@ async def test_an_empty_list_deletes_only_where_records_can_already_be(odoo: Fak
     await writes.update_record(odoo, ORDER, 900001, {"order_line": [[0, 0, {"sub_ids": False}]]})
     assert len(odoo.changes) == 1
     with pytest.raises(OdooAccessDenied, match=r"would change or delete x\.sub records"):
+        await writes.create_record(odoo, ORDER, {"order_line": [[1, 3, {"sub_ids": [[5]]}]]})
+    odoo.access[SUB] = ALL
+    with pytest.raises(OdooRefused, match=r"Pass \[\[5\]\] to empty"):
         await writes.create_record(odoo, ORDER, {"order_line": [[1, 3, {"sub_ids": False}]]})
     assert len(odoo.changes) == 1
 
@@ -1252,16 +1281,25 @@ def _with_templates(odoo: FakeBackend, **filled: Any) -> None:
     )
 
 
+async def _refused_when_named(odoo: FakeBackend, name: str, value: Any) -> None:
+    """With every right: the list may have entries, and they would be lost
+    without a command that says so."""
+    before = odoo.access[LINE]
+    odoo.access[LINE] = ALL
+    for create in NAMED.values():
+        with pytest.raises(OdooRefused, match=rf"{name}: .*update_record on product\.template"):
+            await create(odoo, {name: value})
+        assert odoo.changes == []
+    odoo.access[LINE] = before
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", CLEARING, ids=repr)
 async def test_emptying_a_delegated_list_matters_when_the_parent_is_named(
     odoo: FakeBackend, value: Any
 ) -> None:
     _with_templates(odoo)
-    for create in NAMED.values():
-        with pytest.raises(OdooAccessDenied, match=r"line_ids would change or delete"):
-            await create(odoo, {"line_ids": value})
-        assert odoo.changes == []
+    await _refused_when_named(odoo, "line_ids", value)
     for create in NOT_NAMED.values():
         odoo.changes.clear()
         await create(odoo, {"line_ids": value})
@@ -1271,7 +1309,10 @@ async def test_emptying_a_delegated_list_matters_when_the_parent_is_named(
 @pytest.mark.asyncio
 async def test_other_commands_of_a_delegated_list_need_what_they_do(odoo: FakeBackend) -> None:
     _with_templates(odoo)
-    for create in (*NAMED.values(), *NOT_NAMED.values()):
+    for value in ([NEW], [CHANGE], [[4, 3]], [[2, 3]]):
+        for name in ("line_ids", "renamed_ids", "far_ids"):
+            await _refused_when_named(odoo, name, value)
+    for create in NOT_NAMED.values():
         odoo.changes.clear()
         await create(odoo, {"line_ids": [NEW, CHANGE, [4, 3]]})
         assert len(odoo.changes) == 1
@@ -1293,8 +1334,9 @@ async def test_a_field_that_only_looks_delegated_is_not(
 ) -> None:
     """A required link and the same name also fit an ordinary related field."""
     _with_templates(odoo)
+    text = "update_record on" if named else "line_ids would change or delete"
     for value in [*CLEARING, [NEW], [CHANGE], [[4, 3]]]:
-        with pytest.raises(OdooAccessDenied, match="line_ids would change or delete"):
+        with pytest.raises(OdooRefused, match=text):
             await writes.create_record(odoo, LOOKALIKE, {**named, "line_ids": value})
     with pytest.raises(OdooRefused, match="Odoo sets it itself"):
         await writes.create_record(odoo, LOOKALIKE, {**named, "code": "x"})
@@ -1303,7 +1345,8 @@ async def test_a_field_that_only_looks_delegated_is_not(
             await writes.create_record(odoo, LOOKALIKE, {"props": {"note": "x"}})
     assert odoo.changes == []
     odoo.access[LINE] = ALL
-    await writes.create_record(odoo, LOOKALIKE, {**named, "line_ids": [NEW]})
+    if not named:
+        await writes.create_record(odoo, LOOKALIKE, {"line_ids": [NEW]})
 
 
 @pytest.mark.asyncio
@@ -1368,7 +1411,7 @@ async def test_a_parent_whose_values_cannot_be_read_stops_the_create(odoo: FakeB
     # Whose list this is, and by which link, is not told for a related one.
     with pytest.raises(OdooRefused, match=r"cannot be told which product\.template"):
         await writes.update_record(odoo, VARIANT, 900001, {"variant_ids": [[0, 0, note]]})
-    with pytest.raises(OdooAccessDenied, match="line_ids would change or delete"):
+    with pytest.raises(OdooRefused, match=r"line_ids: .*update_record on product\.template"):
         nested = {"variant_ids": [[0, 0, {"line_ids": []}]]}
         await writes.update_record(odoo, VARIANT, 900001, nested)
     for answer in (OdooUnreachable(), [{"id": 1}]):
@@ -1562,13 +1605,14 @@ async def test_an_empty_list_on_a_new_variant_empties_the_one_of_its_template(
 ) -> None:
     new = _ways(odoo, VARIANT)[:2]
     values = {"product_tmpl_id": 1, "line_ids": empty}
-    await _refused_everywhere(odoo, new, values, r"line_ids would change or delete sale\.order")
+    text = r"line_ids: .*update_record on product\.template"
+    await _refused_everywhere(odoo, new, values, text)
     nested = [[0, 0, {"line_ids": empty}]]
     FIELDS_WITH_VARIANTS = {**FIELDS[ORDER], "variant_ids": f("one2many", VARIANT)}
     odoo.answers["fields_get"] = lambda model, args, kwargs: (
         FIELDS_WITH_VARIANTS if model == ORDER else FIELDS[model]
     )
-    with pytest.raises(OdooAccessDenied, match="line_ids would change or delete"):
+    with pytest.raises(OdooRefused, match=text):
         await writes.update_record(odoo, ORDER, 900001, {"variant_ids": nested})
     assert odoo.changes == []
     # A list of the variant itself, and links that are only links, are as before.

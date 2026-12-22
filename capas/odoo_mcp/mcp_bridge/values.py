@@ -13,12 +13,17 @@ links only, but in a one2many the records taken out are deleted when they
 cannot exist without their parent, as order lines cannot. `fields_get` does
 not say whether that is so, hence all three need the right to delete.
 
+Odoo also reads `false` and null as 5. In a one2many of a record that exists
+they are refused: guardrails outside this bridge see the values only, not
+which field is a list, and must be able to tell that the call deletes.
+
 On a create, Odoo turns the commands of a related one2many into a list that
-replaces the one of the other record, so there every value can delete. Only
-commands of a delegated field are passed on as they are. That other record is
-new as well unless the values, or the list the new record is created in, name
-an existing one; then its list and its properties can be lost like those of
-any record that is changed.
+replaces the one of the other record, so there every value can delete, and
+none says so. Such a list is refused when the values, or the list the new
+record is created in, name an existing record; whether that one has entries is
+not looked up. Commands of a delegated field are passed on as they are when
+its record is created along. Properties of a named record can be lost like
+those of any record that is changed.
 
 Not checked: a delegated or related field writes to another record. `email`
 of `res.users` is stored at the contact, most fields of `product.product` at
@@ -278,13 +283,20 @@ class _Check:
             if nothing_yet and is_one2many and is_related:
                 # The list of a record that may exist already, as that of the
                 # template of a new variant.
-                nothing_yet = _behind(model, name, defs, change) == []
-                if not _is_delegated(model, name, defs) or not (value or nothing_yet):
+                _check_no_list_replaced(name, defs, change, place)
+                nothing_yet = _is_delegated(model, name, defs)
+                if not nothing_yet:
                     await _check_allowed(self._backend, relation, _CHANGE_OR_DELETE, place)
             if nothing_yet and (value is None or value is False):
                 return value  # there is nothing yet that it could empty
             if is_one2many and not nothing_yet and _empties(value, relation, place):
                 await self._check_may_be_emptied(model, relation, defs[name], place)
+            if change.ids and is_one2many and (value is None or value is False):
+                # After the checks: [[5]] is only asked for where it is allowed.
+                raise OdooRefused(
+                    f"Invalid value for {place}: it is a list of {relation} records, which may be "
+                    "deleted with it. Pass [[5]] to empty it, or leave the field out to keep it"
+                )
             inner = Change({}, place)
             if is_one2many:
                 inverse = defs[name].get("relation_field") or None
@@ -623,6 +635,20 @@ def _is_filled(value: Any) -> bool:
 def _is_delegated(model: str, name: str, defs: Definitions) -> bool:
     path = related_path(defs[name])
     return len(path) == 2 and path[1] == name and (model, path[0]) in _DELEGATING
+
+
+def _check_no_list_replaced(name: str, defs: Definitions, change: Change, place: str) -> None:
+    """Raise if a related list of a new record is, or can be, that of a record
+    that exists."""
+    link = related_path(defs[name])[0]
+    if change.linked_by(link) == []:
+        return
+    owner = str(defs.get(link, {}).get("relation") or "")
+    raise OdooRefused(
+        f"Invalid value for {place}: this list belongs to the existing {owner} record in '{link}', "
+        f"and creating a record with it could replace the entries it has. Leave '{name}' out, "
+        f"then change the list with update_record on {owner}"
+    )
 
 
 def _behind(model: str, name: str, defs: Definitions, change: Change) -> list[int] | None:
