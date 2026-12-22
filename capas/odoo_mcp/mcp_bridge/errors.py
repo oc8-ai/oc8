@@ -15,6 +15,9 @@ if TYPE_CHECKING:
     from mcp_bridge.config import BridgeConfig
 
 _MAX_REFUSAL_CHARS = 1000
+#: How much of a refusal is looked at. The patterns run on the event loop, so
+#: their input is bounded and each of them takes linear time.
+_MAX_INPUT_CHARS = 8000
 _HIDDEN = "[hidden]"
 
 _MODULE_PREFIX = re.compile(r"^\s*Internal Server Error in \w+:\s*")
@@ -24,7 +27,7 @@ _RAISED = re.compile(r"^(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?::[ \t]*|$)", re.MULTIL
 #: "Sorry, Jane Doe (id=7) doesn't have 'write' access to:"
 _SORRY = re.compile(r"\bSorry, [^\n]{1,200}? \(id=\d+\)")
 #: "(Record: res.partner(5,), User: 7)"
-_USER_ID = re.compile(r",?\s*\b(?:user|uid|user id)\s*[:=]\s*\d+\b", re.IGNORECASE)
+_USER_ID = re.compile(r"\b(?:user|uid|user id)\s*[:=]\s*\d+\b", re.IGNORECASE)
 
 
 class OdooError(RuntimeError):
@@ -83,7 +86,9 @@ class WriteOutcomeUnknown(OdooError):
 def readable(text: str, config: BridgeConfig, uid: int | None = None) -> str:
     """Odoo's reason for a refusal, without the parts that are nobody's
     business: tracebacks, the user's id, the address, database and login."""
-    text = _without_traceback(_MODULE_PREFIX.sub("", text))
+    text = _without_traceback(_MODULE_PREFIX.sub("", text)).strip()
+    cut = len(text) > _MAX_INPUT_CHARS
+    text = text[:_MAX_INPUT_CHARS]
     for secret in (config.api_key, config.password):
         if secret:
             text = text.replace(secret, _HIDDEN)
@@ -98,14 +103,30 @@ def readable(text: str, config: BridgeConfig, uid: int | None = None) -> str:
     if config.login:
         text = re.sub(rf"(?<!\w){re.escape(config.login)}(?!\w)", _HIDDEN, text, flags=re.I)
     text = re.sub(rf"(?<!\w){re.escape(config.database)}(?!\w)", _HIDDEN, text)
-    text = _USER_ID.sub("", _SORRY.sub("Sorry, this login", text))
+    if cut:
+        # The cut may have left the first part of one of these at the end.
+        hidden = (config.api_key, config.password, config.login, config.database, config.url)
+        text = text[: -max(map(len, hidden))]
+    text = _drop(_USER_ID, _SORRY.sub("Sorry, this login", text))
     if uid is not None:
-        text = re.sub(rf"\s*\((?:id|uid)\s*[=:]\s*{uid}\)", "", text)
+        text = _drop(re.compile(rf"\((?:id|uid)\s*[=:]\s*{uid}\)"), text)
         text = re.sub(rf"\bres\.users\({uid},?\)", "res.users", text)
     text = text.strip()
     if len(text) > _MAX_REFUSAL_CHARS:
         text = text[:_MAX_REFUSAL_CHARS].rstrip() + "…"
     return text
+
+
+def _drop(pattern: re.Pattern[str], text: str) -> str:
+    """Remove every match and the comma and blanks before it. A pattern that
+    starts with `\\s*` would do the same in quadratic time."""
+    parts = []
+    end = 0
+    for match in pattern.finditer(text):
+        parts.append(text[end : match.start()].rstrip().removesuffix(","))
+        end = match.end()
+    parts.append(text[end:])
+    return "".join(parts)
 
 
 def _without_traceback(text: str) -> str:

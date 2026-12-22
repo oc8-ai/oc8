@@ -11,9 +11,12 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import gzip
+import ipaddress
 import json
 import logging
+import os
 import random
+import ssl
 import sys
 import time
 import xmlrpc.client
@@ -27,6 +30,10 @@ from typing import Any
 import httpcore._async.http11 as httpcore_http11
 import pytest
 import pytest_asyncio
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,6 +94,10 @@ class Drop(Exception):
     """Close the connection without an answer."""
 
 
+class CorruptTls(Exception):
+    """Answer with a TLS record that does not decrypt."""
+
+
 def ok(data: Any) -> Reply:
     return Reply(body=json.dumps({"success": True, "data": data, "meta": {}}).encode())
 
@@ -133,6 +144,7 @@ class FakeOdoo:
                 "operations": {"read": True, "create": True, "write": True, "unlink": False},
             }
         )
+        self.tls: ssl.SSLContext | None = None
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
 
@@ -146,7 +158,8 @@ class FakeOdoo:
     @property
     def url(self) -> str:
         assert self._server is not None
-        return f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+        scheme = "https" if self.tls else "http"
+        return f"{scheme}://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
 
     def _known(self, request: Request) -> bool:
         cookie = request.headers.get("cookie", "")
@@ -182,7 +195,7 @@ class FakeOdoo:
         )
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, ssl=self.tls)
 
     async def stop(self) -> None:
         assert self._server is not None
@@ -218,6 +231,9 @@ class FakeOdoo:
                     + reply.body
                 )
                 await writer.drain()
+        except CorruptTls:
+            os.write(writer.get_extra_info("socket").fileno(), b"\x17\x03\x03\x00\x20" + bytes(32))
+            await asyncio.sleep(0.1)
         except (Drop, asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
@@ -550,6 +566,86 @@ async def test_a_silent_odoo_ends_the_call(
     assert odoo.executed == 3
 
 
+def _certificate(folder: Path) -> tuple[Path, Path]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fake odoo")])
+    today = dt.datetime.now(dt.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(today - dt.timedelta(days=1))
+        .not_valid_after(today + dt.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_file, key_file = folder / "cert.pem", folder / "key.pem"
+    cert_file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return cert_file, key_file
+
+
+@pytest.mark.asyncio
+async def test_a_broken_tls_answer_leaves_a_write_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cert_file, key_file = _certificate(tmp_path)
+    odoo = FakeOdoo()
+    odoo.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    odoo.tls.load_cert_chain(cert_file, key_file)
+    await odoo.start()
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert_file))
+    backend = module_backend.ModuleBackend(_config(odoo.url))
+
+    def corrupt(_: Request) -> Reply:
+        raise CorruptTls
+
+    try:
+        assert await _write(backend) is True
+        odoo.execute = corrupt
+        with pytest.raises(WriteOutcomeUnknown) as caught:
+            await _write(backend)
+        assert caught.value.__context__ is None
+        assert odoo.executed == 2
+        with pytest.raises(OdooUnreachable):
+            await _read(backend)
+    finally:
+        await backend.aclose()
+        await odoo.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [False, True])
+async def test_nothing_unexpected_escapes_raw(
+    odoo: FakeOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch, sent: bool
+) -> None:
+    await _read(backend)
+    exchange = backend._exchange
+
+    async def broken(*args: Any) -> Any:
+        if sent:
+            await exchange(*args)
+        raise RuntimeError(odoo.url)
+
+    monkeypatch.setattr(backend, "_exchange", broken)
+    with pytest.raises(WriteOutcomeUnknown if sent else OdooUnreachable) as caught:
+        await _write(backend)
+    assert caught.value.__context__ is None
+    with pytest.raises(OdooUnreachable):
+        await _read(backend)
+
+
 @pytest.mark.asyncio
 async def test_cancelling_a_call_frees_its_slot(odoo: FakeOdoo, backend: Any) -> None:
     await _read(backend)
@@ -773,13 +869,45 @@ async def test_a_fault_is_a_refusal_the_agent_can_read(
         assert str(caught.value) == message
 
 
+def _too_deep() -> Any:
+    value: Any = []
+    for _ in range(5000):
+        value = [value]
+    return value
+
+
+def _in_itself(value: Any) -> Any:
+    value.append(value) if isinstance(value, list) else value.update(me=value)
+    return value
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        object(),
+        2**31,
+        {1: "x"},
+        _in_itself([]),
+        _in_itself({}),
+        "\ud800",
+        _too_deep(),
+    ],
+    ids=["none", "object", "int", "key", "list in itself", "dict in itself", "surrogate", "deep"],
+)
 async def test_a_write_whose_result_odoo_could_not_send_may_have_happened(
-    odoo: FakeOdoo, backend: Any
+    odoo: FakeOdoo, backend: Any, result: Any
 ) -> None:
-    odoo.execute = lambda r: fault(500, "cannot marshal None unless allow_none is enabled")
+    """The text comes from the real encoder, so a new wording shows up here."""
+    with pytest.raises((TypeError, OverflowError, UnicodeEncodeError, RecursionError)) as raised:
+        xmlrpc.client.dumps((result,), methodresponse=True).encode()
+    text = f"Internal Server Error in MCPObjectController: {raised.value}"
+    odoo.execute = lambda r: fault(500, text)
     with pytest.raises(WriteOutcomeUnknown):
         await _write(backend)
+    with pytest.raises(OdooRefused):
+        await _read(backend)
 
 
 def test_readable_strips_what_the_agent_must_not_see() -> None:
@@ -806,6 +934,58 @@ def test_readable_keeps_the_reason_of_a_traceback_only() -> None:
     assert readable(f"Bad value\n\n{trace}", settings) == "Bad value"
     assert readable("Traceback (most recent call last): cut", settings) == ""
     assert len(readable("x" * 5000, settings)) < 1100
+
+
+def test_readable_leaves_no_half_secret_where_a_long_text_is_cut() -> None:
+    settings = _config("https://odoo.acme.test")
+    for start in range(7_950, 8_001, 5):
+        path = "https://odoo.acme.test/"
+        text = f"No {path.ljust(start - 4, 'p')} {KEY} {'x' * 9000}"
+        assert KEY[:5] not in readable(text, settings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        " " * 60_000 + "x",
+        "a" + "\t" * 60_000 + "x",
+        ", " * 30_000,
+        "user " * 12_000,
+        "user" + " " * 60_000 + "x",
+        "(id" + " " * 60_000 + "x",
+        "Sorry, " * 9_000,
+        "a." * 30_000 + "!",
+        "Traceback (most recent call last)\n" + "a." * 30_000 + "!",
+        "Traceback (most recent call last)\n" * 2_000,
+        "https://" * 8_000,
+        "127.0.0.1:" + "1" * 60_000 + "x",
+    ],
+    ids=lambda text: text.strip()[:12],
+)
+async def test_a_huge_refusal_does_not_stall_the_other_calls(
+    odoo: FakeOdoo, backend: Any, text: str
+) -> None:
+    """Quadratic matching took over 10 s for texts of this size."""
+    odoo.execute = lambda r: fault(500, text)
+    started = time.monotonic()
+    with pytest.raises(OdooRefused) as caught:
+        await _read(backend)
+    assert time.monotonic() - started < 2
+    assert len(str(caught.value)) < 1100
+
+
+def test_an_answer_shows_neither_cookie_nor_body() -> None:
+    answer = module_backend._Answer(
+        status=200,
+        body=b"private",
+        location="https://odoo.acme.test/web",
+        retry_after="",
+        cookies={"session_id": "s3cr3t"},
+    )
+    shown = repr(answer)
+    assert "200" in shown
+    assert all(part not in shown for part in ("private", "s3cr3t", "session_id", "acme"))
 
 
 @pytest.mark.asyncio
@@ -1058,6 +1238,100 @@ async def test_a_wrong_secret_is_not_hammered(
     now += 61
     odoo.key = KEY
     assert await _read(backend) is True
+
+
+def _checks_the_secret(odoo: FakeOdoo, known: Callable[[], str]) -> Handler:
+    def handler(request: Request) -> Reply:
+        if request.rpc[2] != known():
+            return fault(500, "Internal Server Error in MCPObjectController: Access Denied")
+        return rpc(True)
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_key_is_not_hammered(
+    odoo: FakeOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr(module_backend, "_now", lambda: now)
+    odoo.execute = _checks_the_secret(odoo, lambda: odoo.key)
+    await _write(backend)
+    odoo.key = "another"
+    asked = len(odoo.requests)
+    for call in (_write, _read) * 10:
+        with pytest.raises(OdooAccessDenied, match="refused the login"):
+            await call(backend)
+    with pytest.raises(OdooAccessDenied, match="refused the login"):
+        await backend.models()
+    assert len(odoo.requests) == asked + 1
+    now += 61
+    odoo.key = KEY
+    assert await _write(backend) is True
+
+
+@pytest.mark.asyncio
+async def test_a_changed_password_is_not_hammered(odoo: FakeOdoo, password_backend: Any) -> None:
+    odoo.execute = _checks_the_secret(odoo, lambda: odoo.password)
+    await _read(password_backend)
+    odoo.password = "changed"
+    asked = len(odoo.requests)
+    for _ in range(20):
+        with pytest.raises(OdooAccessDenied, match="refused the login"):
+            await _read(password_backend)
+    assert len(odoo.requests) == asked + 1
+
+
+@pytest.mark.asyncio
+async def test_calls_waiting_for_a_slot_do_not_send_a_refused_login(
+    odoo: FakeOdoo, backend: Any
+) -> None:
+    await _read(backend)
+    odoo.key = "another"
+    odoo.execute = _checks_the_secret(odoo, lambda: odoo.key)
+    before = odoo.executed
+    results = await asyncio.gather(*(_read(backend) for _ in range(40)), return_exceptions=True)
+    assert all(isinstance(r, OdooAccessDenied) for r in results)
+    assert odoo.executed - before <= module_backend.MAX_REQUESTS
+
+
+@pytest.mark.asyncio
+async def test_a_rest_401_for_a_key_ends_the_login(odoo: FakeOdoo, backend: Any) -> None:
+    await backend.models()
+    odoo.key = "another"
+    asked = len(odoo.requests)
+    for _ in range(20):
+        with pytest.raises(OdooAccessDenied, match="refused the login"):
+            await backend.models()
+        with pytest.raises(OdooAccessDenied, match="refused the login"):
+            await backend.check_access("res.partner", "read")
+    assert len(odoo.requests) == asked + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        (403, "Access denied by MCP for model 'ir.ui.menu' method 'read'."),
+        (
+            500,
+            "Internal Server Error in MCPObjectController: Sorry, Jane Doe (id=7) doesn't have "
+            "'write' access to:\n- Contact (res.partner)",
+        ),
+        (500, "Internal Server Error in MCPObjectController: Access Denied by record rules"),
+    ],
+)
+async def test_a_missing_right_does_not_end_the_login(
+    odoo: FakeOdoo, backend: Any, code: int, text: str
+) -> None:
+    odoo.execute = lambda r: fault(code, text)
+    for call in (_read, _write):
+        with pytest.raises(OdooRefused) as caught:
+            await call(backend)
+        assert "refused the login" not in str(caught.value)
+    odoo.execute = lambda r: rpc(True)
+    assert await _read(backend) is True
+    assert odoo.count("/mcp/auth/validate") == 1
 
 
 # ---- settings ----------------------------------------------------------------

@@ -28,8 +28,9 @@ import re
 import time
 import xmlrpc.client
 import zlib
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Literal, Protocol, TypeGuard
 from urllib.parse import urlsplit
@@ -75,8 +76,12 @@ _METHOD_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
 _HEADER_SAFE = re.compile(r"[\x21-\x7e]+")
 #: Characters XML 1.0 cannot carry, not even escaped.
 _NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
-#: Raised by Odoo's XML-RPC layer after the method itself has already run.
-_ANSWER_NOT_SENDABLE = "cannot marshal"
+#: Python's XML-RPC encoder, which Odoo runs on the result: the method itself
+#: is done by then, so a write may well have been carried out.
+_ANSWER_NOT_SENDABLE = re.compile(
+    r"cannot marshal |int exceeds XML-RPC limits|dictionary key must be string"
+    r"|maximum recursion depth exceeded|surrogates not allowed"
+)
 
 _MODULE_MISSING = (
     'The "MCP Server" module does not answer in this Odoo. Install it in Odoo, or '
@@ -155,10 +160,10 @@ class _TooLarge(_Unusable):
 @dataclass(frozen=True, slots=True)
 class _Answer:
     status: int
-    body: bytes
-    location: str
+    body: bytes = field(repr=False)
+    location: str = field(repr=False)
     retry_after: str
-    cookies: dict[str, str]
+    cookies: dict[str, str] = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -247,7 +252,7 @@ class ModuleBackend:
             raise OdooRefused("This is not a valid Odoo method name.")
         login = await self._logged_in()
         params = (self._config.database, login.uid, login.secret, model, method, args, kwargs)
-        return await self._xmlrpc(_OBJECT, "execute_kw", params, write=write, uid=login.uid)
+        return await self._xmlrpc(_OBJECT, "execute_kw", params, write=write, login=login)
 
     async def check_access(self, model: str, operation: Operation) -> None:
         _check_model_name(model)
@@ -336,13 +341,22 @@ class ModuleBackend:
         self._login = login
         return login
 
+    def _refuse(self, login: _Login) -> None:
+        """Odoo no longer takes this login: a revoked key, a changed password.
+        Forget it and hold back, unless someone has already logged in anew."""
+        if self._login is login:
+            self._login = None
+            self._login_refused_until = _now() + REFUSED_LOGIN_SECONDS
+            self._login_refusal = _LOGIN_REFUSED
+
     async def _key_login(self) -> _Login | None:
         """None when the secret is not an API key."""
         key = self._config.api_key
         if not _HEADER_SAFE.fullmatch(key):
             return None
         headers = {"X-API-Key": key}
-        answer = await self._send("GET", _VALIDATE, headers=headers)
+        async with self._slot():
+            answer = await self._send("GET", _VALIDATE, headers=headers)
         if answer.status == 401:
             return None
         data = await self._rest_data(answer)
@@ -364,12 +378,13 @@ class ModuleBackend:
         if not _is_id(uid):
             raise OdooAccessDenied(_LOGIN_REFUSED)
         params = {"db": config.database, "login": config.login, "password": password}
-        answer = await self._send(
-            "POST",
-            _SESSION,
-            headers={"Content-Type": "application/json"},
-            content=json.dumps({"jsonrpc": "2.0", "method": "call", "params": params}).encode(),
-        )
+        async with self._slot():
+            answer = await self._send(
+                "POST",
+                _SESSION,
+                headers={"Content-Type": "application/json"},
+                content=json.dumps({"jsonrpc": "2.0", "method": "call", "params": params}).encode(),
+            )
         self._check_status(answer, write=False)
         body = await _json(answer)
         result = body.get("result") if isinstance(body, dict) else None
@@ -388,21 +403,27 @@ class ModuleBackend:
 
     async def _rest(self, path: str) -> dict[str, Any]:
         login = await self._logged_in()
-        answer = await self._send("GET", path, headers=login.headers)
-        if answer.status == 401 and login.is_session:
-            if self._login is login:  # else someone has already renewed it
-                self._login = None
-            login = await self._logged_in()
+        async with self._slot(login):
             answer = await self._send("GET", path, headers=login.headers)
-        return await self._rest_data(answer, login.uid)
+            if answer.status != 401 or not login.is_session:
+                return await self._rest_data(answer, login)
+        if self._login is login:  # else someone has already renewed it
+            self._login = None
+        login = await self._logged_in()
+        async with self._slot(login):
+            answer = await self._send("GET", path, headers=login.headers)
+            return await self._rest_data(answer, login)
 
-    async def _rest_data(self, answer: _Answer, uid: int | None = None) -> dict[str, Any]:
+    async def _rest_data(self, answer: _Answer, login: _Login | None = None) -> dict[str, Any]:
         """The `data` of a module answer; its errors carry a `code` like E403."""
         body = await _json(answer) if answer.status not in range(300, 400) else None
         error = body.get("error") if isinstance(body, dict) else None
         if answer.status != 429 and isinstance(error, dict) and error.get("code"):
             if answer.status == 401:
+                if login is not None and not login.is_session:
+                    self._refuse(login)
                 raise OdooAccessDenied(_LOGIN_REFUSED)
+            uid = login.uid if login is not None else None
             message = readable(str(error.get("message") or ""), self._config, uid)
             if answer.status == 403:
                 raise OdooAccessDenied(message)
@@ -425,29 +446,36 @@ class ModuleBackend:
         params: tuple[Any, ...],
         *,
         write: bool,
-        uid: int | None = None,
+        login: _Login | None = None,
     ) -> Any:
         content = await asyncio.to_thread(_encode, method, params)
-        answer = await self._send(
-            "POST", path, headers={"Content-Type": "text/xml"}, content=content, write=write
-        )
-        self._check_status(answer, write=write)
-        try:
-            return await asyncio.to_thread(_decode, answer.body)
-        except xmlrpc.client.Fault as fault:
-            refusal = self._refusal(fault, write=write, uid=uid)
-        except _Unusable as exc:
-            refusal = WriteOutcomeUnknown() if write else OdooUnreachable(str(exc))
+        async with self._slot(login):
+            answer = await self._send(
+                "POST", path, headers={"Content-Type": "text/xml"}, content=content, write=write
+            )
+            self._check_status(answer, write=write)
+            try:
+                return await asyncio.to_thread(_decode, answer.body)
+            except xmlrpc.client.Fault as fault:
+                refusal = self._refusal(fault, write=write, login=login)
+            except _Unusable as exc:
+                refusal = WriteOutcomeUnknown() if write else OdooUnreachable(str(exc))
         raise refusal
 
-    def _refusal(self, fault: xmlrpc.client.Fault, *, write: bool, uid: int | None) -> OdooError:
+    def _refusal(
+        self, fault: xmlrpc.client.Fault, *, write: bool, login: _Login | None
+    ) -> OdooError:
         text = str(fault.faultString)
-        if write and _ANSWER_NOT_SENDABLE in text:
+        if write and _ANSWER_NOT_SENDABLE.search(text):
             return WriteOutcomeUnknown()
         if fault.faultCode == 429:
             return OdooRateLimited()
-        message = readable(text, self._config, uid)
-        if message == "Access Denied":  # Odoo's words for a wrong key or password
+        message = readable(text, self._config, login.uid if login is not None else None)
+        # Exactly Odoo's words for a wrong key or password. A missing right and
+        # the module's own allow-list say more, and leave the login alone.
+        if message == "Access Denied":
+            if login is not None:
+                self._refuse(login)
             return OdooAccessDenied(_LOGIN_REFUSED)
         if fault.faultCode == 403:
             return OdooAccessDenied(message)
@@ -481,6 +509,19 @@ class ModuleBackend:
             )
         raise OdooUnreachable(f"Odoo answered with an error (HTTP {status}).")
 
+    @asynccontextmanager
+    async def _slot(self, login: _Login | None = None) -> AsyncIterator[None]:
+        """Held for one request until its answer is evaluated, so a refused
+        `login` is known before the next one starts and is not sent again."""
+        async with self._slots:
+            if (
+                login is not None
+                and login is not self._login
+                and self._login_refused_until > _now()
+            ):
+                raise OdooAccessDenied(self._login_refusal)
+            yield
+
     async def _send(
         self,
         method: str,
@@ -490,35 +531,36 @@ class ModuleBackend:
         content: bytes | None = None,
         write: bool = False,
     ) -> _Answer:
-        """One request on one of the slots, answer read to its end."""
-        async with self._slots:
-            progress = _Progress()
-            quiet = _SENDING.set(True)
-            try:
-                async with asyncio.timeout(REQUEST_SECONDS):
-                    try:
-                        return await self._exchange(
-                            self._http, method, path, headers, content, progress
-                        )
-                    except (httpx.NetworkError, httpx.RemoteProtocolError):
-                        if write or progress.new_connection:
-                            raise
+        """One request, answer read to its end. The caller holds a slot."""
+        progress = _Progress()
+        quiet = _SENDING.set(True)
+        try:
+            async with asyncio.timeout(REQUEST_SECONDS):
+                try:
                     return await self._exchange(
-                        self._http_new, method, path, headers, content, _Progress()
+                        self._http, method, path, headers, content, progress
                     )
-            except _Unusable as exc:
-                failure: OdooError = OdooUnreachable(str(exc))
-                if write:
-                    failure = WriteOutcomeUnknown()
-                elif isinstance(exc, _TooLarge):
-                    failure = OdooRefused(str(exc))
-            except (TimeoutError, httpx.HTTPError) as exc:
-                logger.info("request to Odoo failed: %s", type(exc).__name__)
-                failure = _failure(exc, unknown=write and progress.sent)
-            finally:
-                _SENDING.reset(quiet)
-        # Raised outside the except blocks, so no httpx exception, whose text
-        # can name the address, is chained to it.
+                except (httpx.NetworkError, httpx.RemoteProtocolError):
+                    if write or progress.new_connection:
+                        raise
+                return await self._exchange(
+                    self._http_new, method, path, headers, content, _Progress()
+                )
+        except _Unusable as exc:
+            failure: OdooError = OdooUnreachable(str(exc))
+            if write:
+                failure = WriteOutcomeUnknown()
+            elif isinstance(exc, _TooLarge):
+                failure = OdooRefused(str(exc))
+        except Exception as exc:
+            # Not only httpx's own: a damaged TLS record, for one, comes
+            # through as a bare ssl.SSLError.
+            logger.info("request to Odoo failed: %s", type(exc).__name__)
+            failure = _failure(exc, unknown=write and progress.sent)
+        finally:
+            _SENDING.reset(quiet)
+        # Raised outside the except blocks, so no exception whose text can
+        # name the address is chained to it.
         raise failure
 
     async def _exchange(
