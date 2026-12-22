@@ -39,7 +39,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -75,6 +75,7 @@ from oc8.collab.flow_spec import (
 )
 from oc8.data_rights.asker import asker_stamp, flow_run_asker, narrow_flow, resolve_asker
 from oc8.modelrouter.sampling import budget_exhausted_tokens, refusal_message
+from oc8.realtime.emit import call_after_commit
 from oc8.runtime.ended import NO_PROGRESS_OUTPUT, STEP_LIMIT_OUTPUT, TOKEN_LIMIT_OUTPUT
 from oc8.runtime.states import TERMINAL, RunState
 
@@ -253,14 +254,14 @@ async def check_start_reach(
 def _after_commit_start(
     db: AsyncSession, *, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
 ) -> None:
-    def _after_commit(_session: object) -> None:
+    def _start_stage() -> None:
         try:
             schedule_start(tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
         except RuntimeError:
             # No running event loop (a synchronous commit): the sweep starts it.
             logger.warning("flow run %s: could not schedule stage %s", flow_run_id, stage_id)
 
-    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(db, _start_stage)
 
 
 async def fire_agent_stage(db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage) -> None:

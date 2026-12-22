@@ -84,11 +84,10 @@ async def _close_task_of(session: AsyncSession, *, run: AgentRun, dst: RunState)
 def _delete_state_after_commit(
     session: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID
 ) -> None:
-    from sqlalchemy import event
-
+    from oc8.realtime.emit import call_after_commit
     from oc8.runtime.run_state import delete_run_state_soon
 
-    def _after_commit(_session: object) -> None:
+    def _delete() -> None:
         try:
             delete_run_state_soon(tenant_id, run_id)
         except RuntimeError:
@@ -96,7 +95,7 @@ def _delete_state_after_commit(
             # schedule on. The state stays until the tenant is removed.
             logger.warning("run %s: could not schedule deleting its state", run_id)
 
-    event.listen(session.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(session, _delete)
 
 
 def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) -> None:

@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -65,6 +65,7 @@ from oc8.collab.flow_context import (
 from oc8.collab.flow_engine import FlowError, record_outcome
 from oc8.collab.flow_spec import ITEM, TASK_COLUMN, FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.data_rights.asker import TEXT_AUTHORS_KEY, narrow_flow, resolve_asker
+from oc8.realtime.emit import call_after_commit
 
 logger = logging.getLogger(__name__)
 
@@ -254,14 +255,14 @@ async def fire_for_each_stage(
     set_stage(run, stage.id, fired_at=dt.datetime.now(dt.UTC).isoformat())
     tenant_id, flow_run_id, stage_id = run.tenant_id, run.id, stage.id
 
-    def _after_commit(_session: object) -> None:
+    def _start_stage() -> None:
         try:
             schedule_start(tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
         except RuntimeError:
             # No running event loop (a synchronous commit): the sweep starts it.
             logger.warning("flow run %s: could not schedule stage %s", flow_run_id, stage_id)
 
-    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(db, _start_stage)
 
 
 async def start_for_each_stage(

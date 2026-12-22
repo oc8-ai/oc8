@@ -42,12 +42,14 @@ from tests.collab.test_flow_agent_stage import (
     _age_transitions,
     _agent_stage,
     _cancellations,
+    _count_starts,
     _flow_run,
     _reload,
     _set_context,
     _spec,
     _stage_run,
     _starter,
+    _starts_with_the_commit,
     _transition,
 )
 from tests.conftest import AppSessionFactory
@@ -740,6 +742,16 @@ async def test_the_sweep_settles_a_stage_whose_batch_end_was_lost(
     run = await _reload(app_session, run)
     assert stage_state(run, "check")["status"] == "completed"
     assert run.status == "completed"
+
+
+async def test_a_stage_starts_with_the_commit_not_with_a_savepoint(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.collab import flow_for_each_stage
+
+    agent = await _make_agent(app_session, status="idle")
+    started = _count_starts(monkeypatch, flow_for_each_stage)
+    await _starts_with_the_commit(app_session, agent, _check()(agent.id), started)
 
 
 async def test_the_sweep_restarts_a_lost_start(

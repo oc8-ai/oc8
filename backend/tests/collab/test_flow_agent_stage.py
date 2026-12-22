@@ -6,12 +6,14 @@ run end. A scripted model stands in for the real one."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from typing import Any
 
 import pytest
 from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.authz.permissions import RUN_START
@@ -504,6 +506,72 @@ async def test_sweep_records_a_missed_run_end(app_session: AppSessionFactory) ->
     assert stage_state(run, "rate")["status"] == "completed"
     assert stage_state(run, "rate")["result"] == {"amount": 3}
     assert run.status == "completed"
+
+
+def _count_starts(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[str]:
+    """The stages `module` schedules a start of; none is really started."""
+    started: list[str] = []
+    monkeypatch.setattr(
+        module,
+        "schedule_start",
+        lambda *, tenant_id, flow_run_id, stage_id: started.append(stage_id),
+    )
+    return started
+
+
+async def _starts_with_the_commit(
+    app_session: AppSessionFactory, agent: m.Agent, stage: dict[str, Any], started: list[str]
+) -> None:
+    """`stage`, the first of its flow, is started by the commit of the
+    transaction that fired it, once: not by a savepoint's release, and not at
+    all after a rollback."""
+    spec = _spec(agent.department_id, stage)
+    async with app_session(agent.tenant_id) as db:
+        await _flow_run(db, agent, spec, started_by=None)
+        async with db.begin_nested():
+            pass
+        assert started == []
+        await db.commit()
+        assert started == [stage["id"]]
+        await db.execute(text("SELECT 1"))
+        await db.commit()
+        assert started == [stage["id"]]
+
+    started.clear()
+    async with app_session(agent.tenant_id) as db:
+        await _flow_run(db, agent, spec, started_by=None)
+        await db.rollback()
+        await db.execute(text("SELECT 1"))
+        await db.commit()
+    assert started == []
+
+
+async def test_a_stage_starts_with_the_commit_not_with_a_savepoint(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    started = _count_starts(monkeypatch, flow_agent_stage)
+    await _starts_with_the_commit(app_session, agent, _agent_stage("rate", agent.id), started)
+
+
+async def test_a_commit_without_an_event_loop_leaves_the_start_to_the_sweep(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_loop(**_kw: Any) -> None:
+        asyncio.get_running_loop()
+
+    monkeypatch.setattr(flow_agent_stage, "schedule_start", no_loop)
+    db = AsyncSession()
+    flow_agent_stage._after_commit_start(
+        db, tenant_id=uuid.uuid4(), flow_run_id=uuid.uuid4(), stage_id="rate"
+    )
+
+    def commit() -> None:
+        db.sync_session.begin()
+        db.sync_session.commit()
+
+    await asyncio.to_thread(commit)  # a thread has no running loop
+    assert "could not schedule stage rate" in caplog.text
 
 
 async def test_sweep_restarts_a_stage_whose_enqueue_was_lost(

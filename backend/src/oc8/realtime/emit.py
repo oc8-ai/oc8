@@ -453,9 +453,6 @@ def _run_pending(session: Any) -> None:
         return
     session.info.pop(_SAVEPOINT_MARKS_KEY, None)
     pending = session.info.pop(_AFTER_COMMIT_KEY, [])
-    if not pending:
-        return
-    loop = asyncio.get_running_loop()
     for factory in pending:
         if isinstance(factory, _Call):
             try:
@@ -463,7 +460,8 @@ def _run_pending(session: Any) -> None:
             except Exception:
                 logger.warning("after-commit callback failed", exc_info=True)
             continue
-        task = loop.create_task(factory())
+        # Only a publish needs a running event loop; a callback sees to its own.
+        task = asyncio.get_running_loop().create_task(factory())
         _after_commit_tasks.add(task)
         task.add_done_callback(_after_commit_tasks.discard)
 

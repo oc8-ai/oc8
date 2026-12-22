@@ -118,3 +118,27 @@ async def test_a_cancelled_paused_run_keeps_no_viewed_images(
         stored = await s.get(AgentRun, run_id)
         assert stored is not None
         assert stored.context == {"task": "x"}
+
+
+async def test_a_failed_runs_state_goes_only_once_its_end_is_committed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Telling people of the failure releases a savepoint, which is not the
+    commit: rolled back after it, the run may still resume from its state."""
+    deleted: list[uuid.UUID] = []
+    monkeypatch.setattr(
+        "oc8.runtime.run_state.delete_run_state_soon",
+        lambda _tenant_id, run_id: deleted.append(run_id),
+    )
+    tenant = uuid.uuid4()
+    for commits in (False, True):
+        async with app_session(tenant) as s:
+            repo = RunRepository(s)
+            run = await repo.create(tenant_id=tenant, agent_id=uuid.uuid4(), context={})
+            await repo.transition(run, RunState.RUNNING)
+            await repo.transition(run, RunState.FAILED)
+            assert deleted == []
+            if not commits:
+                await s.rollback()
+            await s.commit()
+            assert deleted == ([run.id] if commits else [])
