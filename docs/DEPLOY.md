@@ -1059,9 +1059,9 @@ up to `OC8_MCP_SESSIONS_PER_LOGIN` sessions per key, and each session takes
 as many calls at once as its capa declares in `concurrent_calls` in
 `tool_pack.toml` (default 1, at most 16; declare more only for a server that
 shares no unsafe client or state between calls). Of the bundled capas,
-`discord`, `google_workspace`, `microsoft365`, `moodle`, `slack`, `teams`,
-`whatsapp` and `wordpress` set 4; `email` and the external bridges (such as
-the Odoo MCP server) keep 1.
+`discord`, `google_workspace`, `microsoft365`, `moodle`, `odoo_mcp`, `slack`,
+`teams`, `whatsapp` and `wordpress` set 4; `email` and the external bridges
+keep 1.
 
 **Warm-up.** When a run resumes (after an approval, a question or a pause),
 its first step opens the sessions its connections need in the background,
@@ -1150,6 +1150,87 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.84.0:** oc8's own Odoo bridge. **No migration.** The
+  `odoo_mcp` capa (1.13.0) starts the bridge it ships itself,
+  `python -m mcp_bridge`, instead of the package `mcp-server-odoo`. In Odoo
+  nothing changes: the add-on "MCP Server" is still required, with the same
+  settings and logins.
+  - **Do this:** update the app first, then the capas tree (a plain `git pull`
+    with Docker Compose does both), then click **Update** on Odoo under Capas,
+    in every organisation. Only that click changes a connection: it moves
+    every Odoo connection still on a launch oc8 shipped to the new bridge,
+    together with the `PYTHONPATH` the bridge needs, and brings the new rules
+    below. Your address, database, login and other environment values stay. If
+    you had set a `PYTHONPATH` of your own, it is kept behind oc8's.
+    If you clicked **Update** while the old app was still running, the bridge
+    cannot start (`No module named mcp_bridge`): once the new app runs, turn
+    Odoo off and on again under Capas.
+  - **Until you click, Odoo needs PyPI.** The image no longer contains
+    `mcp-server-odoo`, so a connection that is not updated yet downloads it
+    when it starts (a few seconds, once per container, with whatever versions
+    of its dependencies PyPI has that day) and asks PyPI again later
+    on. If the backend and worker cannot reach PyPI, or their user cannot
+    write to its home folder, the Odoo tools do not work until the update. The
+    message is then
+    `Connection closed: Caused by: ...`, for example `Connection refused` or a
+    DNS error. That means PyPI, not your Odoo; the log line above it names
+    `mcp-server-odoo`.
+  - **Connections oc8 does not move.** A launch you set by hand stays as it
+    is, and so does a connection that was not created by the Odoo capa. Both
+    depend on PyPI from now on if they start `mcp-server-odoo`. This lists
+    every connection that still does; run it after the update, as the
+    database's superuser:
+
+    ```sql
+    SELECT tenant_id, id, name, config->>'_plugin_name' AS capa,
+           config->>'command' AS command, config->'args' AS args
+    FROM mcp_connection WHERE config::text LIKE '%mcp-server-odoo%';
+    ```
+
+    - `capa` is `odoo_mcp`: open the setup of Odoo under Capas, choose the
+      login and save. That writes the new launch. For a connection that
+      belongs to a department, or to keep a launch of your own, change it
+      through `PATCH /api/v1/mcp/connections/{id}`: `command` `python`,
+      `args` `["-m", "mcp_bridge"]`, and `PYTHONPATH` `/app/capas/odoo_mcp`
+      in `env`. `env` replaces the whole map, so send the other values too.
+      Then test the connection.
+    - `capa` is empty: set Odoo up under Capas and delete the old connection.
+      Do not only change its launch: it never gets the rules for bulk writes
+      and linked records described below.
+    - To keep `mcp-server-odoo` without PyPI, install it in an image built on
+      oc8's: `uv tool install mcp-server-odoo==0.9.0`, with `UV_TOOL_DIR` set
+      to a folder the app's user can read. `uv tool run` then finds it there.
+      `uvx mcp-server-odoo` does not work in the image, now or before.
+  - **Bulk writes follow the rules for single writes.** A rule, limit or
+    approval on `create_record` or `update_record` now also holds for
+    `create_records` and `update_records`, for each record and for the total
+    value. Usage limits count records, not calls.
+  - **Removing linked records needs the delete approval.** An update that
+    deletes, removes or replaces linked records (order lines, for example), or
+    empties such a list, needs the approval `delete_record` needs, and is
+    refused where deleting is forbidden. Replacing tags and similar plain
+    links stays an ordinary update.
+  - **New records of a bulk create count towards the limit of changed records
+    per run** (5 by default). An agent that creates six or more records with
+    one call is refused unless its department allows more:
+    `limits.records_per_run` in the frame of the department template, where
+    `0` means no limit. Departments created from the template afterwards take
+    it over; for an existing department oc8 has no setting for it yet.
+    Creating records one by one does not count, as before.
+  - **Counts, totals and sums on documents** may include a document that hangs
+    on another document whose model is not enabled in the add-on. The document
+    itself is never shown.
+  - **Activities:** an agent that creates an activity with `res_model_id`
+    needs the model `ir.model` enabled for reading in the add-on.
+  - One bridge now runs up to four calls at once.
+  - New optional variable `OC8_MCP_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`,
+    `ERROR`; default `WARNING`): how much the Odoo bridge logs. oc8 copies a
+    bridge's log to its own only when the bridge fails to start. In Helm, set
+    it through `oc8.extraEnv`.
+  - `/opt/uv-tools` and the build arguments `ODOO_MCP_VERSION` and
+    `ODOO_MCP_DEPS_AS_OF` are gone from the backend image. `uv` stays, for the
+    Gitea and Jira capas.
+  The Helm chart goes to 0.33.0 (values unchanged), `appVersion` 0.84.0.
 - **Upgrading to 0.83.0:** a pinned, preinstalled Odoo bridge.
   **No migration**, no new environment variables. What changes:
   - The backend image now preinstalls `mcp-server-odoo` 0.9.0 under
