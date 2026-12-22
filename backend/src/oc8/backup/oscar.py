@@ -12,6 +12,11 @@ What Oscar handed to another agent is that agent's work and stays in. Where
 such a row names a chat, run or task that stayed out, the id goes and the row
 stays (`without_oscars_ids`).
 
+One thing oc8 itself carries over: what a member pins into a chat with another
+agent is copied into that turn's run (`chat.context.manifest`). Such a run
+stays out with what hangs on it (`_quoting`), and so does the pin; the messages
+of that chat stay, the answer included.
+
 Only the export asks here. A restore takes an archive as it is, so one from
 before this rule brings its chats with Oscar back.
 """
@@ -21,21 +26,26 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Final
 
 from sqlalchemy import (
+    CTE,
     ColumnElement,
     Select,
     String,
     Table,
     and_,
+    case,
     cast,
     false,
     func,
+    not_,
     or_,
     select,
     true,
 )
+from sqlalchemy import column as sql_column
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +63,23 @@ OSCAR: Final = "oscar"
 #: may do, and an id that leads nowhere is what a deleted chat leaves behind.
 _NOBODY: Final = str(uuid.UUID(int=0))
 
+#: The kinds of pin (`chat.context`) that can name something of Oscar's, and
+#: their tables. Their label is copied into the pin, their text into the run.
+PINNED: Final[Mapping[str, str]] = {
+    "chat_session": "chat_session",
+    "run": "agent_run",
+    "approval": "approval_request",
+    "responsibility": "responsibility",
+    "file": "file_attachment",
+}
+
+#: Where pins are stored, besides a run's context.
+PINS: Final[Mapping[str, str]] = {
+    "chat_session": "pinned_refs",
+    "chat_project": "pinned_refs",
+    "chat_message": "context_refs",
+}
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -60,8 +87,12 @@ class Rule:
     omit: Mapping[str, str] = field(default_factory=dict)
     #: The same, but the row is ordinary: it stays, the reference is emptied.
     clear: Mapping[str, str] = field(default_factory=dict)
+    #: Columns emptied with a cleared one: what oc8 copied from there.
+    copied: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: Rows that stay out for another reason.
     extra: Callable[[Table, uuid.UUID], ColumnElement[bool]] | None = None
+    #: Rows that stay in whatever the rest of the rule says.
+    keep: Callable[[Table, uuid.UUID], ColumnElement[bool]] | None = None
     #: UUID columns that name nothing outside the row's own chat, or that
     #: `extra` reads.
     within: tuple[str, ...] = ()
@@ -86,24 +117,160 @@ def _of_a_chat(chat: ColumnElement[str], tenant_id: uuid.UUID) -> ColumnElement[
     return and_(chat.is_not(None), chat.not_in(kept.correlate(None)))
 
 
-def _raised_in_a_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+def _none_of(name: str, tenant_id: uuid.UUID, ref: ColumnElement[Any]) -> ColumnElement[bool]:
+    """`ref`, an id as text, names no row of `name` that is Oscar's or none that
+    exists (whose it was cannot be told). Asks what is Oscar's own only, not
+    what else stays out: `_quoting` builds the rest on it."""
+    table = table_by_name(name)
+    if name == "approval_request":
+        owned = _oscars_card(table, tenant_id)
+    elif name == "file_attachment":
+        owned = _oscars_file(table, tenant_id)
+    elif name == "chat_message":
+        owned = _none_of("chat_session", tenant_id, cast(table.c.session_id, String))
+    else:
+        owned = table.c.agent_id.in_(oscar_agent_ids())
+    others = select(cast(table.c.id, String)).where(
+        table.c.tenant_id == tenant_id, ~func.coalesce(owned, false())
+    )
+    return func.coalesce(ref, "").not_in(others.correlate(None))
+
+
+def _oscars_card(card: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """A card names its run, and a direct-access one its chat, in the payload."""
-    payload = table.c.payload
+    task = table_by_name("task")
+    his_tasks = select(task.c.id).where(
+        task.c.tenant_id == tenant_id, task.c.assigned_agent_id.in_(oscar_agent_ids())
+    )
+    run = card.c.payload["run_id"].astext
+    chat = card.c.payload["direct_access"]["session_id"].astext
+    return and_(
+        or_(
+            card.c.agent_id.in_(oscar_agent_ids()),
+            card.c.task_id.in_(his_tasks.correlate(None)),
+            and_(run.is_not(None), _none_of("agent_run", tenant_id, run)),
+            _of_a_chat(chat, tenant_id),
+        ),
+        not_(func.coalesce(_figures_only(card, tenant_id), false())),
+    )
+
+
+def _figures_only(card: Table, _tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """The card of a used-up budget (`metering.budget`) is raised under the
+    agent that hit the limit, holds figures only, and is what lifts the pause."""
+    return and_(
+        card.c.action_type == "budget_incident",
+        card.c.task_id.is_(None),
+        card.c.payload["run_id"].astext.is_(None),
+    )
+
+
+def _oscars_file(file: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    owner = cast(file.c.owner_id, String)
+    # Not sent yet, a file names the chat instead of the message.
+    of_chat = and_(
+        _none_of("chat_session", tenant_id, owner), _none_of("chat_message", tenant_id, owner)
+    )
+    of_run = _none_of("agent_run", tenant_id, owner)
     return or_(
-        payload["run_id"].astext.in_(_ids_as_text("agent_run", tenant_id)),
-        payload["direct_access"]["session_id"].astext.in_(_ids_as_text("chat_session", tenant_id)),
+        and_(file.c.owner_type == "chat_message", of_chat),
+        and_(file.c.owner_type == "agent_run", of_run),
+    )
+
+
+@lru_cache(maxsize=1)  # one object: a statement asking it often reads the runs once
+def _quoting(tenant_id: uuid.UUID) -> CTE:
+    """The ordinary runs whose context names something of Oscar's, or something
+    that is gone: `build_manifest` copied its text into them. And, on from
+    there, the runs that name such a run, a card it raised or a file it wrote."""
+    run = table_by_name("agent_run").alias("chat_run")
+    card = table_by_name("approval_request").alias("pinned_card")
+    file = table_by_name("file_attachment").alias("pinned_file")
+    entries = run.c.context["context_manifest"]
+    listed = case((func.jsonb_typeof(entries) == "array", entries), else_=cast([], JSONB))
+    pin = func.jsonb_array_elements(listed).table_valued(sql_column("value", JSONB)).alias("pin")
+    kind, target = pin.c.value["kind"].astext, pin.c.value["id"].astext
+    card_run = card.c.payload["run_id"].astext
+    named = (
+        select(
+            run.c.id,
+            run.c.task_id,
+            case(
+                (kind == "run", target),
+                (kind == "approval", card_run),
+                (file.c.owner_type == "agent_run", cast(file.c.owner_id, String)),
+            ).label("of_run"),
+            case((card_run.is_(None), card.c.task_id)).label("of_task"),
+            or_(
+                kind == "responsibility",
+                and_(kind == "chat_session", _of_a_chat(func.coalesce(target, ""), tenant_id)),
+                *(
+                    and_(kind == k, _none_of(PINNED[k], tenant_id, target))
+                    for k in ("run", "approval", "file")
+                ),
+            ).label("oscars"),
+        )
+        .select_from(run)
+        .join(pin, true())
+        .outerjoin(card, and_(kind == "approval", cast(card.c.id, String) == target))
+        .outerjoin(file, and_(kind == "file", cast(file.c.id, String) == target))
+        # Only a chat's turn has a manifest (`chat.service._build_turn_context`).
+        .where(run.c.tenant_id == tenant_id, run.c.source == "chat", kind.in_(PINNED))
+        .cte("run_with_a_pin")
+    )
+    first = select(named.c.id, named.c.task_id).where(named.c.oscars)
+    quoting = first.cte("quoting_run", recursive=True)
+    return quoting.union(
+        select(named.c.id, named.c.task_id).join(
+            quoting,
+            or_(named.c.of_run == cast(quoting.c.id, String), named.c.of_task == quoting.c.task_id),
+        )
+    )
+
+
+def _quoting_run(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    return table.c.id.in_(select(_quoting(tenant_id).c.id))
+
+
+def _of_a_quoting_task(task_id: ColumnElement[Any], tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """All turns of a chat work on one task, so what names only the task may be
+    a quoting turn's. The task itself says no more than the header oc8 puts
+    before pinned text (its title is cut there)."""
+    return task_id.in_(select(_quoting(tenant_id).c.task_id))
+
+
+def _call_of_a_quoting_task(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    return _of_a_quoting_task(table.c.task_id, tenant_id)
+
+
+def _handoff_of_a_quoting_task(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    return _of_a_quoting_task(table.c.source_task_id, tenant_id)
+
+
+def _summary_of_a_quoting_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """A model wrote it from the answers and their `work_digest`; the chat works
+    without and gets a new one."""
+    message = table_by_name("chat_message")
+    return table.c.session_id.in_(
+        select(message.c.session_id).where(
+            message.c.tenant_id == tenant_id,
+            message.c.run_id.in_(select(_quoting(tenant_id).c.id)),
+        )
+    )
+
+
+def _raised_in_a_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    run = table.c.payload["run_id"].astext
+    return or_(
+        _oscars_card(table, tenant_id),
+        run.in_(_ids_as_text("agent_run", tenant_id)),
+        and_(run.is_(None), _of_a_quoting_task(table.c.task_id, tenant_id)),
     )
 
 
 def _file_of_a_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
-    of_chat = or_(
-        table.c.owner_id.in_(_ids("chat_session", tenant_id)),
-        table.c.owner_id.in_(_ids("chat_message", tenant_id)),
-    )
-    return or_(
-        and_(table.c.owner_type == "chat_message", of_chat),
-        and_(table.c.owner_type == "agent_run", table.c.owner_id.in_(_ids("agent_run", tenant_id))),
-    )
+    of_run = table.c.owner_id.in_(_ids("agent_run", tenant_id))
+    return or_(_oscars_file(table, tenant_id), and_(table.c.owner_type == "agent_run", of_run))
 
 
 def _chat_files_source(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
@@ -145,9 +312,15 @@ RULES: Final[Mapping[str, Rule]] = {
     "chat_message": Rule(
         omit={"session_id": "chat_session"},
         clear={"run_id": "agent_run"},
+        # Tool results, a pinned file's among them (`chat.digest`).
+        copied={"run_id": ("work_digest",)},
         within=("reply_to_id", "parent_id"),
     ),
-    "chat_checkpoint": Rule(omit={"session_id": "chat_session"}, within=("upto_message_id",)),
+    "chat_checkpoint": Rule(
+        omit={"session_id": "chat_session"},
+        extra=_summary_of_a_quoting_chat,
+        within=("upto_message_id",),
+    ),
     "file_attachment": Rule(
         clear={"indexed_from_id": "file_attachment"}, extra=_file_of_a_chat, within=("owner_id",)
     ),
@@ -161,7 +334,7 @@ RULES: Final[Mapping[str, Rule]] = {
     "ingestion_job": Rule(omit={"kb_id": "knowledge_base", "data_source_id": "data_source"}),
     # Oscar's runs and what they left. A run of another agent he handed work
     # to is that agent's.
-    "agent_run": Rule(omit={"agent_id": OSCAR}, clear={"task_id": "task"}),
+    "agent_run": Rule(omit={"agent_id": OSCAR}, clear={"task_id": "task"}, extra=_quoting_run),
     "run_cancellation": _OF_A_RUN,
     "run_input": _OF_A_RUN,
     "run_message": _OF_A_RUN,
@@ -176,11 +349,17 @@ RULES: Final[Mapping[str, Rule]] = {
     "activity_event": _OF_OSCARS,
     # A chat's task has the first message as its title.
     "task": Rule(omit={"assigned_agent_id": OSCAR}, clear={"parent_task_id": "task"}),
-    "tool_invocation": Rule(omit={"task_id": "task"}),
-    "handoff": Rule(omit={"source_task_id": "task"}, clear={"target_task_id": "task"}),
+    "tool_invocation": Rule(omit={"task_id": "task"}, extra=_call_of_a_quoting_task),
+    "handoff": Rule(
+        omit={"source_task_id": "task"},
+        clear={"target_task_id": "task"},
+        extra=_handoff_of_a_quoting_task,
+    ),
     # Cards he raised, and what was granted or learned from them. An allow
     # rule of his names the web host a chat asked for.
-    "approval_request": Rule(omit={"agent_id": OSCAR, "task_id": "task"}, extra=_raised_in_a_chat),
+    "approval_request": Rule(
+        omit={"agent_id": OSCAR, "task_id": "task"}, extra=_raised_in_a_chat, keep=_figures_only
+    ),
     "direct_access_grant": Rule(
         omit={"chat_session_id": "chat_session", "approval_id": "approval_request"}
     ),
@@ -249,7 +428,7 @@ KEPT: Final[Mapping[str, str]] = {
     "copilot_profile": "Oscar's look and whether he is paused, per member",
     "copilot_member_skill": "an instruction a member wrote in their settings, not in a chat",
     "copilot_member_skill_choice": "which skills a member chose",
-    "chat_project": "a member's named folder and its instructions, written by hand",
+    "chat_project": "a member's named folder and its instructions, written by hand; see `PINS`",
     "api_key": _ACCESS,
     "approval_channel_binding": _ACCESS,
     "org_member": _ACCESS,
@@ -298,13 +477,18 @@ def _stays_out(name: str, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """The rows of `name` that stay out; never NULL, so safely negatable."""
     rule = RULES[name]
     table = table_by_name(name)
-    terms: list[ColumnElement[bool]] = [
-        table.c[column].in_(oscar_agent_ids() if target == OSCAR else _ids(target, tenant_id))
-        for column, target in rule.omit.items()
-    ]
+    terms: list[ColumnElement[bool]] = []
+    for column, target in rule.omit.items():
+        ref = table.c[column]
+        terms.append(ref.in_(oscar_agent_ids() if target == OSCAR else _ids(target, tenant_id)))
+        if target in ("agent_run", "chat_session"):
+            terms.append(and_(ref.is_not(None), _none_of(target, tenant_id, cast(ref, String))))
     if rule.extra is not None:
         terms.append(rule.extra(table, tenant_id))
-    return func.coalesce(or_(*terms), false())
+    out = func.coalesce(or_(*terms), false())
+    if rule.keep is None:
+        return out
+    return and_(out, not_(func.coalesce(rule.keep(table, tenant_id), false())))
 
 
 def _ids(name: str, tenant_id: uuid.UUID) -> Select[tuple[uuid.UUID]]:
@@ -325,24 +509,68 @@ def not_oscars(name: str, tenant_id: uuid.UUID) -> list[ColumnElement[bool]]:
     return [~_stays_out(name, tenant_id)] if name in RULES else []
 
 
-async def omitted_ids(db: AsyncSession, *, tenant_id: uuid.UUID) -> frozenset[str]:
-    """The id of every row that stays out, for `without_oscars_ids`."""
-    out: set[str] = set()
+@dataclass(frozen=True)
+class LeftOut:
+    """What the rows that stay in must not name."""
+
+    #: The id of every row that stays out.
+    ids: Set[str]
+    #: Every `PINNED` thing somebody pinned and that is in the archive, as kind
+    #: and id. Asked this way round: the label of a deleted chat is a quote too.
+    pinned: Set[tuple[str, str]]
+
+
+async def left_out(db: AsyncSession, *, tenant_id: uuid.UUID) -> LeftOut:
+    ids: set[str] = set()
     for name in RULES:
-        out.update(str(i) for i in await db.scalars(_ids(name, tenant_id)))
-    return frozenset(out)
+        ids.update(str(i) for i in await db.scalars(_ids(name, tenant_id)))
+    named: set[tuple[str, str]] = set()
+    for name, column in PINS.items():
+        table = table_by_name(name)
+        for refs in await db.scalars(
+            select(table.c[column]).where(
+                table.c.tenant_id == tenant_id, table.c[column] != cast([], JSONB)
+            )
+        ):
+            named.update(p for p in map(_pin, refs) if p is not None)
+    pinned: set[tuple[str, str]] = set()
+    for kind, name in PINNED.items():
+        table = table_by_name(name)
+        found = await db.scalars(
+            select(cast(table.c.id, String)).where(
+                table.c.tenant_id == tenant_id,
+                cast(table.c.id, String).in_([i for k, i in named if k == kind]),
+                *not_oscars(name, tenant_id),
+            )
+        )
+        pinned.update((kind, i) for i in found)
+    return LeftOut(ids, pinned)
 
 
-def without_oscars_ids(table: Table, row: Mapping[str, Any], omitted: Set[str]) -> dict[str, Any]:
+def _pin(ref: Any) -> tuple[str, str] | None:
+    """The kind and id of a stored pin that can be Oscar's."""
+    if not isinstance(ref, dict) or ref.get("kind") not in PINNED:
+        return None
+    return str(ref["kind"]), str(ref.get("id"))
+
+
+def without_oscars_ids(table: Table, row: Mapping[str, Any], out: LeftOut) -> dict[str, Any]:
     """`row`, which stays in, naming nothing that stayed out."""
     rule = RULES.get(table.name)
     clean = dict(row)
     for column in rule.clear if rule else ():
-        if str(clean[column]) in omitted:
+        if str(clean[column]) in out.ids:
             clean[column] = None
+            for copy in rule.copied.get(column, ()) if rule else ():
+                clean[copy] = None
+    pins = PINS.get(table.name)
+    if pins is not None:
+        clean[pins] = [
+            ref for ref in clean[pins] or [] if (pin := _pin(ref)) is None or pin in out.pinned
+        ]
     for col in table.columns:
         if isinstance(col.type, JSONB):
-            clean[col.name] = _scrubbed(clean[col.name], omitted)
+            clean[col.name] = _scrubbed(clean[col.name], out.ids)
     return clean
 
 

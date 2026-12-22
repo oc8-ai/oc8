@@ -8,13 +8,26 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import tarfile
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Boolean, DateTime, Integer, Numeric, Uuid, insert, select, update
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Integer,
+    Numeric,
+    Uuid,
+    delete,
+    insert,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +38,11 @@ from oc8.backup.archive import current_alembic_revision, export_archive
 from oc8.backup.serialization import serialize_row
 from oc8.backup.service import restore_from_archive
 from oc8.backup.tables import exported_tables, table_by_name
+from oc8.chat.context.base import viewer_for_member
+from oc8.chat.context.manifest import build_manifest
+from oc8.chat.context.registry import RESOLVERS
+from oc8.chat.projects import authorise_pins
+from oc8.metering.budget import trigger_budget_hard_stop
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -581,12 +599,17 @@ async def test_a_restore_is_complete_and_nothing_dangles(
         after = await _ids(db, world.tenant)
         for name, ids in world.plain.items():
             assert set(ids) <= after[name], name
-        for name, rule in oscar.RULES.items():
-            t = table_by_name(name)
-            for col, target in (rule.omit | rule.clear).items():
-                known = after["agent" if target is oscar.OSCAR else str(target)]
-                refs = await db.scalars(select(t.c[col]).where(t.c.tenant_id == world.tenant))
-                assert {r for r in refs if r is not None} <= known, (name, col)
+        await _nothing_dangles(db, world.tenant)
+
+
+async def _nothing_dangles(db: AsyncSession, tenant: uuid.UUID) -> None:
+    after = await _ids(db, tenant)
+    for name, rule in oscar.RULES.items():
+        t = table_by_name(name)
+        for col, target in (rule.omit | rule.clear).items():
+            known = after["agent" if target is oscar.OSCAR else str(target)]
+            refs = await db.scalars(select(t.c[col]).where(t.c.tenant_id == tenant))
+            assert {r for r in refs if r is not None} <= known, (name, col)
 
 
 async def test_a_restore_replaces_the_oscar_chats_the_organisation_has(
@@ -708,6 +731,467 @@ async def test_usage_figures_are_not_in_the_archive(
     assert "token_usage_record" not in tables
 
 
+# ---- What a member pinned from Oscar into a chat with another agent ----
+
+#: What `chat.context` copies of each kind, and the table it comes from.
+_PINNED = {
+    "chat_session": "chat_session",
+    "run": "agent_run",
+    "approval": "approval_request",
+    "responsibility": "responsibility",
+    "file": "file_attachment",
+}
+
+
+@dataclass
+class Turn:
+    """One turn of an ordinary chat, as `chat.service` writes it."""
+
+    session: uuid.UUID
+    project: uuid.UUID
+    question: uuid.UUID
+    answer: uuid.UUID
+    run: uuid.UUID
+    task: uuid.UUID
+    card: uuid.UUID
+    file: uuid.UUID
+    context: dict[str, Any]
+
+
+async def _oscar_target(db: AsyncSession, world: World, kind: str) -> uuid.UUID:
+    """A row of Oscar's that mona may pin, saying `OSCAR` where it is copied."""
+    mona = await _mona(db)
+    chat = (
+        await db.execute(
+            select(m.ChatSession).where(
+                m.ChatSession.agent_id == world.assistant, m.ChatSession.member_id == mona.id
+            )
+        )
+    ).scalar_one()
+    if kind == "chat_session":
+        return chat.id
+    if kind == "responsibility":
+        found = select(m.Responsibility.id).where(m.Responsibility.chat_session_id == chat.id)
+    elif kind == "file":
+        found = select(m.FileAttachment.id).where(m.FileAttachment.owner_id == chat.id)
+    else:
+        run = (
+            await db.execute(
+                select(m.AgentRun).where(
+                    m.AgentRun.context["chat_session_id"].astext == str(chat.id),
+                    m.AgentRun.agent_id == world.assistant,
+                )
+            )
+        ).scalar_one()
+        run.context = {**run.context, "output": OSCAR}
+        if kind == "run":
+            return run.id
+        # Oscar's department has no approver but the admin-kept kinds': the
+        # card is filed where mona may see it, as a direct-access one is.
+        card = (
+            await db.execute(
+                select(m.ApprovalRequest).where(m.ApprovalRequest.task_id == run.task_id)
+            )
+        ).scalar_one()
+        nora = await db.get(m.Agent, world.nora)
+        assert nora is not None
+        card.department_id = nora.department_id
+        return card.id
+    return (await db.execute(found)).scalar_one()
+
+
+async def _mona(db: AsyncSession) -> m.OrgMember:
+    member = (
+        await db.execute(select(m.OrgMember).where(m.OrgMember.subject == "mona"))
+    ).scalar_one()
+    member.all_departments = True
+    await db.flush()
+    return member
+
+
+async def _turn(
+    db: AsyncSession, world: World, *, kind: str, target: uuid.UUID, scope: str, mark: str = PLAIN
+) -> Turn:
+    """Mona asks Nora something with `target` pinned: the pin, the manifest and
+    the run's context come from the code a real turn runs through."""
+    from oc8.agent.engine import open_run_task
+    from oc8.chat.service import _build_turn_context, _message_refs
+
+    mona = await _mona(db)
+    viewer = await viewer_for_member(db, mona, token_role="org_admin")
+    refs = await authorise_pins(db, viewer=viewer, refs=[{"kind": kind, "id": str(target)}])
+    project = m.ChatProject(
+        tenant_id=world.tenant,
+        owner_member_id=mona.id,
+        name="Trade fair",
+        instructions="",
+        pinned_refs=refs if scope == "project" else [],
+        shared_with=[],
+    )
+    db.add(project)
+    await db.flush()
+    session = m.ChatSession(
+        tenant_id=world.tenant,
+        agent_id=world.nora,
+        member_id=mona.id,
+        title=mark,
+        kind="chat",
+        project_id=project.id,
+        pinned_refs=refs if scope == "session" else [],
+    )
+    db.add(session)
+    await db.flush()
+    manifest = await build_manifest(
+        db, viewer=viewer, message_refs=refs if scope == "message" else [], session=session
+    )
+    assert [e["kind"] for e in manifest.entries] == [kind]
+    question = m.ChatMessage(
+        tenant_id=world.tenant,
+        session_id=session.id,
+        role="user",
+        content="hi",
+        context_refs=_message_refs(manifest),
+        author_member_id=mona.id,
+    )
+    db.add(question)
+    await db.flush()
+    context = _build_turn_context(
+        session=session,
+        turn_message="hi",
+        turn_text="hi",
+        turn_role="user",
+        transcript_until=None,
+        reply_to_message_id=question.id,
+        image_attachments=[],
+        originating_operator="mona",
+        operator_role="org_admin",
+        chat_channel=None,
+        chat_channel_external_id=None,
+        role="user",
+        mode=None,
+        resolved_refs=[],
+        extra_context=None,
+        manifest=manifest,
+    )
+    nora = await db.get(m.Agent, world.nora)
+    assert nora is not None
+    task = await open_run_task(
+        db, agent=nora, task_text=str(context["task"]), tenant_id=world.tenant
+    )
+    session.task_id = task.id
+    run = m.AgentRun(
+        tenant_id=world.tenant,
+        agent_id=world.nora,
+        task_id=task.id,
+        state="done",
+        source="chat",
+        context=context,
+        messages=[{"role": "user", "content": context["turn_text"]}],
+        cursor={"prompt": context["turn_text"]},
+    )
+    db.add(run)
+    await db.flush()
+    said = str(context["turn_text"])
+    seeded: dict[str, list[uuid.UUID]] = {}
+    await _add(
+        db,
+        seeded,
+        "tool_invocation",
+        said,
+        tenant_id=world.tenant,
+        task_id=task.id,
+        tool="t",
+        args_hash="x",
+    )
+    await _add(db, seeded, "run_message", said, tenant_id=world.tenant, run_id=run.id)
+    card = await _add(
+        db,
+        seeded,
+        "approval_request",
+        said,
+        tenant_id=world.tenant,
+        agent_id=nora.id,
+        department_id=nora.department_id,
+        action_type="tool_send",
+        payload={"run_id": str(run.id), "arguments": {"body": said}},
+        status="pending",
+        related_links=[],
+    )
+    file = await _add(
+        db,
+        seeded,
+        "file_attachment",
+        said,
+        tenant_id=world.tenant,
+        owner_type="agent_run",
+        owner_id=run.id,
+        content_type="text/plain",
+        size_bytes=1,
+        is_image=False,
+    )
+    answer = m.ChatMessage(
+        tenant_id=world.tenant,
+        session_id=session.id,
+        role="assistant",
+        content=f"{mark} the answer",
+        run_id=run.id,
+        parent_id=question.id,
+        reply_to_id=question.id,
+        # `chat.digest` copies tool output into it.
+        work_digest=f"read_context {{}} -> ok: {said}",
+    )
+    db.add(answer)
+    await db.flush()
+    session.current_leaf_id = answer.id
+    await _add(
+        db,
+        seeded,
+        "chat_checkpoint",
+        said,
+        tenant_id=world.tenant,
+        session_id=session.id,
+        upto_message_id=question.id,
+        token_estimate=1,
+        model="x",
+    )
+    await db.flush()
+    return Turn(
+        session.id, project.id, question.id, answer.id, run.id, task.id, card, file, context
+    )
+
+
+def _by_id(tables: dict[str, list[dict[str, Any]]], name: str) -> dict[str, dict[str, Any]]:
+    return {r["id"]: r for r in tables[name]}
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["there", "deleted"])
+@pytest.mark.parametrize("scope", ["message", "session", "project"])
+@pytest.mark.parametrize("kind", list(_PINNED))
+async def test_what_was_pinned_from_oscar_is_not_in_the_archive(
+    app_session: AppSessionFactory, world: World, kind: str, scope: str, deleted: bool
+) -> None:
+    async with app_session(world.tenant) as db:
+        target = await _oscar_target(db, world, kind)
+        turn = await _turn(db, world, kind=kind, target=target, scope=scope)
+        if kind == "run":
+            # Its label is no quote, so the text itself is what counts.
+            assert OSCAR in str(turn.context["turn_text"])
+        assert OSCAR in json.dumps(turn.context) and str(target) in json.dumps(turn.context)
+        if deleted:
+            table = table_by_name(_PINNED[kind])
+            await db.execute(delete(table).where(table.c.id == target))
+    data = await _export(app_session, world.tenant)
+    raw = gzip.decompress(data)
+    _, tables = _read(data)
+    assert {name for name, rows in tables.items() if OSCAR in json.dumps(rows)} == set()
+    assert OSCAR.encode() not in raw
+    for gone in (target, turn.run, turn.card, turn.file):
+        assert str(gone).encode() not in raw
+    # The conversation itself stays, whole.
+    session = _by_id(tables, "chat_session")[str(turn.session)]
+    assert session["pinned_refs"] == [] and session["task_id"] == str(turn.task)
+    assert session["current_leaf_id"] == str(turn.answer)
+    assert str(turn.task) in _by_id(tables, "task")
+    assert _by_id(tables, "chat_project")[str(turn.project)]["pinned_refs"] == []
+    question = _by_id(tables, "chat_message")[str(turn.question)]
+    assert (question["content"], question["context_refs"]) == ("hi", [])
+    answer = _by_id(tables, "chat_message")[str(turn.answer)]
+    assert answer["content"] == f"{PLAIN} the answer"
+    assert answer["run_id"] is None and answer["work_digest"] is None
+    assert answer["parent_id"] == answer["reply_to_id"] == str(turn.question)
+
+
+@pytest.mark.parametrize("kind", ["agent", "chat_session", "run", "approval", "file"])
+async def test_a_turn_with_an_ordinary_pin_stays_complete(
+    app_session: AppSessionFactory, world: World, kind: str
+) -> None:
+    async with app_session(world.tenant) as db:
+        if kind == "agent":
+            target = world.nora
+        elif kind == "file":
+            chat = world.plain["chat_session"][0]
+            target = (
+                await db.execute(
+                    select(m.FileAttachment.id).where(m.FileAttachment.owner_id == chat)
+                )
+            ).scalar_one()
+        else:
+            target = world.plain[_PINNED[kind]][0]
+        turn = await _turn(db, world, kind=kind, target=target, scope="session")
+        # As it was stored: the scrub must not touch it.
+        stored = json.loads(json.dumps(turn.context, default=str))
+    _, tables = _read(await _export(app_session, world.tenant))
+    run = _by_id(tables, "agent_run")[str(turn.run)]
+    assert run["context"] == stored and run["task_id"] == str(turn.task)
+    assert run["messages"][0]["content"] == stored["turn_text"]
+    assert str(turn.task) in _by_id(tables, "task")
+    assert str(turn.card) in _by_id(tables, "approval_request")
+    assert str(turn.file) in _by_id(tables, "file_attachment")
+    assert str(turn.session) in {r["session_id"] for r in tables["chat_checkpoint"]}
+    assert str(turn.task) in {r["task_id"] for r in tables["tool_invocation"]}
+    [pin] = _by_id(tables, "chat_session")[str(turn.session)]["pinned_refs"]
+    assert (pin["kind"], pin["id"]) == (kind, str(target))
+    answer = _by_id(tables, "chat_message")[str(turn.answer)]
+    assert answer["run_id"] == str(turn.run) and answer["work_digest"]
+
+
+@pytest.mark.parametrize("kind", ["run", "approval", "file"])
+async def test_a_pin_of_a_turn_that_stays_out_is_left_out_too(
+    app_session: AppSessionFactory, world: World, kind: str
+) -> None:
+    """Pinned on: the second turn copies what the first one's run, card or file
+    copied from Oscar."""
+    async with app_session(world.tenant) as db:
+        chat = await _oscar_target(db, world, "chat_session")
+        first = await _turn(db, world, kind="chat_session", target=chat, scope="message")
+        run = await db.get(m.AgentRun, first.run)
+        assert run is not None
+        run.context = {**run.context, "output": OSCAR}
+        target = {"run": first.run, "approval": first.card, "file": first.file}[kind]
+        await db.execute(
+            update(m.ApprovalRequest)
+            .where(m.ApprovalRequest.id == first.card)
+            .values(title=OSCAR, detail=OSCAR)
+        )
+        await db.execute(
+            update(m.FileAttachment).where(m.FileAttachment.id == first.file).values(filename=OSCAR)
+        )
+        await db.flush()
+        db.expire_all()
+        second = await _turn(db, world, kind=kind, target=target, scope="session")
+        assert OSCAR in str(second.context["turn_text"])
+    data = await _export(app_session, world.tenant)
+    raw = gzip.decompress(data)
+    assert OSCAR.encode() not in raw
+    assert str(first.run).encode() not in raw and str(second.run).encode() not in raw
+
+
+async def test_the_other_turns_of_that_chat_stay(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    """All turns of a chat share one task. What names its run is told apart, a
+    tool call names the task only and goes for all of them."""
+    async with app_session(world.tenant) as db:
+        chat = await _oscar_target(db, world, "chat_session")
+        turn = await _turn(db, world, kind="chat_session", target=chat, scope="message")
+        seeded: dict[str, list[uuid.UUID]] = {}
+        nora = await db.get(m.Agent, world.nora)
+        assert nora is not None
+
+        async def add(table: str, **given: Any) -> uuid.UUID:
+            return await _add(db, seeded, table, PLAIN, tenant_id=world.tenant, **given)
+
+        run = await add(
+            "agent_run",
+            agent_id=nora.id,
+            task_id=turn.task,
+            state="done",
+            source="chat",
+            context={"task": PLAIN, "chat_session_id": str(turn.session)},
+        )
+
+        async def card(payload: dict[str, Any]) -> uuid.UUID:
+            return await add(
+                "approval_request",
+                agent_id=nora.id,
+                department_id=nora.department_id,
+                task_id=turn.task,
+                action_type="tool_send",
+                payload=payload,
+                status="pending",
+                related_links=[],
+            )
+
+        hers, nobodys = await card({"run_id": str(run)}), await card({})
+        await add("tool_invocation", task_id=turn.task, tool="t", args_hash="y")
+    _, tables = _read(await _export(app_session, world.tenant))
+    assert _by_id(tables, "agent_run")[str(run)]["task_id"] == str(turn.task)
+    cards = _by_id(tables, "approval_request")
+    assert str(hers) in cards and str(nobodys) not in cards
+    assert str(turn.task) not in {r["task_id"] for r in tables["tool_invocation"]}
+
+
+async def test_what_is_cut_from_a_turn_ends_before_the_pinned_text(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    """Two rows keep the start of a turn and name no run they could be left out
+    with: an activity line (80 characters, `completed: ...`) and the title of
+    the chat's task (200, `open_run_task`). oc8's own header is longer, even
+    under an empty message."""
+    async with app_session(world.tenant) as db:
+        for kind in _PINNED:
+            target = await _oscar_target(db, world, kind)
+            turn = await _turn(db, world, kind=kind, target=target, scope="message")
+            shortest = str(turn.context["task"]).replace("User: hi", "User: ", 1)
+            assert OSCAR in shortest
+            assert str(target) not in shortest[:200] and OSCAR not in shortest[:200], kind
+            assert "[" not in shortest[:200], kind
+
+
+async def test_a_restore_after_a_pinned_turn_leaves_nothing_dangling(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    async with app_session(world.tenant) as db:
+        chat = await _oscar_target(db, world, "chat_session")
+        turn = await _turn(db, world, kind="chat_session", target=chat, scope="session")
+    data = await _export(app_session, world.tenant)
+    async with app_session(world.tenant) as db:
+        await restore_from_archive(
+            db,
+            tenant_id=world.tenant,
+            archive_bytes=data,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+    async with app_session(world.tenant) as db:
+        session = await db.get(m.ChatSession, turn.session)
+        assert session is not None and session.current_leaf_id == turn.answer
+        await _nothing_dangles(db, world.tenant)
+
+
+async def test_the_card_that_lifts_a_budget_pause_stays(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    """Raised under the agent that hit the limit, which may be Oscar: figures
+    only, and without it nobody can lift the pause (Ruling R51)."""
+    async with app_session(world.tenant) as db:
+        oscar_row = await db.get(m.Agent, world.assistant)
+        assert oscar_row is not None
+        for department in (None, oscar_row.department_id):
+            db.add(m.Budget(tenant_id=world.tenant, department_id=department, hard_limit_tokens=0))
+        await db.flush()
+        await trigger_budget_hard_stop(db, tenant_id=world.tenant, breaching_agent=oscar_row)
+        card = (
+            await db.execute(
+                select(m.ApprovalRequest).where(m.ApprovalRequest.action_type == "budget_incident")
+            )
+        ).scalar_one()
+        card_id, department_id = card.id, card.department_id
+        assert card.agent_id == world.assistant
+    data = await _export(app_session, world.tenant)
+    _, tables = _read(data)
+    kept = _by_id(tables, "approval_request")[str(card_id)]
+    assert set(kept["payload"]) == {"scope", "department_id", "usage_tokens", "hard_limit_tokens"}
+    assert kept["task_id"] is None and kept["reason_context"] is None
+    assert kept["related_links"] == [] and kept["record_url"] is None
+    assert kept["agent_id"] in _by_id(tables, "agent")
+    assert department_id is None or str(department_id) in _by_id(tables, "department")
+    assert OSCAR.encode() not in gzip.decompress(data)
+
+
+async def test_only_a_bare_budget_card_of_oscars_stays(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    async with app_session(world.tenant) as db:
+        await db.execute(
+            update(m.ApprovalRequest)
+            .where(m.ApprovalRequest.agent_id == world.assistant)
+            .values(action_type="budget_incident")
+        )
+    assert OSCAR.encode() not in gzip.decompress(await _export(app_session, world.tenant))
+
+
 # ---- The guard: a new table needs a decision ----
 
 
@@ -757,3 +1241,158 @@ async def test_a_cleared_reference_can_be_empty() -> None:
     for name, rule in oscar.RULES.items():
         for col in rule.clear:
             assert table_by_name(name).c[col].nullable, f"{name}.{col}"
+
+
+async def test_every_kind_of_pin_is_decided() -> None:
+    """oc8 copies what a pin names into the turn (`chat.context`). A new kind is
+    read here first: can one be Oscar's? Then `oscar.PINNED`."""
+    company = {
+        "agent",
+        "department",
+        "skill",
+        "flow",
+        # Never a chat's own index or its source (`chat.context.sources`).
+        "knowledge_base",
+        "data_source",
+        "source_file",
+    }
+    assert set(oscar.PINNED).isdisjoint(company)
+    assert set(RESOLVERS) == set(oscar.PINNED) | company
+
+
+async def test_only_a_chats_turn_has_a_manifest() -> None:
+    """`oscar._quoting` reads the runs with source "chat" only. A new writer of
+    the key, or a new kind of run that carries it on, has to be added there."""
+    src = Path(oscar.__file__).parents[1]
+    writes = re.compile(r"""["']context_manifest["']\]\s*=|["']context_manifest["']\s*:""")
+    assert [
+        str(f.relative_to(src)) for f in sorted(src.rglob("*.py")) if writes.search(f.read_text())
+    ] == ["chat/service.py"]
+
+
+_IDS = "ids of a chat, run or task are replaced (`without_oscars_ids`)"
+_WITH_ROW = "words of a chat: goes with the row, whose rule finds every one of Oscar's"
+_PIN = "pins with their labels: only those whose target is in the archive"
+_SETTING = "settings a person or an app gave; no conversation is written here"
+_FIGURE = "states, counts and names of settings; no text of a conversation"
+
+#: Every JSON column of an exported table and why it is safe. A UUID column
+#: shows what it names, a JSON one hides it: read who writes a new one first.
+_JSON_COLUMNS: dict[str, dict[str, str]] = {
+    "activity_event": {"i18n": _WITH_ROW},
+    "agent": dict.fromkeys(
+        (
+            "definition",
+            "narrowing",
+            "narrowing_overridden_keys",
+            "guardrails",
+            "presentation",
+            "confirmed_skills",
+        ),
+        _SETTING,
+    ),
+    "agent_batch": dict.fromkeys(("columns", "result_columns"), _WITH_ROW),
+    "agent_batch_row": dict.fromkeys(("input", "result"), _WITH_ROW),
+    "agent_guardrail_legacy": dict.fromkeys(
+        ("narrowing", "definition", "stripped_narrowing", "stripped_definition"), _SETTING
+    ),
+    "agent_guardrail_rule_status": dict.fromkeys(
+        ("interpretation", "detail", "check_path"), _SETTING
+    ),
+    "agent_rule_signal": dict.fromkeys(("value_field", "recipient_domains"), _WITH_ROW),
+    "agent_rule_suggestion": dict.fromkeys(("proposal", "evidence"), _WITH_ROW),
+    "agent_run": {
+        "cursor": _WITH_ROW,
+        "messages": _WITH_ROW,
+        "context": f"{_WITH_ROW}, pinned text included; {_IDS}",
+    },
+    "agent_test_suite_run": {"payload": _WITH_ROW},
+    "agent_tool_access": {"binding_split": _SETTING},
+    "agent_version": {"payload": _SETTING},
+    "api_key": {"allowed_origins": _SETTING},
+    "approval_request": {
+        "payload": f"{_WITH_ROW}; {_IDS}",
+        "reason_context": _WITH_ROW,
+        "related_links": _WITH_ROW,
+    },
+    "capa_installation": dict.fromkeys(("granted_permissions", "config"), _SETTING),
+    "capa_version": dict.fromkeys(
+        ("manifest", "permissions", "capabilities", "entry_points"), _SETTING
+    ),
+    "chat_message": {
+        "rendered_components": f"an answer's cards, as its text; {_IDS}",
+        "context_refs": _PIN,
+        "parts": f"an answer's parts, as its text; {_IDS}",
+    },
+    "chat_project": {"pinned_refs": _PIN, "shared_with": _SETTING},
+    "chat_session": {"pinned_refs": _PIN},
+    "contract_binding": {"payload_map": _SETTING},
+    "copilot_operation": {"configuration": _WITH_ROW},
+    "copilot_profile": {"avatar": _SETTING},
+    "copilot_proposal": {"result": _WITH_ROW},
+    "credential": dict.fromkeys(("field_values", "secret_refs", "consolidated_from"), _SETTING),
+    "dashboard_preset": {"widgets": _SETTING},
+    "data_board": {"spec": _SETTING},
+    "data_board_record": {"values": _WITH_ROW},
+    "data_board_spec_version": {"spec": _SETTING},
+    "data_source": {"config": f"{_SETTING}; a chat's own source goes whole", "cursor": _FIGURE},
+    "department": dict.fromkeys(
+        ("frame", "frame_capa_defaults", "presentation", "pending_frame_tools"), _SETTING
+    ),
+    "flow": {"layout": _SETTING},
+    "flow_run": {
+        "current_stages": _FIGURE,
+        "context": f"a flow's own data; Oscar is no stage of one; {_IDS}",
+    },
+    "flow_version": {"spec": _SETTING},
+    "guardrail_modify_legacy": dict.fromkeys(("before", "after"), _SETTING),
+    "handoff": dict.fromkeys(("payload", "attachments"), _WITH_ROW),
+    "handoff_type": {"payload_schema": _SETTING},
+    "ingestion_job": {"stats": _FIGURE},
+    "integration": {"used_by": _SETTING},
+    "kb_chunk": {"metadata": _WITH_ROW},
+    "knowledge_base": {
+        "chunking_config": _SETTING,
+        "freshness": _FIGURE,
+        "source_ids": _IDS,
+        "index_config": _SETTING,
+    },
+    "knowledge_grant": {"scope": _SETTING},
+    "mcp_connection": {"scopes": _SETTING, "config": _SETTING, "health": _FIGURE},
+    "member_dashboard_layout": {"widgets": _SETTING},
+    "memory_record": {"metadata": _WITH_ROW},
+    "model_config": {
+        "params": _SETTING,
+        "fallbacks": _SETTING,
+        "cost_meta": _FIGURE,
+        "health": _FIGURE,
+    },
+    "oauth_connection": {"provider_metadata": _SETTING},
+    "permission": {"constraint_expr": _SETTING},
+    "second_factor": {"data": _SETTING},
+    "skill_assignment": {"overrides": _SETTING},
+    "skill_version": {"definition": _SETTING},
+    "task": {"payload": f"{_WITH_ROW}; {_IDS}"},
+    "totp_credential": {"backup_codes": _SETTING},
+    "trigger": {"access_split": _SETTING, "event_config": _SETTING},
+}
+
+
+async def test_every_json_column_is_decided() -> None:
+    found = {
+        (name, col.name): col.type
+        for name in exported_tables()
+        for col in table_by_name(name).columns
+        if isinstance(col.type, JSON)
+    }
+    decided = {(name, col) for name, cols in _JSON_COLUMNS.items() for col in cols}
+    assert set(found) - decided == set(), "who writes it, and can it quote a chat with Oscar?"
+    assert decided - set(found) == set(), "no longer exported"
+    # `without_oscars_ids` looks into this type only.
+    assert {k for k, type_ in found.items() if not isinstance(type_, JSONB)} == set()
+    pins = {(name, col) for name, col in decided if _JSON_COLUMNS[name][col] is _PIN}
+    assert pins == set(oscar.PINS.items())
+    # What goes with its row needs a rule that lets rows go.
+    for name, cols in _JSON_COLUMNS.items():
+        if name in oscar.KEPT:
+            assert not any(_WITH_ROW in why for why in cols.values()), name

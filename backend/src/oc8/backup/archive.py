@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.backup.errors import BackupError
-from oc8.backup.oscar import OSCAR_CHATS, not_oscars, omitted_ids, without_oscars_ids
+from oc8.backup.oscar import OSCAR_CHATS, left_out, not_oscars, without_oscars_ids
 from oc8.backup.secrets_envelope import encrypt_secrets
 from oc8.backup.serialization import serialize_row
 from oc8.backup.tables import EXCLUDED_TABLES, dependency_order, exported_tables, table_by_name
@@ -141,7 +141,7 @@ async def export_archive(
     tables = exported_tables()
     order = await dependency_order(db, tables)
 
-    omitted = await omitted_ids(db, tenant_id=tenant_id)
+    out = await left_out(db, tenant_id=tenant_id)
     table_bytes: dict[str, bytes] = {}
     table_meta: dict[str, dict[str, object]] = {}
     for name in order:
@@ -158,7 +158,7 @@ async def export_archive(
         rows = result.mappings().all()
         lines = [
             json.dumps(
-                serialize_row(table, without_oscars_ids(table, dict(row), omitted)), sort_keys=True
+                serialize_row(table, without_oscars_ids(table, dict(row), out)), sort_keys=True
             )
             for row in rows
         ]
