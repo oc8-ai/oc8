@@ -412,6 +412,17 @@ FRAME_ROWS += [
     ({"cleared_classes": ["public"]}, {}, ["frame:cleared_classes"]),  # removed: the default
     ({"cleared_classes": ["public", "internal", "confidential"]}, {}, []),
     ({"cleared_classes": ["public"]}, {"cleared_classes": "public"}, ["frame:cleared_classes"]),
+    # Records one run may change: 5 when absent, 0 is no limit.
+    ({}, {"limits": {"records_per_run": 5}}, []),
+    ({}, {"limits": {"records_per_run": 4}}, []),
+    ({}, {"limits": {"records_per_run": 6}}, ["frame:limits"]),
+    ({}, {"limits": {"records_per_run": 0}}, ["frame:limits"]),
+    ({"limits": {"records_per_run": 0}}, {"limits": {"records_per_run": 99}}, []),
+    ({"limits": {"records_per_run": 0}}, {}, []),
+    ({"limits": {"records_per_run": 3}}, {}, ["frame:limits"]),  # removed: the default
+    ({"limits": {"records_per_run": 9}}, {"limits": {"records_per_run": 9}}, []),
+    ({"limits": {"other": 1}}, {"limits": {"other": 2}}, ["frame:limits"]),
+    ({}, {"limits": "none"}, ["frame:limits"]),
 ]
 
 # Keys with no finer rule: equal, or a loosening. Each gets the four cases.

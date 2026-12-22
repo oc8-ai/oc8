@@ -51,7 +51,7 @@ from oc8.connections.confirmation import (
     trigger_confirmed,
 )
 from oc8.departments.frames import validate_frame_tools
-from oc8.departments.personal import _apply_frame, _live_agents, lock_owned_frame
+from oc8.departments.personal import _apply_frame, _live_agents, lock_frame
 
 #: The audit action of an owner's confirmation.
 CONFIRMED_ACTION = "department.confirmation.confirmed"
@@ -568,7 +568,7 @@ async def confirm_pending(
     nothing. Returns the summary as it is afterwards."""
     if dept.owner_member_id != member.id:
         raise NotTheOwner
-    await lock_owned_frame(db, dept)
+    await lock_frame(db, dept)
     current, pins = await _survey(db, dept)
     if not hmac.compare_digest(current.token, token):
         raise ConfirmationChanged
@@ -623,8 +623,9 @@ async def confirm_pending(
 #: The parts of the split fingerprint (`connections.confirmation.split_
 #: fingerprint`) an owner's own change may move: `core` (an agent version),
 #: `tools` (the frame tools), `skills` (an assigned skill) and `rules` (the
-#: agent's rules, as a published version carries them).
-CORE, TOOLS, SKILLS, RULES = "core", "tools", "skills", "rules"
+#: agent's rules, as a published version carries them) and `frame` (the
+#: department's frame but its tools).
+CORE, TOOLS, SKILLS, RULES, FRAME = "core", "tools", "skills", "rules", "frame"
 
 
 def _parts(split: SplitFingerprint) -> dict[str, Any]:
@@ -678,7 +679,7 @@ async def owners_change_begins(
     dept = await db.get(m.Department, department_id) if department_id is not None else None
     if dept is None or member_id is None or dept.owner_member_id != member_id:
         return None
-    await lock_owned_frame(db, dept)
+    await lock_frame(db, dept)
     waiting = (await pending_confirmation(db, dept)).needed
     before = {} if waiting else await _owner_splits(db, dept, member_id)
     return OwnersChange(

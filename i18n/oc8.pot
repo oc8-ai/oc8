@@ -980,6 +980,9 @@ msgstr ""
 msgid "An agent is waiting for your decision."
 msgstr ""
 
+msgid "An agent that wants to change more records than this in one run is stopped; if the field is empty, the default of {default} applies."
+msgstr ""
+
 msgid "An agent was created without its email trigger: pick its mailbox in the agent's tool settings, then add the trigger on the agent's page."
 msgstr ""
 
@@ -2459,6 +2462,9 @@ msgstr ""
 msgid "Could not load file preview."
 msgstr ""
 
+msgid "Could not load how many records one run may change."
+msgstr ""
+
 msgid "Could not load organization settings."
 msgstr ""
 
@@ -3686,6 +3692,9 @@ msgstr ""
 msgid "Enter a sign-in email or username."
 msgstr ""
 
+msgid "Enter a whole number from 1."
+msgstr ""
+
 msgid "Enter manually"
 msgstr ""
 
@@ -4859,6 +4868,9 @@ msgstr ""
 msgid "Limit removed"
 msgstr ""
 
+msgid "Limit saved"
+msgstr ""
+
 msgid "Limits"
 msgstr ""
 
@@ -5724,6 +5736,9 @@ msgid "no key"
 msgstr ""
 
 msgid "No knowledge bases match your search."
+msgstr ""
+
+msgid "No limit"
 msgstr ""
 
 msgid "No limits set yet. Add one to protect your budget."
@@ -7245,6 +7260,9 @@ msgid "Recording a completed step"
 msgstr ""
 
 msgid "Recording. It stops in 30 seconds."
+msgstr ""
+
+msgid "Records one run may change"
 msgstr ""
 
 msgid "recurring"

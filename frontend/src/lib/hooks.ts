@@ -799,6 +799,30 @@ export function useSetDepartmentTools(id: string) {
   });
 }
 
+export interface DepartmentLimitsDTO {
+  //: what the department has set: null is the default, 0 no limit.
+  recordsPerRun: number | null;
+  defaultRecordsPerRun: number;
+}
+
+export const useDepartmentLimits = (id: string) =>
+  useQuery({
+    queryKey: ["departments", id, "limits"],
+    queryFn: () => api.get<DepartmentLimitsDTO>(`/departments/${encodeURIComponent(id)}/limits`),
+    enabled: !!id,
+  });
+
+export function useSetDepartmentLimits(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (recordsPerRun: number | null) =>
+      api.put<DepartmentLimitsDTO>(`/departments/${encodeURIComponent(id)}/limits`, {
+        recordsPerRun,
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["departments", id, "limits"] }),
+  });
+}
+
 export const useDepartmentAgents = (id: string) =>
   useQuery({
     queryKey: ["departments", id, "agents"],

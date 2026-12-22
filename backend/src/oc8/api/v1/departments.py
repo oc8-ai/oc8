@@ -43,6 +43,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.blast_radius import (
+    DEFAULT_RECORDS_PER_RUN,
+    own_records_per_run,
+    with_records_per_run,
+)
 from oc8.agents.repo import visible_agents
 from oc8.agents.retire import delete_or_archive_agent
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
@@ -61,13 +66,18 @@ from oc8.departments.frames import (
     typed_frame,
     validate_frame_tools,
 )
-from oc8.departments.owner_confirmation import TOOLS, owners_change_begins, owners_change_done
+from oc8.departments.owner_confirmation import (
+    FRAME,
+    TOOLS,
+    owners_change_begins,
+    owners_change_done,
+)
 from oc8.departments.personal import (
     PersonalOwnerLeft,
     apply_held_tools,
     ensure_owner_present,
     has_agents,
-    lock_owned_frame,
+    lock_frame,
     mark_frame_overridden,
     owned_personal_department,
 )
@@ -228,6 +238,21 @@ def frame_tools_of(body: DepartmentToolsWriteRequest) -> dict[str, dict[str, Any
     """A tools write request's policies as the plain dicts a frame stores
     (`departments.frames.validate_frame_tools`)."""
     return {key: policy.model_dump() for key, policy in body.tools.items()}
+
+
+class DepartmentLimitsDTO(CamelModel):
+    """How many records one run may change (`agent.blast_radius`)."""
+
+    #: What the department has set: None is the default, 0 no limit.
+    records_per_run: int | None = None
+    default_records_per_run: int = DEFAULT_RECORDS_PER_RUN
+
+
+class DepartmentLimitsWriteRequest(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    #: Required, so that nothing sent is never read as a choice: a whole
+    #: number, 0 for no limit, null for the default again.
+    records_per_run: Annotated[int, Field(strict=True, ge=0)] | None
 
 
 class DepartmentPatchRequest(CamelModel):
@@ -641,12 +666,12 @@ async def set_department_tools(
     _p: CurrentPrincipal,
 ) -> DepartmentToolsDTO:
     dept = await _get_department(db, dept_id)
+    await lock_frame(db, dept)
     _refuse_guardrails_on_shared(
         dept,
         {key: policy.model_dump(exclude_unset=True) for key, policy in body.tools.items()},
         dict((dept.frame or {}).get("tools") or {}),
     )
-    await lock_owned_frame(db, dept)
     change = await owners_change_begins(
         db, dept.id, await _caller_member_id(db, _p), touches=frozenset({TOOLS})
     )
@@ -737,6 +762,76 @@ async def set_department_tools(
     )
 
 
+def _limits_dto(dept: m.Department) -> DepartmentLimitsDTO:
+    return DepartmentLimitsDTO(records_per_run=own_records_per_run(dept.frame))
+
+
+@router.get(
+    "/departments/{dept_id}/limits",
+    response_model=DepartmentLimitsDTO,
+)
+async def get_department_limits(
+    dept_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_departmental(perm(DEPARTMENT, VIEW)))],
+) -> DepartmentLimitsDTO:
+    authority = await authority_for_principal(request, db, actor.principal)
+    tenant_wide = tenant_wide_read(authority, perm(DEPARTMENT, VIEW))
+    dept = await _visible_department_or_404(
+        db, actor=actor, tenant_wide=tenant_wide, dept_id=dept_id, authority=authority
+    )
+    return _limits_dto(dept)
+
+
+@router.put(
+    "/departments/{dept_id}/limits",
+    response_model=DepartmentLimitsDTO,
+    dependencies=[Depends(require_permission(perm(DEPARTMENT, MANAGE)))],
+)
+async def set_department_limits(
+    dept_id: uuid.UUID,
+    body: DepartmentLimitsWriteRequest,
+    db: DbSession,
+    principal: CurrentPrincipal,
+) -> DepartmentLimitsDTO:
+    """Set how many records one run may change. It holds from the next run on.
+
+    In a personal department the frame is part of what the owner confirmed: a
+    looser limit leaves their confirmations waiting for their card
+    (`authz.tightening`, `frame.limits`), unless they make the change
+    themselves. Not stamped with `mark_frame_overridden`: the tenant's default
+    frame carries tools only, and a re-sync keeps this limit."""
+    dept = await _get_department(db, dept_id)
+    await lock_frame(db, dept)
+    before = own_records_per_run(dept.frame)
+    if before == body.records_per_run:
+        return _limits_dto(dept)
+    change = await owners_change_begins(
+        db, dept.id, await _caller_member_id(db, principal), touches=frozenset({FRAME})
+    )
+    dept.frame = with_records_per_run(dept.frame, body.records_per_run)
+    await db.flush()
+    await owners_change_done(db, change)
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="authz",
+        action="department.limits.changed",
+        resource={
+            "department_id": str(dept_id),
+            "limit": "records_per_run",
+            "before": before,
+            "after": body.records_per_run,
+            "by": principal.subject,
+        },
+        principal=principal,
+    )
+    return _limits_dto(dept)
+
+
 @router.post(
     "/departments/{dept_id}/tools/{key}/reset",
     response_model=DepartmentToolsDTO,
@@ -763,7 +858,7 @@ async def reset_department_tool(
     deliberately overrode this key sees the restored value too.
     """
     dept = await _get_department(db, dept_id)
-    await lock_owned_frame(db, dept)
+    await lock_frame(db, dept)
     frame = dict(dept.frame or {})
     old_tools = dict(frame.get("tools", {}))
     if key not in old_tools:

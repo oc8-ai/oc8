@@ -43,6 +43,8 @@ is a loosening.
   rights for that scope. A right or a scope added loosens.
 - `frame.cleared_classes` (absent = the default set of
   `pdp.effective_cleared_classes`): now a subset of confirmed.
+- `frame.limits`: `records_per_run` (absent = the default, 0 = no limit) no
+  higher than confirmed; every other key in it equal.
 - `frame.<any other key>` (`emits`, `intakes`, a stray `tools`, unknown
   keys): equal.
 - `skills`: current ids a subset of confirmed ids, each entry equal. Added,
@@ -340,6 +342,22 @@ def _cleared_classes_tighten(confirmed: Any, current: Any) -> bool:
     )
 
 
+def _records_per_run_tightens(confirmed: Any, current: Any) -> bool:
+    # Deferred: `oc8.agent` imports this package.
+    from oc8.agent.blast_radius import LIMITS_KEY, RECORDS_PER_RUN, records_per_run
+
+    conf = {} if confirmed is _MISSING else confirmed
+    cur = {} if current is _MISSING else current
+    if not isinstance(conf, dict) or not isinstance(cur, dict):
+        return _same(conf, cur)
+    was, now = records_per_run({LIMITS_KEY: conf}), records_per_run({LIMITS_KEY: cur})
+    return (was == 0 or 0 < now <= was) and all(
+        _same(conf.get(key, _MISSING), cur.get(key, _MISSING))
+        for key in _keys(conf, cur)
+        if key != RECORDS_PER_RUN
+    )
+
+
 _FrameRule = Callable[[Any, Any], bool]
 
 #: Frame keys with a rule of their own; every other key must stay equal.
@@ -350,6 +368,7 @@ _FRAME_RULES: dict[str, _FrameRule] = {
     "kbs": _kbs_tighten,
     "memory": _memory_tightens,
     "cleared_classes": _cleared_classes_tighten,
+    "limits": _records_per_run_tightens,
 }
 
 

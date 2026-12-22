@@ -202,17 +202,22 @@ def _readable(policy: Any) -> bool:
     return True
 
 
-async def lock_owned_frame(db: AsyncSession, dept: m.Department) -> None:
-    """For a department with an owner, lock its row and re-read it before a
-    frame write: the held split must be computed against the frame as last
-    committed, or a save computed against an older frame would count undoing
-    a concurrent tightening as a tightening of its own. The lock lasts until
-    the transaction ends. Standard departments are left as they are."""
+async def lock_frame(db: AsyncSession, dept: m.Department) -> None:
+    """Lock the department's row and re-read it before a frame write, which
+    stores the whole frame: a save computed against an older one would undo
+    what somebody else saved meanwhile. For a department with an owner the
+    held split must be computed against the frame as last committed too, or
+    undoing a concurrent tightening would count as a tightening of its own.
+    The lock lasts until the transaction ends."""
+    # The re-read overwrites the loaded instance: flush first, so a change
+    # the caller made to it (follow-default clears its stamps) is kept.
+    await db.flush()
     if dept.owner_member_id is not None:
-        # The re-read overwrites the loaded instance: flush first, so a change
-        # the caller made to it (follow-default clears its stamps) is kept.
-        await db.flush()
         await live_department(db, tenant_id=dept.tenant_id, department_id=dept.id, for_update=True)
+    else:
+        # Not against rows that only name the department (a task or a run
+        # started meanwhile): nothing there depends on the frame.
+        await db.refresh(dept, with_for_update={"key_share": True})
 
 
 async def has_agents(db: AsyncSession, dept: m.Department) -> bool:
@@ -237,7 +242,7 @@ def apply_held_tools(
     """The frame tools to write now for an administrator's `requested` write.
 
     `live_agents` is `has_agents` (archived agents count), and the caller
-    holds the row lock (`lock_owned_frame`). A department with an owner and
+    holds the row lock (`lock_frame`). A department with an owner and
     agents takes what only tightens at once and holds what loosens
     (`authz.tightening.held_frame_tools`): the
     request then waits in `pending_frame_tools` until the owner confirms it,
@@ -637,7 +642,7 @@ async def _apply_frame(
     agents. With `hold` (every administrator's write) a loosening waits for the
     owner (`apply_held_tools`); without it (the owner's own confirmation)
     `new_tools` applies as it is and nothing is left waiting."""
-    await lock_owned_frame(db, dept)
+    await lock_frame(db, dept)
     old_tools = dict((dept.frame or {}).get("tools", {}))
     agents = await _live_agents(db, tenant_id=dept.tenant_id, department_ids=[dept.id])
     if hold:

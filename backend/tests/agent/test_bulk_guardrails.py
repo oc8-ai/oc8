@@ -330,10 +330,7 @@ async def test_a_usage_limit_counts_every_record(
     assert (engine, tool, gateway) == ("deny",) * 3
 
 
-@pytest.mark.parametrize("tool", ["update_records", "create_records"])
-async def test_every_bulk_record_counts_towards_the_blast_radius(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tool: str
-) -> None:
+def _count_in_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
     real_run_agent = parity.run_agent
 
     async def _with_a_run(db: Any, **kw: Any) -> Any:
@@ -346,6 +343,13 @@ async def test_every_bulk_record_counts_towards_the_blast_radius(
         return await real_run_agent(db, run_id=run.id, **kw)
 
     monkeypatch.setattr(parity, "run_agent", _with_a_run)
+
+
+@pytest.mark.parametrize("tool", ["update_records", "create_records"])
+async def test_every_bulk_record_counts_towards_the_blast_radius(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    _count_in_a_run(monkeypatch)
     frame = {"tools": {"mail": OPEN}, LIMITS_KEY: {RECORDS_PER_RUN: 3}}
     for count, effect in ((3, "run"), (4, "deny")):
         call = (
@@ -358,6 +362,43 @@ async def test_every_bulk_record_counts_towards_the_blast_radius(
             case = Case("b", rules, (tool, call), effect, offered=True, frame=frame)
             engine, isolated, _held, gateway = await _effects(app_session, monkeypatch, case)
             assert (engine, isolated, gateway) == (effect,) * 3
+
+
+@pytest.mark.parametrize("closed", [False, True])
+async def test_the_limit_saved_on_the_department_holds_for_the_next_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, closed: bool
+) -> None:
+    """Whatever the agent's own narrowing says, and under a closed frame."""
+    from oc8.api.v1.departments import DepartmentLimitsWriteRequest, set_department_limits
+    from oc8.auth.principal import Principal
+
+    seed = parity._seed
+    saved = [0]
+
+    async def _seed_and_save(db: Any, tenant: uuid.UUID, case: Case) -> Any:
+        agent, conn = await seed(db, tenant, case)
+        agent.narrowing = {"tools": {"mail": OPEN}, LIMITS_KEY: {RECORDS_PER_RUN: 2}}
+        await db.flush()
+        await set_department_limits(
+            agent.department_id,
+            DepartmentLimitsWriteRequest(records_per_run=saved[0]),
+            db,
+            Principal(subject="admin", tenant_id=tenant, role="org_admin"),
+        )
+        return agent, conn
+
+    monkeypatch.setattr(parity, "_seed", _seed_and_save)
+    _count_in_a_run(monkeypatch)
+    frame = {"tools": {"mail": OPEN}, **({"closed": True} if closed else {})}
+    for limit, count, effect in ((7, 7, "run"), (7, 8, "deny"), (0, 20, "run")):
+        saved[0] = limit
+        ids = list(range(1, count + 1))
+        call = ("update_records", {"model": "crm.lead", "record_ids": ids, "values": {"color": 1}})
+        # The refusal says where the limit is set.
+        says = "Records one run may change" if effect == "deny" else ""
+        case = Case("s", [], call, effect, offered=True, frame=frame, says=says)
+        engine, isolated, _held, gateway = await _effects(app_session, monkeypatch, case)
+        assert (engine, isolated, gateway) == (effect,) * 3
 
 
 async def test_every_bulk_record_must_have_been_read(
