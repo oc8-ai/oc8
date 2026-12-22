@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from oc8.agent.bulk_calls import linked_deletes
 from oc8.capas.discovery import find_plugin
 from oc8.capas.manifest import ToolPackConnection, parse_manifest
 
@@ -135,6 +138,31 @@ def test_connection_config_declares_capability_seam_keys() -> None:
         "delete_record": "Allow {connection} to delete {record}?",
     }
     assert "preview" not in cfg
+
+
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [
+        *(
+            (model, field)
+            for model in ("product.template", "product.product")
+            for field in ("taxes_id", "supplier_taxes_id", "product_tag_ids", "route_ids")
+        ),
+        ("res.users", "group_ids"),  # Odoo 19
+        ("res.users", "groups_id"),  # before
+    ],
+)
+def test_replacing_plain_links_deletes_nothing(model: str, field: str) -> None:
+    config = _connection().config
+    for tool, call in (
+        ("create_record", {"model": model, "values": {field: [[6, 0, [1]]]}}),
+        ("update_record", {"model": model, "record_id": 1, "values": {field: [[6, 0, [1]]]}}),
+    ):
+        assert linked_deletes(config, tool, call) == 0
+    # A real one2many of the same model still counts.
+    lines = {"seller_ids": [[6, 0, [1]]]}
+    call = {"model": model, "record_id": 1, "values": lines}
+    assert linked_deletes(config, "update_record", call) == 1
 
 
 def test_one_session_takes_four_calls_at_once() -> None:

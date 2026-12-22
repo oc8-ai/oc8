@@ -159,6 +159,7 @@ names_one = [2, 3]
 "helpdesk.team" = ["member_ids", "stage_ids"]
 "helpdesk.ticket" = ["tag_ids"]
 "hr.employee" = ["category_ids"]
+"product.product" = ["product_tag_ids", "route_ids", "supplier_taxes_id", "taxes_id"]
 "product.template" = [
   "accessory_product_ids", "alternative_product_ids", "optional_product_ids",
   "product_tag_ids", "public_categ_ids", "route_ids", "supplier_taxes_id", "taxes_id",
@@ -168,6 +169,7 @@ names_one = [2, 3]
 "purchase.order" = ["order_line.tax_ids", "order_line.taxes_id"]
 "purchase.order.line" = ["tax_ids", "taxes_id"]
 "res.partner" = ["category_id"]
+"res.users" = ["group_ids", "groups_id"]
 "sale.order" = ["order_line.tax_id", "order_line.tax_ids", "tag_ids"]
 "sale.order.line" = ["tax_id", "tax_ids"]
 
