@@ -7,11 +7,9 @@ model is, and which there are, is in `owned`.
 
 from __future__ import annotations
 
-import re
-import time
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
-from weakref import WeakKeyDictionary
 
 from mcp_bridge.arguments import is_record_id
 from mcp_bridge.errors import OdooAccessDenied, OdooError, OdooLoginRefused, OdooRefused
@@ -27,29 +25,22 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.owned import ATTACHMENT, ONLY_POINTS, OWNED, TELLING, Owned, looks_owned
+from mcp_bridge.owned import ATTACHMENT, ONLY_POINTS, OWNED, OWNER_NAMES, Owned, looks_owned
 from mcp_bridge.properties import is_known_form, is_link, linked_model
 from mcp_bridge.tasks import together
 
 IR_MODEL = "ir.model"
 #: So many different owners at most in what one query finds.
 MAX_OWNERS = 500
-#: So many rows at most that are looked at for whether they name themselves.
-MAX_OWN_ROWS = 5000
-#: How long the owners of all messages are remembered, where Odoo cannot tell
-#: them for one query. A new one stays hidden until then.
-OWNERS_SECONDS = 300.0
 #: An attachment that holds the content of a field names it here.
 _FIELD = "res_field"
 _NEW = 0
 #: How far it may be from a row to the record it belongs to in the end.
 MAX_CHAIN = 10
-_TEXTS = frozenset({"char", "text", "selection"})
-_TEXT_ID = re.compile(r"[1-9][0-9]{0,9}", re.ASCII)
-
-_now = time.monotonic
-_all_owners: WeakKeyDictionary[Backend, dict[str, tuple[float, frozenset[str]]]] = (
-    WeakKeyDictionary()
+#: The same words whether or not anything was left out, so they do not tell.
+LEFT_OUT = (
+    "Rows of models this connection may not read, and rows attached to messages or files, are left "
+    "out here. Use list_record_attachments for the files of a record."
 )
 
 
@@ -66,12 +57,21 @@ async def owned_by(backend: Backend, model: str) -> Owned | None:
 # ---- searching ---------------------------------------------------------------
 
 
-async def owner_condition(
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """What a query on an owned model gets: `condition`, a complete domain, so
+    appending it joins with "and"; and whether `open_rows` has to look at the
+    rows it finds."""
+
+    condition: list[Any]
+    check_found: bool
+
+
+async def owner_limits(
     backend: Backend, model: str, domain: list[Any], with_context: Mapping[str, Any]
-) -> list[Any]:
-    """What to add to `domain`, a query on `model`: only rows without an
-    owner, or with one that may be read. It is a complete domain, so appending
-    it joins with "and".
+) -> Limits | None:
+    """Limit `domain`, a query on `model`, to rows without an owner or with one
+    that may be read. None for a model whose rows have no owner.
 
     Which owners occur is asked first, by grouping what the query finds: to
     check every enabled model would take a request for each. An owner that is
@@ -79,96 +79,59 @@ async def owner_condition(
 
     Left out as well: contents of fields, which `get_record` checks one by
     one, and rows that belong to a row of another owned model (a file attached
-    to a message), because a domain cannot tell whose that one is. Nor can it
-    tell whether a row names itself; those that do are looked up and let in by
-    their ids."""
+    to a message), because a domain cannot tell whose that one is.
+
+    Nor can it tell whether a row names itself, as documents do, or another
+    row of its model. Both pass, and `open_rows` drops from a page what belongs
+    to a closed model in the end. So a count or a grouping can include such a
+    row; that takes a document made the file of another document."""
     owned = await owned_by(backend, model)
     if owned is None:
-        return []
+        return None
     known = await _known_owner_fields(backend, model, owned)
     condition: list[Any] = [[_FIELD, "=", False]] if _FIELD in known else []
     own = [name for name, _ in owned.owners]
     behind: list[str] = []
-    no_link: list[Any] = []
+    no_link: list[Any] = [owned.link, "=", False]
     if owned.link in known:
-        no_link = [owned.link, "=", False]
-        if await _is_readable(backend, owned.behind):
-            behind = [f"{owned.link}.{name}" for name, _ in OWNED[owned.behind].owners]
+        there = OWNED[owned.behind]
+        # A row that itself follows a link is too far away for a domain.
+        if there.owners and not there.link and await _is_readable(backend, owned.behind):
+            behind = [f"{owned.link}.{name}" for name, _ in there.owners]
             if owned.behind == ATTACHMENT:
                 condition += ["|", no_link, [f"{owned.link}.{_FIELD}", "=", False]]
         else:
             condition.append(no_link)
-    for link, origin in owned.origins:
-        if link in known and not await _ends_there(backend, origin):
-            condition.append([link, "=", False])
-    query, context = domain + condition, dict(with_context)
-    occurring = await _occurring(backend, model, owned, query, own, behind, context)
-    candidates = sorted(occurring)
+    fixed = _fixed(domain)
+    if all(name in fixed for name in own + behind):
+        occurring = frozenset(fixed[name] for name in own + behind)
+    else:
+        query = domain + condition
+        occurring = await _occurring(backend, model, owned, query, own, behind, dict(with_context))
+    candidates = sorted(occurring - {model})
     answers = await together(_ends_there(backend, name) for name in candidates)
     readable = [name for name, answer in zip(candidates, answers, strict=True) if answer]
-    themselves: dict[str, list[int]] = {}
-    if owned.link and model in occurring:
-        themselves = await _own_rows(backend, model, owned, query, own, behind, context)
+    readable += [model] if model in occurring else []
     for name in own + behind:
         condition += ["|", no_link] if name in behind else []
-        condition += ["|", [name, "=", False]]
-        condition += ["|", ["id", "in", themselves[name]]] if themselves.get(name) else []
-        condition.append([name, "in", readable])
-    return condition
+        condition += ["|", [name, "=", False], [name, "in", readable]]
+    return Limits(condition, model in occurring)
 
 
-async def _own_rows(
-    backend: Backend,
-    model: str,
-    owned: Owned,
-    domain: list[Any],
-    own: list[str],
-    behind: list[str],
-    with_context: dict[str, Any],
-) -> dict[str, list[int]]:
-    """For each field with the name of an owner: the rows that `domain` finds
-    and that are their own owner by it, themselves or through what is behind
-    them."""
-    names = own + behind
-    query = [*domain, *["|"] * (len(names) - 1), *([name, "=", model] for name in names)]
-    more = {"limit": MAX_OWN_ROWS + 1} | with_context
-    ids = await backend.call(model, "search", [query], more, write=False)
-    if not isinstance(ids, list) or not all(is_record_id(i) for i in ids):
-        raise unexpected_answer()
-    if len(ids) > MAX_OWN_ROWS:
-        raise OdooRefused(
-            f"This finds more rows of {model} than can be checked for whose they are. "
-            "Narrow the domain"
-        )
-    rows = await _owner_rows(backend, model, owned, ids) if ids else {}
-    found = {
-        name: [i for i, row in rows.items() if (row[name], row.get(id_name)) == (model, i)]
-        for name, id_name in owned.owners
-    }
-    if behind:
-        links = {i: _id_of(row[str(owned.link)], _called(model, i)) for i, row in rows.items()}
-        pairs = OWNED[owned.behind].owners
-        linked = sorted({link for link in links.values() if link})
-        others: Rows = {}
-        if linked:
-            others = await _owner_rows(backend, owned.behind, OWNED[owned.behind], linked)
-        for path, (name, id_name) in zip(behind, pairs, strict=True):
-            found[path] = [
-                i
-                for i, link in links.items()
-                if link in others and (others[link][name], others[link].get(id_name)) == (model, i)
-            ]
-    return found
+def _fixed(domain: list[Any]) -> dict[str, str]:
+    """The texts that every row the domain finds has in a field."""
+    if "|" in domain or "!" in domain:
+        return {}
+    conditions = [item for item in domain if not isinstance(item, str)]
+    return {c[0]: c[2] for c in conditions if c[1] == "=" and isinstance(c[2], str)}
 
 
 async def _ends_there(backend: Backend, model: str) -> bool:
     """Whether what belongs to a record of `model` may be shown without a look
     at that record: the model is open, and its rows belong to nobody else."""
-    if not await _is_readable(backend, model):
+    if model in OWNED or not await _is_readable(backend, model):
         return False
-    if model in ONLY_POINTS:
-        return True
-    return model not in OWNED and not looks_owned(await outline(backend, model, TELLING))
+    return not await outline(backend, model, OWNER_NAMES) or not await owned_by(backend, model)
 
 
 async def _occurring(
@@ -180,8 +143,6 @@ async def _occurring(
     behind: list[str],
     with_context: dict[str, Any],
 ) -> frozenset[str]:
-    if not own and not behind:
-        return frozenset()
     try:
         return await _grouped(backend, model, domain, own + behind, with_context)
     except OdooLoginRefused:
@@ -189,16 +150,10 @@ async def _occurring(
     except OdooRefused:
         if not behind:
             raise
-    # Before Odoo 19 there is no grouping through a link.
-    found = await _grouped(backend, model, domain, own, with_context) if own else frozenset()
-    remembered = _all_owners.setdefault(backend, {})
-    expires, of_all = remembered.get(owned.behind, (0.0, frozenset[str]()))
-    if expires <= _now():
-        asked = _now()
-        names = [name for name, _ in OWNED[owned.behind].owners]
-        of_all = await _grouped(backend, owned.behind, [], names, {})
-        remembered[owned.behind] = (asked + OWNERS_SECONDS, of_all)
-    return found | of_all
+    # Before Odoo 19 there is no grouping through a link: all that is behind.
+    names = [name for name, _ in OWNED[owned.behind].owners]
+    found = await _grouped(backend, owned.behind, [], names, {})
+    return found | (await _grouped(backend, model, domain, own, with_context) if own else set())
 
 
 async def _grouped(
@@ -230,16 +185,29 @@ async def _grouped(
     return frozenset(owner for owner in found if owner)
 
 
-async def visible_rows(backend: Backend, model: str, ids: list[int]) -> list[int]:
-    """Those of `ids` that a search would show, archived ones included."""
-    domain, context = [["id", "in", ids]], {"context": {"active_test": False}}
-    condition = await owner_condition(backend, model, domain, context)
-    if not condition:
-        return ids
-    found = await backend.call(model, "search", [domain + condition], context, write=False)
-    if not isinstance(found, list):
-        raise unexpected_answer()
-    return [i for i in ids if i in found]
+async def open_rows(backend: Backend, model: str, ids: list[int]) -> list[int]:
+    """Those of `ids` that `check_rows` lets through. That is nearly always all
+    of them, so they are only looked at one by one when it is not."""
+
+    async def is_open(row_id: int) -> bool:
+        try:
+            await check_rows(backend, model, [row_id])
+        except OdooLoginRefused:
+            raise
+        except OdooAccessDenied:
+            return False
+        return True
+
+    if len(ids) > 1:
+        try:
+            await check_rows(backend, model, ids)
+            return ids
+        except OdooLoginRefused:
+            raise
+        except OdooAccessDenied:
+            pass
+    answers = await together(is_open(row_id) for row_id in ids)
+    return [row_id for row_id, answer in zip(ids, answers, strict=True) if answer]
 
 
 # ---- rows named by their id --------------------------------------------------
@@ -274,30 +242,21 @@ async def _check(
     given: Mapping[str, Collection[tuple[Collection[int], Mapping[str, Any]]]],
     operation: Operation,
 ) -> set[int]:
+    """Goes from the rows to what they belong to, all at once, until nothing
+    belongs to anything. Rows in a circle never get there."""
     existing: set[int] = set()
     chain = _Chain()
-    changes = given
-    todo = {model: set(rows.get(model, ())) for model in {**rows, **given}}
-    seen: dict[str, set[int]] = {}
-    for step in range(MAX_CHAIN + 1):
-        following: dict[str, set[int]] = {}
-        for model, wanted in todo.items():
-            new = changes.get(model, ())
-            ids = wanted | {i for changed, _ in new for i in changed}
-            if not new:
-                ids -= seen.get(model, set())
-            if not ids and not new:
-                continue
-            if step == MAX_CHAIN:
-                raise OdooAccessDenied(
-                    f"Access denied: {_called(model, min(ids))} belongs to another record through "
-                    "too many others to check"
-                )
+    for model in {**rows, **given}:
+        chain.rows[model] = set(rows.get(model, ())).union(
+            *(ids for ids, _ in given.get(model, ()))
+        )
+    for step in range(MAX_CHAIN):
+        todo, before, chain = chain, chain.linked_by, _Chain()
+        for model, ids in todo.rows.items():
             await backend.check_access(model, "read")
             owned = await owned_by(backend, model)
             if owned is None:
                 continue
-            seen.setdefault(model, set()).update(ids)
             now = await _owner_rows(backend, model, owned, sorted(ids)) if ids else {}
             if step == 0:
                 existing |= now.keys()
@@ -307,56 +266,31 @@ async def _check(
                     "be told whose the rows are that belong to it"
                 )
             states: list[Mapping[int, Mapping[str, Any]]] = [now]
-            for changed, values in new:
-                states.append(
-                    {i: {**now[i], **values} for i in changed if i in now}
-                    if changed
-                    else {_NEW: values}
-                )
+            for changed, values in given.get(model, ()) if step == 0 else ():
+                then = {i: {**now[i], **values} for i in changed if i in now}
+                states.append(then if changed else {_NEW: values})
             for state in states:
-                await _check_owners(backend, model, owned, state, operation, chain)
-        for model, ids in chain.take():
-            following.setdefault(model, set()).update(ids)
-        todo, changes = following, {}
-    chain.check_ends()
-    return existing
+                await _check_owners(backend, model, owned, state, operation, before, chain)
+        if not chain.rows:
+            return existing
+    model, ids = next(iter(chain.rows.items()))
+    raise OdooAccessDenied(
+        f"Access denied: {_called(model, min(ids))} belongs to other records in a circle or "
+        "through too many others, so it cannot be told whose it is"
+    )
 
 
 class _Chain:
-    """Which row belongs to which, among rows of owned models."""
+    """The rows to look at next, and which rows link to each of them."""
 
     def __init__(self) -> None:
-        self._found: list[tuple[str, set[int]]] = []
-        self._after: dict[tuple[str, int], set[tuple[str, int]]] = {}
-        self._links: set[tuple[tuple[str, int], tuple[str, int]]] = set()
+        self.rows: dict[str, set[int]] = {}
+        self.linked_by: dict[tuple[str, int], set[tuple[str, int]]] = {}
 
-    def add(self, row: tuple[str, int], owner: tuple[str, int], *, is_link: bool = False) -> None:
-        """With `is_link`, `owner` is what the link of `row` leads to."""
-        self._found.append((owner[0], {owner[1]}))
-        self._after.setdefault(row, set()).add(owner)
-        if is_link:
-            self._links.add((row, owner))
-
-    def take(self) -> list[tuple[str, set[int]]]:
-        found, self._found = self._found, []
-        return found
-
-    def check_ends(self) -> None:
-        """Rows that belong to each other in a circle belong to nobody known.
-        Only a row and the one behind it may: there the latter belongs to the
-        former, and the link back is none to an owner."""
-        for row, owner in self._links:
-            if row in self._after.get(owner, ()):
-                self._after[row].discard(owner)
-        left = dict(self._after)
-        while ends := [row for row, owners in left.items() if left.keys().isdisjoint(owners)]:
-            for row in ends:
-                del left[row]
-        if left:
-            raise OdooAccessDenied(
-                f"Access denied: {_called(*min(left))} and others belong to each other, so it "
-                "cannot be told whose they are"
-            )
+    def add(self, model: str, row_id: int, linked_by: tuple[str, int] | None = None) -> None:
+        self.rows.setdefault(model, set()).add(row_id)
+        if linked_by:
+            self.linked_by.setdefault((model, row_id), set()).add(linked_by)
 
 
 async def _owner_rows(backend: Backend, model: str, owned: Owned, ids: list[int]) -> Rows:
@@ -373,38 +307,33 @@ async def _check_owners(
     owned: Owned,
     rows: Mapping[int, Mapping[str, Any]],
     operation: Operation,
+    linked_by: Mapping[tuple[str, int], Collection[tuple[str, int]]],
     chain: _Chain,
 ) -> None:
     """Puts the rows of owned models that these belong to into `chain`."""
-    checked: set[tuple[str, str, bool]] = set()
     for row_id, row in rows.items():
         what = f"{_called(model, row_id)} belongs to"
         if owned.link and (linked := _id_of(row.get(owned.link), what)):
-            chain.add((model, row_id), (owned.behind, linked), is_link=True)
-        for link, origin in owned.origins:
-            if record_id := _id_of(row.get(link), what):
-                await check_owner(backend, origin, what, operation)
-                if await owned_by(backend, origin):
-                    chain.add((model, row_id), (origin, record_id))
+            chain.add(owned.behind, linked, (model, row_id))
         for name, id_name in owned.owners:
             if _is_empty(owner := row.get(name)):
                 continue
             hidden_in = "" if _is_empty(row.get(_FIELD)) else row[_FIELD]
             if not isinstance(owner, str) or not isinstance(hidden_in, str):
                 raise unexpected_answer()
+            await check_owner(backend, owner, what, operation)
+            # The content of a field, which this login may not be allowed to see.
+            if hidden_in and hidden_in not in await readable_fields(backend, owner):
+                raise OdooAccessDenied(
+                    f"Access denied: {what} a field of '{owner}' that this user cannot see"
+                )
             record_id = _id_of(row.get(id_name), what)
-            if (owner, hidden_in, bool(record_id)) not in checked:
-                checked.add((owner, hidden_in, bool(record_id)))
-                await check_owner(backend, owner, what, operation)
-                # The content of a field, which this login may not be allowed to see.
-                if hidden_in and hidden_in not in await readable_fields(backend, owner):
-                    raise OdooAccessDenied(
-                        f"Access denied: {what} a field of '{owner}' that this user cannot see"
-                    )
+            if (owner, record_id) in linked_by.get((model, row_id), ()):
+                continue  # a file that names the document we come from
             if owned.link and (owner, record_id) == (model, row_id):
-                continue  # taken over from the row behind it, which names this one
+                continue  # the document says so itself
             if record_id and await owned_by(backend, owner):
-                chain.add((model, row_id), (owner, record_id))
+                chain.add(owner, record_id)
 
 
 async def check_owner(
@@ -442,11 +371,9 @@ async def given_owner(
             given[name] = _given_text(values[name], f"{where}.{name}")
     for _, id_name in owned.owners:
         if id_name in values:
-            kind = known.get(id_name, {}).get("type")
-            given[id_name] = _given_id(values[id_name], kind, f"{where}.{id_name}")
-    for link in [owned.link, *(link for link, _ in owned.origins)]:
-        if link and link in values:
-            given[link] = values[link]  # a many2one, checked as every other
+            given[id_name] = _given_id(values[id_name], f"{where}.{id_name}")
+    if owned.link and owned.link in values:
+        given[owned.link] = values[owned.link]  # a many2one, checked as every other
     for link, name in _deciding_links(owned, known).items():
         if link not in values:
             continue
@@ -457,7 +384,7 @@ async def given_owner(
                     f"Invalid value for {where}.{link}: {link} decides which model the row belongs "
                     "to, and that cannot be checked here. Do this in Odoo itself"
                 )
-            owner = await _model_with_id(backend, model, link, name, model_id, where)
+            owner = await _model_with_id(backend, model_id, f"{where}.{link}")
         if given.get(name, owner) != owner:
             raise OdooRefused(
                 f"Invalid value for {where}: {name} and {link} name different models. Pass only "
@@ -478,12 +405,14 @@ async def given_owner(
 
 
 def _deciding_links(owned: Owned, known: Definitions) -> dict[str, str]:
-    """The links that set the name of an owner, each with that field."""
+    """The links that set the name of an owner, each with that field. One can
+    be set by another: the campaign of a participant sets its model."""
     links = dict(owned.named_by)
-    for name, _ in owned.owners:
+    for name in [*links, *(name for name, _ in owned.owners)]:
         first, *rest = related_path(known.get(name, {}))
-        if rest and first != owned.link:
-            links[first] = name
+        while rest and first != owned.link and first not in links:
+            links[first] = links.get(name, name)
+            first, *rest = related_path(known.get(first, {}))
     return links
 
 
@@ -498,17 +427,14 @@ def _given_text(value: Any, place: str) -> str | bool:
     return value
 
 
-def _given_id(value: Any, kind: Any, place: str) -> Any:
+def _given_id(value: Any, place: str) -> Any:
     """Odoo reads "2", 2.0 and true as numbers as well, so nothing but the
     plain form is let through."""
     if value is None or value is False:
         return False
-    as_text = kind in _TEXTS
-    fits = isinstance(value, str) and _TEXT_ID.fullmatch(value) if as_text else is_record_id(value)
-    if not fits:
-        form = "a record id as text" if as_text else "a record id"
+    if not is_record_id(value):
         raise OdooRefused(
-            f"Invalid value for {place}: it takes {form} or false, got {repr(value)[:100]}"
+            f"Invalid value for {place}: it takes a record id or false, got {repr(value)[:100]}"
         )
     return value
 
@@ -539,26 +465,17 @@ async def check_linked(
                 )
 
 
-async def _model_with_id(
-    backend: Backend, model: str, link: str, name: str, model_id: int, where: str
-) -> str:
-    """The name behind an id of `ir.model`. Where that is closed, a row that
-    has the same link tells it: from there the caller has the id as well."""
+async def _model_with_id(backend: Backend, model_id: int, place: str) -> str:
+    """The name behind an id of `ir.model`."""
+    found = None
     if await _is_readable(backend, IR_MODEL):
         query: list[Any] = [[model_id], ["model"]]
         rows = rows_by_id(await backend.call(IR_MODEL, "read", query, {}, write=False))
         found = rows.get(model_id, {}).get("model")
-    else:
-        await backend.check_access(model, "read")
-        more = {"limit": 1, "context": {"active_test": False}}
-        ids = await backend.call(model, "search", [[[link, "=", model_id]]], more, write=False)
-        query = [ids, [name]]
-        answer = await backend.call(model, "read", query, {}, write=False) if ids else []
-        found = next((row.get(name) for row in rows_by_id(answer).values()), None)
     if not isinstance(found, str) or not found:
         raise OdooRefused(
-            f"Invalid value for {where}.{link}: it cannot be told which model {model_id} is. "
-            f"Look it up in {IR_MODEL}, which has to be enabled for that"
+            f"Invalid value for {place}: it cannot be told which model {model_id} is. For that, "
+            f"{IR_MODEL} has to be enabled for reading, and the id has to exist there"
         )
     return found
 
@@ -606,11 +523,10 @@ async def _known_owner_fields(backend: Backend, model: str, owned: Owned) -> lis
             f"its field {missing[0]} it cannot be told to which"
         )
     names = [*needed, *(id_name for _, id_name in owned.owners), _FIELD]
-    names += [link for link, _ in owned.origins]
-    # A row that takes its owner from the link needs no second look there.
-    if owned.link and not any(
-        related_path(known[name])[0] == owned.link for name, _ in owned.owners
-    ):
+    # A row that takes all of this from the link needs no second look there.
+    taken = [name for pair in owned.owners for name in pair]
+    taken += [_FIELD] if owned.behind == ATTACHMENT else []
+    if owned.link and not all(related_path(known.get(n, {}))[0] == owned.link for n in taken):
         names.append(owned.link)
     return [name for name in dict.fromkeys(names) if name in known]
 
@@ -640,8 +556,6 @@ def _id_of(link: Any, what: str) -> int:
         link = link[0]
     if _is_empty(link) or (isinstance(link, int) and link == 0):
         return 0
-    if isinstance(link, str) and _TEXT_ID.fullmatch(link):
-        link = int(link)
     if not is_record_id(link):
         raise OdooAccessDenied(
             f"Access denied: {what} a record that cannot be told from {repr(link)[:100]}"
@@ -655,6 +569,7 @@ def _called(model: str, row_id: int) -> str:
 
 
 __all__ = [
+    "LEFT_OUT",
     "check_changes",
     "check_linked",
     "check_owner",
@@ -662,7 +577,7 @@ __all__ = [
     "given_owner",
     "is_open",
     "open_models",
+    "open_rows",
     "owned_by",
-    "owner_condition",
-    "visible_rows",
+    "owner_limits",
 ]

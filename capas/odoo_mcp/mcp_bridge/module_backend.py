@@ -189,6 +189,11 @@ class _TooLarge(_Unusable):
     """Not Odoo's fault: the caller asked for too much."""
 
 
+#: What Odoo's AI was given to read: a source can take its text from a file, a
+#: document or an article, and its pieces do not say from which.
+_AI_TEXTS = frozenset({"ai.agent.source", "ai.embedding"})
+
+
 @dataclass(frozen=True, slots=True)
 class _Answer:
     status: int
@@ -327,11 +332,12 @@ class ModuleBackend:
         await asyncio.to_thread(_encode, "execute_kw", (values,))
 
     async def models(self) -> list[dict[str, Any]]:
-        """The enabled models, `{"model", "name"}` each."""
+        """The enabled models, `{"model", "name"}` each. Not those that
+        `check_access` refuses whatever the module says."""
         models = (await self._rest(_MODELS)).get("models")
         if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
             raise OdooUnreachable("Odoo's list of models is not readable.")
-        return models
+        return [m for m in models if m.get("model") not in _AI_TEXTS]
 
     async def aclose(self) -> None:
         for shared in list(self._shared.values()):
@@ -343,6 +349,12 @@ class ModuleBackend:
 
     async def _access_to(self, model: str) -> _Access:
         _check_model_name(model)
+        if model in _AI_TEXTS:
+            raise OdooAccessDenied(
+                f"Access denied: '{model}' holds text taken from files and articles and does not "
+                "tell reliably whose they are, so it is never opened. Read the file or article "
+                "itself"
+            )
         access = self._access.get(model)
         if access is None or access.expires <= _now():
             access = await self._once(f"access {model}", lambda: self._fetch_access(model))

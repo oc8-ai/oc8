@@ -40,7 +40,7 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.owners import check_rows, open_models, owner_condition, visible_rows
+from mcp_bridge.owners import LEFT_OUT, check_rows, open_models, open_rows, owner_limits
 from mcp_bridge.paths import check_query, closed_groupings, parse_domain
 from mcp_bridge.properties import (
     PROPERTY_TYPES,
@@ -99,18 +99,24 @@ async def search_records(
     defs = await readable_fields(backend, model)
     selection = select_fields(model, defs, fields)
     await check_query(backend, model, domain=conditions, order=order)
+    limits = None
     if not owner_checked:
-        conditions = conditions + await owner_condition(backend, model, conditions, with_context)
+        limits = await owner_limits(backend, model, conditions, with_context)
+        conditions = conditions + (limits.condition if limits else [])
 
-    async def page() -> tuple[list[int], _Found]:
+    async def page() -> tuple[list[int], _Found, int]:
         paging = {"offset": offset, "limit": size, **({"order": order} if order else {})}
         found = _ids(await _ask(backend, model, "search", [conditions], paging | with_context))
         if not found:
-            return [], _Found({})
-        return found, await _read(backend, model, found, selection, defs, with_context)
+            return [], _Found({}), 0
+        reading = _read(backend, model, found, selection, defs, with_context)
+        if not limits or not limits.check_found:
+            return found, await reading, 0
+        rows, shown = await together([reading, open_rows(backend, model, found)])
+        return shown, rows, len(found) - len(shown)
 
     # The page reads as soon as it knows its ids; it does not wait for the count.
-    (ids, found), total = await together(
+    (ids, found, closed), total = await together(
         [page(), _ask(backend, model, "search_count", [conditions], with_context)]
     )
     if not isinstance(total, int) or isinstance(total, bool):
@@ -122,7 +128,12 @@ async def search_records(
         for record_id in ids
         if record_id in found.rows
     ]
-    notes = [selection.withheld_note, unnamed, found.note]
+    notes = [selection.withheld_note, unnamed, found.note, LEFT_OUT if limits else None]
+    if closed:
+        notes.append(
+            f"{closed} record(s) of this page were left out, because they belong to records this "
+            "connection may not read."
+        )
     if wanted > size and total > offset + size:
         notes.append(
             f"limit was cut to {size}, the most per call, and {total} records match. "
@@ -201,7 +212,8 @@ async def aggregate_records(
         backend, model, domain=conditions, order=order, groupby=groupby, aggregates=aggregates
     )
     closed = await closed_groupings(backend, model, groupby)
-    conditions = conditions + await owner_condition(backend, model, conditions, with_context)
+    limits = await owner_limits(backend, model, conditions, with_context)
+    conditions = conditions + (limits.condition if limits else [])
     groups = await read_groups(
         backend,
         model,
@@ -218,7 +230,8 @@ async def aggregate_records(
         {key: ids_only(value) if key in closed else value for key, value in group.items()}
         for group in groups[:size]
     ]
-    note = withheld_note(closed) if shown != groups[:size] else None
+    withheld = withheld_note(closed) if shown != groups[:size] else None
+    note = _joined([withheld, LEFT_OUT if limits else None])
     return {
         "groups": [plain(group, odoo_time) for group in shown],
         "model": model,
@@ -486,7 +499,7 @@ async def _summaries(
                 failed.add(model)
             return {}
         try:
-            if not (ids := await visible_rows(backend, model, ids)):
+            if not (ids := await open_rows(backend, model, ids)):
                 return {}
             return rows_by_id(
                 await _ask(backend, model, "read", [ids, ["display_name"]], with_context)

@@ -7,6 +7,7 @@ against `odoo_module_server`, which evaluates the domains it is sent.
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -462,9 +463,8 @@ async def test_owners_that_cannot_all_be_listed_are_refused(
     assert len(odoo.sent("search")) == 1
 
 
-@pytest.mark.asyncio
-async def test_an_odoo_that_cannot_group_through_a_link(bridge: Any, odoo: Odoo) -> None:
-    """Before Odoo 19: then the owners of all messages are looked up."""
+def _cannot_group_through_a_link(odoo: Odoo) -> None:
+    """As before Odoo 19."""
 
     def execute(request: Request) -> Reply:
         *_, model, method, args, kwargs = request.rpc
@@ -479,10 +479,43 @@ async def test_an_odoo_that_cannot_group_through_a_link(bridge: Any, odoo: Odoo)
         return odoo._execute(request)
 
     odoo.execute = execute
+
+
+@pytest.mark.asyncio
+async def test_an_odoo_that_cannot_group_through_a_link(bridge: Any, odoo: Odoo) -> None:
+    """Then the owners of all messages are looked up."""
+    _cannot_group_through_a_link(odoo)
     for _ in range(2):
         found = await _result(bridge, "search_records", model="mail.notification", fields=["name"])
         assert ([r["id"] for r in found["records"]], found["total"]) == (VISIBLE, 3)
-    assert [model for model, _, _ in odoo.sent("read_group")] == [MESSAGE]
+    assert {model for model, _, _ in odoo.sent("read_group")} == {MESSAGE}
+
+
+@pytest.mark.asyncio
+async def test_such_an_odoo_groups_a_documents_own_owners_as_well(bridge: Any, odoo: Odoo) -> None:
+    _cannot_group_through_a_link(odoo)
+    for row in odoo.rows[ATTACHMENT].values():
+        row |= {"res_model": False, "res_id": False}
+    found = await _result(bridge, "search_records", model="documents.document", fields=["name"])
+    assert ([r["id"] for r in found["records"]], found["total"]) == (VISIBLE, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_grouping_that_fails_is_told(bridge: Any, odoo: Odoo) -> None:
+    odoo.execute = lambda request: (
+        fault(2, "No grouping today") if "read_group" in request.rpc[4] else odoo._execute(request)
+    )
+    assert "No grouping today" in await _refusal(bridge, "search_records", model="mail.followers")
+    assert {m for m, _, _ in odoo.sent("formatted_read_group", "read_group")} == {"mail.followers"}
+    assert odoo.sent("search") == []
+
+
+@pytest.mark.asyncio
+async def test_a_file_of_a_row_that_follows_a_message_is_not_found(bridge: Any, odoo: Odoo) -> None:
+    """A notification has no field that looks like an owner's name."""
+    odoo.rows[ATTACHMENT][OPEN_ROW] |= {"res_model": "mail.notification", "res_id": CLOSED_ROW}
+    found = await _result(bridge, "search_records", model=ATTACHMENT, fields=["name"])
+    assert ([r["id"] for r in found["records"]], found["total"]) == ([FREE_ROW, READ_ONLY_ROW], 2)
 
 
 @pytest.mark.asyncio
@@ -780,12 +813,11 @@ async def test_an_owner_named_by_the_id_of_its_model_is_looked_up(bridge: Any, o
     odoo.allowed[IR_MODEL] = frozenset()
     odoo.requests.clear()
     bridge.backend()._access.clear()
-    assert "cannot be told which model 41 is" in (await create(41)).content[0].text
-    for row, model_id in ((OPEN_ROW, 41), (CLOSED_ROW, 42)):
-        odoo.rows["mail.activity"][row]["res_model_id"] = model_id
-    assert (await create(41)).is_error is False
-    assert "'x.off'" in (await create(42)).content[0].text
-    assert len(odoo.changes) == 1
+    odoo.rows["mail.activity"][OPEN_ROW]["res_model_id"] = 41
+    text = (await create(41)).content[0].text
+    assert "cannot be told which model 41 is" in text
+    assert "ir.model" in text
+    assert odoo.changes == []
 
 
 @pytest.mark.asyncio
@@ -838,9 +870,9 @@ async def test_a_chain_goes_on_through_a_model_that_is_not_in_the_table(
 async def test_a_chain_without_an_end_is_refused(bridge: Any, odoo: Odoo) -> None:
     _file_of(odoo, MESSAGE, OPEN_ROW)
     odoo.rows[MESSAGE][OPEN_ROW] |= {"model": ATTACHMENT, "res_id": OPEN_ROW}
-    await _all_refuse_the_file(bridge, odoo, "belong to each other")
+    await _all_refuse_the_file(bridge, odoo, "in a circle")
     _file_of(odoo, ATTACHMENT, OPEN_ROW)
-    await _all_refuse_the_file(bridge, odoo, "belong to each other")
+    await _all_refuse_the_file(bridge, odoo, "in a circle")
 
 
 @pytest.mark.asyncio
@@ -900,26 +932,15 @@ async def test_an_owner_id_is_empty_or_a_plain_id(bridge: Any, odoo: Odoo, value
 
 
 @pytest.mark.asyncio
-async def test_an_owner_id_kept_as_text(bridge: Any, odoo: Odoo) -> None:
+async def test_an_owner_id_kept_as_text_is_not_understood(bridge: Any, odoo: Odoo) -> None:
     letter = "snailmail.letter"
     odoo.fields[letter]["res_id"] = f("char")
-
-    async def create(value: Any) -> Any:
-        values = {"model": MESSAGE, "res_id": value}
-        return await bridge.call_tool("create_record", {"model": letter, "values": values})
-
-    for value in (" 2", "2 ", "+2", "02", "2.0", "٢", "x", "0", 2, True):
-        assert "takes a record id as text" in (await create(value)).content[0].text
-    assert "belongs to 'x.off'" in (await create("2")).content[0].text
-    assert odoo.changes == []
-    for value in ("1", False, None):
-        assert (await create(value)).is_error is False
-    odoo.rows[letter][OPEN_ROW] |= {"model": MESSAGE, "res_id": "2"}
-    assert "'x.off'" in await _refusal(bridge, "get_record", model=letter, record_id=OPEN_ROW)
-    odoo.rows[letter][OPEN_ROW]["res_id"] = "two"
-    assert "cannot be told" in await _refusal(
-        bridge, "get_record", model=letter, record_id=OPEN_ROW
-    )
+    values = {"model": MESSAGE, "res_id": "1"}
+    text = await _refusal(bridge, "create_record", model=letter, values=values)
+    assert "res_id: it takes a record id or false" in text
+    odoo.rows[letter][OPEN_ROW]["res_id"] = "1"
+    text = await _refusal(bridge, "get_record", model=letter, record_id=OPEN_ROW)
+    assert "cannot be told" in text
 
 
 @pytest.mark.asyncio
@@ -969,6 +990,25 @@ async def test_an_owner_derived_from_another_link(bridge: Any, odoo: Odoo) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("participant", ["marketing.participant", "x.participant"])
+async def test_an_owner_derived_over_two_links(bridge: Any, odoo: Odoo, participant: str) -> None:
+    """The campaign sets the model of its participants."""
+    odoo.fields[participant] = {**odoo.fields["marketing.participant"]}
+    odoo.rows[participant] = odoo.rows["marketing.participant"]
+    odoo.allowed[participant] = ALL
+    odoo.fields[participant] |= {
+        "campaign_id": f("many2one", PARTNER),
+        "model_id": f("many2one", IR_MODEL, related="campaign_id.model_id", readonly=True),
+        "model_name": f("char", related="model_id.model", readonly=True),
+    }
+    for tool, more in (("create_record", {}), ("update_record", {"record_id": FREE_ROW})):
+        values = {"campaign_id": 1, "res_id": 1}
+        text = await _refusal(bridge, tool, model=participant, values=values, **more)
+        assert "campaign_id decides which model" in text
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
 async def test_a_list_over_the_owner_id_sets_that_id_itself(bridge: Any, odoo: Odoo) -> None:
     """Odoo puts the record's id into `res_id`, whatever the row names as its
     model: partner 1 would become message 1."""
@@ -990,32 +1030,7 @@ async def test_a_list_over_the_owner_id_sets_that_id_itself(bridge: Any, odoo: O
         await _result(bridge, "update_record", model=PARTNER, record_id=1, values=values)
 
 
-SOURCE, DOCUMENT, ARTICLE = "ai.agent.source", "documents.document", "knowledge.article"
-
-
-@pytest.fixture
-def source(odoo: Odoo) -> dict[str, Any]:
-    """An open agent's source with its own uploaded file: they link to each other."""
-    odoo.fields[SOURCE] |= {
-        "document_id": f("many2one", DOCUMENT),
-        "article_id": f("many2one", ARTICLE),
-    }
-    for row in odoo.rows[SOURCE].values():
-        row |= {"document_id": False, "article_id": False}
-    odoo.fields[ARTICLE], odoo.allowed[ARTICLE] = dict(COMMON), ALL
-    odoo.rows[ARTICLE] = {1: {"id": 1, "display_name": "A", "name": "A"}}
-    _file_of(odoo, SOURCE, OPEN_ROW)
-    return odoo.rows[SOURCE][OPEN_ROW]
-
-
-async def _is_shown(bridge: Any, model: str, row_id: int = OPEN_ROW) -> bool:
-    """Whether search, count and grouping have the row. They have to agree."""
-    arguments = {"model": model, "domain": [["id", "=", row_id]]}
-    found = await _result(bridge, "search_records", fields=["name"], **arguments)
-    groups = (await _result(bridge, "aggregate_records", **arguments))["groups"]
-    counted = sum(group["__count"] for group in groups)
-    assert len(found["records"]) == found["total"] == counted
-    return bool(counted)
+DOCUMENT = "documents.document"
 
 
 async def _refused_by_id(bridge: Any, odoo: Odoo, model: str, text: str) -> None:
@@ -1029,126 +1044,268 @@ async def _refused_by_id(bridge: Any, odoo: Odoo, model: str, text: str) -> None
     assert odoo.changes == []
 
 
-@pytest.mark.asyncio
-async def test_a_source_with_its_own_file_is_open(
-    bridge: Any, odoo: Odoo, source: dict[str, Any]
-) -> None:
-    assert await _is_shown(bridge, SOURCE)
-    for model in (SOURCE, ATTACHMENT, "ai.embedding"):
-        await _result(bridge, "get_record", model=model, record_id=OPEN_ROW, fields=["name"])
-    arguments = {"model": SOURCE, "record_id": OPEN_ROW}
-    await _result(bridge, "update_record", values={"name": "x"}, **arguments)
-    await _result(bridge, "delete_record", **arguments)
+def _documents_name_themselves(odoo: Odoo) -> None:
+    for i in OWNER_OF:
+        odoo.rows[DOCUMENT][i] |= {"res_model": DOCUMENT, "res_id": i}
+        odoo.rows[ATTACHMENT][i] |= {"res_model": DOCUMENT, "res_id": i}
 
 
 @pytest.mark.asyncio
-async def test_a_source_with_the_file_of_a_closed_model_is_refused(
-    bridge: Any, odoo: Odoo, source: dict[str, Any]
+async def test_documents_that_name_themselves_cost_two_reads_a_page(
+    bridge: Any, odoo: Odoo
 ) -> None:
-    _file_of(odoo, CLOSED, 1)
-    assert not await _is_shown(bridge, SOURCE)
-    await _refused_by_id(bridge, odoo, SOURCE, "attachment 1 belongs to 'x.off'")
-
-
-@pytest.mark.asyncio
-async def test_a_source_with_the_file_of_another_source_follows_that_one(
-    bridge: Any, odoo: Odoo, source: dict[str, Any]
-) -> None:
-    _file_of(odoo, SOURCE, CLOSED_ROW)
-    assert not await _is_shown(bridge, SOURCE)
-    await _refused_by_id(bridge, odoo, SOURCE, "belongs to 'x.off'")
-
-
-@pytest.mark.asyncio
-async def test_a_source_follows_its_article(
-    bridge: Any, odoo: Odoo, source: dict[str, Any]
-) -> None:
-    source["article_id"] = [1, "A"]
-    assert await _is_shown(bridge, SOURCE)
-    await _result(bridge, "get_record", model=SOURCE, record_id=OPEN_ROW, fields=["name"])
-    odoo.allowed[ARTICLE] = frozenset()
-    fresh = server.Bridge(bridge._env)
-    try:
-        assert not await _is_shown(fresh, SOURCE)
-        for model in (SOURCE, ATTACHMENT, "ai.embedding"):  # the file has the article's text
-            await _refused_by_id(fresh, odoo, model, f"belongs to '{ARTICLE}'")
-        values = {"article_id": 1}
-        text = await _refusal(
-            fresh, "update_record", model=SOURCE, record_id=FREE_ROW, values=values
-        )
-        assert f"belongs to '{ARTICLE}'" in text
-        text = await _refusal(fresh, "create_record", model=SOURCE, values=values)
-        assert f"belongs to '{ARTICLE}'" in text
-    finally:
-        await fresh.aclose()
-
-
-@pytest.mark.asyncio
-async def test_a_source_follows_its_document(
-    bridge: Any, odoo: Odoo, source: dict[str, Any]
-) -> None:
-    source["document_id"] = [CLOSED_ROW, "D"]
-    assert not await _is_shown(bridge, SOURCE)
-    await _refused_by_id(bridge, odoo, SOURCE, "belongs to 'x.off'")
-    source["document_id"] = [FREE_ROW, "D"]
-    assert not await _is_shown(bridge, SOURCE)  # a domain cannot tell whose the document is
-    await _result(bridge, "get_record", model=SOURCE, record_id=OPEN_ROW, fields=["name"])
-
-
-@pytest.mark.asyncio
-async def test_pieces_of_a_sources_file_are_only_read_by_id(
-    bridge: Any, odoo: Odoo, source: dict[str, Any]
-) -> None:
-    assert not await _is_shown(bridge, "ai.embedding")
-    assert await _is_shown(bridge, "ai.embedding", FREE_ROW)
-    odoo.rows[ATTACHMENT][FREE_ROW]["res_field"] = "name"
-    assert not await _is_shown(bridge, "ai.embedding", FREE_ROW)
+    _documents_name_themselves(odoo)
+    arguments = {"model": DOCUMENT, "fields": ["name"], "limit": 2}
+    found = await _result(bridge, "search_records", **arguments)
+    assert ([r["id"] for r in found["records"]], found["total"]) == ([1, 2], len(OWNER_OF))
+    assert len(odoo.sent("search")) == 1
+    assert '"id"' not in json.dumps(odoo.sent("search", "search_count"))
+    owners_read = [(m, a[0]) for m, _, a in odoo.sent("read") if "res_model" in a[1]]
+    assert owners_read == [(DOCUMENT, [1, 2]), (ATTACHMENT, [1, 2])]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", [DOCUMENT, "quotation.document"])
+@pytest.mark.parametrize("through_the_file", [False, True])
 async def test_a_document_that_names_another_one_follows_that_one(
-    bridge: Any, odoo: Odoo, model: str
+    bridge: Any, odoo: Odoo, model: str, through_the_file: bool
 ) -> None:
-    odoo.rows[model][OPEN_ROW] |= {"res_model": model, "res_id": CLOSED_ROW}
-    assert not await _is_shown(bridge, model)
+    if through_the_file:
+        odoo.rows[model][OPEN_ROW] |= {"res_model": False, "res_id": False}
+        _file_of(odoo, model, CLOSED_ROW)
+    else:
+        odoo.rows[model][OPEN_ROW] |= {"res_model": model, "res_id": CLOSED_ROW}
     await _refused_by_id(bridge, odoo, model, "belongs to 'x.off'")
-    odoo.rows[model][OPEN_ROW] |= {"res_model": False, "res_id": False}
-    _file_of(odoo, model, CLOSED_ROW)
-    assert not await _is_shown(bridge, model)
-    await _refused_by_id(bridge, odoo, model, "belongs to 'x.off'")
+    found = await _result(bridge, "search_records", model=model, fields=["name"])
+    assert [r["id"] for r in found["records"]] == [FREE_ROW, READ_ONLY_ROW]
+    assert found["total"] == 3  # a rare row that only the look at the page finds
+    assert "1 record(s) of this page" in found["note"]
+    assert "x.off" not in found["note"]
 
 
 @pytest.mark.asyncio
 async def test_a_longer_circle_through_the_file_is_refused(bridge: Any, odoo: Odoo) -> None:
+    odoo.rows[DOCUMENT][OPEN_ROW] |= {"res_model": False, "res_id": False}
     _file_of(odoo, MESSAGE, OPEN_ROW)
-    odoo.rows[MESSAGE][OPEN_ROW] |= {"model": SOURCE, "res_id": OPEN_ROW}
-    assert not await _is_shown(bridge, SOURCE)
-    await _refused_by_id(bridge, odoo, SOURCE, "belong to each other")
-
-
-@pytest.mark.asyncio
-async def test_too_many_rows_that_may_name_themselves_are_refused(
-    bridge: Any, odoo: Odoo, source: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(owners, "MAX_OWN_ROWS", 1)
-    assert await _is_shown(bridge, SOURCE)
-    odoo.rows[ATTACHMENT][FREE_ROW] |= {"res_model": SOURCE, "res_id": FREE_ROW}
-    assert "Narrow the domain" in await _refusal(bridge, "search_records", model=SOURCE)
+    odoo.rows[MESSAGE][OPEN_ROW] |= {"model": DOCUMENT, "res_id": OPEN_ROW}
+    await _refused_by_id(bridge, odoo, DOCUMENT, "in a circle")
 
 
 @pytest.mark.asyncio
 async def test_a_list_of_wrappers_of_a_file_can_hold_rows_of_others(
-    bridge: Any, odoo: Odoo, source: dict[str, Any]
+    bridge: Any, odoo: Odoo
 ) -> None:
-    for relation in (SOURCE, DOCUMENT):
-        odoo.fields[ATTACHMENT]["wrapper_ids"] = f(
-            "one2many", relation, relation_field="attachment_id"
-        )
-        fresh = server.Bridge(bridge._env)
-        try:
-            domain = [["wrapper_ids.name", "ilike", "TOP"]]
-            text = await _refusal(fresh, "search_records", model=ATTACHMENT, domain=domain)
-            assert "can belong to other models" in text
-        finally:
-            await fresh.aclose()
+    odoo.fields[ATTACHMENT]["wrapper_ids"] = f("one2many", DOCUMENT, relation_field="attachment_id")
+    domain = [["wrapper_ids.name", "ilike", "TOP"]]
+    text = await _refusal(bridge, "search_records", model=ATTACHMENT, domain=domain)
+    assert "can belong to other models" in text
+
+
+# ---- models that are not in the table ----------------------------------------
+
+WRAPPER = "x.wrapper"
+
+
+def _add(odoo: Odoo, model: str, fields: dict[str, Any], values: Any) -> None:
+    """A custom model; `values` makes the owner fields of a row."""
+    odoo.fields[model], odoo.allowed[model] = {**COMMON, **fields}, ALL
+    odoo.rows[model] = {
+        i: {"id": i, "name": SECRET if i in (CLOSED_ROW, NO_READ_ROW) else f"row {i}"}
+        | values(i, owner)
+        for i, owner in OWNER_OF.items()
+    }
+
+
+async def _only_open_rows(bridge: Any, odoo: Odoo, model: str) -> None:
+    found = await _result(bridge, "search_records", model=model, fields=["name"])
+    assert ([r["id"] for r in found["records"]], found["total"]) == (VISIBLE, 3)
+    arguments = {"model": model, "record_id": CLOSED_ROW}
+    for tool, more in (
+        ("get_record", {}),
+        ("update_record", {"values": {"name": "x"}}),
+        ("delete_record", {}),
+    ):
+        assert "'x.off'" in await _refusal(bridge, tool, **arguments, **more)
+    for row in VISIBLE:
+        await _result(bridge, "get_record", model=model, record_id=row, fields=["name"])
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["res_model_name", "model_name", "model_model"])
+async def test_other_names_of_the_owner_field_count(bridge: Any, odoo: Odoo, name: str) -> None:
+    fields = {name: f("char"), "res_id": f("integer")}
+    _add(odoo, WRAPPER, fields, lambda i, owner: {name: owner, "res_id": 1})
+    await _only_open_rows(bridge, odoo, WRAPPER)
+
+
+@pytest.mark.asyncio
+async def test_the_label_of_a_model_is_not_taken_for_its_name(bridge: Any, odoo: Odoo) -> None:
+    fields = {"model_name": f("char"), "model_model": f("char"), "res_id": f("integer")}
+    _add(
+        odoo,
+        WRAPPER,
+        fields,
+        lambda i, owner: {"model_name": "Contact", "model_model": owner, "res_id": 1},
+    )
+    await _only_open_rows(bridge, odoo, WRAPPER)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_id", [False, True])
+async def test_a_wrapper_of_a_file_follows_the_file(bridge: Any, odoo: Odoo, with_id: bool) -> None:
+    fields = {
+        "file_id": f("many2one", ATTACHMENT),
+        "res_model": f("char", related="file_id.res_model", store=False),
+    }
+    if with_id:
+        fields["res_id"] = f("many2one_reference", related="file_id.res_id", store=False)
+    _add(
+        odoo,
+        WRAPPER,
+        fields,
+        lambda i, owner: {"file_id": [i, "file"], "res_model": owner, "res_id": 1},
+    )
+    await _only_open_rows(bridge, odoo, WRAPPER)
+    text = await _refusal(
+        bridge, "create_record", model=WRAPPER, values={"file_id": CLOSED_ROW, "name": "x"}
+    )
+    assert "'x.off'" in text
+    odoo.rows[ATTACHMENT][OPEN_ROW]["res_field"] = "hidden"
+    text = await _refusal(bridge, "get_record", model=WRAPPER, record_id=OPEN_ROW)
+    assert "a field of 'res.partner' that this user cannot see" in text
+    _file_of(odoo, WRAPPER, OPEN_ROW)
+    odoo.rows[ATTACHMENT][OPEN_ROW]["res_field"] = False
+    odoo.rows[WRAPPER][OPEN_ROW]["res_model"] = WRAPPER
+    found = await _result(bridge, "search_records", model=WRAPPER, fields=["name"])
+    assert OPEN_ROW in [r["id"] for r in found["records"]]
+    _file_of(odoo, WRAPPER, CLOSED_ROW)
+    found = await _result(bridge, "search_records", model=WRAPPER, fields=["name"])
+    assert OPEN_ROW not in [r["id"] for r in found["records"]]
+
+
+@pytest.mark.asyncio
+async def test_a_wrapper_of_something_that_follows_a_link_is_not_searched(
+    bridge: Any, odoo: Odoo
+) -> None:
+    """Whose a notification is, only its message says: a domain on the wrapper
+    cannot look that far."""
+    fields = {
+        "notification_id": f("many2one", "mail.notification"),
+        "model": f("char", related="notification_id.mail_message_id.model", store=False),
+    }
+    _add(
+        odoo,
+        WRAPPER,
+        fields,
+        lambda i, owner: {"notification_id": owner and [i, "n"], "model": owner},
+    )
+    found = await _result(bridge, "search_records", model=WRAPPER, fields=["name"])
+    assert [r["id"] for r in found["records"]] == [FREE_ROW]
+    await _result(bridge, "get_record", model=WRAPPER, record_id=OPEN_ROW, fields=["name"])
+    assert "'x.off'" in await _refusal(bridge, "get_record", model=WRAPPER, record_id=CLOSED_ROW)
+
+
+# ---- what a caller is told ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_note_on_left_out_rows_is_always_the_same(bridge: Any, odoo: Odoo) -> None:
+    notes = set()
+    for domain in ([], [["name", "=", "row 1"]], [["name", "=", SECRET]], [["id", "=", 999]]):
+        for tool in ("search_records", "aggregate_records"):
+            found = await _result(bridge, tool, model=ATTACHMENT, domain=domain)
+            notes.add(found["note"].split("fields. ")[-1])
+    (note,) = notes
+    assert "models this connection may not read" in note
+    assert "attached to messages or files" in note
+    assert "list_record_attachments" in note
+    for uri in ("count", "search"):
+        assert note in (await bridge.read_resource(f"odoo://ir.attachment/{uri}")).text
+        assert note not in (await bridge.read_resource(f"odoo://res.partner/{uri}")).text
+    found = await _result(bridge, "search_records", model=PARTNER, fields=["name"])
+    assert found["note"] is None
+    listed = await _result(bridge, "list_record_attachments", model=PARTNER, record_id=1)
+    assert note not in (listed["note"] or "")
+
+
+@pytest.mark.asyncio
+async def test_an_owner_named_in_the_domain_needs_no_grouping(bridge: Any, odoo: Odoo) -> None:
+    for owner, rows in ((PARTNER, [OPEN_ROW]), (CLOSED, []), (NO_READ, []), ("no model", [])):
+        for joined in ([], ["&"]):
+            domain = [*joined, ["model", "=", owner], ["id", "!=", 0]]
+            found = await _result(
+                bridge, "search_records", model=MESSAGE, domain=domain, fields=["name"]
+            )
+            assert ([r["id"] for r in found["records"]], found["total"]) == (rows, len(rows))
+    assert odoo.sent("formatted_read_group") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "domain",
+    [
+        ["|", ["model", "=", PARTNER], ["id", "!=", 0]],
+        ["!", ["model", "=", CLOSED]],
+        [["model", "!=", CLOSED]],
+        [["model", "in", [PARTNER, READ_ONLY]]],
+    ],
+    ids=["or", "not", "unequal", "in"],
+)
+async def test_a_domain_that_leaves_the_owner_open_is_grouped(
+    bridge: Any, odoo: Odoo, domain: list[Any]
+) -> None:
+    found = await _result(bridge, "search_records", model=MESSAGE, domain=domain, fields=["name"])
+    assert {OPEN_ROW, READ_ONLY_ROW} <= {r["id"] for r in found["records"]} <= set(VISIBLE)
+    assert len(odoo.sent("formatted_read_group")) == 1
+
+
+# ---- texts of an AI ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["ai.agent.source", "ai.embedding"])
+async def test_the_texts_an_ai_was_given_are_closed(bridge: Any, odoo: Odoo, model: str) -> None:
+    fields = {"attachment_id": f("many2one", ATTACHMENT), "content": f("text")}
+    _add(odoo, model, fields, lambda i, owner: {"attachment_id": [i, "file"], "content": SECRET})
+    odoo.fields[PARTNER] |= {
+        "text_ids": f("one2many", model, relation_field="partner_id"),
+        "text_id": f("many2one", model),
+    }
+    odoo.rows[PARTNER][1] |= {"text_ids": [1], "text_id": False}
+    one = {"model": model, "record_id": 1}
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("search_records", {"model": model}),
+        ("aggregate_records", {"model": model}),
+        ("get_record", one),
+        ("get_fields", {"model": model}),
+        ("create_record", {"model": model, "values": {"name": "x"}}),
+        ("create_records", {"model": model, "records": [{"name": "x"}]}),
+        ("update_record", {**one, "values": {"name": "x"}}),
+        ("update_records", {"model": model, "record_ids": [1], "values": {"name": "x"}}),
+        ("delete_record", one),
+        ("post_message", {**one, "body": "x"}),
+        ("list_record_attachments", one),
+        ("upload_attachment", {**one, "name": "x.txt", "data": "eA=="}),
+        ("read_attachment", {"uri": f"odoo://{model}/record/1/content"}),
+        ("search_records", {"model": PARTNER, "domain": [["text_ids.content", "ilike", "T"]]}),
+        ("search_records", {"model": PARTNER, "domain": [["text_id", "ilike", "T"]]}),
+        ("aggregate_records", {"model": PARTNER, "groupby": ["text_ids"]}),
+        ("aggregate_records", {"model": PARTNER, "groupby": ["text_id.content"]}),
+    ]
+    for command in ([0, 0, {"name": "x"}], [1, 1, {"name": "x"}], [2, 1]):
+        values = {"text_ids": [command]}
+        calls.append(("update_record", {"model": PARTNER, "record_id": 1, "values": values}))
+    for tool, arguments in calls:
+        assert "text taken from files and articles" in await _refusal(bridge, tool, **arguments)
+    for uri in ("search", "count", "fields", "record/1", "record/1/content"):
+        assert "text taken from files" in await _unreadable(bridge, f"odoo://{model}/{uri}")
+    assert not any(m == model for m, _, _ in odoo.sent("search", "read", "fields_get"))
+    assert odoo.changes == []
+    listed = await _result(bridge, "list_models")
+    assert model not in [m["model"] for m in listed["models"]]
+    found = await _result(bridge, "get_record", model=PARTNER, record_id=1, fields=["text_ids"])
+    assert found["related_summaries"] is None
+    _file_of(odoo, model, 1)
+    text = await _refusal(bridge, "read_attachment", attachment_id=OPEN_ROW)
+    assert f"belongs to '{model}'" in text

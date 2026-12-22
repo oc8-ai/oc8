@@ -164,8 +164,8 @@ def as_definitions(answer: Any) -> Definitions:
 
 
 async def outline(backend: Backend, model: str, names: Collection[str]) -> Definitions:
-    """Type and storage of a few fields only, for a look at many models."""
-    query = {"attributes": ["type", "store"], "allfields": sorted(names)}
+    """Which of these fields a model has, for a look at many models."""
+    query = {"attributes": ["type"], "allfields": sorted(names)}
 
     async def fetch() -> Definitions:
         return as_definitions(await backend.call(model, "fields_get", [], query, write=False))

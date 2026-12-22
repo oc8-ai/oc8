@@ -37,7 +37,7 @@ from mcp_bridge.fields import (
     unexpected_answer,
 )
 from mcp_bridge.module_backend import Backend
-from mcp_bridge.owners import owner_condition
+from mcp_bridge.owners import LEFT_OUT, owner_limits
 from mcp_bridge.reads import DEFAULT_RECORDS, MAX_SELECTION, read_record, search_records
 
 TEXT_TYPE = "text/plain"
@@ -180,22 +180,23 @@ def _heading(title: str, *more: str, width: int = 60) -> list[str]:
 
 async def _count(backend: Backend, model: str) -> str:
     await backend.check_access(model, "read")
-    domain = await owner_condition(backend, model, [], {})
+    limits = await owner_limits(backend, model, [], {})
+    domain = limits.condition if limits else []
     total = await backend.call(model, "search_count", [domain], {}, write=False)
     if not isinstance(total, int) or isinstance(total, bool):
         raise unexpected_answer()
     lines = _heading(f"Count Result: {model}")
-    return "\n".join(
-        [*lines, "Search criteria: All records", "", f"Total count: {total} record(s)"]
-    )
+    lines += ["Search criteria: All records", "", f"Total count: {total} record(s)"]
+    return "\n".join([*lines, *(["", f"Note: {LEFT_OUT}"] if limits else [])])
 
 
 async def _search(backend: Backend, model: str) -> str:
     found = await search_records(backend, model, fields=["display_name"])
     records, total = found["records"], found["total"]
     lines = _heading(f"Search Results: {model}")
+    note = ["", f"Note: {found['note']}"] if found["note"] else []
     if not records:
-        return "\n".join([*lines, "No records found."])
+        return "\n".join([*lines, "No records found.", *note])
     lines.append(f"Page 1 of {-(-total // DEFAULT_RECORDS)}")
     lines += [f"Showing records 1-{len(records)} of {total}", ""]
     for number, record in enumerate(records, 1):
@@ -208,7 +209,7 @@ async def _search(backend: Backend, model: str) -> str:
             f"limit={DEFAULT_RECORDS}",
             "",
         ]
-    return "\n".join([*lines, "Dataset Summary:", f"Total records: {total}"])
+    return "\n".join([*lines, "Dataset Summary:", f"Total records: {total}", *note])
 
 
 async def _fields(backend: Backend, model: str) -> str:

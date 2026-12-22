@@ -7,8 +7,8 @@ table must not see through it what belongs to a model that is closed.
 The table comes from Odoo's public source and, for Enterprise, from the field
 lists of an Odoo 19: every stored model that names the model of another record
 and holds something of that record, be it text, a file, a name or an address.
-A model that is not listed but has the same two fields counts as well, so one
-of a customer is not forgotten; `ONLY_POINTS` are those known to have a life of
+A model that is not listed but is built alike counts as well, so one of a
+customer is not forgotten; `ONLY_POINTS` are those known to have a life of
 their own.
 """
 
@@ -17,6 +17,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+from mcp_bridge.fields import related_path
 
 ATTACHMENT = "ir.attachment"
 MESSAGE = "mail.message"
@@ -27,8 +29,7 @@ class Owned:
     """`owners` are pairs of fields: the name of the owner's model, and the id
     of the record there. A row without them belongs to whatever the row of
     `behind` belongs to that its field `link` leads to. `named_by` are the
-    links to `ir.model` that set one of the names. `origins` are more links,
-    with their models, to records whose content the row has taken over.
+    links to `ir.model` that set one of the names.
 
     A row and the one behind it may name each other, such as a document and
     its file. The row then belongs to nobody through that link."""
@@ -37,7 +38,6 @@ class Owned:
     link: str | None = None
     behind: str = MESSAGE
     named_by: Mapping[str, str] = field(default_factory=dict)
-    origins: tuple[tuple[str, str], ...] = ()
 
 
 _RECORD = ("res_model", "res_id")
@@ -69,19 +69,22 @@ OWNED: Mapping[str, Owned] = {
     ),
     "card.card": Owned((_RECORD,)),
     "data_recycle.record": Owned((("res_model_name", "res_id"),)),
+    "data_merge.record": Owned((("res_model_name", "res_id"),)),
+    "data_cleaning.record": Owned((("res_model_name", "res_id"),)),
+    "marketing.participant": Owned(
+        (("model_name", "res_id"),), named_by={"model_id": "model_name"}
+    ),
+    "marketing.trace": Owned(link="participant_id", behind="marketing.participant"),
+    # From the OCA. `model_name` is the label of the model there.
+    "auditlog.log": Owned((("model_model", "res_id"),), named_by={"model_id": "model_model"}),
+    "auditlog.log.line": Owned(link="log_id", behind="auditlog.log"),
+    "auditlog.log.line.view": Owned(link="log_id", behind="auditlog.log"),
     # These wrap an attachment and take over its fields.
     "documents.document": Owned((_RECORD,), link="attachment_id", behind=ATTACHMENT),
     "product.document": Owned((_RECORD,), link="ir_attachment_id", behind=ATTACHMENT),
     "quotation.document": Owned((_RECORD,), link="ir_attachment_id", behind=ATTACHMENT),
     "spreadsheet.revision": Owned((_RECORD,)),
     "studio.approval.entry": Owned((_THREAD,)),
-    # The text of a file, cut into pieces.
-    "ai.embedding": Owned(link="attachment_id", behind=ATTACHMENT),
-    "ai.agent.source": Owned(
-        link="attachment_id",
-        behind=ATTACHMENT,
-        origins=(("document_id", "documents.document"), ("article_id", "knowledge.article")),
-    ),
 }
 
 #: Built like an owned model, but the row is a record of its own (a meeting
@@ -96,23 +99,32 @@ ONLY_POINTS = frozenset(
 )
 
 
-#: The fields `looks_owned` looks at.
-TELLING = frozenset({"res_model", "model", "res_id"})
+#: Fields that name the owner's model in a model that is not in the table. The
+#: technical name comes before `model_name`, which can be a label.
+OWNER_NAMES = ("res_model", "model", "res_model_name", "model_model", "model_name")
 
 
-def looks_owned(definitions: Mapping[str, Mapping[str, Any]]) -> Owned | None:
-    """The same for a model that is not in the table, by its fields: a stored
-    `res_model` or `model` with a text, next to a stored number `res_id`."""
+def looks_owned(known: Mapping[str, Mapping[str, Any]]) -> Owned | None:
+    """The same for a model that is not in the table, by its fields: a text of
+    `OWNER_NAMES` next to a number `res_id`, or one that is taken over from an
+    owned model through a link. Both have to be stored or related: a computed
+    one cannot be searched."""
 
-    def is_stored(name: str, *kinds: str) -> bool:
-        known = definitions.get(name, {})
-        return known.get("type") in kinds and known.get("store") is True
+    def is_there(name: str, *kinds: str) -> bool:
+        entry = known.get(name, {})
+        return entry.get("type") in kinds and bool(entry.get("store") or entry.get("related"))
 
-    if not is_stored("res_id", "integer", "many2one_reference"):
-        return None
-    for pair in (_RECORD, _THREAD):
-        if is_stored(pair[0], "char", "selection"):
-            return Owned((pair,))
+    for name in OWNER_NAMES:
+        if not is_there(name, "char", "selection"):
+            continue
+        has_id = is_there("res_id", "integer", "many2one_reference")
+        owners = ((name, "res_id"),) if has_id else ()
+        link, *rest = related_path(known[name])
+        behind = str(known.get(link, {}).get("relation"))
+        if rest and behind in OWNED:
+            return Owned(owners, link=link, behind=behind)
+        if owners:
+            return Owned(owners)
     return None
 
 
@@ -127,6 +139,6 @@ def holds_only_own_rows(model: str, definition: Mapping[str, Any], owned: Owned)
         return False
     if len(owned.owners) == 1 and inverse == owned.owners[0][1]:
         return definition.get("relation") in OWNED  # else the id may be a plain number
-    if owned.origins or (owned.owners and owned.behind != MESSAGE):
+    if owned.owners and owned.behind != MESSAGE:
         return False
     return model == owned.behind and inverse == owned.link
