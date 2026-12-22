@@ -63,6 +63,12 @@ _trace: contextvars.ContextVar[_Trace | None] = contextvars.ContextVar(
 )
 
 
+#: In the `_meta` of a failed answer: this call provably changed nothing. A
+#: caller that counts changes can then take the call back out of its count. It
+#: is missing whenever that is not certain.
+NOTHING_CHANGED = "ai.oc8/nothing-changed"
+
+
 class _TracedBackend(ModuleBackend):
     async def call(
         self,
@@ -108,7 +114,7 @@ class Bridge:
     async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> types.CallToolResult:
         tool = BY_NAME.get(name)
         if tool is None:
-            return _failed(f"Unknown tool: {name}")
+            return _failed(f"Unknown tool: {name}", unchanged=True)
         trace = _Trace()
         _trace.set(trace)
         try:
@@ -120,7 +126,7 @@ class Bridge:
             # Its text can hold anything, customer data included.
             logger.error("%s failed unexpectedly: %s", tool.name, type(exc).__name__)
             message = str(WriteOutcomeUnknown()) if trace.changed else _UNEXPECTED
-        return _failed(f"Error executing tool {tool.name}: {message}")
+        return _failed(f"Error executing tool {tool.name}: {message}", unchanged=not trace.changed)
 
     async def read_resource(self, uri: str) -> resources.Content:
         try:
@@ -157,9 +163,10 @@ def _not_like_a_rate_limit(text: str) -> str:
     )
 
 
-def _failed(message: str) -> types.CallToolResult:
+def _failed(message: str, *, unchanged: bool) -> types.CallToolResult:
     content = types.TextContent(type="text", text=_whole(message))
-    return types.CallToolResult(content=[content], is_error=True)
+    meta: dict[str, Any] | None = {NOTHING_CHANGED: True} if unchanged else None
+    return types.CallToolResult(content=[content], is_error=True, _meta=meta)
 
 
 def _answered(answer: dict[str, Any] | FileAnswer) -> types.CallToolResult:

@@ -43,7 +43,15 @@ _evict()
 sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
 
 from mcp_bridge import __main__ as entrypoint  # noqa: E402
-from mcp_bridge import attachments, module_backend, pdf, resources, server, tools  # noqa: E402
+from mcp_bridge import (  # noqa: E402
+    attachments,
+    errors,
+    module_backend,
+    pdf,
+    resources,
+    server,
+    tools,
+)
 from mcp_bridge.errors import OdooRefused  # noqa: E402
 from odoo_module_server import (  # noqa: E402
     DB,
@@ -707,14 +715,45 @@ async def test_a_refused_write_does_not_count_as_one_that_left(
 ) -> None:
     odoo.do_create = lambda *_: 1 / 0  # type: ignore[method-assign]
     odoo.execute = lambda r: fault(2, "no") if r.rpc[4] == "create" else Odoo._execute(odoo, r)
-    seen = []
-    failed = server._failed
-    monkeypatch.setattr(server, "_failed", lambda m: seen.append(server._trace.get()) or failed(m))
-    text = await _refusal(
-        bridge, "upload_attachment", model=PARTNER, record_id=900001, name="a", data="YQ=="
+    answer = await bridge.call_tool(
+        "upload_attachment",
+        {"model": PARTNER, "record_id": 900001, "name": "a", "data": "YQ=="},
     )
-    assert text == "Odoo error: no"
-    assert [trace.changed for trace in seen] == [False]
+    assert answer.content[0].text.endswith("Odoo error: no")
+    assert answer.meta == {server.NOTHING_CHANGED: True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "unchanged"),
+    [
+        (errors.OdooRefused("no"), True),
+        (errors.OdooUnreachable(), True),
+        (errors.OdooRateLimited(3), True),
+        (errors.WriteOutcomeUnknown(), False),
+        (KeyError("x"), False),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+async def test_a_failed_create_says_whether_it_changed_nothing(
+    bridge: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, unchanged: bool
+) -> None:
+    call = server.ModuleBackend.call
+
+    async def failing(self: Any, model: str, method: str, *args: Any, **kwargs: Any) -> Any:
+        if method == "create":
+            raise error
+        return await call(self, model, method, *args, **kwargs)
+
+    monkeypatch.setattr(server.ModuleBackend, "call", failing)
+    given = {"model": PARTNER, "records": [{"name": "a"}]}
+    answer = await bridge.call_tool("create_records", given)
+    assert answer.is_error is True
+    assert answer.meta == ({server.NOTHING_CHANGED: True} if unchanged else None)
+    # Refused before anything is sent.
+    given["records"] = [{"nope": 1}]
+    answer = await bridge.call_tool("create_records", given)
+    assert answer.meta == {server.NOTHING_CHANGED: True}
 
 
 @pytest.mark.asyncio
