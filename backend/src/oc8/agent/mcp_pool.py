@@ -539,6 +539,12 @@ def never_reached_the_tool(exc: BaseException) -> bool:
     return bool(getattr(exc, _NOT_REACHED, False))
 
 
+def changed_nothing(exc: BaseException) -> bool:
+    """True for a failure that provably left the far system as it was: the call
+    was never sent, or the tool said so (`mcp_client.NOTHING_CHANGED_META`)."""
+    return never_reached_the_tool(exc) or getattr(exc, "nothing_changed", False) is True
+
+
 @dataclass
 class _Live:
     session: McpSession | HttpToolSession
@@ -1489,6 +1495,7 @@ async def call(
                 throttled = McpThrottled(system, signal.retry_after_s, str(exc))
                 if never_reached_the_tool(exc):
                     mark_not_reached(throttled)
+                throttled.nothing_changed = changed_nothing(exc)
                 raise throttled from None
             attempt += 1
             if timing is not None:

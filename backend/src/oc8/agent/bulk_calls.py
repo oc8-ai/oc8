@@ -48,6 +48,10 @@ _MAX_NESTING: Final = 20
 #: How many records a live-log line names before it stops.
 _NAMED: Final = 3
 
+#: How the reference of a record starts that a call is about to create and that
+#: has no id yet (`created_records`).
+NEW_RECORD: Final = "new:"
+
 Identity = tuple[str, str]
 
 
@@ -298,7 +302,7 @@ def created_records(
         json.dumps([str(run_id), tool, arguments], sort_keys=True, default=repr).encode()
     ).hexdigest()[:16]
     return tuple(
-        (call_entity(name, call, focus_spec) or name, f"new:{digest}:{index}")
+        (call_entity(name, call, focus_spec) or name, f"{NEW_RECORD}{digest}:{index}")
         for index, call in enumerate(calls)
         if record_identity(name, call, focus_spec) is None
     )

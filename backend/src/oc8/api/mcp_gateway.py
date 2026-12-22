@@ -40,7 +40,7 @@ from oc8.agent.bulk_calls import (
     stands_for,
     the_record,
 )
-from oc8.agent.claims import claim_records
+from oc8.agent.claims import claim_records, give_back_created
 from oc8.agent.claims import refusal as claim_refusal
 from oc8.agent.control_tools import (
     ASK_USER,
@@ -73,7 +73,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_limit_reason,
 )
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
+from oc8.agent.mcp_pool import CallTiming, changed_nothing, never_reached_the_tool
 from oc8.agent.outward import (
     already_delivered,
     is_unparsable,
@@ -1733,6 +1733,12 @@ async def _call_tool(
     identities = (
         changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id) if writes else ()
     )
+    #: The claims this very call made, given back if it creates nothing.
+    claimed: list[tuple[str, str]] = []
+
+    async def _created_nothing() -> None:
+        await give_back_created(db, tenant_id=run.tenant_id, run_id=run.id, taken=claimed)
+
     if identities:
         new = await new_records(db, tenant_id=run.tenant_id, run_id=run.id, identities=identities)
         if new:
@@ -1758,6 +1764,7 @@ async def _call_tool(
             identities=identities,
             run_id=run.id,
             agent_id=agent.id,
+            taken=claimed,
         )
         if taken is not None:
             (entity, ref), holder = taken
@@ -1842,6 +1849,7 @@ async def _call_tool(
                 db, tenant_id=run.tenant_id, task_id=run.task_id, target=target
             )
         ):
+            await _created_nothing()
             return _tool_result(refusal_for(target), is_error=True)
 
     # Usage limits, last before the call: anything refused above never used up
@@ -1862,6 +1870,7 @@ async def _call_tool(
         ),
     )
     if usage_hold.refusal is not None:
+        await _created_nothing()
         await record_limit_refusal(
             db,
             tenant_id=run.tenant_id,
@@ -1894,6 +1903,7 @@ async def _call_tool(
             db, run=run, agent=agent, conn=conn, tool=tc.name, ok=False, started=started
         )
         await usage_hold.settle(succeeded=False)
+        await _created_nothing()
         if rehearsal:
             # Nothing recorded: a test run asks nobody to connect an account.
             return _tool_result(human_wait("account").output)
@@ -1903,6 +1913,7 @@ async def _call_tool(
             db, run=run, agent=agent, conn=conn, tool=tc.name, ok=False, started=started
         )
         await usage_hold.settle(succeeded=False)
+        await _created_nothing()
         return _tool_result(f"ERROR: {exc}", is_error=True)
     # The approval is claimed here, just before dispatch -- after every check
     # that may still refuse the call (usage, the account, the guards above), so
@@ -1913,6 +1924,7 @@ async def _call_tool(
     if approved_call:
         if await claim_approval(db, run, decisions, _call_sig(tc)) is None:
             await usage_hold.settle(succeeded=False)
+            await _created_nothing()
             if rehearsal:
                 # A rehearsal never asks a person: the lost approval is simulated.
                 return _tool_result(human_wait("approval").output)
@@ -1972,6 +1984,8 @@ async def _call_tool(
         # the far system may have acted first. Only a session that never
         # opened gives the count back.
         await usage_hold.settle(succeeded=not never_reached_the_tool(exc))
+        if changed_nothing(exc):
+            await _created_nothing()
         return _tool_result(f"ERROR: {exc}", is_error=True)
     clock.split_pool(timing)
     # Reached the tool: counts, even if the tool reported an error.

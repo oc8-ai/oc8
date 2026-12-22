@@ -213,8 +213,19 @@ class McpServerStartupError(RuntimeError):
     """A stdio MCP server failed to come up, with the reason it printed."""
 
 
+#: What a server may put into the `_meta` of a failed tool result, with the
+#: value true: the call provably changed nothing. Without it the outcome counts
+#: as unknown; what the error text says is never read for this.
+NOTHING_CHANGED_META = "ai.oc8/nothing-changed"
+
+
 class McpToolError(RuntimeError):
-    """Protocol-level tool failure (`CallToolResult.is_error`)."""
+    """Protocol-level tool failure (`CallToolResult.is_error`).
+    `nothing_changed`: the call provably had no effect."""
+
+    def __init__(self, message: str, *, nothing_changed: bool = False) -> None:
+        super().__init__(message)
+        self.nothing_changed = nothing_changed
 
 
 #: `package.module.SomeError: message` -- a raised exception with its origin,
@@ -545,7 +556,7 @@ class McpSession:
                 arguments, self._file_paths.get(name, []), current_run_files()
             )
         except FileReferenceError as exc:
-            raise McpToolError(str(exc)) from None
+            raise McpToolError(str(exc), nothing_changed=True) from None  # never sent
         try:
             result = await self._session.call_tool(name, arguments, allow_input_required=True)
         except TypeError as exc:
@@ -570,7 +581,11 @@ class McpSession:
         # and the department cache (oc8.agent.cache_flow) had no signal to
         # avoid replaying the failing request. Live-observed 2026-08-26.
         if result.is_error:
-            raise McpToolError(text)
+            meta = getattr(result, "meta", None)
+            raise McpToolError(
+                text,
+                nothing_changed=isinstance(meta, dict) and meta.get(NOTHING_CHANGED_META) is True,
+            )
         return text
 
     async def read_resource(self, uri: str) -> str:

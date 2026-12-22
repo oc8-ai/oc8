@@ -36,6 +36,7 @@ from oc8.agent.bulk_calls import (
     stands_for,
     the_record,
 )
+from oc8.agent.claims import give_back_created, pending_claims
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     ENTER_AGENT_MODE,
@@ -146,7 +147,7 @@ from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_
 from oc8.agent.mcp_auth import mcp_auth as _mcp_auth
 from oc8.agent.mcp_client import open_tool_session, resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
-from oc8.agent.mcp_pool import never_reached_the_tool
+from oc8.agent.mcp_pool import changed_nothing, never_reached_the_tool
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.agent.offering import (
     allowed_connections_for_skills,
@@ -2391,6 +2392,7 @@ async def run_agent(
                         # usage refusal or an approval lost to a racing request
                         # never reached the tool.
                         held_dispatched = replayed is not None
+                        held_created_nothing = False
                         held_sim: Simulated | None = None
                         if effect == "refuse":
                             finished = f"ERROR: {why}"
@@ -2443,6 +2445,7 @@ async def run_agent(
                                     "tool": tool_name,
                                     "arguments": arguments,
                                     "question": exc.message,
+                                    "claimed": pending.get("claimed") or [],
                                     "skill_guards": pending.get("skill_guards") or [],
                                     "skill_tool_names": pending.get("skill_tool_names") or [],
                                 }
@@ -2475,6 +2478,7 @@ async def run_agent(
                             except Exception as exc:
                                 finished = f"ERROR: {exc}"
                                 held_reached = not never_reached_the_tool(exc)
+                                held_created_nothing = changed_nothing(exc)
                             if held_hold is not None:
                                 # Reached the tool: counts, even if it failed.
                                 await held_hold.settle(succeeded=held_reached)
@@ -2522,6 +2526,14 @@ async def run_agent(
                         if held_nudge:
                             messages.append(
                                 NeutralMessage(role="user", content=_direct.DIRECT_ACTION_NUDGE)
+                            )
+                        if held_created_nothing or not held_dispatched:
+                            # What the call claimed before it asked.
+                            await give_back_created(
+                                db,
+                                tenant_id=tenant_id,
+                                run_id=run_id,
+                                taken=pending_claims(pending),
                             )
                         reserved.pop("held", None)  # claimed if it ran; free again if not
                         held_entry: dict[str, Any] = {
@@ -4386,6 +4398,10 @@ async def run_agent(
                         # near-zero duration for one that never left the process
                         # would silently drag every denial into that average.
                         _tool_call_dispatched = True
+                        #: The claims this very call made, given back if it
+                        #: creates nothing.
+                        claimed: list[tuple[str, str]] = []
+                        created_nothing = False
                         writes = required_right(auth_tc.name, call_scopes) != "read"
                         offered_tool = next(
                             (tool for tool in _offered() if tool.name == tc.name), None
@@ -4685,6 +4701,7 @@ async def run_agent(
                                 agent_id=agent.id,
                                 identities=identities,
                                 label=record_label,
+                                taken=claimed,
                             )
                         ) is not None:
                             output = claim_refusal
@@ -4855,6 +4872,7 @@ async def run_agent(
                                                         "tool": tc.name,
                                                         "arguments": dict(tc.arguments),
                                                         "question": exc.message,
+                                                        "claimed": [list(c) for c in claimed],
                                                         **_skill_snapshot(),
                                                     }
                                                     parked.context = parked_ctx
@@ -4885,6 +4903,7 @@ async def run_agent(
                                         )
                                         output = f"ERROR: {exc}"
                                         _reached_tool = not never_reached_the_tool(exc)
+                                        created_nothing = changed_nothing(exc)
                                 # A call that reached the tool counts, even if it
                                 # failed: the far system may have acted first.
                                 await usage_hold.settle(succeeded=_reached_tool)
@@ -4926,6 +4945,10 @@ async def run_agent(
                                         arguments=tc.arguments,
                                         urls=issued,
                                     )
+                        if created_nothing or not _tool_call_dispatched:
+                            await give_back_created(
+                                db, tenant_id=tenant_id, run_id=run_id, taken=claimed
+                            )
                         succeeded = tool_error is None and not output.startswith("ERROR:")
                         read_via_grant = (
                             direct_read_conn is not None and decision.effect is Effect.ALLOW

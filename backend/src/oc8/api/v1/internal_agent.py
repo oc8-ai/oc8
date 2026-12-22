@@ -47,6 +47,7 @@ from oc8.agent.bulk_calls import (
     stands_for,
     the_record,
 )
+from oc8.agent.claims import give_back_created, pending_claims
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     FIND_TOOLS,
@@ -139,7 +140,7 @@ from oc8.agent.harness.wrap_up import (
     wrap_up_reply,
 )
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
+from oc8.agent.mcp_pool import CallTiming, changed_nothing, never_reached_the_tool
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
 from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
@@ -1756,6 +1757,8 @@ async def _finish_elicitation(
         return "waiting_for_approval", why
     refusal = why if effect == "refuse" else None
     dispatched = False
+    #: No longer to be made: what the call claimed before it asked goes back.
+    created_nothing = True
     #: Answered by the tool or by a replay: only then is there a result to
     #: audit. A usage refusal never reached the tool.
     ran = False
@@ -1819,6 +1822,7 @@ async def _finish_elicitation(
         )
         if replayed is not None:
             ran = True
+            created_nothing = False
             output = replayed
         elif held_hold is not None and held_hold.refusal is not None:
             await record_limit_refusal(
@@ -1837,6 +1841,7 @@ async def _finish_elicitation(
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
             held_reached = False
+            created_nothing = False
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
                 launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx)
@@ -1878,6 +1883,7 @@ async def _finish_elicitation(
                     "advertised": advertised,
                     "arguments": arguments,
                     "question": exc.message,
+                    "claimed": pending.get("claimed") or [],
                     "skill_guards": pending.get("skill_guards") or [],
                     "skill_tool_names": pending.get("skill_tool_names") or [],
                 }
@@ -1895,6 +1901,7 @@ async def _finish_elicitation(
                 return "waiting_for_input", exc.message
             except Exception as exc:
                 output = f"ERROR: {exc}"
+                created_nothing = not held_reached or changed_nothing(exc)
                 held_reached = held_reached and not never_reached_the_tool(exc)
             if held_hold is not None:
                 # Reached the tool: counts, even if it failed.
@@ -1931,6 +1938,10 @@ async def _finish_elicitation(
         files, lines = _workspace_files(held_kept, placement)
         placed.extend(files)
         output = "\n".join(lines) + "\n" + output
+    if created_nothing:
+        await give_back_created(
+            db, tenant_id=run.tenant_id, run_id=run.id, taken=pending_claims(pending)
+        )
     ctx.pop("pending_elicitation", None)
     transcript.append(
         _from_message(
@@ -5068,6 +5079,9 @@ async def _dispatch_one_tool(
     kept_files: list[KeptFile] = []
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
+    #: The claims this very call made, given back if it creates nothing.
+    claimed: list[tuple[str, str]] = []
+    created_nothing = False
     access_identities = record_identities(tc.name, tc.arguments, focus_spec, cfg)
     identities = (
         changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id) if writes else ()
@@ -5251,6 +5265,7 @@ async def _dispatch_one_tool(
             agent_id=agent.id,
             identities=identities,
             label=record_label,
+            taken=claimed,
         )
     ) is not None:
         output = claim_refusal
@@ -5419,6 +5434,7 @@ async def _dispatch_one_tool(
                             "advertised": body.name,
                             "arguments": dict(tc.arguments),
                             "question": exc.message,
+                            "claimed": [list(identity) for identity in claimed],
                             **_skill_snapshot(active_skills),
                         }
                 except Exception as exc:  # surface to the model
@@ -5434,6 +5450,7 @@ async def _dispatch_one_tool(
                             duration_s=(dt.datetime.now(dt.UTC) - started_at).total_seconds(),
                         )
                         output = f"ERROR: {exc}"
+                        created_nothing = not reached_tool or changed_nothing(exc)
                         reached_tool = reached_tool and not never_reached_the_tool(exc)
                 if in_pool:
                     clock.split_pool(timing)
@@ -5495,6 +5512,8 @@ async def _dispatch_one_tool(
                     urls=issued,
                 )
 
+    if created_nothing or not dispatched:
+        await give_back_created(db, tenant_id=run.tenant_id, run_id=run.id, taken=claimed)
     succeeded = suspend is None and tool_error is None and not output.startswith("ERROR:")
     # A file the call fetched goes to the shell, for /workspace/input; the
     # model reads where it is, never its bytes. Ahead of the rest of the

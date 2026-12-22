@@ -30,11 +30,13 @@ whatever text the server chose to send.
 from __future__ import annotations
 
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
 
-from oc8.agent.mcp_client import McpSession
+from oc8.agent import mcp_pool
+from oc8.agent.mcp_client import NOTHING_CHANGED_META, McpSession, McpToolError
 
 pytestmark = pytest.mark.asyncio
 
@@ -59,6 +61,36 @@ mcp.run()
 """
 
 
+_SAYS_WHAT_IT_CHANGED = """
+import asyncio
+
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
+
+
+async def list_tools(ctx, params):
+    return types.ListToolsResult(tools=[types.Tool(name="t", input_schema={"type": "object"})])
+
+
+async def call_tool(ctx, params):
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text="rate limit: nothing was changed")],
+        is_error=True,
+        _meta=params.arguments.get("meta"),
+    )
+
+
+async def main():
+    server = Server("says", on_list_tools=list_tools, on_call_tool=call_tool)
+    async with stdio_server() as (read, write):
+        await server.run(read, write, server.create_initialization_options())
+
+
+asyncio.run(main())
+"""
+
+
 def _server(tmp_path: Path, source: str) -> tuple[str, list[str]]:
     script = tmp_path / "server.py"
     script.write_text(source)
@@ -72,3 +104,30 @@ async def test_a_tool_level_rejection_raises_instead_of_returning_as_success(
     async with McpSession(command, args) as session:
         with pytest.raises(RuntimeError, match="Invalid field 'sla_date'"):
             await session.call("search_records", {"model": "helpdesk.ticket"})
+
+
+async def test_only_the_structured_signal_says_that_nothing_was_changed(tmp_path: Path) -> None:
+    """Through the pool, which turns this error into a throttled one."""
+    command, args = _server(tmp_path, _SAYS_WHAT_IT_CHANGED)
+    try:
+        for meta, unchanged in (
+            ({NOTHING_CHANGED_META: True}, True),
+            ({NOTHING_CHANGED_META: "true"}, False),
+            ({NOTHING_CHANGED_META: False}, False),
+            ({"other": True}, False),
+            (None, False),
+        ):
+            with pytest.raises(McpToolError) as caught:
+                await mcp_pool.call(
+                    uuid.uuid4(),
+                    command=command,
+                    args=args,
+                    env={},
+                    tool="t",
+                    arguments={"meta": meta},
+                    identity=mcp_pool.NOBODY,
+                )
+            assert isinstance(caught.value, mcp_pool.McpThrottled)
+            assert mcp_pool.changed_nothing(caught.value) is unchanged, meta
+    finally:
+        await mcp_pool.close_all()
