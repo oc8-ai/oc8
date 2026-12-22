@@ -59,8 +59,8 @@ from oc8.capas.manifest import (
     SetupOAuthProvision,
     TemplateAgent,
     ToolPackConnection,
-    http_api_login_in_base_url,
     parse_manifest,
+    server_address_problem,
 )
 from oc8.capas.service import (
     HireOverrides,
@@ -787,7 +787,7 @@ async def apply_plugin_setup(
     setup = manifest.setup
     if setup is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "plugin has no setup contract")
-    if (problem := http_api_login_in_base_url(manifest)) is not None:
+    if (problem := server_address_problem(manifest)) is not None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
 
     fields = {field.key: field for field in setup.fields}

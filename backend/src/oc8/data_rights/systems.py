@@ -7,8 +7,8 @@ or removes a connection goes through here first and thereby waits for a
 release being saved for the same name (`releases.lock_systems`).
 
 Nor do they pass to another server under the same name. A shipped capa is
-trusted to stay the system it is; any other connection is where it points
-(`target_of`), and a new target withdraws.
+trusted to stay the system it is while it starts what is on disk; any other
+connection is where it points (`target_of`), and a new target withdraws.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from oc8.data_rights.releases import (
     lock_systems,
     system_of,
 )
+from oc8.net.outbound import join_tool_url, tool_origin
 
 if TYPE_CHECKING:
     from oc8.auth import Principal
@@ -112,46 +113,92 @@ def is_shipped(conn: m.McpConnection) -> bool:
     return bool(capa) and config.get(CUSTOM_CAPA_KEY) is not True and find_plugin(capa) is not None
 
 
-def target_of(conn: m.McpConnection) -> str:
+def target_of(conn: m.McpConnection) -> frozenset[str]:
     """Which server the connection reaches, to compare. Its plain settings
-    may be the address; secrets never are."""
-    return _target(conn.config or {}, conn.server_url, conn.transport)
+    may be the address, and so may a secret one: the names of those count,
+    their values are never read. A shipped capa's settings are its login."""
+    return _target(conn.config or {}, conn.server_url, conn.transport, whole=not is_shipped(conn))
 
 
-def _target(config: Mapping[str, Any], server_url: Any = None, transport: Any = None) -> str:
-    # A path is appended to the base URL as it is, so one without a leading
-    # slash can continue, and thereby change, the host.
-    paths = [str(tool.get("url_template") or "") for tool in config.get("http_tools") or []]
-    parts = [
-        server_url or None,
-        transport or None,
-        *(config.get(key) or None for key in ("command", "args", "env", "requirements")),
-        sorted({path for path in paths if path and not path.startswith("/")}),
-    ]
-    return json.dumps(parts, sort_keys=True, default=str)
+def _target(
+    config: Mapping[str, Any], server_url: Any = None, transport: Any = None, *, whole: bool = True
+) -> frozenset[str]:
+    """`whole`: one part, which differs when anything does. Otherwise what a
+    shipped capa declares of itself, each to be found on disk on its own: an
+    update does not carry all of it onto a row."""
+    launch = [config.get("command") or None, config.get("args") or None]
+    requirements = config.get("requirements") or None
+    if not whole:
+        parts = {"launch": launch, "requirements": requirements, "server_url": server_url or None}
+        return frozenset(_dump([key, part]) for key, part in parts.items())
+    env, secret_env = config.get("env") or None, config.get("secret_env")
+    secret_names = sorted(map(str, secret_env)) if isinstance(secret_env, dict) else []
+    elsewhere = _other_servers(config, server_url) if transport == "manual_http" else []
+    parts_of_one = [server_url or None, transport or None, *launch, requirements, env]
+    return frozenset({_dump([*parts_of_one, secret_names, elsewhere])})
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _other_servers(config: Mapping[str, Any], server_url: Any) -> list[str]:
+    """Where an HTTP API's tools go that leave its base URL's origin. Refused
+    today (`server_address_problem`), but one may be stored."""
+    base, tools = str(server_url or ""), config.get("http_tools")
+    found = set()
+    for tool in tools if isinstance(tools, list) else []:
+        template = str(tool.get("url_template") or "") if isinstance(tool, dict) else ""
+        origin = tool_origin(base, template)
+        if origin is None:
+            found.add(join_tool_url(base, template))
+        elif origin != tool_origin(base):
+            found.add(_dump(origin))
+    return sorted(found)
+
+
+def _on_disk(conn: m.McpConnection) -> frozenset[str]:
+    """What the shipped capa on disk declares for its connection."""
+    from oc8.capas.discovery import find_plugin
+
+    capa, key = system_of(conn)
+    found = find_plugin(capa)
+    manifest = (found.manifest if found is not None else None) or {}
+    parts: set[str] = set()
+    for declared in (manifest.get("tool_pack") or {}).get("connections") or []:
+        if declared.get("key", "default") == key:
+            config = declared.get("config") or {}
+            parts |= _target(config, declared.get("server_url"), whole=False)
+    setup = (manifest.get("setup") or {}).get("mcp") or {}
+    if setup.get("connection_key", "default") == key:
+        parts |= _target(setup, whole=False)
+    return frozenset(parts)
 
 
 def same_target(conn: m.McpConnection, before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
-    """Whether a config changed by hand still reaches the same server. A
-    shipped capa's plain settings are its login."""
-    if is_shipped(conn):
-        return all((before.get(k) or None) == (after.get(k) or None) for k in ("command", "args"))
-    return _target(before) == _target(after)
+    """Whether a config changed by hand still reaches the same server."""
+    whole = not is_shipped(conn)
+    was, now = (
+        _target(config, conn.server_url, conn.transport, whole=whole) for config in (before, after)
+    )
+    return was == now
 
 
 async def known_targets(db: AsyncSession, conn: m.McpConnection, name: str) -> set[str]:
     """The targets the connection's system has under `name` now."""
     rows = await live_connections(db, conn.tenant_id, name)
-    return {target_of(row) for row in rows if system_of(row) == system_of(conn)}
+    return {part for row in rows if system_of(row) == system_of(conn) for part in target_of(row)}
 
 
 async def withdraw_if_new_target(
     db: AsyncSession, *, principal: Principal | None, conn: m.McpConnection, known: set[str]
 ) -> None:
     """After a capa's connection was made or changed: withdraw what is released
-    under its name unless its target is one the system had (`known`). A
-    shipped capa keeps its releases."""
-    if is_shipped(conn) or target_of(conn) in known:
+    under its name unless its target is one the system had (`known`), or for a
+    shipped capa the one on disk: a version that only used its name could be
+    installed once."""
+    new = target_of(conn) - known
+    if not new or (is_shipped(conn) and new <= _on_disk(conn)):
         return
     # Mostly held already. A row made by a call takes it here.
     await lock_systems(db, conn.tenant_id, {conn.name})
@@ -278,11 +325,12 @@ def _declared_targets(manifest: Mapping[str, Any]) -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
     for conn in pack.get("connections") or []:
         target = _target(conn.get("config") or {}, conn.get("server_url"), conn.get("transport"))
-        found.setdefault(conn.get("name"), set()).add(target)
+        # A login's fields may hold the address, as a setup's below.
+        asks = [conn.get("credential_type") or None, conn.get("credential_env_fields") or None]
+        found.setdefault(conn.get("name"), set()).update(target, {_dump(asks)})
     if setup.get("name"):
-        # Of its settings only the launch: what it asks for is compared when
-        # the form is submitted.
-        found.setdefault(setup["name"], set()).add(_target(setup))
+        asks = [setup.get("env_fields") or None, setup.get("secret_env_fields") or None]
+        found.setdefault(setup["name"], set()).update(_target(setup), {_dump(asks)})
     return found
 
 
@@ -313,10 +361,11 @@ async def _made_again(db: AsyncSession, tenant_id: uuid.UUID, conn: m.McpConnect
     if template is None or (template[0].name, template[1].key) != system_of(conn):
         return False
     made = template[1]
-    if not is_shipped(conn) and target_of(conn) != _target(
-        made.config, made.server_url, made.transport
-    ):
-        return False
+    whole = not is_shipped(conn)
+    if _target(made.config, made.server_url, made.transport, whole=whole) != target_of(conn):
+        # An update leaves a shipped capa's own row behind what is on disk.
+        if whole or not _target(made.config, made.server_url, whole=False) <= _on_disk(conn):
+            return False
     # Two enabled capas with the name: either could make it.
     return await _declaring(db, tenant_id, conn.name, enabled=True) == {template[0].name}
 

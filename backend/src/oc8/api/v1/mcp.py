@@ -43,8 +43,14 @@ from oc8.credentials.service import (
     test_credential,
 )
 from oc8.data_rights.releases import lock_systems
-from oc8.data_rights.systems import claim_name, same_target, withdraw, withdraw_unless_kept
-from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
+from oc8.data_rights.systems import (
+    claim_name,
+    same_target,
+    target_of,
+    withdraw,
+    withdraw_unless_kept,
+)
+from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login, tool_origin
 from oc8.realtime.emit import publish_mcp_test_log
 from oc8.schemas.dto import (
     ConnectionToolLabelsDTO,
@@ -952,7 +958,7 @@ async def update_http_tools(
 
     Locks, in this order: the capa row (the one mutex for all of a plugin's
     connections, and the order Oscar's apply of an enable or setup
-    takes: capa, then its rows), then only this plugin connection's rows,
+    takes: capa, system names, then its rows), then only this plugin connection's rows,
     by id. An unstamped row has no capa and is locked alone. So an install of
     a new version, an enable or another edit of the same plugin waits instead
     of writing past this one, and unrelated connections are never held.
@@ -972,6 +978,14 @@ async def update_http_tools(
         }
         for t in body.http_tools
     ]
+    server = tool_origin(conn.server_url)
+    if server is None or any(
+        tool_origin(conn.server_url, t.url_template) != server for t in body.http_tools
+    ):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "every tool must call the connection's own server, and its base URL needs a host",
+        )
     scopes = {
         "read": sorted(set(body.scopes.read)),
         "modify": sorted(set(body.scopes.modify)),
@@ -989,16 +1003,19 @@ async def update_http_tools(
                 .with_for_update()
             )
         ).scalar_one_or_none()
+        of_the_plugin = (
+            m.McpConnection.tenant_id == principal.tenant_id,
+            m.McpConnection.config["_plugin_name"].astext == plugin_name,
+            func.coalesce(m.McpConnection.config["_connection_key"].astext, "default")
+            == connection_key,
+        )
+        held = await db.scalars(select(m.McpConnection.name).where(*of_the_plugin))
+        await lock_systems(db, principal.tenant_id, set(held))
         rows = list(
             (
                 await db.execute(
                     select(m.McpConnection)
-                    .where(
-                        m.McpConnection.tenant_id == principal.tenant_id,
-                        m.McpConnection.config["_plugin_name"].astext == plugin_name,
-                        func.coalesce(m.McpConnection.config["_connection_key"].astext, "default")
-                        == connection_key,
-                    )
+                    .where(*of_the_plugin)
                     .order_by(m.McpConnection.id)
                     .with_for_update()
                     .execution_options(populate_existing=True)
@@ -1021,6 +1038,7 @@ async def update_http_tools(
                 db, capa, connection_key, tools, scopes, meta, replace_meta=replace_meta
             )
     else:
+        await lock_systems(db, principal.tenant_id, {conn.name})
         locked = (
             await db.execute(
                 select(m.McpConnection)
@@ -1036,7 +1054,9 @@ async def update_http_tools(
         rows = [locked]
 
     names = [t["name"] for t in tools]
+    moved: set[str] = set()
     for row in rows:
+        before = target_of(row)
         row_cfg = dict(row.config or {})
         row_cfg["http_tools"] = tools
         if replace_meta:
@@ -1046,11 +1066,16 @@ async def update_http_tools(
                 row_cfg["openapi"] = meta
         row.config = row_cfg
         row.scopes = scopes
+        # A tool stored earlier may have called another server until now.
+        if target_of(row) != before:
+            moved.add(row.name)
         health = dict(row.health or {})
         if health.get("status") == "ok":
             health["tools"] = names
             health["toolCount"] = len(names)
             row.health = health
+    for name in sorted(moved):
+        await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
     snapshot = _http_tools_snapshot(conn)
     row_ids = [row.id for row in rows]
     # Committed BEFORE the pooled sessions are closed: one reopened in between

@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.capas.discovery import find_plugin
 from oc8.capas.manifest import Manifest, SkillTemplateSpec, ToolPackConnection
 from oc8.connections.tool_connection import RETIRED_KEY, without_reserved
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
@@ -357,7 +358,7 @@ async def _materialise_tool_pack(
     shipped = await _earlier_launches(db, version)
     custom = (
         await db.scalar(select(m.Capa.origin).where(m.Capa.id == version.capa_id))
-    ) == "custom"
+    ) == "custom" or find_plugin(manifest.name) is None
     for conn in spec.connections:
         # MANY, not one: the setup form creates a connection per department, so
         # the same plugin legitimately has several rows under one name. Reading
@@ -377,13 +378,16 @@ async def _materialise_tool_pack(
         )
         if existing:
             owned = [r for r in existing if _owned_by(r, plugin=manifest.name, key=conn.key)]
+            for row in owned:
+                # A shipped capa's row had the mark while its folder was gone.
+                if custom != (row.config.get(CUSTOM_CAPA_KEY) is True):
+                    config = {k: v for k, v in row.config.items() if k != CUSTOM_CAPA_KEY}
+                    row.config = {**config, CUSTOM_CAPA_KEY: True} if custom else config
             known = await known_targets(db, owned[0], conn.name) if owned else set()
             for row in owned:
                 _refresh_declared_seams(
                     row, conn, shipped.get(conn.key, set()), plugin=manifest.name
                 )
-                if custom and row.config.get(CUSTOM_CAPA_KEY) is not True:
-                    row.config = {**row.config, CUSTOM_CAPA_KEY: True}
             for row in owned:
                 if row.config.get(RETIRED_KEY):
                     continue
@@ -392,6 +396,10 @@ async def _materialise_tool_pack(
         row = unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn)
         if custom:
             row.config = {**row.config, CUSTOM_CAPA_KEY: True}
+        else:
+            # Released while it had no row: for the capa on disk. A custom one's
+            # releases went when a version with another target was installed.
+            await withdraw_if_new_target(db, principal=principal, conn=row, known=set())
         db.add(row)
     await db.flush()
 

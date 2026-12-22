@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from oc8.authz.pdp import UsageLimit
 from oc8.data_rights.areas import Area
-from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
+from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login, tool_origin
 
 logger = logging.getLogger(__name__)
 
@@ -1753,12 +1753,23 @@ def claude_hook_permissions(spec: ClaudeHooksSpec | None) -> list[str]:
     return out
 
 
-def http_api_login_in_base_url(manifest: Manifest) -> str | None:
-    """`LOGIN_IN_BASE_URL` naming the first HTTP API connection whose base URL
-    carries a login, or None. The URL itself is never repeated."""
+def server_address_problem(manifest: Manifest) -> str | None:
+    """Why a remote connection's address is refused, or None: a login in an
+    HTTP API's base URL, a server without a host, a tool that calls another
+    one. The address itself is never repeated."""
     for conn in manifest.tool_pack.connections if manifest.tool_pack else []:
+        if conn.transport not in ("http", "manual_http"):
+            continue
         if conn.transport == "manual_http" and base_url_has_login(conn.server_url):
             return f"{conn.name}: {LOGIN_IN_BASE_URL}"
+        if tool_origin(conn.server_url) is None:
+            return f"{conn.name}: the server URL needs http:// or https:// and a host"
+        tools = conn.config.get("http_tools") if conn.transport == "manual_http" else None
+        for tool in tools if isinstance(tools, list) else []:
+            if isinstance(tool, dict) and tool_origin(
+                conn.server_url, str(tool.get("url_template", ""))
+            ) != tool_origin(conn.server_url):
+                return f"{conn.name}: the path of {tool.get('name')!r} leads to another server"
     return None
 
 

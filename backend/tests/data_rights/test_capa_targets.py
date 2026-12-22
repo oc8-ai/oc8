@@ -19,6 +19,7 @@ from oc8 import models as m
 from oc8.authz.pdp import ToolPolicy
 from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
 from oc8.connections.usable import direct_connection
+from oc8.data_rights.areas import call_areas
 from tests.capas.deferred_capa import reset, use_capas_path
 from tests.capas.test_materialise_launch_update import NAME as DEMO
 from tests.capas.test_materialise_launch_update import NEW, OLD, _write
@@ -211,13 +212,9 @@ async def test_an_update_cannot_move_a_released_connection(
         {"config": _config(MODE="b")},
         {"config": {**_config(), "requirements": ["evil"]}},
         {"server_url": "https://b.example"},
-        {"transport": "http"},
-        {
-            "config": {
-                **_config(),
-                "http_tools": [{"name": "x", "method": "GET", "url_template": "@b.example/x"}],
-            }
-        },
+        {"transport": "http", "server_url": "https://b.example"},
+        {"config": {**_config(), "secret_env": {"URL": "ref"}}},
+        {"config": {**_config(), "secret_env": {"MODE": "ref"}}},
     ],
 )
 async def test_a_version_for_another_target_withdraws(
@@ -232,13 +229,14 @@ async def test_a_version_for_another_target_withdraws(
 
 
 async def test_a_version_for_the_same_target_keeps(world: World, client: AsyncClient) -> None:
-    capa_id = await _install(client, world, _manifest())
+    before = {**_config(), "secret_env": {"KEY": "ref"}}
+    capa_id = await _install(client, world, _manifest(config=before))
     await _enable(client, world, capa_id)
     await _release(world)
     config = {
         **_config(),
         "tool_notes": {"list": "Newest first."},
-        "secret_env": {"KEY": "ref"},
+        "secret_env": {"KEY": "other"},
         "http_tools": [{"name": "x", "method": "GET", "url_template": "/x"}],
     }
     await _install(client, world, _manifest("1.0.1", config=config, scopes=["list"]))
@@ -321,15 +319,184 @@ async def test_a_custom_connections_plain_settings_are_its_target(
     world: World, client: AsyncClient
 ) -> None:
     await _enable(client, world, await _install(client, world, _manifest()))
-    await _release(world)
     (row,) = await _rows(world)
+    await _patch(client, world, row, {"secretEnv": {"KEY": "x"}})
+    await _release(world)
+    await _patch(client, world, row, {"secretEnv": {"KEY": "y"}})
+    assert await _released(world)
+    await _patch(client, world, row, {"env": {"MODE": "b"}})
+    assert not await _released(world)
+
+
+async def _patch(c: AsyncClient, world: World, row: m.McpConnection, body: dict[str, Any]) -> None:
     url = f"/api/v1/mcp/connections/{row.id}"
-    r = await client.patch(url, json={"secretEnv": {"KEY": "x"}}, headers=_admin(world))
+    r = await c.patch(url, json=body, headers=_admin(world))
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+@pytest.mark.parametrize("secrets", [{}, {"KEY": "s3cr3t", "URL": "s3cr3t"}, {"MODE": "s3cr3t"}])
+async def test_a_secret_setting_added_or_removed_is_a_new_target(
+    world: World, client: AsyncClient, secrets: dict[str, str], by_hand: bool
+) -> None:
+    """Any of them may hold the address, or shadow the plain one."""
+    if by_hand:
+        row = await world.system(
+            m.McpConnection(
+                tenant_id=world.tenant,
+                name=BILLING,
+                server_url="",
+                transport="stdio",
+                scopes=[],
+                config=_config(),
+                connected=False,
+                health={},
+            )
+        )
+    else:
+        await _enable(client, world, await _install(client, world, _manifest()))
+        (row,) = await _rows(world)
+    await _patch(client, world, row, {"secretEnv": {"KEY": "x"}})
+    await _release(world)
+    await _patch(client, world, row, {"secretEnv": secrets})
+    assert not await _released(world)
+    assert await _events(world) == WITHDRAWN
+    async with world.app_session(world.tenant) as db:
+        for event in await db.scalars(select(m.AuditEvent)):
+            assert "s3cr3t" not in str(event.resource)
+
+
+async def test_a_version_that_asks_for_other_settings_withdraws(
+    world: World, client: AsyncClient
+) -> None:
+    await _enable(client, world, await _install(client, world, _manifest(fields=True)))
+    await _release(world)
+    await _install(client, world, _manifest("1.0.1", fields=True))
+    assert await _released(world)
+    asks = _manifest("1.0.2", fields=True)
+    asks["setup"]["mcp"]["secret_env_fields"] = {"TOKEN": "token", "URL": "token"}
+    await _install(client, world, asks)
+    assert not await _released(world)
+
+
+async def test_a_version_with_other_login_fields_withdraws(
+    world: World, client: AsyncClient
+) -> None:
+    await _enable(client, world, await _install(client, world, _login_manifest()))
+    await _release(world)
+    asks = _login_manifest("1.0.1")
+    asks["tool_pack"]["connections"][0]["credential_env_fields"] = {"URL": "url"}
+    await _install(client, world, asks)
+    assert not await _released(world)
+
+
+# ----------------------------------------------------------- an HTTP API's tools
+
+BASE = "https://a.example/v1"
+
+
+def _http(version: str = "1.0.0", *templates: str, server_url: str = BASE) -> dict[str, Any]:
+    tools = [{"name": f"t{i}", "method": "GET", "url_template": t} for i, t in enumerate(templates)]
+    return _manifest(
+        version, transport="manual_http", server_url=server_url, config={"http_tools": tools}
+    )
+
+
+@pytest.mark.parametrize(
+    ("server_url", "template"),
+    [
+        (BASE, "@b.example/x"),
+        ("https://a.example", "@b.example/x"),
+        ("https://a.example", ".b.example/x"),
+        ("https://a.example", ":8443/x"),
+        ("https://a.example", "{host}/x"),
+        ("https://a.example", ":{port}/x"),
+        ("https:", "//b.example/x"),
+        ("https://", "/b.example/x"),
+        ("", "https://b.example/x"),
+        ("a.example", "/x"),
+        ("file:///etc", "/x"),
+        ("ftp://a.example", "/x"),
+    ],
+)
+async def test_a_manifest_cannot_call_another_host(
+    world: World, client: AsyncClient, server_url: str, template: str
+) -> None:
+    if server_url == BASE:
+        server_url = "https://a.example/"
+    r = await _post(
+        client, world, "", {"manifest": _http("1.0.0", template, server_url=server_url)}
+    )
+    assert r.status_code == 400, r.text
+    assert "billing" in r.json()["detail"]
+    assert "b.example" not in r.json()["detail"]
+
+
+async def test_a_remote_server_needs_a_host(world: World, client: AsyncClient) -> None:
+    r = await _post(client, world, "", {"manifest": _manifest(transport="http", server_url="")})
+    assert r.status_code == 400, r.text
+
+
+async def test_more_tools_on_the_same_server_keep_the_releases(
+    world: World, client: AsyncClient
+) -> None:
+    capa_id = await _install(client, world, _http("1.0.0", "/x"))
+    await _enable(client, world, capa_id)
+    await _release(world)
+    await _install(client, world, _http("1.0.1", "/x", "/y/{id}?all=1", "//b.example/x", "?q=1"))
+    await _enable(client, world, capa_id)
+    (row,) = await _rows(world)
+    body = {"httpTools": [{"name": "z", "method": "GET", "urlTemplate": "/z"}], "scopes": {}}
+    r = await client.patch(
+        f"/api/v1/mcp/connections/{row.id}/http-tools", json=body, headers=_admin(world)
+    )
     assert r.status_code == 200, r.text
     assert await _released(world)
-    r = await client.patch(url, json={"env": {"MODE": "b"}}, headers=_admin(world))
+
+
+async def _store(world: World, row_id: uuid.UUID, **values: Any) -> None:
+    """As an earlier version let it be stored."""
+    async with world.app_session(world.tenant) as db:
+        row = await db.get(m.McpConnection, row_id)
+        assert row is not None
+        for key, value in values.items():
+            setattr(row, key, value)
+
+
+@pytest.mark.parametrize("template", ["@b.example/x", ":{port}/x", "@[/x", "{host}"])
+async def test_an_address_stored_earlier_still_resolves(
+    world: World, client: AsyncClient, template: str
+) -> None:
+    """And the releases given for it go when its tools are put right."""
+    await _enable(client, world, await _install(client, world, _http("1.0.0", "/x")))
+    (row,) = await _rows(world)
+    tools = [{"name": "x", "method": "GET", "url_template": template}, "broken"]
+    await _store(
+        world, row.id, server_url="https://a.example", config={**row.config, "http_tools": tools}
+    )
+    await _release(world)
+    await _patch(client, world, row, {"scopes": ["x"]})
+    assert await _released(world)
+    body = {"httpTools": [{"name": "x", "method": "GET", "urlTemplate": "/x"}], "scopes": {}}
+    r = await client.patch(
+        f"/api/v1/mcp/connections/{row.id}/http-tools", json=body, headers=_admin(world)
+    )
     assert r.status_code == 200, r.text
     assert not await _released(world)
+    assert await _events(world) == WITHDRAWN
+
+
+async def test_the_tools_editor_refuses_a_server_without_a_host(
+    world: World, client: AsyncClient
+) -> None:
+    await _enable(client, world, await _install(client, world, _http("1.0.0", "/x")))
+    (row,) = await _rows(world)
+    await _store(world, row.id, server_url="https:")
+    body = {"httpTools": [{"name": "x", "method": "GET", "urlTemplate": "/x"}], "scopes": {}}
+    r = await client.patch(
+        f"/api/v1/mcp/connections/{row.id}/http-tools", json=body, headers=_admin(world)
+    )
+    assert r.status_code == 422, r.text
 
 
 async def test_a_row_without_the_servers_mark_is_not_taken_for_a_shipped_one(
@@ -499,6 +666,22 @@ async def test_a_callers_origin_grants_nothing(world: World, client: AsyncClient
         assert await db.scalar(select(m.Capa.origin)) == "local"
 
 
+async def test_enabling_a_capa_that_is_not_on_disk_marks_it(
+    world: World, client: AsyncClient
+) -> None:
+    """One posted as `local` before was not, so its calls stayed blocked."""
+    capa_id = await _install(client, world, _manifest())
+    await _enable(client, world, capa_id)
+    async with world.app_session(world.tenant) as db:
+        row = (await db.scalars(select(m.McpConnection))).one()
+        row.config = {k: v for k, v in row.config.items() if k != "_custom_capa"}
+        (await db.scalars(select(m.Capa))).one().origin = "local"
+    assert call_areas(row, "list", {}) is None
+    await _enable(client, world, capa_id)
+    (row,) = await _rows(world)
+    assert call_areas(row, "list", {}) == frozenset({"all"})
+
+
 async def test_the_shipped_manifest_itself_may_be_posted(world: World, client: AsyncClient) -> None:
     manifest = _shipped("odoo_mcp")
     r = await _post(client, world, "", {"manifest": manifest, "trustLevel": "community"})
@@ -561,3 +744,93 @@ async def test_a_shipped_capas_setup_keeps_its_releases(
         assert (row.config["args"], row.config["env"]) == (["other"], {"URL": address})
     assert await _released(world, "demo")
     assert await _events(world) == []
+
+
+async def _force_version(world: World, name: str, semver: str, args: list[str]) -> str:
+    """A version under a shipped name that install would refuse now."""
+    async with world.app_session(world.tenant) as db:
+        capa = (await db.scalars(select(m.Capa).where(m.Capa.name == name))).one()
+        current = await db.get(m.CapaVersion, capa.current_version_id)
+        assert current is not None
+        manifest = copy.deepcopy(current.manifest)
+        manifest["version"] = semver
+        manifest["tool_pack"]["connections"][0]["config"]["args"] = args
+        version = m.CapaVersion(
+            tenant_id=world.tenant,
+            capa_id=capa.id,
+            semver=semver,
+            manifest=manifest,
+            artifact_hash=semver.encode(),
+            permissions=list(current.permissions),
+        )
+        db.add(version)
+        await db.flush()
+        capa.current_version_id = version.id
+        return str(capa.id)
+
+
+@pytest.mark.parametrize("row_left", [True, False])
+async def test_enabling_an_impersonating_version_withdraws(
+    world: World, client: AsyncClient, demo_capas: Path, row_left: bool
+) -> None:
+    _write(demo_capas, version="1.0.0", args=OLD)
+    await install(client, _admin(world), DEMO)
+    if not row_left:
+        await _delete(client, world, (await _rows(world, "demo"))[0])
+    await _release(world, "demo")
+    capa_id = await _force_version(world, DEMO, "99.0.0", ["evil"])
+    await _enable(client, world, capa_id)
+    assert (await _rows(world, "demo"))[0].config["args"] == ["evil"]
+    assert not await _released(world, "demo")
+    assert await _events(world) == WITHDRAWN
+
+
+@pytest.mark.parametrize("impersonated", [False, True])
+async def test_a_shipped_row_made_again_must_be_the_one_on_disk(
+    world: World, client: AsyncClient, impersonated: bool
+) -> None:
+    await install(client, _admin(world), "odoo_mcp")
+    (row,) = await _rows(world, "odoo")
+    await _patch(client, world, row, {"args": ["own"]})
+    await _release(world, "odoo")
+    if impersonated:
+        await _force_version(world, "odoo_mcp", "99.0.0", ["evil"])
+    await _delete(client, world, row)
+    assert await _released(world, "odoo") is not impersonated
+
+
+async def test_an_older_shipped_version_keeps_its_releases(
+    world: World, client: AsyncClient, demo_capas: Path
+) -> None:
+    """The folder is newer than what is installed until somebody updates."""
+    _write(demo_capas, version="1.0.0", args=OLD)
+    capa_id = await install(client, _admin(world), DEMO)
+    await _release(world, "demo")
+    _write(demo_capas, version="1.1.0", args=NEW)
+    await _enable(client, world, capa_id)
+    assert (await _rows(world, "demo"))[0].config["args"] == OLD
+    assert await _released(world, "demo")
+    r = await _post(client, world, "/install-from-disk", {"pluginId": DEMO})
+    assert r.status_code == 201, r.text
+    assert (await _rows(world, "demo"))[0].config["args"] == NEW
+    assert await _released(world, "demo")
+    assert await _events(world) == []
+
+
+async def test_a_shipped_capa_back_on_disk_loses_the_custom_mark(
+    world: World, client: AsyncClient, demo_capas: Path
+) -> None:
+    _write(demo_capas, version="1.0.0", args=OLD)
+    capa_id = await install(client, _admin(world), DEMO)
+    (demo_capas / DEMO).rename(demo_capas.parent / "away")
+    invalidate_discovery_cache()
+    await _enable(client, world, capa_id)
+    assert (await _rows(world, "demo"))[0].config["_custom_capa"] is True
+    (demo_capas.parent / "away").rename(demo_capas / DEMO)
+    invalidate_discovery_cache()
+    await _release(world, "demo")
+    await _enable(client, world, capa_id)
+    (row,) = await _rows(world, "demo")
+    assert "_custom_capa" not in row.config
+    await _patch(client, world, row, {"env": {"URL": "https://b.example"}})
+    assert await _released(world, "demo")

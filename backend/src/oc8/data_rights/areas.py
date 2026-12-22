@@ -55,8 +55,9 @@ def _manifest_connection(conn: m.McpConnection) -> ToolPackConnection | None:
 
 def _has_no_manifest(conn: m.McpConnection) -> bool:
     """Whether the connection never had a shipped mapping: made by hand, or a
-    custom capa's, which the server marks on the row when it creates it. A row
-    whose shipped capa is gone carries no mark."""
+    custom capa's, which the server marks on the row when it creates or enables
+    it. A row whose shipped capa is gone has no mark until somebody enables
+    that capa again: the folder is what tells the two apart."""
     from oc8.capas.discovery import find_plugin
 
     cfg = _config(conn)
