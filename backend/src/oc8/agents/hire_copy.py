@@ -211,6 +211,8 @@ def _trigger_prefill(trigger: m.Trigger) -> dict[str, Any]:
         out["config"] = {str(k): v for k, v in (trigger.event_config or {}).items()}
         if trigger.precondition:
             out["precondition"] = trigger.precondition
+    elif trigger.carries_messages:
+        out["carries_messages"] = True
     return out
 
 

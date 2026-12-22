@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -386,6 +387,36 @@ async def _copy_triggers(db: AsyncSession, agent_id: uuid.UUID) -> list[m.Trigge
         select(m.Trigger).where(m.Trigger.agent_id == agent_id).order_by(m.Trigger.kind)
     )
     return list(rows.scalars())
+
+
+async def test_a_copied_webhook_still_delivers_messages(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        for carries in (True, False):
+            await create_trigger(
+                db,
+                tenant_id=tenant,
+                agent_id=w.source.id,
+                kind="webhook",
+                task_text=str(carries),
+                carries_messages=carries,
+            )
+        copy = await _copy(db, w)
+        rows = await _copy_triggers(db, copy.id)
+        assert {t.task_text: t.carries_messages for t in rows} == {"True": True, "False": False}
+
+
+async def test_a_copy_of_an_agent_under_review_is_a_new_agent(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        w.source.data_rights_review_until = datetime.now(UTC) + timedelta(days=3)
+        await db.flush()
+        copy = await _copy(db, w)
+        assert copy.data_rights_review_until is None
 
 
 async def test_triggers_cron_event_webhook_once(app_session: AppSessionFactory) -> None:

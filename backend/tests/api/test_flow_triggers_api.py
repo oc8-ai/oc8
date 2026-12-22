@@ -252,6 +252,39 @@ async def test_the_webhook_url_is_shown_once_and_rotates(app_session: AppSession
     assert again.json()[0]["webhookUrl"] is None
 
 
+async def test_a_flows_webhook_can_be_marked_as_delivering_messages(
+    app_session: AppSessionFactory,
+) -> None:
+    world, flow_id = await _flow(app_session)
+    bert = await _bert(app_session, world)
+    async with _http() as client:
+        hook: dict[str, Any] = {"kind": "webhook", "cronExpression": None}
+        plain = await _add(client, world, flow_id, **hook)
+        made = await _add(client, world, flow_id, carriesMessages=True, **hook)
+        assert plain.json()["carriesMessages"] is False
+        assert made.status_code == 201 and made.json()["carriesMessages"] is True
+        one = f"/api/v1/flow-triggers/{made.json()['id']}"
+        kept = await client.patch(
+            one, json={"name": "Mail", "carriesMessages": True}, headers=_h(world, "bert")
+        )
+        assert kept.json()["carriesMessages"] is True
+        # Not a change: it is still root's.
+        assert kept.json()["createdByMemberId"] == str(world.root)
+        off = await client.patch(one, json={"carriesMessages": False}, headers=_h(world, "bert"))
+        assert off.json()["carriesMessages"] is False
+        assert off.json()["createdByMemberId"] == str(bert)
+
+        refused = await _add(client, world, flow_id, carriesMessages=True)
+        assert refused.status_code == 422, refused.text
+        schedule = await _add(client, world, flow_id)
+        refused = await client.patch(
+            f"/api/v1/flow-triggers/{schedule.json()['id']}",
+            json={"carriesMessages": True},
+            headers=_h(world, "root"),
+        )
+        assert refused.status_code == 422, refused.text
+
+
 async def test_only_a_webhook_has_a_token_to_rotate(app_session: AppSessionFactory) -> None:
     world, flow_id = await _flow(app_session)
     async with _http() as client:

@@ -2388,6 +2388,8 @@ class TriggerDTO(CamelModel):
     #: The owner's display name, for showing whose trigger it is.
     created_by_name: str | None = None
     acts_for_creator: bool = False
+    #: kind='webhook' only: it delivers what people outside wrote.
+    carries_messages: bool = False
     #: Shown to its creator only: the agent changed since they last saved this
     #: trigger, so it no longer acts through their own account until they save
     #: it again (connection_required "schedule_needs_confirmation").

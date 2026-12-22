@@ -667,8 +667,8 @@ async def _create_template_triggers(
 
     A copy of an agent (`agents.hire_copy`) passes its source's triggers in
     the same shape, and two things a template's never carry (its manifest
-    forbids them): a `webhook` trigger, created with a fresh URL token
-    `create_trigger` mints, and a trigger's `name`, `precondition` and
+    forbids them): a `webhook` trigger (`carries_messages` with it), created
+    with a fresh URL token `create_trigger` mints, and a trigger's `name`, `precondition` and
     cron `timezone`."""
     from oc8.triggers.service import polled_event_target
 
@@ -707,6 +707,7 @@ async def _create_template_triggers(
                         task_text=task_text,
                         name=name,
                         created_by_member_id=hired_by,
+                        carries_messages=trig.get("carries_messages") is True,
                     )
                 )
                 continue

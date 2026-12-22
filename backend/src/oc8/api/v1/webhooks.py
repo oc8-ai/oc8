@@ -35,7 +35,7 @@ from oc8 import models as m
 from oc8.agents.pause import AGENT_PAUSED, is_paused
 from oc8.api.deps import unguarded
 from oc8.api.v1.events import capped_body
-from oc8.data_rights.asker import AUTOMATIC
+from oc8.data_rights.asker import webhook_asker
 from oc8.db.session import tenant_session
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 from oc8.triggers.scheduler import fire_trigger, list_active_tenant_ids
@@ -73,7 +73,7 @@ async def _start_flow(
             f"Idempotency-Key must be 1 to {IDEMPOTENCY_KEY_MAX} characters",
         )
     key = f"webhook:{trigger.id}:{header}" if header is not None else None
-    started = await start_flow_from_trigger(db, trigger, payload, key, asker=AUTOMATIC)
+    started = await start_flow_from_trigger(db, trigger, payload, key, asker=webhook_asker(trigger))
     if isinstance(started, m.FlowRun) or started.reason == DUPLICATE:
         # A retry of a delivery already taken in answers as it did.
         return {"status": "accepted"}

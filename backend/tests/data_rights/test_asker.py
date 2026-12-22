@@ -54,6 +54,7 @@ from tests.collab.test_flow_agent_stage import _agent_stage, _spec, _starter
 from tests.collab.test_flow_for_each_stage import _for_each, _idle
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, member
+from tests.events.polled import organisation
 from tests.factories import _make_agent
 from tests.triggers.test_finished_triggers import _agent_run as _ended_run
 from tests.triggers.test_finished_triggers import _flow_run as _ended_flow
@@ -420,19 +421,19 @@ async def test_a_triggered_run_is_automatic_even_with_a_creator(
     ctx = {
         "trigger_id": await _trigger(app_session, agent, anna, source),
         "on_behalf_of": str(anna),
-        # Only an event run needs to say it: a schedule or a webhook has no
-        # other cause.
-        **(asker_stamp(AUTOMATIC) if source == "event" else {}),
+        # An event and a webhook say what caused them; a schedule has no other
+        # cause.
+        **(asker_stamp(AUTOMATIC) if source != "cron" else {}),
     }
     assert await _ask(app_session, await _run(app_session, agent, source, ctx)) == AUTOMATIC
 
 
-@pytest.mark.parametrize("source", ["event", "manual", "rehearsal", "flow", "batch"])
+@pytest.mark.parametrize("source", ["event", "webhook", "manual", "rehearsal", "flow", "batch"])
 async def test_a_trigger_alone_is_no_cause_elsewhere(
     app_session: AppSessionFactory, source: str
 ) -> None:
-    """Doubt is never `automatic`: an event run that lost its stamp may be
-    somebody's mail, and no other source writes a trigger of its own."""
+    """Doubt is never `automatic`: an event or webhook run that lost its stamp
+    may be somebody's mail, and no other source writes a trigger of its own."""
     agent = await _make_agent(app_session)
     anna = await member(app_session, agent.tenant_id, "anna")
     ctx = {"trigger_id": str(uuid.uuid4()), "on_behalf_of": str(anna)}
@@ -1017,14 +1018,48 @@ async def test_a_flow_no_run_started(
     assert await _ask(app_session, run) == expected
 
 
-async def test_a_flows_webhook_url_is_automatic(app_session: AppSessionFactory) -> None:
-    trigger = await _flow_trigger(app_session, "webhook")
+@pytest.mark.parametrize(("carries", "expected"), [(False, AUTOMATIC), (True, OUTSIDE)])
+@pytest.mark.parametrize("target", ["agent", "flow"])
+async def test_a_webhook_says_whether_it_delivers_messages(
+    app_session: AppSessionFactory, target: str, carries: bool, expected: Asker
+) -> None:
+    if target == "flow":
+        trigger = await _flow_trigger(app_session, "webhook")
+    else:
+        agent = await _make_agent(app_session, status="idle")
+        await organisation(app_session, agent.tenant_id)
+        anna = await member(app_session, agent.tenant_id, "anna")
+        trigger_id = await _trigger(app_session, agent, anna, "webhook")
+        async with app_session(agent.tenant_id) as db:
+            found = await db.get(m.Trigger, uuid.UUID(trigger_id))
+            assert found is not None
+            trigger = found
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.carries_messages = carries
     async with api() as client:
+        # The body cannot say otherwise.
         r = await client.post(f"/api/v1/webhooks/{trigger.webhook_token}", json=_FORGED)
         assert r.status_code == 202, r.text
     await flow_agent_stage.wait_idle()
+    source = "flow" if target == "flow" else "webhook"
+    (run,) = await _runs(app_session, trigger.tenant_id, source)
+    assert await _ask(app_session, run) == expected
+
+
+async def test_a_flows_webhook_fired_like_any_trigger_says_it_too(
+    app_session: AppSessionFactory,
+) -> None:
+    trigger = await _flow_trigger(app_session, "webhook")
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.carries_messages = True
+        assert await fire_trigger(db, row, tenant_id=trigger.tenant_id, payload=dict(_FORGED))
+    await flow_agent_stage.wait_idle()
     (run,) = await _runs(app_session, trigger.tenant_id, "flow")
-    assert await _ask(app_session, run) == AUTOMATIC
+    assert await _ask(app_session, run) == OUTSIDE
 
 
 @pytest.mark.parametrize(
@@ -1159,7 +1194,7 @@ async def test_an_unreadable_stamp_is_unidentified(
     assert await _ask(app_session, await _run(app_session, agent, "handoff", ctx)) == UNIDENTIFIED
 
 
-@pytest.mark.parametrize("source", ["manual", "cron", "webhook", "delegation", "chat", "rehearsal"])
+@pytest.mark.parametrize("source", ["manual", "cron", "delegation", "chat", "rehearsal"])
 async def test_the_intake_drops_a_stamp_no_site_may_set(
     app_session: AppSessionFactory, source: str
 ) -> None:

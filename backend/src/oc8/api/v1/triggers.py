@@ -203,6 +203,7 @@ def _dto_with(
         created_by_member_id=str(t.created_by_member_id) if t.created_by_member_id else None,
         created_by_name=names.get(t.created_by_member_id) if t.created_by_member_id else None,
         acts_for_creator=t.acts_for_creator,
+        carries_messages=t.carries_messages,
         needs_confirmation=t.id in needs_confirmation,
         owner_confirms=t.agent_id in owned,
         event_target_credential_id=(
@@ -264,6 +265,8 @@ async def _changes_what_runs(db: DbSession, trigger: m.Trigger, body: UpdateTrig
             and body.cron_expression != trigger.cron_expression
         )
         or (bool(body.timezone) and trigger.kind == "cron" and body.timezone != trigger.timezone)
+        # Whose data rights its runs have.
+        or (body.carries_messages is not None and body.carries_messages != trigger.carries_messages)
         or body.enabled is True
     )
 
@@ -587,6 +590,7 @@ async def create_agent_trigger(
             event_type=body.event_type,
             created_by_member_id=caller,
             acts_for_creator=body.acts_for_creator,
+            carries_messages=body.carries_messages,
             event_target_credential_id=body.event_target_credential_id,
             event_target_oauth_connection_id=body.event_target_oauth_connection_id,
             event_target=target,
@@ -698,6 +702,7 @@ async def update_agent_trigger(
             event_target_oauth_connection_id=body.event_target_oauth_connection_id,
             name=body.name,
             precondition=body.precondition,
+            carries_messages=body.carries_messages,
         )
     except InvalidTriggerConfig as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

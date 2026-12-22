@@ -132,6 +132,8 @@ class FlowTriggerDTO(CamelModel):
     created_by_member_id: str | None = None
     created_by_name: str | None = None
     acts_for_creator: bool = False
+    #: A webhook that delivers what people outside wrote.
+    carries_messages: bool = False
     #: How polling goes, for a capa's polled event only.
     poll_status: Any = None
 
@@ -151,6 +153,9 @@ class CreateFlowTriggerRequest(CamelModel):
     start_data: dict[str, Any] | None = Field(default=None, max_length=2)
     #: A capa's event only: its runs may act through the creator's account.
     acts_for_creator: bool = False
+    #: A webhook only: it delivers what people outside wrote, so the flow
+    #: answers to an outsider instead of running as automatic work.
+    carries_messages: bool = False
 
 
 class UpdateFlowTriggerRequest(CamelModel):
@@ -163,6 +168,7 @@ class UpdateFlowTriggerRequest(CamelModel):
     #: Replaces the mapping; `{}` removes it, omitted keeps it.
     start_data: dict[str, Any] | None = Field(default=None, max_length=2)
     acts_for_creator: bool | None = None
+    carries_messages: bool | None = None
     #: A capa's event: another listening agent, one of the published flow's
     #: agents with a login for the capa. Its event never changes.
     agent_id: uuid.UUID | None = None
@@ -267,6 +273,7 @@ async def _dtos(
                 if t.created_by_member_id
                 else None,
                 acts_for_creator=t.acts_for_creator,
+                carries_messages=t.carries_messages,
                 poll_status=_poll_status(t, cursors) if t.event_source != CORE_SOURCE else None,
             )
         )
@@ -468,6 +475,7 @@ async def create_flow_trigger_route(
             event_config=body.event_config,
             start_data=body.start_data,
             acts_for_creator=body.acts_for_creator,
+            carries_messages=body.carries_messages,
         )
     # Raised after the flush: the caller's transaction rolls the row back.
     except (InvalidTriggerConfig, SubscriptionModelNotManualOnly) as exc:
@@ -510,6 +518,8 @@ def _without_unchanged(trigger: m.Trigger, body: UpdateFlowTriggerRequest) -> No
         body.enabled = None
     if body.agent_id is not None and body.agent_id == trigger.agent_id:
         body.agent_id = None
+    if body.carries_messages is not None and body.carries_messages == trigger.carries_messages:
+        body.carries_messages = None
     if (
         body.event_target_credential_id is not None
         or body.event_target_oauth_connection_id is not None
@@ -542,6 +552,7 @@ def _changes_what_runs(body: UpdateFlowTriggerRequest) -> bool:
         or body.event_config is not None
         or body.start_data is not None
         or body.agent_id is not None
+        or body.carries_messages is not None
         or body.event_target_credential_id is not None
         or body.event_target_oauth_connection_id is not None
     )
@@ -636,6 +647,7 @@ async def update_flow_trigger_route(
             start_data=body.start_data,
             agent_id=body.agent_id,
             target=target,
+            carries_messages=body.carries_messages,
         )
     except (InvalidTriggerConfig, SubscriptionModelNotManualOnly) as exc:
         raise _refused(exc) from exc

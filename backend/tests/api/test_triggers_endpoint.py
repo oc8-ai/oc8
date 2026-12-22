@@ -218,6 +218,77 @@ async def test_create_webhook_trigger_returns_a_usable_url(
             assert second.json()["webhookUrl"] != body["webhookUrl"]
 
 
+async def test_a_webhook_can_be_marked_as_delivering_messages(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    agent_id, headers = await _agent_and_headers(app_session, tenant)
+    app = create_app()
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            url = f"/api/v1/agents/{agent_id}/triggers"
+            hook = {"kind": "webhook", "taskText": "x"}
+            plain = await client.post(url, json=hook, headers=headers)
+            assert plain.json()["carriesMessages"] is False
+            made = await client.post(url, json={**hook, "carriesMessages": True}, headers=headers)
+            assert made.status_code == 201, made.text
+            assert made.json()["carriesMessages"] is True
+            one = f"/api/v1/triggers/{made.json()['id']}"
+            kept = await client.patch(one, json={"name": "Mail"}, headers=headers)
+            assert kept.json()["carriesMessages"] is True
+            off = await client.patch(one, json={"carriesMessages": False}, headers=headers)
+            assert off.json()["carriesMessages"] is False
+
+            # Only a webhook: anything else says itself what caused it.
+            cron = {"kind": "cron", "taskText": "x", "cronExpression": "0 9 * * *"}
+            refused = await client.post(
+                url, json={**cron, "carriesMessages": True}, headers=headers
+            )
+            assert refused.status_code == 422, refused.text
+            schedule = await client.post(url, json=cron, headers=headers)
+            refused = await client.patch(
+                f"/api/v1/triggers/{schedule.json()['id']}",
+                json={"carriesMessages": True},
+                headers=headers,
+            )
+            assert refused.status_code == 422, refused.text
+
+
+async def test_a_colleague_changing_what_a_webhook_delivers_takes_it_over(
+    app_session: AppSessionFactory,
+) -> None:
+    """Its runs may act through the creator's account, and get other data
+    rights from now on."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    agent_id, headers = await _agent_and_headers(app_session, tenant)
+    token = get_identity_provider().mint(
+        tenant_id=tenant, subject=f"colleague-{uuid.uuid4().hex}", role="org_admin"
+    )
+    colleague = {"Authorization": f"Bearer {token}"}
+    app = create_app()
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            made = await client.post(
+                f"/api/v1/agents/{agent_id}/triggers",
+                json={
+                    "kind": "webhook",
+                    "taskText": "x",
+                    "carriesMessages": True,
+                    "actsForCreator": True,
+                },
+                headers=headers,
+            )
+            one = f"/api/v1/triggers/{made.json()['id']}"
+            assert made.json()["actsForCreator"] is True
+            same = await client.patch(one, json={"carriesMessages": True}, headers=colleague)
+            assert same.json()["actsForCreator"] is True
+            changed = await client.patch(one, json={"carriesMessages": False}, headers=colleague)
+            assert changed.json()["actsForCreator"] is False
+            assert changed.json()["createdByMemberId"] != made.json()["createdByMemberId"]
+
+
 async def test_cron_and_event_triggers_carry_no_webhook_url(
     app_session: AppSessionFactory,
 ) -> None:

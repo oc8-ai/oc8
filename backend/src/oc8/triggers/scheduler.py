@@ -19,7 +19,13 @@ from oc8 import models as m
 from oc8.agents.pause import clear_paused_skip, is_paused, note_paused_skip
 from oc8.agents.retire import AGENT_MISSING
 from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
-from oc8.data_rights.asker import AUTOMATIC, UNIDENTIFIED, Asker, asker_stamp
+from oc8.data_rights.asker import (
+    AUTOMATIC,
+    UNIDENTIFIED,
+    Asker,
+    asker_stamp,
+    webhook_asker,
+)
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
@@ -114,8 +120,8 @@ async def fire_trigger(
     capa's tools. Core reads neither.
 
     `cause` is who is behind an event the caller has no `event` for
-    (`triggers.handler`); left out, nobody can tell. An event run always
-    carries the answer (`oc8.data_rights.asker`).
+    (`triggers.handler`); left out, nobody can tell. An event or webhook run
+    always carries the answer (`oc8.data_rights.asker`).
 
     `trigger_id` lets a tool in the user's context act through the trigger
     creator's account.
@@ -174,7 +180,7 @@ async def fire_trigger(
     if payload is not None:
         task = f"{task}\n\nWebhook payload:\n{json.dumps(payload, indent=2, default=str)}"
     context: dict[str, Any] = {"task": task, "trigger_id": str(trigger.id)}
-    if trigger.kind == "event":
+    if trigger.kind in ("event", "webhook"):
         context.update(asker_stamp(await _behind(db, trigger, event, cause)))
     if event is not None:
         from oc8.events.sources import event_block
@@ -216,6 +222,8 @@ async def _behind(
     """Who is behind this fire of `trigger`."""
     from oc8.events.sources import event_asker
 
+    if trigger.kind == "webhook":
+        return webhook_asker(trigger)
     if trigger.kind != "event":
         return AUTOMATIC
     return await event_asker(db, trigger, event) if event is not None else cause

@@ -424,6 +424,11 @@ async def polled_event_target(
     return target
 
 
+def _refuse_messages(kind: str, carries_messages: bool | None) -> None:
+    if carries_messages and kind != "webhook":
+        raise InvalidTriggerConfig("only a webhook can be marked as delivering messages")
+
+
 async def create_trigger(
     db: AsyncSession,
     *,
@@ -446,6 +451,7 @@ async def create_trigger(
     name: str | None = None,
     incomplete_off: bool = False,
     precondition: str | None = None,
+    carries_messages: bool = False,
 ) -> Trigger:
     """The event target and `event_config` are for a polled event only: the
     login the agent is fixed to for the event capa's tools -- the
@@ -464,7 +470,10 @@ async def create_trigger(
 
     `precondition` ("Only start if ...", `clean_precondition`) is for an
     event a capa polls or pushes only: each event's summary is checked
-    against it before the run starts (`oc8.events.sources`)."""
+    against it before the run starts (`oc8.events.sources`).
+
+    `carries_messages` is for a webhook only (`Trigger.carries_messages`)."""
+    _refuse_messages(kind, carries_messages)
     condition = clean_precondition(precondition)
     target = event_target or _target(event_target_credential_id, event_target_oauth_connection_id)
     next_run_at = None
@@ -565,6 +574,7 @@ async def create_trigger(
         webhook_token=webhook_token,
         event_config=config,
         precondition=condition,
+        carries_messages=carries_messages,
     )
     if incomplete:
         trigger.enabled = False
@@ -925,6 +935,7 @@ async def create_flow_trigger(
     start_data: dict[str, Any] | None = None,
     acts_for_creator: bool = False,
     jitter_seconds: int = 60,
+    carries_messages: bool = False,
 ) -> Trigger:
     """A flow's trigger, checked and added through `add_flow_trigger`.
 
@@ -938,7 +949,8 @@ async def create_flow_trigger(
 
     `start_data` is the start-data mapping (`collab.flow_triggers`). The
     creator must have an assigned role; an enabled trigger needs a published,
-    live flow."""
+    live flow. `carries_messages` is for a webhook only."""
+    _refuse_messages(kind, carries_messages)
     refusal = await flow_creator_refusal(db, created_by_member_id) or await flow_rights_refusal(
         db, created_by_member_id, flow_id
     )
@@ -983,6 +995,7 @@ async def create_flow_trigger(
         event_type=event_type if kind == "event" else None,
         webhook_token=(secrets.token_urlsafe(_WEBHOOK_TOKEN_BYTES) if kind == "webhook" else None),
         event_config=_start_data_config(plan.config, start_data),
+        carries_messages=carries_messages,
     )
     if plan.target is not None:
         plan.target.put_on(trigger)
@@ -1011,6 +1024,7 @@ async def update_flow_trigger(
     start_data: dict[str, Any] | None = None,
     agent_id: uuid.UUID | None = None,
     target: LoginTarget | None = None,
+    carries_messages: bool | None = None,
 ) -> Trigger:
     """Change a flow's trigger: `start_data` replaces its mapping; a
     finished-event's `event_config` is checked again
@@ -1089,6 +1103,7 @@ async def update_flow_trigger(
         event_config=capa_config,
         event_target_credential_id=target.id if target and target.kind == "credential" else None,
         event_target_oauth_connection_id=target.id if target and target.kind == "oauth" else None,
+        carries_messages=carries_messages,
     )
     if (moves or target is not None) and updated.enabled and enabled is not True:
         # Still on, and listening otherwise: it must still start the flow
@@ -1216,6 +1231,7 @@ async def update_trigger(
     event_target_oauth_connection_id: uuid.UUID | None = None,
     name: str | None = None,
     precondition: str | None = None,
+    carries_messages: bool | None = None,
 ) -> Trigger:
     """`name` None keeps the name; an empty one removes it. So does
     `precondition`, for a trigger on an event a capa polls or pushes only.
@@ -1227,6 +1243,9 @@ async def update_trigger(
     be the login the agent is fixed to now. A change to either
     starts a fresh baseline, so a different folder or login never replays its
     backlog."""
+    _refuse_messages(trigger.kind, carries_messages)
+    if carries_messages is not None:
+        trigger.carries_messages = carries_messages
     if name is not None:
         trigger.name = _name(name)
     if precondition is not None:

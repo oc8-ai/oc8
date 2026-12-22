@@ -756,6 +756,9 @@ class CreateTriggerRequest(CamelModel):
     event_source: str | None = None
     event_type: str | None = None
     acts_for_creator: bool = False
+    #: A webhook only: it delivers what people outside wrote, so its runs
+    #: answer to an outsider instead of running as automatic work.
+    carries_messages: bool = False
     #: A polled event only: the login it listens on, which must be the agent's
     #: fixed login for the event capa's tools -- filled in from it when omitted.
     event_target_credential_id: uuid.UUID | None = None
@@ -779,6 +782,7 @@ class UpdateTriggerRequest(CamelModel):
     #: A new zone for the schedule; omitted keeps the one it has.
     timezone: str | None = Field(default=None, max_length=64)
     acts_for_creator: bool | None = None
+    carries_messages: bool | None = None
     #: A polled event only: new settings, or the agent's new fixed login.
     #: Either change starts a fresh baseline.
     event_config: dict[str, Any] | None = Field(default=None, max_length=16)
