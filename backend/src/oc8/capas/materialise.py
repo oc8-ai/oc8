@@ -28,17 +28,21 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.capas.manifest import Manifest, SkillTemplateSpec, ToolPackConnection
-from oc8.connections.tool_connection import without_reserved
+from oc8.connections.tool_connection import RETIRED_KEY, without_reserved
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.data_rights.systems import known_targets, withdraw_if_new_target
 from oc8.skills.schema import SkillDefinitionError, parse_definition
 from oc8.skills.shipped import artifact_hash, is_customized, record_shipped, sync_shipped_skill
+
+if TYPE_CHECKING:
+    from oc8.auth import Principal
 
 logger = logging.getLogger(__name__)
 
@@ -340,7 +344,12 @@ def _refresh_declared_seams(
 
 
 async def _materialise_tool_pack(
-    db: AsyncSession, *, tenant_id: uuid.UUID, manifest: Manifest, version: m.CapaVersion
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    manifest: Manifest,
+    version: m.CapaVersion,
+    principal: Principal | None,
 ) -> None:
     spec = manifest.tool_pack
     if spec is None:
@@ -367,13 +376,18 @@ async def _materialise_tool_pack(
             .all()
         )
         if existing:
-            for row in existing:
-                if _owned_by(row, plugin=manifest.name, key=conn.key):
-                    _refresh_declared_seams(
-                        row, conn, shipped.get(conn.key, set()), plugin=manifest.name
-                    )
-                    if custom and row.config.get(CUSTOM_CAPA_KEY) is not True:
-                        row.config = {**row.config, CUSTOM_CAPA_KEY: True}
+            owned = [r for r in existing if _owned_by(r, plugin=manifest.name, key=conn.key)]
+            known = await known_targets(db, owned[0], conn.name) if owned else set()
+            for row in owned:
+                _refresh_declared_seams(
+                    row, conn, shipped.get(conn.key, set()), plugin=manifest.name
+                )
+                if custom and row.config.get(CUSTOM_CAPA_KEY) is not True:
+                    row.config = {**row.config, CUSTOM_CAPA_KEY: True}
+            for row in owned:
+                if row.config.get(RETIRED_KEY):
+                    continue
+                await withdraw_if_new_target(db, principal=principal, conn=row, known=known)
             continue
         row = unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn)
         if custom:
@@ -420,10 +434,15 @@ async def tool_pack_row(
 
 
 async def materialise_plugin_data(
-    db: AsyncSession, *, tenant_id: uuid.UUID, version: m.CapaVersion
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    version: m.CapaVersion,
+    principal: Principal | None = None,
 ) -> None:
     """Write the domain rows a data-only plugin describes. Add/flush only --
-    the caller owns the commit. Never raises for bad plugin data."""
+    the caller owns the commit. Never raises for bad plugin data. `principal`:
+    who enables it, for the audit."""
     try:
         manifest = Manifest.model_validate(version.manifest)
     except Exception:
@@ -431,4 +450,6 @@ async def materialise_plugin_data(
         return
     await _materialise_skill(db, tenant_id=tenant_id, manifest=manifest)
     await _materialise_flow(db, tenant_id=tenant_id, manifest=manifest)
-    await _materialise_tool_pack(db, tenant_id=tenant_id, manifest=manifest, version=version)
+    await _materialise_tool_pack(
+        db, tenant_id=tenant_id, manifest=manifest, version=version, principal=principal
+    )

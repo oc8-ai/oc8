@@ -63,15 +63,32 @@ def system_of(conn: m.McpConnection) -> tuple[str, str]:
     """Which system a connection is of: the capa and its connection key, one
     for all departments' rows, or a server added by hand, each its own."""
     config = conn.config if isinstance(conn.config, dict) else {}
-    capa = str(config.get("_plugin_name") or "")
-    return (capa, str(config.get("_connection_key") or "default")) if capa else ("", str(conn.id))
+    return _system(conn.id, config.get("_plugin_name"), config.get("_connection_key"))
+
+
+def _system(conn_id: uuid.UUID, capa: Any, key: Any) -> tuple[str, str]:
+    return (str(capa), str(key or "default")) if capa else ("", str(conn_id))
 
 
 async def shares_name(db: AsyncSession, conn: m.McpConnection) -> bool:
     """Whether another system has the connection's name too. A release names
     nothing but the name, so it applies to neither."""
-    stored = await live_connections(db, conn.tenant_id, conn.name)
-    return bool({system_of(row) for row in stored} - {system_of(conn)})
+    from oc8.connections.tool_connection import not_retired
+
+    stored = (
+        await db.execute(
+            select(
+                m.McpConnection.id,
+                m.McpConnection.config["_plugin_name"].astext,
+                m.McpConnection.config["_connection_key"].astext,
+            ).where(
+                m.McpConnection.tenant_id == conn.tenant_id,
+                m.McpConnection.name == conn.name,
+                not_retired(),
+            )
+        )
+    ).tuples()
+    return bool({_system(*row) for row in stored} - {system_of(conn)})
 
 
 async def set_department_areas(

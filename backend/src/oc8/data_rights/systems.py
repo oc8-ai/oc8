@@ -5,10 +5,15 @@ can be given away. So a name with releases passes to no other system, and
 releases go when nothing of that name is left. Everything that names, renames
 or removes a connection goes through here first and thereby waits for a
 release being saved for the same name (`releases.lock_systems`).
+
+Nor do they pass to another server under the same name. A shipped capa is
+trusted to stay the system it is; any other connection is where it points
+(`target_of`), and a new target withdraws.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any
@@ -17,6 +22,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
 from oc8.data_rights.releases import (
     agent_set,
     audit_change,
@@ -96,12 +102,87 @@ async def withdraw_unless_kept(
     await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
 
 
+def is_shipped(conn: m.McpConnection) -> bool:
+    """Whether a capa on disk made the connection. Whatever its row says of
+    itself, one that is not on disk is only what somebody typed in."""
+    from oc8.capas.discovery import find_plugin
+
+    config = conn.config if isinstance(conn.config, dict) else {}
+    capa = str(config.get("_plugin_name") or "")
+    return bool(capa) and config.get(CUSTOM_CAPA_KEY) is not True and find_plugin(capa) is not None
+
+
+def target_of(conn: m.McpConnection) -> str:
+    """Which server the connection reaches, to compare. Its plain settings
+    may be the address; secrets never are."""
+    return _target(conn.config or {}, conn.server_url, conn.transport)
+
+
+def _target(config: Mapping[str, Any], server_url: Any = None, transport: Any = None) -> str:
+    # A path is appended to the base URL as it is, so one without a leading
+    # slash can continue, and thereby change, the host.
+    paths = [str(tool.get("url_template") or "") for tool in config.get("http_tools") or []]
+    parts = [
+        server_url or None,
+        transport or None,
+        *(config.get(key) or None for key in ("command", "args", "env", "requirements")),
+        sorted({path for path in paths if path and not path.startswith("/")}),
+    ]
+    return json.dumps(parts, sort_keys=True, default=str)
+
+
 def same_target(conn: m.McpConnection, before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
-    """Whether a changed config still reaches the same server. What a server
-    added by hand is told in plain settings may be its address; a capa's
-    settings are its login, and secrets are never a target."""
-    keys = ["command", "args"] if system_of(conn)[0] else ["command", "args", "env"]
-    return all((before.get(key) or None) == (after.get(key) or None) for key in keys)
+    """Whether a config changed by hand still reaches the same server. A
+    shipped capa's plain settings are its login."""
+    if is_shipped(conn):
+        return all((before.get(k) or None) == (after.get(k) or None) for k in ("command", "args"))
+    return _target(before) == _target(after)
+
+
+async def known_targets(db: AsyncSession, conn: m.McpConnection, name: str) -> set[str]:
+    """The targets the connection's system has under `name` now."""
+    rows = await live_connections(db, conn.tenant_id, name)
+    return {target_of(row) for row in rows if system_of(row) == system_of(conn)}
+
+
+async def withdraw_if_new_target(
+    db: AsyncSession, *, principal: Principal | None, conn: m.McpConnection, known: set[str]
+) -> None:
+    """After a capa's connection was made or changed: withdraw what is released
+    under its name unless its target is one the system had (`known`). A
+    shipped capa keeps its releases."""
+    if is_shipped(conn) or target_of(conn) in known:
+        return
+    # Mostly held already. A row made by a call takes it here.
+    await lock_systems(db, conn.tenant_id, {conn.name})
+    await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=principal)
+
+
+async def add_made_by_a_call(db: AsyncSession, conn: m.McpConnection) -> None:
+    """Store a row a call or run made from its capa's manifest. Without
+    another row, what is released was released for that manifest."""
+    known = await known_targets(db, conn, conn.name)
+    db.add(conn)
+    await db.flush()
+    if known:
+        await withdraw_if_new_target(db, principal=None, conn=conn, known=known)
+
+
+async def withdraw_for_new_version(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    principal: Principal | None,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+) -> None:
+    """When a capa that is not shipped gets another version: withdraw what is
+    released under the names whose target it changes, before any connection has
+    the new one. The caller holds the names (`claim_capa_names`)."""
+    old, new = _declared_targets(before), _declared_targets(after)
+    for name in sorted(new):
+        if old.get(name) != new[name]:
+            await withdraw(db, tenant_id=tenant_id, name=name, principal=principal)
 
 
 async def withdraw(
@@ -190,6 +271,21 @@ def _declared(manifest: Mapping[str, Any]) -> set[str]:
     return {name for name in found if name}
 
 
+def _declared_targets(manifest: Mapping[str, Any]) -> dict[str, set[str]]:
+    """Per name (`_declared`), the targets the manifest gives it."""
+    pack = manifest.get("tool_pack") or {}
+    setup = (manifest.get("setup") or {}).get("mcp") or {}
+    found: dict[str, set[str]] = {}
+    for conn in pack.get("connections") or []:
+        target = _target(conn.get("config") or {}, conn.get("server_url"), conn.get("transport"))
+        found.setdefault(conn.get("name"), set()).add(target)
+    if setup.get("name"):
+        # Of its settings only the launch: what it asks for is compared when
+        # the form is submitted.
+        found.setdefault(setup["name"], set()).add(_target(setup))
+    return found
+
+
 async def _declaring(
     db: AsyncSession, tenant_id: uuid.UUID, name: str, *, enabled: bool = False
 ) -> set[str]:
@@ -215,6 +311,11 @@ async def _made_again(db: AsyncSession, tenant_id: uuid.UUID, conn: m.McpConnect
 
     template = await enabled_tool_pack_connection(db, conn.name)
     if template is None or (template[0].name, template[1].key) != system_of(conn):
+        return False
+    made = template[1]
+    if not is_shipped(conn) and target_of(conn) != _target(
+        made.config, made.server_url, made.transport
+    ):
         return False
     # Two enabled capas with the name: either could make it.
     return await _declaring(db, tenant_id, conn.name, enabled=True) == {template[0].name}

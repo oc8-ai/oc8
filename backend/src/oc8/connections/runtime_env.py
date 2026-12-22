@@ -60,6 +60,7 @@ from oc8.connections.login import holds_copied_login, live_member_for, offer_pro
 from oc8.connections.tool_connection import tool_connections
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required
+from oc8.data_rights.systems import add_made_by_a_call
 from oc8.oauth.errors import OAuthReauthRequired
 from oc8.runtime.run_context import merge_context
 
@@ -608,7 +609,6 @@ async def integration_connections(
             if problem is not None and not problem.is_notice:
                 continue
         if conn is None:
-            db.add(candidate)
-            await db.flush()
+            await add_made_by_a_call(db, candidate)
         out.append(candidate)
     return out

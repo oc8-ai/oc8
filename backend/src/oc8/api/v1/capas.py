@@ -103,7 +103,12 @@ from oc8.credentials.service import (
     resolve_credential_field,
 )
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
-from oc8.data_rights.systems import claim_capa_names, withdraw_unless_kept
+from oc8.data_rights.systems import (
+    claim_capa_names,
+    known_targets,
+    withdraw_if_new_target,
+    withdraw_unless_kept,
+)
 from oc8.departments.personal import PersonalDepartmentRefused
 from oc8.departments.personal_hire import (
     HireBinding,
@@ -415,14 +420,26 @@ class InternalTaskDTO(CamelModel):
 async def install(
     body: InstallRequest, db: DbSession, principal: CurrentPrincipal
 ) -> PluginVersionDTO:
+    name = str(body.manifest.get("name", ""))
+    shipped = find_plugin(name) is not None
+    origin = body.origin
+    if not shipped and origin != "custom":
+        # Nothing vouches for a posted manifest that is not on disk, whatever
+        # the caller says. One installed so before keeps the origin it has.
+        known = select(m.Capa.origin).where(
+            m.Capa.tenant_id == principal.tenant_id, m.Capa.name == name
+        )
+        origin = await db.scalar(known) or "custom"
     try:
         version = await install_plugin(
             db,
             tenant_id=principal.tenant_id,
             manifest_data=body.manifest,
             author=body.author,
-            origin=body.origin,
-            trust_level=body.trust_level,
+            origin=origin,
+            # What a shipped capa is trusted with is its manifest's to say.
+            trust_level=None if shipped else body.trust_level,
+            principal=principal,
         )
     except PluginError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
@@ -721,6 +738,7 @@ async def configure_plugin(
         tenant_id=principal.tenant_id,
         capa_id=plugin.id,
         granted_permissions=consent_required(version),
+        principal=principal,
     )
     try:
         return await apply_plugin_setup(plugin, version, installation, body, db, principal)
@@ -976,6 +994,7 @@ async def apply_plugin_setup(
             status.HTTP_409_CONFLICT, "this connection changed meanwhile; load it again"
         )
 
+    known = await known_targets(db, candidates[0], setup.mcp.name)
     env = dict(setup.mcp.env)
     for env_name, field_key in setup.mcp.env_fields.items():
         if chosen is not None and field_key not in fields:
@@ -1127,6 +1146,8 @@ async def apply_plugin_setup(
         conn.config = cfg
         conn.connected = False
         conn.health = {}
+    await db.flush()
+    await withdraw_if_new_target(db, principal=principal, conn=conn, known=known)
     if chosen is not None and share_login:
         if target_department_id is not None:
             # The setup names THE department's login: it replaces any other
@@ -1613,6 +1634,7 @@ async def install_from_disk(
             tenant_id=principal.tenant_id,
             capa_id=version.capa_id,
             granted_permissions=sorted(required | (granted_before & deferred)),
+            principal=principal,
         )
     plugin = await db.get(m.Capa, version.capa_id)
     assert plugin is not None
@@ -2102,6 +2124,7 @@ async def enable(
             tenant_id=principal.tenant_id,
             capa_id=capa_id,
             granted_permissions=body.granted_permissions,
+            principal=principal,
         )
     except ConsentError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
@@ -2131,7 +2154,11 @@ async def grant(
     await _lock_capa(db, principal.tenant_id, capa_id)
     try:
         inst = await grant_deferred_permission(
-            db, tenant_id=principal.tenant_id, capa_id=capa_id, permission=body.permission
+            db,
+            tenant_id=principal.tenant_id,
+            capa_id=capa_id,
+            permission=body.permission,
+            principal=principal,
         )
     except NotDeferredError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc

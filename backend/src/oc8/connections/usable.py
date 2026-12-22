@@ -44,6 +44,7 @@ from oc8.connections.integrations import (
 )
 from oc8.connections.login import offer_problem
 from oc8.connections.tool_connection import not_retired, tool_connection
+from oc8.data_rights.systems import add_made_by_a_call
 from oc8.departments.repo import member_departments
 
 #: Why a connected system in no department is not usable (for the Copilot).
@@ -401,8 +402,7 @@ async def direct_connection(
         return shared
     manifest, pack_conn, _integration = template
     created = await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=pack_conn)
-    db.add(created)
-    await db.flush()
+    await add_made_by_a_call(db, created)
     return created
 
 

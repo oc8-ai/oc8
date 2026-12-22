@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +30,9 @@ from oc8.hooks.executor import InProcessExecutor, SandboxedExecutor
 from oc8.hooks.registry import HookRegistry, get_hook_registry
 from oc8.hooks.types import HookHandler
 from oc8.models import Capa, CapaInstallation, CapaVersion
+
+if TYPE_CHECKING:
+    from oc8.auth import Principal
 
 CIRCUIT_BREAKER_THRESHOLD = 5
 
@@ -221,6 +225,7 @@ async def enable_plugin(
     capa_id: uuid.UUID,
     granted_permissions: list[str],
     grant_deferred: str | None = None,
+    principal: Principal | None = None,
 ) -> CapaInstallation:
     """Enable the capa's current version with the caller's consent.
 
@@ -228,6 +233,8 @@ async def enable_plugin(
     for: only ``grant_deferred_permission`` grants one, through the internal
     ``grant_deferred`` parameter. One granted earlier is kept for as long as
     the version still defers it, even when the caller leaves it out.
+
+    ``principal``: who enables it, for the audit of what that withdraws.
     """
     plugin = await db.get(Capa, capa_id)
     if plugin is None:
@@ -277,7 +284,7 @@ async def enable_plugin(
         # Data-only plugin types (skill / flow_template / tool_pack) become real
         # rows here: they carry no code, so enable is the only moment they can
         # take effect. Idempotent, and never undone by disable_plugin.
-        await materialise_plugin_data(db, tenant_id=tenant_id, version=version)
+        await materialise_plugin_data(db, tenant_id=tenant_id, version=version, principal=principal)
     except BaseException:
         # The caller's transaction rolls back on this error; the in-process
         # registries must not keep handlers for a plugin the database never
@@ -301,6 +308,7 @@ async def grant_deferred_permission(
     tenant_id: uuid.UUID,
     capa_id: uuid.UUID,
     permission: str,
+    principal: Principal | None = None,
 ) -> CapaInstallation:
     """Grant one permission the capa deferred at enable. Idempotent.
 
@@ -331,6 +339,7 @@ async def grant_deferred_permission(
         capa_id=capa_id,
         granted_permissions=list(inst.granted_permissions),
         grant_deferred=permission,
+        principal=principal,
     )
 
 

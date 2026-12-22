@@ -36,7 +36,7 @@ from oc8.capas.manifest import (
 )
 from oc8.capas.registry import enabled_capability_registry
 from oc8.constants import CORE_VERSION
-from oc8.data_rights.systems import claim_capa_names
+from oc8.data_rights.systems import claim_capa_names, withdraw_for_new_version
 from oc8.departments.frames import fit_narrowing_to_frame, typed_frame
 from oc8.departments.personal import (
     PersonalFrameViolation,
@@ -298,7 +298,9 @@ async def install_plugin(
     author: str = "",
     origin: str = "local",
     trust_level: str | None = None,
+    principal: Principal | None = None,
 ) -> CapaVersion:
+    """`principal`: who installs it, for the audit of what that withdraws."""
     manifest = parse_manifest(manifest_data)
     check_manifest_limits(manifest)
     _check_core_compat(manifest.core_compat)
@@ -311,10 +313,11 @@ async def install_plugin(
         raise DependencyError(f"unmet capabilities: {missing}")
 
     effective_trust = trust_level or manifest.trust
-    if origin == "custom" and find_plugin(manifest.name) is not None:
-        # A connection is classified by the shipped plugin of its capa's name
-        # (`resolve_tool_pack_connection`), so a custom capa under that name
-        # would be judged by someone else's manifest.
+    shipped = find_plugin(manifest.name)
+    if shipped is not None and (origin == "custom" or not _is_manifest_of(shipped, manifest)):
+        # A connection is classified, and its releases are kept, by the shipped
+        # plugin of its capa's name (`resolve_tool_pack_connection`), so any
+        # other manifest under that name would be trusted as someone else's.
         raise PluginError(f"{manifest.name!r} is the name of a shipped capa; choose another name")
     plugin = (
         await db.execute(
@@ -350,13 +353,30 @@ async def install_plugin(
     if dup is not None:
         raise DuplicateVersionError(f"{manifest.name}@{manifest.version} already installed")
 
+    current = (
+        await db.get(CapaVersion, plugin.current_version_id) if plugin.current_version_id else None
+    )
     version = CapaVersion(tenant_id=tenant_id, capa_id=plugin.id, semver=manifest.version)
     _fill_version(version, manifest)
+    if shipped is None and current is not None:
+        await withdraw_for_new_version(
+            db,
+            tenant_id=tenant_id,
+            principal=principal,
+            before=current.manifest,
+            after=version.manifest,
+        )
     db.add(version)
     await db.flush()
     plugin.current_version_id = version.id
     await db.flush()
     return version
+
+
+def _is_manifest_of(shipped: DiscoveredPlugin, manifest: Manifest) -> bool:
+    if not shipped.valid or shipped.manifest is None:
+        return False
+    return _artifact_hash(parse_manifest(shipped.manifest)) == _artifact_hash(manifest)
 
 
 def _fill_version(version: CapaVersion, manifest: Manifest) -> None:
