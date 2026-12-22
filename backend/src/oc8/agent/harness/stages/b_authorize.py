@@ -541,7 +541,9 @@ def _rules_decision(
             value_spec=s.value_spec,
             attribute_specs=guardrail_attribute_specs,
             refs=refs,
-            record_values=record_values,
+            # Looked up for the record the call names, not for the ones it
+            # would delete.
+            record_values=NO_RECORD_VALUES if s.unknown else record_values,
             own_actions=None if s.unknown else guardrails.rules.own_actions,
             recipient_fields=fields,
             called_as=s.called_as,

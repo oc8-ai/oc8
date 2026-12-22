@@ -81,7 +81,8 @@ class CallFacts:
     #: The capa's declared recipient paths for the tool; None: undeclared.
     recipient_fields: tuple[str, ...] | None = None
     #: The bulk tool the call was made with, where `tool` is the single tool
-    #: it stands for (`agent.bulk_calls`): a rule on either speaks for it.
+    #: it stands for (`agent.bulk_calls`). Only for wording: the rules on the
+    #: bulk tool judge it under its own name, and never loosen this verdict.
     called_as: str | None = None
 
 
@@ -314,12 +315,7 @@ def call_facts(
         own_actions=(
             None
             if own_actions is None
-            else frozenset().union(
-                *(
-                    matching(own_actions, connection=connection, tool=name, arguments=arguments)
-                    for name in names
-                )
-            )
+            else matching(own_actions, connection=connection, tool=tool, arguments=arguments)
         ),
         recipients=recipients,
         recipient_fields=fields,

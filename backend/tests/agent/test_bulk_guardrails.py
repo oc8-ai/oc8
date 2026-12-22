@@ -565,3 +565,87 @@ async def test_a_connection_without_the_seams_behaves_as_before(
     for call in (LEADS, _write([[2, 5]]), ("update_records", {"model": "crm.lead"})):
         case = Case("s", rules, call, "run", offered=True, config=config)
         await _all(app_session, monkeypatch, case)
+
+
+# -------------------------------------------- one name may not speak for another
+
+
+@pytest.mark.parametrize("key", ["id", "record_id"])
+@pytest.mark.parametrize("tool", ["create_records", "update_records"])
+async def test_a_stray_id_cannot_make_many_records_count_as_one(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tool: str, key: str
+) -> None:
+    """An id beside the list would name the same record for every entry."""
+    own: dict[str, Any] = (
+        {"records": [{"name": str(i)} for i in range(6)]}
+        if tool == "create_records"
+        else {"record_ids": [1, 2, 3, 4, 5, 6], "values": {"color": 1}}
+    )
+    call = (tool, {"model": "crm.lead", key: 9, **own})
+    case = Case("stray", [], call, "deny", offered=True, says="cannot be read")
+    await _all(app_session, monkeypatch, case)
+
+
+@pytest.mark.parametrize(
+    ("state", "effect", "offered"), [("approval", "park", True), ("never", "deny", False)]
+)
+async def test_a_rule_on_the_bulk_tool_never_loosens_one_on_the_single_tool(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    effect: str,
+    offered: bool,
+) -> None:
+    single = _on("create_record", state)
+    loose = _rule(
+        "r2",
+        {"connection": "mail", "tool": "create_records"},
+        "auto",
+        conditions=[_model("crm.lead", "auto")],
+    )
+    case = Case("loose", [single, loose], LEADS, effect, offered=offered)
+    await _all(app_session, monkeypatch, case)
+
+
+@pytest.mark.parametrize(("state", "effect"), [("approval", "park"), ("never", "deny")])
+async def test_a_condition_on_the_single_tool_holds_beside_a_bulk_auto(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, state: str, effect: str
+) -> None:
+    single = _on("create_record", "auto", conditions=[_model("crm.lead", state)])
+    loose = _rule("r2", {"connection": "mail", "tool": "create_records"}, "auto")
+    case = Case("loose-c", [single, loose], LEADS, effect, offered=True)
+    await _all(app_session, monkeypatch, case)
+
+
+async def test_a_rule_on_the_bulk_tool_may_tighten(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    single = _on("create_record", "auto")
+    tight = _rule("r2", {"connection": "mail", "tool": "create_records"}, "approval")
+    case = Case("tight", [single, tight], LEADS, "park", offered=True)
+    await _all(app_session, monkeypatch, case)
+
+
+async def test_a_delete_rule_is_not_answered_with_the_outer_record(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both rules read the same path. What it finds is the order's, and says
+    nothing about the line that would be deleted."""
+    path = {**READ_PATH, "fixed": {"model": "sale.order"}}
+
+    def _condition(op: str, then: str) -> dict[str, Any]:
+        field = {"source": "record", "check_path": path}
+        return {"field": field, "type": "number", "op": op, "value": 100, "then": then}
+
+    update = _on("update_record", "approval", conditions=[_condition("lte", "auto")])
+    scope = {"connection": "mail", "tool": "delete_record"}
+    records = {7: {"id": 7, "amount": 10}}
+    for conditions, state, effect in (
+        ([_condition("lte", "auto")], "approval", "park"),
+        ([_condition("gt", "never")], "auto", "deny"),
+    ):
+        delete = _rule("r2", scope, state, conditions=conditions, risk_acknowledged=True)
+        case = Case(
+            "outer", [update, delete], _write([[2, 5]]), effect, offered=True, records=records
+        )
+        await _all(app_session, monkeypatch, case)

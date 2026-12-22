@@ -81,7 +81,11 @@ def bulk_call(
     config: Mapping[str, Any] | None, tool: str, arguments: Mapping[str, Any]
 ) -> BulkCall | None:
     """The single calls a call of `tool` stands for, or None when it is no
-    bulk tool. A record named twice by its id counts once."""
+    bulk tool. A record named twice by its id counts once.
+
+    Which record a single call names comes from its own entry only. An id
+    field (`focus_spec.id_fields`) beside the list would name the same record
+    for every entry, and be counted, claimed and checked as one: unclear."""
     single = stands_for(config, tool)
     if single is None:
         return None
@@ -99,10 +103,15 @@ def bulk_call(
     if len(records) > MAX_BULK_RECORDS:
         return BulkCall(single, unclear=f"{name} may have at most {MAX_BULK_RECORDS} entries")
     shared = {k: v for k, v in arguments.items() if k not in lists}
+    raw_ids = _seam(config, "focus_spec").get("id_fields")
+    id_fields = {str(f) for f in raw_ids} if isinstance(raw_ids, list | tuple) else set()
+    stray = sorted(key for key in id_fields if shared.get(key) is not None)
+    if stray:
+        return BulkCall(single, unclear=f"{', '.join(stray)} cannot be given beside {name}")
     calls: list[dict[str, Any]] = []
     for index, record in enumerate(records):
         own = _one_record(spec, name, record)
-        if own is None:
+        if own is None or any(key in own and not _is_id(own[key]) for key in id_fields):
             return BulkCall(single, unclear=f"{name}[{index}] has another form than expected")
         if any(shared.get(key) is not None for key in own):
             clash = ", ".join(sorted(key for key in own if shared.get(key) is not None))

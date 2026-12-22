@@ -165,6 +165,22 @@ def test_the_records_of_a_call() -> None:
     assert changed_records("make", single, FOCUS, CONFIG, run_id=run) == ()
 
 
+@pytest.mark.parametrize("key", ["ref", "other"])
+def test_every_record_counts_whatever_stands_beside_the_list(key: str) -> None:
+    """An id field beside the list, or one that names no single record, would
+    give many records one identity."""
+    config = {**CONFIG, "focus_spec": {**FOCUS, "id_fields": ["other", "ref"]}}
+    each = [{"id": 1, "set": {}}, {"id": 2, "set": {}}]
+    for tool, arguments in (
+        ("make_many", {"rows": [{}, {}], key: 9}),
+        ("change_many", {"changes": each, key: 9}),
+        ("change_many", {"refs": [1, 2], "values": {}, key: 9}),
+        ("change_many", {"changes": [{"id": [1, 2], "set": {}}]}),
+    ):
+        call = bulk_call(config, tool, arguments)
+        assert call is not None and call.unclear, (tool, arguments)
+
+
 def test_the_effects_a_person_is_told() -> None:
     effects = call_effects(CONFIG, "make_many", _many(400, 400, 400))
     assert effects.sentence() == ("This one call changes 3 records with a total value of 1,200.00.")

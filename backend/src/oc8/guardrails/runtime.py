@@ -491,19 +491,11 @@ def _recipient_term(facts: CallFacts) -> dict[str, Any] | None:
     return {"unclear": True}
 
 
-def _judged_as(ctx: GuardrailContext, verdict: Verdict, facts: CallFacts) -> dict[str, str]:
-    """The single tool a bulk call was held as, where the rule that held it
-    names that tool and not the bulk one: allowing the bulk tool for good
-    would not lift it, so its card offers no such thing (`card_rule`)."""
-    if facts.called_as is None:
-        return {}
-    rule = next((r for r in ctx.rules.rules if r.id == verdict.rule_id), None)
-    if rule is None or (
-        rule.scope.tool in (None, facts.called_as)
-        and facts.called_as not in rule.scope.except_tools
-    ):
-        return {}
-    return {"judged_as": facts.tool}
+def _judged_as(facts: CallFacts) -> dict[str, str]:
+    """The single tool a bulk call was held as: allowing the bulk tool for
+    good would not lift that, so its card offers no such thing
+    (`card_rule`)."""
+    return {} if facts.called_as is None else {"judged_as": facts.tool}
 
 
 #: Why a verdict was reached, in words for a person and the model -- never
@@ -584,7 +576,7 @@ def decide_connection_call(
             "rule_id": verdict.rule_id,
             "state": verdict.state,
             **_learning_terms(verdict, facts, value_eur, cond),
-            **_judged_as(ctx, verdict, facts),
+            **_judged_as(facts),
         },
         **verdict.context,
     }

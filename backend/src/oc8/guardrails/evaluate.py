@@ -347,23 +347,18 @@ def _resolve(
     right: str,
     judge: _Judge,
     own_actions: frozenset[str] | None,
-    called_as: str | None = None,
 ) -> Verdict:
     kinds = kinds_of(tier, right)
-    names = (tool,) if called_as is None else (tool, called_as)
     cands: list[_Candidate] = []
     for rule in gs.rules:
         known = known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
-        if not any(
-            rule_applies(
-                rule,
-                connection=connection,
-                tool=name,
-                kinds=kinds,
-                own_actions=own_actions,
-                known_own=known,
-            )
-            for name in names
+        if not rule_applies(
+            rule,
+            connection=connection,
+            tool=tool,
+            kinds=kinds,
+            own_actions=own_actions,
+            known_own=known,
         ):
             continue
         cand = _own(
@@ -431,7 +426,6 @@ def evaluate_rules(
         right=facts.right,
         judge=judge,
         own_actions=facts.own_actions,
-        called_as=facts.called_as,
     )
 
 
