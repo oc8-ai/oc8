@@ -68,7 +68,7 @@ def test_where_the_image_keeps_its_preinstalled_tools_reaches_the_tool_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A path, not a secret: without it `uv tool run` in the bridge's process
-    # looks for tools under $HOME and resolves a preinstalled bridge (Odoo's)
+    # looks for tools under $HOME and resolves a preinstalled bridge
     # from the network again.
     monkeypatch.setenv("UV_TOOL_DIR", "/opt/uv-tools")
     assert _safe_env(None)["UV_TOOL_DIR"] == "/opt/uv-tools"

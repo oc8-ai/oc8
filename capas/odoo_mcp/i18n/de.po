@@ -751,3 +751,21 @@ msgstr "ihre-firma"
 
 msgid "name@your-company.com"
 msgstr "name@ihre-firma.de"
+
+msgid "Set up Odoo"
+msgstr "Odoo einrichten"
+
+msgid "Connect your Odoo instance. The Odoo 'MCP Server' add-on must already be installed. If agents are to create activities, also enable the model 'Models' (ir.model) for reading in that add-on."
+msgstr "Verbinden Sie Ihr Odoo. Das Odoo-Add-on „MCP Server“ muss bereits installiert sein. Sollen Agenten Aktivitäten anlegen, geben Sie in diesem Add-on auch das Modell „Modelle“ (ir.model) zum Lesen frei."
+
+msgid "Save & test"
+msgstr "Speichern & testen"
+
+msgid "Department"
+msgstr "Abteilung"
+
+msgid "The chosen login is enabled for this department; leave it empty to enable it for all departments."
+msgstr "Der gewählte Zugang wird für diese Abteilung freigegeben; bleibt das Feld leer, gilt er für alle Abteilungen."
+
+msgid "The login is only chosen here, never copied: its URL, database and user are read from the login each time the bridge starts, so editing the login takes effect everywhere."
+msgstr "Der Zugang wird hier nur ausgewählt, nie kopiert: Adresse, Datenbank und Benutzer werden bei jedem Start der Verbindung aus ihm gelesen. Eine Änderung am Zugang wirkt deshalb überall."

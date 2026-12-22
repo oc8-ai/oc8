@@ -253,6 +253,8 @@ class _Check:
             for name, value in change.values.items()
         }
         # No default may name an existing record now. A link that is given stays.
+        # For the inherited fields Odoo then also skips the `ir.default` entries
+        # saved on the child model.
         return sent | dict.fromkeys(sorted(taken_as_new - sent.keys()), False)
 
     async def _value(

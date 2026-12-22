@@ -25,25 +25,6 @@ COPY --from=build /opt/venv /opt/venv
 # into OC8; a declared package is fetched only when its connection is tested.
 COPY --from=uv /uv /usr/local/bin/uv
 RUN ln -s /usr/local/bin/uv /usr/local/bin/uvx
-# odoo_mcp's bridge, preinstalled at the version its tool pack pins
-# (capas/odoo_mcp/tool_pack.toml; bump both together). Its launch, `uv tool
-# run mcp-server-odoo==0.9.0`, then starts this install without asking any
-# index, where an unpinned one resolved the package on every spawn and lost
-# its cache with the container. UV_TOOL_DIR reaches the bridge's process
-# (oc8.agent.mcp_client._safe_env); the bytecode is compiled here so the
-# first spawn does not pay for it.
-# Its dependencies are frozen too: resolved only from what PyPI had at
-# ODOO_MCP_DEPS_AS_OF, so a rebuild installs the same set. Move the date
-# together with the version, never one without the other.
-# /opt/uv-tools is root's: a deployment running as another user must keep it
-# readable (docs/DEPLOY.md).
-ARG ODOO_MCP_VERSION=0.9.0
-ARG ODOO_MCP_DEPS_AS_OF=2026-12-21T00:00:00Z
-ENV UV_TOOL_DIR=/opt/uv-tools \
-    UV_TOOL_BIN_DIR=/usr/local/bin
-RUN UV_COMPILE_BYTECODE=1 uv tool install --exclude-newer "${ODOO_MCP_DEPS_AS_OF}" \
-        "mcp-server-odoo==${ODOO_MCP_VERSION}" && \
-    rm -rf /root/.cache/uv
 # node/npx, for tool-pack plugins whose MCP bridge is only published as an npm
 # package (hubspot_mcp's official `@hubspot/mcp-server`). Copied from the
 # official Node image rather than apt-get, matching the uv binary above -- and

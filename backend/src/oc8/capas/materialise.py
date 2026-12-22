@@ -234,7 +234,8 @@ async def _materialise_flow(db: AsyncSession, *, tenant_id: uuid.UUID, manifest:
 #: their name says (`agent.bulk_calls`). Everything else -- the
 #: command, the URL, the database, the credentials -- is the operator's, and a
 #: plugin upgrade must not touch it. One exception: a launch still exactly as
-#: an earlier version shipped it (`_refresh_declared_seams`).
+#: an earlier version shipped it, with the `PYTHONPATH` that belongs to it
+#: (`_refresh_declared_seams`).
 DECLARED_SEAMS = (
     "focus_spec",
     "value_spec",
@@ -247,6 +248,32 @@ DECLARED_SEAMS = (
 
 #: How a stdio bridge is started: its command and arguments.
 Launch = tuple[str, tuple[str, ...]]
+
+
+#: Where `python -m <bridge>` finds a bridge that a capa ships itself: part of
+#: how it is started, though it sits in `env` beside the operator's values.
+PYTHON_PATH = "PYTHONPATH"
+
+
+def _python_path(config: dict[str, Any]) -> str:
+    env = config.get("env")
+    value = env.get(PYTHON_PATH) if isinstance(env, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def _with_python_path(config: dict[str, Any], declared: str) -> dict[str, Any]:
+    """`config` with `declared` first in its PYTHONPATH. Entries the row had
+    stay behind it: they are the operator's, but the bridge has to be the
+    capa's own."""
+    own = [p for p in _python_path(config).split(":") if p and p not in declared.split(":")]
+    env = config.get("env")
+    return {
+        **config,
+        "env": {
+            **(env if isinstance(env, dict) else {}),
+            PYTHON_PATH: ":".join([declared, *own]),
+        },
+    }
 
 
 def _launch_of(config: Any) -> Launch | None:
@@ -320,6 +347,12 @@ def _refresh_declared_seams(
     (`shipped_launches`) was never chosen by anyone, and takes the new one
     -- and only when the row is `plugin`'s own (`_owned_by`). A pinned
     bridge version reaches installed connections that way.
+
+    The declared `PYTHONPATH` moves in the same step: without it the new
+    launch may not find its bridge. Every other env value stays. A row already
+    on the new launch but with no `PYTHONPATH` at all gets it too: an oc8 that
+    did not know this yet updated the command alone, and the bridge cannot
+    start like that.
     """
     config = dict(existing.config or {})
     declared = dict(conn.config)
@@ -335,11 +368,16 @@ def _refresh_declared_seams(
         and _owned_by(existing, plugin=plugin, key=conn.key)
         and new_launch is not None
         and old_launch is not None
-        and old_launch != new_launch
-        and old_launch in shipped_launches
     ):
-        config["command"], config["args"] = new_launch[0], list(new_launch[1])
-        changed = True
+        python_path = _python_path(declared)
+        moves = old_launch != new_launch and old_launch in shipped_launches
+        incomplete = old_launch == new_launch and not _python_path(config)
+        if moves:
+            config["command"], config["args"] = new_launch[0], list(new_launch[1])
+            changed = True
+        if python_path and (moves or incomplete):
+            config = _with_python_path(config, python_path)
+            changed = True
     if changed:
         existing.config = config
     scopes = conn.scopes if isinstance(conn.scopes, dict) else list(conn.scopes)

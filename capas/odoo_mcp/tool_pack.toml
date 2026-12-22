@@ -8,6 +8,9 @@ key = "primary"
 name = "odoo"
 transport = "stdio"
 server_url = ""
+# Calls one bridge session runs at once. Checked safe: async handlers over one
+# pooled httpx client (test_bridge_server.py runs four side by side).
+concurrent_calls = 4
 # Which credential_types/*.toml entry a login for this connection must be --
 # lets the Hire dialog / NarrowingEditor's "New login" flow skip asking the
 # operator to pick a credential type by hand (agent tool login selection
@@ -17,21 +20,14 @@ credential_type = "odoo_login"
 # env var name -> the credential_type's own field key (odoo_login.toml: url,
 # database, username, password). Without this a login created from that
 # credential lands in config.env/secret_env keyed "url"/"database"/... --
-# mcp-server-odoo reads ODOO_URL/ODOO_DB/ODOO_USER/ODOO_PASSWORD and never
+# the bridge reads ODOO_URL/ODOO_DB/ODOO_USER/ODOO_PASSWORD and never
 # sees them.
 #
 # ODOO_API_KEY carries the SAME value as ODOO_PASSWORD (the credential's one
 # `password` field, labelled "Password or API key") under a second env
-# var name -- not a second secret. mcp-server-odoo treats the two as
-# different AUTH MODES, not interchangeable names for one value:
-# ODOO_API_KEY alone selects its dedicated, correct API-key auth path;
-# ODOO_PASSWORD alone makes it try a `/web/session/authenticate` interactive
-# web-session login instead -- which Odoo deliberately refuses for an API
-# key (a real password only), regardless of how many times the key is
-# rotated. Live-observed 2026-08-26: every fresh API key failed identically
-# with "no session cookie returned" until this was added. Setting both is
-# exactly this library's own documented fallback design ("try API key auth,
-# then username/password") -- see mcp_server_odoo/odoo_connection.py.
+# var name -- not a second secret. Nobody says which of the two the operator
+# entered, so the bridge tries it as an API key first, then as a password
+# (mcp_bridge/config.py, mcp_bridge/module_backend.py).
 [connections.credential_env_fields]
 ODOO_URL = "url"
 ODOO_DB = "database"
@@ -42,6 +38,8 @@ ODOO_API_KEY = "password"
 # Right classification for the bridge's tools (drives the frame check): reads vs.
 # modifies. Modifies are the value-gated actions, so a department frame can
 # require approval on them above a €-threshold.
+#
+# Exactly the tools mcp_bridge serves (a test asserts it).
 #
 # READ THIS BEFORE ADDING A GUARDRAIL ENTRY. These 16 tools are the entire
 # alphabet every preset and every guardrails/ library entry is built from, and
@@ -58,20 +56,15 @@ modify = [
   "create_records", "update_records", "upload_attachment",
 ]
 
-# How the bridge is launched. oc8 forwards only the env below and resolves the
-# password from the secret store into ODOO_PASSWORD. `uv tool run` is used
-# because the container's `uvx` shim mis-parses the package name as a subcommand.
-#
-# Pinned: an unpinned name floats to whatever PyPI has, and made uv resolve
-# the package on every spawn (0.4 s with a warm cache, 2-4 s with a cold one).
-# The backend image preinstalls exactly this version (Dockerfile.backend), and
-# `uv tool run` then starts the installed tool without asking any index;
-# outside the image the first spawn fetches it once. Bump it together with
-# Dockerfile.backend and setup/mcp.toml. An update moves connections still on
-# an earlier shipped launch to this one (capas/materialise.py).
+# How the bridge is launched: this capa's own, in mcp_bridge/. oc8 forwards
+# only the env below and resolves the password from the secret store into
+# ODOO_PASSWORD. `-m mcp_bridge` needs this capa's folder on PYTHONPATH;
+# /app/capas is the mount of this repo's capas folder. Change launch and
+# PYTHONPATH together, here and in setup/mcp.toml. An update moves connections
+# still on an earlier shipped launch to both (capas/materialise.py).
 [connections.config]
-command = "uv"
-args = ["tool", "run", "mcp-server-odoo==0.9.0"]
+command = "python"
+args = ["-m", "mcp_bridge"]
 
 # NEUTRAL SEAM (outward_tools): which tools actually reach a PERSON. The core
 # uses it for one rule only -- at most one message per record per task -- because
@@ -205,6 +198,7 @@ search_records = "Field names vary per Odoo model -- if unsure, call list_models
 aggregate_records = "Field names vary per Odoo model -- if unsure, call list_models first rather than guessing. Known-wrong guesses on THIS install: helpdesk.ticket has no `sla_date` field -- use `create_date`, `write_date`, or `close_date` for ticket age/deadline ordering, `priority`/`stage_id`/`kanban_state` for triage, `user_id`/`team_id`/`partner_id` for who's involved. helpdesk.stage names here are the English defaults (New, In Progress, On Hold, Solved, Cancelled), never translated -- a `stage_id.name` filter for a translated guess (e.g. German \"Neu\") silently returns zero results instead of erroring. Prefer filtering `stage_id` by its integer id (1=New, 2=In Progress, 3=On Hold, 4=Solved, 5=Cancelled) over `stage_id.name` by a guessed string."
 
 [connections.config.env]
+PYTHONPATH = "/app/capas/odoo_mcp"
 ODOO_URL = "http://host.docker.internal:1000"
 ODOO_DB = "oc8"
 ODOO_USER = "admin"
@@ -309,9 +303,9 @@ post_message = "Notiert an"
 # The example a rule is tested on is searched for its id ONLY: setup shows a
 # record by its id, never its name or any other value.
 #
-# No `schema_resource`: mcp-server-odoo's `odoo://{model}/fields` resource
-# is formatted text, not JSON (0.9.0, `_format_fields_result`), so the field
-# picker lists the keys of a real response instead (names and types only).
+# No `schema_resource`: the bridge's `odoo://{model}/fields` resource is
+# formatted text, not JSON, so the field picker lists the keys of a real
+# response instead (names and types only).
 # Shapes: capas/odoo_mcp/tests/fixtures/record_lookup/.
 [connections.config.record_lookup]
 read_tool = "get_record"

@@ -3,9 +3,8 @@
 The cheapest real proof the login works: Odoo's `common.authenticate`
 RPC (called here over the JSON-RPC 2 transport at /jsonrpc, the
 JSON-RPC-shaped equivalent of the XML-RPC `xmlrpc/2/common` endpoint) --
-the SAME auth call `mcp-server-odoo` (the stdio bridge this plugin
-launches, see plugin.toml) makes for its API-key auth path (see
-ODOO_API_KEY in tool_pack.toml). Without this, the Credentials page's
+which takes an API key as well as a password, like the bridge this plugin
+launches (mcp_bridge/). Without this, the Credentials page's
 "Test" button had no `validate_entry_point` to run at all --
 `test_credential()` (oc8.credentials.service) short-circuits to
 `last_test_ok = True` for a type that declares none, so it reported "all

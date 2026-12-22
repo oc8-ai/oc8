@@ -137,6 +137,10 @@ def test_connection_config_declares_capability_seam_keys() -> None:
     assert "preview" not in cfg
 
 
+def test_one_session_takes_four_calls_at_once() -> None:
+    assert _connection().concurrent_calls == 4
+
+
 def test_no_deletions_differs_from_assist_by_never_rather_than_ask() -> None:
     """The two are only worth shipping separately if they actually differ.
 
@@ -161,7 +165,7 @@ def test_feeds_knowledge_bases_through_a_deferred_permission() -> None:
     assert found is not None and found.valid, found and found.error
     assert found.manifest is not None
     manifest = parse_manifest(found.manifest)
-    assert manifest.version == "1.12.2"
+    assert manifest.version == "1.13.0"
     assert manifest.permissions == ["mcp:connect", "secrets:use", "knowledge:write"]
     assert manifest.deferred_permissions == ["knowledge:write"]
     assert found.manifest["entry_points"]["connectors"] == "connector.connector:register"

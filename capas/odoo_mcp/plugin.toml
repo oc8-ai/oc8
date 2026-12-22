@@ -1,5 +1,5 @@
-# Odoo via the mcp-server-odoo bridge (stdio) talking to the Odoo "MCP Server"
-# add-on's HTTP/XML-RPC API. ALL Odoo-specifics live here, in this MCP plugin —
+# Odoo via this capa's own bridge (mcp_bridge/, stdio) talking to the Odoo
+# "MCP Server" add-on's HTTP/XML-RPC API. ALL Odoo-specifics live here, in this MCP plugin —
 # the oc8 core stays software-neutral. The password/API key is a reference only;
 # its value lives in oc8's encrypted tenant secret store and is resolved only
 # when the bridge starts.
@@ -12,7 +12,7 @@
 # than a separate skill plugin: enabling Odoo should hand an agent both the
 # connection AND the ready-made way to use it in one install, one consent,
 # one enable -- not a second plugin an operator has to find and turn on
-# afterward. One skill, not a pack of several: none of Odoo's 9 tools are
+# afterward. One skill, not a pack of several: none of the Odoo tools are
 # scoped to a specific model, so there is one alphabet to learn here, not
 # several workflows to pick between -- the department-specific workflow
 # (which model, which pipeline) stays in each department's own agent mission,
@@ -22,7 +22,7 @@
 name = "odoo_mcp"
 category = "erp"
 label = "Odoo"
-version = "1.12.2"
+version = "1.13.0"
 type = "tool_pack"
 trust = "first_party"
 summary = "Connect Odoo — CRM, sales and contacts over the Model Context Protocol, and Odoo Documents and Knowledge as a knowledge source"
