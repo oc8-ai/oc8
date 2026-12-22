@@ -19,11 +19,17 @@ if TYPE_CHECKING:
 
 Area = Literal["contacts", "sales", "accounting", "support", "projects", "all"]
 
-#: A field name or an expression over field names ("name asc, id desc",
-#: "date:month"). An allow-list: a dot, a quote or a bracket is never part of it.
-_PATH_TEXT = re.compile(r"[A-Za-z0-9_:,\s]*")
+#: One term of a field list, sort order, grouping or aggregate: "name",
+#: "name desc nulls last", "date_order:month", "amount_total:sum". The first
+#: group is the field. A dot, a quote, a bracket or `*` never matches.
+_TERM = re.compile(
+    r"\s*(\w+)(?::\w+)?(?:\s+(?:asc|desc))?(?:\s+nulls\s+(?:first|last))?\s*", re.IGNORECASE
+)
 #: Prefix operators that stand between the conditions of a filter.
 _FILTER_OPERATORS = frozenset({"&", "|", "!"})
+#: Always usable: the record's own id, and the row count of an aggregate
+#: (no field of any record).
+_ALWAYS_LISTED = frozenset({"id", "__count"})
 
 
 def _config(conn: m.McpConnection) -> dict[str, Any]:
@@ -62,47 +68,122 @@ def call_areas(
     # A tool the pack does not classify may do anything with the entity it names.
     if tool not in declared.served_tools:
         return None
-    if not all(
-        _stays_on_the_entity(arguments[name])
-        for name in declared.path_arguments
-        if name in arguments
-    ):
-        return None
     entity = call_entity(tool, dict(arguments), _config(conn).get("focus_spec"))
     area = declared.data_areas.get(entity)
-    return frozenset({area}) if area else None
+    if not area or not _names_only_listed_fields(declared, entity, tool, arguments):
+        return None
+    return frozenset({area})
 
 
-def _stays_on_the_entity(value: Any) -> bool:
+def unplaced_hint(conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]) -> str | None:
+    """Text for the model when `call_areas` refused a call that other fields
+    could make: the entity and the fields it may use. Built from the manifest
+    and the call's entity only, never from data, so it says nothing about what
+    exists. None when the call is placed or the entity is not mapped."""
+    from oc8.agent.tool_semantics import call_entity
+
+    declared = _manifest_connection(conn)
+    if declared is None or tool not in declared.served_tools:
+        return None
+    entity = call_entity(tool, dict(arguments), _config(conn).get("focus_spec"))
+    if entity not in declared.data_areas or call_areas(conn, tool, arguments) is not None:
+        return None
+    fields = ", ".join(dict.fromkeys(["id", *declared.data_fields[entity]]))
+    hint = (
+        f"On {entity} only these fields can be used: {fields}. Use no other field, no "
+        "`__all__`, no dotted paths or sub-queries, and only plain values "
+        "(text, number, true, false or null) when writing."
+    )
+    if argument := declared.field_list_arguments.get(tool):
+        hint += f" Name the fields to read in `{argument}`."
+    return hint
+
+
+def _names_only_listed_fields(
+    declared: ToolPackConnection, entity: str, tool: str, arguments: Mapping[str, Any]
+) -> bool:
+    """Whether every field the call names is listed for its entity, and a read
+    that needs a field list has one."""
+    listed = _ALWAYS_LISTED.union(declared.data_fields.get(entity, ()))
+    field_list = declared.field_list_arguments.get(tool)
+    if field_list is not None:
+        # Without one the server picks the fields itself.
+        named = _parsed(arguments.get(field_list))
+        if not isinstance(named, list) or not named:
+            return False
+    return all(
+        _paths_are_listed(arguments[name], listed)
+        for name in declared.path_arguments
+        if name in arguments
+    ) and all(
+        _written_values_are_plain(arguments[name], listed)
+        for name in declared.value_arguments
+        if name in arguments
+    )
+
+
+def _parsed(value: Any) -> Any:
+    """An argument as the server reads it: a JSON string is decoded, any other
+    string stays. A string that looks like JSON and is not one stays a string,
+    which no check below accepts."""
+    if isinstance(value, str) and value.strip().startswith(("[", "{", '"')):
+        try:
+            return json.loads(value)
+        except (ValueError, RecursionError):
+            return value
+    return value
+
+
+def _paths_are_listed(value: Any, listed: frozenset[str]) -> bool:
     """Whether a path argument (field names, a sort expression or a filter,
-    possibly as a JSON string) reads nothing beyond the call's own entity. A
-    dotted path or a sub-query does; what cannot be read counts as doing so."""
+    possibly as a JSON string) names listed fields only. A dotted path or a
+    sub-query reads another entity; what cannot be read counts as doing so."""
     if value is None:
         return True
-    if isinstance(value, str):
-        if not value.strip().startswith(("[", "{", '"')):
-            return _PATH_TEXT.fullmatch(value) is not None
-        try:
-            value = json.loads(value)
-        except (ValueError, RecursionError):
-            return False
-    return isinstance(value, list) and all(_is_path_item(item) for item in value)
+    parsed = _parsed(value)
+    if isinstance(parsed, str):
+        # A JSON string that decodes to a string is no form a server takes.
+        return parsed is value and _terms_are_listed(parsed, listed)
+    return isinstance(parsed, list) and all(_path_item_is_listed(item, listed) for item in parsed)
 
 
-def _is_path_item(item: Any) -> bool:
+def _terms_are_listed(text: str, listed: frozenset[str]) -> bool:
+    """A comma-separated expression ("name asc, id desc") or a single term."""
+    if not text.strip():
+        return True
+    return all(
+        (match := _TERM.fullmatch(term)) is not None and match[1] in listed
+        for term in text.split(",")
+    )
+
+
+def _path_item_is_listed(item: Any, listed: frozenset[str]) -> bool:
     """One entry of a path argument: a field expression, a filter operator, or a
     condition `[field, operator, compared value]`. The compared value is data,
     not a path, unless it holds conditions of its own."""
     if isinstance(item, str):
-        return item in _FILTER_OPERATORS or _PATH_TEXT.fullmatch(item) is not None
+        return item in _FILTER_OPERATORS or _terms_are_listed(item, listed)
     if not isinstance(item, list) or len(item) != 3:
         return False
     field, operator, compared = item
-    if not (isinstance(field, str) and _PATH_TEXT.fullmatch(field) and isinstance(operator, str)):
+    if not (isinstance(field, str) and field in listed and isinstance(operator, str)):
         return False
     if isinstance(compared, list):
         return not any(isinstance(part, (list, dict)) for part in compared)
     return not isinstance(compared, dict)
+
+
+def _written_values_are_plain(value: Any, listed: frozenset[str]) -> bool:
+    """Whether an object of written values sets listed fields to plain values
+    only. Any list or object value can change related records: a command such
+    as `[[2, id]]`, and a plain id list on a one-to-many field."""
+    if value is None:
+        return True
+    parsed = _parsed(value)
+    return isinstance(parsed, dict) and all(
+        field in listed and not isinstance(written, (list, dict))
+        for field, written in parsed.items()
+    )
 
 
 def is_data_system(conn: m.McpConnection) -> bool:

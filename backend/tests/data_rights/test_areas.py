@@ -4,6 +4,7 @@ block on it, so every doubtful call here has to come out as `None`."""
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Generator
 from pathlib import Path
@@ -17,7 +18,7 @@ from oc8.capas.discovery import find_plugin
 from oc8.capas.manifest import ToolPackConnection, parse_manifest
 from oc8.capas.materialise import unbound_connection
 from oc8.config import get_settings
-from oc8.data_rights.areas import call_areas, declared_areas, is_data_system
+from oc8.data_rights.areas import call_areas, declared_areas, is_data_system, unplaced_hint
 
 _REPO_CAPAS = Path(__file__).resolve().parents[3] / "capas"
 
@@ -59,21 +60,14 @@ def plain_conn() -> m.McpConnection:
 
 
 def test_odoo_models_map_to_areas(odoo_conn: m.McpConnection) -> None:
-    assert call_areas(odoo_conn, "search_records", {"model": "account.move"}) == frozenset(
-        {"accounting"}
-    )
-    assert call_areas(odoo_conn, "get_record", {"model": "helpdesk.ticket"}) == frozenset(
-        {"support"}
-    )
-    assert call_areas(odoo_conn, "aggregate_records", {"model": "sale.order"}) == frozenset(
-        {"sales"}
-    )
-    assert call_areas(odoo_conn, "update_record", {"model": "res.partner"}) == frozenset(
-        {"contacts"}
-    )
-    assert call_areas(odoo_conn, "search_records", {"model": "project.task"}) == frozenset(
-        {"projects"}
-    )
+    def areas(tool: str, model: str) -> frozenset[str] | None:
+        return call_areas(odoo_conn, tool, {"model": model, "fields": ["name"]})
+
+    assert areas("search_records", "account.move") == frozenset({"accounting"})
+    assert areas("get_record", "helpdesk.ticket") == frozenset({"support"})
+    assert areas("aggregate_records", "sale.order") == frozenset({"sales"})
+    assert areas("update_record", "res.partner") == frozenset({"contacts"})
+    assert areas("search_records", "project.task") == frozenset({"projects"})
 
 
 def test_an_unlisted_model_cannot_be_placed(odoo_conn: m.McpConnection) -> None:
@@ -166,20 +160,274 @@ def test_what_cannot_be_read_as_paths_cannot_be_placed(
     [
         {"domain": [["email", "=", "a@b.de"]]},
         {"domain": json.dumps([["email", "=", "a@b.de"]])},
-        {"domain": ["&", ["credit_limit", ">", 1.5], ["name", "ilike", "Dr. a.b"]]},
+        {"domain": ["&", ["id", ">", 1.5], ["name", "ilike", "Dr. a.b"]]},
         {"domain": [["email", "in", ["a@b.de", "c@d.org"]], ["id", "in", []]]},
-        {"domain": None, "fields": None, "order": None},
-        {"domain": [], "fields": ["__all__"]},
+        {"domain": None, "order": None},
+        {"domain": []},
         {"fields": '["name", "email", "phone"]'},
         {"order": "name asc, id desc", "limit": 5},
-        {"groupby": ["create_date:month"], "aggregates": ["__count", "credit_limit:sum"]},
+        {"order": "name desc nulls last"},
     ],
 )
 def test_an_ordinary_search_is_placed(
     odoo_conn: m.McpConnection, arguments: dict[str, Any]
 ) -> None:
-    call = {"model": "res.partner", **arguments}
+    call = {"model": "res.partner", "fields": ["name", "email"], **arguments}
     assert call_areas(odoo_conn, "search_records", call) == frozenset({"contacts"})
+
+
+@pytest.mark.parametrize(
+    ("model", "fields", "domain", "area"),
+    [
+        (
+            "res.partner",
+            ["id", "display_name", "name", "email", "phone", "city", "country_id", "user_id"],
+            [["is_company", "=", True], ["name", "ilike", "acme"]],
+            "contacts",
+        ),
+        (
+            "sale.order",
+            ["name", "partner_id", "state", "date_order", "amount_total", "user_id", "order_line"],
+            [["state", "in", ["sale", "draft"]], ["partner_id", "=", 7]],
+            "sales",
+        ),
+        (
+            "account.move",
+            ["name", "partner_id", "invoice_date", "amount_total", "amount_residual", "state"],
+            [["move_type", "=", "out_invoice"], ["payment_state", "!=", "paid"]],
+            "accounting",
+        ),
+        (
+            "helpdesk.ticket",
+            ["name", "stage_id", "priority", "team_id", "user_id", "partner_id", "create_date"],
+            [["stage_id", "=", 1], ["partner_id", "!=", False]],
+            "support",
+        ),
+        (
+            "project.task",
+            ["name", "project_id", "stage_id", "user_ids", "date_deadline"],
+            [["project_id", "=", 3], ["date_deadline", "<", "2026-01-01"]],
+            "projects",
+        ),
+    ],
+)
+def test_ordinary_reads_with_listed_fields_work(
+    odoo_conn: m.McpConnection, model: str, fields: list[str], domain: list[Any], area: str
+) -> None:
+    read = {"model": model, "fields": fields, "domain": domain, "order": "id desc"}
+    assert call_areas(odoo_conn, "search_records", read) == frozenset({area})
+    get = {"model": model, "record_id": 4, "fields": fields}
+    assert call_areas(odoo_conn, "get_record", get) == frozenset({area})
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"groupby": ["date_order:month"], "aggregates": ["amount_total:sum"]},
+        {"groupby": "partner_id", "aggregates": ["__count", "amount_total:avg"]},
+        {"groupby": '["user_id"]', "order": "amount_total:sum desc"},
+        {"groupby": ["state"], "order": "__count desc"},
+        {},
+    ],
+)
+def test_an_aggregate_over_listed_fields_is_placed(
+    odoo_conn: m.McpConnection, arguments: dict[str, Any]
+) -> None:
+    call = {"model": "sale.order", **arguments}
+    assert call_areas(odoo_conn, "aggregate_records", call) == frozenset({"sales"})
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"fields": ["name", "total_invoiced"]},
+        {"fields": ["invoice_ids"]},
+        {"fields": '["invoice_ids"]'},
+        {"fields": ["name,invoice_ids"]},
+        {"fields": ["__all__"]},
+        {"fields": '["__all__"]'},
+        {"fields": ["*"]},
+        {"domain": [["invoice_ids", "!=", False]]},
+        {"domain": [["invoice_ids", "=", "INV/2026/001"]]},
+        {"domain": json.dumps([["invoice_ids", "!=", False]])},
+        {"domain": [["total_invoiced", ">", 0]]},
+        {"order": "total_invoiced desc"},
+        {"order": "name asc, credit desc"},
+        {"groupby": ["invoice_ids"]},
+        {"groupby": "total_invoiced"},
+        {"aggregates": ["credit:sum"]},
+    ],
+)
+def test_a_field_that_is_not_listed_cannot_be_placed(
+    odoo_conn: m.McpConnection, arguments: dict[str, Any]
+) -> None:
+    call = {"model": "res.partner", "fields": ["name"], **arguments}
+    assert call_areas(odoo_conn, "search_records", call) is None
+
+
+@pytest.mark.parametrize("tool", ["search_records", "get_record"])
+@pytest.mark.parametrize(
+    "arguments",
+    [{}, {"fields": None}, {"fields": []}, {"fields": "[]"}, {"fields": "name"}, {"fields": ""}],
+)
+def test_a_read_that_names_no_field_list_cannot_be_placed(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any]
+) -> None:
+    assert call_areas(odoo_conn, tool, {"model": "res.partner", **arguments}) is None
+
+
+@pytest.mark.parametrize("tool", ["create_record", "update_record"])
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"name": "Acme", "email": "a@b.de", "active": True, "parent_id": 3},
+        {"name": "Acme [EU]", "parent_id": False, "website": None, "zip": "12.345"},
+        '{"name": "Acme", "user_id": 4}',
+    ],
+)
+def test_a_write_of_listed_fields_is_placed(
+    odoo_conn: m.McpConnection, tool: str, values: Any
+) -> None:
+    call = {"model": "res.partner", "values": values}
+    assert call_areas(odoo_conn, tool, call) == frozenset({"contacts"})
+
+
+@pytest.mark.parametrize("tool", ["create_record", "update_record"])
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"name": "Acme", "bank_ids": [1]},
+        {"credit_limit": 100},
+        # Relation commands: create, update, delete, unlink, link, clear, replace.
+        {"child_ids": [[0, 0, {"name": "x"}]]},
+        {"child_ids": [[1, 5, {"name": "x"}]]},
+        {"child_ids": [[2, 5]]},
+        {"child_ids": [[3, 5]]},
+        {"child_ids": [[4, 5]]},
+        {"child_ids": [[5]]},
+        {"child_ids": [[6, 0, [1, 2]]]},
+        '{"child_ids": [[2, 5]]}',
+        # A plain id list moves records too.
+        {"child_ids": [5, 6]},
+        {"category_id": []},
+        {"name": {"a": 1}},
+        '{"total_invoiced": 1}',
+        "{'name': 'Acme'}",
+        [{"name": "Acme"}],
+        "name",
+    ],
+)
+def test_a_write_that_cannot_be_read_as_listed_values_cannot_be_placed(
+    odoo_conn: m.McpConnection, tool: str, values: Any
+) -> None:
+    call = {"model": "res.partner", "values": values}
+    assert call_areas(odoo_conn, tool, call) is None
+
+
+def test_a_write_of_nested_order_lines_cannot_be_placed(odoo_conn: m.McpConnection) -> None:
+    lines = [[0, 0, {"product_id": 1, "product_uom_qty": 2}]]
+    call = {"model": "sale.order", "values": {"partner_id": 1, "order_line": lines}}
+    assert call_areas(odoo_conn, "create_record", call) is None
+
+
+def test_the_hint_names_the_entity_and_its_fields(odoo_conn: m.McpConnection) -> None:
+    call = {"model": "res.partner", "fields": ["total_invoiced"]}
+    hint = unplaced_hint(odoo_conn, "search_records", call)
+    assert hint is not None
+    assert "res.partner" in hint
+    assert "email" in hint
+    assert "`fields`" in hint
+    # Built from the manifest and the call's entity only.
+    assert "total_invoiced" not in hint
+    other = {"model": "res.partner", "domain": [["name", "=", "secret customer"]]}
+    assert unplaced_hint(odoo_conn, "search_records", other) == hint
+
+
+def test_an_aggregate_hint_asks_for_no_field_list(odoo_conn: m.McpConnection) -> None:
+    call = {"model": "sale.order", "groupby": ["margin"]}
+    hint = unplaced_hint(odoo_conn, "aggregate_records", call)
+    assert hint is not None
+    assert "amount_total" in hint
+    assert "`fields`" not in hint
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("search_records", {"model": "mail.message", "fields": ["body"]}),
+        ("search_records", {"model": "x_maintenance.contract"}),
+        ("search_records", {}),
+        ("call_model_method", {"model": "res.partner"}),
+        ("search_records", {"model": "res.partner", "fields": ["name"]}),
+        ("list_models", {}),
+    ],
+)
+def test_no_hint_when_other_fields_would_not_help(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any]
+) -> None:
+    assert unplaced_hint(odoo_conn, tool, arguments) is None
+
+
+def test_no_hint_without_a_mapping(plain_conn: m.McpConnection) -> None:
+    assert unplaced_hint(plain_conn, "anything", {}) is None
+
+
+def _odoo_fields() -> dict[str, list[str]]:
+    found = find_plugin("odoo_mcp")
+    assert found is not None and found.manifest is not None
+    pack = parse_manifest(found.manifest).tool_pack
+    assert pack is not None
+    return pack.connections[0].data_fields
+
+
+@pytest.mark.parametrize(
+    ("entities", "forbidden"),
+    [
+        # Nowhere: margins, cost prices, bank data, salaries, access tokens,
+        # and no way from another area into a sales order.
+        (
+            "",
+            r"margin|cost|purchase_price|standard_price|bank|iban|salary|wage|token|password|sale_",
+        ),
+        # Outside accounting: nothing about invoices or money received.
+        (r"(?!account\.)", r"invoice|payment|paid|credit|debit|residual"),
+        # Nothing of another area summed up or counted on a contact.
+        (r"res\.partner", r"total|amount|revenue|count(?!ry)|order|ticket|task|opportunit|lead"),
+        (r"(helpdesk|project)\.", r"order|amount|price|revenue"),
+    ],
+)
+def test_the_odoo_field_list_leaves_other_areas_out(entities: str, forbidden: str) -> None:
+    checked = {e: f for e, f in _odoo_fields().items() if re.match(entities, e)}
+    assert checked
+    found = [(e, f) for e, fields in checked.items() for f in fields if re.search(forbidden, f)]
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"data_fields": {"a.b": []}},
+        {"data_fields": {"a.b": ["name"], "c.d": ["name"]}},
+        {"data_fields": {"a.b": ["__all__"]}},
+        {"data_fields": {"a.b": ["partner_id.name"]}},
+        {"data_fields": {"a.b": ["name"]}, "field_list_arguments": {"serch": "fields"}},
+        {"data_fields": {"a.b": ["name"]}, "field_list_arguments": {"search": "feilds"}},
+    ],
+)
+def test_the_manifest_refuses_an_incomplete_mapping(extra: dict[str, Any]) -> None:
+    base: dict[str, Any] = {
+        "name": "x",
+        "server_url": "",
+        "scopes": {"read": ["search"]},
+        "path_arguments": ["fields"],
+        "data_areas": {"a.b": "sales"},
+    }
+    ToolPackConnection(
+        **base, data_fields={"a.b": ["name"]}, field_list_arguments={"search": "fields"}
+    )
+    with pytest.raises(ValidationError):
+        ToolPackConnection(**{**base, **extra})
 
 
 def test_declared_areas(odoo_conn: m.McpConnection, plain_conn: m.McpConnection) -> None:

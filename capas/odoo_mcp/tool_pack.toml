@@ -14,11 +14,14 @@ server_url = ""
 # design, Task 2).
 credential_type = "odoo_login"
 
-# Data rights (`data_areas` below): tools that return no records, and the
-# arguments of this bridge's read tools that can name a field path into another
-# model ("partner_id.invoice_ids.amount_total").
+# Data rights (`data_areas` and `data_fields` below): tools that return no
+# records, the arguments of this bridge's tools that name fields, the object of
+# written values, and the reads that must name their fields (without `fields`
+# the bridge picks "smart defaults" itself).
 metadata_tools = ["list_models", "list_resource_templates"]
 path_arguments = ["domain", "fields", "order", "groupby", "aggregates"]
+value_arguments = ["values"]
+field_list_arguments = { search_records = "fields", get_record = "fields" }
 
 # env var name -> the credential_type's own field key (odoo_login.toml: url,
 # database, username, password). Without this a login created from that
@@ -64,6 +67,262 @@ ODOO_API_KEY = "password"
 "project.project" = "projects"
 "project.task" = "projects"
 "project.task.type" = "projects"
+
+# The fields a right on a model's area covers; a call naming any other field is
+# blocked. Ordinary fields of the model itself only. Deliberately left out, and
+# to be kept out: anything carrying another area's data (invoice, payment,
+# credit, order or ticket counts and totals on a contact, invoice links on an
+# order, sale links on a task or ticket), margins, cost prices, bank data,
+# salaries and access tokens. A many-to-one to a contact, user, team or stage
+# only shows a display name. Unsure about a field: leave it out.
+[connections.data_fields]
+"res.partner" = [
+    "display_name",
+    "name",
+    "is_company",
+    "company_type",
+    "type",
+    "parent_id",
+    "child_ids",
+    "category_id",
+    "email",
+    "phone",
+    "mobile",
+    "website",
+    "street",
+    "street2",
+    "city",
+    "zip",
+    "state_id",
+    "country_id",
+    "function",
+    "title",
+    "lang",
+    "tz",
+    "vat",
+    "ref",
+    "user_id",
+    "team_id",
+    "active",
+    "create_date",
+    "write_date",
+]
+"crm.lead" = [
+    "display_name",
+    "name",
+    "type",
+    "stage_id",
+    "priority",
+    "probability",
+    "expected_revenue",
+    "partner_id",
+    "partner_name",
+    "contact_name",
+    "email_from",
+    "phone",
+    "user_id",
+    "team_id",
+    "tag_ids",
+    "description",
+    "city",
+    "country_id",
+    "lost_reason_id",
+    "date_deadline",
+    "date_open",
+    "date_closed",
+    "won_status",
+    "active",
+    "create_date",
+    "write_date",
+]
+"crm.stage" = [
+    "display_name",
+    "name",
+    "sequence",
+    "is_won",
+    "fold",
+    "team_id",
+]
+"crm.team" = [
+    "display_name",
+    "name",
+    "user_id",
+    "active",
+]
+"sale.order" = [
+    "display_name",
+    "name",
+    "state",
+    "partner_id",
+    "partner_shipping_id",
+    "date_order",
+    "validity_date",
+    "commitment_date",
+    "amount_untaxed",
+    "amount_tax",
+    "amount_total",
+    "currency_id",
+    "user_id",
+    "team_id",
+    "opportunity_id",
+    "client_order_ref",
+    "order_line",
+    "note",
+    "create_date",
+    "write_date",
+]
+"sale.order.line" = [
+    "display_name",
+    "name",
+    "order_id",
+    "order_partner_id",
+    "salesman_id",
+    "product_id",
+    "product_uom_qty",
+    "price_unit",
+    "discount",
+    "price_subtotal",
+    "price_tax",
+    "price_total",
+    "state",
+    "sequence",
+]
+"account.move" = [
+    "display_name",
+    "name",
+    "move_type",
+    "state",
+    "payment_state",
+    "partner_id",
+    "invoice_date",
+    "invoice_date_due",
+    "date",
+    "amount_untaxed",
+    "amount_tax",
+    "amount_total",
+    "amount_residual",
+    "currency_id",
+    "ref",
+    "invoice_user_id",
+    "team_id",
+    "journal_id",
+    "invoice_line_ids",
+    "invoice_payment_term_id",
+    "create_date",
+    "write_date",
+]
+"account.move.line" = [
+    "display_name",
+    "name",
+    "move_id",
+    "partner_id",
+    "account_id",
+    "journal_id",
+    "date",
+    "date_maturity",
+    "debit",
+    "credit",
+    "balance",
+    "amount_residual",
+    "quantity",
+    "price_unit",
+    "price_subtotal",
+    "price_total",
+    "discount",
+    "product_id",
+    "currency_id",
+    "parent_state",
+]
+"account.payment" = [
+    "display_name",
+    "name",
+    "amount",
+    "date",
+    "state",
+    "partner_id",
+    "payment_type",
+    "partner_type",
+    "currency_id",
+    "journal_id",
+    "memo",
+    "create_date",
+    "write_date",
+]
+"helpdesk.ticket" = [
+    "display_name",
+    "name",
+    "description",
+    "stage_id",
+    "team_id",
+    "user_id",
+    "partner_id",
+    "partner_name",
+    "partner_email",
+    "partner_phone",
+    "priority",
+    "kanban_state",
+    "tag_ids",
+    "ticket_type_id",
+    "ticket_ref",
+    "active",
+    "assign_date",
+    "close_date",
+    "create_date",
+    "write_date",
+]
+"helpdesk.stage" = [
+    "display_name",
+    "name",
+    "sequence",
+    "fold",
+    "team_ids",
+]
+"helpdesk.team" = [
+    "display_name",
+    "name",
+    "active",
+]
+"project.project" = [
+    "display_name",
+    "name",
+    "description",
+    "partner_id",
+    "user_id",
+    "stage_id",
+    "tag_ids",
+    "date_start",
+    "date",
+    "active",
+    "create_date",
+    "write_date",
+]
+"project.task" = [
+    "display_name",
+    "name",
+    "description",
+    "project_id",
+    "stage_id",
+    "user_ids",
+    "partner_id",
+    "priority",
+    "state",
+    "date_deadline",
+    "date_assign",
+    "date_end",
+    "tag_ids",
+    "parent_id",
+    "child_ids",
+    "active",
+    "create_date",
+    "write_date",
+]
+"project.task.type" = [
+    "display_name",
+    "name",
+    "sequence",
+    "fold",
+    "project_ids",
+]
 
 # Right classification for the bridge's tools (drives the frame check): reads vs.
 # modifies. Modifies are the value-gated actions, so a department frame can

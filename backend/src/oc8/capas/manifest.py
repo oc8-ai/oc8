@@ -763,10 +763,18 @@ class ToolPackConnection(BaseModel):
     data_areas: dict[str, Area] = {}
     #: Tools that return no records, so they touch no area.
     metadata_tools: list[str] = []
-    #: Arguments that may hold field paths (filters, field lists, sorting). With
-    #: `data_areas`, a path leading to another entity in one of them cannot be
-    #: placed, so a mapping pack must list every such argument.
+    #: Per mapped entity, the fields a right on its area covers ("id" always
+    #: is). A call naming any other field cannot be placed.
+    data_fields: dict[str, list[str]] = {}
+    #: Arguments that name fields (filters, field lists, sorting, grouping,
+    #: aggregates), and arguments that are objects of written values. Only
+    #: these are checked against `data_fields`, so a mapping pack must list
+    #: every such argument.
     path_arguments: list[str] = []
+    value_arguments: list[str] = []
+    #: Read tools that must name their fields, by the argument that does (a
+    #: member of `path_arguments`): without it the server picks them itself.
+    field_list_arguments: dict[str, str] = {}
 
     @property
     def served_tools(self) -> set[str]:
@@ -789,6 +797,32 @@ class ToolPackConnection(BaseModel):
         if not isinstance(raw, Mapping):
             return {}
         return {str(tool): ConversationToolSpec.model_validate(spec) for tool, spec in raw.items()}
+
+    @model_validator(mode="after")
+    def _data_mapping_is_complete(self) -> ToolPackConnection:
+        """Every mapped entity lists its fields, and no typo leaves a read
+        unchecked."""
+        unlisted = sorted(e for e in self.data_areas if not self.data_fields.get(e))
+        if unlisted:
+            raise ValueError(f"connection '{self.key}' lists no data_fields for: {unlisted}")
+        unmapped = sorted(set(self.data_fields) - set(self.data_areas))
+        if unmapped:
+            raise ValueError(f"connection '{self.key}' data_fields without data_areas: {unmapped}")
+        bad = sorted(
+            name
+            for names in self.data_fields.values()
+            for name in names
+            if not name.isidentifier() or name.startswith("__")
+        )
+        if bad:
+            raise ValueError(f"connection '{self.key}' data_fields are not field names: {bad}")
+        for tool, argument in self.field_list_arguments.items():
+            if tool not in self.served_tools or argument not in self.path_arguments:
+                raise ValueError(
+                    f"connection '{self.key}' field_list_arguments '{tool}' = '{argument}' needs "
+                    "a tool it serves and one of its path_arguments"
+                )
+        return self
 
     @model_validator(mode="after")
     def _conversation_tools_are_served(self) -> ToolPackConnection:
