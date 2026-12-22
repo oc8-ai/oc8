@@ -249,6 +249,176 @@ async def test_an_update_to_an_own_bridge_brings_its_python_path_along(
         assert config in kept
 
 
+async def _capa_id(app_session: AppSessionFactory, tenant: uuid.UUID) -> uuid.UUID:
+    async with app_session(tenant) as db:
+        return (await db.execute(select(m.Capa.id).where(m.Capa.name == NAME))).scalar_one()
+
+
+async def _off_and_on(client, admin, capa_id: uuid.UUID) -> None:  # type: ignore[no-untyped-def]
+    for action, body in (
+        ("disable", {}),
+        ("enable", {"grantedPermissions": ["mcp:connect"]}),
+    ):
+        r = await client.post(f"/api/v1/capas/{capa_id}/{action}", json=body, headers=admin)
+        assert r.status_code == 200, r.text
+
+
+async def _all_rows(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[m.McpConnection]:
+    async with app_session(tenant) as db:
+        return list((await db.execute(select(m.McpConnection))).scalars().all())
+
+
+@pytest.mark.asyncio
+async def test_an_update_finds_its_rows_by_their_markers_too(
+    app_session: AppSessionFactory, capas_root: Path
+) -> None:
+    """A connection can be renamed. Left behind, it would keep the old bridge,
+    and later run the new one without the rules that came with it."""
+    tenant, neighbour = uuid.uuid4(), uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    env = {"DEMO_URL": "https://erp.acme.test"}
+    old = {"command": "uv", "args": OLD, "env": env}
+    markers = {"_plugin_name": NAME, "_connection_key": "primary"}
+    departments = [uuid.uuid4(), uuid.uuid4()]
+
+    def named(owner: uuid.UUID, name: str, config: dict[str, object]) -> m.McpConnection:
+        row = _row(owner, config)
+        row.name = name
+        return row
+
+    async with app_session(neighbour) as db:
+        db.add_all([named(neighbour, n, {**old, **markers}) for n in ("demo", "renamed")])
+    _write(capas_root, version="1.0.0", args=OLD)
+    async with api() as c:
+        await _install(c, admin)
+        (first,) = await _all_rows(app_session, tenant)
+        r = await c.patch(
+            f"/api/v1/mcp/connections/{first.id}", json={"name": "Our ERP"}, headers=admin
+        )
+        assert r.status_code == 200, r.text
+        async with app_session(tenant) as db:
+            for department, name in zip(departments, ("demo", "Sales ERP"), strict=True):
+                row = named(tenant, name, {**old, **markers})
+                row.department_id = department
+                db.add(row)
+            db.add(named(tenant, "demo", {**old, "marker": "by hand"}))
+            db.add(named(tenant, "Hand", {**markers, "command": "/opt/own", "args": []}))
+            db.add(named(tenant, "Theirs", {**old, **markers, "_plugin_name": "other_capa"}))
+
+        _write(capas_root, version="2.0.0", command="python", args=OWN_BRIDGE, python_path=OWN_PATH)
+        with (capas_root / NAME / "tool_pack.toml").open("a") as pack:
+            pack.write('\n[connections.config.tool_notes]\nlook = "a new seam"\n')
+        invalidate_discovery_cache()
+        await _install(c, admin)
+
+    rows = await _all_rows(app_session, tenant)
+    moved = {r.name: r for r in rows if r.config["command"] == "python"}
+    assert set(moved) == {"Our ERP", "demo", "Sales ERP"}
+    assert moved["Our ERP"].id == first.id
+    assert [moved["demo"].department_id, moved["Sales ERP"].department_id] == departments
+    for row in moved.values():
+        assert row.config["args"] == OWN_BRIDGE
+        assert row.config["env"]["PYTHONPATH"] == OWN_PATH
+        assert row.config["tool_notes"] == {"look": "a new seam"}
+    kept = {r.name: r.config for r in rows if r.config["command"] != "python"}
+    assert kept["demo"] == {**old, "marker": "by hand"}
+    assert kept["Hand"]["command"] == "/opt/own"
+    assert kept["Hand"]["tool_notes"] == {"look": "a new seam"}
+    assert kept["Theirs"] == {**old, **markers, "_plugin_name": "other_capa"}
+    assert len(rows) == 6
+    for row in await _all_rows(app_session, neighbour):
+        assert row.config == {**old, **markers}
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_row_still_gets_one_row_under_the_tools_own_name(
+    app_session: AppSessionFactory, capas_root: Path
+) -> None:
+    """Departments and agents name the tool by its key, and a run looks its row
+    up under that name: a renamed row alone would not serve them."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    _write(capas_root, version="1.0.0", args=OLD)
+    async with api() as c:
+        await _install(c, admin)
+        async with app_session(tenant) as db:
+            (row,) = (await db.execute(select(m.McpConnection))).scalars().all()
+            row.name = "Our ERP"
+        capa_id = await _capa_id(app_session, tenant)
+        for _ in range(2):
+            await _off_and_on(c, admin, capa_id)
+    rows = await _all_rows(app_session, tenant)
+    assert sorted(r.name for r in rows) == ["Our ERP", "demo"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_put_back_for_a_rollback_is_moved_again(
+    app_session: AppSessionFactory, capas_root: Path
+) -> None:
+    """docs/DEPLOY.md, rolling back from 0.84.0: only the launch is sent, so
+    nobody has to know, or read out, what else the connection holds."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    own_env = {"DEMO_URL": "https://erp.acme.test", "PYTHONPATH": "/srv/patches"}
+    async with api() as c:
+        _write(capas_root, version="1.0.0", args=NEW)
+        await _install(c, admin)
+        async with app_session(tenant) as db:
+            (row,) = (await db.execute(select(m.McpConnection))).scalars().all()
+            row.config = {**row.config, "env": own_env}
+        _write(capas_root, version="2.0.0", command="python", args=OWN_BRIDGE, python_path=OWN_PATH)
+        await _install(c, admin)
+        (moved,) = await _rows(app_session, tenant)
+        env = {**own_env, "PYTHONPATH": f"{OWN_PATH}:/srv/patches"}
+        assert moved.config["env"] == env
+
+        async def put(command: str, args: list[str]) -> dict[str, object]:
+            r = await c.patch(
+                f"/api/v1/mcp/connections/{moved.id}",
+                json={"command": command, "args": args},
+                headers=admin,
+            )
+            assert r.status_code == 200, r.text
+            (row,) = await _rows(app_session, tenant)
+            assert row.config == {**moved.config, "command": command, "args": args}
+            return row.config
+
+        await put("uv", NEW)
+        await _off_and_on(c, admin, await _capa_id(app_session, tenant))
+        (again,) = await _rows(app_session, tenant)
+        assert again.config == moved.config
+        # Or put forward by hand, where no installed version shipped that launch.
+        await put("uv", NEW)
+        assert await put("python", OWN_BRIDGE) == moved.config
+
+
+@pytest.mark.asyncio
+async def test_a_hand_set_launch_changed_to_the_own_bridge_is_completed(
+    app_session: AppSessionFactory, capas_root: Path
+) -> None:
+    """docs/DEPLOY.md, connections oc8 does not move: send the launch only,
+    then turn the capa off and on, which adds the PYTHONPATH."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    env = {"DEMO_URL": "https://erp.acme.test", "DEMO_TOKEN": "typed in as plain text"}
+    _write(capas_root, version="2.0.0", command="python", args=OWN_BRIDGE, python_path=OWN_PATH)
+    async with api() as c:
+        await _install(c, admin)
+        async with app_session(tenant) as db:
+            (row,) = (await db.execute(select(m.McpConnection))).scalars().all()
+            row.config = {**row.config, "command": "/opt/own", "args": ["--fast"], "env": env}
+        r = await c.patch(
+            f"/api/v1/mcp/connections/{row.id}",
+            json={"command": "python", "args": OWN_BRIDGE},
+            headers=admin,
+        )
+        assert r.status_code == 200, r.text
+        assert "typed in" not in r.text
+        await _off_and_on(c, admin, await _capa_id(app_session, tenant))
+    (after,) = await _rows(app_session, tenant)
+    assert after.config["env"] == {**env, "PYTHONPATH": OWN_PATH}
+
+
 def _odoo() -> ToolPackConnection:
     found = find_plugin("odoo_mcp", [str(CAPAS)])
     assert found is not None and found.manifest is not None, found and found.error

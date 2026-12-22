@@ -667,3 +667,40 @@ async def test_choosing_a_login_closes_the_tools_pooled_sessions_after_the_commi
     [row] = await _tool_rows(app_session, tenant)
     assert [conn_id for conn_id, _ in seen] == [row.id, row.id]
     assert seen[-1][1] == [sales], "closed after the new login was committed"
+
+
+async def test_saving_the_setup_keeps_an_own_python_path_behind_the_declared_one(
+    app_session: AppSessionFactory, tmp_path: Path
+) -> None:
+    """The form declares where its bridge is found. What an operator added is
+    kept, as an update keeps it."""
+    mcp = tmp_path / "capas" / PLUGIN / "setup" / "mcp.toml"
+    mcp.write_text(mcp.read_text().replace("[env]", '[env]\nPYTHONPATH = "/app/capas/demo"'))
+    invalidate_discovery_cache()
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    login = await _login(app_session, tenant, name="Company system")
+    async with api() as c:
+        capa_id = await install(c, admin, PLUGIN)
+
+        async def save() -> dict[str, Any]:
+            r = await c.post(
+                f"/api/v1/capas/{capa_id}/setup",
+                json={"values": {"department": "", "system": str(login)}},
+                headers=admin,
+            )
+            assert r.status_code == 200, r.text
+            (row,) = await _tool_rows(app_session, tenant)
+            return _env(row)[0]
+
+        assert (await save())["PYTHONPATH"] == "/app/capas/demo"
+        async with app_session(tenant) as db:
+            row = (
+                await db.execute(select(m.McpConnection).where(m.McpConnection.name == KEY))
+            ).scalar_one()
+            own = {**_env(row)[0], "PYTHONPATH": "/srv/patches", "LOGIN_MODE": "own"}
+            row.config = {**row.config, "env": own}
+        for _ in range(2):
+            env = await save()
+            assert env["PYTHONPATH"] == "/app/capas/demo:/srv/patches"
+            assert env["LOGIN_MODE"] == "plain", "every other declared value is the form's"

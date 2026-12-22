@@ -30,7 +30,7 @@ import logging
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -261,17 +261,21 @@ def _python_path(config: dict[str, Any]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _with_python_path(config: dict[str, Any], declared: str) -> dict[str, Any]:
-    """`config` with `declared` first in its PYTHONPATH. Entries the row had
-    stay behind it: they are the operator's, but the bridge has to be the
-    capa's own."""
+def merged_python_path(declared: str, config: dict[str, Any]) -> str:
+    """`declared` first, then the entries the row's `config` has beyond it.
+    Those stay because they are the operator's, but behind: the bridge has to
+    be the capa's own."""
     own = [p for p in _python_path(config).split(":") if p and p not in declared.split(":")]
+    return ":".join([declared, *own])
+
+
+def _with_python_path(config: dict[str, Any], declared: str) -> dict[str, Any]:
     env = config.get("env")
     return {
         **config,
         "env": {
             **(env if isinstance(env, dict) else {}),
-            PYTHON_PATH: ":".join([declared, *own]),
+            PYTHON_PATH: merged_python_path(declared, config),
         },
     }
 
@@ -397,26 +401,36 @@ async def _materialise_tool_pack(
         # the same plugin legitimately has several rows under one name. Reading
         # this as one-or-none crashed the whole enable as soon as a second
         # department was set up -- and every one of them needs the refresh.
-        existing = (
+        #
+        # By name OR by the plugin's markers: a connection can be renamed, and
+        # is this plugin's all the same.
+        rows = (
             (
                 await db.execute(
                     select(m.McpConnection).where(
                         m.McpConnection.tenant_id == tenant_id,
-                        m.McpConnection.name == conn.name,
+                        or_(
+                            m.McpConnection.name == conn.name,
+                            and_(
+                                m.McpConnection.config["_plugin_name"].astext == manifest.name,
+                                m.McpConnection.config["_connection_key"].astext == conn.key,
+                            ),
+                        ),
                     )
                 )
             )
             .scalars()
             .all()
         )
-        if existing:
-            for row in existing:
-                if _owned_by(row, plugin=manifest.name, key=conn.key):
-                    _refresh_declared_seams(
-                        row, conn, shipped.get(conn.key, set()), plugin=manifest.name
-                    )
-            continue
-        db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
+        for row in rows:
+            if _owned_by(row, plugin=manifest.name, key=conn.key):
+                _refresh_declared_seams(
+                    row, conn, shipped.get(conn.key, set()), plugin=manifest.name
+                )
+        # Only the name counts here: departments and agents name the tool by
+        # it, so a renamed row does not stand in for the tool's own.
+        if not any(row.name == conn.name for row in rows):
+            db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
     await db.flush()
 
 
