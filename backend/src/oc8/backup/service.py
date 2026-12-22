@@ -138,6 +138,10 @@ async def restore_from_archive(
                 # row) -- force the bookkeeping to match reality rather than
                 # carrying over a stale 'present'/'archived'/'reduced'.
                 row["evidence_state"] = "none"
+            elif name == "agent":
+                # Only the upgrade gives agents a review, never an archive: a
+                # date from it would lift the data rights here.
+                row["data_rights_review_until"] = None
             payload.append(row)
         if payload:
             await db.execute(insert(table), payload)

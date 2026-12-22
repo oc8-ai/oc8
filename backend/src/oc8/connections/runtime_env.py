@@ -43,7 +43,7 @@ from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.audit import append_event
 from oc8.authz.pdp import ToolPolicy
 from oc8.capas.discovery import resolve_tool_pack_connection
-from oc8.capas.materialise import unbound_connection
+from oc8.capas.materialise import tool_pack_row
 from oc8.connections.access import (
     ConnectionRequired,
     ToolAccess,
@@ -589,8 +589,8 @@ async def integration_connections(
         if conn is None:
             assert template is not None
             manifest, pack_conn, _ = template
-            candidate = unbound_connection(
-                tenant_id=agent.tenant_id, manifest=manifest, conn=pack_conn
+            candidate = await tool_pack_row(
+                db, tenant_id=agent.tenant_id, manifest=manifest, conn=pack_conn
             )
         else:
             candidate = conn

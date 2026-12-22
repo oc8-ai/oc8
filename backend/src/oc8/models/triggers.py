@@ -85,6 +85,13 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
     acts_for_creator: Mapped[bool] = mapped_column(
         nullable=False, default=False, server_default="false"
     )
+    #: kind='webhook' only: the caller delivers what people outside wrote (a
+    #: forwarded mail, a form), so the runs and flows it starts answer to an
+    #: outsider, not to nobody (`oc8.data_rights.asker.webhook_asker`). Core
+    #: cannot tell from the body; whoever sets the webhook up says so.
+    carries_messages: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default="false"
+    )
     #: The agent's access fingerprint (connections.access.trigger_fingerprint)
     #: when the creator last created or saved this trigger. Its runs act
     #: through the creator's own account only while it still matches; NULL
@@ -147,6 +154,9 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
             "NOT (event_target_credential_id IS NOT NULL "
             "AND event_target_oauth_connection_id IS NOT NULL)",
             name="ck_trigger_event_target_one",
+        ),
+        CheckConstraint(
+            "NOT carries_messages OR kind = 'webhook'", name="ck_trigger_carries_messages"
         ),
         # An agent's triggers on one polled event (oc8.events.sources); several
         # are allowed, the service caps them.

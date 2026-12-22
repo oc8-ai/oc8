@@ -1,0 +1,132 @@
+"""Data rights: releases, the review of existing agents, message webhooks.
+
+- `data_area_release` and `agent_data_release`: what administrators released
+  to a department, and through an agent (`oc8.models.data_rights`).
+- `agent.data_rights_review_until`: every agent there is now keeps answering
+  as before for 14 days, so that an administrator can decide. Oscar does not,
+  and an agent made later has no date.
+- `trigger.carries_messages`: a webhook that delivers what people wrote.
+- The connections of custom capas get the mark new ones are created with
+  (`_custom_capa`); without it their system belongs to no data area. A
+  downgrade leaves it: nothing older reads it.
+
+Revision ID: 0186
+Revises: 0185
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from alembic import op
+
+revision: str = "0186"
+down_revision: str | None = "0185"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_TABLES = ("data_area_release", "agent_data_release")
+
+
+def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("""
+        CREATE TABLE IF NOT EXISTS data_area_release (
+            id uuid PRIMARY KEY,
+            tenant_id uuid NOT NULL,
+            department_id uuid NOT NULL REFERENCES department(id) ON DELETE CASCADE,
+            tool_key text NOT NULL,
+            area text NOT NULL,
+            released_by uuid,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            CONSTRAINT uq_data_area_release UNIQUE (tenant_id, department_id, tool_key, area)
+        )
+    """)
+    op.execute("""
+        CREATE TABLE IF NOT EXISTS agent_data_release (
+            id uuid PRIMARY KEY,
+            tenant_id uuid NOT NULL,
+            agent_id uuid NOT NULL REFERENCES agent(id) ON DELETE CASCADE,
+            tool_key text NOT NULL,
+            area text NOT NULL,
+            department_id uuid REFERENCES department(id) ON DELETE CASCADE,
+            audience text NOT NULL,
+            released_by uuid,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            CONSTRAINT ck_agent_data_release_audience CHECK (
+                (audience = 'department' AND department_id IS NOT NULL)
+                OR (audience = 'conversation' AND department_id IS NULL)
+            ),
+            CONSTRAINT uq_agent_data_release
+                UNIQUE NULLS NOT DISTINCT (tenant_id, agent_id, tool_key, area, department_id)
+        )
+    """)
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_data_area_release_department_id "
+        "ON data_area_release (department_id)"
+    )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_agent_data_release_agent_id ON agent_data_release (agent_id)"
+    )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_agent_data_release_department_id "
+        "ON agent_data_release (department_id)"
+    )
+    for table in _TABLES:
+        op.execute(f"CREATE INDEX IF NOT EXISTS ix_{table}_tenant_id ON {table} (tenant_id)")
+        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+        op.execute(f"""
+            DO $$ BEGIN
+                CREATE POLICY tenant_isolation ON {table}
+                    USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+                    WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+            EXCEPTION WHEN duplicate_object THEN NULL;
+            END $$
+        """)
+        op.execute(f"""
+            DO $$ BEGIN
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oc8_app') THEN
+                GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO oc8_app;
+              END IF;
+            END $$
+        """)
+
+    # Filled by the column's default as it is added, not by an update, which
+    # would move every agent's `config_revision`. A second run fills nothing.
+    op.execute(
+        "ALTER TABLE agent ADD COLUMN IF NOT EXISTS data_rights_review_until timestamptz "
+        "DEFAULT now() + interval '14 days'"
+    )
+    op.execute("ALTER TABLE agent ALTER COLUMN data_rights_review_until DROP DEFAULT")
+    op.execute(
+        "UPDATE agent SET data_rights_review_until = NULL "
+        "WHERE is_tenant_assistant AND data_rights_review_until IS NOT NULL"
+    )
+
+    op.execute(
+        "ALTER TABLE trigger ADD COLUMN IF NOT EXISTS carries_messages boolean "
+        "NOT NULL DEFAULT false"
+    )
+    op.execute("ALTER TABLE trigger DROP CONSTRAINT IF EXISTS ck_trigger_carries_messages")
+    op.execute(
+        "ALTER TABLE trigger ADD CONSTRAINT ck_trigger_carries_messages "
+        "CHECK (NOT carries_messages OR kind = 'webhook')"
+    )
+
+    op.execute("""
+        UPDATE mcp_connection c
+        SET config = c.config || '{"_custom_capa": true}'
+        FROM capa p
+        WHERE p.tenant_id = c.tenant_id
+          AND p.name = c.config->>'_plugin_name'
+          AND p.origin = 'custom'
+    """)
+
+
+def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE trigger DROP CONSTRAINT IF EXISTS ck_trigger_carries_messages")
+    op.execute("ALTER TABLE trigger DROP COLUMN IF EXISTS carries_messages")
+    op.execute("ALTER TABLE agent DROP COLUMN IF EXISTS data_rights_review_until")
+    for table in reversed(_TABLES):
+        op.execute(f"DROP TABLE IF EXISTS {table}")

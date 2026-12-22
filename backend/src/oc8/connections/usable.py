@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.authz.pdp import ToolPolicy, frame_allows_key
 from oc8.capas.discovery import resolve_tool_pack_connection
-from oc8.capas.materialise import unbound_connection
+from oc8.capas.materialise import tool_pack_row
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.integrations import (
     Integration,
@@ -108,7 +108,7 @@ async def offer_connection(
     if template is None:
         return None
     manifest, pack_conn, _ = template
-    return unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=pack_conn)
+    return await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=pack_conn)
 
 
 async def login_offer_problem(
@@ -400,7 +400,7 @@ async def direct_connection(
     if shared is not None:
         return shared
     manifest, pack_conn, _integration = template
-    created = unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=pack_conn)
+    created = await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=pack_conn)
     db.add(created)
     await db.flush()
     return created

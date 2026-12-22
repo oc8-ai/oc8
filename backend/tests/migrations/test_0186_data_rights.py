@@ -1,0 +1,174 @@
+"""0186: releases, the 14-day review of existing agents, the mark on existing
+custom capas' connections, and webhooks that deliver messages."""
+
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import psycopg
+import pytest
+from alembic import command
+from alembic.config import Config
+
+_VERSIONS = Path(__file__).resolve().parents[2] / "migrations" / "versions"
+_TABLES = ("data_area_release", "agent_data_release")
+
+
+def _cfg() -> Config:
+    return Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+
+
+def _dsn(pg_url: str) -> str:
+    return pg_url.replace("+psycopg", "")
+
+
+def _module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("m0186", _VERSIONS / "0186_data_rights.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _agent(conn: psycopg.Connection, *, assistant: bool) -> uuid.UUID:
+    agent = uuid.uuid4()
+    conn.execute(
+        "INSERT INTO agent (id, tenant_id, department_id, name, role_title, mission, status, "
+        "narrowing, narrowing_overridden_keys, definition, presentation, is_team_lead, "
+        "is_tenant_assistant, trust_level, created_at, updated_at) "
+        "VALUES (%s, %s, %s, 'A', '', '', 'running', '{}', '[]', '{}', '{}', %s, %s, "
+        "'first_party', now(), now())",
+        (agent, uuid.uuid4(), uuid.uuid4(), assistant, assistant),
+    )
+    return agent
+
+
+def _capa(conn: psycopg.Connection, tenant: uuid.UUID, name: str, origin: str) -> None:
+    conn.execute(
+        "INSERT INTO capa (id, tenant_id, name, type, author, origin, trust_level, core_compat, "
+        "created_at, updated_at) "
+        "VALUES (%s, %s, %s, 'tool_pack', '', %s, 'first_party', '', now(), now())",
+        (uuid.uuid4(), tenant, name, origin),
+    )
+
+
+def _connection(conn: psycopg.Connection, tenant: uuid.UUID, config: dict[str, Any]) -> uuid.UUID:
+    row = uuid.uuid4()
+    conn.execute(
+        "INSERT INTO mcp_connection (id, tenant_id, server_url, transport, name, scopes, config, "
+        "health, connected, created_at, updated_at) "
+        "VALUES (%s, %s, '', 'http', 'x', '[]', %s, '{}', false, now(), now())",
+        (row, tenant, json.dumps(config)),
+    )
+    return row
+
+
+def _one(conn: psycopg.Connection, query: str, *params: object) -> Any:
+    row = conn.execute(query, params).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_0186_reviews_existing_agents_and_marks_custom_capas(pg_url: str) -> None:
+    dsn, cfg = _dsn(pg_url), _cfg()
+    here, there = uuid.uuid4(), uuid.uuid4()
+    command.downgrade(cfg, "0185")
+    try:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            for table in _TABLES:
+                assert _one(conn, "SELECT to_regclass(%s) IS NULL", table)
+            columns = conn.execute(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE column_name IN ('data_rights_review_until', 'carries_messages')"
+            ).fetchall()
+            assert columns == []
+            existing, oscar = _agent(conn, assistant=False), _agent(conn, assistant=True)
+            _capa(conn, here, "billing", "custom")
+            _capa(conn, here, "odoo_mcp", "local")
+            # The other organisation's capa of that name is a shipped one.
+            _capa(conn, there, "billing", "local")
+            custom = _connection(conn, here, {"_plugin_name": "billing", "env": {"A": "b"}})
+            unmarked = [
+                _connection(conn, here, {"_plugin_name": "odoo_mcp"}),
+                _connection(conn, there, {"_plugin_name": "billing"}),
+                _connection(conn, here, {"command": "x"}),
+            ]
+            webhook = uuid.uuid4()
+            conn.execute(
+                "INSERT INTO trigger (id, tenant_id, agent_id, kind, task_text, enabled, "
+                "webhook_token, created_at, updated_at) "
+                "VALUES (%s, %s, %s, 'webhook', 'x', true, %s, now(), now())",
+                (webhook, here, existing, uuid.uuid4().hex),
+            )
+        before = datetime.now(UTC)
+        command.upgrade(cfg, "0186")
+        after = datetime.now(UTC)
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            until = "SELECT data_rights_review_until FROM agent WHERE id = %s"
+            found = _one(conn, until, existing)
+            slack = timedelta(minutes=1)
+            assert before - slack <= found - timedelta(days=14) <= after + slack
+            assert _one(conn, until, oscar) is None
+            # An agent made after the upgrade has no date.
+            assert _one(conn, until, _agent(conn, assistant=False)) is None
+
+            config = "SELECT config FROM mcp_connection WHERE id = %s"
+            assert _one(conn, config, custom) == {
+                "_plugin_name": "billing",
+                "env": {"A": "b"},
+                "_custom_capa": True,
+            }
+            for row in unmarked:
+                assert "_custom_capa" not in _one(conn, config, row)
+            assert (
+                _one(conn, "SELECT carries_messages FROM trigger WHERE id = %s", webhook) is False
+            )
+            conn.execute("UPDATE trigger SET carries_messages = true WHERE id = %s", (webhook,))
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(
+                    "UPDATE trigger SET kind = 'cron', cron_expression = '* * * * *', "
+                    "webhook_token = NULL WHERE id = %s",
+                    (webhook,),
+                )
+    finally:
+        command.upgrade(cfg, "head")
+
+
+def test_0186_tables_are_held_to_their_organisation(pg_url: str) -> None:
+    command.upgrade(_cfg(), "head")
+    with psycopg.connect(_dsn(pg_url)) as conn:
+        for table in _TABLES:
+            assert _one(conn, "SELECT relrowsecurity FROM pg_class WHERE relname = %s", table)
+            policies = conn.execute(
+                "SELECT policyname, qual, with_check FROM pg_policies WHERE tablename = %s",
+                (table,),
+            ).fetchall()
+            assert [p[0] for p in policies] == ["tenant_isolation"]
+            assert all("app.tenant_id" in str(part) for part in policies[0][1:])
+            for right in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert _one(conn, "SELECT has_table_privilege('oc8_app', %s, %s)", table, right)
+
+
+def test_0186_rerun_extends_no_review(pg_url: str) -> None:
+    dsn, cfg = _dsn(pg_url), _cfg()
+    command.upgrade(cfg, "head")
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        new = _agent(conn, assistant=False)
+    command.stamp(cfg, "0185")
+    command.upgrade(cfg, "head")
+    with psycopg.connect(dsn) as conn:
+        assert _one(conn, "SELECT data_rights_review_until FROM agent WHERE id = %s", new) is None
+
+
+def test_0186_follows_0185_and_bounds_its_lock_wait() -> None:
+    module = _module()
+    assert (module.revision, module.down_revision) == ("0186", "0185")
+    for fn in (module.upgrade, module.downgrade):
+        assert "SET LOCAL lock_timeout" in inspect.getsource(fn)

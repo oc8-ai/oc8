@@ -33,6 +33,7 @@ from oc8.connections.integrations import (
     integration_enabled,
     integration_for_connection,
 )
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
 
 if TYPE_CHECKING:
     from oc8.connections.login import LoginChoice
@@ -492,13 +493,20 @@ async def _setup_parts(
         which = which.where(m.McpConnection.name == tool_key)
     conns = list((await db.execute(which)).scalars())
     setup = sorted(
-        [str(c.id), str(c.credential_id), c.server_url, c.transport, c.scopes, c.config]
+        [str(c.id), str(c.credential_id), c.server_url, c.transport, c.scopes, _hashed_config(c)]
         for c in conns
     )
     shared: list[Any] = []
     if with_shared:
         shared = await _shared_setup(db, agent, dept, tool_key, owned={c.name for c in conns})
     return setup, shared
+
+
+def _hashed_config(conn: m.McpConnection) -> dict[str, Any]:
+    """The row's config as a confirmation hashes it: without the server's mark
+    on a custom capa's row, which older rows got later, so that marking one
+    breaks no stored digest."""
+    return {k: v for k, v in (conn.config or {}).items() if k != CUSTOM_CAPA_KEY}
 
 
 def _frame_tools(dept: m.Department | None) -> list[str]:
@@ -588,7 +596,9 @@ async def _shared_setup(
                 if only is not None:
                     used = [str(only.id)]
         definition = (
-            None if row is None else [row.server_url, row.transport, row.scopes, row.config]
+            None
+            if row is None
+            else [row.server_url, row.transport, row.scopes, _hashed_config(row)]
         )
         if definition is not None or used:
             out.append([name, definition, used])

@@ -1,0 +1,286 @@
+"""What an administrator released to people without a login of their own: areas
+of a system to a department, and an agent as a source of information for
+departments or for the people outside it answers.
+
+A release names its system by the tool key (`McpConnection.name`), the key a
+frame, an agent's access row and a direct access grant name it by. The caller
+of a `set_*` function has checked the administrator's permission.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Collection
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.audit import append_event
+from oc8.data_rights.areas import declared_areas
+from oc8.departments.repo import live_department, member_departments
+from oc8.models.core import DEPARTMENT_KIND_STANDARD
+
+if TYPE_CHECKING:
+    from oc8.authz.scope import HumanActor
+
+#: On an agent release: everything the agent can reach in the system, calls
+#: nobody can place included. On a department's it is only the one area of a
+#: system without a mapping, never a wildcard.
+ALL_AREAS = "all"
+
+
+async def set_department_areas(
+    db: AsyncSession,
+    *,
+    actor: HumanActor,
+    department_id: uuid.UUID,
+    tool_key: str,
+    areas: set[str],
+) -> None:
+    """Replace what the department's people see of the system without a login
+    of their own; empty withdraws it. Raises `ValueError` for a department or
+    system that is not the organisation's, and for an undeclared area."""
+    tenant_id = actor.principal.tenant_id
+    # Locked: of two saves at once the second replaces the first one's set.
+    await _team_department(db, tenant_id, department_id, lock=True)
+    mine = (
+        m.DataAreaRelease.tenant_id == tenant_id,
+        m.DataAreaRelease.department_id == department_id,
+        m.DataAreaRelease.tool_key == tool_key,
+    )
+    before = set(await db.scalars(select(m.DataAreaRelease.area).where(*mine)))
+    if areas or not before:
+        _refuse_undeclared(tool_key, areas, await _system_areas(db, tenant_id, tool_key))
+    await db.execute(delete(m.DataAreaRelease).where(*mine))
+    for area in sorted(areas):
+        db.add(
+            m.DataAreaRelease(
+                tenant_id=tenant_id,
+                department_id=department_id,
+                tool_key=tool_key,
+                area=area,
+                released_by=actor.member.id,
+            )
+        )
+    await _audit(
+        db,
+        actor,
+        "data_rights.department_changed",
+        {
+            "department_id": str(department_id),
+            "tool_key": tool_key,
+            "before": sorted(before),
+            "after": sorted(areas),
+        },
+    )
+
+
+async def set_agent_release(
+    db: AsyncSession,
+    *,
+    actor: HumanActor,
+    agent_id: uuid.UUID,
+    tool_key: str,
+    areas: set[str],
+    department_ids: set[uuid.UUID],
+    conversations: bool,
+) -> None:
+    """Replace whom the agent answers with which areas of the system, whatever
+    they may see otherwise: the people of `department_ids` and, with
+    `conversations`, the outside people it talks to. No areas withdraws it.
+    `ALL_AREAS` is taken for every system. Raises `ValueError` as
+    `set_department_areas`, and for areas without an audience."""
+    tenant_id = actor.principal.tenant_id
+    agent = await db.scalar(
+        select(m.Agent.id)
+        .where(m.Agent.id == agent_id, m.Agent.tenant_id == tenant_id, m.Agent.deleted_at.is_(None))
+        .with_for_update()
+    )
+    if agent is None:
+        raise ValueError("no such agent")
+    for department_id in department_ids:
+        await _team_department(db, tenant_id, department_id)
+    if areas and not department_ids and not conversations:
+        raise ValueError("name who the agent may answer")
+    mine = (
+        m.AgentDataRelease.tenant_id == tenant_id,
+        m.AgentDataRelease.agent_id == agent_id,
+        m.AgentDataRelease.tool_key == tool_key,
+    )
+    rows = (
+        await db.execute(
+            select(m.AgentDataRelease.area, m.AgentDataRelease.department_id).where(*mine)
+        )
+    ).tuples()
+    before = set(rows)
+    if areas or not before:
+        known = await _system_areas(db, tenant_id, tool_key)
+        _refuse_undeclared(tool_key, areas, known | {ALL_AREAS})
+    audiences: set[uuid.UUID | None] = {*department_ids, *([None] if conversations else [])}
+    after = {(area, audience) for area in areas for audience in audiences}
+    await db.execute(delete(m.AgentDataRelease).where(*mine))
+    for area, department in after:
+        db.add(
+            m.AgentDataRelease(
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                tool_key=tool_key,
+                area=area,
+                department_id=department,
+                audience="conversation" if department is None else "department",
+                released_by=actor.member.id,
+            )
+        )
+    await _audit(
+        db,
+        actor,
+        "data_rights.agent_changed",
+        {
+            "agent_id": str(agent_id),
+            "tool_key": tool_key,
+            "before": _agent_set(before),
+            "after": _agent_set(after),
+        },
+    )
+
+
+async def released_areas(
+    db: AsyncSession, *, member_id: uuid.UUID, tool_key: str
+) -> frozenset[str]:
+    """The areas of the system the member sees through a team department."""
+    member = await live_member(db, member_id)
+    if member is None:
+        return frozenset()
+    departments = await team_departments(db, member)
+    return await areas_of_departments(
+        db, tenant_id=member.tenant_id, department_ids=departments, tool_key=tool_key
+    )
+
+
+async def live_member(db: AsyncSession, member_id: uuid.UUID) -> m.OrgMember | None:
+    """The member as stored now, also when the session loaded them before."""
+    found: m.OrgMember | None = await db.scalar(
+        select(m.OrgMember)
+        .where(m.OrgMember.id == member_id, m.OrgMember.deleted_at.is_(None))
+        .execution_options(populate_existing=True)
+    )
+    return found
+
+
+async def team_departments(db: AsyncSession, member: m.OrgMember) -> frozenset[uuid.UUID]:
+    return frozenset(d.id for d in await member_departments(db, member=member))
+
+
+async def areas_of_departments(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    department_ids: Collection[uuid.UUID],
+    tool_key: str,
+) -> frozenset[str]:
+    """The areas released to any of the departments, which the caller knows
+    to be live."""
+    if not department_ids:
+        return frozenset()
+    return frozenset(
+        await db.scalars(
+            select(m.DataAreaRelease.area).where(
+                m.DataAreaRelease.tenant_id == tenant_id,
+                m.DataAreaRelease.department_id.in_(department_ids),
+                m.DataAreaRelease.tool_key == tool_key,
+            )
+        )
+    )
+
+
+async def areas_through_agent(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    department_ids: Collection[uuid.UUID] | None,
+    tool_key: str,
+) -> frozenset[str]:
+    """The areas the agent may answer somebody of these (live) departments
+    with, or, None, the people of an outside conversation."""
+    audience = (
+        m.AgentDataRelease.audience == "conversation"
+        if department_ids is None
+        else m.AgentDataRelease.department_id.in_(department_ids)
+    )
+    return frozenset(
+        await db.scalars(
+            select(m.AgentDataRelease.area).where(
+                m.AgentDataRelease.tenant_id == tenant_id,
+                m.AgentDataRelease.agent_id == agent_id,
+                m.AgentDataRelease.tool_key == tool_key,
+                audience,
+            )
+        )
+    )
+
+
+async def _team_department(
+    db: AsyncSession, tenant_id: uuid.UUID, department_id: uuid.UUID, *, lock: bool = False
+) -> None:
+    row = await live_department(
+        db, tenant_id=tenant_id, department_id=department_id, for_update=lock
+    )
+    if row is None or row.kind != DEPARTMENT_KIND_STANDARD:
+        raise ValueError("no such department")
+
+
+async def _system_areas(db: AsyncSession, tenant_id: uuid.UUID, tool_key: str) -> frozenset[str]:
+    """The areas the organisation's system declares, over every connection of
+    that name; a system enabled but not used yet has none, and its manifest
+    answers."""
+    from oc8.capas.materialise import tool_pack_row
+    from oc8.connections.integrations import enabled_tool_pack_connection
+    from oc8.connections.tool_connection import not_retired
+
+    rows = list(
+        await db.scalars(
+            select(m.McpConnection).where(
+                m.McpConnection.tenant_id == tenant_id,
+                m.McpConnection.name == tool_key,
+                not_retired(),
+            )
+        )
+    )
+    if not rows:
+        template = await enabled_tool_pack_connection(db, tool_key)
+        if template is None:
+            raise ValueError(f"no such system: {tool_key}")
+        manifest, conn, _ = template
+        rows = [await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=conn)]
+    return frozenset(area for row in rows for area in declared_areas(row))
+
+
+def _refuse_undeclared(tool_key: str, areas: set[str], known: frozenset[str]) -> None:
+    if unknown := areas - known:
+        raise ValueError(f"{tool_key} does not declare {', '.join(sorted(unknown))}")
+
+
+def _agent_set(rows: set[tuple[str, uuid.UUID | None]]) -> dict[str, Any]:
+    return {
+        "areas": sorted({area for area, _ in rows}),
+        "department_ids": sorted({str(d) for _, d in rows if d is not None}),
+        "conversations": any(d is None for _, d in rows),
+    }
+
+
+async def _audit(
+    db: AsyncSession, actor: HumanActor, action: str, resource: dict[str, Any]
+) -> None:
+    await append_event(
+        db,
+        tenant_id=actor.principal.tenant_id,
+        actor_type="operator",
+        actor_id=actor.member.id,
+        category="data_rights",
+        action=action,
+        resource=resource,
+        principal=actor.principal,
+    )

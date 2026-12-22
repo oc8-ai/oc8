@@ -405,6 +405,20 @@ def unbound_connection(
     )
 
 
+async def tool_pack_row(
+    db: AsyncSession, *, tenant_id: uuid.UUID, manifest: Manifest, conn: ToolPackConnection
+) -> m.McpConnection:
+    """`unbound_connection` for a row made outside enabling the capa: a custom
+    capa's carries the server's mark, as the row made on enabling does."""
+    row = unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn)
+    origin = await db.scalar(
+        select(m.Capa.origin).where(m.Capa.tenant_id == tenant_id, m.Capa.name == manifest.name)
+    )
+    if origin == "custom":
+        row.config = {**row.config, CUSTOM_CAPA_KEY: True}
+    return row
+
+
 async def materialise_plugin_data(
     db: AsyncSession, *, tenant_id: uuid.UUID, version: m.CapaVersion
 ) -> None:

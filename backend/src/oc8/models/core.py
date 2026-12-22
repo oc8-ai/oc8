@@ -386,6 +386,11 @@ class Agent(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     learn_from_outcomes: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
+    # Until then the agent answers as before data rights, so that an
+    # administrator can decide whom it may answer (`oc8.data_rights.decide`).
+    # Set by migration 0186 on the agents there were, and by nothing else: a
+    # new agent, however it is made, has none.
+    data_rights_review_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(
