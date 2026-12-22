@@ -119,7 +119,9 @@ class Backend(Protocol):
     `check_access` first, which returns when the operation is allowed and
     raises in every other case, also when it could not find out. `operations`
     answers the same question for all four at once, without raising for a
-    "no". `user_id` is the login's own record in `res.users`.
+    "no". `user_id` is the login's own record in `res.users`. `record_url` is
+    where a person opens a record. `check_sendable` raises for values `call`
+    would refuse to send, so a series of writes can be checked beforehand.
     """
 
     async def call(
@@ -133,6 +135,10 @@ class Backend(Protocol):
     async def models(self) -> list[dict[str, Any]]: ...
 
     async def user_id(self) -> int: ...
+
+    def record_url(self, model: str, record_id: int) -> str: ...
+
+    async def check_sendable(self, values: Any) -> None: ...
 
     async def aclose(self) -> None: ...
 
@@ -283,6 +289,12 @@ class ModuleBackend:
 
     async def user_id(self) -> int:
         return (await self._logged_in()).uid
+
+    def record_url(self, model: str, record_id: int) -> str:
+        return f"{self._config.url}/odoo/{model}/{record_id}"
+
+    async def check_sendable(self, values: Any) -> None:
+        await asyncio.to_thread(_encode, "execute_kw", (values,))
 
     async def models(self) -> list[dict[str, Any]]:
         """The enabled models, `{"model", "name"}` each."""
