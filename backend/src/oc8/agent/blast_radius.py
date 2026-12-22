@@ -22,6 +22,7 @@ it may DO.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import func, select
@@ -72,13 +73,23 @@ async def records_touched(db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uui
     )
 
 
-def refusal(touched: int, limit: int) -> str:
+def refusal(touched: int, limit: int, *, more: int = 1) -> str:
     """What the model is told. Names the cause, not just the rule.
 
     A model that has been steered into a sweep will otherwise read a bare denial
     as a broken tool and keep trying. Telling it what happened is also the only
     honest thing to do: it may not have done anything wrong.
+
+    `more`: how many records the refused call would have added. One that is
+    only too big while the run still has room may be made smaller.
     """
+    if touched < limit:
+        return (
+            f"ERROR: this one call would change {more} records, and one run may change "
+            f"{limit} (this run has changed {touched}). Nothing was changed. If the task "
+            f"really covers them, change at most {limit - touched} more in this run and say "
+            f"in your result which records are left."
+        )
     return (
         f"ERROR: this run has already changed {touched} records, which is the "
         f"limit of {limit} for a single run. No further changes will be made and "
@@ -86,6 +97,25 @@ def refusal(touched: int, limit: int) -> str:
         f"work is legitimate, they can let it continue -- do not try to work "
         f"around the limit."
     )
+
+
+async def new_records(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    run_id: uuid.UUID,
+    identities: Sequence[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Those of `identities` this run has not changed yet."""
+    from oc8.agent.claims import held_by_run
+
+    return [
+        (entity, ref)
+        for entity, ref in dict.fromkeys(identities)
+        if not await held_by_run(
+            db, tenant_id=tenant_id, entity=entity, record_ref=ref, run_id=run_id
+        )
+    ]
 
 
 def alarm(agent_name: str, touched: int, limit: int, entity: str, ref: str) -> str:

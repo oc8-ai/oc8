@@ -57,7 +57,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Final
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +163,11 @@ class UsageLimit:
     tools: tuple[str, ...]
     max: int
     per: str = "day"
+
+    @property
+    def cost(self) -> int:
+        """How often one call counts (`CountedLimit`)."""
+        return 1
 
     @property
     def key(self) -> str:
@@ -525,6 +530,11 @@ def tool_policy_source(
     return "capa_default"
 
 
+#: An attribute the call has, with a value nobody can read (a record a write
+#: deletes along the way): it matches every condition that asks or refuses.
+UNKNOWN: Final = object()
+
+
 def _condition_matches(condition: Condition, attributes: Mapping[str, Any]) -> bool:
     if condition.attribute not in attributes:
         # An attribute this call never produced (e.g. a condition written for
@@ -533,6 +543,8 @@ def _condition_matches(condition: Condition, attributes: Mapping[str, Any]) -> b
         # covered whether the call is permitted at all.
         return False
     actual = attributes[condition.attribute]
+    if actual is UNKNOWN:
+        return condition.then is not Effect.ALLOW
     expected = condition.value
     try:
         if condition.operator == ConditionOperator.GT:
@@ -572,6 +584,7 @@ def evaluate_conditions(
     domain concept -- see the module docstring and `Condition`."""
     for condition in conditions:
         if _condition_matches(condition, attributes):
+            actual = attributes.get(condition.attribute)
             reason = f"condition '{condition.attribute} {condition.operator} {condition.value!r}'"
             return Decision(
                 condition.then,
@@ -581,7 +594,7 @@ def evaluate_conditions(
                     "attribute": condition.attribute,
                     "operator": condition.operator,
                     "threshold": condition.value,
-                    "actual": attributes.get(condition.attribute),
+                    "actual": None if actual is UNKNOWN else actual,
                 },
             )
     return None

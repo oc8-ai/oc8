@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from oc8.agent.bulk_calls import call_effects
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.harness.procedures import (
     PROCEDURE_CONTINUATION_MAX_ROUNDS,
@@ -126,6 +127,7 @@ class Harness:
         web_consent: frozenset[str] = frozenset(),
         web_core: bool = True,
         web_refusal: str | None = None,
+        identities: Sequence[tuple[str, str]] = (),
     ) -> GateVerdict:
         """`web_consent`: web scopes the person approved themselves on this
         turn (`control_tools.person_web_consent`), on top of the run's
@@ -167,6 +169,7 @@ class Harness:
             connection=connection,
             config=config,
             label=record_label,
+            identities=identities,
         )
         if denial is not None:
             suffix = (
@@ -216,17 +219,21 @@ class Harness:
     ) -> str:
         """The human-readable question an approval card asks about `tc`:
         the connection's `approval_templates` entry for the tool, else a
-        neutral one. Also for a call the rules held before the gate ran."""
+        neutral one. Also for a call the rules held before the gate ran. A
+        call that does more than its name says (`agent.bulk_calls`) adds what:
+        how many records, their value, linked records it deletes."""
         cfg = config or {}
         templates = cfg.get("approval_templates")
         template = templates.get(tc.name) if isinstance(templates, dict) else None
-        return render_preview(
+        question = render_preview(
             tool=tc.name,
             connection=connection,
             arguments=tc.arguments,
             template=str(template) if template is not None else None,
             record=record_label,
         )
+        effects = call_effects(cfg, tc.name, tc.arguments).sentence()
+        return f"{question} {effects}" if effects else question
 
     def note_web_access(self, tc: ToolCall, *, core: bool) -> bool:
         """Record the web scope a call reached once it ran, so later calls to

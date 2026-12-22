@@ -113,12 +113,20 @@ def card_guardrail(
 
 
 def card_source(approval: m.ApprovalRequest) -> str | None:
-    """The source of the hold a card is about, or None when it names none."""
+    """The source of the hold a card is about, or None when it names none, or
+    when it is another tool's (`held_as_another`)."""
     verdict = (approval.payload or {}).get("guardrail")
     if not isinstance(verdict, Mapping):
         return None
     source = verdict.get("source")
-    return source if isinstance(source, str) else None
+    return source if isinstance(source, str) and not held_as_another(verdict) else None
+
+
+def held_as_another(verdict: Mapping[str, Any]) -> bool:
+    """Whether a rule on another tool held the call (a bulk call held as the
+    single calls it stands for, a delete inside a write's values): no rule on
+    the call's own tool would let it run."""
+    return bool(verdict.get("judged_as"))
 
 
 def card_rule_id(connection: str, tool: str) -> str:
@@ -141,6 +149,7 @@ def card_action(approval: m.ApprovalRequest) -> tuple[str, str] | None:
         or not payload.get("connection_id")
         or not isinstance(verdict, Mapping)
         or verdict.get("source") not in ELIGIBLE_SOURCES
+        or held_as_another(verdict)
     ):
         return None
     connection, tool = verdict.get("connection"), verdict.get("tool")

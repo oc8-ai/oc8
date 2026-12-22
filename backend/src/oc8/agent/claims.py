@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -126,6 +127,41 @@ async def claim_record(
         agent_name=agent.name if agent is not None else "a colleague",
         since=existing.created_at,
     )
+
+
+async def claim_records(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    identities: Sequence[tuple[str, str]],
+    run_id: uuid.UUID,
+    agent_id: uuid.UUID,
+) -> tuple[tuple[str, str], Holder] | None:
+    """`claim_record` for every record of one call, all or none: None when all
+    of them are this run's, else the first one somebody else holds."""
+
+    async def _claim(identity: tuple[str, str]) -> Holder | None:
+        return await claim_record(
+            db,
+            tenant_id=tenant_id,
+            entity=identity[0],
+            record_ref=identity[1],
+            run_id=run_id,
+            agent_id=agent_id,
+        )
+
+    if len(identities) == 1:
+        holder = await _claim(identities[0])
+        return None if holder is None else (identities[0], holder)
+    async with db.begin_nested() as attempt:
+        # The same order in every run, so two calls on the same records never
+        # wait for each other crosswise.
+        for identity in sorted(identities):
+            holder = await _claim(identity)
+            if holder is not None:
+                await attempt.rollback()
+                return identity, holder
+    return None
 
 
 async def release_run_claims(db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID) -> int:

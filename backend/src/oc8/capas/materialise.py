@@ -230,11 +230,20 @@ async def _materialise_flow(db: AsyncSession, *, tenant_id: uuid.UUID, manifest:
 
 #: Parts of a connection's config that are DECLARED by the manifest and never
 #: chosen by an operator: the neutral seams -- how a call's value and its record
-#: are read, and which of its tools reach a person. Everything else -- the
+#: are read, which of its tools reach a person, and which calls do more than
+#: their name says (`agent.bulk_calls`). Everything else -- the
 #: command, the URL, the database, the credentials -- is the operator's, and a
 #: plugin upgrade must not touch it. One exception: a launch still exactly as
 #: an earlier version shipped it (`_refresh_declared_seams`).
-DECLARED_SEAMS = ("focus_spec", "value_spec", "outward_tools", "outward_skip_spec", "tool_notes")
+DECLARED_SEAMS = (
+    "focus_spec",
+    "value_spec",
+    "outward_tools",
+    "outward_skip_spec",
+    "tool_notes",
+    "bulk_tools",
+    "linked_deletes",
+)
 
 #: How a stdio bridge is started: its command and arguments.
 Launch = tuple[str, tuple[str, ...]]

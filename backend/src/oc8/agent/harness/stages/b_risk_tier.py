@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from oc8.agent.bulk_calls import delete_tool, linked_deletes, stands_for
 from oc8.authz.pdp import required_right
 
 RiskTier = Literal["read", "write", "destructive", "irreversible", "outward"]
@@ -112,7 +113,10 @@ def classify_tier(
 
     `core=False` says the name is a CONNECTION's tool even though it matches a
     core one (`b_authorize.is_core_call`): it is tiered by its scopes, like any
-    other connection tool, never by the core tool's static tier."""
+    other connection tool, never by the core tool's static tier.
+
+    A tool that does to several records what another does to one
+    (`agent.bulk_calls`) is never tiered below that one."""
     from oc8.agent.outward import is_outward_skipped
 
     tier = _base_tier(tool, scopes, core=core)
@@ -138,4 +142,35 @@ def classify_tier(
         if not is_outward_skipped(tool, arguments or {}, skip_dict):
             tier = _raise(tier, "outward")
 
+    single = None if core and tool in CONTROL_TOOL_TIERS else stands_for(config, tool)
+    if single is not None and stands_for(config, single) is None:
+        one = classify_tier(
+            single, scopes=scopes, config=config, annotations=None, arguments=None, core=False
+        )
+        tier = _raise(tier, one)
     return tier
+
+
+def delete_tier(
+    *, scopes: dict[str, Any] | list[Any] | None, config: dict[str, Any] | None
+) -> RiskTier:
+    """The tier of a delete inside a write's values: the delete tool's own."""
+    tier = classify_tier(
+        delete_tool(config) or "", scopes=scopes, config=config, annotations=None, core=False
+    )
+    return _raise(tier, "destructive")
+
+
+def card_tier(
+    tier: RiskTier,
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    scopes: dict[str, Any] | list[Any] | None,
+    config: dict[str, Any] | None,
+) -> RiskTier:
+    """The tier a held call's card stores: `tier`, raised for a write whose
+    values delete linked records, so nobody can allow it for good from a card."""
+    if not linked_deletes(config, tool, arguments):
+        return tier
+    return _raise(tier, delete_tier(scopes=scopes, config=config))

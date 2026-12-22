@@ -80,10 +80,15 @@ class CallFacts:
     recipients: RecipientRead | None = None
     #: The capa's declared recipient paths for the tool; None: undeclared.
     recipient_fields: tuple[str, ...] | None = None
+    #: The bulk tool the call was made with, where `tool` is the single tool
+    #: it stands for (`agent.bulk_calls`): a rule on either speaks for it.
+    called_as: str | None = None
 
 
 #: No looked-up record values (an immutable default).
 _NO_RECORD_VALUES: Mapping[tuple[str, str], FieldValue] = MappingProxyType({})
+#: No sums over a call (an immutable default).
+_NO_TOTALS: Mapping[str, float] = MappingProxyType({})
 
 
 def field_key(ref: FieldRef) -> tuple[str, str]:
@@ -105,6 +110,12 @@ def field_key(ref: FieldRef) -> tuple[str, str]:
         )
     # A shape `FieldRef` refuses: a key no resolved field has, so doubt.
     return ("unknown", str(ref.source))
+
+
+def nth_record_key(key: tuple[str, str], index: int | None) -> tuple[str, str]:
+    """The key a looked-up value is kept under for the `index`-th record of a
+    bulk call; `key` itself for a call on one record."""
+    return key if index is None else (f"{key[0]}#{index}", key[1])
 
 
 def dig(obj: Any, parts: Sequence[str]) -> Any:
@@ -199,7 +210,7 @@ def _value_eur(
 
 def _attribute(
     key: str,
-    tool: str,
+    names: Sequence[str],
     arguments: Mapping[str, Any],
     schema: Mapping[str, Any] | None,
     attribute_specs: Sequence[Mapping[str, Any]],
@@ -208,12 +219,19 @@ def _attribute(
     if spec is None:
         return FieldValue(applicable=True, present=False, value=None)
     tools = spec.get("tools") or []
-    if tools and tool not in tools:
+    if tools and not any(name in tools for name in names):
         return FieldValue(applicable=False, present=False, value=None)
     raw = extract_attributes(dict(arguments), [dict(spec)]).get(key)
     extract = spec.get("extract")
     roots, anywhere = _spec_fields(extract if isinstance(extract, Mapping) else None)
     return _value(_declared(schema, roots=roots, anywhere=anywhere), raw)
+
+
+def _total(fv: FieldValue, total: float | None) -> FieldValue:
+    """`fv`, or the sum over the whole call where there is one."""
+    if total is None or not fv.applicable:
+        return fv
+    return FieldValue(applicable=True, present=True, value=round(total, 2))
 
 
 def _record(fv: FieldValue | None) -> FieldValue:
@@ -249,14 +267,25 @@ def call_facts(
     record_values: Mapping[tuple[str, str], FieldValue] = _NO_RECORD_VALUES,
     own_actions: Sequence[OwnAction] | None = None,
     recipient_fields: Sequence[str] | None = None,
+    called_as: str | None = None,
+    valued: Mapping[str, Any] | None = None,
+    totals: Mapping[str, float] = _NO_TOTALS,
+    record_index: int | None = None,
 ) -> CallFacts:
     """Resolve every field in `refs` for this call, and which of
     `own_actions` it is; see the module docstring. `record_values`: what
     the lookups before the call found, by `field_key`. `own_actions`: the
-    set's own actions; None leaves the call's own actions unknown."""
+    set's own actions; None leaves the call's own actions unknown.
+
+    For one record of a bulk call: `called_as` is the bulk tool, `valued` the
+    arguments its capa values are read from (default: `arguments`), `totals`
+    the sums over the whole call that stand in for them by capa key, and
+    `record_index` which record's looked-up values are its."""
     values: dict[tuple[str, str], FieldValue] = {}
     fields = None if recipient_fields is None else tuple(recipient_fields)
     recipients = recipient_read(arguments, fields)
+    names = [tool] if called_as is None else [tool, called_as]
+    own = arguments if valued is None else valued
     for ref in refs:
         key = field_key(ref)
         if key in values:
@@ -264,13 +293,16 @@ def call_facts(
         if ref.source == "arg" and ref.path:
             values[key] = _arg(ref.path, arguments, input_schema)
         elif ref.source == "capa" and ref.key == VALUE_EUR:
-            values[key] = _value_eur(arguments, input_schema, value_spec)
+            values[key] = _total(_value_eur(own, input_schema, value_spec), totals.get(VALUE_EUR))
         elif ref.source == "capa" and ref.key:
-            values[key] = _attribute(ref.key, tool, arguments, input_schema, attribute_specs)
+            values[key] = _total(
+                _attribute(ref.key, names, own, input_schema, attribute_specs),
+                totals.get(ref.key),
+            )
         elif ref.source == "recipients":
             values[key] = _recipients(recipients, fields, right=right)
         elif ref.source == "record" and ref.check_path is not None:
-            values[key] = _record(record_values.get(key))
+            values[key] = _record(record_values.get(nth_record_key(key, record_index)))
         else:
             values[key] = FieldValue(applicable=True, present=False, value=None)
     return CallFacts(
@@ -282,8 +314,14 @@ def call_facts(
         own_actions=(
             None
             if own_actions is None
-            else matching(own_actions, connection=connection, tool=tool, arguments=arguments)
+            else frozenset().union(
+                *(
+                    matching(own_actions, connection=connection, tool=name, arguments=arguments)
+                    for name in names
+                )
+            )
         ),
         recipients=recipients,
         recipient_fields=fields,
+        called_as=called_as,
     )
