@@ -31,7 +31,7 @@ from oc8.connections.causal import DECISION_OF_KEY
 from oc8.copilot.privacy import oscar_run_members
 from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_PERSON, present
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SEVERAL_PEOPLE, present, whose_run
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -84,9 +84,27 @@ def instruction_for(approval: m.ApprovalRequest, *, decision: str, reason: str) 
 def _person_of_decision(approval: m.ApprovalRequest) -> dict[str, Any]:
     """Whose work the follow-up continues (Ruling 18): a decision requested
     from a person's run carries their `for_person`, which grants nothing but
-    keeps the run off everyone's Live timeline as an autonomous one."""
+    keeps the run off everyone's Live timeline as an autonomous one. The name
+    only: `_whose_work` adds the id."""
     person = (approval.payload or {}).get(FOR_PERSON)
     return {FOR_PERSON: str(person)} if present(person) else {}
+
+
+async def _whose_work(
+    db: AsyncSession, approval: m.ApprovalRequest, asking: m.AgentRun
+) -> dict[str, Any]:
+    """Whose the follow-up is by member id, told by the run that asked, when that
+    run named somebody (`_person_of_decision`) or was a chat's: the follow-up
+    names no chat. A chat's run that is nobody's by now says it is somebody's,
+    or the follow-up would pass for the agent's own."""
+    named = bool(_person_of_decision(approval))
+    of_chat = present((asking.context or {}).get("chat_session_id"))
+    if not named and not of_chat:
+        return {}
+    whose = await whose_run(db, asking)
+    if whose.member_id is not None:
+        return {FOR_MEMBER: str(whose.member_id)}
+    return {} if named else {FOR_PERSON: SEVERAL_PEOPLE}
 
 
 async def _carried_from_asking_run(
@@ -122,6 +140,7 @@ async def _carried_from_asking_run(
     carried: dict[str, Any] = {
         DECISION_OF_KEY: str(asking.id),
         **carried_person(acting),
+        **await _whose_work(db, approval, asking),
         **asker_stamp(
             await asker_after_words(
                 db,

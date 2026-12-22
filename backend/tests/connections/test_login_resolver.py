@@ -159,7 +159,11 @@ async def _world(
         session = m.ChatSession(tenant_id=agent.tenant_id, agent_id=agent.id, member_id=anna)
         db.add(session)
         await db.flush()
-        ctx = context if context is not None else {"originating_operator": "anna@acme.test"}
+        ctx = (
+            context
+            if context is not None
+            else {"originating_operator": "anna@acme.test", "on_behalf_of": "<anna>"}
+        )
         ctx = {
             k: (str(session.id) if v == "<session>" else str(anna) if v == "<anna>" else v)
             for k, v in ctx.items()

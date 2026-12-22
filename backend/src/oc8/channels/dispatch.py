@@ -917,7 +917,7 @@ async def _steer_running_turn(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if run is None or not (await whose_run(db, run)).is_own(member.subject):
+    if run is None or not (await whose_run(db, run)).is_own(member.id):
         return False
     if text.text.strip().lower() in _ESCAPE_WORDS:
         await request_stop(db, run=run, actor_member_id=member.id, principal=None, door=channel)

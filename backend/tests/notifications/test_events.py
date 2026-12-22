@@ -27,6 +27,7 @@ from oc8.runtime import repository as run_repository
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -137,7 +138,7 @@ async def _run(
         tenant_id=agent.tenant_id,
         agent_id=agent.id,
         state=state.value,
-        context=context,
+        context=await with_person_id(db, agent.tenant_id, context),
         source="manual",
         task_id=task_id,
     )

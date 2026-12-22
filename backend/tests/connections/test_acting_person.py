@@ -20,7 +20,7 @@ from oc8.runtime.repository import RunRepository
 from oc8.triggers.scheduler import fire_trigger
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers, member
-from tests.factories import _make_agent
+from tests.factories import _make_agent, with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -30,7 +30,10 @@ async def _run(
 ) -> m.AgentRun:
     async with app_session(agent.tenant_id) as db:
         run = m.AgentRun(
-            tenant_id=agent.tenant_id, agent_id=agent.id, context=context, source="manual"
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            context=await with_person_id(db, agent.tenant_id, dict(context)),
+            source="manual",
         )
         db.add(run)
         await db.flush()
@@ -313,7 +316,10 @@ async def _delegate_from(
         )
         db.add(task)
         executing = m.AgentRun(
-            tenant_id=agent.tenant_id, agent_id=agent.id, context=context, source="manual"
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            context=await with_person_id(db, agent.tenant_id, dict(context)),
+            source="manual",
         )
         db.add(executing)
         await db.flush()

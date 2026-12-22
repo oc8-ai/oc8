@@ -12,12 +12,12 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
-from oc8.authz.scope import subject_uuid_for
 from oc8.main import create_app
 from oc8.runtime.adapter import EchoRuntimeStub
 from oc8.runtime.clarification import SECRET_REFUSAL
 from oc8.runtime.run_inputs import CANCELLED_STEP
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -53,7 +53,7 @@ async def _run(
             agent_id=agent.id,
             source=source or ("chat" if operator else "cron"),
             state=state,
-            context=ctx,
+            context=await with_person_id(db, tenant, ctx, mint=True),
         )
         db.add(run)
         await db.flush()
@@ -286,11 +286,8 @@ async def test_the_assistants_secret_gate_covers_run_inputs(
     async with app_session(tenant) as db:
         # A turn of Oscar's is its chat's member's (`copilot.privacy`).
         run = await db.get_one(m.AgentRun, run_id)
-        alice = m.OrgMember(
-            tenant_id=tenant, subject="alice", subject_uuid=subject_uuid_for("alice")
-        )
-        db.add(alice)
-        await db.flush()
+        alice = await db.scalar(select(m.OrgMember).where(m.OrgMember.subject == "alice"))
+        assert alice is not None
         chat = m.ChatSession(tenant_id=tenant, agent_id=run.agent_id, member_id=alice.id, title="")
         db.add(chat)
         await db.flush()
@@ -483,9 +480,10 @@ async def test_only_the_author_may_edit_her_input_to_a_run_another_may_steer(
     async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        alice = m.OrgMember(tenant_id=tenant, subject="alice", subject_uuid=uuid.uuid4())
+        alice = await db.scalar(select(m.OrgMember).where(m.OrgMember.subject == "alice"))
+        assert alice is not None
         bob = m.OrgMember(tenant_id=tenant, subject="bob", subject_uuid=uuid.uuid4())
-        db.add_all([alice, bob])
+        db.add(bob)
         await db.flush()
         row = await add_run_input(db, run=run, member=alice, text="after", delivery="next_turn")
         with pytest.raises(InputRefused) as refused:

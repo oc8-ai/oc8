@@ -1,10 +1,12 @@
 """Whose account a run acts through when a tool is "in the user's context"
 (connections design).
 
-In this order: the person a delegation or wake-up carried
-(`context["on_behalf_of"]`); the chat session's member; the manual run's
-starter (`originating_operator`); the creator of the trigger that fired it.
-Nobody found is an answer, with a reason -- never a guess.
+In this order: the person core stored on the run by id, a manual run's starter
+or whom a delegation or wake-up carried (`context["on_behalf_of"]`); the chat
+session's member; the creator of the trigger that fired it. Nobody found is an
+answer, with a reason -- never a guess: a run that names its starter only by
+sign-in name (`originating_operator`, from before it stored the id) acts for
+nobody, as that name may be somebody else's by now.
 
 A run started from another run (a delegation, a wake-up, a decision's
 follow-up) still carries that run's trigger and chat keys, for display, audit
@@ -20,7 +22,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -110,14 +111,7 @@ async def resolve_acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPers
             return _person(member_id)
     operator = ctx.get("originating_operator")
     if isinstance(operator, str) and operator:
-        member_id = await db.scalar(
-            select(m.OrgMember.id).where(
-                m.OrgMember.tenant_id == tenant_id,
-                m.OrgMember.subject == operator,
-                m.OrgMember.deleted_at.is_(None),
-            )
-        )
-        return _person(member_id)
+        return ActingPerson(None, NO_ACTING_PERSON)
     trigger_id = _uuid(ctx.get("trigger_id"))
     if trigger_id is not None:
         trigger = await db.get(m.Trigger, trigger_id)

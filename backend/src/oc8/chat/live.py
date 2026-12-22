@@ -36,13 +36,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.copilot.privacy import others_oscar_run
 from oc8.runtime.person import (
-    SEVERAL_PEOPLE,
     autonomous_sql,
     ctx_text,
+    is_conversation_of_sql,
     person_behind,
     run_columns,
-    run_person_sql,
     whose_run,
+    whose_runs,
 )
 
 
@@ -133,11 +133,18 @@ async def trigger_names(
     db: AsyncSession, runs: Sequence[m.AgentRun], *, tenant_id: uuid.UUID
 ) -> dict[uuid.UUID, dict[str, str | None]]:
     """`trigger_of` for each run plus `started_by` (the display name of the
-    person behind it, `person_behind`), with what it needs read in three batched
-    queries, each held to `tenant_id` on top of RLS: the starting member, the
+    person behind it: by member id, and by the sign-in name for a run from
+    before it carried one), with what it needs read in batched queries, each
+    held to `tenant_id` on top of RLS: the starting member, the
     delegating agent (through the parent task), and the firing Trigger (the
     run's `coalesce_key` is `trigger:<id>`, see triggers/scheduler.py)."""
-    subjects = {person for run in runs if (person := person_behind(run.context))}
+    named = {run.id: person for run in runs if (person := person_behind(run.context))}
+    ids = {
+        run_id: whose.member_id
+        for run_id, whose in (await whose_runs(db, named)).items()
+        if whose.member_id is not None
+    }
+    subjects = {person for run_id, person in named.items() if run_id not in ids}
     parent_tasks = {
         tid
         for run in runs
@@ -147,14 +154,16 @@ async def trigger_names(
     trigger_ids = {
         tid for run in runs if (tid := _id_in(run.coalesce_key, prefix=_TRIGGER_KEY_PREFIX))
     }
-    members: dict[str, str] = {}
-    if subjects:
+    members: dict[str | uuid.UUID, str] = {}
+    if named:
         member_rows = await db.execute(
-            select(m.OrgMember.subject, m.OrgMember.display_name).where(
-                m.OrgMember.tenant_id == tenant_id, m.OrgMember.subject.in_(subjects)
+            select(m.OrgMember.id, m.OrgMember.subject, m.OrgMember.display_name).where(
+                m.OrgMember.tenant_id == tenant_id,
+                or_(m.OrgMember.id.in_(ids.values()), m.OrgMember.subject.in_(subjects)),
             )
         )
-        members = {subject: (name or subject) for subject, name in member_rows}
+        for member_id, subject, name in member_rows:
+            members[member_id] = members[subject] = name or subject
     agents: dict[uuid.UUID, str] = {}
     assistant_tasks: set[uuid.UUID] = set()
     if parent_tasks:
@@ -182,8 +191,8 @@ async def trigger_names(
         ctx = run.context or {}
         task_id = _id_in(ctx.get("parent_task_id"))
         trigger_id = _id_in(run.coalesce_key, prefix=_TRIGGER_KEY_PREFIX)
-        person = person_behind(ctx)
-        started_by = members.get(person) if person else None
+        who = ids.get(run.id) or named.get(run.id)
+        started_by = members.get(who) if who else None
         out[run.id] = {
             **trigger_of(
                 run,
@@ -202,9 +211,9 @@ async def trigger_names(
 
 async def is_autonomous_run(db: AsyncSession, run: m.AgentRun) -> bool:
     """The agent's own run: an autonomous source, nobody behind it -- no
-    `originating_operator`, no `for_person` (a wake-up or decision follow-up
-    continuing a person's work, Ruling 18), no member whose personal account
-    it acts through (`on_behalf_of`, a schedule's creator) -- and no
+    `originating_operator`, no `for_person` or `for_member` (a wake-up or
+    decision follow-up continuing a person's work, Ruling 18), no member whose
+    personal account it acts through (`on_behalf_of`, a schedule's creator) -- and no
     `chat_session_id` (a sub-run delegated from a chat). One expression,
     `oc8.runtime.person.autonomous_sql`, here and in the timeline's filter."""
     return (await whose_run(db, run)).autonomous
@@ -214,12 +223,7 @@ async def is_colleague_run(db: AsyncSession, run: m.AgentRun, member: m.OrgMembe
     """Somebody else's run: not autonomous and not `member`'s (neither started
     by her, nor on her behalf, nor through her account). Shown only under "All
     runs", and only as step labels and result (Ruling 15)."""
-    return (await whose_run(db, run)).is_colleagues(member.subject)
-
-
-def _person() -> ColumnElement[str]:
-    """`run_person_sql` over the queried run: '' when nobody."""
-    return run_person_sql(run_columns())
+    return (await whose_run(db, run)).is_colleagues(member.id)
 
 
 def _autonomous() -> ColumnElement[bool]:
@@ -233,12 +237,10 @@ def _hers_outside_chat(member: m.OrgMember) -> ColumnElement[bool]:
     # The plain column first: PostgreSQL evaluates an AND's arguments in the
     # order given, and every `context->>` test detoasts the run's (large)
     # context. Chat runs -- most of a chat agent's runs -- stop here.
-    person = _person()
     return and_(
         m.AgentRun.source != "chat",
         ctx_text(run_columns(), "chat_session_id") == "",
-        person == member.subject,
-        person != literal(SEVERAL_PEOPLE),
+        is_conversation_of_sql(run_columns(), member.id),
     )
 
 
@@ -248,10 +250,9 @@ def _colleagues(member: m.OrgMember) -> ColumnElement[bool]:
     own_sessions = select(cast(m.ChatSession.id, String)).where(
         m.ChatSession.tenant_id == member.tenant_id, m.ChatSession.member_id == member.id
     )
-    person = _person()
     return and_(
         not_(_autonomous()),
-        or_(person != member.subject, person == literal(SEVERAL_PEOPLE)),
+        not_(is_conversation_of_sql(run_columns(), member.id)),
         not_(ctx_text(run_columns(), "chat_session_id").in_(own_sessions.scalar_subquery())),
     )
 

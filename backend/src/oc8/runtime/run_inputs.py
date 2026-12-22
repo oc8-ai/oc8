@@ -1,8 +1,8 @@
 """Writing to a running run (spec §3.2).
 
 The input runs under the RUN's authority, so the only people who may write are
-the run's person (`originating_operator`, `for_person`, or the member whose
-personal account it acts through -- `oc8.runtime.person.whose_run`) or, for
+the run's person (its chat's member, or the member whose id core stored on it
+or whose schedule it acts for -- `oc8.runtime.person.whose_run`) or, for
 the agent's own autonomous run (schedule, webhook, delegation with nobody
 behind it and nobody's account), the agent's managers. The same "whose run"
 rule as the Live timeline and live watching. Nobody steers somebody else's
@@ -115,14 +115,14 @@ async def may_steer_run(
         return False
     # One rule with Live and watch (Ruling 54): somebody's run is steered by
     # that person alone; only the agent's own autonomous run by its managers.
-    # A messenger chat turn names its chat owner as `for_person` (Ruling
-    # 58), so it is hers like any other. A run that acts through a member's
-    # personal account (her schedule's chain, a follow-up carrying
-    # `on_behalf_of`) is hers too: a manager's words would run with her
-    # token. A run that is somebody's without naming anyone (a messenger
-    # turn from before that) is steered by nobody.
+    # A messenger chat turn is its chat owner's (Ruling 58), like any other. A
+    # run that acts through a member's personal account (her schedule's chain,
+    # a follow-up carrying `on_behalf_of`) is hers too: a manager's words would
+    # run with her token. A run that is somebody's without saying whose by an
+    # id (Ruling 54 of the rights work: an old one with a name only, or one of
+    # a deleted chat) is steered by nobody.
     whose = await whose_run(db, run)
-    if whose.is_own(member.subject):
+    if whose.is_own(member.id):
         return True
     if whose.autonomous:
         # Steering, stopping or continuing the agent's own run controls a run
@@ -138,7 +138,7 @@ async def may_steer_run(
     return False
 
 
-def may_still_take(whose: Whose, author_subject: str | None) -> bool:
+def may_still_take(whose: Whose, author_id: uuid.UUID | None) -> bool:
     """`may_steer_run`'s "whose run" half, asked again when an input is
     consumed or carried over: the run may have become somebody's since the
     input was accepted (a schedule re-saved by its creator, a follow-up that
@@ -146,7 +146,7 @@ def may_still_take(whose: Whose, author_subject: str | None) -> bool:
     agent's own run is then not delivered -- never run under her account."""
     if whose.autonomous:
         return True
-    return author_subject is not None and whose.is_own(author_subject)
+    return whose.is_own(author_id)
 
 
 async def _checked_text(db: AsyncSession, *, run: m.AgentRun, text: str) -> str:
@@ -354,13 +354,7 @@ async def steering_went_stale(db: AsyncSession, run: Any) -> bool:
     whose = await whose_run(db, run)
     if whose.autonomous:
         return False
-    # The author's subject even after she left: whose words they were does
-    # not change with her membership.
-    rows = await db.execute(
-        select(m.OrgMember.id, m.OrgMember.subject).where(m.OrgMember.id.in_(authors))
-    )
-    subjects = {member_id: subject for member_id, subject in rows}
-    return any(not may_still_take(whose, subjects.get(author)) for author in authors)
+    return any(not may_still_take(whose, author) for author in authors)
 
 
 async def lock_run_inputs(db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
@@ -448,16 +442,16 @@ async def consume_run_inputs(
     whose = await whose_run(db, run) if run is not None else None
     now = dt.datetime.now(tz=dt.UTC)
     authors: dict[uuid.UUID, str] = {}
-    subjects: dict[uuid.UUID, str | None] = {}
+    live: dict[uuid.UUID, uuid.UUID | None] = {}
     out: list[ConsumedInput] = []
     for row in rows:
         row.consumed_at = now
-        if row.author_member_id not in subjects:
+        if row.author_member_id not in live:
             author = await db.get(m.OrgMember, row.author_member_id)
-            subjects[row.author_member_id] = (
-                author.subject if author is not None and author.deleted_at is None else None
+            live[row.author_member_id] = (
+                author.id if author is not None and author.deleted_at is None else None
             )
-        if whose is None or not may_still_take(whose, subjects[row.author_member_id]):
+        if whose is None or not may_still_take(whose, live[row.author_member_id]):
             row.consumed_step = REFUSED_STEP
             logger.info("run %s: input %s not delivered: no longer the author's", run_id, row.id)
             continue

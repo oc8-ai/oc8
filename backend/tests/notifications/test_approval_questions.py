@@ -25,6 +25,7 @@ from oc8.notifications import delivery, push, service
 from oc8.runtime.clarification import request_clarification
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -290,7 +291,7 @@ async def _park(
             tenant_id=w.tenant,
             agent_id=w.agent.id,
             state=RunState.RUNNING.value,
-            context=context,
+            context=await with_person_id(db, w.tenant, context),
             source=source,
         )
         db.add(run)

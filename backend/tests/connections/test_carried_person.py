@@ -101,7 +101,7 @@ async def test_carrying_out_a_decision_acts_for_the_original_runs_person(
         await db.flush()
         context: dict[str, Any] = {}
         if origin == "operator":
-            context = {"originating_operator": "anna@acme.test"}
+            context = {"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)}
         elif origin in ("cron", "webhook_without_consent"):
             row = m.Trigger(
                 tenant_id=tenant,
@@ -188,7 +188,7 @@ async def test_an_approvers_instruction_never_runs_under_someone_elses_account(
             tenant_id=tenant,
             agent_id=agent.id,
             source="manual",
-            context={"originating_operator": "anna@acme.test"},
+            context={"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         task = m.Task(
             tenant_id=tenant,

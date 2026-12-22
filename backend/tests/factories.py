@@ -11,8 +11,12 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from oc8 import models as m
 from oc8.agents.versioning import publish_version
+from oc8.runtime.person import FOR_MEMBER, person_behind
 from tests.conftest import AppSessionFactory
 
 
@@ -59,3 +63,32 @@ async def flow_owner_department(app_session: AppSessionFactory, tenant_id: uuid.
             db.add(m.Department(id=department_id, tenant_id=tenant_id, name="Flow owner"))
             await db.flush()
     return department_id
+
+
+async def with_person_id(
+    db: AsyncSession, tenant_id: uuid.UUID, context: dict[str, Any], *, mint: bool = False
+) -> dict[str, Any]:
+    """`context` as core stores it: beside the sign-in name of a run's person,
+    their member id -- the id it acts through, when it names whom it acts for.
+    Unchanged for a chat's run, whose member the chat tells, and when no live
+    member has the name, unless `mint` creates one (a member whose first request
+    comes later)."""
+    name = person_behind(context)
+    if name is None or context.get("chat_session_id"):
+        return context
+    member_id = await db.scalar(
+        select(m.OrgMember.id).where(
+            m.OrgMember.tenant_id == tenant_id,
+            m.OrgMember.subject == name,
+            m.OrgMember.deleted_at.is_(None),
+        )
+    )
+    if member_id is None and mint:
+        member = m.OrgMember(tenant_id=tenant_id, subject=name, subject_uuid=uuid.uuid4())
+        db.add(member)
+        await db.flush()
+        member_id = member.id
+    if member_id is None:
+        return context
+    key = "on_behalf_of" if context.get("originating_operator") else FOR_MEMBER
+    return {key: str(member_id), **context}

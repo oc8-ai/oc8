@@ -232,7 +232,7 @@ async def _refusal(
         return "the chat's owner is no longer a member"
     # Whose run it is NOW, with the account it acts through (`whose_run`):
     # never a turn under somebody else's account.
-    if not (await whose_run(db, run)).is_own(member.subject):
+    if not (await whose_run(db, run)).is_own(member.id):
         return "the run is not the chat owner's"
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None or agent.id != session.agent_id:

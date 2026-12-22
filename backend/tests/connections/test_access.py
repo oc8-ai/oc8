@@ -70,7 +70,9 @@ async def _setup(
             tenant_id=agent.tenant_id,
             agent_id=agent.id,
             source="manual",
-            context=context if context is not None else {"originating_operator": "anna@acme.test"},
+            context=context
+            if context is not None
+            else {"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         db.add(run)
         await db.flush()
@@ -584,7 +586,7 @@ async def _bound_to_anna_on(
             tenant_id=agent.tenant_id,
             agent_id=agent.id,
             source="manual",
-            context={"originating_operator": "anna@acme.test"},
+            context={"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         db.add(run)
         await db.flush()

@@ -164,7 +164,12 @@ async def test_a_schedule_saved_before_confirmation_existed_needs_saving_again(
 async def test_a_chat_run_is_not_affected(app_session: AppSessionFactory) -> None:
     agent, anna, conn = await _world(app_session)
     await _publish_new_version(app_session, agent)
-    access = await _resolve(app_session, agent, conn, {"originating_operator": "anna@acme.test"})
+    access = await _resolve(
+        app_session,
+        agent,
+        conn,
+        {"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
+    )
     assert access.on_behalf_of == anna
 
 
@@ -251,7 +256,12 @@ async def test_user_mode_never_becomes_the_departments_app_only_access(
                 tenant_id=agent.tenant_id, agent_id=agent.id, tool_key="microsoft365", mode="user"
             )
         )
-    access = await _resolve(app_session, agent, conn, {"originating_operator": "anna@acme.test"})
+    access = await _resolve(
+        app_session,
+        agent,
+        conn,
+        {"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
+    )
     assert (access.kind, access.on_behalf_of) == ("oauth", anna)
     assert access.oauth_connection.owner_member_id == anna
 

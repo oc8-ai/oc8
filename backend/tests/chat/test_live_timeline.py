@@ -398,7 +398,12 @@ async def test_a_run_a_colleague_started_by_hand_is_not_autonomous(
         )
         bobs = _run(tenant, agent, "manual", {"originating_operator": "bob", "task": "BOB TASK"})
         nobodys = _run(tenant, agent, "manual", {"task": "no operator"})
-        hers = _run(tenant, agent, "manual", {"originating_operator": "alice"})
+        hers = _run(
+            tenant,
+            agent,
+            "manual",
+            {"originating_operator": "alice", "on_behalf_of": str(alice.id)},
+        )
         # Delegated, but carrying a person: not autonomous either.
         carried = _run(tenant, agent, "delegation", {"originating_operator": "bob"})
         db.add_all([bobs, nobodys, hers, carried])
@@ -529,7 +534,9 @@ async def test_a_run_on_her_behalf_is_hers(app_session: AppSessionFactory) -> No
         live = await get_or_create_live_session(
             db, tenant_id=tenant, member_id=alice.id, agent_id=agent.id
         )
-        hers = _run(tenant, agent, "delegation", {"for_person": "alice"})
+        hers = _run(
+            tenant, agent, "delegation", {"for_person": "alice", "for_member": str(alice.id)}
+        )
         bobs = _run(tenant, agent, "delegation", {"for_person": "bob"})
         db.add_all([hers, bobs])
         await db.flush()

@@ -36,6 +36,7 @@ from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import close_force_stopped_runs
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,7 +81,9 @@ async def _chat_run(
             agent_id=agent.id,
             source="chat",
             state=state,
-            context={"originating_operator": operator, "task": "work"},
+            context=await with_person_id(
+                db, tenant, {"originating_operator": operator, "task": "work"}, mint=True
+            ),
         )
         db.add(run)
         await db.flush()

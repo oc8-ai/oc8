@@ -20,8 +20,8 @@ nobody's chat. Server jobs do not ask here.
 (`DepartmentScope.member_id`), None for a caller with no member row, who reads
 no such run at all. Never a sign-in name: it is unique among live members only,
 so a removed member's can be somebody else's by now. What names a member only
-by sign-in name, or a chat that is deleted, shows nobody
-(`runtime.person.conversation_member_sql`).
+by sign-in name, or a chat that is deleted, shows nobody: the rule for every
+agent's runs (`runtime.person`).
 """
 
 from __future__ import annotations

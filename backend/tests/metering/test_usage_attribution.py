@@ -40,6 +40,7 @@ from tests.chat.test_replay import _chain
 from tests.conftest import AppSessionFactory
 from tests.copilot.direct_access_helpers import chat_run, direct_office
 from tests.copilot.helpers import copilot_seat
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -86,7 +87,9 @@ async def _run_for(db: Any, tenant: uuid.UUID, agent: m.Agent, subject: str) -> 
         tenant_id=tenant,
         agent_id=agent.id,
         state="running",
-        context={"originating_operator": subject, "task": "classify this ticket"},
+        context=await with_person_id(
+            db, tenant, {"originating_operator": subject, "task": "classify this ticket"}
+        ),
     )
     db.add(run)
     await db.flush()
@@ -410,8 +413,10 @@ async def test_isolated_tool_usage_names_the_acting_person(
                 check="checkable",
             )
         )
-        run.context = {**run.context, "originating_operator": "alice"}
         alice = await _person(db, tenant)
+        run.context = await with_person_id(
+            db, tenant, {**run.context, "originating_operator": "alice"}
+        )
 
     code, result = await _post_tool(
         tenant, agent_id, run_id, "create_record", {"model": "crm.lead", "values": {}}
@@ -443,8 +448,10 @@ async def test_gateway_usage_names_the_acting_person(
         agent_id, run_id, _dept = await _agent_run(db, tenant)
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        run.context = {**run.context, "originating_operator": "alice"}
         alice = await _person(db, tenant)
+        run.context = await with_person_id(
+            db, tenant, {**run.context, "originating_operator": "alice"}
+        )
 
     app = create_app()
     async with LifespanManager(app):

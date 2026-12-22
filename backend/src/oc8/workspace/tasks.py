@@ -46,7 +46,7 @@ from oc8.models.core import Agent, Department
 from oc8.models.identity import OrgMember
 from oc8.models.ops import REHEARSAL_TASK_KEY, Task
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_PERSON
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -238,6 +238,7 @@ async def create_task(
     requester = await db.get(OrgMember, member_id)
     if requester is not None and requester.tenant_id == tenant_id and requester.subject:
         context[FOR_PERSON] = requester.subject
+        context[FOR_MEMBER] = str(requester.id)
     # `task_id` travels with the run at creation for the same reason
     # `route_to_team_lead` passes it: without it the engine opens a task of its
     # own when the run starts, and the board shows the same request twice.

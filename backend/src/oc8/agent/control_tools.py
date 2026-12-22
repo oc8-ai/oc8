@@ -91,7 +91,7 @@ from oc8.metering.budget import current_month_tokens, get_budget
 from oc8.modelrouter import NeutralTool, ToolCall, locality_for_provider
 from oc8.realtime.emit import record_activity
 from oc8.runtime.fencing import fence, one_line
-from oc8.runtime.person import FOR_PERSON, person_behind
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, person_behind, whose_run
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import clean_suggestions
 from oc8.skills.files import SkillFileError, read_skill_file
@@ -3540,6 +3540,7 @@ async def _create_delegation(
             # further hop from it stays that person's run, never autonomous.
             # `temporary_chat`: a sub-run of a temporary chat keeps no notes
             # either (also re-derived from chat_session_id, `chat.temporary`).
+            # Whose it is goes along as an id, told now by the rule itself.
             for carried in (
                 "door",
                 "followup",
@@ -3549,6 +3550,10 @@ async def _create_delegation(
             ):
                 if executing_run.context.get(carried) is not None:
                     context[carried] = executing_run.context[carried]
+            if person_behind(executing_run.context) is not None:
+                whose = await whose_run(db, executing_run)
+                if whose.member_id is not None:
+                    context[FOR_MEMBER] = str(whose.member_id)
             # The brief may quote what the delegating run read: a restricted
             # run's sub-run is restricted from its first call -- one-way, as
             # on every leg (`executor._delegating_run_restricted` does the

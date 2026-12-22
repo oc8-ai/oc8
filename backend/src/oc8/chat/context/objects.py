@@ -292,7 +292,7 @@ class RunResolver(_Summarized):
         if agent is None or await is_others_oscar_run(db, run, viewer.member.id):
             return False
         whose = await whose_run(db, run)
-        if whose.is_own(viewer.member.subject) or await self._of_own_chat(db, viewer, run):
+        if whose.is_own(viewer.member.id) or await self._of_own_chat(db, viewer, run):
             obj.redacted = False
             obj.authorized = True
             return True

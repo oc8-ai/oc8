@@ -172,7 +172,11 @@ async def _cause(db: AsyncSession, run: m.AgentRun) -> Asker:
 
         if await withholds_personal_accounts(db, run):
             return UNIDENTIFIED  # a colleague wrote the case the starter runs
-        return await subject_asker(db, run.tenant_id, str(ctx["originating_operator"]))
+        # Told by the id core stored, and only while the name still fits it: a
+        # removed starter's name may be somebody else's by now.
+        named = await subject_asker(db, run.tenant_id, str(ctx["originating_operator"]))
+        stored = await member_asker(db, run.tenant_id, ctx.get("on_behalf_of"))
+        return stored if stored == named else UNIDENTIFIED
     return await member_asker(db, run.tenant_id, ctx.get("on_behalf_of"))
 
 

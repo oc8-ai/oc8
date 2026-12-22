@@ -183,7 +183,7 @@ async def get_live(
                     _run_dto(
                         item.run,
                         triggers[item.run.id],
-                        colleague=whose[item.run.id].is_colleagues(actor.member.subject),
+                        colleague=whose[item.run.id].is_colleagues(actor.member.id),
                         stop=stops.get(item.run.id),
                     )
                     if item.run is not None

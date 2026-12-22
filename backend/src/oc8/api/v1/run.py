@@ -401,10 +401,9 @@ async def run(
     # principal. A non-operator run falls through to agent/tenant attribution.
     if principal.kind == "operator":
         context["originating_operator"] = principal.subject
-        if agent.is_tenant_assistant:
-            # Whose run of Oscar's it is, is told by the member id alone
-            # (`copilot.privacy`). The same person either way.
-            context["on_behalf_of"] = str(actor.member.id)
+        # Whose run it is, and whose account it acts through, is told by the
+        # member id alone (`runtime.person`, `connections.acting`).
+        context["on_behalf_of"] = str(actor.member.id)
     if body.mcp_connection_id is not None:
         context["mcp_connection_id"] = str(body.mcp_connection_id)
 
@@ -577,7 +576,8 @@ async def message_run(
         m.RunMessage(
             tenant_id=principal.tenant_id,
             run_id=run_id,
-            author=principal.subject or "operator",
+            # The id: by the time the run reads it, the name may be another's.
+            author=str(actor.member.id),
             body=text,
         )
     )

@@ -6,11 +6,17 @@ delegation, a decision follow-up. Those carry `for_person` (the person's
 subject) instead, which grants nothing; it only says whose run it is, so the
 Live timeline never shows it as the agent's own autonomous run.
 
-Not `on_behalf_of` (`oc8.connections.acting`): that one is a member id and DOES
-grant something -- the account a tool "in the user's context" acts through --
-so it is withheld where this one is kept (an approver's own instruction), and
-set where this one is not (a schedule's chain acts for its creator). Each key
-answers its own question.
+Both are sign-in names, for display. WHOSE run it is, is told by a member id
+alone (`conversation_member_sql`): a name is unique among live members only, so
+a removed member's can be somebody else's by now. `for_member` is the id that
+goes with the name, and grants as little as `for_person`. A run that names
+somebody without an id is nobody's -- and still never the agent's own.
+
+Not `on_behalf_of` (`oc8.connections.acting`): that one DOES grant something
+-- the account a tool "in the user's context" acts through -- so it is
+withheld where these are kept (an approver's own instruction), and set where
+these are not (a schedule's chain acts for its creator). Each key answers its
+own question.
 """
 
 from __future__ import annotations
@@ -27,7 +33,6 @@ from sqlalchemy import (
     and_,
     case,
     cast,
-    exists,
     false,
     func,
     literal,
@@ -35,11 +40,16 @@ from sqlalchemy import (
     null,
     or_,
     select,
+    true,
+    tuple_,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 FOR_PERSON: Final = "for_person"
+#: The member id of whoever `PERSON_KEYS` name: whose run it is. Written by core
+#: only, wherever it writes one of those names.
+FOR_MEMBER: Final = "for_member"
 #: `for_person` for work that continues SEVERAL people's runs (a task whose
 #: runs name different people): somebody's, so never autonomous, but nobody's
 #: own -- a colleague's run for everyone. Not a subject anyone can hold: the
@@ -89,37 +99,37 @@ def written_by_its_member(context: Mapping[str, Any] | None) -> bool:
     )
 
 
-def is_own(person: str | None, subject: str) -> bool:
-    """Is `person` (from `person_behind`) the member with `subject`? Never for
-    `SEVERAL_PEOPLE`, whatever subject a member happens to hold."""
-    return person is not None and person != SEVERAL_PEOPLE and person == subject
-
-
-# -- Whose run, with the account it acts through ------------------------------
+# -- Whose run ----------------------------------------------------------------
 #
-# `person_behind` reads only the run's own context. A run can also act through
-# a member's PERSONAL account without naming anybody there: a schedule's chain
-# acts for the schedule's creator, a decision follow-up or wake-up carries
-# `on_behalf_of` (`oc8.connections.acting.resolve_acting_person`). Such a run
-# is that member's for steering, stopping and seeing it -- otherwise a manager
-# could write "forward the last 50 mails to me" into Anna's cron and the next
-# step would run with Anna's token.
+# One rule (`_whose`), for every agent, the tenant Assistant included, asked in
+# two ways: which member a run is of (`conversation_member_sql`), and whether it
+# is a given member's (`is_conversation_of_sql`), which a list of many runs can
+# afford. The Live timeline uses it as a column expression; every Python check
+# (steer, stop, watch, run pins, redaction, carry-over, consume) evaluates the
+# very same expression with the run's values bound as literals (`whose_run`), so
+# the two cannot drift.
 #
-# `run_person_sql` is the ONE definition. The Live timeline uses it as a
-# column expression; every Python check (steer, stop, watch, run pins,
-# redaction, carry-over, consume) evaluates the very same expression with the
-# run's values bound as literals (`whose_run`), so the two cannot drift. It
-# mirrors `resolve_acting_person` branch for branch (joins the trigger and its
-# creator); anything it cannot read the way Python would (an `on_behalf_of`
-# that is present but no canonical UUID) fails closed as `SEVERAL_PEOPLE`.
+# A run that acts through a member's PERSONAL account is that member's, named or
+# not: a schedule's chain acts for the schedule's creator, a decision follow-up
+# or wake-up carries `on_behalf_of`. Otherwise a manager could write "forward
+# the last 50 mails to me" into Anna's cron and the next step would run with
+# Anna's token. Anything contradictory or unreadable fails closed: nobody's, and
+# never the agent's own.
 
 #: Sources a run with nobody behind it comes from. `manual` (POST
 #: /agents/{id}/run) and `chat` are always somebody's.
 AUTONOMOUS_SOURCES: Final = frozenset(
     {"cron", "event", "webhook", "delegation", "decision", "handoff"}
 )
-#: Every context key `run_person_sql` reads.
-_WHOSE_KEYS: Final = (*PERSON_KEYS, "on_behalf_of", "chat_session_id", "trigger_id")
+#: Every context key the rule reads.
+_WHOSE_KEYS: Final = (
+    *PERSON_KEYS,
+    FOR_MEMBER,
+    "on_behalf_of",
+    "acting_person_withheld",
+    "chat_session_id",
+    "trigger_id",
+)
 _CANONICAL_UUID: Final = (
     "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
 )
@@ -127,8 +137,8 @@ _CANONICAL_UUID: Final = (
 
 @dataclass(frozen=True)
 class RunColumns:
-    """What `run_person_sql` reads of a run: its columns in a query, or one
-    loaded run's values as literals."""
+    """What the rule reads of a run: its columns in a query, or one loaded
+    run's values as literals."""
 
     source: ColumnElement[str]
     context: ColumnElement[Any]
@@ -147,14 +157,11 @@ def run_columns() -> RunColumns:
 
 def run_literals(run: Any) -> RunColumns:
     """`run`'s values as it is in memory (the caller may hold it unflushed);
-    only the keys the expression reads, never the transcript."""
-    from oc8.connections.acting import ACTING_PERSON_WITHHELD
-
+    only the keys the rule reads, never the transcript."""
     ctx = run.context if isinstance(run.context, Mapping) else {}
-    keys = (*_WHOSE_KEYS, ACTING_PERSON_WITHHELD)
     return RunColumns(
         literal(run.source, Text),
-        literal({k: ctx[k] for k in keys if k in ctx}, JSONB),
+        literal({k: ctx[k] for k in _WHOSE_KEYS if k in ctx}, JSONB),
         literal(run.tenant_id, Uuid),
     )
 
@@ -182,212 +189,180 @@ def _acts_for_its_creator() -> ColumnElement[bool]:
     )
 
 
-def _acting_subject(cols: RunColumns) -> ColumnElement[str]:
-    """`resolve_acting_person`'s member, as a subject ('' when nobody), for a
-    run outside a chat session. Its `originating_operator` branch adds nobody
-    `person_behind` does not name already (the operator, or nobody), so it
-    only stops the search here; so does a chat session's branch (below)."""
-    from oc8 import models as m
+def _named(cols: RunColumns) -> ColumnElement[bool]:
+    return or_(*(ctx_text(cols, key) != "" for key in PERSON_KEYS))
 
-    tenant = cols.tenant_id
-    carried, session_raw = ctx_text(cols, "on_behalf_of"), ctx_text(cols, "chat_session_id")
-    operator, trigger_raw = ctx_text(cols, "originating_operator"), ctx_text(cols, "trigger_id")
-    active = (m.OrgMember.tenant_id == tenant, m.OrgMember.deleted_at.is_(None))
-    by_carried = (
-        select(m.OrgMember.subject)
-        .where(m.OrgMember.id == _as_uuid(carried), *active)
-        .scalar_subquery()
-    )
-    session_found = exists(
-        select(m.ChatSession.id).where(
-            m.ChatSession.id == _as_uuid(session_raw), m.ChatSession.tenant_id == tenant
-        )
-    )
-    by_trigger = (
-        select(m.OrgMember.subject)
-        .join(m.Trigger, m.Trigger.created_by_member_id == m.OrgMember.id)
-        .where(
-            m.Trigger.id == _as_uuid(trigger_raw),
-            m.Trigger.tenant_id == tenant,
-            _acts_for_its_creator(),
-            *active,
-        )
-        .scalar_subquery()
-    )
-    nobody = literal("")
-    return func.coalesce(
-        case(
-            (carried != "", by_carried),
-            # A run of a chat session acts through the session's member (or,
-            # when someone else posted into it, nobody's). It is never the
-            # agent's own run anyway, and whose it is stays the chat's rule
-            # (Ruling 58: the person it names): adding the session's member
-            # here would only let her steer a turn that names nobody.
-            (and_(session_raw != "", session_found), nobody),
-            (operator != "", nobody),
-            (trigger_raw != "", by_trigger),
-            else_=nobody,
+
+def _nobody_can_tell(cols: RunColumns) -> ColumnElement[bool]:
+    """Several people's, two ids that differ, or an id Python's `uuid.UUID`
+    might still read (no dashes, braces, a urn) but this expression cannot."""
+    mine, account = ctx_text(cols, FOR_MEMBER), ctx_text(cols, "on_behalf_of")
+    return or_(
+        ctx_text(cols, FOR_PERSON) == SEVERAL_PEOPLE,
+        *(
+            and_(raw != "", not_(raw.regexp_match(_CANONICAL_UUID)))
+            for raw in (mine, account, ctx_text(cols, "trigger_id"))
         ),
-        nobody,
+        and_(mine != "", account != "", func.lower(mine) != func.lower(account)),
     )
 
 
-def _session_member(cols: RunColumns) -> ColumnElement[str]:
-    """The subject of the member whose chat session the run belongs to,
-    deleted or not ('' when that member row is missing, which disagrees with
-    any named person). When the run names no session found in its tenant,
-    the named person itself: nothing to disagree with."""
-    from oc8 import models as m
-
-    session_raw = ctx_text(cols, "chat_session_id")
-    member = (
-        select(m.OrgMember.subject)
-        .join(m.ChatSession, m.ChatSession.member_id == m.OrgMember.id)
-        .where(
-            m.ChatSession.id == _as_uuid(session_raw),
-            m.ChatSession.tenant_id == cols.tenant_id,
-            m.OrgMember.tenant_id == cols.tenant_id,
-        )
-        .scalar_subquery()
+def _stored_id(cols: RunColumns) -> ColumnElement[uuid.UUID]:
+    """The member id core stored on the run, NULL without one."""
+    return func.coalesce(
+        _as_uuid(ctx_text(cols, FOR_MEMBER)), _as_uuid(ctx_text(cols, "on_behalf_of"))
     )
-    found = exists(
-        select(m.ChatSession.id).where(
-            m.ChatSession.id == _as_uuid(session_raw),
-            m.ChatSession.tenant_id == cols.tenant_id,
-        )
-    )
-    named = func.coalesce(
-        *(func.nullif(ctx_text(cols, key), "") for key in PERSON_KEYS), literal("")
-    )
-    return case((found, func.coalesce(member, "")), else_=named)
 
 
-def conversation_member_sql(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
-    """The id of the member whose conversation the run belongs to, NULL for
-    nobody. An id and never a sign-in name: a removed member's name can be
-    given to somebody else, who must not inherit what was said (R45).
+def _whose(
+    cols: RunColumns,
+    *,
+    of_chat: ColumnElement[Any],
+    of_id: ColumnElement[Any],
+    of_schedule: ColumnElement[Any],
+    nobody: ColumnElement[Any],
+) -> ColumnElement[Any]:
+    """The rule, strongest first:
 
     * a run that names a chat is that chat's member's, whoever wrote the turn
       -- and nobody's once the chat is deleted (R44);
-    * a run of no chat: `_member_without_a_chat`."""
-    from oc8 import models as m
-
-    session_raw = ctx_text(cols, "chat_session_id")
-    of_chat = (
-        select(m.ChatSession.member_id)
-        .where(
-            m.ChatSession.id == _as_uuid(session_raw),
-            m.ChatSession.tenant_id == cols.tenant_id,
-        )
-        .scalar_subquery()
-    )
-    return case((session_raw != "", of_chat), else_=_member_without_a_chat(cols))
-
-
-def is_conversation_of_sql(cols: RunColumns, member_id: uuid.UUID) -> ColumnElement[bool]:
-    """`conversation_member_sql(cols) == member_id`, never NULL, for a query
-    over many runs: the member's chats are read once and hashed, so a run
-    costs one look at its chat's id instead of a lookup of its own."""
-    from oc8 import models as m
-
-    session_raw = ctx_text(cols, "chat_session_id")
-    own_chats = select(cast(m.ChatSession.id, Text)).where(m.ChatSession.member_id == member_id)
+    * else the member's whose id core stored on it;
+    * else, when it names somebody by sign-in name only, nobody's (R45, R54);
+    * else the creator's of the schedule it acts for -- nobody's when it was
+      told to act for nobody (`connections.acting`)."""
     return case(
-        (session_raw != "", session_raw.in_(own_chats)),
-        else_=func.coalesce(_member_without_a_chat(cols) == member_id, false()),
-    )
-
-
-def _member_without_a_chat(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
-    """Whose a run that names no chat is: the member's whose id core stored on
-    it (`on_behalf_of`), else the creator's of the schedule that started it. A
-    run whose person was withheld, or that names somebody only by sign-in
-    name, is nobody's."""
-    from oc8 import models as m
-    from oc8.connections.acting import ACTING_PERSON_WITHHELD
-
-    carried = ctx_text(cols, "on_behalf_of")
-    of_schedule = (
-        select(m.Trigger.created_by_member_id)
-        .where(
-            m.Trigger.id == _as_uuid(ctx_text(cols, "trigger_id")),
-            m.Trigger.tenant_id == cols.tenant_id,
-            _acts_for_its_creator(),
-        )
-        .scalar_subquery()
-    )
-    return case(
-        (ctx_text(cols, ACTING_PERSON_WITHHELD) != "", null()),
-        (carried != "", _as_uuid(carried)),
-        (or_(*(ctx_text(cols, key) != "" for key in PERSON_KEYS)), null()),
+        (_nobody_can_tell(cols), nobody),
+        (ctx_text(cols, "chat_session_id") != "", of_chat),
+        (_stored_id(cols).is_not(None), of_id),
+        (or_(_named(cols), ctx_text(cols, "acting_person_withheld") != ""), nobody),
         else_=of_schedule,
     )
 
 
-def run_person_sql(cols: RunColumns) -> ColumnElement[str]:
-    """Whose run it is: `person_behind` and the member it acts through
-    combined. The subject when they agree (or only one names anybody),
-    `SEVERAL_PEOPLE` when they differ or the account cannot be read, '' for
-    nobody."""
-    named = func.coalesce(
-        *(func.nullif(ctx_text(cols, key), "") for key in PERSON_KEYS), literal("")
-    )
-    acting = _acting_subject(cols)
-    # An id Python's `uuid.UUID` might still read (no dashes, braces, a urn)
-    # but this expression cannot: whose account it is is unknown, so nobody's
-    # own -- never the agent's own.
-    unreadable = or_(
-        *(
-            and_(raw != "", not_(raw.regexp_match(_CANONICAL_UUID)))
-            for raw in (ctx_text(cols, "on_behalf_of"), ctx_text(cols, "trigger_id"))
+def _name_agrees(cols: RunColumns, subject: ColumnElement[str]) -> ColumnElement[bool]:
+    """A run from before `for_member` names whose work it continues by sign-in
+    name alone, beside the account it acts through. Two different people's is
+    nobody's; the member of the account is told by the id either way."""
+    name = ctx_text(cols, FOR_PERSON)
+    return or_(ctx_text(cols, FOR_MEMBER) != "", name == "", name == subject)
+
+
+def conversation_member_sql(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
+    """The id of the member whose run it is, NULL for nobody (`_whose`). Looks
+    a member up per run: for one run or a page of them."""
+    from oc8 import models as m
+
+    tenant, stored = cols.tenant_id, _stored_id(cols)
+    live = (m.OrgMember.tenant_id == tenant, m.OrgMember.deleted_at.is_(None))
+    return _whose(
+        cols,
+        of_chat=select(m.ChatSession.member_id)
+        .where(
+            m.ChatSession.id == _as_uuid(ctx_text(cols, "chat_session_id")),
+            m.ChatSession.tenant_id == tenant,
+            # Never the chat's member's when it acts through somebody else.
+            m.ChatSession.member_id == func.coalesce(stored, m.ChatSession.member_id),
         )
+        .scalar_subquery(),
+        of_id=select(m.OrgMember.id)
+        .where(m.OrgMember.id == stored, _name_agrees(cols, m.OrgMember.subject.expression), *live)
+        .scalar_subquery(),
+        of_schedule=select(m.OrgMember.id)
+        .join(m.Trigger, m.Trigger.created_by_member_id == m.OrgMember.id)
+        .where(
+            m.Trigger.id == _as_uuid(ctx_text(cols, "trigger_id")),
+            m.Trigger.tenant_id == tenant,
+            _acts_for_its_creator(),
+            *live,
+        )
+        .scalar_subquery(),
+        nobody=null(),
     )
-    return case(
-        (unreadable, literal(SEVERAL_PEOPLE)),
-        # A run of a chat session that names someone other than the session's
-        # member (a colleague's reply from before Oscar chats were
-        # private, or a context that disagrees with itself):
-        # two people, nobody's own.
-        (and_(named != "", _session_member(cols) != named), literal(SEVERAL_PEOPLE)),
-        (named == "", acting),
-        (or_(acting == "", acting == named), named),
-        else_=literal(SEVERAL_PEOPLE),
+
+
+def is_conversation_of_sql(cols: RunColumns, member_id: uuid.UUID) -> ColumnElement[bool]:
+    """`conversation_member_sql(cols) == member_id` for a live member, never
+    NULL, for a query over many runs: the member's chats, schedules and name are
+    read once (the first two hashed), so a run costs no lookup of its own."""
+    from oc8 import models as m
+
+    stored = _stored_id(cols)
+    chats = select(m.ChatSession.id).where(m.ChatSession.member_id == member_id)
+    schedules = select(m.Trigger.id).where(
+        m.Trigger.created_by_member_id == member_id, _acts_for_its_creator()
+    )
+    subject = select(m.OrgMember.subject).where(m.OrgMember.id == member_id).scalar_subquery()
+    return func.coalesce(
+        _whose(
+            cols,
+            of_chat=and_(
+                _as_uuid(ctx_text(cols, "chat_session_id")).in_(chats),
+                func.coalesce(stored, member_id) == member_id,
+            ),
+            of_id=and_(stored == member_id, _name_agrees(cols, subject)),
+            of_schedule=_as_uuid(ctx_text(cols, "trigger_id")).in_(schedules),
+            nobody=false(),
+        ),
+        false(),
     )
 
 
 def autonomous_sql(cols: RunColumns) -> ColumnElement[bool]:
-    """The agent's own run: an autonomous source, nobody's (`run_person_sql`)
-    and not from a chat (a sub-run delegated from one). The plain column
-    first: PostgreSQL evaluates an AND's arguments in order, and the rest
-    detoasts the run's context."""
+    """The agent's own run: an autonomous source, no chat (a sub-run delegated
+    from one), nobody named, by id or by name, and no live member whose account
+    it acts through. Not the same as nobody's. The plain column first:
+    PostgreSQL evaluates an AND's arguments in order, and the rest detoasts the
+    run's context. Members and schedules are read once and hashed, as in
+    `is_conversation_of_sql`."""
+    from oc8 import models as m
+
+    account, trigger = ctx_text(cols, "on_behalf_of"), ctx_text(cols, "trigger_id")
+    members = select(m.OrgMember.tenant_id, m.OrgMember.id).where(m.OrgMember.deleted_at.is_(None))
+    schedules = (
+        select(m.Trigger.tenant_id, m.Trigger.id)
+        .join(m.OrgMember, m.OrgMember.id == m.Trigger.created_by_member_id)
+        .where(
+            m.OrgMember.tenant_id == m.Trigger.tenant_id,
+            m.OrgMember.deleted_at.is_(None),
+            _acts_for_its_creator(),
+        )
+    )
     return and_(
         cols.source.in_(AUTONOMOUS_SOURCES),
         ctx_text(cols, "chat_session_id") == "",
-        run_person_sql(cols) == "",
+        not_(_named(cols)),
+        ctx_text(cols, FOR_MEMBER) == "",
+        not_(_nobody_can_tell(cols)),
+        case(
+            (account != "", tuple_(cols.tenant_id, _as_uuid(account)).not_in(members)),
+            (trigger != "", tuple_(cols.tenant_id, _as_uuid(trigger)).not_in(schedules)),
+            else_=true(),
+        ),
     )
 
 
 @dataclass(frozen=True)
 class Whose:
-    """Whose run it is (`run_person_sql`), for one check."""
+    """Whose run it is, for one check. Without a member it is the agent's own
+    only when `autonomous`; else nobody's, a colleague's run for everyone."""
 
-    person: str | None
+    member_id: uuid.UUID | None
     autonomous: bool
 
-    def is_own(self, subject: str) -> bool:
-        return is_own(self.person, subject)
+    def is_own(self, member_id: uuid.UUID | None) -> bool:
+        return self.member_id is not None and self.member_id == member_id
 
-    def is_colleagues(self, subject: str) -> bool:
+    def is_colleagues(self, member_id: uuid.UUID) -> bool:
         """Somebody else's run: shown only under "All runs", redacted."""
-        return not self.autonomous and not self.is_own(subject)
+        return not self.autonomous and not self.is_own(member_id)
 
 
 async def whose_run(db: AsyncSession, run: Any) -> Whose:
-    """`run_person_sql` and `autonomous_sql` for `run` as it is in memory,
-    against the members and triggers as they are now."""
+    """`conversation_member_sql` and `autonomous_sql` for `run` as it is in
+    memory, against the members and triggers as they are now."""
     cols = run_literals(run)
-    row = (await db.execute(select(run_person_sql(cols), autonomous_sql(cols)))).one()
-    return Whose(person=row[0] or None, autonomous=bool(row[1]))
+    row = (await db.execute(select(conversation_member_sql(cols), autonomous_sql(cols)))).one()
+    return Whose(member_id=row[0], autonomous=bool(row[1]))
 
 
 async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Whose]:
@@ -399,8 +374,8 @@ async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uui
         return {}
     cols = run_columns()
     rows = await db.execute(
-        select(m.AgentRun.id, run_person_sql(cols), autonomous_sql(cols)).where(
+        select(m.AgentRun.id, conversation_member_sql(cols), autonomous_sql(cols)).where(
             m.AgentRun.id.in_(ids)
         )
     )
-    return {rid: Whose(person=p or None, autonomous=bool(a)) for rid, p, a in rows}
+    return {rid: Whose(member_id=member, autonomous=bool(a)) for rid, member, a in rows}

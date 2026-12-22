@@ -230,6 +230,22 @@ async def test_a_removed_or_unknown_author_is_nobody(app_session: AppSessionFact
     assert await _ask(app_session, run) == UNIDENTIFIED
 
 
+async def test_a_message_is_its_writers_not_the_next_holder_of_their_name(
+    app_session: AppSessionFactory,
+) -> None:
+    """The writer leaves, and their name goes to somebody else, before the run
+    reads the message."""
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    run = await _automatic(app_session, agent)
+    await _post(run, "bob", f"runs/{run.id}/message", {"body": WORDS})
+    async with app_session(agent.tenant_id) as db:
+        (await db.get_one(m.OrgMember, bob)).deleted_at = dt.datetime.now(dt.UTC)
+    await member(app_session, agent.tenant_id, "bob")
+    await _execute(run)
+    assert await _ask(app_session, run) == UNIDENTIFIED
+
+
 @pytest.mark.parametrize("reason", ["", "  \n"])
 async def test_a_decision_without_words_changes_nothing(
     app_session: AppSessionFactory, reason: str

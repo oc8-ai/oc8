@@ -150,6 +150,7 @@ class RunMessage(Base, PkMixin, TenantMixin, TimestampMixin):
     __tablename__ = "run_message"
 
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    #: The writer's member id. Rows from before hold a sign-in name: nobody's.
     author: Mapped[str] = mapped_column(Text, nullable=False, default="operator")
     body: Mapped[str] = mapped_column(Text, nullable=False)
     delivered: Mapped[bool] = mapped_column(nullable=False, default=False, server_default="false")

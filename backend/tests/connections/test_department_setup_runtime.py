@@ -122,7 +122,7 @@ async def test_another_department_acts_in_the_users_context(
         app_session,
         tenant,
         marketing,
-        context={"originating_operator": "anna@acme.test"},
+        context={"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         access={"mode": "user"},
     )
     launch = await _launch(app_session, tenant, run_id)
@@ -174,7 +174,7 @@ SALES_VALUES = {"https://erp.acme.test", "acme", "sales-bot", "org-pw"}
 async def test_another_department_without_access_gets_nothing_of_the_setup(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant, _anna, marketing, _org = await _tenant_with_sales_setup(app_session)
+    tenant, anna, marketing, _org = await _tenant_with_sales_setup(app_session)
     await _second_org_login(app_session, tenant)
     async with app_session(tenant) as db:
         agent = m.Agent(tenant_id=tenant, department_id=marketing, name="Mia")
@@ -184,7 +184,7 @@ async def test_another_department_without_access_gets_nothing_of_the_setup(
             tenant_id=tenant,
             agent_id=agent.id,
             source="manual",
-            context={"originating_operator": "anna@acme.test"},
+            context={"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         db.add(run)
         await db.flush()

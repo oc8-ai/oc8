@@ -55,7 +55,7 @@ from tests.collab.test_flow_for_each_stage import _for_each, _idle
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, member
 from tests.events.polled import organisation
-from tests.factories import _make_agent
+from tests.factories import _make_agent, with_person_id
 from tests.triggers.test_finished_triggers import _agent_run as _ended_run
 from tests.triggers.test_finished_triggers import _flow_run as _ended_flow
 from tests.triggers.test_finished_triggers import _settle, _started, _trigger_row
@@ -111,7 +111,7 @@ async def _run(
             agent_id=agent.id,
             task_id=task.id,
             source=source,
-            context=context or {},
+            context=await with_person_id(db, agent.tenant_id, context or {}),
             coalesce_key=coalesce_key,
         )
         db.add(run)
@@ -815,7 +815,9 @@ async def _cause(app_session: AppSessionFactory, agent: m.Agent, cause: str) -> 
     ctx: dict[str, Any] = {"result": dict(_FORGED)}
     if cause == "person":
         bob = await member(app_session, agent.tenant_id, "bob")
-        await _ended_run(app_session, agent, originating_operator="bob", **ctx)
+        await _ended_run(
+            app_session, agent, originating_operator="bob", on_behalf_of=str(bob), **ctx
+        )
         return person(bob)
     if cause == "outside":
         key = f"{CONVERSATION_COALESCE_PREFIX}{uuid.uuid4()}:login:+49"

@@ -239,7 +239,7 @@ async def test_an_owned_login_polls_and_fires_a_run_for_its_owner(
     login_fields = owned.fake.calls[-1][0]
     assert login_fields["password"] == SECRET
     async with app_session(owned.tenant) as db:
-        assert (await whose_run(db, run)).person == owned.subject
+        assert (await whose_run(db, run)).member_id == owned.member_id
 
 
 async def test_an_unconfirmed_trigger_is_not_polled_and_keeps_its_cursor(

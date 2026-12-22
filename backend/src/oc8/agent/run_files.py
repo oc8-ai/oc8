@@ -50,17 +50,16 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from sqlalchemy import not_, or_, select
+from sqlalchemy import and_, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.copilot.privacy import oscar_run_members, others_oscar_run
+from oc8.copilot.privacy import others_oscar_run
 from oc8.db.session import tenant_session
 from oc8.runtime.person import (
-    SEVERAL_PEOPLE,
     autonomous_sql,
+    is_conversation_of_sql,
     run_columns,
-    run_person_sql,
     whose_run,
 )
 from oc8.storage import s3
@@ -242,8 +241,8 @@ class RunFiles:
         """The runs whose files this run may use: itself, and the agent's other
         runs that are the same person's -- or, for an autonomous run, the
         agent's other autonomous runs (Ruling 15). A run that is nobody's own
-        and not autonomous either (several people, an unreadable account) sees
-        its own files only."""
+        and not autonomous either (several people, a deleted chat, a sign-in
+        name without an id) sees its own files only."""
         run = (
             await db.execute(
                 select(m.AgentRun).where(
@@ -254,23 +253,12 @@ class RunFiles:
         if run is None or run.agent_id != self.agent_id:
             return None
         cols = run_columns()
-        conversation = await oscar_run_members(db, [run.id])
-        if run.id in conversation:
-            # Oscar's runs are a member's by id (`copilot.privacy`), never by
-            # a sign-in name somebody else may hold by now.
-            member = conversation[run.id]
-            if member is None:
-                return None
-            return select(m.AgentRun.id).where(
-                m.AgentRun.tenant_id == self.tenant_id,
-                m.AgentRun.agent_id == self.agent_id,
-                not_(others_oscar_run(member)),
-            )
         whose = await whose_run(db, run)
-        if whose.autonomous:
-            alike = autonomous_sql(cols)
-        elif whose.person and whose.person != SEVERAL_PEOPLE:
-            alike = run_person_sql(cols) == whose.person
+        if whose.member_id is not None:
+            alike = is_conversation_of_sql(cols, whose.member_id)
+        elif whose.autonomous:
+            # Of Oscar's, a run without a member shows nobody (`copilot.privacy`).
+            alike = and_(autonomous_sql(cols), not_(others_oscar_run(None)))
         else:
             return None
         return select(m.AgentRun.id).where(

@@ -61,7 +61,7 @@ async def _world(
             tenant_id=tenant,
             agent_id=agent.id,
             source="manual",
-            context={"originating_operator": "anna@acme.test"},
+            context={"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         db.add(run)
         await db.flush()

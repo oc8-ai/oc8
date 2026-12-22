@@ -40,7 +40,7 @@ async def may_watch_run(
         return False
     context = run.context or {}
     whose = await whose_run(db, run)
-    if whose.is_own(member.subject):
+    if whose.is_own(member.id):
         return True
     if whose.autonomous:
         # The agent's own run: on the Live timeline of whoever reaches the

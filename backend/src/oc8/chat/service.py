@@ -82,7 +82,7 @@ from oc8.realtime.emit import publish_chat_message_created, publish_chat_session
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_PERSON
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.storage.attachments import (
     attachment_text,
@@ -549,6 +549,9 @@ def _build_turn_context(
         # chat owner's). Grants nothing (`oc8.runtime.person`); only steering,
         # stopping and live watching ask for it.
         context[FOR_PERSON] = for_person
+    if originating_operator is not None or for_person is not None:
+        # The names above are for display; whose turn it is, is the chat's member.
+        context[FOR_MEMBER] = str(session.member_id)
     if operator_role is not None:
         context["operator_role"] = operator_role
     if chat_channel is not None and chat_channel_external_id is not None:

@@ -22,6 +22,7 @@ from oc8.agent.mcp_client import McpSession, McpToolError
 from oc8.agent.run_files import FILE_MARKER, FileReferenceError, RunFiles, bind_run_files
 from oc8.storage import s3
 from oc8.storage.attachments import store_attachment_bytes
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -337,7 +338,7 @@ async def _run(
             agent_id=agent.id,
             state="running",
             source=source,
-            context=dict(context or {}),
+            context=await with_person_id(db, tenant, dict(context or {}), mint=True),
         )
         db.add(run)
         await db.flush()

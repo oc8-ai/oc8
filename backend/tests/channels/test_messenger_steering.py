@@ -25,6 +25,7 @@ from oc8.channels.dispatch import (
 )
 from oc8.chat import service as chat_service
 from oc8.runtime.clarification import SECRET_REFUSAL
+from oc8.runtime.person import SEVERAL_PEOPLE
 from oc8.runtime.run_inputs import (
     MAX_INPUT_CHARS,
     MAX_PENDING_INPUTS,
@@ -179,14 +180,14 @@ async def test_abbrechen_stops_the_running_run(
 async def test_somebody_elses_running_run_is_not_steered(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """A run in her chat that is not hers (here: nobody's, as messenger turns
-    were before Ruling 58) is left alone; the message starts a turn."""
+    """A run in her chat that is not hers (here: several people's work) is left
+    alone; the message starts a turn."""
     tenant = uuid.uuid4()
     run_id = await messenger_turn(app_session, tenant)
     async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        run.context = {k: v for k, v in run.context.items() if k != "for_person"}
+        run.context = {**run.context, "for_person": SEVERAL_PEOPLE}
         await db.commit()
 
     await _say(app_session, tenant, FakeChannel(), "Noch eine Frage")

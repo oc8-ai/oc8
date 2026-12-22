@@ -53,7 +53,7 @@ from oc8.connections.tool_connection import (
     tool_connections,
     unconsolidated_connection,
 )
-from oc8.data_rights.asker import record_text_author, subject_asker
+from oc8.data_rights.asker import member_asker, record_text_author
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
 from oc8.realtime.emit import keep_off_the_feed, publish_agent_status, record_activity
@@ -78,7 +78,14 @@ from oc8.runtime.cancellation import (
 )
 from oc8.runtime.chat_turn import CHAT_TURN_KEY, wake_context
 from oc8.runtime.intake import publish_run
-from oc8.runtime.person import FOR_PERSON, SEVERAL_PEOPLE, person_behind
+from oc8.runtime.person import (
+    FOR_MEMBER,
+    FOR_PERSON,
+    SEVERAL_PEOPLE,
+    conversation_member_sql,
+    person_behind,
+    run_columns,
+)
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import ABANDONED_AFTER, heartbeat
 from oc8.runtime.registry import resolve_runtime, runtime_supports_rehearsal
@@ -588,6 +595,7 @@ async def wake_parent_for(
         acting=await _acting_person(db, run),
         trigger_id=context.get("trigger_id"),
         for_person=context.get(FOR_PERSON),
+        for_member=context.get(FOR_MEMBER),
         temporary_chat=is_temporary_run(context),
         chat_turn=context.get(CHAT_TURN_KEY),
         restricted=restricted,
@@ -1214,22 +1222,24 @@ async def _delegating_run_restricted(
 
 async def _person_of_task_runs(
     db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID
-) -> str | None:
-    """Whose work a task is: the person its runs name, or -- for a task from
-    before its root run carried one -- the live member in
-    `payload["requested_by_member_id"]`. Several different people give
-    `SEVERAL_PEOPLE`, never a guess; nobody gives `None`."""
-    people: set[str] = set()
+) -> dict[str, str]:
+    """Whose work a task is, as the context keys that say so: the person its
+    runs name, or -- for a task from before its root run carried one -- the live
+    member in `payload["requested_by_member_id"]`. People are told apart by
+    member id; a run that has only a name is one more person, whose id nobody
+    knows. Several different people give `SEVERAL_PEOPLE`, never a guess; nobody
+    gives no key."""
+    people: dict[uuid.UUID | str, str] = {}
     rows = await db.execute(
-        select(m.AgentRun.context)
+        select(m.AgentRun.context, conversation_member_sql(run_columns()))
         .where(m.AgentRun.tenant_id == tenant_id, m.AgentRun.task_id == task_id)
         .order_by(m.AgentRun.created_at.desc())
         .limit(50)
     )
-    for (ctx,) in rows:
+    for ctx, member in rows:
         person = person_behind(ctx)
         if person is not None:
-            people.add(person)
+            people.setdefault(member or person, person)
     task = await db.get(m.Task, task_id)
     raw = (task.payload or {}).get("requested_by_member_id") if task is not None else None
     if raw:
@@ -1248,10 +1258,15 @@ async def _person_of_task_runs(
                 )
             ).scalar_one_or_none()
             if subject:
-                people.add(subject)
-    if not people:
-        return None
-    return people.pop() if len(people) == 1 else SEVERAL_PEOPLE
+                people.setdefault(member_id, subject)
+    if len(people) > 1:
+        return {FOR_PERSON: SEVERAL_PEOPLE}
+    keys: dict[str, str] = {}
+    for who, name in people.items():
+        keys[FOR_PERSON] = name
+        if isinstance(who, uuid.UUID):
+            keys[FOR_MEMBER] = str(who)
+    return keys
 
 
 def _rehearses_a_suite(run: m.AgentRun) -> bool:
@@ -1360,6 +1375,7 @@ async def _maybe_wake_parent(
     acting: ActingPerson | None = None,
     trigger_id: str | None = None,
     for_person: str | None = None,
+    for_member: str | None = None,
     finished_run_id: uuid.UUID | None = None,
     temporary_chat: bool = False,
     chat_turn: dict[str, Any] | None = None,
@@ -1500,12 +1516,15 @@ async def _maybe_wake_parent(
     # Whose work this continues (Ruling 18): the finishing child's person, or
     # else the lead's own run's. Marks the wake-up as that person's run on the
     # Live timeline; grants nothing -- `originating_operator` is set only in
-    # the chat branch below, exactly as before.
-    person = person_behind(
-        {"originating_operator": originating_operator, FOR_PERSON: for_person}
-    ) or await _person_of_task_runs(db, tenant_id=tenant_id, task_id=parent.id)
+    # the chat branch below, exactly as before. The child's own id goes with
+    # its own name; a name without one stays nobody's.
+    person = person_behind({"originating_operator": originating_operator, FOR_PERSON: for_person})
     if person is not None:
         context[FOR_PERSON] = person
+        if for_member:
+            context[FOR_MEMBER] = for_member
+    else:
+        context.update(await _person_of_task_runs(db, tenant_id=tenant_id, task_id=parent.id))
     wake_source = "chat" if chat_session_id else "delegation"
     if chat_session_id:
         context["chat_session_id"] = chat_session_id
@@ -2389,7 +2408,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     bodies.append(row.body)
                     row.delivered = True
                     if run is not None:
-                        author = await subject_asker(db, tenant_id, row.author)
+                        author = await member_asker(db, tenant_id, row.author)
                         await record_text_author(db, run, author.member_id)
                 if rows:
                     await db.flush()
@@ -2547,6 +2566,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         acting=await _acting_person(db, run),
                         trigger_id=(run.context or {}).get("trigger_id"),
                         for_person=(run.context or {}).get(FOR_PERSON),
+                        for_member=(run.context or {}).get(FOR_MEMBER),
                         temporary_chat=is_temporary_run(run.context),
                         chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                         restricted=bool((run.context or {}).get("contains_restricted")),
@@ -2733,6 +2753,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                                 acting=await _acting_person(db, run),
                                 trigger_id=(run.context or {}).get("trigger_id"),
                                 for_person=(run.context or {}).get(FOR_PERSON),
+                                for_member=(run.context or {}).get(FOR_MEMBER),
                                 temporary_chat=is_temporary_run(run.context),
                                 chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                                 restricted=bool((run.context or {}).get("contains_restricted")),
@@ -2897,6 +2918,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             acting=await _acting_person(db, run),
                             trigger_id=(run.context or {}).get("trigger_id"),
                             for_person=(run.context or {}).get(FOR_PERSON),
+                            for_member=(run.context or {}).get(FOR_MEMBER),
                             temporary_chat=is_temporary_run(run.context),
                             chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                             restricted=bool((run.context or {}).get("contains_restricted"))

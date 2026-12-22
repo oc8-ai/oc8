@@ -17,7 +17,6 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.scope import scope_for_member
 from oc8.chat.reach import member_can_reach_agent
 from oc8.runtime import run_inputs
-from oc8.runtime.person import SEVERAL_PEOPLE
 from oc8.runtime.run_inputs import (
     MAX_INPUT_CHARS,
     MAX_PENDING_INPUTS,
@@ -32,6 +31,7 @@ from oc8.runtime.run_inputs import (
 )
 from tests.audit.helpers import flush_audit
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,7 +66,7 @@ async def _run(
         agent_id=agent.id,
         source="chat" if operator else "cron",
         state=state,
-        context=context,
+        context=await with_person_id(db, tenant, context),
     )
     db.add(run)
     await db.flush()
@@ -107,7 +107,11 @@ async def _person_run(
     db: AsyncSession, tenant: uuid.UUID, agent: m.Agent, *, source: str, context: dict[str, Any]
 ) -> m.AgentRun:
     run = m.AgentRun(
-        tenant_id=tenant, agent_id=agent.id, source=source, state="running", context=context
+        tenant_id=tenant,
+        agent_id=agent.id,
+        source=source,
+        state="running",
+        context=await with_person_id(db, tenant, context),
     )
     db.add(run)
     await db.flush()
@@ -331,7 +335,7 @@ async def test_the_sql_mirror_agrees_with_resolve_acting_person(
     that names nobody itself, outside a chat session, both must find the same
     member. A run of a found session names nobody more (its chat's rule)."""
     from oc8.connections.acting import resolve_acting_person
-    from oc8.runtime.person import whose_run
+    from oc8.runtime.person import Whose, whose_run
 
     tenant = uuid.uuid4()
     foreign_trigger, foreign_member = await _foreign_schedule(app_session)
@@ -406,15 +410,13 @@ async def test_the_sql_mirror_agrees_with_resolve_acting_person(
             {"on_behalf_of": str(gone.id)},
             {"on_behalf_of": str(uuid.uuid4()), "trigger_id": str(hers.id)},
             {"on_behalf_of": "", "trigger_id": str(hers.id)},
-            # A session that is not there: the search goes on, in both.
-            {"chat_session_id": str(uuid.uuid4()), "trigger_id": str(hers.id)},
+            # Told to act for nobody: not its schedule's creator's either.
+            {"acting_person_withheld": "no_acting_person", "trigger_id": str(hers.id)},
         ]
-        subjects = {alice.id: "alice", bob.id: "bob", gone.id: "gone"}
         for context in contexts:
             run = await _person_run(db, tenant, agent, source="cron", context=context)
             acting = (await resolve_acting_person(db, run)).member_id
-            expected = subjects[acting] if acting is not None else None
-            assert (await whose_run(db, run)).person == expected, context
+            assert (await whose_run(db, run)).member_id == acting, context
         in_chat = await _person_run(
             db,
             tenant,
@@ -426,9 +428,18 @@ async def test_the_sql_mirror_agrees_with_resolve_acting_person(
         # An id Python reads and the SQL does not: never nobody, never ours.
         for raw in ("not-a-uuid", hers.id.hex, "{" + str(hers.id) + "}"):
             odd = await _person_run(db, tenant, agent, source="cron", context={"trigger_id": raw})
-            assert (await whose_run(db, odd)).person == SEVERAL_PEOPLE, raw
-        whose = await whose_run(db, in_chat)
-        assert whose.person is None and not whose.autonomous
+            assert await whose_run(db, odd) == Whose(None, autonomous=False), raw
+        assert await whose_run(db, in_chat) == Whose(bob.id, autonomous=False)
+        # Whose it is and whose account it uses differ on purpose here: a deleted
+        # chat's run is nobody's, whatever schedule it also names.
+        deleted = await _person_run(
+            db,
+            tenant,
+            agent,
+            source="cron",
+            context={"chat_session_id": str(uuid.uuid4()), "trigger_id": str(hers.id)},
+        )
+        assert await whose_run(db, deleted) == Whose(None, autonomous=False)
 
 
 async def _seat(
@@ -737,11 +748,12 @@ async def test_a_trigger_id_python_reads_but_sql_does_not_fails_closed(
         assert await _may(db, run, alice, "org_admin") is False
 
 
-async def test_a_session_run_naming_someone_else_than_its_member_is_nobodys(
+async def test_a_session_run_naming_someone_else_is_still_its_members(
     app_session: AppSessionFactory,
 ) -> None:
     """An oversight reply: Bob posted into Alice's session, so the run names
-    him while the session is hers. Two people -- neither steers it."""
+    him while the session is hers. A chat's run is its member's, told by the
+    chat's id: she steers it, he does not. It acts for nobody either way."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, alice, bob = await _world(db, tenant)
@@ -756,7 +768,7 @@ async def test_a_session_run_naming_someone_else_than_its_member_is_nobodys(
             context={"chat_session_id": str(session.id), "originating_operator": "bob"},
         )
         assert await _may(db, reply, bob, "org_admin") is False
-        assert await _may(db, reply, alice, "org_admin") is False
+        assert await _may(db, reply, alice, "org_admin") is True
         hers = await _person_run(
             db,
             tenant,
