@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.capas.manifest import Manifest, SkillTemplateSpec, ToolPackConnection
 from oc8.connections.tool_connection import without_reserved
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
 from oc8.skills.schema import SkillDefinitionError, parse_definition
 from oc8.skills.shipped import artifact_hash, is_customized, record_shipped, sync_shipped_skill
 
@@ -345,6 +346,9 @@ async def _materialise_tool_pack(
     if spec is None:
         return
     shipped = await _earlier_launches(db, version)
+    custom = (
+        await db.scalar(select(m.Capa.origin).where(m.Capa.id == version.capa_id))
+    ) == "custom"
     for conn in spec.connections:
         # MANY, not one: the setup form creates a connection per department, so
         # the same plugin legitimately has several rows under one name. Reading
@@ -368,8 +372,13 @@ async def _materialise_tool_pack(
                     _refresh_declared_seams(
                         row, conn, shipped.get(conn.key, set()), plugin=manifest.name
                     )
+                    if custom and row.config.get(CUSTOM_CAPA_KEY) is not True:
+                        row.config = {**row.config, CUSTOM_CAPA_KEY: True}
             continue
-        db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
+        row = unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn)
+        if custom:
+            row.config = {**row.config, CUSTOM_CAPA_KEY: True}
+        db.add(row)
     await db.flush()
 
 

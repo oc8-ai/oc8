@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.capas.discovery import find_plugin
@@ -19,6 +20,8 @@ from oc8.capas.manifest import ToolPackConnection, parse_manifest
 from oc8.capas.materialise import unbound_connection
 from oc8.config import get_settings
 from oc8.data_rights.areas import call_areas, declared_areas, is_data_system, unplaced_hint
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import api, headers
 
 _REPO_CAPAS = Path(__file__).resolve().parents[3] / "capas"
 
@@ -645,6 +648,270 @@ def test_the_manifest_refuses_a_mismatched_rule(extra: dict[str, Any]) -> None:
         relation_fields={"a.b": ["name"]},
         sort_arguments=["fields"],
         refused_arguments={"search": ["context"]},
+    )
+    with pytest.raises(ValidationError):
+        ToolPackConnection(**{**base, **extra})
+
+
+async def _wizard_row(app_session: AppSessionFactory) -> m.McpConnection:
+    """A custom server as the wizard makes it: install with origin "custom",
+    then enable, which materialises the row. No folder on disk."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    manifest = {
+        "name": "billing_api",
+        "version": "1.0.0",
+        "type": "tool_pack",
+        "summary": "Billing.",
+        "tool_pack": {
+            "connections": [
+                {
+                    "key": "default",
+                    "name": "billing_api",
+                    "server_url": "https://billing.example.com",
+                    "transport": "manual_http",
+                    "config": {
+                        "http_tools": [
+                            {"name": "list_invoices", "method": "GET", "url_template": "/invoices"}
+                        ]
+                    },
+                }
+            ]
+        },
+    }
+    async with api() as c:
+        r = await c.post(
+            "/api/v1/capas",
+            json={"manifest": manifest, "origin": "custom", "trustLevel": "community"},
+            headers=admin,
+        )
+        assert r.status_code == 201, r.text
+        r = await c.post(
+            f"/api/v1/capas/{r.json()['pluginId']}/enable",
+            json={"grantedPermissions": []},
+            headers=admin,
+        )
+        assert r.status_code == 200, r.text
+    async with app_session(tenant) as db:
+        row: m.McpConnection = (await db.execute(select(m.McpConnection))).scalar_one()
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_custom_server_from_the_wizard_is_one_area(
+    app_session: AppSessionFactory,
+) -> None:
+    row = await _wizard_row(app_session)
+    assert row.config["_plugin_name"] == "billing_api"
+    assert call_areas(row, "list_invoices", {}) == frozenset({"all"})
+    assert declared_areas(row) == ["all"]
+    assert is_data_system(row)
+
+
+@pytest.mark.asyncio
+async def test_enabling_again_marks_a_row_made_before_the_mark(
+    app_session: AppSessionFactory,
+) -> None:
+    row = await _wizard_row(app_session)
+    tenant = row.tenant_id
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with app_session(tenant) as db:
+        stored = await db.get(m.McpConnection, row.id)
+        assert stored is not None
+        stored.config = {k: v for k, v in stored.config.items() if k != "_custom_capa"}
+        capa_id = (await db.execute(select(m.Capa.id))).scalar_one()
+    async with api() as c:
+        r = await c.post(
+            f"/api/v1/capas/{capa_id}/enable", json={"grantedPermissions": []}, headers=admin
+        )
+        assert r.status_code == 200, r.text
+    async with app_session(tenant) as db:
+        stored = await db.get(m.McpConnection, row.id)
+        assert stored is not None
+        assert declared_areas(stored) == ["all"]
+
+
+def test_the_custom_mark_cannot_open_a_mapped_system(odoo_conn: m.McpConnection) -> None:
+    odoo_conn.config = {**odoo_conn.config, "_custom_capa": True}
+    assert call_areas(odoo_conn, "search_records", {"model": "account.move"}) is None
+    assert declared_areas(odoo_conn) != ["all"]
+
+
+@pytest.mark.parametrize("mark", [None, "true", 1])
+def test_only_the_servers_own_mark_makes_a_capa_custom(mark: Any) -> None:
+    conn = _row({"_plugin_name": "gone", "_connection_key": "default", "_custom_capa": mark})
+    assert call_areas(conn, "anything", {}) is None
+    assert declared_areas(conn) == []
+
+
+def test_a_manifest_cannot_bring_the_custom_mark() -> None:
+    found = find_plugin("jira_mcp")
+    assert found is not None and found.manifest is not None
+    manifest = parse_manifest(found.manifest)
+    assert manifest.tool_pack is not None
+    conn = manifest.tool_pack.connections[0]
+    conn.config = {**conn.config, "_custom_capa": True}
+    row = unbound_connection(tenant_id=uuid.uuid4(), manifest=manifest, conn=conn)
+    assert "_custom_capa" not in row.config
+
+
+@pytest.mark.parametrize(
+    ("model", "values"),
+    [
+        ("sale.order", {"order_line": False}),
+        ("sale.order", {"order_line": None}),
+        ("account.move", {"invoice_line_ids": None}),
+        ("res.partner", {"child_ids": False}),
+        ("res.partner", {"category_id": False}),
+        ("res.partner", {"name": "x", "category_id": 3}),
+        ("project.task", {"user_ids": 4}),
+        ("helpdesk.ticket", {"tag_ids": ""}),
+    ],
+)
+def test_a_to_many_field_is_never_written(
+    odoo_conn: m.McpConnection, model: str, values: dict[str, Any]
+) -> None:
+    for tool in ("create_record", "update_record"):
+        assert call_areas(odoo_conn, tool, {"model": model, "values": values}) is None
+
+
+def test_a_many_to_one_can_still_be_emptied(odoo_conn: m.McpConnection) -> None:
+    call = {"model": "res.partner", "values": {"parent_id": False, "user_id": None}}
+    assert call_areas(odoo_conn, "update_record", call) == frozenset({"contacts"})
+
+
+def test_the_hint_says_to_many_fields_are_read_only(odoo_conn: m.McpConnection) -> None:
+    call = {"model": "sale.order", "values": {"order_line": False}}
+    hint = unplaced_hint(odoo_conn, "update_record", call)
+    assert hint is not None
+    assert "order_line can be read, not written" in hint
+
+
+def test_every_odoo_to_many_field_is_declared() -> None:
+    found = find_plugin("odoo_mcp")
+    assert found is not None and found.manifest is not None
+    pack = parse_manifest(found.manifest).tool_pack
+    assert pack is not None
+    conn = pack.connections[0]
+    undeclared = [
+        (entity, name)
+        for entity, names in conn.data_fields.items()
+        for name in names
+        # A contact's `category_id` is a many2many despite its name.
+        if (
+            name.endswith("_ids")
+            or name == "order_line"
+            or (entity, name) == ("res.partner", "category_id")
+        )
+        and name not in conn.to_many_fields.get(entity, [])
+    ]
+    assert undeclared == []
+
+
+@pytest.mark.parametrize(
+    "row_focus",
+    [{"entity_field": "subject"}, None],
+    ids=["tampered", "missing"],
+)
+def test_the_entity_is_read_as_the_manifest_says(
+    odoo_conn: m.McpConnection, row_focus: dict[str, str] | None
+) -> None:
+    config = {k: v for k, v in odoo_conn.config.items() if k != "focus_spec"}
+    if row_focus is not None:
+        config["focus_spec"] = row_focus
+    odoo_conn.config = config
+    call = {"model": "account.move", "subject": "res.partner", "record_id": 1, "body": "x"}
+    assert call_areas(odoo_conn, "delete_record", {"model": "account.move"}) == frozenset(
+        {"accounting"}
+    )
+    # `subject` is the message's subject, never the entity.
+    assert call_areas(odoo_conn, "post_message", call) == frozenset({"accounting"})
+
+
+_LEAD_COPIES = ["contact_name", "partner_name", "email_from", "phone", "city", "country_id"]
+_TICKET_COPIES = ["partner_name", "partner_email", "partner_phone"]
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "area"),
+    [("crm.lead", f, "sales") for f in _LEAD_COPIES]
+    + [("helpdesk.ticket", f, "support") for f in _TICKET_COPIES],
+)
+def test_copied_contact_details_need_contacts_too(
+    odoo_conn: m.McpConnection, model: str, field: str, area: str
+) -> None:
+    both = frozenset({area, "contacts"})
+    read = {"model": model, "fields": ["name", field]}
+    assert call_areas(odoo_conn, "search_records", read) == both
+    assert call_areas(odoo_conn, "get_record", {**read, "record_id": 1}) == both
+    filtered = {"model": model, "fields": ["name"], "domain": [[field, "!=", False]]}
+    assert call_areas(odoo_conn, "search_records", filtered) == both
+    grouped = {"model": model, "groupby": [field]}
+    assert call_areas(odoo_conn, "aggregate_records", grouped) == both
+    if field != "country_id":
+        ordered = {"model": model, "fields": ["name"], "order": f"{field} desc"}
+        assert call_areas(odoo_conn, "search_records", ordered) == both
+    written = {"model": model, "values": {field: False}}
+    assert call_areas(odoo_conn, "update_record", written) == both
+    assert call_areas(odoo_conn, "create_record", written) == both
+    plain = {"model": model, "fields": ["name"]}
+    assert call_areas(odoo_conn, "search_records", plain) == frozenset({area})
+
+
+@pytest.mark.parametrize(
+    "fields", [[""], [" "], ["&"], ["|", "!"], [["name", "=", 1]], ["name asc"], ["name, email"]]
+)
+def test_only_field_names_count_as_a_field_list(
+    odoo_conn: m.McpConnection, fields: list[Any]
+) -> None:
+    call = {"model": "res.partner", "fields": fields}
+    assert call_areas(odoo_conn, "search_records", call) is None
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"groupby": ["name desc"]},
+        {"groupby": ""},
+        {"groupby": ["&"]},
+        {"aggregates": ["id:count desc"]},
+        {"domain": ["name"]},
+        {"domain": "name"},
+        {"domain": ""},
+    ],
+)
+def test_each_argument_takes_only_its_own_syntax(
+    odoo_conn: m.McpConnection, arguments: dict[str, Any]
+) -> None:
+    call = {"model": "res.partner", **arguments}
+    assert call_areas(odoo_conn, "aggregate_records", call) is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"to_many_fields": {"a.b": ["name"]}},
+        {"filter_arguments": ["domain"]},
+        {"field_areas": {"a.b": {"other": "contacts"}}},
+        {"field_areas": {"c.d": {"name": "contacts"}}},
+        {"field_areas": {"a.b": {"name": "secret"}}},
+    ],
+)
+def test_the_manifest_refuses_a_mismatched_field_rule(extra: dict[str, Any]) -> None:
+    base: dict[str, Any] = {
+        "name": "x",
+        "server_url": "",
+        "scopes": {"read": ["search"]},
+        "path_arguments": ["fields"],
+        "data_areas": {"a.b": "sales"},
+        "data_fields": {"a.b": ["name", "owner_id"]},
+        "relation_fields": {"a.b": ["owner_id"]},
+    }
+    ToolPackConnection(
+        **base,
+        to_many_fields={"a.b": ["owner_id"]},
+        filter_arguments=["fields"],
+        field_areas={"a.b": {"name": "contacts"}},
     )
     with pytest.raises(ValidationError):
         ToolPackConnection(**{**base, **extra})

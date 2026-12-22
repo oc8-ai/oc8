@@ -102,6 +102,7 @@ from oc8.credentials.service import (
     missing_required,
     resolve_credential_field,
 )
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
 from oc8.departments.personal import PersonalDepartmentRefused
 from oc8.departments.personal_hire import (
     HireBinding,
@@ -1249,6 +1250,9 @@ async def _new_row(
     )
     base_config["_plugin_name"] = manifest.name
     base_config["_connection_key"] = setup.mcp.connection_key
+    # The server's own mark on the sibling row (never one from the manifest).
+    if template.get(CUSTOM_CAPA_KEY) is True:
+        base_config[CUSTOM_CAPA_KEY] = True
     # Same source as base_config, for the same reason: a further row is never
     # materialised by materialise.py, so a bare `list(setup.mcp.scopes)` (empty
     # for every tool pack in this repo) would leave it with no read/send

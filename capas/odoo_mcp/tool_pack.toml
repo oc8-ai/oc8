@@ -23,6 +23,7 @@ path_arguments = ["domain", "fields", "order", "groupby", "aggregates"]
 value_arguments = ["values"]
 field_list_arguments = { search_records = "fields", get_record = "fields" }
 sort_arguments = ["order"]
+filter_arguments = ["domain"]
 # Every other argument of the served tools (mcp-server-odoo 0.9.0): harmless
 # ones here, the rest in `refused_arguments` below. An argument in no list is
 # blocked, so check this when bumping the bridge.
@@ -428,6 +429,33 @@ ODOO_API_KEY = "password"
     "project_ids",
 ]
 
+# Of those, the ones to many records (x2many): read, never written. Even
+# `false` on one removes the related records.
+[connections.to_many_fields]
+"res.partner" = ["child_ids", "category_id"]
+"crm.lead" = ["tag_ids"]
+"sale.order" = ["order_line"]
+"account.move" = ["invoice_line_ids"]
+"helpdesk.ticket" = ["tag_ids"]
+"helpdesk.stage" = ["team_ids"]
+"project.project" = ["tag_ids"]
+"project.task" = ["user_ids", "tag_ids", "child_ids"]
+"project.task.type" = ["project_ids"]
+
+# Contact details Odoo copies from the contact onto a lead or ticket: naming one
+# needs the right on contacts as well.
+[connections.field_areas."crm.lead"]
+contact_name = "contacts"
+partner_name = "contacts"
+email_from = "contacts"
+phone = "contacts"
+city = "contacts"
+country_id = "contacts"
+[connections.field_areas."helpdesk.ticket"]
+partner_name = "contacts"
+partner_email = "contacts"
+partner_phone = "contacts"
+
 # A message must not carry attachments (any record's, by guessed id) or extra
 # recipients; `context` switches company, language and archived records.
 [connections.refused_arguments]
@@ -516,8 +544,8 @@ subtype = ["note"]
 #   integer id, e.g. 1 for New) instead of `stage_id.name` sidesteps this
 #   whole class of guess.
 [connections.config.tool_notes]
-search_records = "Field names vary per Odoo model -- if unsure, call list_models first rather than guessing. Known-wrong guesses on THIS install: helpdesk.ticket has no `sla_date` field -- use `create_date`, `write_date`, or `close_date` for ticket age/deadline ordering, `priority`/`stage_id`/`kanban_state` for triage, `user_id`/`team_id`/`partner_id` for who's involved. helpdesk.stage names here are the English defaults (New, In Progress, On Hold, Solved, Cancelled), never translated -- a `stage_id.name` filter for a translated guess (e.g. German \"Neu\") silently returns zero results instead of erroring. Prefer filtering `stage_id` by its integer id (1=New, 2=In Progress, 3=On Hold, 4=Solved, 5=Cancelled) over `stage_id.name` by a guessed string."
-aggregate_records = "Field names vary per Odoo model -- if unsure, call list_models first rather than guessing. Known-wrong guesses on THIS install: helpdesk.ticket has no `sla_date` field -- use `create_date`, `write_date`, or `close_date` for ticket age/deadline ordering, `priority`/`stage_id`/`kanban_state` for triage, `user_id`/`team_id`/`partner_id` for who's involved. helpdesk.stage names here are the English defaults (New, In Progress, On Hold, Solved, Cancelled), never translated -- a `stage_id.name` filter for a translated guess (e.g. German \"Neu\") silently returns zero results instead of erroring. Prefer filtering `stage_id` by its integer id (1=New, 2=In Progress, 3=On Hold, 4=Solved, 5=Cancelled) over `stage_id.name` by a guessed string."
+search_records = "Field names vary per Odoo model -- if unsure, call list_models first rather than guessing. Known-wrong guesses on THIS install: helpdesk.ticket has no `sla_date` field -- use `create_date`, `write_date`, or `close_date` for ticket age/deadline ordering, `priority`/`stage_id`/`kanban_state` for triage, `user_id`/`team_id`/`partner_id` for who's involved. helpdesk.stage names here are the English defaults (New, In Progress, On Hold, Solved, Cancelled), never translated -- a `stage_id.name` filter for a translated guess (e.g. German \"Neu\") silently returns zero results instead of erroring. Prefer filtering `stage_id` by its integer id (1=New, 2=In Progress, 3=On Hold, 4=Solved, 5=Cancelled) over `stage_id.name` by a guessed string. Filter on a linked record (a field ending in _id or _ids) by its id, never by name."
+aggregate_records = "Field names vary per Odoo model -- if unsure, call list_models first rather than guessing. Known-wrong guesses on THIS install: helpdesk.ticket has no `sla_date` field -- use `create_date`, `write_date`, or `close_date` for ticket age/deadline ordering, `priority`/`stage_id`/`kanban_state` for triage, `user_id`/`team_id`/`partner_id` for who's involved. helpdesk.stage names here are the English defaults (New, In Progress, On Hold, Solved, Cancelled), never translated -- a `stage_id.name` filter for a translated guess (e.g. German \"Neu\") silently returns zero results instead of erroring. Prefer filtering `stage_id` by its integer id (1=New, 2=In Progress, 3=On Hold, 4=Solved, 5=Cancelled) over `stage_id.name` by a guessed string. Filter on a linked record (a field ending in _id or _ids) by its id, never by name."
 
 [connections.config.env]
 ODOO_URL = "http://host.docker.internal:1000"

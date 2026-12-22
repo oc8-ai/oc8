@@ -778,6 +778,15 @@ class ToolPackConnection(BaseModel):
     #: Per mapped entity, the listed fields that point to another record. A
     #: filter compares them with ids only, and they cannot be sorted by.
     relation_fields: dict[str, list[str]] = {}
+    #: Of those, the ones to many records. Read, never written: any value,
+    #: `false` included, changes or removes the related records.
+    to_many_fields: dict[str, list[str]] = {}
+    #: Per mapped entity, listed fields that hold another area's data (contact
+    #: details copied onto a record): naming one needs that area too.
+    field_areas: dict[str, dict[str, Area]] = {}
+    #: Members of `path_arguments` that are filters. Only they take conditions
+    #: and filter operators.
+    filter_arguments: list[str] = []
     #: Members of `path_arguments` that order the result.
     sort_arguments: list[str] = []
     #: Per tool, arguments that make a call unplaceable unless empty.
@@ -826,18 +835,23 @@ class ToolPackConnection(BaseModel):
         )
         if bad:
             raise ValueError(f"connection '{self.key}' data_fields are not field names: {bad}")
-        unknown = sorted(
-            f"{entity}.{name}"
-            for entity, names in self.relation_fields.items()
-            for name in names
-            if name not in self.data_fields.get(entity, ())
-        )
-        if unknown:
-            raise ValueError(
-                f"connection '{self.key}' relation_fields not in data_fields: {unknown}"
+        for label, fields, within in (
+            ("relation_fields", self.relation_fields, self.data_fields),
+            ("to_many_fields", self.to_many_fields, self.relation_fields),
+            ("field_areas", self.field_areas, self.data_fields),
+        ):
+            unknown = sorted(
+                f"{entity}.{name}"
+                for entity, names in fields.items()
+                for name in names
+                if name not in within.get(entity, ())
             )
-        if set(self.sort_arguments) - set(self.path_arguments):
-            raise ValueError(f"connection '{self.key}' sort_arguments must be path_arguments")
+            if unknown:
+                raise ValueError(f"connection '{self.key}' {label} of unlisted fields: {unknown}")
+        if set(self.sort_arguments + self.filter_arguments) - set(self.path_arguments):
+            raise ValueError(
+                f"connection '{self.key}' sort and filter arguments must be path_arguments"
+            )
         if unserved := sorted(set(self.refused_arguments) - self.served_tools):
             raise ValueError(
                 f"connection '{self.key}' refused_arguments for tools it does not serve: {unserved}"
