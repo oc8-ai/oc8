@@ -25,7 +25,7 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.owned import ATTACHMENT, ONLY_POINTS, OWNED, OWNER_NAMES, Owned, looks_owned
+from mcp_bridge.owned import ATTACHMENT, ONLY_POINTS, OWNED, OWNER_NAMES, UNTOLD, Owned, looks_owned
 from mcp_bridge.properties import is_known_form, is_link, linked_model
 from mcp_bridge.tasks import together
 
@@ -40,7 +40,8 @@ MAX_CHAIN = 10
 #: The same words whether or not anything was left out, so they do not tell.
 LEFT_OUT = (
     "Rows of models this connection may not read, and rows attached to messages or files, are left "
-    "out here. Use list_record_attachments for the files of a record."
+    "out here, so a page can have fewer records than its limit. Use list_record_attachments for "
+    "the files of a record."
 )
 
 
@@ -51,7 +52,44 @@ async def owned_by(backend: Backend, model: str) -> Owned | None:
         return OWNED[model]
     if model in ONLY_POINTS:
         return None
-    return looks_owned(await definitions(backend, model))
+    return await _owned_by_its_fields(backend, model, frozenset())
+
+
+async def _owned_by_its_fields(
+    backend: Backend, model: str, before: frozenset[str]
+) -> Owned | None:
+    """`before` are the models we come from; a tree of records links to itself."""
+    known = await definitions(backend, model)
+    found = looks_owned(known)
+    if found and found.link:
+        return found
+    before |= {model}
+    for name in OWNER_NAMES:
+        path = related_path(known.get(name, {}))
+        if len(path) > 1 and await _is_untold(backend, known, path, before, bool(found)):
+            return UNTOLD
+    return found
+
+
+async def _is_untold(
+    backend: Backend, known: Definitions, path: list[str], before: frozenset[str], has_id: bool
+) -> bool:
+    """Whether the name of an owner, taken over along `path`, comes from a row
+    of an owned model, which no check would look at. A path that cannot be
+    followed counts as one, unless the row has the id of the owner as well."""
+    for link in path[:-1]:
+        relation = str(known.get(link, {}).get("relation") or "")
+        if relation == IR_MODEL:
+            return False  # a setting about a model
+        if relation in OWNED:
+            return True
+        if not relation or not await _is_readable(backend, relation):
+            return not has_id
+        if relation not in before and relation not in ONLY_POINTS:
+            if await _owned_by_its_fields(backend, relation, before):
+                return True
+        known = await definitions(backend, relation)
+    return False
 
 
 # ---- searching ---------------------------------------------------------------
@@ -83,8 +121,9 @@ async def owner_limits(
 
     Nor can it tell whether a row names itself, as documents do, or another
     row of its model. Both pass, and `open_rows` drops from a page what belongs
-    to a closed model in the end. So a count or a grouping can include such a
-    row; that takes a document made the file of another document."""
+    to a closed model in the end. A total or a grouping still counts such a
+    row, so a grouping must not show content then: see
+    `reads._check_shows_no_content`."""
     owned = await owned_by(backend, model)
     if owned is None:
         return None
@@ -187,27 +226,20 @@ async def _grouped(
 
 async def open_rows(backend: Backend, model: str, ids: list[int]) -> list[int]:
     """Those of `ids` that `check_rows` lets through. That is nearly always all
-    of them, so they are only looked at one by one when it is not."""
-
-    async def is_open(row_id: int) -> bool:
-        try:
-            await check_rows(backend, model, [row_id])
-        except OdooLoginRefused:
-            raise
-        except OdooAccessDenied:
-            return False
-        return True
-
-    if len(ids) > 1:
-        try:
-            await check_rows(backend, model, ids)
-            return ids
-        except OdooLoginRefused:
-            raise
-        except OdooAccessDenied:
-            pass
-    answers = await together(is_open(row_id) for row_id in ids)
-    return [row_id for row_id, answer in zip(ids, answers, strict=True) if answer]
+    of them, so they are checked at once, and in halves when one is refused."""
+    try:
+        await check_rows(backend, model, ids)
+        return ids
+    except OdooLoginRefused:
+        raise
+    except OdooAccessDenied:
+        if len(ids) == 1:
+            return []
+    middle = len(ids) // 2
+    halves = await together(
+        open_rows(backend, model, half) for half in (ids[:middle], ids[middle:])
+    )
+    return [row_id for half in halves for row_id in half]
 
 
 # ---- rows named by their id --------------------------------------------------
@@ -363,6 +395,8 @@ async def given_owner(
     means the same here and in Odoo. Raises for any other form, and for an
     owner whose records may not be changed. A row created in a one2many of
     `parent` gets its field `inverse` from Odoo."""
+    if owned is UNTOLD:
+        raise _cannot_be_told(model)
     known = await definitions(backend, model)
     names = [name for name, _ in owned.owners]
     given: dict[str, Any] = {}
@@ -514,6 +548,8 @@ async def open_models(backend: Backend, values: Iterable[Any]) -> frozenset[str]
 async def _known_owner_fields(backend: Backend, model: str, owned: Owned) -> list[str]:
     """The fields that say whose a row is. Raises when this login cannot see
     one that is needed."""
+    if owned is UNTOLD:
+        raise _cannot_be_told(model)
     known = await definitions(backend, model)
     needed = [name for name, _ in owned.owners] or [str(owned.link)]
     needed += [_FIELD] if model == ATTACHMENT else []
@@ -523,12 +559,30 @@ async def _known_owner_fields(backend: Backend, model: str, owned: Owned) -> lis
             f"its field {missing[0]} it cannot be told to which"
         )
     names = [*needed, *(id_name for _, id_name in owned.owners), _FIELD]
-    # A row that takes all of this from the link needs no second look there.
-    taken = [name for pair in owned.owners for name in pair]
-    taken += [_FIELD] if owned.behind == ATTACHMENT else []
-    if owned.link and not all(related_path(known.get(n, {}))[0] == owned.link for n in taken):
+    if owned.link and not _shows_all_behind(owned, known):
         names.append(owned.link)
     return [name for name in dict.fromkeys(names) if name in known]
+
+
+def _shows_all_behind(owned: Owned, known: Definitions) -> bool:
+    """Whether a row has all that says whose the row behind it is, so that it
+    needs no second look there. Never when that one follows a link itself."""
+
+    def taken(names: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(".".join(related_path(known.get(name, {}))) for name in names)
+
+    there = OWNED[owned.behind]
+    needed = {tuple(f"{owned.link}.{name}" for name in pair) for pair in there.owners}
+    if owned.behind == ATTACHMENT and taken((_FIELD,)) != (f"{owned.link}.{_FIELD}",):
+        return False
+    return not there.link and needed <= {taken(pair) for pair in owned.owners}
+
+
+def _cannot_be_told(model: str) -> OdooAccessDenied:
+    return OdooAccessDenied(
+        f"Access denied: rows of '{model}' belong to records of other models, and from its fields "
+        "it cannot be told to which"
+    )
 
 
 async def _is_readable(backend: Backend, model: str) -> bool:

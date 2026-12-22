@@ -93,8 +93,12 @@ ONLY_POINTS = frozenset(
     {
         "calendar.event",
         "ir.actions.act_window",
+        "ir.cron",
         "ir.model.data",
+        "mail.activity.plan.template",
         "res.users.settings.embedded.action",
+        "website.controller.page",
+        "website.page",
     }
 )
 
@@ -104,11 +108,17 @@ ONLY_POINTS = frozenset(
 OWNER_NAMES = ("res_model", "model", "res_model_name", "model_model", "model_name")
 
 
+#: Of a model whose rows belong to others, but its fields do not tell to which.
+#: Nothing can be read or changed there.
+UNTOLD = Owned()
+
+
 def looks_owned(known: Mapping[str, Mapping[str, Any]]) -> Owned | None:
     """The same for a model that is not in the table, by its fields: a text of
     `OWNER_NAMES` next to a number `res_id`, or one that is taken over from an
     owned model through a link. Both have to be stored or related: a computed
-    one cannot be searched."""
+    one cannot be searched. A name taken over from further away is for
+    `owners.owned_by` to follow."""
 
     def is_there(name: str, *kinds: str) -> bool:
         entry = known.get(name, {})

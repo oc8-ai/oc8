@@ -76,7 +76,7 @@ def withheld_note(places: Collection[str]) -> str | None:
         return None
     return (
         f"The names of linked records in {', '.join(places)} were withheld, because their model "
-        "is not open for reading; only the ids are given."
+        "is not open for reading or can hold rows of other models; only the ids are given."
     )
 
 

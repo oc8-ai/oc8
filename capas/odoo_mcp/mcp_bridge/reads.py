@@ -30,6 +30,7 @@ from mcp_bridge.fields import (
     Rows,
     Selection,
     as_definitions,
+    definitions,
     odoo_time,
     plain,
     readable_fields,
@@ -40,7 +41,7 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.owners import LEFT_OUT, check_rows, open_models, open_rows, owner_limits
+from mcp_bridge.owners import LEFT_OUT, check_rows, is_open, open_models, open_rows, owner_limits
 from mcp_bridge.paths import check_query, closed_groupings, parse_domain
 from mcp_bridge.properties import (
     PROPERTY_TYPES,
@@ -60,6 +61,8 @@ MAX_SUMMARY = 20
 #: `get_fields` without names leaves some out of a model with more than this.
 MANY_FIELDS = 100
 MAX_SELECTION = 20
+_KEYS_WITHOUT_CONTENT = frozenset({"date", "datetime", "boolean", "selection", "many2one"})
+_METHODS_WITHOUT_CONTENT = frozenset({"count", "count_distinct", "sum", "avg"})
 #: Asking what may be done with a model takes one request each.
 OPERATIONS_AT_ONCE = 6
 OPERATIONS_SECONDS = 30.0
@@ -104,19 +107,19 @@ async def search_records(
         limits = await owner_limits(backend, model, conditions, with_context)
         conditions = conditions + (limits.condition if limits else [])
 
-    async def page() -> tuple[list[int], _Found, int]:
+    async def page() -> tuple[list[int], _Found]:
         paging = {"offset": offset, "limit": size, **({"order": order} if order else {})}
         found = _ids(await _ask(backend, model, "search", [conditions], paging | with_context))
         if not found:
-            return [], _Found({}), 0
+            return [], _Found({})
         reading = _read(backend, model, found, selection, defs, with_context)
         if not limits or not limits.check_found:
-            return found, await reading, 0
+            return found, await reading
         rows, shown = await together([reading, open_rows(backend, model, found)])
-        return shown, rows, len(found) - len(shown)
+        return shown, rows
 
     # The page reads as soon as it knows its ids; it does not wait for the count.
-    (ids, found, closed), total = await together(
+    (ids, found), total = await together(
         [page(), _ask(backend, model, "search_count", [conditions], with_context)]
     )
     if not isinstance(total, int) or isinstance(total, bool):
@@ -129,11 +132,6 @@ async def search_records(
         if record_id in found.rows
     ]
     notes = [selection.withheld_note, unnamed, found.note, LEFT_OUT if limits else None]
-    if closed:
-        notes.append(
-            f"{closed} record(s) of this page were left out, because they belong to records this "
-            "connection may not read."
-        )
     if wanted > size and total > offset + size:
         notes.append(
             f"limit was cut to {size}, the most per call, and {total} records match. "
@@ -214,6 +212,8 @@ async def aggregate_records(
     closed = await closed_groupings(backend, model, groupby)
     limits = await owner_limits(backend, model, conditions, with_context)
     conditions = conditions + (limits.condition if limits else [])
+    if limits and limits.check_found:
+        closed += await _check_shows_no_content(backend, model, groupby, aggregates, order)
     groups = await read_groups(
         backend,
         model,
@@ -244,6 +244,44 @@ async def aggregate_records(
         # Not part of the recorded result, so only there when it is needed.
         **({"note": note} if note else {}),
     }
+
+
+async def _check_shows_no_content(
+    backend: Backend, model: str, groupby: list[str], aggregates: list[str], order: str | None
+) -> list[str]:
+    """For groups that may include rows of a closed model (see `owner_limits`):
+    raise unless each group tells only how many there are, sums, averages and
+    a few kinds of keys. Returns the keys that are links to owned models; their
+    names, such as a folder's, were not looked at either."""
+    links = []
+    for spec in groupby:
+        at, path = model, spec.partition(":")[0].split(".")
+        for name in path[:-1]:
+            relation = (await definitions(backend, at)).get(name, {}).get("relation")
+            if not relation:  # a property
+                raise _shows_content(model, spec)
+            at = str(relation)
+        definition = (await definitions(backend, at)).get(path[-1], {})
+        if definition.get("type") not in _KEYS_WITHOUT_CONTENT:
+            raise _shows_content(model, spec)
+        if definition["type"] == "many2one" and not await is_open(
+            backend, str(definition.get("relation"))
+        ):
+            links.append(spec)
+    # The order of the groups tells about content as well.
+    ordered = [term.split()[0] for term in (order or "").split(",") if term.strip()]
+    for spec in [*aggregates, *(term for term in ordered if term not in groupby)]:
+        if spec != COUNT and spec.partition(":")[2] not in _METHODS_WITHOUT_CONTENT:
+            raise _shows_content(model, spec)
+    return links
+
+
+def _shows_content(model: str, spec: str) -> OdooRefused:
+    return OdooRefused(
+        f"{spec!r} could show content of {model} rows that this connection may not read. Possible "
+        "here are the aggregates __count, count, count_distinct, sum and avg, and groups by date, "
+        "boolean, selection or many2one fields. Use search_records for anything else"
+    )
 
 
 async def list_models(backend: Backend) -> dict[str, Any]:
