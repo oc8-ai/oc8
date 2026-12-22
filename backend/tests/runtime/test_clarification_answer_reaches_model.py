@@ -94,7 +94,9 @@ async def _ask_answer_resume(
     async with app_session(tenant) as db:
         parked = await db.get(m.AgentRun, run_id)
         assert parked is not None and parked.state == RunState.WAITING_FOR_INPUT.value
-        await resolve_clarification(db, run=parked, answer=answer, answers=answers)
+        await resolve_clarification(
+            db, run=parked, answer=answer, answers=answers, answered_by=None
+        )
     await execute_run(msg)
     return router
 

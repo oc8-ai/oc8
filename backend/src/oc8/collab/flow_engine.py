@@ -533,8 +533,8 @@ async def _go_back(
     handoff and are ignored. The rule stage's history entry keeps the reason
     that sent the run back and where it came from (`reason_source`:
     `approval` or `error`), so a reader can be shown it per round. When a
-    person wrote the reason (`by_person`), the rule keeps the decider as `by`
-    and the flow answers to them from here on (`asker_after_words`).
+    person wrote the reason (`by_person`, the member `decided_by`), the flow
+    answers to them from here on (`asker_after_words`).
 
     `back_to` may be skipped in the new round (its condition no longer
     holds), and with it every stage downstream. Then nothing re-ran: the
@@ -567,7 +567,6 @@ async def _go_back(
         "round": next_round,
         "reason": (reason or "")[:REPEAT_REASON_CHARS],
         "from": stage.id,
-        **({"by": str(decided_by) if decided_by is not None else None} if by_person else {}),
     }
     if by_person:
         before = await flow_run_asker(db, run)

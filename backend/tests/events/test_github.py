@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 
+from oc8.data_rights.asker import OUTSIDE
 from oc8.events.github import parse_github_event, verify_github_signature
 from oc8.events.types import InboundEvent
 
@@ -26,7 +27,10 @@ def test_bad_or_missing_signature_rejected() -> None:
 def test_parse_event_type() -> None:
     ev = parse_github_event({"X-GitHub-Event": "issues"}, {"action": "opened", "n": 1})
     assert ev == InboundEvent(
-        source="github", type="github.issues.opened", payload={"action": "opened", "n": 1}
+        source="github",
+        type="github.issues.opened",
+        payload={"action": "opened", "n": 1},
+        cause=OUTSIDE,
     )
 
 

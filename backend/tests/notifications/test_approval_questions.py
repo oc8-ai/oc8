@@ -674,7 +674,7 @@ async def test_answering_a_question_marks_its_bell_rows_read(
     async with app_session(w.tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        await resolve_clarification(db, run=run, answer="Liste A")
+        await resolve_clarification(db, run=run, answer="Liste A", answered_by=None)
     rows = await _rows(app_session, w, "clarification.created")
     assert rows and all(r.read_at is not None for r in rows)
 

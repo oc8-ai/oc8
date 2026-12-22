@@ -135,7 +135,7 @@ async def resolve_clarification(
     run: AgentRun,
     answer: str,
     answers: Mapping[str, Any] | None = None,
-    answered_by: uuid.UUID | None = None,
+    answered_by: uuid.UUID | None,
 ) -> Answer | None:
     """Answer the run's open clarification(s), fold Q&A into `run.context`, and
     re-queue the run so the worker resumes it with the answer visible.
@@ -146,8 +146,8 @@ async def resolve_clarification(
     the readable answer AND the structure as JSON on the last line, so every
     model can use it. Returns the validated answers (None for a plain question).
 
-    `answered_by` is the member who answered; left out, nobody can name them,
-    and automatic work goes on with no data rights (`data_rights.asker`).
+    `answered_by` is the member who answered; None: nobody can name them, and
+    automatic work goes on with no data rights (`data_rights.asker`).
 
     Raises `QuestionError` (does not fit) or `AnswerRefused` (the secret gate)
     BEFORE changing anything.

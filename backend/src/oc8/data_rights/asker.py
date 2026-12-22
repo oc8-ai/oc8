@@ -32,8 +32,8 @@ from oc8.runtime.run_context import append_text_author
 #: tell. Written by core only (`asker_stamp`); `intake.enqueue_run` drops it
 #: from every run whose source is not in `STAMPED_SOURCES`.
 ASKER_KEY: Final = "asker"
-#: The stamp of an `event` run is written only when its event is not certainly
-#: a technical one (`events.sources.event_asker`).
+#: An `event` run always carries it, `automatic` included
+#: (`triggers.scheduler.fire_trigger`): one without is `unidentified`.
 STAMPED_SOURCES: Final = frozenset({"handoff", "decision", "event", FLOW_SOURCE, BATCH_SOURCE})
 #: The context key naming who wrote free text into a run after it started: a
 #: list of member ids, null for one nobody can name. Written by core only
@@ -43,6 +43,8 @@ TEXT_AUTHORS_KEY: Final = "__text_authors"
 #: Runs another run or a handoff started. What they carry (`trigger_id`,
 #: `on_behalf_of`) is a copy, which says whose account applies, not who asked.
 _CONTINUED_SOURCES: Final = frozenset({"delegation", "decision", "handoff"})
+#: Trigger kinds that nobody but the trigger itself can be behind.
+_AUTOMATIC_SOURCES: Final = frozenset({"cron", "webhook"})
 
 
 @dataclass(frozen=True)
@@ -155,9 +157,10 @@ async def _cause(db: AsyncSession, run: m.AgentRun) -> Asker:
     if run.source in _CONTINUED_SOURCES:
         return UNIDENTIFIED
     if present(ctx.get("trigger_id")):
-        # A triggered flow's run says what caused the flow; one without that
-        # stamp is from before it existed.
-        return UNIDENTIFIED if run.source in (FLOW_SOURCE, BATCH_SOURCE) else AUTOMATIC
+        # A schedule and a webhook have no other cause. Any other run with a
+        # trigger says what caused it in its stamp; without one it is from
+        # before the stamp existed, or a path forgot it: doubt.
+        return AUTOMATIC if run.source in _AUTOMATIC_SOURCES else UNIDENTIFIED
     if present(ctx.get("originating_operator")):
         # Deferred: the rehearsal module loads the agent package.
         from oc8.agent.rehearsal import withholds_personal_accounts

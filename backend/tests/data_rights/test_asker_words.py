@@ -23,6 +23,7 @@ from oc8.collab.flow_spec import parse_flow_spec
 from oc8.collab.intake import route_to_team_lead
 from oc8.config import get_settings
 from oc8.data_rights.asker import (
+    ASKER_KEY,
     AUTOMATIC,
     OUTSIDE,
     UNIDENTIFIED,
@@ -30,10 +31,12 @@ from oc8.data_rights.asker import (
     asker_stamp,
     flow_run_asker,
 )
+from oc8.events.github import parse_github_event
 from oc8.events.sources import PolledEvent
 from oc8.runtime.approval_resume import resolve_tool_approval
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.states import RunState
+from oc8.triggers.handler import handle_inbound_event
 from oc8.triggers.scheduler import fire_trigger
 from tests.api.test_internal_agent import _agent_token, _as_stream
 from tests.batches.test_driver import _end, _runs
@@ -67,6 +70,7 @@ from tests.data_rights.test_asker import (
     _wake,
     person,
 )
+from tests.events.polled import organisation
 from tests.factories import _make_agent
 from tests.triggers.test_flow_trigger_firing import _flow_trigger
 
@@ -471,7 +475,7 @@ async def test_a_repeated_round_runs_a_deciders_words_under_their_rights_at_most
         app_session, run, "rejected", ids[decider] if decider else None, reason
     )
     rule = run.context["__repeat"]["finance"]
-    assert rule.get("by") == (str(ids[decider]) if decider and reason.strip() else None)
+    assert set(rule) == {"round", "reason", "from"}
 
     assert await _ask(app_session, await _stage_run(app_session, run, "draft")) == want
     run = await _finish(app_session, run, "draft", {"amount": 2})
@@ -586,6 +590,19 @@ async def test_a_stamp_smuggled_into_a_hand_started_flow_widens_nothing(
 # ------------------------------------------------- events that deliver messages
 
 
+async def _event_trigger(app_session: AppSessionFactory, target: str) -> m.Trigger:
+    if target == "flow":
+        return await _flow_trigger(app_session, "event")
+    agent = await _make_agent(app_session, status="idle")
+    await organisation(app_session, agent.tenant_id)
+    anna = await member(app_session, agent.tenant_id, "anna")
+    trigger_id = await _trigger(app_session, agent, anna, "event")
+    async with app_session(agent.tenant_id) as db:
+        found = await db.get(m.Trigger, uuid.UUID(trigger_id))
+        assert found is not None
+        return found
+
+
 @pytest.mark.parametrize("target", ["agent", "flow"])
 @pytest.mark.parametrize(
     ("declaration", "expected"),
@@ -604,16 +621,7 @@ async def test_a_persons_message_is_outside_and_a_record_change_automatic(
     declaration: dict[str, Any] | None,
     expected: Asker,
 ) -> None:
-    if target == "flow":
-        trigger = await _flow_trigger(app_session, "event")
-    else:
-        agent = await _make_agent(app_session, status="idle")
-        anna = await member(app_session, agent.tenant_id, "anna")
-        trigger_id = await _trigger(app_session, agent, anna, "event")
-        async with app_session(agent.tenant_id) as db:
-            found = await db.get(m.Trigger, uuid.UUID(trigger_id))
-            assert found is not None
-            trigger = found
+    trigger = await _event_trigger(app_session, target)
     if declaration is not None:
         await _declares(app_session, trigger, **declaration)
     async with app_session(trigger.tenant_id) as db:
@@ -629,8 +637,83 @@ async def test_a_persons_message_is_outside_and_a_record_change_automatic(
     (run,) = await _runs(app_session, trigger.tenant_id, "flow" if target == "flow" else "event")
     assert await _ask(app_session, run) == expected
     if target == "agent":
+        assert run.context[ASKER_KEY] == asker_stamp(expected)[ASKER_KEY]
         # Batching and replies go by this key, and stay as they were.
         assert run.coalesce_key == f"trigger:{trigger.id}"
+
+
+async def test_a_run_parked_before_the_upgrade_is_nobodys(
+    app_session: AppSessionFactory,
+) -> None:
+    """A mail started it before event runs carried a stamp. Approved without a
+    word after the upgrade, it and what it starts are not `automatic`."""
+    agent = await _make_agent(app_session, status="idle")
+    await member(app_session, agent.tenant_id, "bob")
+    worker = await _colleague(app_session, agent)
+    run = await _run(app_session, agent, "event", {"task": "t", "trigger_id": str(uuid.uuid4())})
+    await _transition(app_session, run, RunState.RUNNING, RunState.WAITING_FOR_APPROVAL)
+    await _reject(app_session, run, "bob", "", decision="approve")
+    assert await _ask(app_session, run) == UNIDENTIFIED
+    assert await _ask(app_session, await _delegate(app_session, run, worker)) == UNIDENTIFIED
+
+
+_PUSHED = [
+    ("issues", "opened", OUTSIDE),
+    ("issue_comment", "created", OUTSIDE),
+    ("pull_request_review", "submitted", OUTSIDE),
+    ("pull_request_review_comment", "created", OUTSIDE),
+    ("discussion", "created", OUTSIDE),
+    ("discussion_comment", "created", OUTSIDE),
+    ("push", "", AUTOMATIC),
+    ("pull_request", "closed", AUTOMATIC),
+    ("pull_request", "synchronize", AUTOMATIC),
+    ("release", "published", AUTOMATIC),
+    ("check_run", "completed", AUTOMATIC),
+    ("workflow_run", "completed", AUTOMATIC),
+    ("status", "", AUTOMATIC),
+    # Not known, or a person's text it is not certain about.
+    ("issues", "labeled", UNIDENTIFIED),
+    ("pull_request", "opened", UNIDENTIFIED),
+    ("gollum", "", UNIDENTIFIED),
+]
+
+
+@pytest.mark.parametrize("target", ["agent", "flow"])
+@pytest.mark.parametrize(("name", "action", "expected"), _PUSHED)
+async def test_a_pushed_event_says_whether_somebody_wrote_it(
+    app_session: AppSessionFactory, target: str, name: str, action: str, expected: Asker
+) -> None:
+    event = parse_github_event({"X-GitHub-Event": name}, {"action": action} if action else {})
+    trigger = await _event_trigger(app_session, target)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        row.event_source, row.event_type = event.source, event.type
+    try:
+        await handle_inbound_event(event)
+        await _idle()
+    finally:
+        # The handler looks through every organisation's triggers.
+        async with app_session(trigger.tenant_id) as db:
+            row = await db.get(m.Trigger, trigger.id)
+            assert row is not None
+            row.enabled = False
+    (run,) = await _runs(app_session, trigger.tenant_id, "flow" if target == "flow" else "event")
+    assert await _ask(app_session, run) == expected
+
+
+@pytest.mark.parametrize("target", ["agent", "flow"])
+async def test_an_event_fired_without_saying_what_it_was_is_nobodys(
+    app_session: AppSessionFactory, target: str
+) -> None:
+    trigger = await _event_trigger(app_session, target)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        assert await fire_trigger(db, row, tenant_id=trigger.tenant_id, idempotency_key="k")
+    await _idle()
+    (run,) = await _runs(app_session, trigger.tenant_id, "flow" if target == "flow" else "event")
+    assert await _ask(app_session, run) == UNIDENTIFIED
 
 
 async def test_the_capa_on_disk_declares_for_an_older_installed_one(

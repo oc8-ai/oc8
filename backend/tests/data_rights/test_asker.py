@@ -30,7 +30,14 @@ from oc8.collab.handoff import creator_id
 from oc8.collab.intake import route_to_team_lead, start_parked_handoffs
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
 from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX, ConversationRef
-from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker, resolve_asker
+from oc8.data_rights.asker import (
+    AUTOMATIC,
+    OUTSIDE,
+    UNIDENTIFIED,
+    Asker,
+    asker_stamp,
+    resolve_asker,
+)
 from oc8.events.sources import PolledEvent
 from oc8.runtime.approval_resume import resolve_tool_approval
 from oc8.runtime.executor import _act_as_rehearsing_member, wake_parent_for
@@ -413,8 +420,23 @@ async def test_a_triggered_run_is_automatic_even_with_a_creator(
     ctx = {
         "trigger_id": await _trigger(app_session, agent, anna, source),
         "on_behalf_of": str(anna),
+        # Only an event run needs to say it: a schedule or a webhook has no
+        # other cause.
+        **(asker_stamp(AUTOMATIC) if source == "event" else {}),
     }
     assert await _ask(app_session, await _run(app_session, agent, source, ctx)) == AUTOMATIC
+
+
+@pytest.mark.parametrize("source", ["event", "manual", "rehearsal", "flow", "batch"])
+async def test_a_trigger_alone_is_no_cause_elsewhere(
+    app_session: AppSessionFactory, source: str
+) -> None:
+    """Doubt is never `automatic`: an event run that lost its stamp may be
+    somebody's mail, and no other source writes a trigger of its own."""
+    agent = await _make_agent(app_session)
+    anna = await member(app_session, agent.tenant_id, "anna")
+    ctx = {"trigger_id": str(uuid.uuid4()), "on_behalf_of": str(anna)}
+    assert await _ask(app_session, await _run(app_session, agent, source, ctx)) == UNIDENTIFIED
 
 
 async def test_an_outside_conversation_is_unidentified(app_session: AppSessionFactory) -> None:

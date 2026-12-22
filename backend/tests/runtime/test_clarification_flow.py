@@ -146,7 +146,7 @@ async def test_second_leg_repeating_the_same_question_fails_instead_of_reparking
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
         assert run.state == RunState.WAITING_FOR_INPUT.value
-        await resolve_clarification(db, run=run, answer="Account 42")
+        await resolve_clarification(db, run=run, answer="Account 42", answered_by=None)
         assert run.state == RunState.QUEUED.value
 
     # Leg 2: the model asks the SAME question again -- must fail the run
@@ -190,7 +190,7 @@ async def test_resolve_clears_pending_question(app_session: AppSessionFactory) -
         db.add(Clarification(tenant_id=tenant, run_id=run.id, agent_id=agent.id,
                              question="which one?", status="open"))
         await db.flush()
-        await resolve_clarification(db, run=run, answer="the blue one")
+        await resolve_clarification(db, run=run, answer="the blue one", answered_by=None)
         assert "pending_question" not in run.context
         assert run.state == "queued"
         assert run.context["clarifications"][-1] == {

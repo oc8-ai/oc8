@@ -73,7 +73,9 @@ async def test_structured_answer_reaches_the_agent_as_text_and_json(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         run = await _parked(db, tenant)
-        structured = await resolve_clarification(db, run=run, answer="", answers={"r": ["eu"]})
+        structured = await resolve_clarification(
+            db, run=run, answer="", answers={"r": ["eu"]}, answered_by=None
+        )
     assert structured == {"r": ["eu"]}
     entry = run.context["clarifications"][-1]
     assert entry["answers"] == {"r": ["eu"]}
@@ -87,7 +89,7 @@ async def test_messenger_text_is_parsed(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         run = await _parked(db, tenant)
-        await resolve_clarification(db, run=run, answer="2")
+        await resolve_clarification(db, run=run, answer="2", answered_by=None)
     assert run.context["clarifications"][-1]["answers"] == {"r": ["us"]}
 
 
@@ -96,7 +98,9 @@ async def test_an_invalid_answer_changes_nothing(app_session: AppSessionFactory)
     async with app_session(tenant) as db:
         run = await _parked(db, tenant)
         with pytest.raises(QuestionError):
-            await resolve_clarification(db, run=run, answer="", answers={"r": ["mars"]})
+            await resolve_clarification(
+                db, run=run, answer="", answers={"r": ["mars"]}, answered_by=None
+            )
         clar = (
             await db.execute(select(m.Clarification).where(m.Clarification.run_id == run.id))
         ).scalar_one()
