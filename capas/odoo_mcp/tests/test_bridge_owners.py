@@ -524,8 +524,9 @@ async def test_other_fields_of_these_names_mean_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_document_of_its_own_is_seen(bridge: Any, odoo: Odoo) -> None:
-    document = "documents.document"
+@pytest.mark.parametrize("document", ["documents.document", "quotation.document"])
+async def test_a_document_of_its_own_is_seen(bridge: Any, odoo: Odoo, document: str) -> None:
+    _file_of(odoo, document, OPEN_ROW)
     odoo.rows[document][OPEN_ROW] |= {"res_model": document, "res_id": OPEN_ROW}
     found = await _result(bridge, "search_records", model=document, fields=["name"])
     assert [r["id"] for r in found["records"]] == VISIBLE
@@ -987,3 +988,21 @@ async def test_a_list_over_the_owner_id_sets_that_id_itself(bridge: Any, odoo: O
     for command in ([0, 0, {"name": "x", "res_model": PARTNER}], [0, 0, {"name": "x"}], [4, 1]):
         values = {"file_ids": [command]}
         await _result(bridge, "update_record", model=PARTNER, record_id=1, values=values)
+
+
+@pytest.mark.asyncio
+async def test_pieces_of_a_file_follow_the_file(bridge: Any, odoo: Odoo) -> None:
+    """An agent's source and its file link to each other; the source is a
+    record of its own."""
+    source = "ai.agent.source"
+    odoo.fields[source] = COMMON | {"attachment_id": f("many2one", ATTACHMENT)}
+    odoo.rows[source] = {1: {"id": 1, "name": "source", "attachment_id": [OPEN_ROW, "file"]}}
+    odoo.allowed[source] = ALL
+    _file_of(odoo, source, 1)
+    arguments = {"model": "ai.embedding", "fields": ["name"]}
+    found = await _result(bridge, "search_records", **arguments)
+    assert [r["id"] for r in found["records"]] == VISIBLE
+    await _result(bridge, "get_record", record_id=OPEN_ROW, **arguments)
+    odoo.rows[ATTACHMENT][OPEN_ROW]["res_field"] = "hidden"
+    found = await _result(bridge, "search_records", **arguments)
+    assert ([r["id"] for r in found["records"]], found["total"]) == ([FREE_ROW, READ_ONLY_ROW], 2)

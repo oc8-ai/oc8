@@ -71,12 +71,13 @@ OWNED: Mapping[str, Owned] = {
         (_RECORD,), link="attachment_id", behind=ATTACHMENT, stands_alone=True
     ),
     "product.document": Owned((_RECORD,), link="ir_attachment_id", behind=ATTACHMENT),
-    "quotation.document": Owned((_RECORD,), link="ir_attachment_id", behind=ATTACHMENT),
+    "quotation.document": Owned(
+        (_RECORD,), link="ir_attachment_id", behind=ATTACHMENT, stands_alone=True
+    ),
     "spreadsheet.revision": Owned((_RECORD,)),
     "studio.approval.entry": Owned((_THREAD,)),
     # The text of a file, cut into pieces.
     "ai.embedding": Owned(link="attachment_id", behind=ATTACHMENT),
-    "ai.agent.source": Owned(link="attachment_id", behind=ATTACHMENT),
 }
 
 #: Built like an owned model, but the row is a record of its own (a meeting
