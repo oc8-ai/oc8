@@ -10,12 +10,25 @@ from typing import Any
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
 from oc8.events.types import InboundEvent
 
+#: Actions an issue and a pull request share that change its state, not its text.
+_STATE_ACTIONS = (
+    "assigned",
+    "closed",
+    "demilestoned",
+    "labeled",
+    "locked",
+    "milestoned",
+    "reopened",
+    "unassigned",
+    "unlabeled",
+    "unlocked",
+)
 #: Events by whether a person wrote what they report, each with every action
-#: or as `event.action`. One in neither set, such as a pull request being
-#: opened (its author wrote the description), leaves the cause unknown.
+#: or as `event.action`. One in neither set leaves the cause unknown.
 _WRITTEN = frozenset(
     {
         "issues.opened",
+        "issues.edited",
         "issue_comment",  # on a pull request, too
         "pull_request_review",
         "pull_request_review_comment",
@@ -23,20 +36,35 @@ _WRITTEN = frozenset(
         "discussion_comment",
     }
 )
+#: A pull request counts as a change to the code, its description included:
+#: an agent that reviews code works for nobody in particular.
 _TECHNICAL = frozenset(
     {
         "push",
-        "pull_request.closed",
-        "pull_request.reopened",
-        "pull_request.synchronize",
-        "pull_request.ready_for_review",
-        "pull_request.converted_to_draft",
         "release",
         "check_run",
         "check_suite",
         "status",
         "workflow_job",
         "workflow_run",
+        *(f"{event}.{action}" for event in ("issues", "pull_request") for action in _STATE_ACTIONS),
+        "issues.deleted",
+        "issues.pinned",
+        "issues.transferred",
+        "issues.typed",
+        "issues.unpinned",
+        "issues.untyped",
+        "pull_request.auto_merge_disabled",
+        "pull_request.auto_merge_enabled",
+        "pull_request.converted_to_draft",
+        "pull_request.dequeued",
+        "pull_request.edited",
+        "pull_request.enqueued",
+        "pull_request.opened",
+        "pull_request.ready_for_review",
+        "pull_request.review_request_removed",
+        "pull_request.review_requested",
+        "pull_request.synchronize",
     }
 )
 

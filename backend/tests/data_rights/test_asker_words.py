@@ -659,21 +659,26 @@ async def test_a_run_parked_before_the_upgrade_is_nobodys(
 
 _PUSHED = [
     ("issues", "opened", OUTSIDE),
+    ("issues", "edited", OUTSIDE),
     ("issue_comment", "created", OUTSIDE),
     ("pull_request_review", "submitted", OUTSIDE),
     ("pull_request_review_comment", "created", OUTSIDE),
     ("discussion", "created", OUTSIDE),
     ("discussion_comment", "created", OUTSIDE),
     ("push", "", AUTOMATIC),
+    ("issues", "closed", AUTOMATIC),
+    ("issues", "labeled", AUTOMATIC),
+    ("pull_request", "opened", AUTOMATIC),
+    ("pull_request", "edited", AUTOMATIC),
     ("pull_request", "closed", AUTOMATIC),
     ("pull_request", "synchronize", AUTOMATIC),
     ("release", "published", AUTOMATIC),
     ("check_run", "completed", AUTOMATIC),
     ("workflow_run", "completed", AUTOMATIC),
     ("status", "", AUTOMATIC),
-    # Not known, or a person's text it is not certain about.
-    ("issues", "labeled", UNIDENTIFIED),
-    ("pull_request", "opened", UNIDENTIFIED),
+    # An action or an event it does not know.
+    ("issues", "invented", UNIDENTIFIED),
+    ("pull_request", "invented", UNIDENTIFIED),
     ("gollum", "", UNIDENTIFIED),
 ]
 
