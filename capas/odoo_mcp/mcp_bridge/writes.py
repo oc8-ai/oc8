@@ -21,35 +21,43 @@ from mcp_bridge.errors import (
     OdooError,
     OdooMethodDenied,
     OdooMethodMissing,
+    OdooNotStarted,
     OdooRefused,
     WriteOutcomeUnknown,
 )
 from mcp_bridge.fields import Rows, definitions, rows_by_id, unexpected_answer
 from mcp_bridge.module_backend import Backend
-from mcp_bridge.values import check_values
+from mcp_bridge.values import Change, check_files, checked_values
 
 MAX_RECORDS = 100
 #: The core gives up on a tool call after 180 s, and then nobody learns what
-#: was written. One request may take 120 s, so a series of writes starts no
-#: new one after this, and the names wait no longer than that.
+#: was written. One request may take 120 s, so no write is started later than
+#: this after the call began, and the names wait no longer than that.
 SERIES_SECONDS = 45.0
 NAMES_SECONDS = 10.0
 
+PARTNER = "res.partner"
 _SUBTYPES = {"note": "mail.mt_note", "comment": "mail.mt_comment"}
 _MESSAGE_TYPES = ("comment", "notification")
 
 _now = time.monotonic
 
 
+def _start_by() -> float:
+    """The latest time at which this call may still start a write."""
+    return _now() + SERIES_SECONDS
+
+
 async def create_record(
     backend: Backend, model: str, values: dict[str, Any], context: dict[str, Any] | None = None
 ) -> dict[str, Any]:
+    start_by = _start_by()
     in_context = with_context(context)
     await backend.check_access(model, "create")
     if not values:
         raise OdooRefused("No values provided for record creation")
-    await check_values(backend, model, values, "values", new=True)
-    answer = await backend.call(model, "create", [values], in_context, write=True)
+    sent = await checked_values(backend, model, [Change(values, "values")])
+    answer = await backend.call(model, "create", sent, in_context, write=True, start_by=start_by)
     (record_id,) = _changed_ids(answer, 1)
     records, note = await _named(backend, model, [record_id], in_context)
     return {
@@ -68,6 +76,7 @@ async def create_records(
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """All in one `create`: Odoo makes every record, or none."""
+    start_by = _start_by()
     in_context = with_context(context)
     if not records:
         raise OdooRefused("No records provided")
@@ -76,9 +85,9 @@ async def create_records(
         if not isinstance(values, dict) or not values:
             raise OdooRefused(f"Record {index}: provide a non-empty object of field values")
     await backend.check_access(model, "create")
-    for index, values in enumerate(records):
-        await check_values(backend, model, values, f"records[{index}]", new=True)
-    answer = await backend.call(model, "create", [records], in_context, write=True)
+    changes = [Change(values, f"records[{index}]") for index, values in enumerate(records)]
+    sent = await checked_values(backend, model, changes)
+    answer = await backend.call(model, "create", [sent], in_context, write=True, start_by=start_by)
     ids = _changed_ids(answer, len(records))
     created, note = await _named(backend, model, ids, in_context)
     return {
@@ -97,13 +106,14 @@ async def update_record(
     values: dict[str, Any],
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    start_by = _start_by()
     in_context = with_context(context)
     await backend.check_access(model, "write")
     check_record_id(record_id)
     _check_not_empty(values)
-    await check_values(backend, model, values, "values", new=False)
+    (sent,) = await checked_values(backend, model, [Change(values, "values", [record_id])])
     await _check_record_exists(backend, model, record_id, in_context)
-    await backend.call(model, "write", [[record_id], values], in_context, write=True)
+    await _change(backend, model, "write", [[record_id], sent], in_context, start_by)
     records, note = await _named(backend, model, [record_id], in_context)
     return {
         "success": True,
@@ -122,11 +132,12 @@ async def update_records(
     updates: list[dict[str, Any]] | None = None,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    start_by = _start_by()
     in_context = with_context(context)
     if updates is not None:
         if record_ids is not None or values is not None:
             raise OdooRefused("Use either record_ids with values, or updates, not both")
-        return await _update_each(backend, model, updates, in_context)
+        return await _update_each(backend, model, updates, in_context, start_by)
     if record_ids is None or values is None:
         raise OdooRefused("Provide record_ids with values, or updates")
     if not record_ids:
@@ -137,13 +148,14 @@ async def update_records(
     ids = list(dict.fromkeys(record_ids))
     _check_count(len(ids))
     await backend.check_access(model, "write")
-    await check_values(backend, model, values, "values", new=False)
+    (sent,) = await checked_values(backend, model, [Change(values, "values", ids)])
     await _check_records_exist(backend, model, ids, in_context)
-    await backend.call(model, "write", [ids, values], in_context, write=True)
+    await _change(backend, model, "write", [ids, sent], in_context, start_by)
     return await _updated(backend, model, ids, in_context)
 
 
 async def delete_record(backend: Backend, model: str, record_id: int) -> dict[str, Any]:
+    start_by = _start_by()
     await backend.check_access(model, "unlink")
     check_record_id(record_id)
     await backend.check_access(model, "read")
@@ -151,7 +163,7 @@ async def delete_record(backend: Backend, model: str, record_id: int) -> dict[st
     rows = rows_by_id(await backend.call(model, "read", query, {}, write=False))
     if record_id not in rows:
         raise _not_found(model, record_id)
-    await backend.call(model, "unlink", [[record_id]], {}, write=True)
+    await _change(backend, model, "unlink", [[record_id]], {}, start_by)
     name = rows[record_id].get("display_name") or f"ID {record_id}"
     return {
         "success": True,
@@ -173,6 +185,7 @@ async def post_message(
     body_is_html: bool = False,
     subject: str | None = None,
 ) -> dict[str, Any]:
+    start_by = _start_by()
     await backend.check_access(model, "write")
     check_record_id(record_id)
     if not body.strip():
@@ -181,8 +194,9 @@ async def post_message(
     _check_choice("message_type", message_type, _MESSAGE_TYPES)
     for linked_id in [*(partner_ids or []), *(attachment_ids or [])]:
         check_record_id(linked_id)
-    if attachment_ids:
-        await _check_attachments(backend, attachment_ids)
+    if partner_ids:
+        await _check_recipients(backend, partner_ids, subtype)
+    await check_files(backend, attachment_ids or [])
     await _check_record_exists(backend, model, record_id, {})
     message: dict[str, Any] = {
         "body": body if body_is_html else _as_html(body),
@@ -198,7 +212,9 @@ async def post_message(
     if attachment_ids:
         message["attachment_ids"] = attachment_ids
     try:
-        answer = await backend.call(model, "message_post", [record_id], message, write=True)
+        answer = await backend.call(
+            model, "message_post", [record_id], message, write=True, start_by=start_by
+        )
     except (OdooMethodMissing, OdooMethodDenied) as exc:
         if isinstance(exc, OdooMethodDenied) and "message_ids" in await definitions(backend, model):
             raise
@@ -213,12 +229,15 @@ async def post_message(
 
 
 async def _update_each(
-    backend: Backend, model: str, updates: list[dict[str, Any]], in_context: dict[str, Any]
+    backend: Backend,
+    model: str,
+    updates: list[dict[str, Any]],
+    in_context: dict[str, Any],
+    start_by: float,
 ) -> dict[str, Any]:
     """One `write` after the other, because Odoo has no method for this that
     the module lets through. So it can end half way, and then the result is
     not a success and says what became of every record."""
-    started = _now()
     if not updates:
         raise OdooRefused("No updates provided")
     _check_count(len(updates))
@@ -228,24 +247,32 @@ async def _update_each(
         values = update.get("values") if isinstance(update, dict) else None
         if type(record_id) is not int or not isinstance(values, dict) or not values:
             raise OdooRefused(f'Update {index}: provide {{"id": <record id>, "values": {{...}}}}')
+        if unknown_keys := [key for key in update if key not in ("id", "values")]:
+            raise OdooRefused(
+                f"Update {index}: unknown key {', '.join(map(repr, unknown_keys))}; only id and "
+                "values are possible, and context goes beside updates"
+            )
         check_record_id(record_id)
         if record_id in todo:
             raise OdooRefused(f"Record {record_id} appears more than once")
         todo[record_id] = values
     await backend.check_access(model, "write")
-    for index, values in enumerate(todo.values()):
-        await check_values(backend, model, values, f"updates[{index}].values", new=False)
-    await backend.check_sendable(list(todo.values()))
     ids = list(todo)
+    changes = [
+        Change(values, f"updates[{index}].values", [record_id])
+        for index, (record_id, values) in enumerate(todo.items())
+    ]
+    sent = await checked_values(backend, model, changes)
+    await backend.check_sendable(sent)
     await _check_records_exist(backend, model, ids, in_context)
 
     written: list[int] = []
     failed: dict[str, Any] | None = None
-    for record_id, values in todo.items():
-        if _now() - started > SERIES_SECONDS:
-            break
+    for record_id, values in zip(ids, sent, strict=True):
         try:
-            await backend.call(model, "write", [[record_id], values], in_context, write=True)
+            await _change(backend, model, "write", [[record_id], values], in_context, start_by)
+        except OdooNotStarted:
+            break
         except OdooError as exc:
             unknown = isinstance(exc, WriteOutcomeUnknown)
             outcome = "unknown" if unknown else "not_changed"
@@ -335,18 +362,22 @@ async def _check_records_exist(
         raise OdooRefused(f"Record(s) not found: {model} with ID(s) {missing}")
 
 
-async def _check_attachments(backend: Backend, ids: list[int]) -> None:
-    """A message shows its attachments to everyone who can read it, so the
-    record a file belongs to has to be open as well."""
-    await backend.check_access("ir.attachment", "read")
-    query = [ids, ["res_model"]]
-    rows = rows_by_id(await backend.call("ir.attachment", "read", query, {}, write=False))
-    if missing := [i for i in ids if i not in rows]:
-        raise OdooRefused(f"Record(s) not found: ir.attachment with ID(s) {missing}")
-    for attachment_id in ids:
-        owner = rows[attachment_id].get("res_model")
-        if owner:
-            await backend.check_access(str(owner), "read")
+async def _check_recipients(backend: Backend, ids: list[int], subtype: str) -> None:
+    """Odoo mails everyone who is named, also for a note, which oc8 and its
+    users take to stay inside the company. So a note names colleagues only."""
+    await backend.check_access(PARTNER, "read")
+    wanted = list(dict.fromkeys(ids))
+    query = [wanted, ["partner_share"]]
+    rows = rows_by_id(await backend.call(PARTNER, "read", query, {}, write=False))
+    if missing := [i for i in wanted if i not in rows]:
+        raise OdooRefused(f"Record(s) not found: {PARTNER} with ID(s) {missing}")
+    outside = [i for i in wanted if rows[i].get("partner_share") is not False]
+    if outside and subtype == "note":
+        raise OdooRefused(
+            f"A note is internal, but the contact(s) {outside} are not internal users and would "
+            'get it by mail. Leave them out, or use subtype="comment" for a message that is '
+            "meant for them"
+        )
 
 
 def _as_html(text: str) -> str:
@@ -355,7 +386,21 @@ def _as_html(text: str) -> str:
     return f"<p>{'<br>'.join(html.escape(line, quote=False) for line in lines)}</p>"
 
 
-# ---- after the change --------------------------------------------------------
+# ---- the change, and after it ------------------------------------------------
+
+
+async def _change(
+    backend: Backend,
+    model: str,
+    method: str,
+    args: list[Any],
+    in_context: dict[str, Any],
+    start_by: float,
+) -> None:
+    """`write` or `unlink`: Odoo answers true, and only that is a yes."""
+    answer = await backend.call(model, method, args, in_context, write=True, start_by=start_by)
+    if answer is not True:
+        raise WriteOutcomeUnknown
 
 
 def _changed_ids(answer: Any, count: int) -> list[int]:
