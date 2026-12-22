@@ -27,8 +27,9 @@ from mcp_bridge.fields import (
     select_fields,
     unexpected_answer,
 )
+from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.paths import COUNT, check_query, parse_domain
+from mcp_bridge.paths import check_query, parse_domain
 from mcp_bridge.tasks import together
 
 DEFAULT_RECORDS = 25
@@ -166,16 +167,17 @@ async def aggregate_records(
     await check_query(
         backend, model, domain=conditions, order=order, groupby=groupby, aggregates=aggregates
     )
-    query = {
-        "groupby": groupby,
-        "aggregates": aggregates,
-        "offset": offset,
-        "limit": size + 1,  # one more than shown tells whether there are more
-        **({"order": order} if order else {}),
-    }
-    groups = await _ask(backend, model, "formatted_read_group", [conditions], query | with_context)
-    if not isinstance(groups, list):
-        raise unexpected_answer()
+    groups = await read_groups(
+        backend,
+        model,
+        conditions,
+        groupby=groupby,
+        aggregates=aggregates,
+        order=order,
+        offset=offset,
+        limit=size + 1,  # one more than shown tells whether there are more
+        with_context=with_context,
+    )
     more = len(groups) > size
     return {
         "groups": [plain(group, odoo_time) for group in groups[:size]],

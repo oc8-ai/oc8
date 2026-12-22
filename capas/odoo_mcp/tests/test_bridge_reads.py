@@ -1352,3 +1352,207 @@ async def test_the_context_where_users_are_not_open(odoo: FakeOdoo) -> None:
     result = await reads.get_current_context(odoo)
     assert result.pop("text")
     assert set(result.values()) == {None}
+
+
+# ---- grouping on Odoo 17 and 18 ----------------------------------------------
+
+MISSING = {
+    "17": "Odoo error: type object 'res.country' has no attribute 'formatted_read_group'",
+    "18": "Odoo error: The method 'res.country.formatted_read_group' does not exist",
+}
+MONTH = {"from": "2026-01-01 00:00:00", "to": "2026-02-01 00:00:00"}
+
+#: What `read_group` answers for a recorded case. It names an aggregate as we
+#: ask it to, adds the count always, and repeats the whole domain.
+OLD_GROUPS: dict[str, list[dict[str, Any]]] = {
+    "by_month": [
+        {
+            "create_date:month": "January 2026",
+            "__range": {"create_date:month": MONTH},
+            "__count": 3,
+            "__domain": ["&", ["name", "=like", "x"], ["create_date", ">=", MONTH["from"]]],
+        }
+    ],
+    "count_only": [{"__count": 3, "__domain": []}],
+    "empty_result": [],
+    "empty_result_ungrouped": [{"__count": 0, "__domain": []}],
+    "grouped": [
+        {"currency_id": [125, "EUR"], "__count": 2, "__domain": []},
+        {"currency_id": [4, "CHF"], "__count": 1, "__domain": []},
+    ],
+    "many2many": [
+        {"category_id": [910001, f"{_NAME} tag"], "__count": 1, "__domain": []},
+        {"category_id": False, "__count": 2, "__domain": []},
+    ],
+    "offset_past_the_end": [],
+    "page_with_more": [
+        {"code": "CH", "__count": 1, "__domain": []},
+        {"code": "DE", "__count": 1, "__domain": []},
+    ],
+    "sum_with_order": [
+        {"currency_id": [125, "EUR"], "__count": 2, "oc8_aggregate_0": 92, "__domain": []},
+        {"currency_id": [4, "CHF"], "__count": 1, "oc8_aggregate_0": 41, "__domain": []},
+    ],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", MISSING)
+@pytest.mark.parametrize("name", OLD_GROUPS)
+async def test_an_older_odoo_gives_the_recorded_groups(
+    odoo: FakeOdoo, name: str, version: str
+) -> None:
+    case = _case(f"aggregate_records__{name}")
+    given = case["arguments"]
+    odoo.answers = {
+        "formatted_read_group": OdooRefused(MISSING[version]),
+        "read_group": OLD_GROUPS[name],
+    }
+    assert await _run(odoo, case) == case["result"]
+    expected = {
+        "fields": ["oc8_aggregate_0:sum(phone_code)"] if name == "sum_with_order" else [],
+        "groupby": given.get("groupby", []),
+        "offset": given.get("offset", 0),
+        "limit": given.get("limit", 100) + 1,
+        "lazy": False,
+    }
+    if "order" in given:
+        expected["orderby"] = {"phone_code:sum desc": "oc8_aggregate_0 desc"}.get(
+            given["order"], given["order"]
+        )
+    assert odoo.sent("read_group") == [(given["model"], [given["domain"]], expected)]
+
+
+@pytest.mark.asyncio
+async def test_an_older_odoo_with_several_kinds_of_groups(odoo: FakeOdoo) -> None:
+    """The expected domains are in the form Odoo 19 gives, seen live."""
+    _with_properties(odoo)
+    by = ["create_date:month", "write_date:month_number", "user_id", "name"]
+    odoo.answers |= {
+        "formatted_read_group": OdooRefused(MISSING["18"]),
+        "read_group": [
+            {
+                "create_date:month": "January 2026",
+                "write_date:month_number": 3,
+                "user_id": [5, "Jane"],
+                "name": "x",
+                "__range": {"create_date:month": MONTH},
+                "__count": 1,
+                "oc8_aggregate_0": 7,
+                "oc8_aggregate_1": 2,
+            },
+            {
+                "create_date:month": False,
+                "write_date:month_number": False,
+                "user_id": False,
+                "name": False,
+                "__range": {"create_date:month": False},
+                "__count": 1,
+                "oc8_aggregate_0": False,
+                "oc8_aggregate_1": 1,
+            },
+        ],
+    }
+    result = await reads.aggregate_records(
+        odoo,
+        PARTNER,
+        groupby=by,
+        aggregates=["color:sum", "color:min"],
+        order="color:min desc, name",
+        context={"tz": "UTC"},
+    )
+    assert result["groups"] == [
+        {
+            "create_date:month": [MONTH["from"], "January 2026"],
+            "write_date:month_number": 3,
+            "user_id": [5, "Jane"],
+            "name": "x",
+            "__extra_domain": [
+                *["&"] * 4,
+                ["create_date", ">=", MONTH["from"]],
+                ["create_date", "<", MONTH["to"]],
+                ["write_date.month_number", "=", 3],
+                ["user_id", "=", 5],
+                ["name", "=", "x"],
+            ],
+            "color:sum": 7,
+            "color:min": 2,
+        },
+        {
+            **dict.fromkeys(by, False),
+            "__extra_domain": [
+                *["&"] * 3,
+                ["create_date", "=", False],
+                ["write_date", "=", False],
+                ["user_id", "=", False],
+                ["name", "=", False],
+            ],
+            "color:sum": False,
+            "color:min": 1,
+        },
+    ]
+    (_, _, sent) = odoo.sent("read_group")[0]
+    assert sent["orderby"] == "oc8_aggregate_1 desc, name"
+    assert sent["context"] == {"tz": "UTC"}
+
+
+@pytest.mark.asyncio
+async def test_that_the_method_is_missing_is_remembered_per_backend(odoo: FakeOdoo) -> None:
+    old = {"formatted_read_group": OdooRefused(MISSING["17"]), "read_group": []}
+    odoo.answers = old
+    for _ in range(3):
+        await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
+    assert len(odoo.sent("formatted_read_group")) == 1
+    assert len(odoo.sent("read_group")) == 3
+    other = FakeOdoo()
+    other.answers = _groups()
+    await reads.aggregate_records(other, COUNTRY, groupby=["code"])
+    assert len(other.sent("formatted_read_group")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        OdooRefused("Odoo error: Invalid aggregate method 'median' for 'phone_code:median'."),
+        OdooRefused("Odoo error: 'res.country' object has no attribute 'x_broken'"),
+        OdooRefused("Odoo error: bad value \"The method 'a.formatted_read_group' does not exist\""),
+        OdooRefused(MISSING["18"] + ", says a customer's module"),
+        OdooAccessDenied(
+            "Access denied by MCP for model 'res.country' method 'formatted_read_group'."
+        ),
+        OdooRateLimited(),
+        OdooUnreachable(),
+    ],
+)
+async def test_no_other_refusal_leads_to_the_old_method(odoo: FakeOdoo, error: OdooError) -> None:
+    odoo.answers = {"formatted_read_group": error, "read_group": []}
+    with pytest.raises(type(error)) as caught:
+        await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
+    assert str(caught.value) == str(error)
+    assert odoo.sent("read_group") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"groupby": ["parent_id.name"]},
+        {"aggregates": ["color"]},
+        {"aggregates": ["parent_id.color:sum"]},
+    ],
+)
+async def test_what_the_old_method_cannot_do_is_refused(
+    odoo: FakeOdoo, arguments: dict[str, Any]
+) -> None:
+    odoo.answers = {"formatted_read_group": OdooRefused(MISSING["17"]), "read_group": []}
+    with pytest.raises(OdooRefused, match=r"this Odoo version|needs a method"):
+        await reads.aggregate_records(odoo, PARTNER, **arguments)
+    assert odoo.sent("read_group") == []
+
+
+@pytest.mark.asyncio
+async def test_the_old_method_answering_something_else_is_an_error(odoo: FakeOdoo) -> None:
+    odoo.answers = {"formatted_read_group": OdooRefused(MISSING["17"]), "read_group": [{"x": 1}]}
+    with pytest.raises(OdooUnreachable, match="expected form"):
+        await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])

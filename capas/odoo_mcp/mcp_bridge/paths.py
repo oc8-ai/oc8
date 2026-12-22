@@ -22,10 +22,10 @@ from mcp_bridge.fields import (
     property_definitions,
     readable_fields,
 )
+from mcp_bridge.groups import COUNT
 from mcp_bridge.module_backend import Backend
 from mcp_bridge.tasks import together
 
-COUNT = "__count"
 MAX_DOMAIN_DEPTH = 20
 
 _JOINERS = {"&": 1, "|": 1, "!": 0}
