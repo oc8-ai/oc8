@@ -509,17 +509,105 @@ async def test_the_result_is_the_recorded_one(odoo: FakeOdoo, name: str) -> None
     odoo.answers = CASES[name]
     assert await _run(odoo, case) == case["result"]
 
-    arguments = case["arguments"]
-    domain = arguments.get("domain") or []
+    sent = [call for call in odoo.calls if call[1] != "fields_get"]
+    assert _sorted(sent) == _sorted(_expected_calls(name, case))
+    if case["tool"] == "get_fields" and not case["is_error"]:
+        expected = [{"attributes": DEFINITION_ATTRIBUTES}]
+        extra = {
+            "get_fields__attributes": ["help", "store", "type"],
+            "get_fields__unknown_attribute": ["no_such_attribute", "type"],
+        }.get(name)
+        if extra:
+            expected.append({"allfields": ["code"], "attributes": extra})
+        assert odoo.sent("fields_get") == [(COUNTRY, [], kwargs) for kwargs in expected]
+
+
+DEFINITION_ATTRIBUTES = [
+    "type",
+    "string",
+    "required",
+    "readonly",
+    "relation",
+    "selection",
+    "store",
+    "definition_record",
+    "definition_record_field",
+]
+Call = tuple[str, str, list[Any], dict[str, Any]]
+
+
+def _sorted(calls: list[Call]) -> list[str]:
+    """Requests that run side by side have no order."""
+    return sorted(json.dumps(call, sort_keys=True) for call in calls)
+
+
+def _expected_calls(name: str, case: dict[str, Any]) -> list[Call]:
+    """Every query a recorded case has to send, in full."""
+    given, model = case["arguments"], case["arguments"].get("model")
+    context = {"context": given["context"]} if given.get("context") else {}
+    domain = given.get("domain") or []
     domain = json.loads(domain) if isinstance(domain, str) else domain
-    queries = [*odoo.sent("search"), *odoo.sent("search_count")]
-    queries += odoo.sent("formatted_read_group")
-    for model, args, kwargs in queries:
-        assert (model, args) == (arguments["model"], [domain])
-        assert kwargs.get("context") == arguments.get("context")
-    for _, _, kwargs in [*odoo.sent("search"), *odoo.sent("formatted_read_group")]:
-        assert kwargs.get("order") == arguments.get("order")
-        assert kwargs["offset"] == arguments.get("offset", 0)
+    paging = {"offset": given.get("offset", 0)}
+    if "order" in given:
+        paging["order"] = given["order"]
+    names = {
+        "search_records__all_fields": list(TAG_FIELDS),
+        "get_record__all_fields": list(TAG_FIELDS),
+    }.get(name, list(dict.fromkeys(["id", *(given.get("fields") or [])])))
+
+    if case["tool"] == "search_records" and CASES[name]:
+        # Nothing or 0 means 25, and 100 is the most.
+        limit = {None: 25, 0: 25, 5000: 100}.get(given.get("limit"), given.get("limit"))
+        calls: list[Call] = [
+            (model, "search", [domain], {**paging, "limit": limit, **context}),
+            (model, "search_count", [domain], context),
+        ]
+        if not case["is_error"] and case["result"]["records"]:
+            ids = [record["id"] for record in case["result"]["records"]]
+            calls.append((model, "read", [ids, names], context))
+        return calls
+    if case["tool"] == "aggregate_records" and CASES[name]:
+        query = {
+            "groupby": given.get("groupby", []),
+            "aggregates": given.get("aggregates", ["__count"]),
+            "limit": given.get("limit", 100) + 1,
+        }
+        return [(model, "formatted_read_group", [domain], {**paging, **query, **context})]
+    if case["tool"] == "get_record" and (not case["is_error"] or name.endswith("missing_record")):
+        if "image_1920" in names:
+            context = {"context": {"bin_size": True}}
+        calls = [(model, "read", [[given["record_id"]], names], context)]
+        linked: dict[str, list[int]] = {}
+        summaries = {} if case["is_error"] else case["result"]["related_summaries"] or {}
+        for field, entries in summaries.items():
+            relation = TAG if field == "category_id" else PARTNER
+            linked.setdefault(relation, []).extend(entry["id"] for entry in entries)
+        return calls + [(m, "read", [ids, ["display_name"]], {}) for m, ids in linked.items()]
+    return []
+
+
+@pytest.mark.asyncio
+async def test_every_argument_reaches_odoo(odoo: FakeOdoo) -> None:
+    context = {"lang": "de_DE", "tz": "Europe/Berlin", "active_test": False}
+    odoo.answers = _found(900001) | _groups()
+    domain = [["name", "=", "x"]]
+    query = {"domain": json.dumps(domain), "order": "name desc", "offset": 7, "context": context}
+    await reads.search_records(odoo, PARTNER, fields=["name"], limit=3, **query)
+    await reads.aggregate_records(
+        odoo, PARTNER, groupby=["name", "active"], aggregates=["color:max"], limit=3, **query
+    )
+    await reads.get_record(odoo, PARTNER, 900001, fields=["category_id"], context=context)
+    same = {"order": "name desc", "offset": 7, "context": context}
+    grouping = {"groupby": ["name", "active"], "aggregates": ["color:max"], "limit": 4}
+    expected: list[Call] = [
+        (PARTNER, "search", [domain], {**same, "limit": 3}),
+        (PARTNER, "search_count", [domain], {"context": context}),
+        (PARTNER, "read", [[900001], ["id", "name"]], {"context": context}),
+        (PARTNER, "formatted_read_group", [domain], {**same, **grouping}),
+        (PARTNER, "read", [[900001], ["id", "category_id"]], {"context": context}),
+        (TAG, "read", [[910001], ["display_name"]], {"context": context}),
+    ]
+    assert _sorted([c for c in odoo.calls if c[1] != "fields_get"]) == _sorted(expected)
 
 
 @pytest.mark.asyncio
@@ -620,6 +708,8 @@ async def test_the_current_context_has_the_recorded_values(odoo: FakeOdoo) -> No
     text = result.pop("text")
     recorded = {k: v for k, v in case["result"].items() if k != "text"}
     assert result == recorded
+    asked = ["name", "login", "tz", "company_id", "company_ids"]
+    assert odoo.calls == [(USERS, "read", [[7], asked], {})]
     for value in ("Example User", "user@example.com", "Europe/Brussels", "Example Company", "UTC"):
         assert value in text
 
@@ -634,6 +724,8 @@ async def test_the_model_list_is_the_recorded_one(odoo: FakeOdoo) -> None:
         {"model": PARTNER, "name": "Contact"},
     ]
     assert await _run(odoo, case) == case["result"]
+    assert odoo.calls == []
+    assert odoo.checked == {"account.account", COUNTRY, TAG, PARTNER}
 
 
 # ---- search: order, total, concurrency ---------------------------------------
@@ -765,6 +857,21 @@ HIDDEN_PATHS: dict[str, dict[str, Any]] = {
     "date part": {"domain": [["user_id.create_date.month_number", "=", 1]]},
     "text looked up by name": {"domain": [["user_id", "ilike", "admin"]]},
     "text in a list": {"domain": [["user_id", "in", [5, "admin"]]]},
+    "number in ilike": {"domain": [["user_id", "ilike", 12]]},
+    "number in NOT ILIKE": {"domain": [["user_id", "NOT ILIKE", 4.5]]},
+    "number in like after a dot": {"domain": [["parent_id.user_id", "ilike", 12]]},
+    "number in =like": {"domain": [["user_id", "=like", 1]]},
+    "number in =ilike": {"domain": [["user_id", "=ilike", 1]]},
+    "false in not like": {"domain": [["user_id", "not like", False]]},
+    "equals a text": {"domain": [["user_id", "=", "admin"]]},
+    "equals an empty text": {"domain": [["user_id", "!=", ""]]},
+    "equals true": {"domain": [["user_id", "=", True]]},
+    "equals a fraction": {"domain": [["user_id", "=", 5.5]]},
+    "=? with a text": {"domain": [["user_id", "=?", "admin"]]},
+    "true in a list": {"domain": [["user_id", "not in", [5, True]]]},
+    "less than": {"domain": [["user_id", "<", 5]]},
+    "at least": {"domain": [["user_id", ">=", 5]]},
+    "an operator nobody knows": {"domain": [["user_id", "resembles", 5]]},
     "hierarchy": {"domain": [["user_id", "child_of", 5]]},
     "order": {"order": "name, user_id.login desc"},
     "groupby": {"groupby": ["user_id.login"]},
@@ -773,6 +880,9 @@ HIDDEN_PATHS: dict[str, dict[str, Any]] = {
     "aggregate order": {"groupby": ["name"], "order": "__count desc, user_id.login"},
     "aggregate domain": {"groupby": ["name"], "domain": [["user_id.login", "=", "x"]]},
     "groupby property": {"groupby": ["task_properties.owner"]},
+    "groupby to-many": {"groupby": ["watcher_ids"]},
+    "groupby to-many after a dot": {"groupby": ["parent_id.watcher_ids"]},
+    "groupby one2many": {"groupby": ["login_ids"]},
     "property": {"domain": [["task_properties.owner", "=", 5]]},
 }
 
@@ -783,7 +893,12 @@ def _tool(arguments: dict[str, Any]) -> Callable[..., Any]:
 
 
 def _with_properties(odoo: FakeOdoo) -> None:
-    """Contacts carry properties their country defines."""
+    """Contacts carry properties their country defines, and lists of users."""
+    odoo.fields[PARTNER] = {
+        **PARTNER_FIELDS,
+        "watcher_ids": f("many2many", "Watchers", USERS),
+        "login_ids": f("one2many", "Logins", USERS),
+    }
     odoo.fields[COUNTRY] = {**COUNTRY_FIELDS, "task_definition": f("properties_definition")}
     odoo.records[COUNTRY] = {
         57: {
@@ -825,6 +940,11 @@ async def test_the_same_path_works_when_the_model_is_open(odoo: FakeOdoo, name: 
         {"domain": [["user_id", "=", 5]]},
         {"domain": [["user_id", "in", [5, 6]]]},
         {"domain": [["user_id", "!=", False]]},
+        {"domain": [["user_id", "NOT IN", [5, False, None]]]},
+        {"domain": [["user_id", "in", []]]},
+        {"domain": [["user_id", "=?", None]]},
+        {"domain": [["watcher_ids", "=", 5]]},
+        {"aggregates": ["watcher_ids:count_distinct", "user_id:count"]},
         {"domain": [[1, "=", 1], ["create_date.month_number", "=", 3]]},
         {"domain": [["task_properties.size", ">", 3]]},
         {"order": "user_id desc nulls last, create_date"},

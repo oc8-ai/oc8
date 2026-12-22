@@ -11,12 +11,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from mcp_bridge.errors import OdooRefused
 from mcp_bridge.fields import (
     RELATIONAL,
+    TO_MANY,
     Definitions,
     property_definitions,
     readable_fields,
@@ -29,7 +30,10 @@ MAX_DOMAIN_DEPTH = 20
 
 _JOINERS = {"&": 1, "|": 1, "!": 0}
 _ANY = frozenset({"any", "not any"})
-_HIERARCHY = frozenset({"child_of", "parent_of"})
+#: With one of these and plain ids, a condition on a link looks at the ids in
+#: the record itself. Everything else may make Odoo look into the linked model:
+#: `ilike` turns even a number into text and searches the names with it.
+_ID_OPERATORS = frozenset({"=", "==", "!=", "<>", "in", "not in", "=?"})
 #: `create_date.month_number` in a domain compares a part of the date.
 _DATE_PARTS = frozenset(
     {
@@ -65,8 +69,10 @@ class _Step:
     #: The path as the caller wrote it, for the error. None inside a domain,
     #: where Odoo names the model and field that failed.
     written: str | None = None
-    #: The condition looks into the records the last field links to.
+    #: More is used of the records the last field links to than their ids.
     through: bool = False
+    #: The same, for a field that links to several records.
+    names_many: bool = False
     nested: list[Any] | None = None
 
     def invalid(self) -> OdooRefused:
@@ -80,14 +86,20 @@ async def check_query(
     *,
     domain: list[Any] | None = None,
     order: str | None = None,
-    specs: Iterable[str] = (),
+    groupby: Iterable[str] = (),
+    aggregates: Iterable[str] = (),
 ) -> None:
     """Raise unless `model` and every model the query goes through may be read
     and every field it names exists. `domain` comes from `parse_domain`;
-    `specs` are the groupby and aggregate entries of a grouping."""
+    the rest are the arguments of the same name."""
     steps = [_Step(model), *_domain_steps(model, domain or [])]
     steps += [_Step(model, tuple(path.split(".")), path) for path in _order_paths(order)]
-    steps += [_Step(model, tuple(path.split(".")), path) for path in _spec_paths(specs)]
+    # A many2one's name is part of the record it stands in. The names behind a
+    # one2many or many2many are not, and a group by one shows them.
+    steps += [
+        _Step(model, tuple(path.split(".")), path, names_many=True) for path in _spec_paths(groupby)
+    ]
+    steps += [_Step(model, tuple(path.split(".")), path) for path in _spec_paths(aggregates)]
     known: dict[str, Definitions] = {}
     while steps:
         models = [m for m in dict.fromkeys(step.model for step in steps) if m not in known]
@@ -108,7 +120,7 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
     linked = kind in RELATIONAL and bool(relation)
     if rest:
         if linked:
-            return [_Step(relation, tuple(rest), step.written, step.through, step.nested)]
+            return [replace(step, model=relation, parts=tuple(rest))]
         if kind == "properties" and len(rest) == 1 and step.nested is None:
             return await _follow_property(backend, step, name, rest[0])
         is_part = kind in ("date", "datetime") and len(rest) == 1 and rest[0] in _DATE_PARTS
@@ -122,7 +134,8 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
                 "do not work on it"
             )
         return [_Step(relation), *_domain_steps(relation, step.nested)]
-    return [_Step(relation)] if linked and step.through else []
+    through = step.through or (step.names_many and kind in TO_MANY)
+    return [_Step(relation)] if linked and through else []
 
 
 async def _follow_property(backend: Backend, step: _Step, field: str, name: str) -> list[_Step]:
@@ -214,10 +227,12 @@ def _domain_steps(model: str, domain: Iterable[Any]) -> Iterator[_Step]:
         if operator in _ANY:
             yield _Step(model, parts, nested=list(value))
         else:
-            # A text is looked up among the names of the linked records, and
-            # for a user that includes the login.
-            through = operator in _HIERARCHY or any(isinstance(v, str) for v in _values(value))
-            yield _Step(model, parts, through=through)
+            only_ids = operator in _ID_OPERATORS and all(map(_is_id_or_empty, _values(value)))
+            yield _Step(model, parts, through=not only_ids)
+
+
+def _is_id_or_empty(value: Any) -> bool:
+    return value is None or value is False or (isinstance(value, int) and value is not True)
 
 
 def _values(value: Any) -> Iterable[Any]:

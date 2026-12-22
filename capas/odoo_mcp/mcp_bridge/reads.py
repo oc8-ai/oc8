@@ -163,7 +163,9 @@ async def aggregate_records(
     with_context = _with_context(context)
     groupby = groupby or []
     aggregates = aggregates or [COUNT]
-    await check_query(backend, model, domain=conditions, order=order, specs=[*groupby, *aggregates])
+    await check_query(
+        backend, model, domain=conditions, order=order, groupby=groupby, aggregates=aggregates
+    )
     query = {
         "groupby": groupby,
         "aggregates": aggregates,
