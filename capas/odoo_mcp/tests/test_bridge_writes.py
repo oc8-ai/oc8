@@ -1237,6 +1237,42 @@ async def test_a_list_of_another_record_is_replaced_by_a_create(
         await writes.update_record(odoo, VARIANT, 900001, {name: value})
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("values", "pinned"),
+    [
+        ({"line_ids": [NEW]}, True),
+        ({"props": {"note": "x"}}, True),
+        ({"project_id": 1}, True),
+        ({"name": "x"}, False),
+        ({"name": "x", "tag_ids": [[4, 3]], "other_id": 1}, False),
+    ],
+    ids=repr,
+)
+async def test_a_default_cannot_name_a_parent_that_was_taken_as_new(
+    odoo: FakeBackend, values: dict[str, Any], pinned: bool
+) -> None:
+    """The link goes along as false when a check relied on it, and only then."""
+    _with_templates(odoo)
+    sent = {**values, "product_tmpl_id": False} if pinned else values
+    ways: list[Send] = [
+        lambda v: writes.create_record(odoo, VARIANT, v),
+        lambda v: writes.create_records(odoo, VARIANT, [{"name": "y"}, v]),
+        lambda v: writes.create_record(odoo, TEMPLATE, {"used_by_ids": [[0, 0, v]]}),
+        lambda v: writes.update_record(odoo, TEMPLATE, 1, {"used_by_ids": [[0, 0, v]]}),
+    ]
+    given = json.dumps(values)
+    await _sent_everywhere(odoo, ways, values, sent)
+    assert json.dumps(values) == given
+    # Neither a link that is given, nor a record that exists, is touched.
+    for named in ({"product_tmpl_id": None}, {"product_tmpl_id": 1}):
+        if "line_ids" not in values or not named["product_tmpl_id"]:
+            await _sent_everywhere(odoo, ways[:2], {**values, **named}, {**values, **named})
+    update: Send = lambda v: writes.update_record(odoo, VARIANT, 900001, v)  # noqa: E731
+    await _sent_everywhere(odoo, [update], values, values)
+    await _sent_everywhere(odoo, ways[1:2], values, [{"name": "y"}, sent])
+
+
 Create = Callable[[FakeBackend, dict[str, Any]], Any]
 #: Every way a create can name the existing template 1 of a new variant.
 NAMED: dict[str, Create] = {

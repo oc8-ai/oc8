@@ -25,9 +25,10 @@ there is no other record. Whether that one has entries is not looked up.
 
 Only commands of a delegated field are passed on as they are, when the record
 is created along: neither the values nor the list the new record is created
-in name an existing one. The link is then sent as false, since Odoo looks for
-a default only where a value is missing. Properties of a named record can be
-lost like those of any record that is changed.
+in name an existing one. Properties of a named record can be lost like those
+of any record that is changed. Every check that takes such a record as new
+gets that from `_behind`, and the link is then sent as false, since Odoo looks
+for a default only where a value is missing.
 
 Not checked: a delegated or related field writes to another record. `email`
 of `res.users` is stored at the contact, most fields of `product.product` at
@@ -114,6 +115,9 @@ class Change(NamedTuple):
     owners: Collection[int] | None = ()
     #: The model with that list; empty when it is not known.
     parent: str = ""
+    #: Links of a new record that a check took as leading to no existing record.
+    #: `values` gives every record a set of its own.
+    taken_as_new: set[str] | None = None
 
     def linked_by(self, link: str) -> list[int] | None:
         """The existing records `link` of a new record will point to. That can
@@ -242,16 +246,14 @@ class _Check:
             )
             if given:
                 self.given.setdefault(model, []).append((change.ids, given))
+        taken_as_new: set[str] = set()
+        change = change._replace(taken_as_new=taken_as_new)
         sent = {
             name: await self._value(model, name, value, change, defs, depth)
             for name, value in change.values.items()
         }
-        if not change.ids:
-            for name in change.values:
-                if defs[name].get("type") == "one2many" and _is_delegated(model, name, defs):
-                    # No default may name an existing record now.
-                    sent.setdefault(related_path(defs[name])[0], False)
-        return sent
+        # No default may name an existing record now. A link that is given stays.
+        return sent | dict.fromkeys(sorted(taken_as_new - sent.keys()), False)
 
     async def _value(
         self, model: str, name: str, value: Any, change: Change, defs: Definitions, depth: int
@@ -648,8 +650,8 @@ def _check_no_list_replaced(
     """Raise if a related list of a new record is, or can be, that of a record
     that exists, as that of the template of a new variant."""
     path = related_path(defs[name])
-    owners = change.linked_by(path[0])
-    if owners == [] and _is_delegated(model, name, defs):
+    owners = _behind(model, name, defs, change)
+    if owners == []:
         return
     owner = str(defs.get(path[0], {}).get("relation") or "other")
     whose = f"belongs to the existing {owner} record" if owners else "can belong to an existing "
@@ -664,10 +666,15 @@ def _check_no_list_replaced(
 
 def _behind(model: str, name: str, defs: Definitions, change: Change) -> list[int] | None:
     """The existing records that a related field of a new record writes to:
-    none if that record is created along with it, None if it is not known."""
+    none if that record is created along with it, None if it is not known. The
+    only place that may conclude "none": it also has the link sent as false."""
     path = related_path(defs[name])
     ids = change.linked_by(path[0]) if len(path) == 2 else None
-    return ids if ids or _is_delegated(model, name, defs) else None
+    if ids == [] and _is_delegated(model, name, defs):
+        assert change.taken_as_new is not None  # set by `values`
+        change.taken_as_new.add(path[0])
+        return []
+    return ids or None
 
 
 def _moves(move: _Move, item: _Properties) -> bool:
