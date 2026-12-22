@@ -26,7 +26,7 @@ import uuid
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import delete, event, func, or_, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -38,6 +38,7 @@ from oc8.batches.template import unknown_placeholders
 from oc8.data_rights.asker import UNIDENTIFIED, asker_stamp, flow_run_asker
 from oc8.notifications.service import notify
 from oc8.realtime.bus import get_event_bus
+from oc8.realtime.emit import call_after_commit
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.registry import runtime_supports_rehearsal
 from oc8.runtime.states import TERMINAL, RunState
@@ -295,7 +296,7 @@ def _tell_flow_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
     whose batch has ended; settling twice is harmless."""
     tenant_id, batch_id = batch.tenant_id, batch.id
 
-    def _after_commit(_session: object) -> None:
+    def _tell() -> None:
         from oc8.collab.flow_for_each_stage import schedule_batch_end
 
         try:
@@ -304,7 +305,7 @@ def _tell_flow_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
             # No running event loop (a synchronous commit): the sweep settles it.
             logger.warning("batch %s: could not tell its flow it ended", batch_id)
 
-    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(db, _tell)
 
 
 async def _end_flow_batch_failed(db: AsyncSession, batch: m.AgentBatch, error: str) -> None:

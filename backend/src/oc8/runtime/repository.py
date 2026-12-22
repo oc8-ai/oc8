@@ -108,10 +108,9 @@ def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) ->
       waiting for a person has not ended the stage
       (`collab.flow_agent_stage.sweep_flow_agent_stages` backs it).
     """
-    from sqlalchemy import event
-
     from oc8.batches.context import batch_of
     from oc8.collab.flow_context import flow_stage_of
+    from oc8.realtime.emit import call_after_commit
 
     if batch_of(run.context) is not None:
         target = "batch"
@@ -121,7 +120,7 @@ def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) ->
         return
     tenant_id, run_id = run.tenant_id, run.id
 
-    def _after_commit(_session: object) -> None:
+    def _record() -> None:
         try:
             if target == "batch":
                 from oc8.batches import driver
@@ -135,7 +134,7 @@ def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) ->
             # No running event loop (a synchronous commit): the sweep records it.
             logger.warning("run %s: could not schedule recording its %s", run_id, target)
 
-    event.listen(session.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(session, _record)
 
 
 class RunRepository:
@@ -323,8 +322,7 @@ class RunRepository:
             # signals from while it ran, a judge's verdict on a sample of
             # unattended runs -- once per run whichever site ended it, in the
             # background once this commits. Nothing in this transaction: no
-            # read under the row lock, no SAVEPOINT (its release would fire
-            # the hooks above before the commit). Never fails the transition.
+            # read under the row lock. Never fails the transition.
             from oc8.learning.outcomes import learn_from_run_end
 
             learn_from_run_end(self._s, run)

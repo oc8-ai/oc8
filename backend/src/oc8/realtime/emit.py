@@ -471,7 +471,11 @@ def _drop_pending(session: Any, previous_transaction: Any) -> None:
     # transaction's rollback means none of the rows ever existed; a savepoint's
     # means only the ones written inside it did not, so only the events queued
     # inside it go. A savepoint rolled back inside a transaction that then
-    # commits keeps every event queued before it.
+    # commits keeps every event queued before it. A failed flush names its own
+    # transaction, having rolled back the savepoint (or root) around it, which
+    # may then end without another event.
+    while not previous_transaction.nested and previous_transaction.parent is not None:
+        previous_transaction = previous_transaction.parent
     if previous_transaction.parent is None:
         session.info.pop(_AFTER_COMMIT_KEY, None)
         session.info.pop(_SAVEPOINT_MARKS_KEY, None)

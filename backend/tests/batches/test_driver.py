@@ -1384,3 +1384,29 @@ async def test_offboarding_the_creator_cancels_their_open_batches(
         )
     assert cancelled == 1
     assert await _notifications(app_session, agent.tenant_id, "batch.finished") == []
+
+
+async def test_a_flow_hears_of_its_batchs_end_once_it_is_committed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not at a savepoint's release: the batch has not ended yet for the
+    flow's own session. Nor ever after a rollback."""
+    told: list[uuid.UUID] = []
+    monkeypatch.setattr(
+        "oc8.collab.flow_for_each_stage.schedule_batch_end",
+        lambda *, tenant_id, batch_id: told.append(batch_id),
+    )
+    batch = m.AgentBatch(id=uuid.uuid4(), tenant_id=uuid.uuid4())
+    for commits in (True, False):
+        told.clear()
+        async with app_session(batch.tenant_id) as db:
+            driver._tell_flow_after_commit(db, batch)
+            async with db.begin_nested():
+                pass
+            assert told == []
+            if not commits:
+                await db.rollback()
+            await db.commit()
+            await db.execute(text("SELECT 1"))
+            await db.commit()
+        assert told == ([batch.id] if commits else [])
