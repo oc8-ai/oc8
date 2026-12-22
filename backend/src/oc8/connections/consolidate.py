@@ -70,6 +70,8 @@ from oc8.connections.tool_connection import FOLDED_KEY, RETIRED_KEY
 from oc8.credentials.enablement import enable_for_department, enabled_credentials
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import secret_ref_for
+from oc8.data_rights.releases import system_of
+from oc8.data_rights.systems import withdraw
 from oc8.runtime.states import TERMINAL
 from oc8.secrets.service import SecretNotFound, resolve_secret, store_secret
 
@@ -728,6 +730,10 @@ class _Pass:
                 await self.db.delete(row)
                 self.report.collapsed += 1
         await self.db.flush()
+        if {system_of(row) for row in rows} != {system_of(keep)}:
+            # Another system had the name too: whose its releases were cannot
+            # be told, and the row that is kept does not inherit them.
+            await withdraw(self.db, tenant_id=self.tenant_id, name=keep.name, principal=None)
         if not moved:
             return
         for agent in agents.by_id.values():

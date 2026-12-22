@@ -92,16 +92,20 @@ def upgrade() -> None:
         """)
 
     # Filled by the column's default as it is added, not by an update, which
-    # would move every agent's `config_revision`. A second run fills nothing.
+    # would move every agent's `config_revision` and refuse the proposals held
+    # for it. A second run fills nothing.
     op.execute(
         "ALTER TABLE agent ADD COLUMN IF NOT EXISTS data_rights_review_until timestamptz "
         "DEFAULT now() + interval '14 days'"
     )
     op.execute("ALTER TABLE agent ALTER COLUMN data_rights_review_until DROP DEFAULT")
+    # The table is locked already, so nobody else writes past the trigger.
+    op.execute("ALTER TABLE agent DISABLE TRIGGER trg_agent_copilot_config_revision")
     op.execute(
         "UPDATE agent SET data_rights_review_until = NULL "
         "WHERE is_tenant_assistant AND data_rights_review_until IS NOT NULL"
     )
+    op.execute("ALTER TABLE agent ENABLE TRIGGER trg_agent_copilot_config_revision")
 
     op.execute(
         "ALTER TABLE trigger ADD COLUMN IF NOT EXISTS carries_messages boolean "

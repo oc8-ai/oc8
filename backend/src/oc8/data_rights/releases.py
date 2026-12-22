@@ -42,6 +42,38 @@ async def lock_systems(db: AsyncSession, tenant_id: uuid.UUID, names: Collection
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 
 
+async def live_connections(
+    db: AsyncSession, tenant_id: uuid.UUID, name: str
+) -> list[m.McpConnection]:
+    """Every connection of that name in use."""
+    from oc8.connections.tool_connection import not_retired
+
+    return list(
+        await db.scalars(
+            select(m.McpConnection).where(
+                m.McpConnection.tenant_id == tenant_id,
+                m.McpConnection.name == name,
+                not_retired(),
+            )
+        )
+    )
+
+
+def system_of(conn: m.McpConnection) -> tuple[str, str]:
+    """Which system a connection is of: the capa and its connection key, one
+    for all departments' rows, or a server added by hand, each its own."""
+    config = conn.config if isinstance(conn.config, dict) else {}
+    capa = str(config.get("_plugin_name") or "")
+    return (capa, str(config.get("_connection_key") or "default")) if capa else ("", str(conn.id))
+
+
+async def shares_name(db: AsyncSession, conn: m.McpConnection) -> bool:
+    """Whether another system has the connection's name too. A release names
+    nothing but the name, so it applies to neither."""
+    stored = await live_connections(db, conn.tenant_id, conn.name)
+    return bool({system_of(row) for row in stored} - {system_of(conn)})
+
+
 async def set_department_areas(
     db: AsyncSession,
     *,
@@ -52,11 +84,12 @@ async def set_department_areas(
 ) -> None:
     """Replace what the department's people see of the system without a login
     of their own; empty withdraws it. Raises `ValueError` for a department or
-    system that is not the organisation's, and for an undeclared area."""
+    system that is not the organisation's, an undeclared area, and a name
+    more than one system has."""
     tenant_id = actor.principal.tenant_id
     await lock_systems(db, tenant_id, {tool_key})
     # Locked: of two saves at once the second replaces the first one's set.
-    await _team_department(db, tenant_id, department_id, lock=True)
+    await _lock_team(db, tenant_id, department_id)
     mine = (
         m.DataAreaRelease.tenant_id == tenant_id,
         m.DataAreaRelease.department_id == department_id,
@@ -64,7 +97,7 @@ async def set_department_areas(
     )
     before = set(await db.scalars(select(m.DataAreaRelease.area).where(*mine)))
     if areas or not before:
-        _refuse_undeclared(tool_key, areas, await _system_areas(db, tenant_id, tool_key))
+        _refuse_undeclared(tool_key, areas, await _system_areas(db, tenant_id, tool_key, areas))
     await db.execute(delete(m.DataAreaRelease).where(*mine))
     for area in sorted(areas):
         db.add(
@@ -78,6 +111,7 @@ async def set_department_areas(
         )
     await audit_change(
         db,
+        tenant_id,
         actor.principal,
         actor.member.id,
         "data_rights.department_changed",
@@ -104,7 +138,8 @@ async def set_agent_release(
     they may see otherwise: the people of `department_ids` and, with
     `conversations`, the outside people it talks to. No areas withdraws it.
     `ALL_AREAS` is taken for every system. Raises `ValueError` as
-    `set_department_areas`, and for areas without an audience."""
+    `set_department_areas`, and for areas without an audience. A department
+    archived since is left out, so that a stored set can be saved again."""
     tenant_id = actor.principal.tenant_id
     await lock_systems(db, tenant_id, {tool_key})
     agent = await db.scalar(
@@ -114,10 +149,9 @@ async def set_agent_release(
     )
     if agent is None:
         raise ValueError("no such agent")
-    for department_id in department_ids:
-        await _team_department(db, tenant_id, department_id)
     if areas and not department_ids and not conversations:
         raise ValueError("name who the agent may answer")
+    department_ids = await _live_teams(db, tenant_id, department_ids)
     mine = (
         m.AgentDataRelease.tenant_id == tenant_id,
         m.AgentDataRelease.agent_id == agent_id,
@@ -130,7 +164,7 @@ async def set_agent_release(
     ).tuples()
     before = set(rows)
     if areas or not before:
-        known = await _system_areas(db, tenant_id, tool_key)
+        known = await _system_areas(db, tenant_id, tool_key, areas)
         _refuse_undeclared(tool_key, areas, known | {ALL_AREAS})
     audiences: set[uuid.UUID | None] = {*department_ids, *([None] if conversations else [])}
     after = {(area, audience) for area in areas for audience in audiences}
@@ -149,6 +183,7 @@ async def set_agent_release(
         )
     await audit_change(
         db,
+        tenant_id,
         actor.principal,
         actor.member.id,
         "data_rights.agent_changed",
@@ -237,33 +272,50 @@ async def areas_through_agent(
     )
 
 
-async def _team_department(
-    db: AsyncSession, tenant_id: uuid.UUID, department_id: uuid.UUID, *, lock: bool = False
-) -> None:
+async def _lock_team(db: AsyncSession, tenant_id: uuid.UUID, department_id: uuid.UUID) -> None:
     row = await live_department(
-        db, tenant_id=tenant_id, department_id=department_id, for_update=lock
+        db, tenant_id=tenant_id, department_id=department_id, for_update=True
     )
     if row is None or row.kind != DEPARTMENT_KIND_STANDARD:
         raise ValueError("no such department")
 
 
-async def _system_areas(db: AsyncSession, tenant_id: uuid.UUID, tool_key: str) -> frozenset[str]:
-    """The areas the organisation's system declares, over every connection of
-    that name; a system enabled but not used yet has none, and its manifest
-    answers."""
+async def _live_teams(
+    db: AsyncSession, tenant_id: uuid.UUID, department_ids: set[uuid.UUID]
+) -> set[uuid.UUID]:
+    """The departments without the archived ones. Raises `ValueError` for one
+    that is no team of the organisation, archived or not."""
+    if not department_ids:
+        return set()
+    teams = {
+        department_id: deleted_at
+        for department_id, deleted_at in (
+            await db.execute(
+                select(m.Department.id, m.Department.deleted_at).where(
+                    m.Department.tenant_id == tenant_id,
+                    m.Department.id.in_(department_ids),
+                    m.Department.kind == DEPARTMENT_KIND_STANDARD,
+                )
+            )
+        ).tuples()
+    }
+    if department_ids - teams.keys():
+        raise ValueError("no such department")
+    return {department_id for department_id, deleted_at in teams.items() if deleted_at is None}
+
+
+async def _system_areas(
+    db: AsyncSession, tenant_id: uuid.UUID, tool_key: str, wanted: set[str]
+) -> frozenset[str]:
+    """The areas the organisation's system declares; one enabled but not used
+    yet has no connection, and its manifest answers. Refuses to release
+    (`wanted`) a name more than one system has."""
     from oc8.capas.materialise import tool_pack_row
     from oc8.connections.integrations import enabled_tool_pack_connection
-    from oc8.connections.tool_connection import not_retired
 
-    rows = list(
-        await db.scalars(
-            select(m.McpConnection).where(
-                m.McpConnection.tenant_id == tenant_id,
-                m.McpConnection.name == tool_key,
-                not_retired(),
-            )
-        )
-    )
+    rows = await live_connections(db, tenant_id, tool_key)
+    if wanted and len({system_of(row) for row in rows}) > 1:
+        raise ValueError(f"more than one system is called {tool_key}: rename the others first")
     if not rows:
         template = await enabled_tool_pack_connection(db, tool_key)
         if template is None:
@@ -288,15 +340,17 @@ def agent_set(rows: set[tuple[str, uuid.UUID | None]]) -> dict[str, Any]:
 
 async def audit_change(
     db: AsyncSession,
-    principal: Principal,
+    tenant_id: uuid.UUID,
+    principal: Principal | None,
     member_id: uuid.UUID | None,
     action: str,
     resource: dict[str, Any],
 ) -> None:
+    """`principal` None: no person did it, but the system's own upkeep."""
     await append_event(
         db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
+        tenant_id=tenant_id,
+        actor_type="system" if principal is None else "operator",
         actor_id=member_id,
         category="data_rights",
         action=action,

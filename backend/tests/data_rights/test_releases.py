@@ -188,6 +188,8 @@ async def test_only_a_live_team_department_takes_a_release(world: World) -> None
     for team in (await world.personal(anna), gone, foreign, assistant, uuid.uuid4()):
         with pytest.raises(ValueError, match="no such department"):
             await _set_department(world, anna, team, {"sales"})
+        if team == gone:
+            continue  # left out: test_a_stored_agent_release_can_be_saved_...
         with pytest.raises(ValueError, match="no such department"):
             await _set_agent(world, anna, agent.id, {"sales"}, {team})
 
@@ -352,3 +354,69 @@ async def test_the_database_refuses_the_same_release_twice(world: World) -> None
         await world.release(team, ODOO, {"sales"})
     with pytest.raises(IntegrityError):
         await world.release_agent(agent, ODOO, {"sales"}, None)
+
+
+# ---------------------------------------------------------- one name, two systems
+
+
+@pytest.mark.parametrize("second", ["by_hand", "capa"])
+async def test_a_name_two_systems_share_takes_no_release(world: World, second: str) -> None:
+    team = await world.team()
+    agent = await world.agent(team)
+    anna = await world.person("anna", team)
+    await world.system(custom(world.tenant, ODOO))
+    await world.system(custom(world.tenant, ODOO) if second == "by_hand" else odoo(world.tenant))
+    with pytest.raises(ValueError, match="more than one system"):
+        await _set_department(world, anna, team, {"all"})
+    with pytest.raises(ValueError, match="more than one system"):
+        await _set_agent(world, anna, agent.id, {"all"}, {team})
+    # Withdrawing is always possible.
+    await world.release(team, ODOO, {"all", "sales"})
+    await world.release_agent(agent, ODOO, {"all"}, team)
+    with pytest.raises(ValueError, match="more than one system"):
+        await _set_department(world, anna, team, {"all"})
+    for _ in range(2):
+        await _set_department(world, anna, team, set())
+        await _set_agent(world, anna, agent.id, set(), set())
+    assert await _areas(world, anna) == frozenset()
+    assert await _agent_rows(world, agent.id) == set()
+
+
+async def test_the_rows_of_one_capa_take_a_release(world: World) -> None:
+    team, other = await world.team(), await world.team("Other")
+    agent = await world.agent(team)
+    anna = await world.person("anna", team)
+    for department in (None, team, other):
+        row = odoo(world.tenant)
+        row.department_id = department
+        await world.system(row)
+    await _set_department(world, anna, team, {"sales"})
+    await _set_agent(world, anna, agent.id, {"all"}, {team})
+    assert await _areas(world, anna) == {"sales"}
+
+
+async def test_a_stored_agent_release_can_be_saved_after_a_department_is_archived(
+    world: World,
+) -> None:
+    team, gone = await world.team(), await world.team("Gone")
+    agent = await world.agent(team)
+    anna = await world.person("anna", team)
+    await world.system(odoo(world.tenant))
+    await _set_agent(world, anna, agent.id, {"sales"}, {team, gone})
+    await world.change(m.Department, gone, deleted_at=in_days(0))
+    await _set_agent(world, anna, agent.id, {"sales"}, {team, gone})
+    assert await _agent_rows(world, agent.id) == {("sales", team, "department")}
+    last = (await _audit(world, "data_rights.agent_changed"))[-1]
+    assert last.resource["after"]["department_ids"] == [str(team)]
+    foreign = World(world.app_session)
+    for unknown in (
+        uuid.uuid4(),
+        await foreign.team(),
+        await foreign.team("Gone", deleted_at=in_days(0)),
+        await world.personal(anna),
+    ):
+        with pytest.raises(ValueError, match="no such department"):
+            await _set_agent(world, anna, agent.id, {"sales"}, {team, unknown})
+    # Nobody is left to answer: nothing is released.
+    await _set_agent(world, anna, agent.id, {"sales"}, {gone})
+    assert await _agent_rows(world, agent.id) == set()

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from oc8 import models as m
+from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
 from oc8.data_rights.decide import DataVerdict, decide_data
 from tests.conftest import AppSessionFactory
@@ -148,6 +149,21 @@ async def test_a_system_without_a_login_needs_no_release(
     monkeypatch.setattr("oc8.data_rights.decide.is_data_system", lambda _conn: False)
     verdict = await _decide(world, agent, UNIDENTIFIED, UNLISTED)
     assert verdict == DataVerdict(True, "no_data", frozenset())
+
+
+async def test_a_connection_of_another_organisation_is_blocked(world: World) -> None:
+    team = await world.team()
+    agent = await world.agent(team, data_rights_review_until=in_days(1))
+    await world.release(team, ODOO, ALL_ODOO)
+    anna = await world.person("anna", team)
+    foreign = odoo(uuid.uuid4())
+    for asker in (person(anna), UNIDENTIFIED, AUTOMATIC):
+        verdict = await _decide(world, agent, asker, conn=foreign, own_account=True)
+        assert (verdict.allowed, verdict.areas) == (False, frozenset())
+    # Not even a call that returns no records.
+    assert not (
+        await _decide(world, agent, AUTOMATIC, {}, conn=foreign, tool="list_models")
+    ).allowed
 
 
 # ------------------------------------------------------------------- own login
@@ -327,3 +343,50 @@ async def test_a_review_ended_meanwhile_ends_for_a_loaded_agent(world: World) ->
     agent = await world.agent(await world.team(), data_rights_review_until=in_days(1))
     await world.change(m.Agent, agent.id, data_rights_review_until=None)
     assert not (await _decide(world, agent, UNIDENTIFIED)).allowed
+
+
+# ---------------------------------------------------------- one name, two systems
+
+
+@pytest.mark.parametrize("other", ["by_hand", "capa"])
+async def test_a_release_opens_no_name_two_systems_share(world: World, other: str) -> None:
+    """The second one appeared after the release, by a path that takes no lock
+    on the name (a restore, a row made on the fly)."""
+    team = await world.team()
+    agent = await world.agent(team)
+    anna = await world.person("anna", team)
+    first = await world.system(custom(world.tenant, ODOO))
+    await world.release(team, ODOO, {"all", *ALL_ODOO})
+    await world.release_agent(agent, ODOO, {"all"}, team)
+    await world.release_agent(agent, ODOO, {"all"}, None)
+    for asker in (person(anna), OUTSIDE):
+        assert (await _decide(world, agent, asker, conn=first)).allowed
+    second = odoo(world.tenant) if other == "capa" else custom(world.tenant, ODOO)
+    if other == "capa":
+        # Not stored yet: the row a run is about to make.
+        assert not (await _decide(world, agent, person(anna), conn=second)).allowed
+    await world.system(second)
+    for conn in (first, second):
+        verdict = await _decide(world, agent, person(anna), conn=conn)
+        assert (verdict.allowed, verdict.reason) == (False, "not_released")
+        assert not (await _decide(world, agent, OUTSIDE, conn=conn)).allowed
+        verdict = await _decide(world, agent, person(anna), conn=conn, own_account=True)
+        assert verdict.reason == "own_login"
+        assert (await _decide(world, agent, AUTOMATIC, conn=conn)).reason == "automatic"
+    await world.change(m.Agent, agent.id, data_rights_review_until=in_days(1))
+    assert (await _decide(world, agent, person(anna), conn=first)).reason == "review"
+
+
+async def test_the_rows_of_one_capa_are_one_system(world: World) -> None:
+    team, other = await world.team(), await world.team("Other")
+    agent = await world.agent(team)
+    anna = await world.person("anna", team)
+    rows = [odoo(world.tenant) for _ in range(3)]
+    rows[0].department_id, rows[1].department_id = team, other
+    retired = custom(world.tenant, ODOO)
+    retired.config = {RETIRED_KEY: str(uuid.uuid4())}
+    for row in (*rows, retired):
+        await world.system(row)
+    await world.release(team, ODOO, {"accounting"})
+    for row in rows:
+        assert (await _decide(world, agent, person(anna), conn=row)).reason == "released"

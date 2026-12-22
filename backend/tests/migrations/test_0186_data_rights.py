@@ -116,6 +116,11 @@ def test_0186_reviews_existing_agents_and_marks_custom_capas(pg_url: str) -> Non
             slack = timedelta(minutes=1)
             assert before - slack <= found - timedelta(days=14) <= after + slack
             assert _one(conn, until, oscar) is None
+            # Nothing a held proposal was made against has changed.
+            revision = "SELECT config_revision FROM agent WHERE id = %s"
+            assert (_one(conn, revision, existing), _one(conn, revision, oscar)) == (1, 1)
+            conn.execute("UPDATE agent SET mission = 'x' WHERE id = %s", (oscar,))
+            assert _one(conn, revision, oscar) == 2
             # An agent made after the upgrade has no date.
             assert _one(conn, until, _agent(conn, assistant=False)) is None
 

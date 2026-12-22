@@ -17,8 +17,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.connections.tool_connection import not_retired
-from oc8.data_rights.releases import agent_set, audit_change, lock_systems
+from oc8.data_rights.releases import (
+    agent_set,
+    audit_change,
+    live_connections,
+    lock_systems,
+    system_of,
+)
 
 if TYPE_CHECKING:
     from oc8.auth import Principal
@@ -28,7 +33,10 @@ class SystemNameTaken(Exception):
     """The name belongs to a system with releases."""
 
     def __init__(self, name: str) -> None:
-        super().__init__(f"the name {name!r} is taken by a system with data releases")
+        super().__init__(
+            f"the name {name!r} is taken by a system with data releases; "
+            "withdraw the releases or rename the other server first"
+        )
 
 
 async def claim_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> None:
@@ -50,27 +58,57 @@ async def claim_capa_names(
     names = _declared(manifest)
     if not names:
         return
-    await lock_systems(db, tenant_id, names)
+    # In one go with the names its connections have: a setup may take one of
+    # them back, and two that took theirs one by one could deadlock.
+    held = await db.scalars(
+        select(m.McpConnection.name).where(
+            m.McpConnection.tenant_id == tenant_id,
+            m.McpConnection.config["_plugin_name"].astext == capa,
+        )
+    )
+    await lock_systems(db, tenant_id, {*names, *held})
     for name in sorted(await _released(db, tenant_id, names)):
-        makers = {_maker(conn)[0] for conn in await _connections(db, tenant_id, name)}
+        makers = {system_of(conn)[0] for conn in await live_connections(db, tenant_id, name)}
         if capa in makers:
             continue
         if makers or await _declaring(db, tenant_id, name) != {capa}:
             raise SystemNameTaken(name)
 
 
-async def withdraw_unless_named(
-    db: AsyncSession, *, principal: Principal, name: str, deleted: m.McpConnection | None = None
+async def withdraw_unless_kept(
+    db: AsyncSession,
+    *,
+    principal: Principal,
+    name: str,
+    conn: m.McpConnection,
+    deleted: bool = False,
 ) -> None:
-    """After a connection lost `name`: withdraw everything released under it
-    when no connection has it any more. A `deleted` one is missed only when
-    its capa would not make it again on the next use. The caller holds the
-    name (`lock_systems`) and has flushed its change."""
-    tenant_id = principal.tenant_id
-    if await _connections(db, tenant_id, name):
+    """After `conn` lost `name`: withdraw everything released under it unless
+    its system still has the name. Another system left with the name does not
+    inherit what may have been the first one's. A `deleted` row is not missed
+    when its capa makes it again on the next use. The caller holds the name
+    (`lock_systems`) and has flushed its change."""
+    left = await live_connections(db, principal.tenant_id, name)
+    if system_of(conn) in {system_of(row) for row in left}:
         return
-    if deleted is not None and await _made_again(db, tenant_id, deleted):
+    if deleted and not left and await _made_again(db, principal.tenant_id, conn):
         return
+    await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
+
+
+def same_target(conn: m.McpConnection, before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    """Whether a changed config still reaches the same server. What a server
+    added by hand is told in plain settings may be its address; a capa's
+    settings are its login, and secrets are never a target."""
+    keys = ["command", "args"] if system_of(conn)[0] else ["command", "args", "env"]
+    return all((before.get(key) or None) == (after.get(key) or None) for key in keys)
+
+
+async def withdraw(
+    db: AsyncSession, *, tenant_id: uuid.UUID, name: str, principal: Principal | None
+) -> None:
+    """Withdraw everything released under the name, with the events a
+    withdrawal by hand leaves. `principal` None: the system's own upkeep."""
     released = (
         await db.execute(
             delete(m.DataAreaRelease)
@@ -97,10 +135,11 @@ async def withdraw_unless_named(
         agents.setdefault(agent_id, set()).add((area, audience))
     if not departments and not agents:
         return
-    member_id = await _member_id(db, principal)
+    member_id = await _member_id(db, principal) if principal is not None else None
     for department_id, areas in departments.items():
         await audit_change(
             db,
+            tenant_id,
             principal,
             member_id,
             "data_rights.department_changed",
@@ -114,6 +153,7 @@ async def withdraw_unless_named(
     for agent_id, rows in agents.items():
         await audit_change(
             db,
+            tenant_id,
             principal,
             member_id,
             "data_rights.agent_changed",
@@ -139,25 +179,6 @@ async def _released(db: AsyncSession, tenant_id: uuid.UUID, names: Collection[st
             )
         ),
     }
-
-
-async def _connections(db: AsyncSession, tenant_id: uuid.UUID, name: str) -> list[m.McpConnection]:
-    return list(
-        await db.scalars(
-            select(m.McpConnection).where(
-                m.McpConnection.tenant_id == tenant_id,
-                m.McpConnection.name == name,
-                not_retired(),
-            )
-        )
-    )
-
-
-def _maker(conn: m.McpConnection) -> tuple[str, str]:
-    """The capa and its connection key a row was made from; empty for a server
-    added by hand."""
-    config = conn.config if isinstance(conn.config, dict) else {}
-    return str(config.get("_plugin_name") or ""), str(config.get("_connection_key") or "")
 
 
 def _declared(manifest: Mapping[str, Any]) -> set[str]:
@@ -193,7 +214,7 @@ async def _made_again(db: AsyncSession, tenant_id: uuid.UUID, conn: m.McpConnect
     from oc8.connections.integrations import enabled_tool_pack_connection
 
     template = await enabled_tool_pack_connection(db, conn.name)
-    if template is None or (template[0].name, template[1].key) != _maker(conn):
+    if template is None or (template[0].name, template[1].key) != system_of(conn):
         return False
     # Two enabled capas with the name: either could make it.
     return await _declaring(db, tenant_id, conn.name, enabled=True) == {template[0].name}

@@ -103,8 +103,7 @@ from oc8.credentials.service import (
     resolve_credential_field,
 )
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
-from oc8.data_rights.releases import lock_systems
-from oc8.data_rights.systems import claim_capa_names, withdraw_unless_named
+from oc8.data_rights.systems import claim_capa_names, withdraw_unless_kept
 from oc8.departments.personal import PersonalDepartmentRefused
 from oc8.departments.personal_hire import (
     HireBinding,
@@ -961,12 +960,21 @@ async def apply_plugin_setup(
         )
     # A row renamed since gets the manifest's name back below, unless that
     # belongs to another system by now.
-    await lock_systems(
-        db, principal.tenant_id, {setup.mcp.name, *(item.name for item in candidates)}
-    )
+    names = {item.id: item.name for item in candidates}
     await claim_capa_names(
         db, tenant_id=principal.tenant_id, capa=manifest.name, manifest=version.manifest
     )
+    locked_rows = await db.scalars(
+        select(m.McpConnection)
+        .where(m.McpConnection.id.in_(names))
+        .order_by(m.McpConnection.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if {item.id: item.name for item in locked_rows} != names:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "this connection changed meanwhile; load it again"
+        )
 
     env = dict(setup.mcp.env)
     for env_name, field_key in setup.mcp.env_fields.items():
@@ -1098,7 +1106,7 @@ async def apply_plugin_setup(
     conn.name = setup.mcp.name
     if old_name != conn.name:
         await db.flush()
-        await withdraw_unless_named(db, principal=principal, name=old_name)
+        await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
     # Only when the form's own spec declares scopes. `SetupMcpSpec.scopes`
     # defaults to `[]` and no tool pack in this repo sets it, so this line used
     # to wipe the {"read": [...], "send": [...]} classification materialise.py

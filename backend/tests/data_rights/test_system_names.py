@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from oc8 import models as m
 from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.copilot.capabilities import InvalidOperation, apply_operation
-from oc8.data_rights.releases import set_department_areas
+from oc8.data_rights.releases import lock_systems, set_department_areas
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers, install
 from tests.data_rights.rights import World, custom
@@ -92,7 +92,10 @@ async def _delete(c: AsyncClient, world: World, conn_id: uuid.UUID) -> None:
 
 def _taken(r: Response) -> None:
     assert r.status_code == 409, r.text
-    assert r.json()["detail"] == f"the name '{BILLING}' is taken by a system with data releases"
+    assert r.json()["detail"] == (
+        f"the name '{BILLING}' is taken by a system with data releases; "
+        "withdraw the releases or rename the other server first"
+    )
 
 
 # --------------------------------------------------------------------- by hand
@@ -123,9 +126,7 @@ async def test_saving_without_a_new_name_is_never_refused(
 ) -> None:
     conn = await world.system(custom(world.tenant))
     await _released(world, BILLING)
-    r = await _patch(client, world, conn, name=BILLING, args=["-v"])
-    assert r.status_code == 200, r.text
-    r = await _patch(client, world, conn, args=["-q"])
+    r = await _patch(client, world, conn, name=BILLING, scopes=["list"])
     assert r.status_code == 200, r.text
     assert await _names(world) == {BILLING}
 
@@ -138,10 +139,16 @@ async def test_the_releases_go_with_the_last_connection(
     world: World, client: AsyncClient, how: str
 ) -> None:
     """Audited as the withdrawals they are; the name is free afterwards."""
+    capa_id = await _added(client, world, _manifest("ledger"))
     team, other = await world.team(), await world.team("Other")
     boss = await world.person("boss")
     agent = await world.agent(team)
-    conns = [await world.system(custom(world.tenant)) for _ in range(2)]
+    # Two departments' rows of one capa: one system.
+    first = await _row(world, BILLING)
+    second = custom(world.tenant)
+    second.config = dict(first.config)
+    conns = [first, await world.system(second)]
+    assert (await _post(client, world, capa_id, "disable")).status_code == 200
     await world.release(team, BILLING, {"all"})
     await world.release(team, "crm", {"all"})
     await world.release_agent(agent, BILLING, {"all"}, other)
@@ -413,12 +420,13 @@ async def test_a_setup_that_renames_the_last_row_withdraws(
 # ------------------------------------------------------------------------ race
 
 
-@pytest.mark.parametrize("how", ["rename", "delete"])
+@pytest.mark.parametrize("how", ["rename", "delete", "target"])
 async def test_a_release_saved_meanwhile_does_not_outlive_its_system(
     world: World, client: AsyncClient, how: str
 ) -> None:
     """The save holds the system's name until it commits: the rename waits,
     and withdraws what was saved."""
+    changes = {"rename": {"name": "new"}, "target": {"command": "other"}}
     team = await world.team()
     boss = await world.actor(await world.person("boss", team))
     conn = await world.system(custom(world.tenant))
@@ -427,8 +435,8 @@ async def test_a_release_saved_meanwhile_does_not_outlive_its_system(
             db, actor=boss, department_id=team, tool_key=BILLING, areas={"all"}
         )
         leaving = asyncio.create_task(
-            _patch(client, world, conn, name="new")
-            if how == "rename"
+            _patch(client, world, conn, **changes[how])
+            if how in changes
             else client.delete(f"/api/v1/mcp/connections/{conn.id}", headers=_admin(world))
         )
         _done, waiting = await asyncio.wait({leaving}, timeout=1)
@@ -451,3 +459,151 @@ async def test_a_name_is_not_given_away_while_it_is_released(
         _done, waiting = await asyncio.wait({creating}, timeout=1)
         assert waiting
     _taken(await creating)
+
+
+# ---------------------------------------------------------- one name, two systems
+
+
+@pytest.mark.parametrize("how", ["rename", "delete"])
+async def test_a_release_does_not_pass_to_a_namesake_left_over(
+    world: World, client: AsyncClient, how: str
+) -> None:
+    """Two servers got one name by a path without the lock. Nobody can tell
+    whose the release was, so it does not open the one that stays."""
+    leaving = await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    await world.system(custom(world.tenant))
+    if how == "rename":
+        assert (await _patch(client, world, leaving, name="new")).status_code == 200
+    else:
+        await _delete(client, world, leaving.id)
+    assert await _names(world) == set()
+    assert len(await _audit(world)) == 1
+
+
+# ------------------------------------------------------------------ new target
+
+
+TARGET = {"command": "npx", "args": ["-y", "billing"], "env": {"URL": "https://a.example"}}
+
+
+async def _stored(world: World) -> m.McpConnection:
+    conn = custom(world.tenant)
+    conn.config = {**TARGET, "secret_env": {"KEY": "ref"}}
+    return await world.system(conn)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"command": "uvx"},
+        {"args": ["-y", "payroll"]},
+        {"env": {"URL": "https://b.example"}},
+        {"env": {}},
+    ],
+)
+async def test_another_target_is_another_system(
+    world: World, client: AsyncClient, change: dict[str, Any]
+) -> None:
+    conn = await _stored(world)
+    await _released(world, BILLING)
+    await _released(world, BILLING, "agent")
+    await _released(world, "crm")
+    assert (await _patch(client, world, conn, **change)).status_code == 200
+    assert await _names(world) == {"crm"}
+    assert {event.action for event in await _audit(world)} == {
+        "data_rights.department_changed",
+        "data_rights.agent_changed",
+    }
+
+
+async def test_a_new_secret_or_the_same_target_keeps_the_releases(
+    world: World, client: AsyncClient
+) -> None:
+    conn = await _stored(world)
+    await _released(world, BILLING)
+    changes: list[dict[str, Any]] = [
+        {"secretEnv": {"KEY": "other"}},
+        TARGET,
+        {"name": BILLING, **TARGET},
+    ]
+    for change in changes:
+        assert (await _patch(client, world, conn, **change)).status_code == 200
+        assert await _names(world) == {BILLING}, change
+    assert await _audit(world) == []
+
+
+async def test_an_unset_command_is_the_empty_one(world: World, client: AsyncClient) -> None:
+    conn = await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    r = await _patch(client, world, conn, command="", args=[], env={})
+    assert r.status_code == 200, r.text
+    assert await _names(world) == {BILLING}
+
+
+async def test_a_capas_connection_keeps_its_releases_with_a_new_login(
+    world: World, client: AsyncClient
+) -> None:
+    await install(client, _admin(world), "odoo_mcp")
+    await _released(world, ODOO)
+    row = await _row(world, ODOO)
+    r = await _patch(client, world, row, env={**row.config.get("env", {}), "ODOO_USERNAME": "b"})
+    assert r.status_code == 200, r.text
+    assert await _names(world) == {ODOO}
+    # Another program is no login.
+    assert (await _patch(client, world, row, command="other")).status_code == 200
+    assert await _names(world) == set()
+
+
+async def test_the_endpoint_editor_cannot_leave_the_host(world: World, client: AsyncClient) -> None:
+    manifest = _manifest("ledger")
+    manifest["tool_pack"]["connections"][0]["transport"] = "manual_http"
+    await _added(client, world, manifest)
+    await _released(world, BILLING)
+    row = await _row(world, BILLING)
+
+    async def edit(template: str) -> int:
+        tool = {"name": "list", "method": "GET", "urlTemplate": template}
+        r = await client.patch(
+            f"/api/v1/mcp/connections/{row.id}/http-tools",
+            json={"httpTools": [tool], "scopes": {"read": ["list"], "modify": []}},
+            headers=_admin(world),
+        )
+        return r.status_code
+
+    for template in ("https://b.example/x", "//b.example/x", "@b.example/x", ".b.example/x"):
+        assert await edit(template) == 422, template
+    assert await edit("/invoices") == 200
+    assert (await _row(world, BILLING)).server_url == row.server_url
+    assert await _names(world) == {BILLING}
+
+
+async def test_a_setup_holds_all_its_names_or_waits_for_them(
+    world: World, client: AsyncClient
+) -> None:
+    """Taken one after the other, two setups with crossed names deadlock."""
+    manifest = _manifest("ledger", connection="b")
+    second = {**manifest["tool_pack"]["connections"][0], "key": "more", "name": "a"}
+    manifest["tool_pack"]["connections"].append(second)
+    capa_id = await _added(client, world, manifest)
+    async with world.app_session(world.tenant) as db:
+        await lock_systems(db, world.tenant, {"a"})
+        setting_up = asyncio.create_task(_post(client, world, capa_id, "setup"))
+        _done, waiting = await asyncio.wait({setting_up}, timeout=1)
+        assert waiting
+        async with world.app_session(world.tenant) as other:
+            await other.execute(text("SET LOCAL lock_timeout = '1s'"))
+            await lock_systems(other, world.tenant, {"b"})
+    assert (await setting_up).status_code == 200
+
+
+async def test_a_setup_waits_for_the_name_it_takes_away(world: World, client: AsyncClient) -> None:
+    capa_id = await _added(client, world, _manifest("ledger"))
+    assert (await _patch(client, world, await _row(world, BILLING), name="mine")).status_code == 200
+    async with world.app_session(world.tenant) as db:
+        await lock_systems(db, world.tenant, {"mine"})
+        setting_up = asyncio.create_task(_post(client, world, capa_id, "setup"))
+        _done, waiting = await asyncio.wait({setting_up}, timeout=1)
+        assert waiting
+    assert (await setting_up).status_code == 200
+    assert await _connections(world) == [BILLING]

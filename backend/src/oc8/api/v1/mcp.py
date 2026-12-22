@@ -43,7 +43,7 @@ from oc8.credentials.service import (
     test_credential,
 )
 from oc8.data_rights.releases import lock_systems
-from oc8.data_rights.systems import claim_name, withdraw_unless_named
+from oc8.data_rights.systems import claim_name, same_target, withdraw, withdraw_unless_kept
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
 from oc8.realtime.emit import publish_mcp_test_log
 from oc8.schemas.dto import (
@@ -427,10 +427,13 @@ async def update_connection(
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
     old_name = conn.name
+    if body.model_fields_set & {"name", "command", "args", "env"}:
+        # Which system has the name may change: compared with what is stored
+        # once a release being saved for it is through.
+        await lock_systems(db, principal.tenant_id, {old_name, body.name or old_name})
+        await _reread_locked(db, conn, name=old_name)
     renamed = body.name is not None and body.name != old_name
     if body.name is not None and renamed:
-        await lock_systems(db, principal.tenant_id, {old_name, body.name})
-        await _reread_locked(db, conn, name=old_name)
         await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
         conn.name = body.name
     if body.department_id is not None:
@@ -460,6 +463,7 @@ async def update_connection(
         # started from the old configuration: closed once the edit commits
         # (one reopened before it would be built from the old rows again).
         _close_sessions_after_commit(db, conn.id)
+    moved = not same_target(conn, conn.config or {}, cfg)
     conn.config = cfg
     # Flush, don't commit: the RLS GUC is transaction-local, so committing here
     # leaves the session unbound and the reload that followed ran with
@@ -467,7 +471,9 @@ async def update_connection(
     # already been written. `tenant_session` commits when the request ends.
     await db.flush()
     if renamed:
-        await withdraw_unless_named(db, principal=principal, name=old_name)
+        await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
+    elif moved:
+        await withdraw(db, tenant_id=conn.tenant_id, name=old_name, principal=principal)
     return _to_dto(conn)
 
 
@@ -515,7 +521,7 @@ async def delete_connection(
     await _reread_locked(db, conn, name=name)
     await db.delete(conn)
     await db.flush()
-    await withdraw_unless_named(db, principal=principal, name=name, deleted=conn)
+    await withdraw_unless_kept(db, principal=principal, name=name, conn=conn, deleted=True)
     await db.commit()
     # Its pooled sessions hold its secrets: closed now, not at their idle
     # timeout. After the commit, so a call in between cannot reopen one.

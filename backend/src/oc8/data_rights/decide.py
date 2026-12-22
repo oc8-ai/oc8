@@ -23,6 +23,7 @@ from oc8.data_rights.releases import (
     areas_of_departments,
     areas_through_agent,
     live_member,
+    shares_name,
     team_departments,
 )
 
@@ -58,7 +59,7 @@ async def decide_data(
     now: datetime | None = None,
 ) -> DataVerdict:
     """Whether `agent` may make this call for `asker`; the first rule that
-    applies decides.
+    applies decides. A connection of another organisation is blocked first.
 
     `own_account`: the call runs on the asker's OWN login, so the source
     system decides what they see. An unidentified asker has none: a login the
@@ -70,12 +71,15 @@ async def decide_data(
        narrowing and guardrails hold it
     4. areas released to a team department of the person cover the call
     5. the agent is released to one of those departments, or to the outside
-       people it answers, for these areas or for everything it can reach
+       people it answers, for these areas or for everything it can reach.
+       Neither 4 nor 5 holds for a name that more than one system has
     6. the agent existed before data rights and its review still runs:
        allowed, unplaced calls included; never the organisation's assistant
     7. a call that cannot be placed: blocked
     8. blocked
     """
+    if conn.tenant_id != agent.tenant_id:
+        return DataVerdict(False, "not_released", frozenset())
     if not is_data_system(conn):
         return DataVerdict(True, "no_data", frozenset())
     placed = call_areas(conn, tool, arguments)
@@ -95,8 +99,14 @@ async def decide_data(
     if asker.kind == "automatic":
         return DataVerdict(True, "automatic", areas)
 
-    if placed is not None and placed <= await areas_of_departments(
-        db, tenant_id=agent.tenant_id, department_ids=departments, tool_key=conn.name
+    releases_apply = bool(asker.outside or departments) and not await shares_name(db, conn)
+    if (
+        releases_apply
+        and placed is not None
+        and placed
+        <= await areas_of_departments(
+            db, tenant_id=agent.tenant_id, department_ids=departments, tool_key=conn.name
+        )
     ):
         return DataVerdict(True, "released", areas)
 
@@ -111,7 +121,7 @@ async def decide_data(
             )
         )
     ).one_or_none()
-    if live is not None and (asker.outside or departments):
+    if live is not None and releases_apply:
         through = await areas_through_agent(
             db,
             tenant_id=agent.tenant_id,
