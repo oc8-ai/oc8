@@ -19,11 +19,15 @@ which field is a list, and must be able to tell that the call deletes.
 
 On a create, Odoo turns the commands of a related one2many into a list that
 replaces the one of the other record, so there every value can delete, and
-none says so. Such a list is refused when the values, or the list the new
-record is created in, name an existing record; whether that one has entries is
-not looked up. Commands of a delegated field are passed on as they are when
-its record is created along. Properties of a named record can be lost like
-those of any record that is changed.
+none says so. Such a list is refused. Odoo can fill in a link that is not
+given, from a default or a computation, so a missing link does not mean that
+there is no other record. Whether that one has entries is not looked up.
+
+Only commands of a delegated field are passed on as they are, when the record
+is created along: neither the values nor the list the new record is created
+in name an existing one. The link is then sent as false, since Odoo looks for
+a default only where a value is missing. Properties of a named record can be
+lost like those of any record that is changed.
 
 Not checked: a delegated or related field writes to another record. `email`
 of `res.users` is stored at the contact, most fields of `product.product` at
@@ -238,10 +242,16 @@ class _Check:
             )
             if given:
                 self.given.setdefault(model, []).append((change.ids, given))
-        return {
+        sent = {
             name: await self._value(model, name, value, change, defs, depth)
             for name, value in change.values.items()
         }
+        if not change.ids:
+            for name in change.values:
+                if defs[name].get("type") == "one2many" and _is_delegated(model, name, defs):
+                    # No default may name an existing record now.
+                    sent.setdefault(related_path(defs[name])[0], False)
+        return sent
 
     async def _value(
         self, model: str, name: str, value: Any, change: Change, defs: Definitions, depth: int
@@ -281,12 +291,7 @@ class _Check:
             is_one2many, is_related = kind == "one2many", bool(defs[name].get("related"))
             nothing_yet = not change.ids
             if nothing_yet and is_one2many and is_related:
-                # The list of a record that may exist already, as that of the
-                # template of a new variant.
-                _check_no_list_replaced(name, defs, change, place)
-                nothing_yet = _is_delegated(model, name, defs)
-                if not nothing_yet:
-                    await _check_allowed(self._backend, relation, _CHANGE_OR_DELETE, place)
+                _check_no_list_replaced(model, name, defs, change, place)
             if nothing_yet and (value is None or value is False):
                 return value  # there is nothing yet that it could empty
             if is_one2many and not nothing_yet and _empties(value, relation, place):
@@ -637,17 +642,23 @@ def _is_delegated(model: str, name: str, defs: Definitions) -> bool:
     return len(path) == 2 and path[1] == name and (model, path[0]) in _DELEGATING
 
 
-def _check_no_list_replaced(name: str, defs: Definitions, change: Change, place: str) -> None:
+def _check_no_list_replaced(
+    model: str, name: str, defs: Definitions, change: Change, place: str
+) -> None:
     """Raise if a related list of a new record is, or can be, that of a record
-    that exists."""
-    link = related_path(defs[name])[0]
-    if change.linked_by(link) == []:
+    that exists, as that of the template of a new variant."""
+    path = related_path(defs[name])
+    owners = change.linked_by(path[0])
+    if owners == [] and _is_delegated(model, name, defs):
         return
-    owner = str(defs.get(link, {}).get("relation") or "")
+    owner = str(defs.get(path[0], {}).get("relation") or "other")
+    whose = f"belongs to the existing {owner} record" if owners else "can belong to an existing "
+    if not owners:
+        whose += f"{owner} record, which Odoo may fill in by itself"
     raise OdooRefused(
-        f"Invalid value for {place}: this list belongs to the existing {owner} record in '{link}', "
-        f"and creating a record with it could replace the entries it has. Leave '{name}' out, "
-        f"then change the list with update_record on {owner}"
+        f"Invalid value for {place}: this list {whose} (field '{path[0]}'). Creating a record "
+        f"with it could replace the entries that are there. Leave '{name}' out, then change the "
+        "list on the record it belongs to with update_record"
     )
 
 

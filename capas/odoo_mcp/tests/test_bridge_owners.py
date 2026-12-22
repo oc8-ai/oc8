@@ -741,9 +741,12 @@ async def test_a_list_that_can_hold_rows_of_others_is_not_emptied(
     )
     assert "one by one" in text
     assert odoo.changes == []
-    await _result(
-        bridge, "update_record", model=PARTNER, record_id=1, values={"message_ids": value}
-    )
+    given = {"model": PARTNER, "record_id": 1, "values": {"message_ids": value}}
+    if value is False:
+        assert "Pass [[5]] to empty it" in await _refusal(bridge, "update_record", **given)
+        assert odoo.changes == []
+    else:
+        await _result(bridge, "update_record", **given)
 
 
 @pytest.mark.asyncio

@@ -1210,18 +1210,27 @@ async def test_a_time_in_a_property_is_converted_as_well(odoo: FakeBackend) -> N
 async def test_a_list_of_another_record_is_replaced_by_a_create(
     odoo: FakeBackend, name: str, value: Any
 ) -> None:
-    """Unless it is the delegated one, whose record is new as well here."""
-    new = _ways(odoo, VARIANT)[:2]
+    """Unless it is the delegated one, whose record is new as well here. Any
+    other link that is not given can be filled in by Odoo, from a default or a
+    computation; one given as false may be too."""
+    new = [
+        *_ways(odoo, VARIANT)[:2],
+        lambda v: writes.create_record(odoo, TEMPLATE, {"used_by_ids": [[0, 0, v]]}),
+        lambda v: writes.update_record(odoo, TEMPLATE, 900001, {"used_by_ids": [[0, 0, v]]}),
+    ]
     if name == "line_ids":
-        await _sent_everywhere(odoo, new, {name: value}, {name: value})
+        # The link goes along as false, so that no default can fill it.
+        sent = {name: value, "product_tmpl_id": False}
+        await _sent_everywhere(odoo, new, {name: value}, sent)
+        given = {name: value}
+        await new[0](given)
+        assert given == {name: value}
         return
-    text = f"{name} would change or delete sale\\.order\\.line records.*'unlink' not allowed"
-    await _refused_everywhere(odoo, new, {name: value}, text)
     odoo.access[LINE] = ALL
-    await _sent_everywhere(odoo, new, {name: value}, {name: value})
-    odoo.access[LINE] = ALL - {"write"}
-    with pytest.raises(OdooAccessDenied, match="Operation 'write' not allowed"):
-        await new[0]({name: value})
+    link = "other_id" if name == "other_ids" else "product_tmpl_id"
+    ways = new[:2] if name == "other_ids" else new  # in the others the list gives the link
+    for values in ({name: value}, {name: value, link: False}):
+        await _refused_everywhere(odoo, ways, values, f"{name}: this list can belong to an exist")
     # On a record that exists, commands do what they say.
     odoo.access[LINE] = KEEP
     if value:
@@ -1287,7 +1296,7 @@ async def _refused_when_named(odoo: FakeBackend, name: str, value: Any) -> None:
     before = odoo.access[LINE]
     odoo.access[LINE] = ALL
     for create in NAMED.values():
-        with pytest.raises(OdooRefused, match=rf"{name}: .*update_record on product\.template"):
+        with pytest.raises(OdooRefused, match=rf"{name}: .*with update_record"):
             await create(odoo, {name: value})
         assert odoo.changes == []
     odoo.access[LINE] = before
@@ -1334,7 +1343,7 @@ async def test_a_field_that_only_looks_delegated_is_not(
 ) -> None:
     """A required link and the same name also fit an ordinary related field."""
     _with_templates(odoo)
-    text = "update_record on" if named else "line_ids would change or delete"
+    text = "belongs to the existing" if named else "can belong to an existing"
     for value in [*CLEARING, [NEW], [CHANGE], [[4, 3]]]:
         with pytest.raises(OdooRefused, match=text):
             await writes.create_record(odoo, LOOKALIKE, {**named, "line_ids": value})
@@ -1344,9 +1353,6 @@ async def test_a_field_that_only_looks_delegated_is_not(
         with pytest.raises(OdooRefused, match=r"cannot be told which product\.template"):
             await writes.create_record(odoo, LOOKALIKE, {"props": {"note": "x"}})
     assert odoo.changes == []
-    odoo.access[LINE] = ALL
-    if not named:
-        await writes.create_record(odoo, LOOKALIKE, {"line_ids": [NEW]})
 
 
 @pytest.mark.asyncio
@@ -1356,7 +1362,7 @@ async def test_the_path_has_to_match_the_delegation_as_well(
 ) -> None:
     changed = {**FIELDS[VARIANT], "line_ids": f("one2many", LINE, related=related, store=False)}
     monkeypatch.setitem(FIELDS, VARIANT, changed)
-    with pytest.raises(OdooAccessDenied, match="line_ids would change or delete"):
+    with pytest.raises(OdooRefused, match="line_ids: this list can belong to an existing"):
         await writes.create_record(odoo, VARIANT, {"line_ids": [NEW]})
     assert odoo.changes == []
 
@@ -1411,7 +1417,7 @@ async def test_a_parent_whose_values_cannot_be_read_stops_the_create(odoo: FakeB
     # Whose list this is, and by which link, is not told for a related one.
     with pytest.raises(OdooRefused, match=r"cannot be told which product\.template"):
         await writes.update_record(odoo, VARIANT, 900001, {"variant_ids": [[0, 0, note]]})
-    with pytest.raises(OdooRefused, match=r"line_ids: .*update_record on product\.template"):
+    with pytest.raises(OdooRefused, match=r"line_ids: .*with update_record"):
         nested = {"variant_ids": [[0, 0, {"line_ids": []}]]}
         await writes.update_record(odoo, VARIANT, 900001, nested)
     for answer in (OdooUnreachable(), [{"id": 1}]):
@@ -1605,7 +1611,7 @@ async def test_an_empty_list_on_a_new_variant_empties_the_one_of_its_template(
 ) -> None:
     new = _ways(odoo, VARIANT)[:2]
     values = {"product_tmpl_id": 1, "line_ids": empty}
-    text = r"line_ids: .*update_record on product\.template"
+    text = r"line_ids: .*product\.template record.*with update_record"
     await _refused_everywhere(odoo, new, values, text)
     nested = [[0, 0, {"line_ids": empty}]]
     FIELDS_WITH_VARIANTS = {**FIELDS[ORDER], "variant_ids": f("one2many", VARIANT)}
