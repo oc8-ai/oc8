@@ -140,7 +140,7 @@ async def test_get_file_refuses_a_different_member_of_the_same_tenant_pre_send(
 ) -> None:
     """Pre-send: `FileAttachment.owner_id` is still the `ChatSession.id` (the
     upload happened before the message was ever sent), so `_owned_attachment`
-    resolves ownership via `get_session` directly, same as `_owned_session`."""
+    resolves ownership via `get_session` directly, same as `session_owned_by_caller`."""
     tenant = uuid.uuid4()
     _agent_id, session_id = await _seed_agent_and_session(app_session, tenant)
     app = create_app()

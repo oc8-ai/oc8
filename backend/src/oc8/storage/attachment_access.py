@@ -11,7 +11,8 @@ Two terms, both required:
   who can upload into it); an instruction file to whoever may see the agent
   it belongs to, through the scoped repository; a run output to whoever may
   see that agent AND reach its runs (`run:view`, `run_reach`) -- a run
-  output is a run read.
+  output is a run read. What Oscar wrote in a member's chat is that member's
+  alone (`copilot.privacy`).
 
 A missing row, another tenant's row and a refused row all answer False, so a
 caller can never tell them apart.
@@ -29,6 +30,7 @@ from oc8.agents.repo import run_reach, run_reachable_agent, visible_agent
 from oc8.authz.authority import Authority, tenant_wide_read
 from oc8.authz.permissions import AGENT, RUN, VIEW, perm
 from oc8.authz.scope import DepartmentScope
+from oc8.copilot.privacy import oscar_run_members
 
 _AGENT_VIEW = perm(AGENT, VIEW)
 
@@ -83,6 +85,11 @@ async def member_may_open_attachment(
             run = await db.get(m.AgentRun, row.owner_id)
             if run is None or run.tenant_id != tenant_id:
                 return False
+            conversation = await oscar_run_members(db, [run.id])
+            if run.id in conversation:
+                # Oscar stands in no department a member could see him in: his
+                # chat's member is the whole question.
+                return conversation[run.id] == member.subject
             agent_id = run.agent_id
         else:
             agent_id = row.owner_id

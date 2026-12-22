@@ -174,6 +174,10 @@ class DepartmentScope:
     #: `department.owner_member_id`, never a seat role: any seat role can be
     #: given out in a standard department, an owner exists only here.
     _personal_owned: frozenset[uuid.UUID]
+    #: The subject of the member this scope was resolved for, None for a caller
+    #: with no member row. It widens nothing: it says whose conversations are
+    #: this reader's own (`copilot.privacy`).
+    _member_subject: str | None
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         raise TypeError(
@@ -314,6 +318,12 @@ class DepartmentScope:
         grant makes anybody the owner of somebody's personal department."""
         return self._personal_owned
 
+    @property
+    def member_subject(self) -> str | None:
+        """Whom this scope was resolved for: whose chats with Oscar, and the
+        runs of them, this reader may see (`copilot.privacy`)."""
+        return self._member_subject
+
     def owner_holds(self, permission: str, department_id: uuid.UUID | None) -> bool:
         """Does the owner's seat carry `permission` in exactly this department?
         True only for one of `PERSONAL_OWNER_PERMISSIONS` in a personal
@@ -371,6 +381,7 @@ def _resolved_scope(
     agent_manage: frozenset[uuid.UUID] = frozenset(),
     flow_manage: frozenset[uuid.UUID] = frozenset(),
     personal_owned: frozenset[uuid.UUID] = frozenset(),
+    member_subject: str | None = None,
 ) -> DepartmentScope:
     """The only way a `DepartmentScope` comes into existence.
 
@@ -393,6 +404,7 @@ def _resolved_scope(
     object.__setattr__(scope, "_agent_manage", agent_manage)
     object.__setattr__(scope, "_flow_manage", flow_manage)
     object.__setattr__(scope, "_personal_owned", personal_owned)
+    object.__setattr__(scope, "_member_subject", member_subject)
     return scope
 
 
@@ -671,6 +683,7 @@ async def _scope_from_seats(
         agent_manage=frozenset(agent_manage),
         flow_manage=frozenset(flow_manage),
         personal_owned=frozenset(personal_owned),
+        member_subject=member.subject,
     )
 
 

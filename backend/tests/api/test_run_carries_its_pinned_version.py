@@ -159,7 +159,7 @@ async def test_the_chat_run_detail_route_fills_the_same_field(
     pinned run.
     """
     # A fresh tenant, not ACME_TENANT_ID: the session must be owned by the
-    # SAME member the token resolves to (chat.py's `_owned_session`), which is
+    # SAME member the token resolves to (`session_owned_by_caller`), which is
     # simplest to get right by creating the session through the real API
     # rather than inserting a `ChatSession` row with a guessed `member_id`.
     tenant = uuid.uuid4()

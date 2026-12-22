@@ -8,6 +8,10 @@ department's owner, so it goes out addressed to that owner alone, and to nobody
 when the owner has left (R1 fails closed). Its `run.status` / `agent.status`
 stay tenant-wide: metadata (R2).
 
+What Oscar, the tenant Assistant, says goes the same way to the member he is
+talking to, resolved per run (`run_audience`); a line that names no run (the
+activity feed) goes to nobody.
+
 The owner is resolved once per agent and kept in a process-local LRU keyed by
 `agent_id`: a personal agent cannot move departments and a department's kind
 and owner are set at creation, so the answer is stable for the agent's
@@ -22,7 +26,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -37,14 +41,18 @@ _CACHE_MAXSIZE = 4096
 
 @dataclass(frozen=True)
 class PersonalAudience:
-    """`personal` False: a standard (or assistant) agent, published tenant-wide.
+    """`personal` False: a standard agent, published tenant-wide.
     `personal` True: only `owner_member_id` receives it -- nobody when None."""
 
     personal: bool
     owner_member_id: uuid.UUID | None = None
+    #: The tenant Assistant: what it says belongs to the member it is talking
+    #: to, so the answer is asked of the RUN (`run_audience`).
+    per_run: bool = False
 
 
 STANDARD = PersonalAudience(personal=False)
+ASSISTANT = PersonalAudience(personal=False, per_run=True)
 #: An agent the lookup could not see: treated like a personal agent without an
 #: owner, so content goes to nobody rather than to everybody.
 UNKNOWN = PersonalAudience(personal=True)
@@ -83,6 +91,22 @@ def _expiry(answer: PersonalAudience) -> float | None:
     return None
 
 
+async def _lookup_run(db: AsyncSession, run_id: uuid.UUID) -> PersonalAudience | None:
+    """Whose conversation a run of the Assistant's is (`copilot.privacy`), or
+    None when the run cannot be seen."""
+    from oc8.copilot.privacy import oscar_run_members
+
+    members = await oscar_run_members(db, [run_id])
+    if run_id not in members:
+        return None
+    member_id = await db.scalar(
+        select(m.OrgMember.id).where(
+            m.OrgMember.subject == members[run_id], m.OrgMember.deleted_at.is_(None)
+        )
+    )
+    return PersonalAudience(personal=True, owner_member_id=member_id)
+
+
 async def _lookup(db: AsyncSession, agent_id: uuid.UUID) -> PersonalAudience | None:
     """The uncached answer, or None when the agent cannot be seen. Archived
     agents and departments still answer: their last events are content too."""
@@ -90,13 +114,15 @@ async def _lookup(db: AsyncSession, agent_id: uuid.UUID) -> PersonalAudience | N
 
     kind = (
         await db.execute(
-            select(m.Department.kind)
+            select(m.Department.kind, m.Agent.is_tenant_assistant)
             .join(m.Agent, m.Agent.department_id == m.Department.id)
             .where(m.Agent.id == agent_id, m.Department.tenant_id == m.Agent.tenant_id)
         )
     ).first()
     if kind is None:
         return None
+    if kind[1]:
+        return ASSISTANT
     if kind[0] != DEPARTMENT_KIND_PERSONAL:
         return STANDARD
     return PersonalAudience(
@@ -105,7 +131,7 @@ async def _lookup(db: AsyncSession, agent_id: uuid.UUID) -> PersonalAudience | N
 
 
 def cached(agent_id: uuid.UUID) -> PersonalAudience | None:
-    """The cached answer for `agent_id`, without touching the database; None
+    """The cached answer for `agent_id` (or a run's id), without touching the database; None
     when there is none or it has expired."""
     entry = _cache.get(agent_id)
     if entry is None:
@@ -125,15 +151,29 @@ async def personal_audience(db: AsyncSession, agent_id: uuid.UUID) -> PersonalAu
     A lookup that straddles a `forget_owner` is read once more (the departure
     has committed by then) and, if the generation moved again, answered
     without being cached."""
-    hit = cached(agent_id)
+    return await _resolve(db, agent_id, _lookup)
+
+
+async def run_audience(db: AsyncSession, run_id: uuid.UUID) -> PersonalAudience:
+    """`personal_audience` for one run of the Assistant's (`per_run`): the
+    member it is talking to, else nobody. Cached like an agent's answer."""
+    return await _resolve(db, run_id, _lookup_run)
+
+
+async def _resolve(
+    db: AsyncSession,
+    key: uuid.UUID,
+    lookup: Callable[[AsyncSession, uuid.UUID], Awaitable[PersonalAudience | None]],
+) -> PersonalAudience:
+    hit = cached(key)
     if hit is not None:
         return hit
     answer = UNKNOWN
     for _ in range(2):
         started = _generation
-        answer = await _lookup(db, agent_id) or UNKNOWN
+        answer = await lookup(db, key) or UNKNOWN
         if started == _generation:
-            _cache[agent_id] = _Entry(answer, _expiry(answer))
+            _cache[key] = _Entry(answer, _expiry(answer))
             if len(_cache) > _CACHE_MAXSIZE:
                 _cache.popitem(last=False)
             return answer

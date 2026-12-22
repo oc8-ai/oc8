@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental
-from oc8.api.v1.chat import _owned_session
+from oc8.api.v1._chat_common import session_owned_by_caller
 from oc8.approvals.repo import lists_preview
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT, VIEW, perm
@@ -82,13 +82,12 @@ async def _store_upload(
     status_code=status.HTTP_201_CREATED,
 )
 async def upload_chat_attachment(
-    request: Request,
     session_id: uuid.UUID,
     db: DbSession,
     actor: Annotated[HumanActor, Depends(require_departmental(perm(AGENT, VIEW)))],
     file: UploadFile,
 ) -> FileAttachmentDTO:
-    session = await _owned_session(request, session_id, db, actor)
+    session = await session_owned_by_caller(session_id, db, actor)
     row = await _store_upload(
         db,
         tenant_id=actor.principal.tenant_id,

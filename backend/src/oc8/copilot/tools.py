@@ -103,7 +103,7 @@ async def execute_copilot_tool(
         return ControlOutcome(output="ERROR: only Oscar keeps responsibilities")
     # Same seam as the other Copilot write tools: None when nobody is behind the
     # task, or when the run was posted by someone other than the session's own
-    # member (the copilot:manage oversight carve-out). Their dots must never be
+    # member (a colleague's reply from before Oscar chats were private). Their dots must never be
     # created as -- and later fire with the authority of -- the colleague.
     actor = await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
     if actor is None:

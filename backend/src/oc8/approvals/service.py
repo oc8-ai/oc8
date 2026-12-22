@@ -947,7 +947,7 @@ async def decision_refusal(
     # not see.
     if is_member_owned(approval):
         # The person decides for themselves, and only they do: no seat, no
-        # `decide_any`, no copilot:manage carve-out -- and not the department
+        # `decide_any` -- and not the department
         # the card happens to be filed in (R21). Same sentence as a missing row
         # for anybody else. An owned card whose member cannot be read is
         # nobody's: fail closed.

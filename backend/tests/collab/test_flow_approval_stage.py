@@ -342,7 +342,7 @@ async def test_null_agent_card_survives_announce_and_audit(
     assert notice.title == card.title
     assert not rule_eligible(card)
     async with app_session(tenant) as db:
-        names = await resolve_approval_names(db, [card])
+        names = await resolve_approval_names(db, [card], reader=None)
         dto = approval_to_dto(card, names)
     assert dto.agent_id is None
     assert dto.agent_name == ""

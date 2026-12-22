@@ -41,6 +41,12 @@ from oc8.audit.integrity import get_checkpoint, verify_full, verify_incremental
 from oc8.auth.principal import Principal
 from oc8.authz.permissions import AUDIT, AUDIT_VERIFY, VIEW, perm
 from oc8.authz.scope import scope_for_principal
+from oc8.copilot.privacy import (
+    oscar_agent_ids,
+    oscar_run_members,
+    oscar_session_members,
+    oscar_task_members,
+)
 from oc8.departments.repo import personal_content_hidden
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.dto import AuditEventDTO, AuditIntegrityDTO, AuditPageDTO
@@ -97,6 +103,17 @@ _METADATA_CHANGE_ACTIONS: frozenset[str] = frozenset(
 )
 
 
+#: What an event of somebody else's chat with Oscar does not show: the same
+#: content, and the headings that quote it.
+_CHAT_CONTENT_KEYS: frozenset[str] = _PERSONAL_CONTENT_KEYS | {
+    "title",
+    "detail",
+    "message",
+    "purpose",
+    "filename",
+}
+
+
 def _content_keys(action: str) -> frozenset[str]:
     if action in _METADATA_CHANGE_ACTIONS:
         return _PERSONAL_CONTENT_KEYS - {"before", "after"}
@@ -116,6 +133,8 @@ class _Reader:
     hides: Callable[[uuid.UUID], bool]
     #: The reader's own member row, if any.
     member_id: uuid.UUID | None
+    #: Its subject: whose chats with Oscar the reader's are.
+    subject: str | None
 
 
 async def _personal_reader(db: DbSession, principal: Principal) -> _Reader:
@@ -125,12 +144,13 @@ async def _personal_reader(db: DbSession, principal: Principal) -> _Reader:
     try:
         member, scope = await scope_for_principal(db, principal)
     except PermissionError:
-        return _Reader(hides=lambda _department_id: True, member_id=None)
+        return _Reader(hides=lambda _department_id: True, member_id=None, subject=None)
     return _Reader(
         hides=lambda department_id: personal_content_hidden(
             kind=DEPARTMENT_KIND_PERSONAL, department_id=department_id, scope=scope
         ),
         member_id=member.id if member is not None else None,
+        subject=scope.member_subject,
     )
 
 
@@ -198,6 +218,7 @@ async def _events_to_dtos(
             if agent_id is not None:
                 personal_agents[agent_id] = department_id
     kept_reasons = await _admin_kept_reasons(db, events)
+    others_chats = await _of_others_chats(db, events, reader)
     out: list[AuditEventDTO] = []
     for ev, (agents, departments) in zip(events, subjects, strict=True):
         owners = {personal_agents[a] for a in agents if a in personal_agents}
@@ -213,7 +234,72 @@ async def _events_to_dtos(
             # does the reason of an event about what the admins keep (T4-4).
             if ev.id not in kept_reasons:
                 dto.reason = None
+        elif ev.id in others_chats:
+            if isinstance(dto.resource, dict):
+                dto.resource = {
+                    k: v for k, v in dto.resource.items() if k not in _CHAT_CONTENT_KEYS
+                }
+            dto.reason = None
         out.append(dto)
+    return out
+
+
+async def _of_others_chats(
+    db: DbSession, events: Sequence[m.AuditEvent], reader: _Reader
+) -> set[uuid.UUID]:
+    """The events of one page that come from a colleague's chat with Oscar
+    (`copilot.privacy`): what Oscar did in it, whichever run or chat it names,
+    and what a person did that names the chat or its run. An event of Oscar's
+    that names none the reader owns is a colleague's (fail closed). Not: what
+    an agent Oscar delegated to did, a change to Oscar's configuration, or an
+    approval's decision, whose words are the approver's."""
+    named = {
+        ev.id: {
+            key: _as_uuid((ev.resource if isinstance(ev.resource, dict) else {}).get(key))
+            for key in ("chat_session_id", "session_id", "run_id", "task_id", "agent_id")
+        }
+        for ev in events
+    }
+
+    def ids(*keys: str) -> set[uuid.UUID]:
+        return {v for ks in named.values() for k in keys if (v := ks[k]) is not None}
+
+    actors = {ev.actor_id for ev in events if ev.actor_type == "agent" and ev.actor_id}
+    oscar = set(
+        (await db.execute(oscar_agent_ids().where(m.Agent.id.in_(actors | ids("agent_id")))))
+        .scalars()
+        .all()
+    )
+    sessions = await oscar_session_members(db, ids("chat_session_id", "session_id"))
+    runs = await oscar_run_members(db, ids("run_id"))
+    tasks = await oscar_task_members(db, ids("task_id"))
+    out: set[uuid.UUID] = set()
+    for ev in events:
+        keys = named[ev.id]
+        # The strongest link first; the first one that resolves decides.
+        links = [
+            members[ref]
+            for key, members in (
+                ("chat_session_id", sessions),
+                ("session_id", sessions),
+                ("run_id", runs),
+                ("task_id", tasks),
+            )
+            if (ref := keys[key]) is not None and ref in members
+        ]
+        if ev.actor_type == "agent":
+            if ev.actor_id not in oscar:
+                continue
+        elif ev.action.startswith("approval."):
+            continue
+        else:
+            names_chat = any(keys[k] for k in ("chat_session_id", "session_id", "run_id"))
+            if not links and not (names_chat and keys["agent_id"] in oscar):
+                continue
+            if reader.member_id is not None and ev.actor_id == reader.member_id:
+                continue
+        if not links or links[0] is None or links[0] != reader.subject:
+            out.add(ev.id)
     return out
 
 

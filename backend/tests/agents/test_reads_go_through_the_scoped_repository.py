@@ -186,6 +186,13 @@ ALLOWED: dict[str, str] = {
     ),
     "api/v1/knowledge.py": "resolves the grantee (agent or department) of a KB share",
     "agent/control_tools.py": "the agent runtime reading its own department; no human here",
+    "copilot/privacy.py": (
+        "asks only whether an agent is the tenant Assistant, to keep its members' chats "
+        "apart; no agent is shown to anybody"
+    ),
+    "realtime/audience.py": (
+        "resolves whose sockets an agent's live events may reach; the row itself goes to nobody"
+    ),
     "copilot/agent_match.py": (
         "lists the tenant's agents to match a Copilot request, then keeps only those "
         "the person may START (run_reach + agent_runnable_in, the run route's own "

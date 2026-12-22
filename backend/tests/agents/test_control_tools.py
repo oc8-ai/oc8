@@ -2495,8 +2495,8 @@ async def test_decide_approval_approves_on_behalf_of_the_human_behind_the_chat(
 async def test_decide_approval_refuses_when_posted_by_someone_other_than_the_session_owner(
     app_session: Any,
 ) -> None:
-    """`_owned_session`'s `copilot:manage` oversight carve-out (chat.py) lets
-    an org_admin post into a COLLEAGUE's Assistant session. That admin is not
+    """No door lets an org_admin post into a COLLEAGUE's Assistant session any
+    more; a run from before that rule may still name one. That admin is not
     the human behind the session -- and a decision made from inside that run
     must not be attributed to, or scoped as, the session's own member just
     because `_member_behind_task` still resolves to them."""

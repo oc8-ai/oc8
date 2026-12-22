@@ -67,6 +67,7 @@ from oc8.chat.context.registry import register
 from oc8.chat.context.sources import DEFAULT_CLASSIFICATION
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
 from oc8.chat.tree import visible_path
+from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import redact_text
 from oc8.departments.repo import (
     department_kind,
@@ -288,7 +289,7 @@ class RunResolver(_Summarized):
         agent = await reachable_chat_agent(
             db, authority=viewer.authority, scope=viewer.scope, agent_id=run.agent_id
         )
-        if agent is None:
+        if agent is None or await is_others_oscar_run(db, run, viewer.member.subject):
             return False
         whose = await whose_run(db, run)
         if whose.is_own(viewer.member.subject) or await self._of_own_chat(db, viewer, run):
@@ -482,7 +483,7 @@ class ChatSessionResolver(_Summarized):
         ).scalar_one_or_none()
 
     async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
-        # Owner only, with no oversight carve-out (Rulings 8/9). Never a
+        # Owner only, with nobody else (Rulings 8/9). Never a
         # temporary chat (`chat.temporary`): pinned into a kept chat, its
         # summary would outlive it.
         return bool(obj.member_id == viewer.member.id and not obj.temporary)

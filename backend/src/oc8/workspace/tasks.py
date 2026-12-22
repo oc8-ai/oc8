@@ -38,8 +38,9 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, not_, or_, select, text
+from sqlalchemy import ColumnElement, and_, not_, or_, select, text
 
+from oc8.copilot.privacy import others_oscar_task
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.core import Agent, Department
 from oc8.models.identity import OrgMember
@@ -121,10 +122,12 @@ def _row(task: Task, agent_name: str | None, department_name: str | None) -> Tas
     )
 
 
-def on_the_board() -> ColumnElement[bool]:
+def on_the_board(reader: str | None) -> ColumnElement[bool]:
     """Not the task of a rehearsal (test run): the run needs it as its anchor,
-    but it is no work of the agent's and is seen only on its Tests tab."""
-    return not_(Task.payload.has_key(REHEARSAL_TASK_KEY))
+    but it is no work of the agent's and is seen only on its Tests tab. Nor a
+    colleague's chat with Oscar, whose first message is the task's title.
+    `reader` is the reading member (`DepartmentScope.member_subject`)."""
+    return and_(not_(Task.payload.has_key(REHEARSAL_TASK_KEY)), not_(others_oscar_task(reader)))
 
 
 async def visible_tasks(
@@ -164,7 +167,7 @@ async def visible_tasks(
     stmt = stmt.where(
         Task.department_id.not_in(private),
         or_(Agent.department_id.is_(None), Agent.department_id.not_in(private)),
-        on_the_board(),
+        on_the_board(scope.member_subject),
     )
 
     if department_id is not None:

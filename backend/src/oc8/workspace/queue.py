@@ -28,8 +28,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, not_, select
 
+from oc8.copilot.privacy import is_others_oscar_run, others_oscar_run
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.core import Agent, Department
 from oc8.models.run import AgentRun, Clarification
@@ -149,6 +150,8 @@ async def open_clarifications(
     # branch above admitted: no unrestricted caller sees it. `Agent.department_id`
     # is NOT NULL, so `NOT IN` never meets a NULL here.
     stmt = stmt.where(Agent.department_id.not_in(private_department_ids(scope)))
+    # What Oscar asks in a chat, he asks its member.
+    stmt = stmt.where(not_(others_oscar_run(scope.member_subject, agent_id=Clarification.agent_id)))
 
     # `id` breaks the tie, and it is not decoration: `created_at` defaults to
     # `now()`, which in Postgres is TRANSACTION start time -- two questions asked
@@ -267,13 +270,6 @@ async def answer_clarification(
     if department_id is None:
         return None
 
-    if row.status != "open":
-        # Not merely redundant with the run-state check below. `resolve_clarification`
-        # answers every OPEN clarification on the run, so re-answering a question
-        # that is already closed would, on a run that has since parked on a
-        # SECOND question, silently answer that newer one with this older answer.
-        raise NotAnswerable("this question has already been answered")
-
     run = (
         await db.execute(
             select(AgentRun)
@@ -283,6 +279,15 @@ async def answer_clarification(
     ).scalar_one_or_none()
     if run is None:  # pragma: no cover - clarification.run_id is NOT NULL
         return None
+    if await is_others_oscar_run(db, run, actor.scope.member_subject):
+        return None
+    if row.status != "open":
+        # Not merely redundant with the run-state check below. `resolve_clarification`
+        # answers every OPEN clarification on the run, so re-answering a question
+        # that is already closed would, on a run that has since parked on a
+        # SECOND question, silently answer that newer one with this older answer.
+        raise NotAnswerable("this question has already been answered")
+
     if run.state != RunState.WAITING_FOR_INPUT.value:
         # Same 409 the admin door gives (`api/v1/run.py:112`). A run that has
         # been cancelled or has failed since the question was asked cannot be

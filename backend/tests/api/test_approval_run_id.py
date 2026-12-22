@@ -61,7 +61,7 @@ async def test_an_approval_raised_inside_a_run_carries_that_runs_id(
         db.add(approval)
         await db.flush()
 
-        names = await resolve_approval_names(db, [approval])
+        names = await resolve_approval_names(db, [approval], reader="approver")
         dto = approval_to_dto(approval, names)
         expected_run_id = str(run.id)
 
@@ -92,7 +92,7 @@ async def test_an_approval_with_no_task_carries_no_run_id(
         db.add(approval)
         await db.flush()
 
-        names = await resolve_approval_names(db, [approval])
+        names = await resolve_approval_names(db, [approval], reader="approver")
         dto = approval_to_dto(approval, names)
 
     assert dto.run_id is None
@@ -182,6 +182,8 @@ async def test_a_chat_approval_quotes_the_turn_that_asked(
         db.add(approval)
         await db.flush()
 
-        dto = approval_to_dto(approval, await resolve_approval_names(db, [approval]))
+        dto = approval_to_dto(
+            approval, await resolve_approval_names(db, [approval], reader="approver")
+        )
 
     assert dto.task_title == "Send the invoice 4711 summary to the customer."

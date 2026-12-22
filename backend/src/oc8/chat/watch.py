@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat.audience import session_audience
 from oc8.chat.reach import member_can_reach_agent, member_reaches_agent_runs
+from oc8.copilot.privacy import is_others_oscar_run
 from oc8.runtime.person import whose_run
 
 
@@ -30,6 +31,8 @@ async def may_watch_run(
     token role (the socket has it), see `member_can_reach_agent`."""
     run = (await db.execute(select(m.AgentRun).where(m.AgentRun.id == run_id))).scalar_one_or_none()
     if run is None or run.tenant_id != member.tenant_id:
+        return False
+    if await is_others_oscar_run(db, run, member.subject):
         return False
     if not await member_can_reach_agent(
         db, member=member, agent_id=run.agent_id, token_role=token_role

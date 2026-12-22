@@ -16,10 +16,11 @@ from oc8 import models as m
 from oc8.agents.repo import (
     RunReach,
     in_start_reach,
+    own_conversations,
     resolve_cancel_reach,
     resolve_run_reach,
     resolve_start_reach,
-    restrict_to_run_reach,
+    restrict_runs_to_reach,
     run_reachable_agent,
 )
 from oc8.agents.versioning import pinned_version_no
@@ -28,6 +29,7 @@ from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
+from oc8.copilot.privacy import is_others_oscar_run
 from oc8.departments.repo import is_private_to
 from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
@@ -59,17 +61,15 @@ _RunController = Annotated[HumanActor, Depends(require_departmental(RUN_CONTROL)
 async def _reachable_run(
     db: DbSession, reach: RunReach, actor: HumanActor, run_id: uuid.UUID
 ) -> m.AgentRun:
-    """One run whose agent `reach` admits, or a 404 -- the same 404 for "no such
-    run" and "a run of an agent you may not see", so a run id cannot be used to
-    learn that the run, or its agent, exists."""
+    """One run `reach` admits, or a 404 -- the same 404 for "no such run", "a
+    run of an agent you may not see" and "a colleague's run with Oscar", so a
+    run id cannot be used to learn that the run, or its agent, exists."""
     stmt = select(m.AgentRun).where(
         m.AgentRun.id == run_id, m.AgentRun.tenant_id == actor.principal.tenant_id
     )
     run_row = (
         await db.execute(
-            restrict_to_run_reach(stmt, m.AgentRun.agent_id, reach).execution_options(
-                populate_existing=True
-            )
+            restrict_runs_to_reach(stmt, reach).execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if run_row is None:
@@ -209,13 +209,12 @@ async def list_runs(
     ends up wrong. Narrowed in the statement, before the limit.
     """
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
-    stmt = restrict_to_run_reach(
+    stmt = restrict_runs_to_reach(
         select(m.AgentRun).where(
             m.AgentRun.tenant_id == actor.principal.tenant_id,
             # A rehearsal (test run) is seen only on the agent's Tests tab.
             m.AgentRun.source != "rehearsal",
         ),
-        m.AgentRun.agent_id,
         reach,
     )
     if state:
@@ -318,6 +317,8 @@ async def list_agent_runs(
         m.AgentRun.agent_id == agent_id,
         # A rehearsal (test run) is seen only on the agent's Tests tab.
         m.AgentRun.source != "rehearsal",
+        # Oscar's history is each member's own, count included.
+        own_conversations(reach),
     )
     if source is not None:
         base = base.where(m.AgentRun.source == source)
@@ -443,6 +444,7 @@ async def list_workspace_files(
                     m.FileAttachment.tenant_id == principal.tenant_id,
                     m.FileAttachment.owner_type == "agent_run",
                     m.AgentRun.agent_id == agent_id,
+                    own_conversations(reach),
                 )
                 .order_by(m.FileAttachment.created_at.desc(), m.FileAttachment.id.desc())
             )
@@ -612,16 +614,18 @@ async def cancel_run(
     a run of an agent the caller may not see.
     Idempotent: a second cancel adds no duplicate row.
 
-    A run of a personal agent the caller does not own (ruling U1): the stop
-    is still theirs -- an emergency stop, so its reach (`cancel_reach`) keeps
-    the private departments -- but nothing of the run comes back: the answer
+    A run of a personal agent the caller does not own (ruling U1), or a
+    colleague's run with Oscar: the stop is still theirs -- an emergency stop,
+    so its reach (`cancel_reach`) keeps both -- but nothing of the run comes back: the answer
     is `_stopped_dto`, ids and state only, and the `run.cancel` audit entry
     names who stopped it (`actor_id`) and the run, never what it did.
     """
     principal = actor.principal
     reach = await resolve_cancel_reach(request, db, actor)
     run_row = await _reachable_run(db, reach, actor, run_id)
-    private = await _private_to_caller(db, actor, run_row)
+    private = await _private_to_caller(db, actor, run_row) or await is_others_oscar_run(
+        db, run_row, actor.scope.member_subject
+    )
 
     current = RunState(run_row.state)
     if current in TERMINAL:

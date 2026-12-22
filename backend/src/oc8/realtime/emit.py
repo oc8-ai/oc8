@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.db.session import tenant_session
+from oc8.ids import uuid_or_none
 from oc8.realtime import audience
 from oc8.realtime.bus import get_event_bus
 
@@ -40,26 +41,30 @@ async def _bound_to(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
 
 
 async def _audience_for(
-    db: AsyncSession | None, tenant_id: uuid.UUID, agent_id: uuid.UUID
+    db: AsyncSession | None,
+    tenant_id: uuid.UUID,
+    key: uuid.UUID,
+    lookup: Callable[[AsyncSession, uuid.UUID], Awaitable[audience.PersonalAudience]],
 ) -> audience.PersonalAudience:
-    """`audience.personal_audience`, from the cache when it can, else from the
+    """`lookup` (`audience.personal_audience` of an agent, `audience.
+    run_audience` of a run) for `key`, from the cache when it can, else from the
     caller's session when that is bound to the tenant (it may hold the agent
     uncommitted: the in-process engine publishes inside its own transaction),
     else from a fresh tenant session -- the same pattern as `EventBus._send_push`
     for the emitters that run with no session (the containerized runtimes'
     poll loops). A lookup that fails publishes nothing."""
-    hit = audience.cached(agent_id)
+    hit = audience.cached(key)
     if hit is not None:
         return hit
     try:
         if db is not None and await _bound_to(db, tenant_id):
-            return await audience.personal_audience(db, agent_id)
+            return await lookup(db, key)
         async with tenant_session(tenant_id) as fresh:
-            return await audience.personal_audience(fresh, agent_id)
+            return await lookup(fresh, key)
     except Exception:
         logger.warning(
-            "could not resolve the live audience of agent %s; publishing nothing",
-            agent_id,
+            "could not resolve the live audience of %s; publishing nothing",
+            key,
             exc_info=True,
         )
         return audience.UNKNOWN
@@ -76,9 +81,18 @@ async def publish_run_content(
     `{"type", "data", "source"}`. A standard agent's goes tenant-wide as it
     always did; a personal agent's to its department's owner alone
     (`publish_member_event`); a personal agent's whose owner has left, or an
-    agent the lookup cannot see, to nobody. Status events are metadata (R2)
+    agent the lookup cannot see, to nobody. What Oscar says in a chat goes to
+    that chat's member alone (`copilot.privacy`), told by the event's `run_id`;
+    without one, to nobody. Status events are metadata (R2)
     and keep `publish_event`."""
-    who = await _audience_for(db, tenant_id, agent_id)
+    who = await _audience_for(db, tenant_id, agent_id, audience.personal_audience)
+    if who.per_run:
+        run_id = uuid_or_none(event["data"].get("run_id"))
+        who = (
+            await _audience_for(db, tenant_id, run_id, audience.run_audience)
+            if run_id is not None
+            else audience.UNKNOWN
+        )
     type_, data, source = str(event["type"]), dict(event["data"]), str(event["source"])
     bus = get_event_bus()
     if not who.personal:

@@ -40,17 +40,19 @@ GUARDED_TABLES = frozenset({"agent_run", "activity_event", "memory_record", "fil
 ALLOWED: dict[str, str] = {
     # --- Through the run reach (`RunReach.private` applies).
     "api/v1/run.py": (
-        "every read goes through restrict_to_run_reach or run_reachable_agent "
-        "(GET /runs, /runs/{id}, /agents/{id}/runs, /agents/{id}/workspace/files); "
+        "every read goes through restrict_runs_to_reach, or run_reachable_agent plus "
+        "own_conversations (GET /runs, /runs/{id}, /agents/{id}/runs, "
+        "/agents/{id}/workspace/files), so a colleague's run with Oscar is never read; "
         "the cancel's reach keeps private runs (U1) but answers them with "
         "_stopped_dto, ids and state only"
     ),
     "api/v1/feed.py": (
         "GET /activity narrows through restrict_to_run_reach, in the statement "
-        "before the limit, so a private department's activity never reaches a page"
+        "before the limit, so a private department's activity, and Oscar's, never "
+        "reaches a page"
     ),
     "api/v1/reports.py": (
-        "GET /reports narrows the rendered-output runs through restrict_to_run_reach "
+        "GET /reports narrows the rendered-output runs through restrict_runs_to_reach "
         "on top of visible_agents; a personal agent's reports are its owner's alone"
     ),
     "api/v1/files.py": (
@@ -115,7 +117,7 @@ ALLOWED: dict[str, str] = {
     ),
     "api/v1/chat.py": (
         "every read is of the caller's own (or readably shared) chat session, after "
-        "_owned_session/_readable_session: the session's uploads, a clarification's "
+        "session_owned_by_caller/_readable_session: the session's uploads, a clarification's "
         "run of that session, and a run whose context names that session"
     ),
     "api/v1/copilot_member.py": (
@@ -144,8 +146,8 @@ ALLOWED: dict[str, str] = {
     ),
     "chat/temporary.py": (
         "stop_chat_runs loads the unfinished runs of one temporary chat to stop them, for "
-        "DELETE /chat/sessions/{id} after _owned_session (the chat's owner only: no "
-        "oversight into a temporary chat) and for the worker's purge; only ids and states "
+        "DELETE /chat/sessions/{id} after session_owned_by_caller (the chat's "
+        "owner only) and for the worker's purge; only ids and states "
         "are read, no run content reaches anyone"
     ),
     "chat/checkpoint.py": (
@@ -172,6 +174,10 @@ ALLOWED: dict[str, str] = {
     "copilot/notes.py": (
         "the member's own Copilot notes (record_metadata member_id == the member) and "
         "the Copilot's own run, to refuse an operator writing a colleague's notes"
+    ),
+    "copilot/privacy.py": (
+        "the rule itself: whose conversation a run of Oscar's is; ids and the member's "
+        "subject only, no content"
     ),
     "copilot/tools.py": (
         "the Copilot's own executing run's context (door_of), for its own tool call; "

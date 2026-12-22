@@ -72,6 +72,8 @@ async def list_activity(
 
     Narrowed to the agents whose runs the caller may see (`resolve_run_reach`,
     the rule every run route applies), in the statement and before the limit.
+    What Oscar did is on nobody's feed: a line names no run, so it cannot be
+    told whose chat it came from (`copilot.privacy`).
     An event naming no agent is kept only for a tenant-wide reader: there is
     no agent whose department could say a departmental caller may see it.
     """
@@ -131,7 +133,7 @@ async def list_approvals(
     # Four batched lookups for the whole page, not four per row: the detail pane
     # names the agent, the department and the task, and resolving those while
     # rendering is how a queue of a hundred becomes four hundred and one requests.
-    names = await resolve_approval_names(db, rows)
+    names = await resolve_approval_names(db, rows, reader=actor.scope.member_subject)
     # "Immer erlauben" adds the agent's rule where the caller may edit it.
     as_rule = await rule_offers(request, db, actor, rows)
     # The rule suggestion a card reached, where the caller may edit the agent.

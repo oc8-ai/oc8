@@ -118,10 +118,9 @@ async def session_detail(
 async def session_owned_by_caller(
     session_id: uuid.UUID, db: AsyncSession, actor: HumanActor
 ) -> m.ChatSession:
-    """Owner-only: no `copilot:manage` oversight carve-out. Acting on a turn
-    (regenerating it, rating it) or rearranging a chat (its pins, project,
-    pinned state) speaks for the member's own conversation, which an overseer
-    reading it must not be able to do."""
+    """A chat is its member's alone: reading it, writing in it, rating an
+    answer or rearranging it. No permission opens somebody else's, chats with
+    Oscar included (`copilot.privacy`); it is the same 404 as no chat at all."""
     session = await get_session(db, tenant_id=actor.principal.tenant_id, session_id=session_id)
     if session is None or session.member_id != actor.member.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "chat session not found")

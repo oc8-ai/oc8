@@ -46,7 +46,7 @@ ALLOWED: dict[str, str] = {
     "runtime/executor.py": "the agent runtime reading its own held call; no human here",
     "metering/budget.py": "raises the tenant-scope incident and checks it is not already open",
     # The chat answer doors read a run's OWN open question, reached through a
-    # run or session the caller already owns (`_owned_session`, the run's tenant
+    # run or session the caller already owns (`session_owned_by_caller`, the run's tenant
     # check, or the channel's own sessions) -- they lock the row to serialise two
     # tabs answering at once, which the scoped listing cannot do.
     "api/v1/chat.py": "locks the open question of the caller's own chat session to answer it",

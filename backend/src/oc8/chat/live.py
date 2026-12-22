@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.copilot.privacy import others_oscar_run
 from oc8.runtime.person import (
     SEVERAL_PEOPLE,
     autonomous_sql,
@@ -272,6 +273,9 @@ def timeline_runs(
             _colleagues(member) if all_runs and reaches_runs else false(),
         ),
     )
+    if agent.is_tenant_assistant:
+        # Never a colleague's, "All runs" or not.
+        stmt = stmt.where(not_(others_oscar_run(member.subject)))
     if not all_runs:
         # Implied by both remaining arms, said once at the top so a chat run
         # is rejected on the column before any JSON is read. The walk itself

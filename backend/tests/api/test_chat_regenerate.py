@@ -161,7 +161,7 @@ async def _assistant_session(c: AsyncClient, tenant: uuid.UUID) -> str:
     return str(r.json()["id"])
 
 
-async def test_an_overseer_cannot_regenerate_or_rate_in_a_members_session(
+async def test_an_admin_cannot_read_regenerate_or_rate_in_a_members_session(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -182,10 +182,9 @@ async def test_an_overseer_cannot_regenerate_or_rate_in_a_members_session(
                     )
                 ).json()
             await _finish(app_session, tenant, turn["runId"], "answer")
-            # The oversight carve-out still reads the session ...
             assert (
                 await c.get(f"/api/v1/chat/sessions/{sid}/messages", headers=boss)
-            ).status_code == 200
+            ).status_code == 404
             msgs = (
                 await c.get(f"/api/v1/chat/sessions/{sid}/messages", headers=_headers(tenant))
             ).json()

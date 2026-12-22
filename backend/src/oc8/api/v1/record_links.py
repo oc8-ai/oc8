@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental
@@ -36,7 +36,6 @@ router = APIRouter()
 
 @router.post("/record-links/verify", response_model=RecordLinkVerdictsDTO)
 async def verify(
-    request: Request,
     body: VerifyRecordLinksRequest,
     db: DbSession,
     # The same door as reading the chat's messages (`api/v1/chat.py`).
@@ -55,7 +54,7 @@ async def verify(
     msg = await db.get(m.ChatMessage, body.message_id)
     if msg is None or msg.role != "assistant":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
-    await _readable_session(request, msg.session_id, db, actor)
+    await _readable_session(msg.session_id, db, actor)
 
     tenant_id = actor.principal.tenant_id
     urls = list(dict.fromkeys(body.urls))

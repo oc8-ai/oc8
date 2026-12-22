@@ -20,9 +20,9 @@ async def member_behind_run_task(
     """The member whose chat session opened `task`, or None.
 
     None as well when `run_id` is a chat run someone OTHER than that member
-    posted (the `copilot:manage` oversight carve-out) -- the same rule as
-    `control_tools._resolve_agent_actor`: an operator replying in a
-    colleague's session neither reads nor writes that colleague's notes."""
+    posted (from before Oscar chats were private) -- the same rule as
+    `control_tools._resolve_agent_actor`: an operator who replied in
+    a colleague's session neither reads nor writes that colleague's notes."""
     if task is None:
         return None
     from oc8.agent.control_tools import _member_behind_task

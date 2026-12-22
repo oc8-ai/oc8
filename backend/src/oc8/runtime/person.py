@@ -251,6 +251,22 @@ def _session_member(cols: RunColumns) -> ColumnElement[str]:
     return case((found, func.coalesce(member, "")), else_=named)
 
 
+def conversation_member_sql(cols: RunColumns) -> ColumnElement[str]:
+    """The subject of the member whose conversation the run belongs to ('' for
+    nobody): the member of its chat session, whoever wrote the turn. Once that
+    session is deleted, or for a run of no chat, the person it is
+    (`run_person_sql`)."""
+    from oc8 import models as m
+
+    found = exists(
+        select(m.ChatSession.id).where(
+            m.ChatSession.id == _as_uuid(ctx_text(cols, "chat_session_id")),
+            m.ChatSession.tenant_id == cols.tenant_id,
+        )
+    )
+    return case((found, _session_member(cols)), else_=run_person_sql(cols))
+
+
 def run_person_sql(cols: RunColumns) -> ColumnElement[str]:
     """Whose run it is: `person_behind` and the member it acts through
     combined. The subject when they agree (or only one names anybody),
@@ -272,7 +288,8 @@ def run_person_sql(cols: RunColumns) -> ColumnElement[str]:
     return case(
         (unreadable, literal(SEVERAL_PEOPLE)),
         # A run of a chat session that names someone other than the session's
-        # member (an oversight reply, or a context that disagrees with itself):
+        # member (a colleague's reply from before Oscar chats were
+        # private, or a context that disagrees with itself):
         # two people, nobody's own.
         (and_(named != "", _session_member(cols) != named), literal(SEVERAL_PEOPLE)),
         (named == "", acting),

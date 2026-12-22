@@ -197,5 +197,6 @@ async def get_live(
         session_id=session_id,
         items=out,
         next_before=_cursor(items[0]) if has_more and items else None,
-        may_view_all_runs=manages,
+        # Oscar has no "All runs": each member's are their own.
+        may_view_all_runs=manages and not agent.is_tenant_assistant,
     )

@@ -67,6 +67,7 @@ from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_tempora
 from oc8.config import get_settings
 from oc8.connections.causal import causal_ancestors
 from oc8.copilot.notes import member_behind_run_task
+from oc8.copilot.privacy import readable_by_run, run_member
 from oc8.departments.personal import withholds_content_from_trail
 from oc8.departments.repo import (
     private_department_ids_for_agent,
@@ -2665,11 +2666,10 @@ async def _resolve_agent_actor(
     other door would resolve for them. Returns None (fail closed) when there
     is no chat session behind the task, no resolvable member, or when this
     run was posted into the session by someone OTHER than the session's own
-    member -- the `copilot:manage` oversight carve-out in `_owned_session`
-    (chat.py) lets an org_admin read and reply in a colleague's Assistant
-    session, but a write this tool performs must be attributed to, and
-    scoped as, the actual human on the other end of the conversation, never
-    the operator who merely viewed or replied in it.
+    member. No door lets anybody post into a colleague's chat today; runs
+    from before Oscar chats were private may still name such an operator, and
+    a write this tool performs must be attributed to, and scoped as, the
+    actual human on the other end of the conversation.
     """
     member = await _member_behind_task(db, tenant_id=tenant_id, task=task)
     if member is None:
@@ -5273,6 +5273,19 @@ async def execute_control_tool(
                 .join(m.Agent, m.Agent.id == m.AgentRun.agent_id)
                 .where(
                     m.Agent.department_id.in_(private_department_ids_for_agent(agent.department_id))
+                )
+            )
+        )
+        # And except a member's runs with Oscar: only for work of that chat.
+        reading = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        conditions.append(
+            m.FileAttachment.owner_id.in_(
+                select(m.AgentRun.id).where(
+                    readable_by_run(
+                        reading,
+                        member=await run_member(db, reading) if reading is not None else None,
+                        is_oscar=agent.is_tenant_assistant,
+                    )
                 )
             )
         )

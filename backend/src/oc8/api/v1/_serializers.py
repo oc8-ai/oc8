@@ -15,6 +15,7 @@ from oc8.agents.pause import is_paused
 from oc8.agents.versioning import version_meta, version_payload
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
+from oc8.copilot.privacy import cards_of_others_chats
 from oc8.knowledge.access_report import AccessReport
 from oc8.knowledge.browse import BrowseListing
 from oc8.knowledge.chunks import ChunkRow, DocumentSummary
@@ -253,13 +254,16 @@ class ApprovalNames:
     #: answers. Every turn of a chat runs on one task titled after the first
     #: message; the card quotes the turn that asked (E2E N8).
     turns: dict[str, str] = field(default_factory=dict)
+    #: Cards from a colleague's chat with Oscar (`copilot.privacy`): shown
+    #: without the chat's words and without a link to it or its run.
+    others_chats: frozenset[uuid.UUID] = frozenset()
 
 
 _NO_NAMES = ApprovalNames()
 
 
 async def resolve_approval_names(
-    db: AsyncSession, rows: Sequence[m.ApprovalRequest]
+    db: AsyncSession, rows: Sequence[m.ApprovalRequest], *, reader: str | None
 ) -> ApprovalNames:
     """Four batched lookups, never one per row.
 
@@ -269,10 +273,13 @@ async def resolve_approval_names(
     nobody can read. This runs afterwards, over rows the scope has already
     admitted, so it can see nothing the caller could not -- a personal agent's
     card is admitted to its owner alone (`approvals.repo.private_card`), and
-    the run excerpt and run id are read only for runs of the cards' own agents.
+    the run excerpt and run id are read only for runs of the cards' own agents,
+    and never for a colleague's chat with Oscar (`reader` is the subject of the
+    person who gets the cards).
     """
     if not rows:
         return _NO_NAMES
+    others_chats = await cards_of_others_chats(db, rows, reader)
 
     department_ids = {a.department_id for a in rows if a.department_id is not None}
     # A flow stage's card has no agent (`agent_id` NULL).
@@ -350,19 +357,22 @@ async def resolve_approval_names(
         members=await _names(m.OrgMember.id, m.OrgMember.display_name, member_ids),
         runs=await _runs(task_ids),
         turns=await _turns(),
+        others_chats=others_chats,
     )
 
 
-def _direct_access_dto(raw: Any) -> DirectAccessInfoDTO | None:
+def _direct_access_dto(raw: Any, *, linked: bool = True) -> DirectAccessInfoDTO | None:
     if not isinstance(raw, dict):
         return None
     account = raw.get("account")
+    # Nor does anybody but the member see the chat of a card that is not theirs.
     department_stage = raw.get("decider") == "department"
+    outside = department_stage or not linked
     return DirectAccessInfoDTO(
         # A department's approvers decide the call, not the conversation: the
         # session id stays in the payload (deleting the chat expires the
         # card) but is the person's, so it never reaches them.
-        session_id="" if department_stage else str(raw.get("session_id") or ""),
+        session_id="" if outside else str(raw.get("session_id") or ""),
         tool_key=str(raw.get("tool_key") or ""),
         label=str(raw.get("label") or raw.get("tool_key") or ""),
         member_name=str(raw.get("member_name") or ""),
@@ -372,7 +382,7 @@ def _direct_access_dto(raw: Any) -> DirectAccessInfoDTO | None:
         # decide a held write, not which agent the person runs.
         agents=[] if department_stage else _offered_agents(raw.get("agents")),
         login_name="" if department_stage else str(raw.get("login_name") or ""),
-        request="" if department_stage else str(raw.get("request") or "")[:2000],
+        request="" if outside else str(raw.get("request") or "")[:2000],
         chosen_agent=None if department_stage else _chosen_agent(raw.get("chosen_agent")),
     )
 
@@ -415,6 +425,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
     payload: dict[str, Any] = a.payload or {}
     raw_options = payload.get("options") or []
     resolved = names or _NO_NAMES
+    linked = a.id not in resolved.others_chats
     # Two keys out of `payload`, and never `payload` itself: `_announce` writes
     # `channel_handles` into it (which messenger accounts were notified), and the
     # raisers write whatever else they please. A DTO that serialized the whole
@@ -445,13 +456,19 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         department_id=str(a.department_id) if a.department_id else None,
         department_name=(resolved.departments.get(a.department_id, "") if a.department_id else ""),
         agent_name=resolved.agents.get(a.agent_id, "") if a.agent_id is not None else "",
-        task_id=str(a.task_id) if a.task_id else None,
-        task_title=resolved.turns.get(str(payload.get("run_id") or ""))
-        or (resolved.tasks.get(a.task_id, "") if a.task_id else ""),
+        task_id=str(a.task_id) if a.task_id and linked else None,
+        task_title=(
+            resolved.turns.get(str(payload.get("run_id") or ""))
+            or (resolved.tasks.get(a.task_id, "") if a.task_id else "")
+            if linked
+            else ""
+        ),
         # The raiser's own run first: a Copilot conversation runs every turn
         # on one task, so the task's run is only a guess there.
         run_id=(
-            str(payload["run_id"])
+            None
+            if not linked
+            else str(payload["run_id"])
             if isinstance(payload.get("run_id"), str)
             else str(resolved.runs[a.task_id])
             if a.task_id is not None and a.task_id in resolved.runs
@@ -476,7 +493,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
             if a.action_type == "copilot.agent_builder" and payload.get("proposal_id")
             else None
         ),
-        direct_access=_direct_access_dto(payload.get("direct_access")),
+        direct_access=_direct_access_dto(payload.get("direct_access"), linked=linked),
         related_links=[
             RecordLinkDTO(label=x["label"], url=safe)
             for x in (a.related_links or [])

@@ -160,8 +160,8 @@ async def test_pinned_chats_list_first(app_session: AppSessionFactory) -> None:
 async def test_only_the_owner_writes_a_chats_pins_project_pinned_state_and_model(
     app_session: AppSessionFactory,
 ) -> None:
-    """An org_admin may READ a colleague's Assistant chat (`copilot:manage`),
-    but never rearrange it."""
+    """To an org_admin a colleague's Assistant chat does not exist: neither
+    read nor rearranged."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         seat = await copilot_seat(db, tenant, "emp")
@@ -170,7 +170,7 @@ async def test_only_the_owner_writes_a_chats_pins_project_pinned_state_and_model
     async with LifespanManager(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
             h = _h(tenant, "admin", "org_admin")
-            assert (await c.get(f"/api/v1/chat/sessions/{sid}", headers=h)).status_code == 200
+            assert (await c.get(f"/api/v1/chat/sessions/{sid}", headers=h)).status_code == 404
             replies = [
                 await c.put(f"/api/v1/chat/sessions/{sid}/pins", json={"refs": []}, headers=h),
                 await c.put(

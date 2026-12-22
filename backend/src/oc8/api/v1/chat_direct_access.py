@@ -74,7 +74,7 @@ async def my_direct_access_approvals(
             )
         ).scalars()
     }
-    names = await resolve_approval_names(db, rows)
+    names = await resolve_approval_names(db, rows, reader=actor.scope.member_subject)
     waiting = await awaiting_department(db, [r.id for r in rows])
     out: list[ApprovalDTO] = []
     for row in rows:

@@ -460,10 +460,23 @@ async def clarification_addressees(
     """Who a question an agent asked is addressed to: the person the run acts
     for, else everybody who may answer for the agent's department -- and in
     both cases only those the answer rule admits (`workspace.queue.
-    may_answer_clarification`, the one `answer_clarification` applies)."""
+    may_answer_clarification`, the one `answer_clarification` applies). A
+    question of Oscar's is asked of the member he is talking to, and of nobody
+    else (`copilot.privacy`)."""
     from oc8.authz.scope import scope_for_member
+    from oc8.copilot.privacy import oscar_run_members
     from oc8.workspace.queue import may_answer_clarification
 
+    conversation = await oscar_run_members(db, [run.id])
+    if run.id in conversation:
+        found = await db.scalars(
+            select(m.OrgMember.id).where(
+                m.OrgMember.tenant_id == run.tenant_id,
+                m.OrgMember.subject == conversation[run.id],
+                m.OrgMember.deleted_at.is_(None),
+            )
+        )
+        return list(found.all())
     person = (await resolve_acting_person(db, run)).member_id
     department_id = await db.scalar(select(m.Agent.department_id).where(m.Agent.id == agent_id))
     answerers: list[uuid.UUID] = []
