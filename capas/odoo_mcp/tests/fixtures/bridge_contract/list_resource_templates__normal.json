@@ -5,57 +5,57 @@
     "templates": [
       {
         "uri_template": "odoo://{model}/record/{record_id}",
-        "description": "Retrieve a specific record from an Odoo model by ID",
+        "description": "<description>",
         "parameters": {
-          "model": "Odoo model name (e.g., res.partner)",
-          "record_id": "Record ID (e.g., 10)"
+          "model": "<description>",
+          "record_id": "<description>"
         },
         "example": "odoo://res.partner/record/10",
         "note": null
       },
       {
         "uri_template": "odoo://{model}/search",
-        "description": "Search records with default settings (the first ODOO_MCP_DEFAULT_LIMIT records, 25 by default)",
+        "description": "<description>",
         "parameters": {
-          "model": "Odoo model name"
+          "model": "<description>"
         },
         "example": "odoo://res.partner/search",
-        "note": "Query parameters are not supported. Use search_records tool for advanced queries."
+        "note": "<note>"
       },
       {
         "uri_template": "odoo://{model}/count",
-        "description": "Count all records in an Odoo model",
+        "description": "<description>",
         "parameters": {
-          "model": "Odoo model name"
+          "model": "<description>"
         },
         "example": "odoo://res.partner/count",
-        "note": "Query parameters are not supported. Use search_records tool for filtered counts."
+        "note": "<note>"
       },
       {
         "uri_template": "odoo://{model}/fields",
-        "description": "Get field definitions and metadata for an Odoo model",
+        "description": "<description>",
         "parameters": {
-          "model": "Odoo model name"
+          "model": "<description>"
         },
         "example": "odoo://res.partner/fields",
         "note": null
       },
       {
         "uri_template": "odoo://{model}/record/{record_id}/{field}",
-        "description": "Fetch a binary/image field from an Odoo record (e.g. an image or stored document) instead of inlining base64",
+        "description": "<description>",
         "parameters": {
-          "model": "Odoo model name (e.g., res.partner)",
-          "record_id": "Record ID (e.g., 10)",
-          "field": "Binary/image field name (e.g., image_128)"
+          "model": "<description>",
+          "record_id": "<description>",
+          "field": "<description>"
         },
         "example": "odoo://res.partner/record/10/image_128",
         "note": null
       },
       {
         "uri_template": "odoo://attachment/{attachment_id}",
-        "description": "Fetch an ir.attachment by ID",
+        "description": "<description>",
         "parameters": {
-          "attachment_id": "ir.attachment record ID (e.g., 42)"
+          "attachment_id": "<description>"
         },
         "example": "odoo://attachment/42",
         "note": null
@@ -74,7 +74,8 @@
       "account.bank.statement.line"
     ],
     "total_models": 543,
-    "note": "Resource URIs do not support query parameters. Use tools (search_records, get_record) for advanced operations with filtering, pagination, and field selection."
+    "note": "<note>"
   },
-  "is_error": false
+  "is_error": false,
+  "normalised": "descriptions and notes replaced"
 }

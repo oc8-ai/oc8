@@ -440,6 +440,7 @@ def record_reads_of_shipped_data(rec: Recorder) -> None:
             rec.neutral.words.insert(0, (context[key], name))
 
     rec.tool("list_resource_templates__normal", "list_resource_templates")
+    without_prose(rec.cases["list_resource_templates__normal"])
     rec.tool("list_models__normal", "list_models")
     kept = [PARTNER, TAG, COUNTRY, "account.account"]
     listing = rec.cases["list_models__normal"]
@@ -699,6 +700,22 @@ def cut_contact_cases(rec: Recorder) -> None:
     fields = [f for f in entry["result"]["fields"] if f["name"] in wanted]
     entry["result"] = {**entry["result"], "fields": fields}
     entry["normalised"] = "fields cut to a few standard ones; total, omitted and note as answered"
+
+
+def without_prose(entry: dict[str, Any]) -> None:
+    """The texts that explain a template are the package's own and are left out."""
+    result = entry["result"]
+    templates = [
+        {
+            **template,
+            "description": "<description>",
+            "parameters": dict.fromkeys(template["parameters"], "<description>"),
+            "note": template["note"] and "<note>",
+        }
+        for template in result["templates"]
+    ]
+    entry["result"] = {**result, "templates": templates, "note": "<note>"}
+    entry["normalised"] = "descriptions and notes replaced"
 
 
 def record_attachments(rec: Recorder, name: str, main: int, without_files: int) -> None:
