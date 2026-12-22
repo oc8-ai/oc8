@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
+from oc8.authz.scope import subject_uuid_for
 from oc8.main import create_app
 from oc8.runtime.adapter import EchoRuntimeStub
 from oc8.runtime.clarification import SECRET_REFUSAL
@@ -282,6 +283,18 @@ async def test_the_assistants_secret_gate_covers_run_inputs(
 ) -> None:
     tenant = uuid.uuid4()
     run_id = await _run(app_session, tenant, operator="alice", assistant=True)
+    async with app_session(tenant) as db:
+        # A turn of Oscar's is its chat's member's (`copilot.privacy`).
+        run = await db.get_one(m.AgentRun, run_id)
+        alice = m.OrgMember(
+            tenant_id=tenant, subject="alice", subject_uuid=subject_uuid_for("alice")
+        )
+        db.add(alice)
+        await db.flush()
+        chat = m.ChatSession(tenant_id=tenant, agent_id=run.agent_id, member_id=alice.id, title="")
+        db.add(chat)
+        await db.flush()
+        run.context = {**run.context, "chat_session_id": str(chat.id)}
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
         r = await c.post(
