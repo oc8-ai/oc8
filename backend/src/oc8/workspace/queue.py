@@ -312,7 +312,9 @@ async def answer_clarification(
             # empty answer, the same question again. Refused before anything
             # changes, so the question stays open (422 at the door).
             raise QuestionError(f"this question is answered with text in '{PLAIN_ID}'")
-    structured = await resolve_clarification(db, run=run, answer=answer, answers=answers)
+    structured = await resolve_clarification(
+        db, run=run, answer=answer, answers=answers, answered_by=actor.member.id
+    )
     if not answer.strip() and structured is not None:
         # An `answers`-only request: what the person actually chose, one readable
         # line per question, is the text every door writes into the chat.

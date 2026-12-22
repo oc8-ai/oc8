@@ -82,6 +82,10 @@ class ConsumedInput:
     author_name: str
     text: str
     step: int
+    #: Who wrote it. The consumer notes them on the run
+    #: (`data_rights.asker`) in the transaction that hands the text over:
+    #: `take_run_inputs`'s own could not write the run's row.
+    author_member_id: uuid.UUID | None = None
 
 
 async def may_manage_agent(
@@ -461,7 +465,11 @@ async def consume_run_inputs(
             authors[row.author_member_id] = await _author_name(db, row.author_member_id)
         out.append(
             ConsumedInput(
-                id=row.id, author_name=authors[row.author_member_id], text=row.text, step=step
+                id=row.id,
+                author_name=authors[row.author_member_id],
+                text=row.text,
+                step=step,
+                author_member_id=row.author_member_id,
             )
         )
     await db.flush()
@@ -555,6 +563,7 @@ async def delivered_run_inputs(db: AsyncSession, *, run_id: uuid.UUID) -> list[C
                 author_name=authors[row.author_member_id],
                 text=row.text,
                 step=row.consumed_step or 0,
+                author_member_id=row.author_member_id,
             )
         )
     return out

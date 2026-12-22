@@ -55,6 +55,7 @@ type = "teams.message_received"
 label = "New message"
 description = "Starts the agent when a message arrives for its bot: a mention in a channel or group chat it watches, or a direct message. The message is handed to the run as data, never as instructions."
 webhook = true
+person_message = true
 editor_label = "On a new message"
 task_default = "Read the new Teams message and answer it in its thread with teams_reply. If it needs no answer, do nothing."
 

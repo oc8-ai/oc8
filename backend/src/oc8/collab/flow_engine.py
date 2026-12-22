@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.collab.contracts import apply_payload_map
 from oc8.collab.flow_context import (
+    FLOW_ASKER_KEY,
     HISTORY_KEY,
     REPEAT_KEY,
     STARTER_TOKEN_ROLE_KEY,
@@ -35,6 +36,7 @@ from oc8.collab.flow_spec import (
     round_set,
 )
 from oc8.collab.handoff import HandoffError, PayloadInvalid, create_handoff, reject_handoff
+from oc8.data_rights.asker import ASKER_KEY, asker_after_words, asker_stamp, flow_run_asker
 
 if TYPE_CHECKING:
     from oc8.auth.principal import Principal
@@ -515,6 +517,9 @@ async def _go_back(
     stage: Stage,
     reason: str,
     reason_source: str,
+    *,
+    by_person: bool = False,
+    decided_by: uuid.UUID | None = None,
 ) -> bool:
     """Send the run back by `stage`'s repeat rule: its round set (`back_to`
     and everything downstream of it) runs again as the next round.
@@ -527,7 +532,9 @@ async def _go_back(
     of the withdrawn work no longer match their stage's run, card, batch or
     handoff and are ignored. The rule stage's history entry keeps the reason
     that sent the run back and where it came from (`reason_source`:
-    `approval` or `error`), so a reader can be shown it per round.
+    `approval` or `error`), so a reader can be shown it per round. When a
+    person wrote the reason (`by_person`), the rule keeps the decider as `by`
+    and the flow answers to them from here on (`asker_after_words`).
 
     `back_to` may be skipped in the new round (its condition no longer
     holds), and with it every stage downstream. Then nothing re-ran: the
@@ -560,7 +567,15 @@ async def _go_back(
         "round": next_round,
         "reason": (reason or "")[:REPEAT_REASON_CHARS],
         "from": stage.id,
+        **({"by": str(decided_by) if decided_by is not None else None} if by_person else {}),
     }
+    if by_person:
+        before = await flow_run_asker(db, run)
+        after = await asker_after_words(
+            db, before, tenant_id=run.tenant_id, words=reason, author=decided_by
+        )
+        if after != before:
+            context[FLOW_ASKER_KEY] = asker_stamp(after)[ASKER_KEY]
     run.context = {**context, HISTORY_KEY: histories, REPEAT_KEY: rules}
     ended = stage_state(run, stage.id)
     for stage_id in members:
@@ -594,6 +609,7 @@ async def _apply_outcome(
     failure: dict[str, Any] | None = None,
     reason: str | None = None,
     reason_source: str | None = None,
+    decided_by: uuid.UUID | None = None,
     repeatable: bool = True,
 ) -> None:
     fields: dict[str, Any] = {"kind": stage.kind, "status": outcome}
@@ -609,7 +625,10 @@ async def _apply_outcome(
         # Recorded first, so the round's history shows how it ended.
         source = reason_source or ("approval" if stage.kind == "approval" else "error")
         why = reason if reason is not None else (error or "")
-        if await _go_back(db, run, spec, stage, why, source):
+        by_person = reason_source == "approval" and bool((reason or "").strip())
+        if await _go_back(
+            db, run, spec, stage, why, source, by_person=by_person, decided_by=decided_by
+        ):
             return
     if outcome in ENDS_RUN and not _handled(spec, f"{stage.id}.{outcome}"):
         await _end_unhandled(db, run, spec, outcome)
@@ -652,6 +671,7 @@ async def record_outcome(
     failure: dict[str, Any] | None = None,
     reason: str | None = None,
     reason_source: str | None = None,
+    decided_by: uuid.UUID | None = None,
     repeatable: bool = True,
     expect: Mapping[str, str] | None = None,
 ) -> None:
@@ -667,7 +687,8 @@ async def record_outcome(
 
     An outcome that is the stage's repeat `when`, with rounds left, sends the
     run back (`_go_back`) instead of settling; `reason` (else `error`) is what
-    `{{repeat.reason}}` reads in the next round. `repeatable=False` settles
+    `{{repeat.reason}}` reads in the next round, `decided_by` the member who
+    wrote it on an approval. `repeatable=False` settles
     it all the same (an approval card that expired rather than was decided).
     `failure` is the error as a code the UI words (`{"code": ...}`), when
     the error has one.
@@ -707,6 +728,7 @@ async def record_outcome(
         failure=failure,
         reason=reason,
         reason_source=reason_source,
+        decided_by=decided_by,
         repeatable=repeatable,
     )
 
@@ -724,7 +746,10 @@ async def start_flow_run(
 ) -> m.FlowRun:
     """Start a run of `flow_version` and fire its first stages. A trigger's
     start (`oc8.collab.flow_triggers`) also records its `trigger_key`
-    (unique per tenant) and `started_by_trigger_id`."""
+    (unique per tenant) and `started_by_trigger_id`; only it knows a cause
+    (`FLOW_ASKER_KEY`), a start by hand answers to `started_by`."""
+    if started_by_trigger_id is None:
+        context = {key: value for key, value in context.items() if key != FLOW_ASKER_KEY}
     run = m.FlowRun(
         tenant_id=tenant_id,
         flow_version_id=flow_version.id,

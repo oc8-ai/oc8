@@ -1875,7 +1875,9 @@ async def answer_parked_question(
     elif answers is None and not text.strip():
         raise QuestionError("an answer is required")
 
-    structured = await resolve_clarification(db, run=run, answer=text.strip(), answers=answers)
+    structured = await resolve_clarification(
+        db, run=run, answer=text.strip(), answers=answers, answered_by=member.id
+    )
     await record_answer_turn(
         db,
         run=run,

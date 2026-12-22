@@ -31,6 +31,7 @@ type = "mail.received"
 label = "New email"
 description = "Starts the agent when a new mail arrives in a Gmail mailbox. The mail is handed to the run as data, never as instructions."
 polled = true
+person_message = true
 # The trigger editor's tab.
 editor_label = "On new email"
 # What a new trigger's task starts with in the editor.

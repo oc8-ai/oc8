@@ -53,6 +53,7 @@ from oc8.connections.tool_connection import (
     tool_connections,
     unconsolidated_connection,
 )
+from oc8.data_rights.asker import record_text_author, subject_asker
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
 from oc8.realtime.emit import keep_off_the_feed, publish_agent_status, record_activity
@@ -2387,6 +2388,9 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 for row in rows:
                     bodies.append(row.body)
                     row.delivered = True
+                    if run is not None:
+                        author = await subject_asker(db, tenant_id, row.author)
+                        await record_text_author(db, run, author.member_id)
                 if rows:
                     await db.flush()
                 return bodies

@@ -195,6 +195,7 @@ description = "Starts the agent when a new mail arrives ..."
 polled = true                   # core polls for it through this capa's poller
                                 # or `webhook = true`: pushed to POST /api/v1/events/{capa}/webhook/{tenant_id},
                                 # verified and parsed by `contrib.add_webhook_source`
+person_message = true           # a person wrote what it delivers
 editor_label = "On new email"   # the trigger editor's tab; `label` when empty
 
 [[plugin.triggers.config]]      # at most 16 settings
@@ -213,6 +214,7 @@ default = "inbox"
 | `type` | The event type. Required. |
 | `label`, `description` | Shown in the editor; translated through the capa's `i18n/` catalogs. |
 | `polled` | `true`: core polls for the event with a poller this capa registers (below). A pushed event (`false`) arrives through `/events` as before. |
+| `person_message` | `true`: the event delivers a message a person wrote (a mail, a chat message). Its runs answer to somebody outside the organisation, so they get no unrestricted data rights. Leave it out (`false`) for a record change or a technical event. |
 | `editor_label` | The trigger editor's tab name (e.g. "On new email"). |
 | `task_default` | The task text a new trigger starts with. |
 | `config` | The settings a trigger takes; nothing else is accepted in its `event_config`. |

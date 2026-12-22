@@ -9,6 +9,7 @@ import asyncio
 import datetime as dt
 import uuid
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import select
@@ -909,13 +910,48 @@ async def test_a_flow_run_that_names_no_cause_is_unidentified(
 
 
 async def _stage_run(app_session: AppSessionFactory, flow_run: m.FlowRun) -> m.AgentRun:
-    """The run of the flow run's only stage, which starts in the background."""
-    for _ in range(200):
+    """The run of the flow run's only stage, which starts in the background;
+    now and then that start is lost and housekeeping makes up for it."""
+    for attempt in range(200):
+        if attempt == 40:
+            with patch.object(flow_agent_stage, "START_GRACE", dt.timedelta(0)):
+                async with app_session(flow_run.tenant_id) as db:
+                    await flow_agent_stage.sweep_flow_agent_stages(db)
         for run in await _runs(app_session, flow_run.tenant_id, "flow"):
             if run.context["flow_stage"]["flow_run_id"] == str(flow_run.id):
                 return run
         await asyncio.sleep(0.05)
     raise AssertionError("the stage never started")
+
+
+async def _declares(app_session: AppSessionFactory, trigger: m.Trigger, **declaration: Any) -> None:
+    """Install and enable a capa that declares the trigger's event."""
+    async with app_session(trigger.tenant_id) as db:
+        capa = m.Capa(tenant_id=trigger.tenant_id, name=trigger.event_source, type="tool_pack")
+        db.add(capa)
+        await db.flush()
+        version = m.CapaVersion(
+            tenant_id=trigger.tenant_id,
+            capa_id=capa.id,
+            semver="1.0.0",
+            artifact_hash=b"\x00" * 32,
+            manifest={
+                "name": trigger.event_source,
+                "version": "1.0.0",
+                "type": "tool_pack",
+                "triggers": [{"type": trigger.event_type, **declaration}],
+            },
+        )
+        db.add(version)
+        await db.flush()
+        db.add(
+            m.CapaInstallation(
+                tenant_id=trigger.tenant_id,
+                capa_id=capa.id,
+                version_id=version.id,
+                status="enabled",
+            )
+        )
 
 
 def _said(conversation: bool) -> PolledEvent:
@@ -941,6 +977,8 @@ async def test_a_flow_no_run_started(
     app_session: AppSessionFactory, kind: str, conversation: bool, expected: Asker
 ) -> None:
     trigger = await _flow_trigger(app_session, kind)
+    if kind == "event":
+        await _declares(app_session, trigger, polled=True)
     async with app_session(trigger.tenant_id) as db:
         row = await db.get(m.Trigger, trigger.id)
         assert row is not None
@@ -985,6 +1023,10 @@ async def test_an_agent_an_event_started(
     agent = await _make_agent(app_session, status="idle")
     anna = await member(app_session, agent.tenant_id, "anna")
     trigger_id = await _trigger(app_session, agent, anna, "event")
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.Trigger, uuid.UUID(trigger_id))
+        assert row is not None
+    await _declares(app_session, row, polled=True)
     async with app_session(agent.tenant_id) as db:
         row = await db.get(m.Trigger, uuid.UUID(trigger_id))
         assert row is not None

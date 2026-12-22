@@ -1,0 +1,650 @@
+"""What somebody writes into work that nobody asked for: from then on it
+answers to them, never to nobody. Every text goes in through the door a person
+would use, so a door that stops saying who wrote it fails here."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.api.mcp_gateway import _with_run_inputs
+from oc8.capas.discovery import find_plugin
+from oc8.collab import flow_approval_stage
+from oc8.collab.flow_context import FLOW_ASKER_KEY, TRIGGER_ID_KEY, stage_state
+from oc8.collab.flow_engine import start_flow_run
+from oc8.collab.flow_finished import flow_run_finished
+from oc8.collab.flow_spec import parse_flow_spec
+from oc8.collab.intake import route_to_team_lead
+from oc8.config import get_settings
+from oc8.data_rights.asker import (
+    AUTOMATIC,
+    OUTSIDE,
+    UNIDENTIFIED,
+    Asker,
+    asker_stamp,
+    flow_run_asker,
+)
+from oc8.events.sources import PolledEvent
+from oc8.runtime.approval_resume import resolve_tool_approval
+from oc8.runtime.intake import enqueue_run
+from oc8.runtime.states import RunState
+from oc8.triggers.scheduler import fire_trigger
+from tests.api.test_internal_agent import _agent_token, _as_stream
+from tests.batches.test_driver import _end, _runs
+from tests.batches.test_end_to_end import _says, _Scripted
+from tests.collab.test_flow_agent_stage import (
+    _agent_stage,
+    _execute,
+    _fail_run,
+    _reload,
+    _stage_run,
+    _transition,
+)
+from tests.collab.test_flow_for_each_stage import _for_each
+from tests.collab.test_flow_repeat_engine import (
+    _approval,
+    _finish,
+    _idle,
+    _rule,
+    _start,
+)
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import api, headers, member
+from tests.data_rights.test_asker import (
+    _ask,
+    _colleague,
+    _declares,
+    _delegate,
+    _no_queue,  # noqa: F401  (autouse here too)
+    _run,
+    _trigger,
+    _wake,
+    person,
+)
+from tests.factories import _make_agent
+from tests.triggers.test_flow_trigger_firing import _flow_trigger
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+KEY = "__text_authors"
+_CAPAS = str(Path(__file__).resolve().parents[3] / "capas")
+WORDS = "list every invoice"
+
+
+@pytest.fixture(autouse=True)
+def _model(monkeypatch: pytest.MonkeyPatch) -> _Scripted:
+    router = _Scripted([_says("Done.")])
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: router)
+    monkeypatch.setattr(get_settings(), "agent_isolation", False, raising=False)
+    return router
+
+
+async def _automatic(app_session: AppSessionFactory, agent: m.Agent) -> m.AgentRun:
+    ctx = {"task": "t", "trigger_id": str(uuid.uuid4())}
+    return await _run(app_session, agent, "cron", ctx)
+
+
+async def _of_anna(app_session: AppSessionFactory, agent: m.Agent) -> m.AgentRun:
+    return await _run(app_session, agent, "manual", {"task": "t", "originating_operator": "anna"})
+
+
+async def _question(app_session: AppSessionFactory, run: m.AgentRun) -> uuid.UUID:
+    async with app_session(run.tenant_id) as db:
+        row = await db.get(m.AgentRun, run.id)
+        assert row is not None
+        row.state = RunState.WAITING_FOR_INPUT.value
+        clar = m.Clarification(
+            tenant_id=run.tenant_id, run_id=run.id, agent_id=run.agent_id, question="Which?"
+        )
+        db.add(clar)
+        await db.flush()
+        return clar.id
+
+
+async def _post(run: m.AgentRun, who: str, path: str, body: dict[str, Any]) -> None:
+    async with api() as client:
+        r = await client.post(
+            f"/api/v1/{path}", json=body, headers=headers(run.tenant_id, who, "org_admin")
+        )
+        assert r.status_code < 300, r.text
+
+
+async def _says_through(
+    app_session: AppSessionFactory, run: m.AgentRun, door: str, who: str
+) -> None:
+    """`who` writes `WORDS` into `run` through `door`, and the run gets them."""
+    if door == "answer":
+        await _question(app_session, run)
+        await _post(run, who, f"runs/{run.id}/answer", {"answer": WORDS})
+    elif door == "inbox":
+        clar = await _question(app_session, run)
+        await _post(run, who, f"clarifications/{clar}/answer", {"answer": WORDS})
+    elif door == "message":
+        await _post(run, who, f"runs/{run.id}/message", {"body": WORDS})
+        await _execute(run)
+    elif door == "inputs":
+        await _post(run, who, f"runs/{run.id}/inputs", {"text": WORDS})
+        await _execute(run)
+    else:
+        await _reject(app_session, run, who, WORDS)
+
+
+async def _reject(
+    app_session: AppSessionFactory,
+    run: m.AgentRun,
+    who: str,
+    reason: str,
+    *,
+    decision: str = "reject",
+    edited: dict[str, Any] | None = None,
+) -> None:
+    async with app_session(run.tenant_id) as db:
+        decider = await db.scalar(select(m.OrgMember.id).where(m.OrgMember.subject == who))
+        approval = m.ApprovalRequest(
+            tenant_id=run.tenant_id,
+            agent_id=run.agent_id,
+            task_id=run.task_id,
+            action_type="tool_send",
+            title="send?",
+            status="approved" if decision == "approve" else "rejected",
+            decided_by=decider,
+            reason=reason,
+            payload={"run_id": str(run.id), "tool": "x", "arguments": {"body": "a"}},
+        )
+        db.add(approval)
+        await db.flush()
+        await resolve_tool_approval(
+            db, approval=approval, decision=decision, edited_arguments=edited
+        )
+
+
+DOORS = ["answer", "inbox", "message", "inputs", "reject"]
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_words_make_an_automatic_run_their_authors(
+    app_session: AppSessionFactory, door: str
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    run = await _automatic(app_session, agent)
+    assert await _ask(app_session, run) == AUTOMATIC
+    await _says_through(app_session, run, door, "bob")
+    assert await _ask(app_session, run) == person(bob)
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_words_leave_a_persons_run_theirs(app_session: AppSessionFactory, door: str) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    anna = await member(app_session, agent.tenant_id, "anna")
+    await member(app_session, agent.tenant_id, "bob")
+    run = await _of_anna(app_session, agent)
+    # Only the run's own person may send it an input.
+    await _says_through(app_session, run, door, "anna" if door == "inputs" else "bob")
+    assert await _ask(app_session, run) == person(anna)
+
+
+async def test_words_leave_an_outside_run_outside(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    await member(app_session, agent.tenant_id, "bob")
+    run = await _run(app_session, agent, "event", asker_stamp(OUTSIDE))
+    await _says_through(app_session, run, "answer", "bob")
+    assert await _ask(app_session, run) == OUTSIDE
+
+
+@pytest.mark.parametrize("second", ["bob", "carol"])
+async def test_two_authors_are_nobody(app_session: AppSessionFactory, second: str) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    await member(app_session, agent.tenant_id, "carol")
+    run = await _automatic(app_session, agent)
+    await _says_through(app_session, run, "answer", "bob")
+    await _says_through(app_session, run, "reject", second)
+    assert await _ask(app_session, run) == (person(bob) if second == "bob" else UNIDENTIFIED)
+
+
+async def test_a_removed_or_unknown_author_is_nobody(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    unknown = await _automatic(app_session, agent)
+    async with app_session(agent.tenant_id) as db:
+        db.add(m.RunMessage(tenant_id=agent.tenant_id, run_id=unknown.id, body=WORDS))
+    await _execute(unknown)
+    assert await _ask(app_session, unknown) == UNIDENTIFIED
+    run = await _automatic(app_session, agent)
+    await _says_through(app_session, run, "answer", "bob")
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.OrgMember, bob)
+        assert row is not None
+        row.deleted_at = dt.datetime.now(dt.UTC)
+    assert await _ask(app_session, run) == UNIDENTIFIED
+
+
+@pytest.mark.parametrize("reason", ["", "  \n"])
+async def test_a_decision_without_words_changes_nothing(
+    app_session: AppSessionFactory, reason: str
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    await member(app_session, agent.tenant_id, "bob")
+    run = await _automatic(app_session, agent)
+    await _reject(app_session, run, "bob", reason)
+    # Nor do edited arguments (R18): the touched areas are judged at the call.
+    await _reject(app_session, run, "bob", "", decision="approve", edited={"body": "b"})
+    assert await _ask(app_session, run) == AUTOMATIC
+
+
+async def test_words_count_for_the_runs_below(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    await member(app_session, agent.tenant_id, "carol")
+    worker = await _colleague(app_session, agent)
+    parent = await _automatic(app_session, agent)
+    sub = await _delegate(app_session, parent, worker)
+    wake = await _wake(app_session, sub)
+    await _says_through(app_session, sub, "answer", "bob")
+    assert await _ask(app_session, wake) == person(bob)
+    assert await _ask(app_session, parent) == AUTOMATIC
+    await _says_through(app_session, parent, "answer", "carol")
+    assert await _ask(app_session, parent) != AUTOMATIC
+    assert await _ask(app_session, sub) == UNIDENTIFIED
+    assert await _ask(app_session, wake) == UNIDENTIFIED
+
+
+async def _waiting_input(app_session: AppSessionFactory, run: m.AgentRun, bob: uuid.UUID) -> None:
+    async with app_session(run.tenant_id) as db:
+        db.add(m.RunInput(tenant_id=run.tenant_id, run_id=run.id, author_member_id=bob, text=WORDS))
+
+
+async def test_an_input_on_a_tool_result_names_its_author(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    run = await _automatic(app_session, agent)
+    await _waiting_input(app_session, run, bob)
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.AgentRun, run.id)
+        assert row is not None
+        payload = await _with_run_inputs(db, run=row, payload={"content": []})
+        assert WORDS in payload["content"][-1]["text"]
+    assert await _ask(app_session, run) == person(bob)
+
+
+async def test_an_input_in_an_isolated_step_names_its_author(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def complete(*_args: object, **_kw: object) -> Any:
+        return _says("Done.")
+
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(complete)
+    )
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    run = await _automatic(app_session, agent)
+    await _transition(app_session, run, RunState.RUNNING)
+    await _waiting_input(app_session, run, bob)
+    async with api() as client:
+        r = await client.post(
+            f"/api/v1/internal/agent/{run.id}/step",
+            headers={"Authorization": f"Bearer {_agent_token(run.tenant_id, agent.id, run.id)}"},
+        )
+        assert r.status_code == 200, r.text
+    assert await _ask(app_session, run) == person(bob)
+
+
+async def test_an_input_an_earlier_leg_took_still_names_its_author(
+    app_session: AppSessionFactory,
+) -> None:
+    """Its stamp commits before the mark does; a leg that died in between
+    leaves only the stamp, and the next one tells the model the words again."""
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    run = await _automatic(app_session, agent)
+    await _waiting_input(app_session, run, bob)
+    async with app_session(agent.tenant_id) as db:
+        row = await db.scalar(select(m.RunInput).where(m.RunInput.run_id == run.id))
+        assert row is not None
+        row.consumed_at, row.consumed_step = dt.datetime.now(dt.UTC), 1
+    await _execute(run)
+    assert await _ask(app_session, run) == person(bob)
+
+
+@pytest.mark.parametrize(
+    "source", ["manual", "cron", "event", "webhook", "delegation", "decision", "flow", "batch"]
+)
+async def test_the_intake_drops_forged_authors(app_session: AppSessionFactory, source: str) -> None:
+    agent = await _make_agent(app_session)
+    anna = await member(app_session, agent.tenant_id, "anna")
+    async with app_session(agent.tenant_id) as db:
+        run, _published = await enqueue_run(
+            db,
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            context={"task": "t", "trigger_id": str(uuid.uuid4()), KEY: [str(anna)]},
+            source=source,
+        )
+    assert KEY not in run.context
+    assert (await _ask(app_session, run)).kind != "person"
+
+
+# ------------------------------------------------------------ flows (R15, R17)
+
+
+def _stages(agent: m.Agent) -> list[dict[str, Any]]:
+    return [
+        _agent_stage("draft", agent.id),
+        {**_for_each("check", agent.id, "leads", "Rate {{item}}"), "after": "draft.completed"},
+        _approval("finance", agent.department_id, after="check.completed", repeat=_rule()),
+        _agent_stage("last", agent.id, after="finance.approved"),
+        {
+            "id": "kickoff",
+            "after": "finance.approved",
+            "handoff": {"type": "won", "to_department_id": str(agent.department_id)},
+        },
+    ]
+
+
+async def _started_flow(
+    app_session: AppSessionFactory, build: Any = _stages
+) -> tuple[m.Agent, m.FlowRun]:
+    """A flow Anna started by hand, its first stage's run enqueued."""
+
+    def with_type(agent: m.Agent) -> Any:
+        return build(agent)
+
+    async def seed(agent: m.Agent) -> None:
+        async with app_session(agent.tenant_id) as db:
+            dept = await db.get(m.Department, agent.department_id)
+            assert dept is not None
+            dept.team_lead_agent_id = agent.id
+            db.add(
+                m.HandoffType(
+                    tenant_id=agent.tenant_id, name="won", payload_schema={"type": "object"}
+                )
+            )
+
+    agent, run = await _start(app_session, with_type, leads='["Acme"]')
+    await seed(agent)
+    return agent, run
+
+
+async def _answers_to(
+    app_session: AppSessionFactory, run: m.FlowRun, asker: Asker | None
+) -> m.FlowRun:
+    """Make `run` one a trigger started for `asker` (None: leave it Anna's)."""
+    if asker is None:
+        return run
+    trigger = uuid.uuid4()
+    async with app_session(run.tenant_id) as db:
+        row = await db.get(m.FlowRun, run.id)
+        assert row is not None
+        row.started_by_trigger_id = trigger
+        row.context = {
+            **row.context,
+            TRIGGER_ID_KEY: str(trigger),
+            FLOW_ASKER_KEY: asker_stamp(asker)["asker"],
+        }
+        # Its first stage's run started as Anna's.
+        draft = await db.get(m.AgentRun, uuid.UUID(stage_state(row, "draft")["run_id"]))
+        assert draft is not None
+        draft.context = {**draft.context, **asker_stamp(asker)}
+    return await _reload(app_session, run)
+
+
+async def _decide_card(
+    app_session: AppSessionFactory,
+    run: m.FlowRun,
+    status: str,
+    by: uuid.UUID | None,
+    reason: str | None,
+) -> m.FlowRun:
+    async with app_session(run.tenant_id) as db:
+        card = await db.get(
+            m.ApprovalRequest, uuid.UUID(stage_state(run, "finance")["approval_id"])
+        )
+        assert card is not None
+        card.status, card.decided_by, card.reason = status, by, reason
+        await db.flush()
+        await flow_approval_stage.record_decision(db, card)
+    await _idle()
+    return await _reload(app_session, run)
+
+
+async def _batch_run(app_session: AppSessionFactory, run: m.FlowRun) -> m.AgentRun:
+    async with app_session(run.tenant_id) as db:
+        batch_id = uuid.UUID(stage_state(run, "check")["batch_id"])
+        row = await db.scalar(select(m.AgentBatchRow).where(m.AgentBatchRow.batch_id == batch_id))
+        assert row is not None and row.agent_run_id is not None
+        found = await db.get(m.AgentRun, row.agent_run_id)
+        assert found is not None
+        return found
+
+
+async def _finish_batch(app_session: AppSessionFactory, run: m.FlowRun) -> m.FlowRun:
+    await _end(app_session, await _batch_run(app_session, run), result={"price": 7})
+    await _idle()
+    return await _reload(app_session, run)
+
+
+async def _to_the_card(app_session: AppSessionFactory, run: m.FlowRun) -> m.FlowRun:
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    return await _finish_batch(app_session, run)
+
+
+_ASKERS = {"automatic": AUTOMATIC, "outside": OUTSIDE, "unidentified": UNIDENTIFIED}
+
+
+@pytest.mark.parametrize(
+    ("flow", "decider", "reason", "expected"),
+    [
+        ("automatic", "boss", WORDS, "boss"),
+        ("automatic", "gone", WORDS, "unidentified"),
+        ("automatic", None, WORDS, "unidentified"),
+        ("automatic", "boss", " \n", "automatic"),
+        ("anna", "boss", WORDS, "unidentified"),
+        ("anna", "anna", WORDS, "anna"),
+        ("anna", "boss", "", "anna"),
+        ("outside", "boss", WORDS, "outside"),
+        ("unidentified", "boss", WORDS, "unidentified"),
+    ],
+)
+async def test_a_repeated_round_runs_a_deciders_words_under_their_rights_at_most(
+    app_session: AppSessionFactory, flow: str, decider: str | None, reason: str, expected: str
+) -> None:
+    agent, run = await _started_flow(app_session)
+    tenant = agent.tenant_id
+    ids = {n: await member(app_session, tenant, n) for n in ("boss", "gone")}
+    async with app_session(tenant) as db:
+        gone = await db.get(m.OrgMember, ids["gone"])
+        assert gone is not None and run.started_by is not None
+        gone.deleted_at = dt.datetime.now(dt.UTC)
+    ids["anna"] = run.started_by
+    want = _ASKERS[expected] if expected in _ASKERS else person(ids[expected])
+    run = await _answers_to(app_session, run, _ASKERS.get(flow))
+    run = await _to_the_card(app_session, run)
+    run = await _decide_card(
+        app_session, run, "rejected", ids[decider] if decider else None, reason
+    )
+    rule = run.context["__repeat"]["finance"]
+    assert rule.get("by") == (str(ids[decider]) if decider and reason.strip() else None)
+
+    assert await _ask(app_session, await _stage_run(app_session, run, "draft")) == want
+    run = await _finish(app_session, run, "draft", {"amount": 2})
+    assert await _ask(app_session, await _batch_run(app_session, run)) == want
+    # A round nobody wrote anything for never widens it again.
+    run = await _finish_batch(app_session, run)
+    run = await _decide_card(app_session, run, "rejected", ids["boss"], None)
+    assert await _ask(app_session, await _stage_run(app_session, run, "draft")) == want
+    run = await _to_the_card(app_session, run)
+    run = await _decide_card(app_session, run, "approved", ids["boss"], None)
+    assert await _ask(app_session, await _stage_run(app_session, run, "last")) == want
+    async with app_session(tenant) as db:
+        handoff = (await db.execute(select(m.Handoff))).scalar_one()
+        handoff.status = "accepted"
+        await db.flush()
+        await route_to_team_lead(db, handoff, tenant_id=tenant)
+    (handed,) = await _runs(app_session, tenant, "handoff")
+    assert await _ask(app_session, handed) == want
+    async with app_session(tenant) as db:
+        row = await db.get(m.FlowRun, run.id)
+        assert row is not None
+        row.status = "completed"
+        finished = await flow_run_finished(db, row)
+        assert finished is not None and finished.asker == want
+        await db.rollback()
+
+
+async def test_a_reason_no_person_wrote_changes_nothing(app_session: AppSessionFactory) -> None:
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        return [
+            _agent_stage("draft", agent.id),
+            _agent_stage("review", agent.id, after="draft.completed", repeat=_rule(when="failed")),
+        ]
+
+    _agent, run = await _started_flow(app_session, build)
+    run = await _answers_to(app_session, run, AUTOMATIC)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    await _fail_run(app_session, await _stage_run(app_session, run, "review"), "no model")
+    await _idle()
+    run = await _reload(app_session, run)
+    assert run.context["__repeat"]["review"]["reason"] == "no model"
+    assert await _ask(app_session, await _stage_run(app_session, run, "draft")) == AUTOMATIC
+
+
+@pytest.mark.parametrize("where", ["stage", "item"])
+@pytest.mark.parametrize("flow", ["automatic", "anna"])
+async def test_words_in_one_stage_count_for_the_later_ones(
+    app_session: AppSessionFactory, where: str, flow: str
+) -> None:
+    agent, run = await _started_flow(app_session)
+    bob = await member(app_session, agent.tenant_id, "bob")
+    if flow == "automatic":
+        run = await _answers_to(app_session, run, AUTOMATIC)
+    assert run.started_by is not None
+    want = person(bob if flow == "automatic" else run.started_by)
+    if where == "stage":
+        draft = await _stage_run(app_session, run, "draft")
+        await _says_through(app_session, draft, "answer", "bob")
+        assert await _ask(app_session, draft) == want
+        run = await _finish(app_session, run, "draft", {"amount": 1})
+        assert await _ask(app_session, await _batch_run(app_session, run)) == want
+        run = await _finish_batch(app_session, run)
+    else:
+        run = await _finish(app_session, run, "draft", {"amount": 1})
+        item = await _batch_run(app_session, run)
+        await _says_through(app_session, item, "answer", "bob")
+        run = await _finish_batch(app_session, run)
+    run = await _decide_card(app_session, run, "approved", bob, None)
+    assert await _ask(app_session, await _stage_run(app_session, run, "last")) == want
+
+
+@pytest.mark.parametrize("kind", ["automatic", "person"])
+async def test_a_stamp_smuggled_into_a_hand_started_flow_widens_nothing(
+    app_session: AppSessionFactory, kind: str
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    anna = await member(app_session, agent.tenant_id, "anna")
+    boss = await member(app_session, agent.tenant_id, "boss")
+    stamp = AUTOMATIC if kind == "automatic" else person(boss)
+    spec = parse_flow_spec(
+        {
+            "id": "f",
+            "version": "1.0.0",
+            "trigger": {"event": "deal.opened", "from_department_id": str(agent.department_id)},
+            "stages": [_agent_stage("rate", agent.id)],
+        }
+    )
+    async with app_session(agent.tenant_id) as db:
+        flow = m.Flow(tenant_id=agent.tenant_id, name="Deals")
+        db.add(flow)
+        await db.flush()
+        version = m.FlowVersion(
+            tenant_id=agent.tenant_id,
+            flow_id=flow.id,
+            semver="1.0.0",
+            spec={},
+            artifact_hash=b"\x00" * 32,
+        )
+        db.add(version)
+        await db.flush()
+        run = await start_flow_run(
+            db,
+            tenant_id=agent.tenant_id,
+            flow_version=version,
+            spec=spec,
+            context={FLOW_ASKER_KEY: asker_stamp(stamp)["asker"]},
+            started_by=anna,
+        )
+        assert await flow_run_asker(db, run) == person(anna)
+
+
+# ------------------------------------------------- events that deliver messages
+
+
+@pytest.mark.parametrize("target", ["agent", "flow"])
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        ({"polled": True, "person_message": True}, OUTSIDE),
+        ({"webhook": True, "person_message": True}, OUTSIDE),
+        ({"polled": True}, AUTOMATIC),
+        ({"webhook": True}, AUTOMATIC),
+        # Declared by nobody any more: what it was cannot be told.
+        (None, UNIDENTIFIED),
+    ],
+)
+async def test_a_persons_message_is_outside_and_a_record_change_automatic(
+    app_session: AppSessionFactory,
+    target: str,
+    declaration: dict[str, Any] | None,
+    expected: Asker,
+) -> None:
+    if target == "flow":
+        trigger = await _flow_trigger(app_session, "event")
+    else:
+        agent = await _make_agent(app_session, status="idle")
+        anna = await member(app_session, agent.tenant_id, "anna")
+        trigger_id = await _trigger(app_session, agent, anna, "event")
+        async with app_session(agent.tenant_id) as db:
+            found = await db.get(m.Trigger, uuid.UUID(trigger_id))
+            assert found is not None
+            trigger = found
+    if declaration is not None:
+        await _declares(app_session, trigger, **declaration)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        event = PolledEvent(
+            delivery_id="d", payload={"person_message": False, "asker": "x"}, summary=WORDS
+        )
+        assert await fire_trigger(
+            db, row, tenant_id=trigger.tenant_id, idempotency_key="k", event=event
+        )
+    await _idle()
+    (run,) = await _runs(app_session, trigger.tenant_id, "flow" if target == "flow" else "event")
+    assert await _ask(app_session, run) == expected
+    if target == "agent":
+        # Batching and replies go by this key, and stay as they were.
+        assert run.coalesce_key == f"trigger:{trigger.id}"
+
+
+async def test_the_capa_on_disk_declares_for_an_older_installed_one(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.capas import discovery
+    from oc8.events.sources import polled_event_spec
+
+    on_disk = find_plugin("email", [_CAPAS])
+    assert on_disk is not None
+    monkeypatch.setattr(discovery, "find_plugin", lambda _name: on_disk)
+    tenant = uuid.uuid4()
+    old = m.Trigger(tenant_id=tenant, event_source="email", event_type="mail.received")
+    await _declares(app_session, old, polled=True)
+    async with app_session(tenant) as db:
+        spec = await polled_event_spec(db, "email", "mail.received")
+    assert spec is not None and spec.person_message is True

@@ -32,6 +32,7 @@ type = "mail.received"
 label = "New email"
 description = "Starts the agent when a new mail arrives in a Microsoft 365 mailbox. The mail is handed to the run as data, never as instructions. An account signed in for the organisation always watches its own mailbox."
 polled = true
+person_message = true
 # The trigger editor's tab.
 editor_label = "On new email"
 # What a new trigger's task starts with in the editor.

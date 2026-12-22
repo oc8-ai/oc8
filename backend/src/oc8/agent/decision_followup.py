@@ -27,13 +27,7 @@ from oc8.connections.acting import (
     carried_person,
     resolve_acting_person,
 )
-from oc8.data_rights.asker import (
-    UNIDENTIFIED,
-    Asker,
-    asker_stamp,
-    member_asker,
-    resolve_asker,
-)
+from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import FOR_PERSON, present
 from oc8.tenants.activity import TenantInactive
@@ -93,23 +87,6 @@ def _person_of_decision(approval: m.ApprovalRequest) -> dict[str, Any]:
     return {FOR_PERSON: str(person)} if present(person) else {}
 
 
-async def _followup_asker(
-    db: AsyncSession, approval: m.ApprovalRequest, asking: m.AgentRun, reason: str
-) -> Asker:
-    """Whose data rights the follow-up has: those of whoever the run that
-    asked answers to, unless somebody else wrote its instruction. Their words
-    never run without a limit nor under that person's rights: on automatic
-    work they run under the decider's own, on a person's under nobody's."""
-    asker = await resolve_asker(db, asking)
-    if not reason.strip():
-        return asker
-    if asker.kind == "automatic":
-        return await member_asker(db, approval.tenant_id, approval.decided_by)
-    if asker.kind == "person" and approval.decided_by != asker.member_id:
-        return UNIDENTIFIED
-    return asker
-
-
 async def _carried_from_asking_run(
     db: AsyncSession, approval: m.ApprovalRequest, reason: str
 ) -> dict[str, Any]:
@@ -136,7 +113,15 @@ async def _carried_from_asking_run(
         acting = ActingPerson(None, NO_ACTING_PERSON)
     carried: dict[str, Any] = {
         **carried_person(acting),
-        **asker_stamp(await _followup_asker(db, approval, asking, reason)),
+        **asker_stamp(
+            await asker_after_words(
+                db,
+                await resolve_asker(db, asking),
+                tenant_id=approval.tenant_id,
+                words=reason,
+                author=approval.decided_by,
+            )
+        ),
     }
     ctx = asking.context if isinstance(asking.context, dict) else {}
     followup = ctx.get("followup")

@@ -124,6 +124,7 @@ from oc8.connections.tool_connection import connection_for_context
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
+from oc8.data_rights.asker import record_text_author
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -2091,6 +2092,8 @@ async def _with_run_inputs(
     consumed = await consume_run_inputs(db, run_id=run.id, step=step_hint(run.context or {}))
     if not consumed:
         return payload
+    for item in consumed:
+        await record_text_author(db, run, item.author_member_id)
     await db.commit()
     await publish_inputs_consumed(run.tenant_id, run_id=run.id, consumed=consumed)
     extra = [

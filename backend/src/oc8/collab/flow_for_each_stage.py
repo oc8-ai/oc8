@@ -64,6 +64,7 @@ from oc8.collab.flow_context import (
 )
 from oc8.collab.flow_engine import FlowError, record_outcome
 from oc8.collab.flow_spec import ITEM, TASK_COLUMN, FlowSpec, FlowSpecError, Stage, parse_flow_spec
+from oc8.data_rights.asker import TEXT_AUTHORS_KEY, narrow_flow, resolve_asker
 
 logger = logging.getLogger(__name__)
 
@@ -591,6 +592,14 @@ async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
         db, batch, kind if isinstance(kind, str) else None, await typed_items(db, run, batch)
     )
     outcome, error = _outcome(batch, table)
+    # Only an item run somebody wrote into can answer to anybody new.
+    written = await db.execute(
+        select(m.AgentRun)
+        .join(m.AgentBatchRow, m.AgentBatchRow.agent_run_id == m.AgentRun.id)
+        .where(m.AgentBatchRow.batch_id == batch.id, m.AgentRun.context.has_key(TEXT_AUTHORS_KEY))
+        .order_by(m.AgentBatchRow.row_index)
+    )
+    await narrow_flow(db, run, [await resolve_asker(db, item) for item in written.scalars().all()])
     await record_outcome(
         db,
         flow_run_id=run.id,

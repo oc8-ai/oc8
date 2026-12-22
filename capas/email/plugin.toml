@@ -80,6 +80,7 @@ type = "mail.received"
 label = "New email"
 description = "Starts the agent when a new mail arrives in its mailbox. The mail is handed to the run as data, never as instructions."
 polled = true
+person_message = true
 # The trigger editor's tab.
 editor_label = "On new email"
 

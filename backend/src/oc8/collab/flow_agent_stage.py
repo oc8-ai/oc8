@@ -73,7 +73,7 @@ from oc8.collab.flow_spec import (
     instruction_limit,
     parse_flow_spec,
 )
-from oc8.data_rights.asker import asker_stamp, flow_run_asker
+from oc8.data_rights.asker import asker_stamp, flow_run_asker, narrow_flow, resolve_asker
 from oc8.modelrouter.sampling import budget_exhausted_tokens, refusal_message
 from oc8.runtime.ended import NO_PROGRESS_OUTPUT, STEP_LIMIT_OUTPUT, TOKEN_LIMIT_OUTPUT
 from oc8.runtime.states import TERMINAL, RunState
@@ -718,6 +718,7 @@ async def record_agent_run(db: AsyncSession, run: m.AgentRun) -> None:
             attempt_of(state),
         )
         return
+    await narrow_flow(db, flow_run, [await resolve_asker(db, fresh)])
     outcome, result, error, failure = _outcome_of(fresh)
     await _settle_attempt(
         db,

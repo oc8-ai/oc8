@@ -1547,6 +1547,10 @@ class TriggerDecl(BaseModel):
     description: str = ""
     polled: bool = False
     webhook: bool = False
+    #: The event delivers a message a person wrote (a mail, a chat message),
+    #: so the runs it starts answer to somebody outside, never to nobody
+    #: (`oc8.data_rights`). False for a record change or a technical event.
+    person_message: bool = False
     config: list[TriggerConfigField] = Field(
         default_factory=list, max_length=MAX_TRIGGER_CONFIG_FIELDS
     )

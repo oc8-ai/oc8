@@ -354,6 +354,7 @@ type = "discord.message_received"
 label = "New message"
 description = "Starts the agent when a message arrives for its bot. ..."
 polled = true
+person_message = true         # a person wrote what it delivers
 editor_label = "On a new message"
 task_default = "Read the new Discord message and answer it with discord_reply."
 

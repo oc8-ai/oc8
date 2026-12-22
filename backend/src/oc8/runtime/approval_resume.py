@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.approvals.repo import department_after_person
+from oc8.data_rights.asker import record_text_author
 from oc8.models.identity import OrgMember
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
@@ -231,6 +232,9 @@ async def resolve_tool_approval(
             ),
         },
     )
+    if decision == "reject" and (approval.reason or "").strip():
+        # The model is told the reason (`rejection_text`).
+        await record_text_author(db, run, approval.decided_by)
     await db.flush()
 
     # Closing half of the parking race: if the executor's own transition to

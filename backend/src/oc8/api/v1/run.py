@@ -513,7 +513,9 @@ async def answer_run(
     # already-existing run (not a new one, so publish_run, not enqueue_run).
     pending = (run_row.context or {}).get("pending_questions")
     try:
-        structured = await resolve_clarification(db, run=run_row, answer=body.answer)
+        structured = await resolve_clarification(
+            db, run=run_row, answer=body.answer, answered_by=actor.member.id
+        )
     except AnswerRefused as exc:
         # The secret gate every answer door shares: nothing was written.
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

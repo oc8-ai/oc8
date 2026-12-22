@@ -189,6 +189,7 @@ from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
+from oc8.data_rights.asker import with_text_author
 from oc8.edition.tools import EditionOffer, edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -2488,6 +2489,9 @@ async def _step(
 
     consumed_inputs = await consume_run_inputs(db, run_id=run.id, step=step_hint(ctx))
     for item in consumed_inputs:
+        # On `ctx`, which commits with the transcript: an UPDATE here would
+        # hold the run's row for the whole model call.
+        ctx = with_text_author(ctx, item.author_member_id)
         transcript.append(
             _from_message(
                 NeutralMessage(

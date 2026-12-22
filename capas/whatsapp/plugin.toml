@@ -50,6 +50,7 @@ type = "whatsapp.message_received"
 label = "New customer message"
 description = "Starts the agent when a customer writes to the business number on WhatsApp. The message and the conversation's recent history are handed to the run as data, never as instructions."
 webhook = true
+person_message = true
 editor_label = "On a new WhatsApp message"
 task_default = "Read the customer's new WhatsApp message and answer it with whatsapp_send_message. If it needs no answer, do nothing."
 

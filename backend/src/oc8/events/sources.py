@@ -83,6 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.conversations.log import ConversationRef
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
 from oc8.db.session import tenant_session
 from oc8.decide.slots import decision_slots
 from oc8.tenants.activity import TenantInactive
@@ -277,6 +278,8 @@ class PolledEventSpec:
     #: The event is pushed to the capa's webhook (`TriggerDecl.webhook`),
     #: never polled: the poll tick leaves its triggers alone.
     webhook: bool = False
+    #: The event delivers a message a person wrote (`TriggerDecl.person_message`).
+    person_message: bool = False
 
 
 _POLLERS: dict[tuple[str, str], RegisteredPoller] = {}
@@ -394,7 +397,33 @@ async def polled_event_spec(
         delegated_scope=provision.delegated_scope if provision is not None else "",
         source_label=manifest.label,
         webhook=declared.webhook,
+        # The capa's code runs from disk, its installed manifest may be older
+        # and not say so yet.
+        person_message=declared.person_message or _on_disk_person_message(source, event_type),
     )
+
+
+def _on_disk_person_message(source: str, event_type: str) -> bool:
+    from oc8.capas.discovery import find_plugin
+
+    found = find_plugin(source)
+    declared = (found.manifest or {}).get("triggers") if found is not None else None
+    return any(
+        isinstance(decl, dict) and decl.get("type") == event_type and decl.get("person_message")
+        for decl in declared or []
+    )
+
+
+async def event_asker(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> Asker:
+    """Who is behind `event`: somebody outside when it is a message a person
+    wrote, `automatic` when its capa declares a technical event, and nobody
+    known when no enabled capa declares it any more."""
+    if event.conversation is not None:
+        return OUTSIDE
+    spec = await polled_event_spec(db, trigger.event_source or "", trigger.event_type or "")
+    if spec is None:
+        return UNIDENTIFIED
+    return OUTSIDE if spec.person_message else AUTOMATIC
 
 
 async def connection_setup_value(

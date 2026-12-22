@@ -19,7 +19,7 @@ from oc8 import models as m
 from oc8.agents.pause import clear_paused_skip, is_paused, note_paused_skip
 from oc8.agents.retire import AGENT_MISSING
 from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
-from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, asker_stamp
+from oc8.data_rights.asker import AUTOMATIC, asker_stamp
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
@@ -165,16 +165,17 @@ async def fire_trigger(
         task = f"{task}\n\nWebhook payload:\n{json.dumps(payload, indent=2, default=str)}"
     context: dict[str, Any] = {"task": task, "trigger_id": str(trigger.id)}
     if event is not None:
-        from oc8.events.sources import event_block
+        from oc8.events.sources import event_asker, event_block
 
         label = event_label or trigger.event_type or "event"
         context["task"] = f"{task}\n\n{event_block(label, event.summary)}"
         context["event_payload"] = event.payload
+        # No coalesce key says so for a polled message or one without a login.
+        asker = await event_asker(db, trigger, event)
+        if asker != AUTOMATIC:
+            context.update(asker_stamp(asker))
     coalesce_key = f"trigger:{trigger.id}"
     conversation = event.conversation if event is not None else None
-    if conversation is not None:
-        # Also without a login (a poller's), where no coalesce key says so.
-        context.update(asker_stamp(OUTSIDE))
     if conversation is not None and conversation_login_id is not None:
         context["conversation"] = {
             "source": trigger.event_source or "",
@@ -217,6 +218,7 @@ async def fire_flow_trigger(
     the polled event's payload or the caller's `payload` as the event.
     Raises `TenantInactive` as the agent intake does."""
     from oc8.collab.flow_triggers import start_flow_from_trigger
+    from oc8.events.sources import event_asker
 
     key = idempotency_key
     if trigger.kind == "cron":
@@ -229,10 +231,8 @@ async def fire_flow_trigger(
     data: Any = event.payload if event is not None else payload
     # Written before the start reads the row again under its lock.
     await db.flush()
-    outside = event is not None and event.conversation is not None
-    started = await start_flow_from_trigger(
-        db, trigger, data, key, asker=OUTSIDE if outside else AUTOMATIC
-    )
+    asker = await event_asker(db, trigger, event) if event is not None else AUTOMATIC
+    started = await start_flow_from_trigger(db, trigger, data, key, asker=asker)
     return isinstance(started, m.FlowRun)
 
 

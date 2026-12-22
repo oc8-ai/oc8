@@ -161,6 +161,7 @@ async def _record(
     expect: dict[str, str] | None = None,
     reason: str | None = None,
     reason_source: str | None = None,
+    decided_by: uuid.UUID | None = None,
     repeatable: bool = True,
 ) -> None:
     try:
@@ -172,6 +173,7 @@ async def _record(
             error=error,
             reason=reason,
             reason_source=reason_source,
+            decided_by=decided_by,
             repeatable=repeatable,
             expect=expect,
         )
@@ -207,6 +209,7 @@ async def record_decision(db: AsyncSession, approval: m.ApprovalRequest) -> None
         # that ran out of time settles `rejected` the normal way.
         reason=approval.reason if decided else None,
         reason_source="approval",
+        decided_by=approval.decided_by if decided else None,
         repeatable=decided,
     )
 

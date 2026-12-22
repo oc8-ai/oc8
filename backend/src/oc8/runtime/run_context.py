@@ -140,6 +140,22 @@ async def append_resolved_approval(
     return _adopt(run, stored)
 
 
+_APPEND_TEXT_AUTHOR = text(
+    "UPDATE agent_run SET context = CASE"
+    " WHEN context->'__text_authors' @> :entry THEN context"
+    " ELSE jsonb_set(context, '{__text_authors}',"
+    "  coalesce(context->'__text_authors', '[]'::jsonb) || :entry) END "
+    "WHERE id = :id RETURNING context"
+).bindparams(bindparam("entry", type_=JSONB))
+
+
+async def append_text_author(db: AsyncSession, run: AgentRun, author: str | None) -> dict[str, Any]:
+    """Add one author of free text to the run's list, once each
+    (`data_rights.asker.record_text_author`). An append, like the above."""
+    stored = (await db.execute(_APPEND_TEXT_AUTHOR, {"entry": [author], "id": run.id})).scalar_one()
+    return _adopt(run, stored)
+
+
 _APPEND_CONSUMED = text(
     "UPDATE agent_run SET context = jsonb_set("
     "  context, '{consumed_tool_approvals}',"

@@ -208,6 +208,7 @@ from oc8.connections.usable import direct_connection
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
+from oc8.data_rights.asker import record_text_author
 from oc8.edition.tools import edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -1304,6 +1305,9 @@ async def run_agent(
             from oc8.runtime.run_inputs import delivered_run_inputs, format_input_message
 
             for earlier in await delivered_run_inputs(db, run_id=run_id):
+                # Again: a leg that died after the stamp never noted it.
+                if run_row is not None:
+                    await record_text_author(db, run_row, earlier.author_member_id)
                 messages.append(
                     NeutralMessage(
                         role="user",
@@ -2553,6 +2557,8 @@ async def run_agent(
                         tenant_id, run_id=run_id, step=harness.state.step_no, probe=db
                     )
                     for item in consumed_inputs:
+                        if run_row is not None:
+                            await record_text_author(db, run_row, item.author_member_id)
                         messages.append(
                             NeutralMessage(
                                 role="user",
