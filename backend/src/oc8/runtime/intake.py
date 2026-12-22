@@ -14,6 +14,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
+from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES
 from oc8.models.run import AgentRun
 from oc8.runtime.busy import has_started, is_conversation_key
 from oc8.runtime.queue import get_run_queue
@@ -99,6 +100,10 @@ async def enqueue_run(
         context = {
             k: v for k, v in context.items() if k not in (RESULT_REQUEST_KEY, FLOW_STAGE_KEY)
         }
+    if source not in STAMPED_SOURCES:
+        # Who asked, stamped where a run cannot show it otherwise: a forged
+        # stamp would lend a person's data rights or lift the limit.
+        context = {k: v for k, v in context.items() if k != ASKER_KEY}
     # 1. Coalesce (best-effort): fold a repeat fire onto a still-queued run so
     #    it doesn't stack a second identical job. RLS scopes this to the tenant.
     #    Gate on ``idempotency_key is None``: coalescing only matches

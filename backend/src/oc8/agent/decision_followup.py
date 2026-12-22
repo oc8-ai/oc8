@@ -27,6 +27,7 @@ from oc8.connections.acting import (
     carried_person,
     resolve_acting_person,
 )
+from oc8.data_rights.asker import asker_stamp, resolve_asker
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import FOR_PERSON, present
 from oc8.tenants.activity import TenantInactive
@@ -110,7 +111,11 @@ async def _carried_from_asking_run(
     acting = await resolve_acting_person(db, asking)
     if acting.member_id is not None and reason.strip() and approval.decided_by != acting.member_id:
         acting = ActingPerson(None, NO_ACTING_PERSON)
-    carried: dict[str, Any] = carried_person(acting)
+    # Who asked stays who asked, whoever decided and whatever they wrote.
+    carried: dict[str, Any] = {
+        **carried_person(acting),
+        **asker_stamp(await resolve_asker(db, asking)),
+    }
     ctx = asking.context if isinstance(asking.context, dict) else {}
     followup = ctx.get("followup")
     trigger_id = ctx.get("trigger_id") or (

@@ -37,8 +37,7 @@ async def causal_ancestors(
     malformed or repeated link, a run that is gone or of another tenant, after
     `2 * MAX_DELEGATION_DEPTH + 2` hops (each delegation is a sub-run plus the
     wake-up it causes), and -- with `same_session` -- at a run of another chat
-    session than `run`'s. A caller that needs the root checks that the last
-    run yielded has no link of its own (`_link`)."""
+    session than `run`'s. A caller that needs the root asks `causal_root`."""
     # Deferred: control_tools imports this module.
     from oc8.agent.control_tools import MAX_DELEGATION_DEPTH
 
@@ -63,6 +62,22 @@ async def causal_ancestors(
         yield current
 
 
+def has_causal_link(run: m.AgentRun) -> bool:
+    """Whether `run` was started from another run and says which."""
+    return _link(run) is not None
+
+
+async def causal_root(
+    db: AsyncSession, run: m.AgentRun, *, same_session: bool = False
+) -> m.AgentRun | None:
+    """The run at the top of `run`'s causal chain, or None when `run` has no
+    link or `causal_ancestors` stopped before a run without one."""
+    root: m.AgentRun | None = None
+    async for ancestor in causal_ancestors(db, run, same_session=same_session):
+        root = ancestor
+    return root if root is not None and not has_causal_link(root) else None
+
+
 async def causal_web_origin(
     db: AsyncSession, run: m.AgentRun, person: m.OrgMember
 ) -> m.AgentRun | None:
@@ -78,10 +93,8 @@ async def causal_web_origin(
 
     if not (run.context or {}).get("chat_session_id"):
         return None
-    root: m.AgentRun | None = None
-    async for ancestor in causal_ancestors(db, run, same_session=True):
-        root = ancestor
-    if root is None or _link(root) is not None:
+    root = await causal_root(db, run, same_session=True)
+    if root is None:
         return None
     ctx = root.context if isinstance(root.context, dict) else {}
     if root.source != "chat" or ctx.get("door") != "web":

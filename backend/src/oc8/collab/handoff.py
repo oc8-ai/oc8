@@ -8,9 +8,12 @@ from typing import Any
 import jsonschema
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.auth.principal import Principal
+from oc8.authz.scope import _member_by_subject, subject_uuid_for
 from oc8.hooks.bus import dispatch_action
 from oc8.hooks.executor import InProcessExecutor
 from oc8.hooks.types import HookCtx
+from oc8.ids import uuid_or_none
 from oc8.models.collab import Handoff, HandoffType
 
 _TRANSITIONS: dict[str, frozenset[str]] = {
@@ -78,6 +81,18 @@ async def create_handoff_type(
     db.add(ht)
     await db.flush()
     return ht
+
+
+async def creator_id(db: AsyncSession, principal: Principal) -> uuid.UUID:
+    """What `create_handoff` records as `created_by` for a request: the
+    person's `subject_uuid`, by which the handoff's run finds who asked
+    (`collab.intake`), or the agent's id. Any other token gets a random id: its
+    subject may read like a person's, and they did not ask."""
+    if principal.kind == "operator":
+        member = await _member_by_subject(db, principal.tenant_id, principal.subject)
+        return member.subject_uuid if member else subject_uuid_for(principal.subject)
+    agent_id = uuid_or_none(principal.subject) if principal.is_agent else None
+    return agent_id or uuid.uuid4()
 
 
 async def create_handoff(

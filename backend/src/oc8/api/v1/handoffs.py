@@ -20,6 +20,7 @@ from oc8.collab.handoff import (
     complete_handoff,
     create_handoff,
     create_handoff_type,
+    creator_id,
     reject_handoff,
 )
 from oc8.collab.intake import route_to_team_lead
@@ -107,14 +108,6 @@ async def _to_dto(db: DbSession, h: m.Handoff) -> HandoffDTO:
         created_at=h.created_at.isoformat() if h.created_at else "",
         target_task_id=str(h.target_task_id) if h.target_task_id else None,
     )
-
-
-def _is_uuid(value: str) -> bool:
-    try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True
 
 
 @router.post(
@@ -241,9 +234,7 @@ async def create(body: HandoffRequest, db: DbSession, principal: CurrentPrincipa
             source_department_id=body.source_department_id,
             target_department_id=body.target_department_id,
             payload=body.payload,
-            created_by=uuid.UUID(principal.subject)
-            if _is_uuid(principal.subject)
-            else uuid.uuid4(),
+            created_by=await creator_id(db, principal),
             source_task_id=body.source_task_id,
             gate=body.gate,
         )
