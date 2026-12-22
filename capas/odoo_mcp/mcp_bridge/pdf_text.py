@@ -2,8 +2,10 @@
 
     python -I pdf_text.py <most pages> <most characters> <seconds>
 
-The answer is `{"text", "pages", "pages_read"}` as JSON. It ends with an error,
-and without a word about the file, when the file cannot be read.
+It writes one line of JSON at a time, so that what is there stays when it is
+ended in the middle: `{"pages": n}`, then `{"text": ...}` for each page, and
+`{"end": "limit"}` or `{"end": "time"}` unless a page could not be read. It
+says nothing about the file when that cannot be read at all.
 """
 
 from __future__ import annotations
@@ -16,11 +18,12 @@ import resource
 import signal
 import sys
 import time
+from typing import Any
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-MAX_MEMORY = 1024 * 1024 * 1024
+MAX_MEMORY = 512 * 1024 * 1024
 
 
 def _limit(what: int, most: int) -> None:
@@ -38,6 +41,11 @@ def _opened(data: bytes) -> PdfReader:
         return PdfReader(io.BytesIO(data + b"\nstartxref\n0\n%%EOF\n"))
 
 
+def _tell(**line: Any) -> None:
+    sys.stdout.buffer.write(json.dumps(line).encode() + b"\n")
+    sys.stdout.buffer.flush()
+
+
 def main() -> None:
     max_pages, max_chars, seconds = map(int, sys.argv[1:])
     logging.disable(logging.CRITICAL)
@@ -50,19 +58,19 @@ def main() -> None:
     reader = _opened(sys.stdin.buffer.read())
     if reader.is_encrypted and not reader.decrypt(""):
         sys.exit(1)
-    pages = len(reader.pages)
-    texts: list[str] = []
-    length = 0
-    for page in reader.pages:
-        if len(texts) >= max_pages or length >= max_chars or time.monotonic() > stop:
+    _tell(pages=len(reader.pages))
+    left = max_chars
+    for number, page in enumerate(reader.pages):
+        if number >= max_pages or left <= 0:
             break
-        texts.append(page.extract_text().strip())
-        length += len(texts[-1]) + 2
-    text = "\n\n".join(text for text in texts if text)[:max_chars]
-    # A damaged font table can yield halves of characters.
-    text = text.encode("utf-8", "replace").decode()
-    answer = {"text": text, "pages": pages, "pages_read": len(texts)}
-    sys.stdout.buffer.write(json.dumps(answer).encode())
+        if time.monotonic() > stop:
+            _tell(end="time")
+            return
+        # A damaged font table can yield halves of characters.
+        text = page.extract_text().strip().encode("utf-8", "replace").decode()[:left]
+        _tell(text=text)
+        left -= len(text) + 2
+    _tell(end="limit")
 
 
 if __name__ == "__main__":

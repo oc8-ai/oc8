@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -384,7 +385,7 @@ def test_resource_templates_match_the_contract() -> None:
 
 def test_descriptions_say_what_matters() -> None:
     said = {t.name: t.description for t in tools.TOOLS}
-    assert all(20 < len(text) < 900 for text in said.values())
+    assert all(20 < len(text) < 1100 for text in said.values())
     writing = [t.name for t in tools.TOOLS if not t.read_only]
     assert all("outcome is unknown" in said[name] for name in writing)
     for name in ("create_records", "update_records", "search_records"):
@@ -393,7 +394,12 @@ def test_descriptions_say_what_matters() -> None:
     for name in ("create_record", "create_records", "update_record", "update_records"):
         assert "[0, 0, {values}]" in said[name]
         assert "Properties are replaced as a whole" in said[name]
+        assert "such as order lines, are deleted or detached" in said[name]
+        assert "Times are UTC" in said[name]
+    for name in ("search_records", "aggregate_records", "get_record"):
+        assert "Times are UTC" in said[name]
     assert "only internal users" in said["post_message"]
+    assert "everyone in `partner_ids`, customers included" in said["post_message"]
 
 
 ALL_CASES = sorted(p.stem for p in CONTRACT.glob("*.json") if p.stem != "tools_list")
@@ -512,7 +518,10 @@ async def test_only_ten_models_are_named_as_examples(bridge: Any, odoo: Odoo) ->
     ("tool", "arguments", "message"),
     [
         ("create_record", {}, "Missing argument 'model', 'values'."),
-        ("get_record", {"model": "a", "record_id": "5"}, "'record_id' must be a whole number, not"),
+        ("get_record", {"model": "a", "record_id": "5.5"}, "'record_id' must be a whole number, n"),
+        ("get_record", {"model": "a", "record_id": "five"}, "'record_id' must be a whole number"),
+        ("get_record", {"model": "a", "record_id": ""}, "'record_id' must be a whole number"),
+        ("get_record", {"model": "a", "record_id": "9" * 5000}, "'record_id' must be a whole n"),
         ("get_record", {"model": "a", "record_id": True}, "'record_id' must be a whole number"),
         ("get_record", {"model": "a", "record_id": 5.5}, "a whole number, not a decimal number"),
         ("get_record", {"model": "a", "record_id": None}, "a whole number, not null"),
@@ -520,7 +529,14 @@ async def test_only_ten_models_are_named_as_examples(bridge: Any, odoo: Odoo) ->
         ("search_records", {"model": "a", "fields": "name"}, "'fields' must be a list, not a text"),
         ("search_records", {"model": "a", "fields": ["b", 1]}, "'fields[1]' must be a text"),
         ("search_records", {"model": "a", "domain": {"a": 1}}, "'domain' must be a list"),
-        ("search_records", {"model": "a", "offset": None}, "'offset' must be a whole number"),
+        ("search_records", {"model": "a", "fields": '["b", 1]'}, "'fields[1]' must be a text"),
+        ("search_records", {"model": "a", "fields": '{"b": 1}'}, "'fields' must be a list"),
+        ("search_records", {"model": "a", "context": "de_DE"}, "'context' must be an object"),
+        ("search_records", {"model": "a", "context": "[" * 9999}, "'context' must be an object"),
+        ("aggregate_records", {"model": "a", "aggregates": "[]"}, "'aggregates' must be a list"),
+        ("update_records", {"model": "a", "record_ids": "[1]"}, "'record_ids' must be a list"),
+        ("update_records", {"model": "a", "updates": "[]"}, "'updates' must be a list, not a text"),
+        ("create_records", {"model": "a", "records": "[]"}, "'records' must be a list, not a text"),
         ("search_records", {"model": "a", "context": {"tz": 1}}, "'context.tz' must be a text"),
         ("create_record", {"model": "a", "values": "{}"}, "'values' must be an object, not a text"),
         ("create_records", {"model": "a", "records": [[]]}, "'records[0]' must be an object"),
@@ -546,11 +562,102 @@ def test_a_wrong_argument_is_not_quoted() -> None:
     assert "secret" not in str(caught.value)
 
 
-def test_a_whole_number_may_be_written_as_a_decimal() -> None:
-    given = {"model": "a", "record_ids": [5.0, 6]}
-    checked = tools.checked_arguments(tools.BY_NAME["update_records"], given)
-    assert checked["record_ids"] == [5, 6]
-    assert all(type(i) is int for i in checked["record_ids"])
+def _checked(tool: str, **given: Any) -> dict[str, Any]:
+    return tools.checked_arguments(tools.BY_NAME[tool], given)
+
+
+@pytest.mark.parametrize("five", [5, 5.0, "5", " 5 "], ids=repr)
+def test_a_whole_number_may_be_written_in_several_ways(five: Any) -> None:
+    def same(found: Any, expected: Any) -> bool:
+        return repr(found) == repr(expected)  # 5 and 5.0 are equal
+
+    assert same(_checked("get_record", record_id=five, model="a")["record_id"], 5)
+    found = _checked("search_records", model="a", limit=five, offset=five)
+    assert same((found["limit"], found["offset"]), (5, 5))
+    assert same(_checked("update_records", model="a", record_ids=[five])["record_ids"], [5])
+    context = {"allowed_company_ids": [five]}
+    assert same(
+        _checked("get_record", model="a", record_id=1, context=context)["context"],
+        {"allowed_company_ids": [5]},
+    )
+    updates = [{"id": five, "values": {"ref": "5", "color": 5.0}}]
+    found = _checked("update_records", model="a", updates=updates)
+    assert same(found["updates"], [{"id": 5, "values": {"ref": "5", "color": 5.0}}])
+
+
+def test_null_means_the_default_of_an_optional_argument() -> None:
+    assert _checked("search_records", model="a", offset=None) == {"model": "a"}
+    given = {"model": "a", "record_id": 1, "body": "b"}
+    nulls = dict.fromkeys(("subtype", "message_type", "body_is_html"))
+    assert _checked("post_message", **given, **nulls) == given
+
+
+def test_some_lists_may_be_sent_as_json_text() -> None:
+    found = _checked("search_records", model="a", fields='["name"]', context='{"lang": "de_DE"}')
+    assert (found["fields"], found["context"]) == (["name"], {"lang": "de_DE"})
+    assert _checked("aggregate_records", model="a", groupby='["state"]')["groupby"] == ["state"]
+    assert _checked("search_records", model="a", fields="null", context=" ") == {
+        "model": "a",
+        "fields": None,
+        "context": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "place"),
+    [
+        ("search_records", {"model": "a", "domain": '["\\ud800"]'}, "domain"),
+        ("search_records", {"model": "a", "domain": [["name", "=", "\ud800"]]}, "domain"),
+        ("search_records", {"model": "a", "fields": '["\\ud800"]'}, "fields"),
+        ("search_records", {"model": "a", "context": '{"\\ud800": 1}'}, "context"),
+        ("create_record", {"model": "a", "values": {"name": "a\udfffb"}}, "values"),
+        ("get_record", {"model": "\ud800", "record_id": 1}, "model"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_halves_of_characters_are_refused(
+    tool: str, arguments: dict[str, Any], place: str, bridge: Any, odoo: Odoo
+) -> None:
+    text = await _refusal(bridge, tool, **arguments)
+    assert f"'{place}' holds half of a character" in text
+    assert odoo.requests == []
+
+
+def _sendable(answer: Any) -> str:
+    return answer.model_dump_json(by_alias=True, exclude_none=True)
+
+
+@pytest.mark.asyncio
+async def test_no_answer_holds_halves_of_characters(
+    bridge: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SDK cannot encode them, and the process would end."""
+    half = "a\ud800b"
+
+    async def answers(backend: Any) -> Any:
+        return {half: [half, {"x": (half,)}]}
+
+    async def refuses(backend: Any) -> Any:
+        raise OdooRefused(half)
+
+    tool = tools.BY_NAME["list_models"]
+    for run in (answers, refuses):
+        changed = tools.BridgeTool(tool.name, run, "", tool.arguments, tool.result)
+        monkeypatch.setitem(tools.BY_NAME, tool.name, changed)
+        assert "a?b" in _sendable(await bridge.call_tool(tool.name, {}))
+    assert "a?b" in _sendable(await bridge.call_tool(half, {}))
+    file = attachments.FileAnswer({"uri": half, "kind": "text", "mimetype": "t", "text": half})
+    assert "a?b" in _sendable(server._answered(file))
+
+    with pytest.raises(MCPError) as caught:
+        await bridge.read_resource(f"odoo://{half}")
+    assert "a?b" in _sendable(caught.value.error)
+
+    async def content(backend: Any, uri: str) -> Any:
+        return resources.Content("text/plain", half)
+
+    monkeypatch.setattr(resources, "read_resource", content)
+    assert (await bridge.read_resource("odoo://x")).text == "a?b"
 
 
 # ---- errors ------------------------------------------------------------------
@@ -945,6 +1052,70 @@ async def test_a_long_pdf_is_cut(bridge: Any, odoo: Odoo, monkeypatch: pytest.Mo
     assert "first 5 characters" in found["note"]
 
 
+def _program(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_page_3: str) -> None:
+    """The real program, with a third page that behaves as told."""
+    path = tmp_path / "program.py"
+    source = pdf._PROGRAM.read_text()
+    changed = source.replace("page.extract_text()", "_extract(page)")
+    assert changed != source
+    extra = f"""
+def _extract(page):
+    text = page.extract_text()
+    if text.strip() == "three":
+        {on_page_3}
+    return text
+
+
+if __name__ == "__main__":"""
+    path.write_text(changed.replace('\nif __name__ == "__main__":', extra))
+    monkeypatch.setattr(pdf, "_PROGRAM", path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "on_page_3",
+    [
+        "raise ValueError",
+        "raise MemoryError",
+        "raise RecursionError",
+        "import os; os.abort()",
+        "import os; os._exit(0)",
+        "time.sleep(60)",
+        "\n        while True: pass",
+    ],
+)
+async def test_the_pages_before_a_bad_one_are_kept(
+    bridge: Any,
+    odoo: Odoo,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    on_page_3: str,
+) -> None:
+    _program(monkeypatch, tmp_path, on_page_3)
+    monkeypatch.setattr(pdf, "KILL_SECONDS", 3.0)
+    file_id = _add(odoo, "application/pdf", _pdf("one", "two", "three", "four"))
+    found = await _result(bridge, "read_attachment", attachment_id=file_id)
+    assert (found["kind"], found["text"]) == ("extracted_text", "one\n\ntwo")
+    assert found["truncated"] is True
+    assert "first 2 of 4 pages" in found["note"]
+    assert "page 3" in found["note"]
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_whose_first_page_is_bad_is_a_link(
+    bridge: Any, odoo: Odoo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _program(monkeypatch, tmp_path, "raise ValueError")
+    file_id = _add(odoo, "application/pdf", _pdf("three", "four"))
+    found = await _result(bridge, "read_attachment", attachment_id=file_id)
+    assert (found["kind"], found["text"]) == ("link", None)
+    assert "No text could be taken" in found["note"]
+
+
+def test_the_pdf_program_may_use_512_mib() -> None:
+    assert "MAX_MEMORY = 512 * 1024 * 1024\n" in pdf._PROGRAM.read_text()
+
+
 @pytest.mark.asyncio
 async def test_a_pdf_without_text_is_a_link(bridge: Any, odoo: Odoo) -> None:
     file_id = _add(odoo, "application/pdf", _pdf(""))
@@ -1008,6 +1179,23 @@ async def test_a_record_with_links_and_empty_values(bridge: Any, odoo: Odoo) -> 
     assert "  parent_path: Not set\n" in text
     assert "  partner_ids: 101 record(s)\n" in text
     assert "100, 101" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_record_leaves_out_what_odoo_cannot_compute(bridge: Any, odoo: Odoo) -> None:
+    def execute(request: Request) -> Reply:
+        *_, method, args, _ = request.rpc
+        if method == "read" and {"color", "partner_ids"} & set(args[1]):
+            return fault(1, "Odoo error: division by zero")
+        return odoo._execute(request)
+
+    odoo.execute = execute
+    text = (await bridge.read_resource("odoo://res.partner.category/record/910001")).text
+    assert f"Name: {NAME} tag" in text
+    assert "  active: Yes\n" in text
+    assert "  color:" not in text
+    assert "Not shown: color, partner_ids" in text
+    assert "division by zero" in text
 
 
 @pytest.mark.asyncio
@@ -1327,3 +1515,115 @@ async def test_the_output_is_clean_and_the_log_tells_no_secret(level: str, odoo:
     for secret in (SECRET, KEY, LOGIN, DB, "127.0.0.1", port, NAME):
         assert secret not in log
     assert "Traceback" not in log
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_text_does_not_end_the_process_under_a_parallel_write(odoo: Odoo) -> None:
+    async with _started(_env(odoo.url)) as bridge:
+        await bridge.initialize()
+        await bridge.tool("search_records", model=PARTNER, fields=["name"])
+        arrived, may_answer = asyncio.Event(), asyncio.Event()
+
+        async def slow(request: Request) -> Reply:
+            if request.rpc[4] == "create":
+                arrived.set()
+                await may_answer.wait()
+            return odoo._execute(request)
+
+        odoo.execute = slow
+        arguments = {"model": PARTNER, "values": {"name": "New"}}
+        _, creating = bridge.start("tools/call", name="create_record", arguments=arguments)
+        waiting = asyncio.ensure_future(creating)
+        await asyncio.wait_for(arrived.wait(), 5)
+        refused_one = await bridge.tool("search_records", model=PARTNER, domain='["\\ud800"]')
+        assert refused_one["isError"] is True
+        unknown = await bridge.tool("search_records", model=PARTNER, domain='["\\ud800x"]')
+        assert unknown["isError"] is True
+        may_answer.set()
+        assert (await waiting)["result"]["structuredContent"]["success"] is True
+        assert len(odoo.sent("create")) == 1
+        assert await bridge.end() == 0
+
+
+# ---- how oc8 reads a rate limit ----------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def through_oc8(odoo: Odoo) -> AsyncIterator[Callable[..., Awaitable[str]]]:
+    from oc8.agent import mcp_pool
+
+    connection = uuid.uuid4()
+
+    async def call(tool: str, **arguments: Any) -> str:
+        return await mcp_pool.call(
+            connection,
+            command=sys.executable,
+            args=["-m", "mcp_bridge"],
+            env={"PYTHONPATH": str(PLUGIN_ROOT), **_env(odoo.url)},
+            tool=tool,
+            arguments=arguments,
+            identity=mcp_pool.NOBODY,
+            system="Odoo",
+        )
+
+    yield call
+    await mcp_pool.close_all()
+
+
+def _busy_after(odoo: Odoo, writes: int, reply: Reply) -> None:
+    """Rename a few records to a word oc8 looks for, then fail."""
+    for i in (1, 2, 3, 4):
+        odoo.rows[PARTNER][i] = {"id": i, "name": "x", "display_name": "Throttle valve"}
+    left = [writes]
+
+    def execute(request: Request) -> Reply:
+        if request.rpc[4] != "write":
+            return odoo._execute(request)
+        left[0] -= 1
+        return rpc(True) if left[0] >= 0 else reply
+
+    odoo.execute = execute
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "said"),
+    [
+        (Reply(429, b"", {"Retry-After": "7"}), "asked for a pause of 7 s"),
+        (Reply(429, b""), "asked for a pause"),
+        (fault(2, "Throttle valve is archived, try again later"), "valve is archived"),
+        (fault(2, "HTTP 429 Too Many Requests: rate limit, rate-quota"), "Requests"),
+    ],
+    ids=["pause", "pause of unknown length", "a name", "a gateway"],
+)
+async def test_what_was_written_before_a_rate_limit_reaches_the_agent(
+    odoo: Odoo, through_oc8: Any, reply: Reply, said: str
+) -> None:
+    from oc8.agent import mcp_pool
+    from oc8.agent.mcp_client import McpToolError
+
+    _busy_after(odoo, 2, reply)
+    updates = [{"id": i, "values": {"name": "y"}} for i in (1, 2, 3, 4)]
+    with pytest.raises(McpToolError) as caught:
+        await through_oc8("update_records", model=PARTNER, updates=updates)
+    assert not isinstance(caught.value, mcp_pool.McpThrottled)
+    assert mcp_pool.throttle_signal(caught.value) is None
+    text = str(caught.value).replace("\u00ad", "")
+    assert said in text
+    first = (
+        "Only 2 of 4 res.partner records were updated. Updated: 1, 2. Not updated: 3. Not tried: 4"
+    )
+    assert first in text[:300]
+    assert text.startswith('{"message": "Only 2 of 4')
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limit_before_the_first_write_stays_one(odoo: Odoo, through_oc8: Any) -> None:
+    from oc8.agent import mcp_pool
+
+    _busy_after(odoo, 0, Reply(429, b"", {"Retry-After": "7"}))
+    updates = [{"id": i, "values": {"name": "y"}} for i in (1, 2)]
+    for arguments in ({"updates": updates}, {"record_ids": [1], "values": {"name": "y"}}):
+        with pytest.raises(mcp_pool.McpThrottled, match="not carried out"):
+            await through_oc8("update_records", model=PARTNER, **arguments)
+    assert len(odoo.sent("write")) == 2

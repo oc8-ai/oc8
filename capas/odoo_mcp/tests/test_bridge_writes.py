@@ -482,7 +482,7 @@ async def test_a_partly_done_update_says_so(odoo: FakeBackend) -> None:
     assert result == {
         "success": False,
         "updated_count": 1,
-        "records": [{"id": 900003, "display_name": NAMES[900003]}],
+        "records": [{"id": 900003}],
         "failed": {"id": 900004, "outcome": "not_changed", "reason": str(_NO_PARENT)},
         "not_tried": [],
     }
@@ -1941,21 +1941,31 @@ async def test_updates_stop_at_the_first_failure_and_say_what_was_done(
 ) -> None:
     odoo.answers["write"] = _fails_at(FOUR[at], error)
     updates = [{"id": i, "values": {"ref": str(i)}} for i in FOUR]
-    result = await writes.update_records(odoo, PARTNER, updates=updates)
+    running = writes.update_records(odoo, PARTNER, updates=updates)
+    if at == 0 and isinstance(error, OdooRateLimited):
+        with pytest.raises(OdooRateLimited):  # nothing to report but this
+            await running
+        return
+    result = await running
     assert odoo.changes == [(PARTNER, "write", [[i], {"ref": str(i)}], {}) for i in FOUR[: at + 1]]
+    assert next(iter(result)) == "message"
     message = result.pop("message")
+    reason = str(error)
+    if isinstance(error, OdooRateLimited):
+        reason = "Odoo asked for a pause of 7 s, so this change was not carried out"
     assert result == {
         "success": False,
         "updated_count": at,
-        "records": [{"id": i, "display_name": NAMES[i]} for i in FOUR[:at]],
-        "failed": {"id": FOUR[at], "outcome": outcome, "reason": str(error)},
+        "records": [{"id": i} for i in FOUR[:at]],
+        "failed": {"id": FOUR[at], "outcome": outcome, "reason": reason},
         "not_tried": FOUR[at + 1 :],
     }
     assert f"Only {at} of 4 res.partner records were updated." in message
     assert f"Updated: {', '.join(map(str, FOUR[:at])) or 'none'}." in message
     known = "Not updated" if outcome == "not_changed" else "Unknown whether updated"
     assert f"{known}: {FOUR[at]}." in message
-    assert str(error).rstrip(".") in message
+    assert reason.rstrip(".") in message
+    assert message.index("Not tried:") < message.index(reason.rstrip("."))
     assert f"Not tried: {', '.join(map(str, FOUR[at + 1 :])) or 'none'}." in message
 
 
@@ -2031,8 +2041,8 @@ async def test_a_rate_limit_in_a_series_does_not_deny_what_was_done(odoo: FakeBa
     result = await writes.update_records(odoo, PARTNER, updates=updates)
     for text in (result["message"], result["failed"]["reason"]):
         assert "nothing was" not in text.lower()
-        assert "rate limit" in text  # what oc8 recognises
-        assert "Retry after 7 s" in text
+        assert "rate limit" not in text  # oc8 would keep only that
+        assert "asked for a pause of 7 s" in text
 
 
 # ---- over real sockets -------------------------------------------------------
@@ -2110,7 +2120,7 @@ async def test_a_connection_lost_in_the_middle_of_updates_stops_them(
     await asyncio.sleep(0.05)
     assert database.done == [("write", [[1], {"ref": "1"}]), ("write", [[2], {"ref": "2"}])]
     assert result["success"] is False
-    assert result["records"] == [{"id": 1, "display_name": "n1"}]
+    assert result["records"] == [{"id": 1}]
     assert (result["failed"]["id"], result["failed"]["outcome"]) == (2, "unknown")
     assert result["not_tried"] == [3]
     assert "read the records in Odoo" in result["message"]

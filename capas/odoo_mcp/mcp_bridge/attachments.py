@@ -361,7 +361,7 @@ async def _shown(file: File) -> _Shown:
 
 async def _shown_pdf(data: bytes) -> _Shown:
     found = await read_pdf(data, MAX_TEXT_CHARS + 1)
-    if found is None:
+    if found is None or (not found.pages_read and found.stopped != "limit"):
         return _Shown(
             "link",
             note="No text could be taken from this PDF: it is damaged, protected by a password or "
@@ -376,6 +376,14 @@ async def _shown_pdf(data: bytes) -> _Shown:
         note = f"Only the first {MAX_TEXT_CHARS:,} characters are returned." if cut else None
         return _Shown("extracted_text", found.text[:MAX_TEXT_CHARS], cut, note)
     note = f"Only the text of the first {found.pages_read} of {found.pages} pages is returned."
+    if found.stopped == "page":
+        note += (
+            f" Reading stopped at page {found.pages_read + 1}, which is damaged, too large or too "
+            "slow to read."
+        )
+    elif found.stopped == "time":
+        note += " Reading the others would have taken too long."
+    note += " The download_url serves the whole file."
     return _Shown("extracted_text", found.text, True, note)
 
 

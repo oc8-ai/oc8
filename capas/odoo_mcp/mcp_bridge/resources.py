@@ -30,6 +30,7 @@ from mcp_bridge.fields import (
     RELATIONAL,
     TO_MANY,
     Definitions,
+    Selection,
     as_definitions,
     default_fields,
     readable_fields,
@@ -37,7 +38,7 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.module_backend import Backend
 from mcp_bridge.owners import owner_condition
-from mcp_bridge.reads import DEFAULT_RECORDS, MAX_SELECTION, get_record, search_records
+from mcp_bridge.reads import DEFAULT_RECORDS, MAX_SELECTION, read_record, search_records
 
 TEXT_TYPE = "text/plain"
 MAX_HELP = 100
@@ -251,7 +252,10 @@ async def _record(backend: Backend, model: str, record_id: int) -> str:
     names = default_fields(defs)
     links = (n for n in defs if defs[n].get("type") in TO_MANY and defs[n].get("store"))
     names = list(dict.fromkeys([*names, *links]))[:MAX_DEFAULT_FIELDS]
-    record = (await get_record(backend, model, record_id, names))["record"]
+    # Chosen here and not by the caller, so what Odoo cannot compute is left out.
+    selection = Selection(list(dict.fromkeys(["id", *names])), "resource", [])
+    found = await read_record(backend, model, record_id, selection, defs, {})
+    record = found["record"]
     title = record.get("display_name") or record.get("name") or "no name"
     lines = _heading(f"Record: {model}/{record_id}", f"Name: {title}", width=50)
     told = {"id", "name", "display_name", *BOOKKEEPING}
@@ -264,6 +268,10 @@ async def _record(backend: Backend, model: str, record_id: int) -> str:
         lines.append("Relationships:")
         for name in linked:
             lines += _links(name, record[name], defs)
+    if missing := [name for name in names if name not in record]:
+        lines += ["", f"Not shown: {', '.join(missing)}"]
+        if found["metadata"]:
+            lines.append(f"Note: {found['metadata']['note']}")
     return "\n".join(lines)
 
 

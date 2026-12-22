@@ -7,11 +7,13 @@ keys that are optional.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from mcp_bridge import attachments, reads, resources, writes
+from mcp_bridge.arguments import holds_half_characters, whole_number
 from mcp_bridge.errors import OdooRefused
 
 Schema = dict[str, Any]
@@ -71,14 +73,16 @@ class BridgeTool:
 
 _DOMAINS = (
     '`domain` is a list of conditions such as [["name", "ilike", "acme"], ["active", "=", true]]. '
-    'All of them must hold; put "|" before two conditions if one is enough.'
+    'All of them must hold; put "|" before two conditions if one is enough. Times are UTC.'
 )
 _ARCHIVED = 'Archived records are left out unless context is {"active_test": false}.'
 _VALUES = (
     "A link to one record is its id. A list of linked records takes commands: [0, 0, {values}] "
     "creates one, [1, id, {values}] changes one, [2, id, 0] deletes one, [4, id, 0] adds an "
-    "existing one, [6, 0, [ids]] replaces the whole list. Properties are replaced as a whole: "
-    "pass every one that shall keep its value. Look up field names with get_fields first."
+    "existing one, [6, 0, [ids]] replaces the whole list. Records left out of a list that "
+    "belongs to this record, such as order lines, are deleted or detached. Properties are "
+    "replaced as a whole: pass every one that shall keep its value. Times are UTC. Look up field "
+    "names with get_fields first."
 )
 _UNKNOWN = (
     "If the answer says that the outcome is unknown, look in Odoo whether the change is there "
@@ -128,7 +132,7 @@ TOOLS = (
         reads.get_record,
         "Read one record by its id, archived ones too. Name the `fields` you need; without them "
         'you get a small selection, with ["__all__"] every field. An empty value is false. A file '
-        "comes as an odoo:// address that read_attachment opens.",
+        "comes as an odoo:// address that read_attachment opens. Times are UTC.",
         _object(
             {
                 "model": _TEXT,
@@ -440,7 +444,8 @@ TOOLS = (
         writes.post_message,
         "Write into the message history of a record. The default `subtype` note is internal: only "
         'colleagues see it, and only internal users can be named in `partner_ids`. "comment" goes '
-        "to everyone who follows the record by mail, customers too. `body` is plain text unless "
+        "by mail to everyone who follows the record and to everyone in `partner_ids`, customers "
+        "included. `body` is plain text unless "
         f"`body_is_html` is true. {_UNKNOWN}",
         _object(
             {
@@ -555,6 +560,9 @@ BY_NAME = {tool.name: tool for tool in TOOLS}
 
 # ---- arguments ---------------------------------------------------------------
 
+#: Arguments that may also be the JSON text of a list or an object. So may
+#: `domain`, which `parse_domain` reads.
+_ALSO_AS_TEXT = frozenset({"fields", "groupby", "context"})
 _WORDS = {
     "string": "a text",
     "integer": "a whole number",
@@ -569,9 +577,11 @@ def checked_arguments(tool: BridgeTool, given: Mapping[str, Any]) -> dict[str, A
     """The arguments as the function takes them, or a text that names the one
     that is wrong. It quotes no value: that can be a whole file.
 
-    Only `domain` may also be the text of a list, as before. `values` as text
-    would work too, but oc8's rules could not look into it. What a context may
-    hold and which words an argument takes is for the tool itself to say.
+    Models often send a list as its JSON text or a number as text. That is
+    taken where it does no harm. `values`, `records`, `updates` and
+    `record_ids` as text are not: oc8's rules read them and could not look
+    into it. What a context may hold and which words an argument takes is for
+    the tool itself to say.
     """
     known: Mapping[str, Schema] = tool.arguments["properties"]
     if unknown := [name for name in given if name not in known]:
@@ -579,12 +589,38 @@ def checked_arguments(tool: BridgeTool, given: Mapping[str, Any]) -> dict[str, A
         raise OdooRefused(f"Unknown argument {_named(unknown)}. {takes}.")
     if missing := [name for name in tool.arguments.get("required", ()) if name not in given]:
         raise OdooRefused(f"Missing argument {_named(missing)}.")
-    return {
-        name: value
-        if name == "domain" and isinstance(value, str)
-        else _checked(name, value, known[name])
-        for name, value in given.items()
-    }
+    checked: dict[str, Any] = {}
+    for name, value in given.items():
+        schema = known[name]
+        if name in _ALSO_AS_TEXT and isinstance(value, str):
+            value = _decoded(value)
+        if value is None and "default" in schema and "anyOf" not in schema:
+            continue  # null stands for the default
+        is_domain_text = name == "domain" and isinstance(value, str)
+        if not is_domain_text:
+            value = _checked(name, value, schema)
+        if name == "updates" and value is not None:
+            value = [
+                update | {"id": whole_number(update["id"])} if "id" in update else update
+                for update in value
+            ]
+        if holds_half_characters(_decoded(value) if is_domain_text else value):
+            raise OdooRefused(
+                f"Argument '{name}' holds half of a character (a lone surrogate such as "
+                "\\ud800). Send the whole character."
+            )
+        checked[name] = value
+    return checked
+
+
+def _decoded(text: str) -> Any:
+    """What the JSON text stands for; the text itself when it is none."""
+    if not text.strip():
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return text
 
 
 def _named(names: list[str]) -> str:
@@ -599,8 +635,8 @@ def _checked(place: str, value: Any, schema: Schema) -> Any:
     kind = schema.get("type")
     if kind is None:
         return value
-    if kind == "integer" and isinstance(value, float) and value.is_integer():
-        return int(value)  # JSON does not tell 5.0 from 5
+    if kind == "integer":
+        value = whole_number(value)
     if _kind_of(value) != kind:
         raise OdooRefused(
             f"Argument '{place}' must be {_WORDS[kind]}, not {_WORDS.get(_kind_of(value), 'null')}."

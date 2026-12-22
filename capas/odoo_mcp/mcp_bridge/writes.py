@@ -22,6 +22,7 @@ from mcp_bridge.errors import (
     OdooMethodDenied,
     OdooMethodMissing,
     OdooNotStarted,
+    OdooRateLimited,
     OdooRecordMissing,
     OdooRefused,
     WriteOutcomeUnknown,
@@ -278,21 +279,36 @@ async def _update_each(
         except OdooNotStarted:
             break
         except OdooError as exc:
+            if isinstance(exc, OdooRateLimited) and not written:
+                raise  # nothing to report but this, and oc8 knows what to do
             unknown = isinstance(exc, WriteOutcomeUnknown)
             outcome = "unknown" if unknown else "not_changed"
-            failed = {"id": record_id, "outcome": outcome, "reason": str(exc)}
+            failed = {"id": record_id, "outcome": outcome, "reason": _reason(exc)}
             break
         written.append(record_id)
-    result = await _updated(backend, model, written, in_context)
     if len(written) == len(ids):
-        return result
+        return await _updated(backend, model, written, in_context)
     not_tried = ids[len(written) + (failed is not None) :]
-    return result | {
-        "success": False,
+    # The message comes first, should anything keep only the beginning. The
+    # names are not fetched: Odoo has just failed, or asked for a pause.
+    return {
         "message": _stopped_message(model, written, failed, not_tried),
+        "success": False,
+        "updated_count": len(written),
+        "records": [{"id": i} for i in written],
         "failed": failed,
         "not_tried": not_tried,
     }
+
+
+def _reason(exc: OdooError) -> str:
+    """Why an update failed. After others were written, a rate limit is told
+    in words oc8 does not take for one: it would say "try again" and drop
+    which records were changed."""
+    if not isinstance(exc, OdooRateLimited):
+        return str(exc)
+    pause = f" of {exc.retry_after:g} s" if exc.retry_after is not None else ""
+    return f"Odoo asked for a pause{pause}, so this change was not carried out"
 
 
 def _stopped_message(
@@ -301,14 +317,15 @@ def _stopped_message(
     total = len(written) + (failed is not None) + len(not_tried)
     parts = [f"Only {len(written)} of {total} {model} records were updated."]
     parts.append(f"Updated: {_listed(written)}.")
-    if failed is None:
-        parts.append(f"Stopped after {SERIES_SECONDS:g} s, before the call would time out.")
-    elif failed["outcome"] == "unknown":
-        parts.append(f"Unknown whether updated: {failed['id']}. {failed['reason']}")
-    else:
-        parts.append(f"Not updated: {failed['id']}. Reason: {failed['reason'].rstrip('.')}.")
+    if failed is not None:
+        known = "Unknown whether updated" if failed["outcome"] == "unknown" else "Not updated"
+        parts.append(f"{known}: {failed['id']}.")
     parts.append(f"Not tried: {_listed(not_tried)}.")
     parts.append("Do not send the updated ones again.")
+    if failed is None:
+        parts.append(f"Stopped after {SERIES_SECONDS:g} s, before the call would time out.")
+    else:
+        parts.append(f"Reason: {failed['reason'].rstrip('.')}.")
     return " ".join(parts)
 
 

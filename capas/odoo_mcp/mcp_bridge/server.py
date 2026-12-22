@@ -12,8 +12,9 @@ import base64
 import contextvars
 import json
 import logging
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import mcp.types as types
@@ -21,6 +22,7 @@ from mcp.server import Server, ServerRequestContext
 from mcp.shared.exceptions import MCPError
 
 from mcp_bridge import resources
+from mcp_bridge.arguments import holds_half_characters
 from mcp_bridge.attachments import FileAnswer
 from mcp_bridge.config import from_env
 from mcp_bridge.errors import OdooError, OdooRecordMissing, WriteOutcomeUnknown
@@ -33,6 +35,18 @@ INTERNAL_ERROR = -32603
 _UNEXPECTED = (
     "Something unexpected went wrong in the Odoo bridge. Nothing was changed in Odoo by this call."
 )
+
+#: What oc8 takes for a rate limit when it is in the text of an error (see
+#: `_RATE_LIMIT_TEXT` in its `mcp_pool`). It then tells the agent to try again
+#: and keeps only the beginning of the text.
+_LIKE_A_RATE_LIMIT = re.compile(
+    r"rate[ -]?limit|too many requests|throttl|try again later"
+    r"|\b(?:status|http|error)(?:/\d(?:\.\d)?)?(?:[\s:=#-]*code)?[\s:=#-]*429\b"
+    r"|\b429\b[\s:-]*too many"
+    r"|\brate[ -]?quota",
+    re.IGNORECASE,
+)
+_SOFT_HYPHEN = "\u00ad"
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +124,8 @@ class Bridge:
 
     async def read_resource(self, uri: str) -> resources.Content:
         try:
-            return await resources.read_resource(self.backend(), uri)
+            found = await resources.read_resource(self.backend(), uri)
+            return replace(found, text=_whole(found.text), mimetype=_whole(found.mimetype))
         except (resources.UnknownResource, OdooRecordMissing) as exc:
             code, message = INVALID_PARAMS, str(exc)
         except OdooError as exc:
@@ -118,22 +133,49 @@ class Bridge:
         except Exception as exc:
             logger.error("reading a resource failed unexpectedly: %s", type(exc).__name__)
             code, message = INTERNAL_ERROR, _UNEXPECTED
-        raise MCPError(code, message, {"uri": uri})
+        raise MCPError(code, _whole(message), {"uri": _whole(uri)})
+
+
+def _whole(value: Any) -> Any:
+    """`value` with a "?" for every half of a character. The SDK cannot encode
+    one, and the whole process would end with all calls that are running."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode()
+    if isinstance(value, Mapping):
+        return {_whole(key): _whole(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_whole(item) for item in value]
+    return value
+
+
+def _not_like_a_rate_limit(text: str) -> str:
+    """For updates that stopped half way: the agent has to see which were
+    done. An invisible hyphen in each word keeps the words readable, also a name's such as
+    "Throttle valve"; the structured result has them unchanged."""
+    return _LIKE_A_RATE_LIMIT.sub(
+        lambda found: re.sub(r"\b(\w)(?=\w)", rf"\1{_SOFT_HYPHEN}", found[0]), text
+    )
 
 
 def _failed(message: str) -> types.CallToolResult:
-    content = types.TextContent(type="text", text=message)
+    content = types.TextContent(type="text", text=_whole(message))
     return types.CallToolResult(content=[content], is_error=True)
 
 
 def _answered(answer: dict[str, Any] | FileAnswer) -> types.CallToolResult:
     if isinstance(answer, FileAnswer):
-        return _file(answer)
+        about = _whole(answer.result) if holds_half_characters(answer.result) else answer.result
+        return _file(FileAnswer(about, answer.image))
+    result: dict[str, Any] = _whole(answer) if holds_half_characters(answer) else answer
+    text = json.dumps(result, ensure_ascii=False)
+    # Updates that stopped half way: the agent must notice, and see which.
+    stopped = result.get("success") is False
+    if stopped:
+        text = _not_like_a_rate_limit(text)
     return types.CallToolResult(
-        content=[types.TextContent(type="text", text=json.dumps(answer, ensure_ascii=False))],
-        structured_content=answer,
-        # Updates that stopped half way: the agent must notice, and see which.
-        is_error=answer.get("success") is False,
+        content=[types.TextContent(type="text", text=text)],
+        structured_content=result,
+        is_error=stopped,
     )
 
 
