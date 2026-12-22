@@ -44,11 +44,14 @@ from mcp_bridge.errors import (
     OdooAnswerTooLarge,
     OdooError,
     OdooLoginRefused,
+    OdooMethodDenied,
+    OdooMethodMissing,
     OdooRateLimited,
     OdooRefused,
     OdooUnreachable,
     WriteOutcomeUnknown,
     readable,
+    stated_reason,
 )
 
 Operation = Literal["read", "write", "create", "unlink"]
@@ -261,7 +264,9 @@ class ModuleBackend:
             raise OdooRefused("This is not a valid Odoo method name.")
         login = await self._logged_in()
         params = (self._config.database, login.uid, login.secret, model, method, args, kwargs)
-        return await self._xmlrpc(_OBJECT, "execute_kw", params, write=write, login=login)
+        return await self._xmlrpc(
+            _OBJECT, "execute_kw", params, write=write, login=login, target=(model, method)
+        )
 
     async def check_access(self, model: str, operation: Operation) -> None:
         access = await self._access_to(model)
@@ -467,6 +472,7 @@ class ModuleBackend:
         *,
         write: bool,
         login: _Login | None = None,
+        target: tuple[str, str] | None = None,
     ) -> Any:
         content = await asyncio.to_thread(_encode, method, params)
         async with self._slot(login):
@@ -477,13 +483,18 @@ class ModuleBackend:
             try:
                 return await asyncio.to_thread(_decode, answer.body)
             except xmlrpc.client.Fault as fault:
-                refusal = self._refusal(fault, write=write, login=login)
+                refusal = self._refusal(fault, write=write, login=login, target=target)
             except _Unusable as exc:
                 refusal = WriteOutcomeUnknown() if write else OdooUnreachable(str(exc))
         raise refusal
 
     def _refusal(
-        self, fault: xmlrpc.client.Fault, *, write: bool, login: _Login | None
+        self,
+        fault: xmlrpc.client.Fault,
+        *,
+        write: bool,
+        login: _Login | None,
+        target: tuple[str, str] | None,
     ) -> OdooError:
         text = str(fault.faultString)
         if write and _ANSWER_NOT_SENDABLE.search(text):
@@ -497,10 +508,17 @@ class ModuleBackend:
             if login is not None:
                 self._refuse(login)
             return OdooLoginRefused(_LOGIN_REFUSED)
+        # Compared before anything is hidden: a database called "sale" would
+        # turn the model into "[hidden].order".
+        reason = stated_reason(text)
         if fault.faultCode == 403:
-            return OdooAccessDenied(message)
+            denied = target is not None and _is_method_denied(reason, *target)
+            return (OdooMethodDenied if denied else OdooAccessDenied)(message)
+        missing = target is not None and _is_method_missing(reason, target[1])
         # Says whose words follow: the rest of the bridge's refusals are its own.
-        return OdooRefused(f"Odoo error: {message}" if message else None)
+        return (OdooMethodMissing if missing else OdooRefused)(
+            f"Odoo error: {message}" if message else None
+        )
 
     # ---- HTTP ----------------------------------------------------------------
 
@@ -710,6 +728,23 @@ def _check_model_name(model: str) -> None:
 
 def _not_enabled(model: str) -> OdooAccessDenied:
     return OdooAccessDenied(f"Access denied: Model '{model}' is not enabled for MCP access.")
+
+
+def _is_method_missing(reason: str, method: str) -> bool:
+    """How Odoo says so, up to 17 and from 18 on. The whole text has to match:
+    a refusal may quote what the caller sent."""
+    return bool(
+        re.fullmatch(
+            rf"(?:(?:type object )?'[\w.]+'(?: object)? has no attribute '{method}'"
+            rf"|The method '[\w.]+\.{method}' does not exist)\.?",
+            reason,
+        )
+    )
+
+
+def _is_method_denied(reason: str, model: str, method: str) -> bool:
+    denied = f"Access denied by MCP for model '{model}' method '{method}'"
+    return reason.removesuffix(".") == denied
 
 
 def _is_id(value: Any) -> TypeGuard[int]:

@@ -38,6 +38,8 @@ from mcp_bridge.errors import (  # noqa: E402
     OdooAnswerTooLarge,
     OdooError,
     OdooLoginRefused,
+    OdooMethodDenied,
+    OdooMethodMissing,
     OdooRateLimited,
     OdooRefused,
     OdooUnreachable,
@@ -1454,6 +1456,7 @@ async def test_the_context_where_users_are_not_open(odoo: FakeOdoo) -> None:
 
 # ---- grouping on Odoo 17 and 18 ----------------------------------------------
 
+#: The connection layer tells these from every other refusal, by Odoo's words.
 MISSING = {
     "17": "Odoo error: type object 'res.country' has no attribute 'formatted_read_group'",
     "18": "Odoo error: The method 'res.country.formatted_read_group' does not exist",
@@ -1505,7 +1508,7 @@ async def test_an_older_odoo_gives_the_recorded_groups(
     case = _case(f"aggregate_records__{name}")
     given = case["arguments"]
     odoo.answers = {
-        "formatted_read_group": OdooRefused(MISSING[version]),
+        "formatted_read_group": OdooMethodMissing(MISSING[version]),
         "read_group": OLD_GROUPS[name],
     }
     assert await _run(odoo, case) == case["result"]
@@ -1529,7 +1532,7 @@ async def test_an_older_odoo_with_several_kinds_of_groups(odoo: FakeOdoo) -> Non
     _with_properties(odoo)
     by = ["create_date:month", "write_date:month_number", "user_id", "name"]
     odoo.answers |= {
-        "formatted_read_group": OdooRefused(MISSING["18"]),
+        "formatted_read_group": OdooMethodMissing(MISSING["18"]),
         "read_group": [
             {
                 "create_date:month": "January 2026",
@@ -1598,7 +1601,7 @@ async def test_an_older_odoo_with_several_kinds_of_groups(odoo: FakeOdoo) -> Non
 
 @pytest.mark.asyncio
 async def test_that_the_method_is_missing_is_remembered_per_backend(odoo: FakeOdoo) -> None:
-    old = {"formatted_read_group": OdooRefused(MISSING["17"]), "read_group": []}
+    old = {"formatted_read_group": OdooMethodMissing(MISSING["17"]), "read_group": []}
     odoo.answers = old
     for _ in range(3):
         await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
@@ -1615,17 +1618,11 @@ async def test_that_the_method_is_missing_is_remembered_per_backend(odoo: FakeOd
     "error",
     [
         OdooRefused("Odoo error: Invalid aggregate method 'median' for 'phone_code:median'."),
-        OdooRefused("Odoo error: 'res.country' object has no attribute 'x_broken'"),
-        OdooRefused("Odoo error: bad value \"The method 'a.formatted_read_group' does not exist\""),
-        OdooRefused(MISSING["18"] + ", says a customer's module"),
+        OdooRefused(MISSING["18"]),
         OdooRefused("Odoo error: You are not allowed to access 'Country' (res.country) records."),
         OdooAccessDenied("Access denied by MCP for model 'res.country' method 'read_group'."),
-        OdooAccessDenied(
-            "Access denied by MCP for model 'res.country' method 'formatted_read_group_x'."
-        ),
-        OdooAccessDenied("Access denied by MCP for model 'a.b' method 'formatted_read_group'."),
+        OdooAccessDenied(MODULE_REFUSES),
         OdooAccessDenied("Access denied: Model 'res.country' is not enabled for MCP access."),
-        OdooRefused(MODULE_REFUSES),
         OdooLoginRefused(MODULE_REFUSES),
         OdooRateLimited(),
         OdooUnreachable(),
@@ -1651,15 +1648,30 @@ async def test_no_other_refusal_leads_to_the_old_method(odoo: FakeOdoo, error: O
 async def test_what_the_old_method_cannot_do_is_refused(
     odoo: FakeOdoo, arguments: dict[str, Any]
 ) -> None:
-    odoo.answers = {"formatted_read_group": OdooRefused(MISSING["17"]), "read_group": []}
+    odoo.answers = {"formatted_read_group": OdooMethodMissing(MISSING["17"]), "read_group": []}
     with pytest.raises(OdooRefused, match=r"this Odoo version|needs a method"):
         await reads.aggregate_records(odoo, PARTNER, **arguments)
     assert odoo.sent("read_group") == []
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["code,", ",code", "code, ,", ",", " , "])
+@pytest.mark.parametrize("old", [False, True], ids=["new", "old"])
+async def test_empty_terms_in_an_order_are_left_out(odoo: FakeOdoo, order: str, old: bool) -> None:
+    missing = OdooMethodMissing(MISSING["17"])
+    odoo.answers = {"formatted_read_group": missing if old else [], "read_group": []}
+    await reads.aggregate_records(odoo, COUNTRY, groupby=["code"], order=order)
+    ((_, _, sent),) = odoo.sent("read_group" if old else "formatted_read_group")
+    given = sent.get("orderby" if old else "order")
+    assert (given.strip() if given else given) == ("code" if "code" in order else None)
+
+
+@pytest.mark.asyncio
 async def test_the_old_method_answering_something_else_is_an_error(odoo: FakeOdoo) -> None:
-    odoo.answers = {"formatted_read_group": OdooRefused(MISSING["17"]), "read_group": [{"x": 1}]}
+    odoo.answers = {
+        "formatted_read_group": OdooMethodMissing(MISSING["17"]),
+        "read_group": [{"x": 1}],
+    }
     with pytest.raises(OdooUnreachable, match="expected form"):
         await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
 
@@ -1667,7 +1679,7 @@ async def test_the_old_method_answering_something_else_is_an_error(odoo: FakeOdo
 @pytest.mark.asyncio
 async def test_the_module_refusing_the_new_method_leads_to_the_old_one(odoo: FakeOdoo) -> None:
     odoo.answers = {
-        "formatted_read_group": OdooAccessDenied(MODULE_REFUSES),
+        "formatted_read_group": OdooMethodDenied(MODULE_REFUSES),
         "read_group": [{"code": "CH", "__count": 1}],
     }
     for _ in range(2):
@@ -1680,7 +1692,9 @@ async def test_the_module_refusing_the_new_method_leads_to_the_old_one(odoo: Fak
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "missing", [OdooAccessDenied(MODULE_REFUSES), OdooRefused(MISSING["17"])], ids=["403", "17"]
+    "missing",
+    [OdooMethodDenied(MODULE_REFUSES), OdooMethodMissing(MISSING["17"])],
+    ids=["403", "17"],
 )
 @pytest.mark.parametrize(
     "error",
@@ -1846,7 +1860,7 @@ async def test_a_grouping_by_a_property_of_a_closed_model_shows_ids_only(
     nobody = {spec: False, "__extra_domain": [[spec, "=", False]], "__count": 2}
     if old:
         odoo.answers |= {
-            "formatted_read_group": OdooRefused(MISSING["18"]),
+            "formatted_read_group": OdooMethodMissing(MISSING["18"]),
             "read_group": [{spec: [5, "Jane"], "__count": 1}, {spec: False, "__count": 2}],
         }
     else:

@@ -6,24 +6,16 @@ same facts in another shape; the tools show both the way Odoo 19 does.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from typing import Any
 from weakref import WeakSet
 
-from mcp_bridge.errors import OdooAccessDenied, OdooLoginRefused, OdooRefused
+from mcp_bridge.errors import OdooMethodDenied, OdooMethodMissing, OdooRefused
 from mcp_bridge.fields import definitions, property_definitions, unexpected_answer
 from mcp_bridge.module_backend import Backend
 
 COUNT = "__count"
 
-#: How Odoo says that the method does not exist, up to 17 and from 18 on. The
-#: whole text has to match: a refusal may quote what the caller sent.
-_METHOD_MISSING = re.compile(
-    r"Odoo error: (?:(?:type object )?'[\w.]+'(?: object)? has no attribute"
-    r" 'formatted_read_group'"
-    r"|The method '[\w.]+\.formatted_read_group' does not exist)\.?"
-)
 #: Backends where the new method is missing and the old one has worked.
 _old: WeakSet[Backend] = WeakSet()
 
@@ -43,6 +35,7 @@ async def read_groups(
     """The groups as `formatted_read_group` returns them. Check the query with
     `paths.check_query` first."""
     paging = {"offset": offset, "limit": limit}
+    order = ",".join(term for term in (order or "").split(",") if term.strip())
     if backend not in _old:
         query = {"groupby": groupby, "aggregates": aggregates, **paging}
         if order:
@@ -53,9 +46,11 @@ async def read_groups(
                     model, "formatted_read_group", [domain], query | with_context, write=False
                 )
             )
-        except OdooRefused as exc:
-            if not _is_missing(exc, model):
-                raise
+        except (OdooMethodMissing, OdooMethodDenied):
+            # The module answers for a method it does not know as for a
+            # forbidden one. Read access was checked before, and it checks
+            # `read_group` as well, so trying that opens nothing.
+            pass
 
     kinds = {spec: await _kind(backend, model, spec) for spec in groupby}
     names = _aggregate_names(aggregates)
@@ -79,20 +74,6 @@ async def read_groups(
         return [_as_new(row, kinds, aggregates, names) for row in rows]
     except (KeyError, TypeError, IndexError):
         raise unexpected_answer() from None
-
-
-def _is_missing(refusal: OdooRefused, model: str) -> bool:
-    """Whether `formatted_read_group` is not there, as opposed to this query
-    not being allowed. The module answers for a method it does not know as for
-    a forbidden one. Read access was checked before and the module checks
-    `read_group` as well, so trying that opens nothing."""
-    text = str(refusal)
-    if isinstance(refusal, OdooLoginRefused):
-        return False
-    if isinstance(refusal, OdooAccessDenied):
-        denied = f"Access denied by MCP for model '{model}' method 'formatted_read_group'"
-        return text.removesuffix(".") == denied
-    return bool(_METHOD_MISSING.fullmatch(text))
 
 
 def _rows(answer: Any) -> list[dict[str, Any]]:

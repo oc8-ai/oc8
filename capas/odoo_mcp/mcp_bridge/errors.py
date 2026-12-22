@@ -64,6 +64,15 @@ class OdooLoginRefused(OdooAccessDenied):
     default_message = "Odoo refused the login."
 
 
+class OdooMethodMissing(OdooRefused):
+    """This Odoo has no such method on the model."""
+
+
+class OdooMethodDenied(OdooAccessDenied):
+    """The module does not let the method through. It says the same about a
+    method it does not know, so the method may just as well not exist."""
+
+
 class OdooAnswerTooLarge(OdooRefused):
     """A read asked for more than the bridge takes in at once."""
 
@@ -93,10 +102,15 @@ class WriteOutcomeUnknown(OdooError):
     )
 
 
+def stated_reason(text: str) -> str:
+    """What Odoo itself says, nothing hidden yet: only to be compared with."""
+    return _without_traceback(_MODULE_PREFIX.sub("", text)).strip()
+
+
 def readable(text: str, config: BridgeConfig, uid: int | None = None) -> str:
     """Odoo's reason for a refusal, without the parts that are nobody's
     business: tracebacks, the user's id, the address, database and login."""
-    text = _without_traceback(_MODULE_PREFIX.sub("", text)).strip()
+    text = stated_reason(text)
     cut = len(text) > _MAX_INPUT_CHARS
     text = text[:_MAX_INPUT_CHARS]
     for secret in (config.api_key, config.password):

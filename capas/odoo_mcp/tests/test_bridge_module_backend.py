@@ -54,6 +54,8 @@ from mcp_bridge.errors import (  # noqa: E402
     OdooAnswerTooLarge,
     OdooError,
     OdooLoginRefused,
+    OdooMethodDenied,
+    OdooMethodMissing,
     OdooNotConfigured,
     OdooRateLimited,
     OdooRefused,
@@ -869,6 +871,70 @@ async def test_a_fault_is_a_refusal_the_agent_can_read(
             await call(backend)
         assert type(caught.value) is error
         assert str(caught.value) == message
+
+
+_PREFIX = "Internal Server Error in MCPObjectController: "
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("database", [DB, "sale", "order", "method", "formatted_read_group"])
+@pytest.mark.parametrize(
+    ("code", "text", "error"),
+    [
+        (
+            500,
+            f"{_PREFIX}type object 'sale.order' has no attribute 'formatted_read_group'",
+            OdooMethodMissing,
+        ),
+        (
+            500,
+            f"{_PREFIX}The method 'sale.order.formatted_read_group' does not exist",
+            OdooMethodMissing,
+        ),
+        (
+            403,
+            "Access denied by MCP for model 'sale.order' method 'formatted_read_group'.",
+            OdooMethodDenied,
+        ),
+        (500, f"{_PREFIX}'sale.order' object has no attribute 'x_broken'", OdooRefused),
+        (
+            500,
+            f"{_PREFIX}bad value \"The method 'sale.order.formatted_read_group' does not exist\"",
+            OdooRefused,
+        ),
+        (
+            500,
+            f"{_PREFIX}The method 'sale.order.formatted_read_group' does not exist, says a "
+            "customer's module",
+            OdooRefused,
+        ),
+        (
+            500,
+            "Access denied by MCP for model 'sale.order' method 'formatted_read_group'.",
+            OdooRefused,
+        ),
+        (
+            403,
+            "Access denied by MCP for model 'sale.order' method 'formatted_read_group_x'.",
+            OdooAccessDenied,
+        ),
+        (
+            403,
+            "Access denied by MCP for model 'a.b' method 'formatted_read_group'.",
+            OdooAccessDenied,
+        ),
+    ],
+)
+async def test_a_missing_method_is_recognised_whatever_the_database_is_called(
+    odoo: FakeOdoo, database: str, code: int, text: str, error: type[Exception]
+) -> None:
+    """The name is masked in the text, so it can stand in for part of a model."""
+    client = module_backend.ModuleBackend(_config(odoo.url, ODOO_DB=database))
+    odoo.execute = lambda r: fault(code, text)
+    with pytest.raises(OdooRefused) as caught:
+        await client.call("sale.order", "formatted_read_group", [[]], {}, write=False)
+    await client.aclose()
+    assert type(caught.value) is error
 
 
 def _too_deep() -> Any:
