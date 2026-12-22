@@ -71,8 +71,9 @@ async def decide_data(
     4. areas released to a team department of the person cover the call
     5. the agent is released to one of those departments, or to the outside
        people it answers, for these areas or for everything it can reach
-    6. a call that cannot be placed: blocked
-    7. the agent existed before data rights and its review still runs: allowed
+    6. the agent existed before data rights and its review still runs:
+       allowed, unplaced calls included; never the organisation's assistant
+    7. a call that cannot be placed: blocked
     8. blocked
     """
     if not is_data_system(conn):
@@ -121,8 +122,6 @@ async def decide_data(
         if ALL_AREAS in through or (placed is not None and placed <= through):
             return DataVerdict(True, "agent_released", areas)
 
-    if placed is None:
-        return DataVerdict(False, "unplaced", areas)
     if (
         live is not None
         and not live.is_tenant_assistant
@@ -130,4 +129,6 @@ async def decide_data(
         and live.data_rights_review_until > (now or datetime.now(UTC))
     ):
         return DataVerdict(True, "review", areas)
+    if placed is None:
+        return DataVerdict(False, "unplaced", areas)
     return DataVerdict(False, "not_released" if asker.kind == "person" else "unidentified", areas)

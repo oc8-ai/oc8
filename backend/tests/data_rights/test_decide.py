@@ -300,10 +300,27 @@ async def test_the_review_ends_at_its_date(world: World) -> None:
         assert (await _decide(world, agent, asker, now=until)).reason == "unidentified"
 
 
-async def test_the_review_does_not_open_a_call_that_cannot_be_placed(world: World) -> None:
-    agent = await world.agent(await world.team(), data_rights_review_until=in_days(1))
-    verdict = await _decide(world, agent, UNIDENTIFIED, UNLISTED)
+@pytest.mark.parametrize("arguments", [UNLISTED, {"model": "account.move"}])
+@pytest.mark.parametrize("known", [True, False])
+async def test_an_agent_in_review_works_as_before_with_unplaced_calls(
+    world: World, known: bool, arguments: dict[str, Any]
+) -> None:
+    team = await world.team()
+    asker = person(await world.person("anna", team)) if known else UNIDENTIFIED
+    until = in_days(1)
+    agent = await world.agent(team, data_rights_review_until=until)
+    verdict = await _decide(world, agent, asker, arguments)
+    assert verdict == DataVerdict(True, "review", frozenset())
+    verdict = await _decide(world, agent, asker, arguments, now=until)
     assert verdict == DataVerdict(False, "unplaced", frozenset())
+
+
+async def test_the_review_opens_no_unplaced_call_to_oscar_or_a_new_agent(world: World) -> None:
+    team = await world.team()
+    oscar = await world.agent(team, data_rights_review_until=in_days(1), is_tenant_assistant=True)
+    for agent in (oscar, await world.agent(team)):
+        verdict = await _decide(world, agent, UNIDENTIFIED, UNLISTED)
+        assert verdict == DataVerdict(False, "unplaced", frozenset())
 
 
 async def test_a_review_ended_meanwhile_ends_for_a_loaded_agent(world: World) -> None:
