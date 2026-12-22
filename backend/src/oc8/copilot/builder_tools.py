@@ -252,7 +252,7 @@ _MISSION_GUIDE = (
 #: counted, not dropped silently.
 _TOOLS_SHOWN = 40
 #: The same in the overview, which names a few and points at the tools section.
-_TOOLS_SHOWN_OVERVIEW = 6
+_TOOLS_SHOWN_OVERVIEW = 10
 #: Usable systems named on one department's line; the rest is counted.
 _SYSTEMS_SHOWN = 12
 
