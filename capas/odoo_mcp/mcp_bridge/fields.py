@@ -23,6 +23,9 @@ from mcp_bridge.properties import PROPERTY_TYPES, is_link, linked_model, without
 #: One model's fields as `fields_get` describes them. Shared: do not change it.
 Definitions = Mapping[str, dict[str, Any]]
 
+#: Rows of `read` by record id.
+Rows = dict[int, dict[str, Any]]
+
 ALL_FIELDS = "__all__"
 MAX_DEFAULT_FIELDS = 15
 DEFINITION_SECONDS = 300.0
@@ -351,6 +354,12 @@ def plain(value: Any, time_text: Callable[[dt.datetime], str] = iso_time) -> Any
     if isinstance(value, dt.date):
         return value.isoformat()
     return value
+
+
+def rows_by_id(answer: Any) -> Rows:
+    if not isinstance(answer, list) or not all(isinstance(r, dict) and "id" in r for r in answer):
+        raise unexpected_answer()
+    return {row["id"]: row for row in answer}
 
 
 def unexpected_answer() -> OdooUnreachable:

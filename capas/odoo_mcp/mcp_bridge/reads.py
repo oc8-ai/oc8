@@ -12,6 +12,8 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from mcp_bridge.arguments import check_record_id
+from mcp_bridge.arguments import with_context as context_argument
 from mcp_bridge.errors import OdooAnswerTooLarge, OdooError, OdooLoginRefused, OdooRefused
 from mcp_bridge.fields import (
     ALL_FIELDS,
@@ -19,12 +21,14 @@ from mcp_bridge.fields import (
     BOOKKEEPING,
     TO_MANY,
     Definitions,
+    Rows,
     Selection,
     as_definitions,
     odoo_time,
     plain,
     readable_fields,
     record_values,
+    rows_by_id,
     select_fields,
     unexpected_answer,
 )
@@ -45,7 +49,6 @@ MAX_RECORDS = 100
 #: Odoo reads and drops every row before the offset.
 MAX_PAGES = 10_000
 MAX_GROUPS = 100
-MAX_RECORD_ID = 2**31 - 1
 #: A longer list of linked records is given as ids only.
 MAX_SUMMARY = 20
 #: `get_fields` without names leaves some out of a model with more than this.
@@ -57,8 +60,6 @@ OPERATIONS_SECONDS = 30.0
 #: Requests spent on finding the fields that keep a record from being read.
 MAX_SPLIT_READS = 64
 
-CONTEXT_KEYS = ("lang", "tz", "active_test", "allowed_company_ids")
-
 _SHOWN_ATTRIBUTES = (
     "type",
     "string",
@@ -68,9 +69,6 @@ _SHOWN_ATTRIBUTES = (
     "selection",
     "selection_more",
 )
-
-#: Rows of `read` by record id.
-_Rows = dict[int, dict[str, Any]]
 
 
 async def search_records(
@@ -87,7 +85,7 @@ async def search_records(
     size = min(wanted, MAX_RECORDS)
     _check_offset(offset, size)
     conditions = parse_domain(domain)
-    with_context = _with_context(context)
+    with_context = context_argument(context)
     defs = await readable_fields(backend, model)
     selection = select_fields(model, defs, fields)
     await check_query(backend, model, domain=conditions, order=order)
@@ -138,10 +136,9 @@ async def get_record(
     fields: list[str] | None = None,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    with_context = _with_context(context)
+    with_context = context_argument(context)
     defs = await readable_fields(backend, model)
-    if not 1 <= record_id <= MAX_RECORD_ID:
-        raise OdooRefused(f"Invalid record ID {record_id}: must be between 1 and {MAX_RECORD_ID}")
+    check_record_id(record_id)
     selection = select_fields(model, defs, fields)
     found = await _read(backend, model, [record_id], selection, defs, with_context)
     if record_id not in found.rows:
@@ -172,7 +169,7 @@ async def aggregate_records(
     size = min(_limit(limit, MAX_GROUPS), MAX_GROUPS)
     _check_offset(offset, size)
     conditions = parse_domain(domain)
-    with_context = _with_context(context)
+    with_context = context_argument(context)
     groupby = groupby or []
     aggregates = aggregates or [COUNT]
     await check_query(
@@ -320,7 +317,7 @@ async def _ask(
 
 @dataclass(frozen=True, slots=True)
 class _Found:
-    rows: _Rows
+    rows: Rows
     #: Fields Odoo refused, and fields nobody asked for one by one.
     failed: list[str] = field(default_factory=list)
     untried: list[str] = field(default_factory=list)
@@ -343,7 +340,7 @@ class _Found:
         return " ".join([*parts, f"Reason: {self.reason}"])
 
 
-_Attempt = Callable[[list[str]], Awaitable["_Rows | OdooRefused"]]
+_Attempt = Callable[[list[str]], Awaitable["Rows | OdooRefused"]]
 
 
 async def _read(
@@ -364,10 +361,10 @@ async def _read(
         context = {**with_context.get("context", {}), "bin_size": True}
         with_context = {"context": context}
 
-    async def attempt(names: list[str]) -> _Rows | OdooRefused:
+    async def attempt(names: list[str]) -> Rows | OdooRefused:
         """The refusal is returned when it may be about these fields only."""
         try:
-            return _by_id(await _ask(backend, model, "read", [ids, names], with_context))
+            return rows_by_id(await _ask(backend, model, "read", [ids, names], with_context))
         except (OdooAnswerTooLarge, OdooLoginRefused):
             raise
         except OdooRefused as exc:
@@ -389,7 +386,7 @@ async def _read(
 
 
 async def _property_names(
-    backend: Backend, rows: _Rows, names: list[str], defs: Definitions
+    backend: Backend, rows: Rows, names: list[str], defs: Definitions
 ) -> tuple[frozenset[str], str | None]:
     """The models whose names properties may show, and a note on the rest."""
     places = [name for name in names if defs[name].get("type") in PROPERTY_TYPES]
@@ -406,7 +403,7 @@ async def _property_names(
 async def _read_in_parts(attempt: _Attempt, names: list[str], reason: str) -> _Found:
     """Halve the list until the fields that fail stand alone, or the requests
     are used up. Only records that every part had are returned."""
-    parts_read: list[_Rows] = []
+    parts_read: list[Rows] = []
     failed: dict[str, str] = {}
     untried: set[str] = set()
     left = MAX_SPLIT_READS
@@ -455,7 +452,7 @@ async def _summaries(
     for model, ids in linked.values():
         wanted[model] = list(dict.fromkeys([*wanted.get(model, []), *ids]))
 
-    async def names(model: str, ids: list[int]) -> _Rows:
+    async def names(model: str, ids: list[int]) -> Rows:
         try:
             await backend.check_access(model, "read")
         except OdooError as exc:
@@ -463,7 +460,9 @@ async def _summaries(
                 failed.add(model)
             return {}
         try:
-            return _by_id(await _ask(backend, model, "read", [ids, ["display_name"]], with_context))
+            return rows_by_id(
+                await _ask(backend, model, "read", [ids, ["display_name"]], with_context)
+            )
         except OdooError:
             failed.add(model)
             return {}
@@ -489,11 +488,11 @@ async def _summaries(
     return {name: summary for name, summary in summaries.items() if summary} or None, note
 
 
-async def _own_record(backend: Backend, model: str, ids: list[int], names: list[str]) -> _Rows:
+async def _own_record(backend: Backend, model: str, ids: list[int], names: list[str]) -> Rows:
     """Nothing where the model is not open: the context is still useful."""
     try:
         await backend.check_access(model, "read")
-        return _by_id(await _ask(backend, model, "read", [ids, names], {}))
+        return rows_by_id(await _ask(backend, model, "read", [ids, names], {}))
     except OdooLoginRefused:
         raise
     except OdooRefused:
@@ -542,27 +541,10 @@ def _check_offset(offset: int, limit: int) -> None:
         )
 
 
-def _with_context(context: dict[str, Any] | None) -> dict[str, Any]:
-    """The keyword argument for Odoo; nothing when there is no context."""
-    unknown = [str(key) for key in context or {} if key not in CONTEXT_KEYS]
-    if unknown:
-        raise OdooRefused(
-            f"Unknown context key(s): {', '.join(unknown)}. "
-            f"Allowed keys: {', '.join(CONTEXT_KEYS)}."
-        )
-    return {"context": dict(context)} if context else {}
-
-
 def _ids(answer: Any) -> list[int]:
     if not isinstance(answer, list) or not all(isinstance(i, int) for i in answer):
         raise unexpected_answer()
     return answer
-
-
-def _by_id(answer: Any) -> _Rows:
-    if not isinstance(answer, list) or not all(isinstance(r, dict) and "id" in r for r in answer):
-        raise unexpected_answer()
-    return {row["id"]: row for row in answer}
 
 
 def _joined(notes: Iterable[str | None]) -> str | None:
