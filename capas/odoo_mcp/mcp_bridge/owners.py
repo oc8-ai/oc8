@@ -34,6 +34,8 @@ from mcp_bridge.tasks import together
 IR_MODEL = "ir.model"
 #: So many different owners at most in what one query finds.
 MAX_OWNERS = 500
+#: So many rows at most that are looked at for whether they name themselves.
+MAX_OWN_ROWS = 5000
 #: How long the owners of all messages are remembered, where Odoo cannot tell
 #: them for one query. A new one stays hidden until then.
 OWNERS_SECONDS = 300.0
@@ -77,7 +79,9 @@ async def owner_condition(
 
     Left out as well: contents of fields, which `get_record` checks one by
     one, and rows that belong to a row of another owned model (a file attached
-    to a message), because a domain cannot tell whose that one is."""
+    to a message), because a domain cannot tell whose that one is. Nor can it
+    tell whether a row names itself; those that do are looked up and let in by
+    their ids."""
     owned = await owned_by(backend, model)
     if owned is None:
         return []
@@ -94,28 +98,75 @@ async def owner_condition(
                 condition += ["|", no_link, [f"{owned.link}.{_FIELD}", "=", False]]
         else:
             condition.append(no_link)
-    occurring = await _occurring(
-        backend, model, owned, domain + condition, own, behind, dict(with_context)
-    )
+    for link, origin in owned.origins:
+        if link in known and not await _ends_there(backend, origin):
+            condition.append([link, "=", False])
+    query, context = domain + condition, dict(with_context)
+    occurring = await _occurring(backend, model, owned, query, own, behind, context)
     candidates = sorted(occurring)
-    answers = await together(
-        _ends_there(backend, name, stands_alone=owned.stands_alone and name == model)
-        for name in candidates
-    )
+    answers = await together(_ends_there(backend, name) for name in candidates)
     readable = [name for name, answer in zip(candidates, answers, strict=True) if answer]
-    for name in own:
-        condition += ["|", [name, "=", False], [name, "in", readable]]
-    for name in behind:
-        condition += ["|", no_link, "|", [name, "=", False], [name, "in", readable]]
+    themselves: dict[str, list[int]] = {}
+    if owned.link and model in occurring:
+        themselves = await _own_rows(backend, model, owned, query, own, behind, context)
+    for name in own + behind:
+        condition += ["|", no_link] if name in behind else []
+        condition += ["|", [name, "=", False]]
+        condition += ["|", ["id", "in", themselves[name]]] if themselves.get(name) else []
+        condition.append([name, "in", readable])
     return condition
 
 
-async def _ends_there(backend: Backend, model: str, *, stands_alone: bool) -> bool:
+async def _own_rows(
+    backend: Backend,
+    model: str,
+    owned: Owned,
+    domain: list[Any],
+    own: list[str],
+    behind: list[str],
+    with_context: dict[str, Any],
+) -> dict[str, list[int]]:
+    """For each field with the name of an owner: the rows that `domain` finds
+    and that are their own owner by it, themselves or through what is behind
+    them."""
+    names = own + behind
+    query = [*domain, *["|"] * (len(names) - 1), *([name, "=", model] for name in names)]
+    more = {"limit": MAX_OWN_ROWS + 1} | with_context
+    ids = await backend.call(model, "search", [query], more, write=False)
+    if not isinstance(ids, list) or not all(is_record_id(i) for i in ids):
+        raise unexpected_answer()
+    if len(ids) > MAX_OWN_ROWS:
+        raise OdooRefused(
+            f"This finds more rows of {model} than can be checked for whose they are. "
+            "Narrow the domain"
+        )
+    rows = await _owner_rows(backend, model, owned, ids) if ids else {}
+    found = {
+        name: [i for i, row in rows.items() if (row[name], row.get(id_name)) == (model, i)]
+        for name, id_name in owned.owners
+    }
+    if behind:
+        links = {i: _id_of(row[str(owned.link)], _called(model, i)) for i, row in rows.items()}
+        pairs = OWNED[owned.behind].owners
+        linked = sorted({link for link in links.values() if link})
+        others: Rows = {}
+        if linked:
+            others = await _owner_rows(backend, owned.behind, OWNED[owned.behind], linked)
+        for path, (name, id_name) in zip(behind, pairs, strict=True):
+            found[path] = [
+                i
+                for i, link in links.items()
+                if link in others and (others[link][name], others[link].get(id_name)) == (model, i)
+            ]
+    return found
+
+
+async def _ends_there(backend: Backend, model: str) -> bool:
     """Whether what belongs to a record of `model` may be shown without a look
     at that record: the model is open, and its rows belong to nobody else."""
     if not await _is_readable(backend, model):
         return False
-    if stands_alone or model in ONLY_POINTS:
+    if model in ONLY_POINTS:
         return True
     return model not in OWNED and not looks_owned(await outline(backend, model, TELLING))
 
@@ -277,20 +328,26 @@ class _Chain:
     def __init__(self) -> None:
         self._found: list[tuple[str, set[int]]] = []
         self._after: dict[tuple[str, int], set[tuple[str, int]]] = {}
+        self._links: set[tuple[tuple[str, int], tuple[str, int]]] = set()
 
-    def add(self, row: tuple[str, int], owner: tuple[str, int], *, wraps: bool = False) -> None:
-        """With `wraps`, `row` only takes over the fields of `owner`: a
-        document and its file may name each other."""
+    def add(self, row: tuple[str, int], owner: tuple[str, int], *, is_link: bool = False) -> None:
+        """With `is_link`, `owner` is what the link of `row` leads to."""
         self._found.append((owner[0], {owner[1]}))
-        if not wraps:
-            self._after.setdefault(row, set()).add(owner)
+        self._after.setdefault(row, set()).add(owner)
+        if is_link:
+            self._links.add((row, owner))
 
     def take(self) -> list[tuple[str, set[int]]]:
         found, self._found = self._found, []
         return found
 
     def check_ends(self) -> None:
-        """Rows that belong to each other in a circle belong to nobody."""
+        """Rows that belong to each other in a circle belong to nobody known.
+        Only a row and the one behind it may: there the latter belongs to the
+        former, and the link back is none to an owner."""
+        for row, owner in self._links:
+            if row in self._after.get(owner, ()):
+                self._after[row].discard(owner)
         left = dict(self._after)
         while ends := [row for row, owners in left.items() if left.keys().isdisjoint(owners)]:
             for row in ends:
@@ -323,8 +380,12 @@ async def _check_owners(
     for row_id, row in rows.items():
         what = f"{_called(model, row_id)} belongs to"
         if owned.link and (linked := _id_of(row.get(owned.link), what)):
-            wraps = bool(owned.owners)
-            chain.add((model, row_id), (owned.behind, linked), wraps=wraps)
+            chain.add((model, row_id), (owned.behind, linked), is_link=True)
+        for link, origin in owned.origins:
+            if record_id := _id_of(row.get(link), what):
+                await check_owner(backend, origin, what, operation)
+                if await owned_by(backend, origin):
+                    chain.add((model, row_id), (origin, record_id))
         for name, id_name in owned.owners:
             if _is_empty(owner := row.get(name)):
                 continue
@@ -332,8 +393,6 @@ async def _check_owners(
             if not isinstance(owner, str) or not isinstance(hidden_in, str):
                 raise unexpected_answer()
             record_id = _id_of(row.get(id_name), what)
-            if owned.stands_alone and (owner, record_id) == (model, row_id):
-                continue
             if (owner, hidden_in, bool(record_id)) not in checked:
                 checked.add((owner, hidden_in, bool(record_id)))
                 await check_owner(backend, owner, what, operation)
@@ -342,6 +401,8 @@ async def _check_owners(
                     raise OdooAccessDenied(
                         f"Access denied: {what} a field of '{owner}' that this user cannot see"
                     )
+            if owned.link and (owner, record_id) == (model, row_id):
+                continue  # taken over from the row behind it, which names this one
             if record_id and await owned_by(backend, owner):
                 chain.add((model, row_id), (owner, record_id))
 
@@ -383,8 +444,9 @@ async def given_owner(
         if id_name in values:
             kind = known.get(id_name, {}).get("type")
             given[id_name] = _given_id(values[id_name], kind, f"{where}.{id_name}")
-    if owned.link and owned.link in values:
-        given[owned.link] = values[owned.link]  # a many2one, checked as every other
+    for link in [owned.link, *(link for link, _ in owned.origins)]:
+        if link and link in values:
+            given[link] = values[link]  # a many2one, checked as every other
     for link, name in _deciding_links(owned, known).items():
         if link not in values:
             continue
@@ -544,6 +606,7 @@ async def _known_owner_fields(backend: Backend, model: str, owned: Owned) -> lis
             f"its field {missing[0]} it cannot be told to which"
         )
     names = [*needed, *(id_name for _, id_name in owned.owners), _FIELD]
+    names += [link for link, _ in owned.origins]
     # A row that takes its owner from the link needs no second look there.
     if owned.link and not any(
         related_path(known[name])[0] == owned.link for name, _ in owned.owners

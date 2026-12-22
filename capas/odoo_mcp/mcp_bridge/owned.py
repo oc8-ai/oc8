@@ -27,14 +27,17 @@ class Owned:
     """`owners` are pairs of fields: the name of the owner's model, and the id
     of the record there. A row without them belongs to whatever the row of
     `behind` belongs to that its field `link` leads to. `named_by` are the
-    links to `ir.model` that set one of the names. With `stands_alone`, a row
-    that names its own model as the owner has none."""
+    links to `ir.model` that set one of the names. `origins` are more links,
+    with their models, to records whose content the row has taken over.
+
+    A row and the one behind it may name each other, such as a document and
+    its file. The row then belongs to nobody through that link."""
 
     owners: tuple[tuple[str, str], ...] = ()
     link: str | None = None
     behind: str = MESSAGE
     named_by: Mapping[str, str] = field(default_factory=dict)
-    stands_alone: bool = False
+    origins: tuple[tuple[str, str], ...] = ()
 
 
 _RECORD = ("res_model", "res_id")
@@ -67,17 +70,18 @@ OWNED: Mapping[str, Owned] = {
     "card.card": Owned((_RECORD,)),
     "data_recycle.record": Owned((("res_model_name", "res_id"),)),
     # These wrap an attachment and take over its fields.
-    "documents.document": Owned(
-        (_RECORD,), link="attachment_id", behind=ATTACHMENT, stands_alone=True
-    ),
+    "documents.document": Owned((_RECORD,), link="attachment_id", behind=ATTACHMENT),
     "product.document": Owned((_RECORD,), link="ir_attachment_id", behind=ATTACHMENT),
-    "quotation.document": Owned(
-        (_RECORD,), link="ir_attachment_id", behind=ATTACHMENT, stands_alone=True
-    ),
+    "quotation.document": Owned((_RECORD,), link="ir_attachment_id", behind=ATTACHMENT),
     "spreadsheet.revision": Owned((_RECORD,)),
     "studio.approval.entry": Owned((_THREAD,)),
     # The text of a file, cut into pieces.
     "ai.embedding": Owned(link="attachment_id", behind=ATTACHMENT),
+    "ai.agent.source": Owned(
+        link="attachment_id",
+        behind=ATTACHMENT,
+        origins=(("document_id", "documents.document"), ("article_id", "knowledge.article")),
+    ),
 }
 
 #: Built like an owned model, but the row is a record of its own (a meeting
@@ -116,10 +120,13 @@ def holds_only_own_rows(model: str, definition: Mapping[str, Any], owned: Owned)
     """Whether a link of `model` to rows that are `owned` leads only to those
     of the linking record. That is so for a one2many over the id of the owner,
     such as `message_ids`: there Odoo itself adds the condition that the row
-    names this model. The rows of a message follow the message."""
+    names this model. The rows of a message follow the message, and those of
+    a file the file unless they can have another owner as well."""
     inverse = definition.get("relation_field")
     if definition.get("type") != "one2many" or definition.get("related") or not inverse:
         return False
     if len(owned.owners) == 1 and inverse == owned.owners[0][1]:
         return definition.get("relation") in OWNED  # else the id may be a plain number
+    if owned.origins or (owned.owners and owned.behind != MESSAGE):
+        return False
     return model == owned.behind and inverse == owned.link
