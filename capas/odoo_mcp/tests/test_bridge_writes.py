@@ -89,6 +89,8 @@ COMMON = {
 #: Properties: each project defines those of its tasks.
 TASK, PROJECT = "project.task", "project.project"
 VARIANT, TEMPLATE, DOCUMENT = "product.product", "product.template", "x.document"
+#: Looks like a variant, but its fields are related ones and not delegated.
+LOOKALIKE = "x.lookalike"
 FIELDS: dict[str, dict[str, Any]] = {
     PARTNER: {
         **COMMON,
@@ -152,7 +154,9 @@ FIELDS: dict[str, dict[str, Any]] = {
     PROJECT: {
         **COMMON,
         "props_def": f("properties_definition"),
-        "task_ids": f("one2many", TASK),
+        "task_ids": f("one2many", TASK, relation_field="project_id"),
+        "seen_ids": f("one2many", TASK),
+        "tmpl_ids": f("one2many", TEMPLATE, relation_field="project_id"),
     },
     VARIANT: {
         **COMMON,
@@ -168,14 +172,31 @@ FIELDS: dict[str, dict[str, Any]] = {
         "line_ids": f("one2many", LINE, related="product_tmpl_id.line_ids", store=False),
         "tag_ids": f("many2many", TAG, related="product_tmpl_id.tag_ids", store=False),
         "own_ids": f("one2many", LINE),
+        "project_id": f("many2one", PROJECT, related="product_tmpl_id.project_id", store=False),
+        "props": f(
+            "properties",
+            related="product_tmpl_id.props",
+            store=False,
+            definition_record="project_id",
+            definition_record_field="props_def",
+        ),
+        "variant_ids": f("one2many", VARIANT, related="product_tmpl_id.variant_ids", store=False),
     },
     TEMPLATE: {
         **COMMON,
         "code": f("char", readonly=True),
         "other_code": f("char", readonly=True),
         "stock": f("float", readonly=True, store=False),
+        "line_ids": f("one2many", LINE, relation_field="tmpl_id"),
+        "variant_ids": f("one2many", VARIANT, relation_field="product_tmpl_id"),
+        "used_by_ids": f("one2many", VARIANT, relation_field="other_id"),
+        "project_id": f("many2one", PROJECT),
+        "props": f(
+            "properties", definition_record="project_id", definition_record_field="props_def"
+        ),
     },
 }
+FIELDS[LOOKALIKE] = FIELDS[VARIANT]
 DEFINITIONS = [
     {"name": "note", "type": "char"},
     {"name": "tags", "type": "tags"},
@@ -207,6 +228,7 @@ class FakeBackend:
             TASK: KEEP,
             PROJECT: KEEP,
             VARIANT: KEEP,
+            LOOKALIKE: KEEP,
             TEMPLATE: KEEP,
             ATTACHMENT: KEEP,
             DOCUMENT: KEEP,
@@ -961,7 +983,9 @@ async def test_current_properties_are_read_once_and_before_any_write(odoo: FakeB
         {"record_ids": ids, "values": lossy},
         {"updates": [*updates[:2], {"id": 3, "values": lossy}]},
     ):
-        with pytest.raises(OdooRefused, match=r"would empty 'who' \(Who\) of record 3\b"):
+        with pytest.raises(
+            OdooRefused, match=r"would empty 'who' \(Who\) of project\.task record 3\b"
+        ):
             await writes.update_records(odoo, TASK, **arguments)
     assert odoo.changes == []
     odoo.calls.clear()
@@ -1039,9 +1063,9 @@ async def test_a_time_in_a_property_is_converted_as_well(odoo: FakeBackend) -> N
 async def test_a_list_of_another_record_is_replaced_by_a_create(
     odoo: FakeBackend, name: str, value: Any
 ) -> None:
-    """Unless it is the delegated one itself: there, commands are commands."""
+    """Unless it is the delegated one, whose record is new as well here."""
     new = _ways(odoo, VARIANT)[:2]
-    if name == "line_ids" and value:
+    if name == "line_ids":
         await _sent_everywhere(odoo, new, {name: value}, {name: value})
         return
     text = f"{name} would change or delete sale\\.order\\.line records.*'unlink' not allowed"
@@ -1055,6 +1079,341 @@ async def test_a_list_of_another_record_is_replaced_by_a_create(
     odoo.access[LINE] = KEEP
     if value:
         await writes.update_record(odoo, VARIANT, 900001, {name: value})
+
+
+Create = Callable[[FakeBackend, dict[str, Any]], Any]
+#: Every way a create can name the existing template 1 of a new variant.
+NAMED: dict[str, Create] = {
+    "create_record": lambda o, v: writes.create_record(o, VARIANT, {"product_tmpl_id": 1, **v}),
+    "field first": lambda o, v: writes.create_record(o, VARIANT, {**v, "product_tmpl_id": 1}),
+    "create_records": lambda o, v: writes.create_records(
+        o, VARIANT, [{"name": "x"}, {"product_tmpl_id": 1, **v}]
+    ),
+    "nested, at its own level": lambda o, v: writes.create_record(
+        o, TEMPLATE, {"used_by_ids": [[0, 0, {"product_tmpl_id": 1, **v}]]}
+    ),
+    "in the list of the template": lambda o, v: writes.update_record(
+        o, TEMPLATE, 1, {"variant_ids": [[0, 0, v]]}
+    ),
+    "in the list, naming another": lambda o, v: writes.update_records(
+        o, TEMPLATE, [1], {"variant_ids": [[0, 0, {"product_tmpl_id": 2, **v}]]}
+    ),
+    "in the list, deeper": lambda o, v: writes.update_record(
+        o, PROJECT, 900001, {"tmpl_ids": [[1, 1, {"variant_ids": [[0, 0, v]]}]]}
+    ),
+}
+NOT_NAMED: dict[str, Create] = {
+    "create_record": lambda o, v: writes.create_record(o, VARIANT, v),
+    "false": lambda o, v: writes.create_record(o, VARIANT, {"product_tmpl_id": False, **v}),
+    "create_records": lambda o, v: writes.create_records(o, VARIANT, [{"name": "x"}, v]),
+    "another link": lambda o, v: writes.create_record(o, VARIANT, {"other_id": 1, **v}),
+    "in a list by another link": lambda o, v: writes.update_record(
+        o, TEMPLATE, 1, {"used_by_ids": [[0, 0, v]]}
+    ),
+    "in the list of a new template": lambda o, v: writes.create_record(
+        o, TEMPLATE, {"variant_ids": [[0, 0, v]]}
+    ),
+}
+CLEARING = [False, None, [], [[5]], [[5, 0, 0]], [[6, 0, []]], [[6, 0, [3]]], [3], [[5], NEW]]
+#: The same name points to a closed model in project 2.
+ELSEWHERE = [{"name": "who", "type": "many2one", "comodel": OFF}]
+
+
+def _with_templates(odoo: FakeBackend, **filled: Any) -> None:
+    odoo.names |= {1: "one", 2: "two", 5: "five"}
+    one, two = [1, "one"], [2, "two"]
+    odoo.rows[PROJECT][2] = {"props_def": ELSEWHERE}
+    odoo.rows[TEMPLATE] = {1: {**_task(**filled), "project_id": one}}
+    odoo.rows[TEMPLATE][2] = {**_task(), "project_id": two}
+    variant = {**_task(**filled), "product_tmpl_id": one, "project_id": one}
+    odoo.rows[VARIANT] = {5: variant, 900001: variant}
+    odoo.rows[TASK] = {5: {**_task(who=[3, "Known"]), "project_id": one}}
+    odoo.rows[TASK][900001] = {**_task(who=[3, "Known"]), "project_id": one}
+    odoo.answers["create"] = lambda model, args, kwargs: (
+        [900001, 900002] if isinstance(args[0], list) else 900001
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", CLEARING, ids=repr)
+async def test_emptying_a_delegated_list_matters_when_the_parent_is_named(
+    odoo: FakeBackend, value: Any
+) -> None:
+    _with_templates(odoo)
+    for create in NAMED.values():
+        with pytest.raises(OdooAccessDenied, match=r"line_ids would change or delete"):
+            await create(odoo, {"line_ids": value})
+        assert odoo.changes == []
+    for create in NOT_NAMED.values():
+        odoo.changes.clear()
+        await create(odoo, {"line_ids": value})
+        assert len(odoo.changes) == 1
+
+
+@pytest.mark.asyncio
+async def test_other_commands_of_a_delegated_list_need_what_they_do(odoo: FakeBackend) -> None:
+    _with_templates(odoo)
+    for create in (*NAMED.values(), *NOT_NAMED.values()):
+        odoo.changes.clear()
+        await create(odoo, {"line_ids": [NEW, CHANGE, [4, 3]]})
+        assert len(odoo.changes) == 1
+        for command in ([2, 3], [3, 3]):  # these name an entry that exists
+            with pytest.raises(OdooAccessDenied, match="'unlink' not allowed"):
+                await create(odoo, {"line_ids": [command]})
+        assert len(odoo.changes) == 1
+    odoo.access[LINE] = ALL - {"write"}  # taking entries over changes them
+    for value in ([[6, 0, [3]]], [3], [[4, 3]]):
+        with pytest.raises(OdooAccessDenied, match="'write' not allowed"):
+            await writes.create_record(odoo, VARIANT, {"line_ids": value})
+    await writes.create_record(odoo, VARIANT, {"line_ids": [[6, 0, []]]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [{}, {"product_tmpl_id": 1}], ids=repr)
+async def test_a_field_that_only_looks_delegated_is_not(
+    odoo: FakeBackend, named: dict[str, Any]
+) -> None:
+    """A required link and the same name also fit an ordinary related field."""
+    _with_templates(odoo)
+    for value in [*CLEARING, [NEW], [CHANGE], [[4, 3]]]:
+        with pytest.raises(OdooAccessDenied, match="line_ids would change or delete"):
+            await writes.create_record(odoo, LOOKALIKE, {**named, "line_ids": value})
+    with pytest.raises(OdooRefused, match="Odoo sets it itself"):
+        await writes.create_record(odoo, LOOKALIKE, {**named, "code": "x"})
+    if not named:
+        with pytest.raises(OdooRefused, match=r"cannot be told which product\.template"):
+            await writes.create_record(odoo, LOOKALIKE, {"props": {"note": "x"}})
+    assert odoo.changes == []
+    odoo.access[LINE] = ALL
+    await writes.create_record(odoo, LOOKALIKE, {**named, "line_ids": [NEW]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("related", ["product_tmpl_id.x_id.line_ids", "other_id.line_ids"])
+async def test_the_path_has_to_match_the_delegation_as_well(
+    odoo: FakeBackend, monkeypatch: pytest.MonkeyPatch, related: str
+) -> None:
+    changed = {**FIELDS[VARIANT], "line_ids": f("one2many", LINE, related=related, store=False)}
+    monkeypatch.setitem(FIELDS, VARIANT, changed)
+    with pytest.raises(OdooAccessDenied, match="line_ids would change or delete"):
+        await writes.create_record(odoo, VARIANT, {"line_ids": [NEW]})
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", NAMED)
+async def test_properties_of_a_named_parent_are_not_emptied_by_a_create(
+    odoo: FakeBackend, name: str
+) -> None:
+    create = NAMED[name]
+    _with_templates(odoo, note="a", closed=[9, "Secret"])
+    given: dict[str, Any]
+    for given in ({}, {"note": "b"}):
+        with pytest.raises(
+            OdooRefused, match=r"would empty .*'closed'.*product\.template"
+        ) as error:
+            await create(odoo, {"props": given})
+        assert "Secret" not in str(error.value)
+    with pytest.raises(OdooAccessDenied, match="closed would link to"):
+        await create(odoo, {"props": {"note": "b", "closed": 10}})
+    assert odoo.changes == []
+    # With two templates in question the link has to be there in both.
+    full = {"note": "b", "closed": False if name == "in the list, naming another" else 9}
+    await create(odoo, {"props": full})
+    assert len(odoo.changes) == 1
+    odoo.changes.clear()
+    for missing in ("write", "read"):
+        odoo.access[TEMPLATE] = ALL - {missing}
+        with pytest.raises(OdooAccessDenied, match=f"'{missing}' not allowed on model '{TEMPLATE}"):
+            await create(odoo, {"props": full})
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", NOT_NAMED)
+async def test_properties_of_a_new_parent_have_nothing_to_lose(
+    odoo: FakeBackend, name: str
+) -> None:
+    _with_templates(odoo, note="a")
+    time = "2026-01-15T12:00:00Z"
+    await NOT_NAMED[name](odoo, {"props": {"tags": ["t"], "when": time}})
+    ((_, _, args, _),) = odoo.changes
+    assert '"when": "2026-01-15 12:00:00"' in json.dumps(args)
+
+
+@pytest.mark.asyncio
+async def test_a_parent_whose_values_cannot_be_read_stops_the_create(odoo: FakeBackend) -> None:
+    _with_templates(odoo)
+    note = {"props": {"note": "x"}}
+    with pytest.raises(OdooRefused, match=r"Record\(s\) not found: product\.template .* \[77\]"):
+        await writes.create_record(odoo, VARIANT, {"product_tmpl_id": 77, **note})
+    # Whose list this is, and by which link, is not told for a related one.
+    with pytest.raises(OdooRefused, match=r"cannot be told which product\.template"):
+        await writes.update_record(odoo, VARIANT, 900001, {"variant_ids": [[0, 0, note]]})
+    with pytest.raises(OdooAccessDenied, match="line_ids would change or delete"):
+        nested = {"variant_ids": [[0, 0, {"line_ids": []}]]}
+        await writes.update_record(odoo, VARIANT, 900001, nested)
+    for answer in (OdooUnreachable(), [{"id": 1}]):
+        odoo.answers["read"] = answer
+        with pytest.raises(OdooUnreachable):
+            await writes.create_record(odoo, VARIANT, {"product_tmpl_id": 1, **note})
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+async def test_every_parent_in_question_counts(
+    odoo: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_templates(odoo)
+    note = {"props": {"note": "x"}}
+    # The list says template 1, the values say 2, and only that has a value.
+    odoo.rows[TEMPLATE][2] = _task(closed=[9, "Secret"])
+    nested = {"variant_ids": [[0, 0, {"product_tmpl_id": 2, **note}]]}
+    with pytest.raises(OdooRefused, match=r"'closed'.* of product\.template record 2\."):
+        await writes.update_record(odoo, TEMPLATE, 1, nested)
+    # Siblings of a variant that is new, with a new template, are new as well.
+    await writes.create_record(odoo, VARIANT, {"variant_ids": [[0, 0, note]]})
+    assert len(odoo.changes) == 1
+    # The link of a related list is known, but it belongs to another record;
+    # that of the other list is not known.
+    siblings = {**FIELDS[VARIANT]["variant_ids"], "relation_field": "product_tmpl_id"}
+    loose = f("one2many", VARIANT)
+    monkeypatch.setitem(
+        FIELDS, VARIANT, {**FIELDS[VARIANT], "variant_ids": siblings, "loose_ids": loose}
+    )
+    fresh = FakeBackend()  # field lists are remembered
+    _with_templates(fresh)
+    for name in ("variant_ids", "loose_ids"):
+        with pytest.raises(OdooRefused, match=r"cannot be told which product\.template"):
+            await writes.update_record(fresh, VARIANT, 5, {name: [[0, 0, note]]})
+    assert fresh.changes == []
+
+
+@pytest.mark.asyncio
+async def test_parents_are_read_in_one_request(odoo: FakeBackend) -> None:
+    _with_templates(odoo)
+    records = [{"product_tmpl_id": i, "props": {"note": "x"}} for i in (1, 2, 1)]
+    odoo.answers["create"] = [900001, 900002, 900003]
+    await writes.create_records(odoo, VARIANT, records)
+    reads = [args for model, method, args, _ in odoo.calls if (model, method) == (TEMPLATE, "read")]
+    assert reads == [[[1, 2], ["props"]]]
+
+
+WHO = {"who": 3}
+#: Changes that move a record, or its template, while its properties are set.
+MOVES: dict[str, Callable[[FakeBackend], Any]] = {
+    "update_record": lambda o: writes.update_record(
+        o, TASK, 900001, {"project_id": 2, "props": WHO}
+    ),
+    "to none": lambda o: writes.update_record(o, TASK, 900001, {"props": WHO, "project_id": False}),
+    "same values for several": lambda o: writes.update_records(
+        o, TASK, [900001, 5], {"project_id": 2, "props": WHO}
+    ),
+    "each its own": lambda o: writes.update_records(
+        o,
+        TASK,
+        updates=[
+            {"id": 5, "values": {"name": "x"}},
+            {"id": 900001, "values": {"project_id": 2, "props": WHO}},
+        ],
+    ),
+    "nested": lambda o: writes.update_record(
+        o, PROJECT, 900001, {"seen_ids": [[1, 5, {"project_id": 2, "props": WHO}]]}
+    ),
+    "in two commands": lambda o: writes.update_record(
+        o, PROJECT, 900001, {"seen_ids": [[1, 5, {"project_id": 2}], [1, 5, {"props": WHO}]]}
+    ),
+    "added to a list": lambda o: writes.update_record(
+        o, PROJECT, 2, {"task_ids": [[4, 5], [1, 5, {"props": WHO}]]}
+    ),
+    "added to a list of unknown link": lambda o: writes.update_record(
+        o, PROJECT, 1, {"seen_ids": [[4, 5], [1, 5, {"props": WHO}]]}
+    ),
+    "added to two lists": lambda o: writes.update_records(
+        o, PROJECT, [1, 2], {"task_ids": [[4, 5], [1, 5, {"props": WHO}]]}
+    ),
+    "added to a new one": lambda o: writes.create_record(
+        o, PROJECT, {"task_ids": [[4, 5], [1, 5, {"props": WHO}]]}
+    ),
+    "to another template": lambda o: writes.update_record(
+        o, VARIANT, 5, {"product_tmpl_id": 2, "props": WHO}
+    ),
+    "with its template": lambda o: writes.update_record(
+        o, VARIANT, 5, {"project_id": 2, "props": WHO}
+    ),
+    "by its template": lambda o: writes.update_record(
+        o, TEMPLATE, 1, {"project_id": 2, "variant_ids": [[1, 5, {"props": WHO}]]}
+    ),
+    "by a variant": lambda o: writes.update_record(
+        o, TEMPLATE, 1, {"props": WHO, "variant_ids": [[1, 5, {"project_id": 2}]]}
+    ),
+    "by another variant": lambda o: writes.update_record(
+        o,
+        TEMPLATE,
+        1,
+        {"variant_ids": [[1, 5, {"project_id": 2}], [1, 900001, {"props": WHO}]]},
+    ),
+    "by a new variant of an unknown template": lambda o: writes.update_record(
+        o, VARIANT, 5, {"variant_ids": [[0, 0, {"project_id": 2}], [1, 900001, {"props": WHO}]]}
+    ),
+    "by a new variant": lambda o: writes.create_record(
+        o, VARIANT, {"product_tmpl_id": 1, "project_id": 2, "props": WHO}
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", MOVES)
+async def test_properties_are_not_set_while_their_definition_changes(
+    odoo: FakeBackend, name: str
+) -> None:
+    _with_templates(odoo, who=[3, "Known"])
+    with pytest.raises(OdooRefused, match=r"props: .* first, then set the properties"):
+        await MOVES[name](odoo)
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+async def test_a_parent_that_stays_the_same_can_be_passed_along(odoo: FakeBackend) -> None:
+    _with_templates(odoo, who=[3, "Known"])
+    values = {"project_id": 1, "props": WHO}
+    await writes.update_record(odoo, TASK, 900001, values)
+    await writes.update_records(odoo, TASK, [5, 900001], values)
+    await writes.update_record(odoo, PROJECT, 1, {"task_ids": [[4, 5], [1, 5, {"props": WHO}]]})
+    await writes.update_record(odoo, VARIANT, 5, {**values, "product_tmpl_id": 1})
+    await writes.create_record(odoo, VARIANT, {**values, "product_tmpl_id": 1})
+    # Moving another record is no concern of this one.
+    other = [[1, 5, {"project_id": 2}], [1, 900001, {"props": WHO}]]
+    await writes.update_record(odoo, PROJECT, 1, {"seen_ids": other})
+    # Nor is a link that defines nothing.
+    await writes.update_record(odoo, VARIANT, 5, {"other_id": 2, "props": WHO})
+    odoo.rows[TASK][5]["project_id"] = False
+    for none in (False, None):
+        await writes.update_record(odoo, TASK, 5, {"project_id": none, "props": WHO})
+    assert len(odoo.changes) == 9
+
+
+@pytest.mark.asyncio
+async def test_a_create_is_checked_against_the_definition_of_the_named_parent(
+    odoo: FakeBackend,
+) -> None:
+    _with_templates(odoo)
+    link = {"props": {"who": 3}}
+    await writes.create_record(odoo, TASK, {"project_id": 1, **link})
+    await writes.update_record(odoo, PROJECT, 1, {"task_ids": [[0, 0, link]]})
+    await writes.create_record(odoo, VARIANT, {"project_id": 1, **link})
+    assert len(odoo.changes) == 3
+    for model, record in ((TASK, {"project_id": 2, **link}), (TASK, link), (VARIANT, link)):
+        with pytest.raises(OdooAccessDenied, match="who would link to"):
+            await writes.create_record(odoo, model, record)
+    with pytest.raises(OdooAccessDenied, match="who would link to"):
+        await writes.update_record(odoo, PROJECT, 2, {"task_ids": [[0, 0, link]]})
+    # Known in project 1 only.
+    with pytest.raises(OdooRefused, match=r"'note'.* does not exist"):
+        await writes.create_record(odoo, TASK, {"project_id": 2, "props": {"note": "x"}})
+    with pytest.raises(OdooRefused, match=r"not found: project\.project .* \[77\]"):
+        await writes.create_record(odoo, TASK, {"project_id": 77, **link})
+    assert len(odoo.changes) == 3
 
 
 @pytest.mark.asyncio

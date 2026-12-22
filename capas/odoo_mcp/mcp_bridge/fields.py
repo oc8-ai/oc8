@@ -38,6 +38,7 @@ ATTRIBUTES = (
     "required",
     "readonly",
     "relation",
+    "relation_field",
     "related",
     "selection",
     "store",
@@ -176,24 +177,51 @@ _MAX_DEFINING_RECORDS = 500
 
 
 async def _fetch_property_definitions(backend: Backend, model: str, field: str) -> Definitions:
-    fields = await definitions(backend, model)
-    link = fields.get(str(fields[field].get("definition_record")), {})
-    owner, source = link.get("relation"), fields[field].get("definition_record_field")
-    if not isinstance(owner, str) or not isinstance(source, str):
+    source = _source(await definitions(backend, model), field)
+    if source is None:
         return {}
+    owner, column = source
     await backend.check_access(owner, "read")
     archived_too = {"context": {"active_test": False}}
     ids = await backend.call(
         owner,
         "search",
-        [[[source, "!=", False]]],
+        [[[column, "!=", False]]],
         {"limit": _MAX_DEFINING_RECORDS, **archived_too},
         write=False,
     )
-    rows = await backend.call(owner, "read", [ids, [source]], {}, write=False) if ids else []
+    rows = await backend.call(owner, "read", [ids, [column]], {}, write=False) if ids else []
+    return _merged(rows, column)
+
+
+async def definitions_of(
+    backend: Backend, model: str, field: str, owner_ids: Collection[int]
+) -> Definitions | None:
+    """Like `property_definitions`, but only what these records define, and as
+    it is now. None if `fields_get` does not tell where that is."""
+    source = _source(await definitions(backend, model), field)
+    if source is None:
+        return None
+    owner, column = source
+    await backend.check_access(owner, "read")
+    query = [list(owner_ids), [column]]
+    rows = rows_by_id(await backend.call(owner, "read", query, {}, write=False))
+    if missing := [i for i in owner_ids if i not in rows]:
+        raise OdooRefused(f"Record(s) not found: {owner} with ID(s) {missing}")
+    return _merged(rows.values(), column)
+
+
+def _source(fields: Definitions, field: str) -> tuple[str, str] | None:
+    """The model that defines the properties of `field`, and its field."""
+    link = fields.get(str(fields[field].get("definition_record")), {})
+    owner, column = link.get("relation"), fields[field].get("definition_record_field")
+    return (owner, column) if isinstance(owner, str) and isinstance(column, str) else None
+
+
+def _merged(rows: Iterable[Mapping[str, Any]], column: str) -> Definitions:
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
-        for item in row.get(source) or []:
+        for item in row.get(column) or []:
             if isinstance(item, dict) and isinstance(item.get("name"), str):
                 known = found.setdefault(item["name"], {"type": item.get("type"), "relations": []})
                 if is_link(item) and linked_model(item) not in known["relations"]:
