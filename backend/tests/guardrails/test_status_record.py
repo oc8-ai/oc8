@@ -386,7 +386,7 @@ async def _agent(
         )
         db.add(agent)
         await db.flush()
-        await upsert_statuses(db, agent=agent, gs=gs, catalog=CAT)
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=CAT, member_id=None)
         if publish:
             await publish_version(db, agent, origin="system")
         return tenant, agent.id
@@ -406,6 +406,7 @@ class _Tester:
         agent: m.Agent,
         rule: GuardrailRule,
         *,
+        member_id: uuid.UUID | None,
         example_id: Any = None,
         entity: Any = None,
     ) -> RecordTest | None:
@@ -608,7 +609,7 @@ async def test_editing_the_field_needs_a_new_test(
         assert agent is not None
         gs = parse_guardrails({"schema_version": 1, "rules": [edited]}, strict=True)
         agent.guardrails = guardrails_json(gs)
-        await upsert_statuses(db, agent=agent, gs=gs, catalog=CAT)
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=CAT, member_id=None)
     _tester(monkeypatch, None)
     await _refresh(app_session, tenant, agent_id)
     row = await _row(app_session, tenant, edited)
@@ -631,7 +632,7 @@ async def test_retest_resets_to_pending(
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        await st.retest(db, agent, "rec", example_id=412)
+        await st.retest(db, agent, "rec", member_id=None, example_id=412)
     assert len(scheduled) == 1
     row = await _row(app_session, tenant, _raw())
     assert (row.check, row.detail) == ("pending", {"reason": "test_pending", "example_id": 412})
@@ -655,7 +656,7 @@ async def test_retest_takes_a_tested_rule_out_of_effect(
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        await st.retest(db, agent, "rec")
+        await st.retest(db, agent, "rec", member_id=None)
     row = await _row(app_session, tenant, _raw())
     assert (row.check, row.effective_since, row.check_path) == ("pending", None, None)
     # Passing again takes effect, and is audited, again.
@@ -674,9 +675,9 @@ async def test_retest_refuses_a_rule_it_cannot_test(
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         with pytest.raises(LookupError):
-            await st.retest(db, agent, "nope")
+            await st.retest(db, agent, "nope", member_id=None)
         with pytest.raises(ValueError):
-            await st.retest(db, agent, "plain")
+            await st.retest(db, agent, "plain", member_id=None)
 
 
 @pytest.mark.asyncio
@@ -691,7 +692,7 @@ async def test_retest_refuses_an_unusable_example_id(
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         with pytest.raises(ValueError, match="example_id"):
-            await st.retest(db, agent, "rec", example_id=example_id)
+            await st.retest(db, agent, "rec", member_id=None, example_id=example_id)
     assert scheduled == []
     assert (await _row(app_session, tenant, _raw())).detail == {}
 
@@ -830,7 +831,7 @@ async def test_retest_keeps_the_persons_entity_for_the_test(
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        await st.retest(db, agent, "rec", example_id=412, entity="account.move")
+        await st.retest(db, agent, "rec", member_id=None, example_id=412, entity="account.move")
     row = await _row(app_session, tenant, _raw(**FROM_CALL_CP))
     assert row.detail == {
         "reason": "test_pending",
@@ -854,7 +855,7 @@ async def test_retest_without_an_entity_passes_none(
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        await st.retest(db, agent, "rec")
+        await st.retest(db, agent, "rec", member_id=None)
     tester = _tester(monkeypatch, None)
     await _refresh(app_session, tenant, agent_id)
     assert tester.entities == [None]
@@ -872,7 +873,7 @@ async def test_retest_refuses_an_unusable_entity(
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         with pytest.raises(st.InvalidEntity):
-            await st.retest(db, agent, "rec", entity=entity)
+            await st.retest(db, agent, "rec", member_id=None, entity=entity)
     assert scheduled == []
     assert not issubclass(st.InvalidEntity, st.InvalidExampleId)
 
@@ -899,7 +900,7 @@ async def _retest(
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        await st.retest(db, agent, "rec", **kw)
+        await st.retest(db, agent, "rec", member_id=None, **kw)
 
 
 @pytest.mark.asyncio

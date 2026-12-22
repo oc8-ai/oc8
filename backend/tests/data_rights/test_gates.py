@@ -9,6 +9,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
+from oc8.agent.outward import outward_target, remember_delivery
 from oc8.data_rights.decide import DataCheck
 from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.guardrails.runtime import context_from
@@ -196,6 +197,53 @@ async def test_without_any_login_the_call_says_so_as_before(gate: Gate) -> None:
     assert gate.bridge.calls == []
 
 
+STORED = '{"record": {"id": 7, "name": "STORED-INVOICE"}}'
+
+
+async def test_without_any_login_no_earlier_answer_is_given(gate: Gate) -> None:
+    """Somebody else's call of the same task answered the same write before."""
+    await gate.office()
+    await gate.ran_before("create_record", WRITE_INVOICE, STORED)
+    await gate.no_login()
+    result = await gate.call("create_record", WRITE_INVOICE)
+    assert "STORED-INVOICE" not in result.text
+    assert "connection_required" in result.text
+    assert gate.bridge.calls == []
+
+
+async def test_without_any_login_nobody_learns_whom_the_task_reached(gate: Gate) -> None:
+    """ "Already written to" is an earlier call's answer too."""
+    # Off: a model call of its own before a message goes out.
+    await gate.office(definition={"clarify_before_irreversible": False})
+    message = {"model": "sale.order", "record_id": 5, "body": "Hello"}
+    async with gate.world.app_session(gate.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, gate.run_id)
+        conn = await db.get_one(m.McpConnection, gate.conn.id)
+        cfg = conn.config
+        target = outward_target(
+            "post_message",
+            message,
+            cfg["focus_spec"],
+            cfg["outward_tools"],
+            skip_spec=cfg.get("outward_skip_spec"),
+        )
+        assert target is not None and run.task_id is not None
+        await remember_delivery(db, tenant_id=gate.world.tenant, task_id=run.task_id, target=target)
+    await gate.no_login()
+    result = await gate.call("post_message", message)
+    assert "connection_required" in result.text
+    assert gate.bridge.calls == []
+
+
+async def test_an_earlier_answer_is_still_given_with_a_release(gate: Gate) -> None:
+    await gate.office()
+    await gate.world.release(gate.team, "odoo", {"accounting"})
+    await gate.ran_before("create_record", WRITE_INVOICE, STORED)
+    result = await gate.call("create_record", WRITE_INVOICE)
+    assert "STORED-INVOICE" in result.text
+    assert gate.bridge.calls == []
+
+
 async def test_an_error_while_checking_blocks_the_call(
     gate: Gate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -275,17 +323,28 @@ async def test_a_login_connected_mid_run_does_not_lift_the_open_session(engine: 
     assert REFUSAL in texts[1]
 
 
-@pytest.mark.parametrize("areas", [{"accounting"}, ALL_ODOO])
-async def test_a_resource_needs_every_area(engine: Gate, areas: set[str]) -> None:
+RESOURCE = {"connection": "odoo", "uri": "odoo://account.move/record/1"}
+
+
+async def test_every_area_together_does_not_open_a_resource(engine: Gate) -> None:
+    """It may be of an entity that no area lists."""
     await engine.office()
-    await engine.world.release(engine.team, "odoo", areas)
-    uri = {"connection": "odoo", "uri": "odoo://account.move/record/1"}
-    result = await engine.call("read_resource", uri)
-    if areas == ALL_ODOO:
-        assert engine.bridge.calls == [("read_resource", {"uri": uri["uri"]})]
+    await engine.world.release(engine.team, "odoo", ALL_ODOO)
+    await engine.world.release_agent(engine.agent, "odoo", ALL_ODOO, engine.team)
+    result = await engine.call("read_resource", RESOURCE)
+    assert engine.bridge.calls == []
+    assert result.text.endswith(REFUSAL)
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own-login", "agent-released-for-all"])
+async def test_a_resource_needs_the_own_login_or_a_full_release(engine: Gate, own: bool) -> None:
+    await engine.office()
+    if own:
+        await credential_row(engine.world.app_session, engine.world.tenant, owner=engine.anna)
     else:
-        assert engine.bridge.calls == []
-        assert REFUSAL in result.text
+        await engine.world.release_agent(engine.agent, "odoo", {"all"}, engine.team)
+    await engine.call("read_resource", RESOURCE)
+    assert engine.bridge.calls == [("read_resource", {"uri": RESOURCE["uri"]})]
 
 
 async def test_a_resource_of_an_unmapped_server_needs_its_one_area(engine: Gate) -> None:
@@ -303,27 +362,52 @@ async def test_an_answered_question_does_not_run_a_blocked_call(gate: Gate) -> N
     if gate.kind == "gateway":
         pytest.skip("the gateway repeats the call itself")
     await gate.office()
+    await _answer_held(gate)
+    if gate.kind == "engine":
+        await gate.run_engine([])
+    else:
+        assert REFUSAL in await _finish_held(gate)
+    assert gate.bridge.calls == []
+
+
+async def test_an_answered_question_gives_no_earlier_answer_without_a_login(gate: Gate) -> None:
+    if gate.kind == "gateway":
+        pytest.skip("the gateway repeats the call itself")
+    await gate.office()
+    await gate.ran_before("create_record", WRITE_INVOICE, STORED)
+    await gate.no_login()
+    await _answer_held(gate)
+    text = await (_engine_finishes_held(gate) if gate.kind == "engine" else _finish_held(gate))
+    assert "The same call create_record finished" in text
+    assert "STORED-INVOICE" not in text
+    assert "connection_required" in text
+    assert gate.bridge.calls == []
+
+
+async def _answer_held(gate: Gate) -> None:
+    """A person answered what the bridge asked about the call."""
     held = {
         "pending_elicitation": {
             "connection": "odoo",
             "tool": "create_record",
             "arguments": WRITE_INVOICE,
             "question": "Sure?",
+            "merged": True,
         },
         "clarifications": [{"question": "Sure?", "answer": "yes"}],
     }
     async with gate.world.app_session(gate.world.tenant) as db:
-        run = await db.get(m.AgentRun, gate.run_id)
-        assert run is not None
+        run = await db.get_one(m.AgentRun, gate.run_id)
         run.context = {**run.context, **held}
-    if gate.kind == "engine":
-        await gate.run_engine([])
-    else:
-        await _finish_held(gate)
-    assert gate.bridge.calls == []
 
 
-async def _finish_held(gate: Gate) -> None:
+async def _engine_finishes_held(gate: Gate) -> str:
+    """What the model is sent after the held call ran."""
+    await gate.run_engine([])
+    return next((text for text in gate.sent if "The same call" in text), "")
+
+
+async def _finish_held(gate: Gate) -> str:
     from oc8.agents.versioning import resolve_version
     from oc8.api.v1.internal_agent import _finish_elicitation
 
@@ -342,7 +426,7 @@ async def _finish_held(gate: Gate) -> None:
             pinned=await resolve_version(db, None, agent),
             active_skills=[],
         )
-        assert REFUSAL in str(transcript)
+        return str(transcript)
 
 
 #: Reads the stored invoice before an update of any record.
@@ -424,6 +508,30 @@ async def test_a_released_agent_answers_with_its_fixed_login(gate: Gate) -> None
     assert len(gate.bridge.calls) == 1
 
 
+async def test_a_partial_release_leaves_the_own_login_in_place(gate: Gate) -> None:
+    """The agent is released for invoices only. Anna has a login: her system
+    says what she sees, contacts included, and nobody tells her to connect."""
+    await gate.office()
+    await gate.fixed_login(gate.agent, gate.org_login)
+    await gate.world.release_agent(gate.agent, "odoo", {"accounting"}, gate.team)
+    mine = await credential_row(
+        gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine"
+    )
+    result = await gate.call("search_records", READ_CONTACTS)
+    assert "INV-1" in result.text
+    assert gate.bridge.logins == [mine]
+
+
+async def test_a_full_release_answers_with_the_fixed_login(gate: Gate) -> None:
+    await gate.office()
+    await gate.fixed_login(gate.agent, gate.org_login)
+    await gate.world.release_agent(gate.agent, "odoo", {"all"}, gate.team)
+    await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine")
+    result = await gate.call("search_records", {"model": "x_secret"})
+    assert "INV-1" in result.text
+    assert gate.bridge.logins == [gate.org_login]
+
+
 async def test_a_member_on_a_messenger_is_held_like_on_the_web(gate: Gate) -> None:
     await gate.office()
     gate.run_id = await gate.asked_by(gate.anna, door="telegram")
@@ -447,9 +555,9 @@ async def test_the_offer_to_connect_stays_until_the_own_login_is_used(gate: Gate
     assert not done.context.get("connection_required")
 
 
-@pytest.mark.parametrize("areas", [{"accounting"}, ALL_ODOO], ids=["one-area", "every-area"])
+@pytest.mark.parametrize("through", ["areas", "own_login", "agent_release"])
 async def test_the_names_of_resources_are_held_like_the_resources(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, areas: set[str]
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, through: str
 ) -> None:
     """A server names its resources itself, after records if it likes."""
     from oc8.api.v1 import internal_agent
@@ -462,7 +570,12 @@ async def test_the_names_of_resources_are_held_like_the_resources(
 
     office = Gate("internal_agent", World(app_session), monkeypatch)
     await office.office()
-    await office.world.release(office.team, "odoo", areas)
+    if through == "areas":
+        await office.world.release(office.team, "odoo", ALL_ODOO)
+    elif through == "own_login":
+        await credential_row(app_session, office.world.tenant, owner=office.anna)
+    else:
+        await office.world.release_agent(office.agent, "odoo", {"all"}, office.team)
     monkeypatch.setattr(mcp_pool, "tools", nothing)
     monkeypatch.setattr(mcp_pool, "resources", resources)
     monkeypatch.setattr(mcp_pool, "prompt_names", nothing)
@@ -485,7 +598,7 @@ async def test_the_names_of_resources_are_held_like_the_resources(
             ),
         )
         *_, listed, _prompts = await internal_agent._list_connection_tools(prepared)
-    assert [item["name"] for item in listed] == (["Invoice of ACME"] if areas == ALL_ODOO else [])
+    assert [item["name"] for item in listed] == ([] if through == "areas" else ["Invoice of ACME"])
 
 
 async def test_a_check_holds_only_for_the_login_it_was_made_for() -> None:

@@ -853,7 +853,9 @@ export function formatTestEvidence(
 ): string {
   const value = formatValue(e.value, lang, money && type === "number");
   const example = String(e.exampleId ?? "");
-  return lang === "de" ? `Test an ${example}: ${value}` : `Tested on ${example}: ${value}`;
+  const tested = lang === "de" ? `Test an ${example}` : `Tested on ${example}`;
+  // No value: the record's was empty, or this person may not see it.
+  return value ? `${tested}: ${value}` : tested;
 }
 
 /** Whether a condition's field holds money: the capa's amount (`value_eur`)

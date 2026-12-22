@@ -1832,7 +1832,8 @@ async def _finish_elicitation(
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             tc=held_tc,
-            writes=held_writes,
+            # Without a login nothing was judged: no earlier answer either.
+            writes=held_writes and not held_check.no_login,
             idempotent=held_idempotent,
         )
         held_hold = (
@@ -5113,8 +5114,11 @@ async def _dispatch_one_tool(
     kept_files: list[KeptFile] = []
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
+    # Without a login nothing was judged: the call goes on to fail for want of
+    # one, never to an earlier call's answer.
+    may_answer = not data_check.no_login
     access_identity = record_identity(tc.name, tc.arguments, focus_spec)
-    identity = access_identity if writes else None
+    identity = access_identity if writes and may_answer else None
     record_label = describe_focus(tc.name, tc.arguments, focus_spec) or (
         f"{access_identity[0]} {access_identity[1]}" if access_identity is not None else ""
     )
@@ -5314,7 +5318,7 @@ async def _dispatch_one_tool(
             skip_spec=cfg.get("outward_skip_spec") if isinstance(cfg, dict) else None,
             # A person approved this very call: their decision, not a repeat
             # to refuse (E2E N1).
-            approved=approved_call,
+            approved=approved_call or not may_answer,
         )
     ).refusal is not None:
         # Checked before the call, not after: the point is that the recipient is
@@ -5340,7 +5344,7 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=tc,
-                    writes=writes,
+                    writes=writes and may_answer,
                     idempotent=idempotent,
                 )
             )

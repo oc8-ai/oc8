@@ -27,6 +27,12 @@ Safety properties, the same as the lookup before a call
   is never called. `setup_read_resource` reads an MCP resource (read-only
   by protocol) of a connection assigned to the agent with the right to
   read.
+- **Its asker's data rights.** The read uses the organisation's login, so
+  what it tells -- a value, or whether a record matches -- is held to the
+  signed-in person who asks for it (`member_id`), by the decision a run's
+  call gets (`data_rights.decide`), the agent's review period included.
+  Nobody known is refused (`NO_DATA_ACCESS`). Field names are for every
+  editor: `field_names_only`, and a schema resource.
 - **Strict limit.** `SETUP_TIMEOUT_S` per read (10 s: a setup read may
   have to open the bridge session and pay its handshake); on the deadline
   the read is cancelled and not awaited (`lookup.within_deadline`).
@@ -49,6 +55,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
@@ -83,9 +90,13 @@ class SetupReadFailed(SetupReadError):
 PERSONAL_LOGIN: Final = "personal_login"
 
 
+#: `SetupReadRefused.reason`: the person who asks may not see the data.
+NO_DATA_ACCESS: Final = "no_data_access"
+
+
 class SetupReadRefused(SetupReadError):
-    """The agent may not make this read on its own. `reason`: `not_allowed`
-    (the agent's rules or rights), or `PERSONAL_LOGIN`."""
+    """The read may not be made. `reason`: `not_allowed` (the agent's rules
+    or rights), `PERSONAL_LOGIN` or `NO_DATA_ACCESS`."""
 
     def __init__(self, what: str, *, reason: str = "not_allowed") -> None:
         super().__init__(what)
@@ -241,17 +252,71 @@ async def _bounded[T](aw: Awaitable[T], *, what: str, conn: m.McpConnection) -> 
         raise SetupReadFailed("error") from None
 
 
+async def _may_see(
+    db: AsyncSession,
+    agent: m.Agent,
+    conn: m.McpConnection,
+    *,
+    member_id: uuid.UUID | None,
+    tool: str,
+    arguments: Mapping[str, Any],
+    field_names_only: bool = False,
+) -> bool:
+    from oc8.data_rights.asker import Asker
+    from oc8.data_rights.decide import decide_data
+    from oc8.data_rights.releases import live_member
+
+    if member_id is None or await live_member(db, member_id) is None:
+        return False
+    if field_names_only:
+        return True
+    verdict = await decide_data(
+        db,
+        asker=Asker("person", member_id),
+        agent=agent,
+        conn=conn,
+        tool=tool,
+        arguments=arguments,
+        # The read never uses the person's own login.
+        own_account=False,
+    )
+    return verdict.allowed
+
+
+async def may_see_read(
+    db: AsyncSession,
+    agent: m.Agent,
+    *,
+    member_id: uuid.UUID | None,
+    connection: str,
+    tool: str,
+    arguments: Mapping[str, Any],
+) -> bool:
+    """Whether the person may see what an earlier `setup_read` told: a value
+    kept from it is not shown to every editor. False when in doubt."""
+    try:
+        conn = await _connection(db, agent, connection, await _contexts(db, agent))
+        return await _may_see(db, agent, conn, member_id=member_id, tool=tool, arguments=arguments)
+    except Exception as exc:
+        logger.warning("whether a read may be seen could not be told: %s", type(exc).__name__)
+        return False
+
+
 async def setup_read(
     db: AsyncSession,
     agent: m.Agent,
     *,
+    member_id: uuid.UUID | None,
     connection: str,
     tool: str,
     arguments: dict[str, Any],
+    field_names_only: bool = False,
 ) -> str:
     """The text output of read tool `tool` of the agent's `connection`
-    called with `arguments`; see the module docstring. Raises
-    `SetupReadRefused` or `SetupReadFailed`."""
+    called with `arguments` for the signed-in person `member_id`; see the
+    module docstring. `field_names_only`: the caller gives nothing but field
+    names on, so no data right is needed. Raises `SetupReadRefused` or
+    `SetupReadFailed`."""
     if agent.is_tenant_assistant:
         raise SetupReadRefused(tool)
 
@@ -279,6 +344,15 @@ async def setup_read(
         # Without a listing first: a read the gate refuses anyway resolves
         # no account (annotations only ever refuse more).
         permitted = _permitted(None)
+        may_see = permitted and await _may_see(
+            db,
+            agent,
+            conn,
+            member_id=member_id,
+            tool=tool,
+            arguments=arguments,
+            field_names_only=field_names_only,
+        )
     except SetupReadError:
         raise
     except Exception as exc:
@@ -291,6 +365,8 @@ async def setup_read(
         raise SetupReadFailed("error") from None
     if not permitted:
         raise SetupReadRefused(tool)
+    if not may_see:
+        raise SetupReadRefused(tool, reason=NO_DATA_ACCESS)
     try:
         pool = await _pool_launch(db, agent, conn)
     except SetupReadError:
@@ -343,7 +419,8 @@ async def setup_read_resource(
 ) -> str:
     """The body of MCP resource `uri` of the agent's `connection`, through
     the same connection, environment and timeout as `setup_read`. Refused
-    unless the connection is assigned to the agent with the right to read."""
+    unless the connection is assigned to the agent with the right to read.
+    For a resource that describes fields only: no data right is asked for."""
     if agent.is_tenant_assistant:
         raise SetupReadRefused(uri)
     try:

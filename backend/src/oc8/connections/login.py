@@ -2,9 +2,10 @@
 (unified connections design, "Resolver order").
 
 1. The own login of the person asking (`asker_with_own_login`), if they have
-   one: the source system then decides what they see. An agent released to
-   answer them keeps its explicit choice (step 2) first. Work nobody asked
-   for skips this.
+   one: the source system then decides what they see. Only an agent released
+   to answer them about everything in the system keeps its explicit choice
+   (step 2) first; one released for some areas would refuse the rest to
+   somebody whose login may read it. Work nobody asked for skips this.
 2. The agent's explicit choice (`AgentToolAccess`: a fixed login, or "the
    person's own"). A row pinned to a login (`McpConnection.credential_id`) is
    such a choice too, until it is consolidated.
@@ -268,10 +269,11 @@ async def _user_mode(
 async def _released_to(
     db: AsyncSession, agent: m.Agent, conn: m.McpConnection, member_id: uuid.UUID
 ) -> bool:
-    """Whether the agent is released to answer a team of the member about this
-    system, so it answers them with the login it was given."""
+    """Whether the agent is released to answer a team of the member about
+    everything in this system, so it answers them with the login it was given."""
     # Deferred: the releases read the department and edition packages.
     from oc8.data_rights.releases import (
+        ALL_AREAS,
         areas_through_agent,
         live_member,
         shares_name,
@@ -282,14 +284,13 @@ async def _released_to(
     departments = await team_departments(db, member) if member is not None else frozenset()
     return (
         bool(departments)
-        and bool(
-            await areas_through_agent(
-                db,
-                tenant_id=agent.tenant_id,
-                agent_id=agent.id,
-                department_ids=departments,
-                tool_key=conn.name,
-            )
+        and ALL_AREAS
+        in await areas_through_agent(
+            db,
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            department_ids=departments,
+            tool_key=conn.name,
         )
         and not await shares_name(db, conn)
     )

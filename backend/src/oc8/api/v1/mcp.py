@@ -21,6 +21,7 @@ from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import INTEGRATION, MANAGE, PLUGIN, VIEW, perm
+from oc8.authz.scope import scope_for_principal
 from oc8.capas.discovery import find_plugin
 from oc8.capas.guardrails import GuardrailLibrary
 from oc8.capas.i18n import translations_for
@@ -42,7 +43,7 @@ from oc8.credentials.service import (
     missing_required,
     test_credential,
 )
-from oc8.data_rights.releases import lock_systems
+from oc8.data_rights.releases import ALL_AREAS, lock_systems, released_areas, shares_name
 from oc8.data_rights.systems import (
     claim_name,
     same_target,
@@ -770,6 +771,21 @@ async def _with_test_login(
     return with_login(dict(conn.config or {}), cred, cred_type, integration.credential_env_fields)
 
 
+async def _may_see_everything(
+    db: DbSession, principal: CurrentPrincipal, conn: m.McpConnection
+) -> bool:
+    """Whether every area of the connection's system is released to the
+    caller; not for a token no member stands behind."""
+    if principal.kind != "operator":
+        return False
+    member, _scope = await scope_for_principal(db, principal)
+    return (
+        member is not None
+        and ALL_AREAS in await released_areas(db, member_id=member.id, tool_key=conn.name)
+        and not await shares_name(db, conn)
+    )
+
+
 @router.post(
     "/mcp/connections/{conn_id}/test-call",
     response_model=HttpTestCallResultDTO,
@@ -786,7 +802,9 @@ async def run_test_call(
     the login's secrets removed, and a failure names its class: the login was
     refused (auth), no token could be fetched (token), the address is not
     allowed (blocked), nothing answered (unreachable), or the API answered
-    with an error (http). plugin:manage, like editing the tools."""
+    with an error (http). plugin:manage, like editing the tools. What the API
+    wrote is shown only to somebody who may see everything of the system:
+    setting it up needs to know that it works, not what is in it."""
     conn = await db.get(m.McpConnection, conn_id)
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
@@ -798,6 +816,7 @@ async def run_test_call(
     http_tools = [t for t in cfg.get("http_tools", []) if isinstance(t, dict) and t.get("name")]
     if body.tool not in {str(t["name"]) for t in http_tools}:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "tool not found")
+    may_see = await _may_see_everything(db, principal, conn)
     env = await _connection_env(db, conn)
     try:
         session = HttpToolSession(
@@ -817,6 +836,9 @@ async def run_test_call(
             outcome = await session.try_call(body.tool, body.arguments)
     except RuntimeError as exc:  # a missing path parameter: the caller's arguments
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    if outcome.answered and not may_see:
+        outcome = dataclasses.replace(outcome, excerpt="", truncated=False)
+        return HttpTestCallResultDTO(**dataclasses.asdict(outcome), content_withheld=True)
     return HttpTestCallResultDTO(**dataclasses.asdict(outcome))
 
 

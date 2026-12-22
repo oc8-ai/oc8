@@ -312,7 +312,13 @@ class CallOutcome:
     excerpt: str
     truncated: bool
     error_class: ErrorClass | None
+    #: oc8's own words: it is shown to people who may not see the excerpt.
     message: str
+
+    @property
+    def answered(self) -> bool:
+        """The API itself answered the call, not only its token service."""
+        return self.status is not None and self.error_class != "token"
 
 
 def secret_parts(values: Iterable[str]) -> list[str]:
@@ -399,8 +405,9 @@ def _decoder(content_encoding: str) -> BoundedDecoder:
     try:
         return content_decoder(content_encoding)
     except UnsupportedContentEncoding:
+        # Not named: it is text the API wrote (see `CallOutcome.message`).
         raise HttpToolError(
-            "http", f"The API answered with an unsupported content encoding ({content_encoding})."
+            "http", "The API answered with an unsupported content encoding."
         ) from None
 
 

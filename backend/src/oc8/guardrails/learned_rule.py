@@ -888,7 +888,7 @@ async def accept_suggestion(
     clean = not (await draft_status(db, agent)).dirty
     agent.guardrails = guardrails_json(after)
     catalog = await action_catalog(db, tenant_id=tenant_id, connections=[key.connection])
-    await upsert_statuses(db, agent=agent, gs=after, catalog=catalog)
+    await upsert_statuses(db, agent=agent, gs=after, catalog=catalog, member_id=member_id)
     now = dt.datetime.now(dt.UTC)
     resource: dict[str, Any] = {
         "agent_id": str(agent_id),

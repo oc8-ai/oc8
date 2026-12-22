@@ -5,6 +5,7 @@ strict timeout, and every failure one exception."""
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -24,6 +25,7 @@ from oc8.guardrails.setup_read import (
     setup_read_resource,
 )
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import release_agent
 
 pytestmark = pytest.mark.asyncio
 
@@ -92,6 +94,32 @@ async def _agent(
     return agent, shared, login
 
 
+async def _reader(db: Any, agent: m.Agent) -> uuid.UUID:
+    """A person whose team the agent may tell everything in its Odoo: what is
+    tested here is what the agent may read. (`tests/data_rights/
+    test_setup_reads.py` has the person's side.)"""
+    team = m.Department(tenant_id=agent.tenant_id, name="Setup", frame={})
+    member = m.OrgMember(tenant_id=agent.tenant_id, subject="setup", subject_uuid=uuid.uuid4())
+    db.add_all([team, member])
+    await db.flush()
+    db.add(
+        m.OrgMemberDepartment(
+            tenant_id=agent.tenant_id,
+            member_id=member.id,
+            department_id=team.id,
+            seat_role="dept_viewer",
+        )
+    )
+    await release_agent(db, agent, team.id, "odoo", "all")
+    return member.id
+
+
+def _in_review(agent: m.Agent) -> None:
+    """Two hand-added servers named "odoo": no release applies to either, so
+    the agent reads them only while its data rights are under review."""
+    agent.data_rights_review_until = dt.datetime.now(dt.UTC) + dt.timedelta(days=1)
+
+
 class _Pool:
     def __init__(self, answer: str = '{"record": {"id": 7}}', delay: float = 0.0) -> None:
         self.answer = answer
@@ -125,7 +153,14 @@ async def test_setup_read_refuses_a_write_tool(app_session: AppSessionFactory, p
     async with app_session(tenant) as db:
         agent, _shared, _login = await _agent(db, tenant)
         with pytest.raises(SetupReadRefused):
-            await setup_read(db, agent, connection="odoo", tool="update_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="odoo",
+                tool="update_record",
+                arguments=ARGS,
+            )
     assert pool.calls == []
 
 
@@ -142,7 +177,14 @@ async def test_setup_read_refuses_a_read_the_agent_may_not_make_on_its_own(
     async with app_session(tenant) as db:
         agent, _shared, _login = await _agent(db, tenant, rules=[never])
         with pytest.raises(SetupReadRefused):
-            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="odoo",
+                tool="get_record",
+                arguments=ARGS,
+            )
     assert pool.calls == []
 
 
@@ -152,7 +194,14 @@ async def test_setup_read_uses_the_departments_connection(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, shared, _login = await _agent(db, tenant)
-        out = await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+        out = await setup_read(
+            db,
+            agent,
+            member_id=await _reader(db, agent),
+            connection="odoo",
+            tool="get_record",
+            arguments=ARGS,
+        )
     assert out == '{"record": {"id": 7}}'
     [(connection_id, kwargs)] = pool.calls
     assert connection_id == shared.id
@@ -174,7 +223,15 @@ async def test_setup_read_uses_the_agents_pinned_login(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, _shared, login = await _agent(db, tenant, pinned=True)
-        await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+        _in_review(agent)
+        await setup_read(
+            db,
+            agent,
+            member_id=await _reader(db, agent),
+            connection="odoo",
+            tool="get_record",
+            arguments=ARGS,
+        )
     assert login is not None
     [(connection_id, kwargs)] = pool.calls
     assert connection_id == login.id
@@ -189,7 +246,15 @@ async def test_setup_read_uses_the_departments_default_login(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, _shared, login = await _agent(db, tenant, dept_default=True)
-        await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+        _in_review(agent)
+        await setup_read(
+            db,
+            agent,
+            member_id=await _reader(db, agent),
+            connection="odoo",
+            tool="get_record",
+            arguments=ARGS,
+        )
     assert login is not None
     [(connection_id, kwargs)] = pool.calls
     assert connection_id == login.id
@@ -207,7 +272,14 @@ async def test_setup_read_fails_for_a_connection_the_agent_does_not_reach(
     async with app_session(tenant) as db:
         agent, _shared, _login = await _agent(db, tenant)
         with pytest.raises(SetupReadFailed):
-            await setup_read(db, agent, connection="email", tool="get_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="email",
+                tool="get_record",
+                arguments=ARGS,
+            )
     assert pool.calls == []
 
 
@@ -222,7 +294,14 @@ async def test_setup_read_fails_when_the_run_would_fail(
         agent.narrowing = {"tools": {"odoo": {**RW, "connection_id": str(uuid.uuid4())}}}
         await db.flush()
         with pytest.raises(SetupReadFailed):
-            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="odoo",
+                tool="get_record",
+                arguments=ARGS,
+            )
     assert pool.calls == []
 
 
@@ -235,7 +314,14 @@ async def test_setup_read_times_out(
     async with app_session(tenant) as db:
         agent, _shared, _login = await _agent(db, tenant)
         with pytest.raises(SetupReadFailed):
-            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="odoo",
+                tool="get_record",
+                arguments=ARGS,
+            )
 
 
 async def test_setup_read_turns_a_bridge_error_into_a_failure(
@@ -249,7 +335,14 @@ async def test_setup_read_turns_a_bridge_error_into_a_failure(
     async with app_session(tenant) as db:
         agent, _shared, _login = await _agent(db, tenant)
         with pytest.raises(SetupReadFailed) as caught:
-            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="odoo",
+                tool="get_record",
+                arguments=ARGS,
+            )
     assert "secret detail" not in str(caught.value)
 
 
@@ -377,7 +470,14 @@ async def _read(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uui
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        return await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+        return await setup_read(
+            db,
+            agent,
+            member_id=await _reader(db, agent),
+            connection="odoo",
+            tool="get_record",
+            arguments=ARGS,
+        )
 
 
 @pytest.mark.usefixtures("login_settings")
@@ -490,7 +590,14 @@ async def test_another_identitys_destructive_hint_refuses_a_setup_read(
         anna = SessionIdentity(uuid.uuid4(), agent.department_id, "modify")
         await _warm_listing(shared, anna, "destructive")
         with pytest.raises(SetupReadRefused):
-            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="odoo",
+                tool="get_record",
+                arguments=ARGS,
+            )
     assert pool.calls == []
 
 
@@ -511,7 +618,14 @@ async def test_another_identitys_listing_never_allows_a_setup_read_or_is_returne
         assert mcp_pool.warm_tools(shared.id, identity=own) is None
         await _warm_listing(shared, own, "destructive")
         with pytest.raises(SetupReadRefused):
-            await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+            await setup_read(
+                db,
+                agent,
+                member_id=await _reader(db, agent),
+                connection="odoo",
+                tool="get_record",
+                arguments=ARGS,
+            )
         assert sr._annotations(shared, "get_record", own) == {"destructiveHint": True}
     assert pool.calls == []
 
@@ -523,5 +637,12 @@ async def test_a_setup_read_runs_when_no_listing_hints_it_unsafe(
     async with app_session(tenant) as db:
         agent, shared, _login = await _agent(db, tenant)
         await _warm_listing(shared, SessionIdentity(uuid.uuid4(), uuid.uuid4(), "read"), "")
-        out = await setup_read(db, agent, connection="odoo", tool="get_record", arguments=ARGS)
+        out = await setup_read(
+            db,
+            agent,
+            member_id=await _reader(db, agent),
+            connection="odoo",
+            tool="get_record",
+            arguments=ARGS,
+        )
     assert out == '{"record": {"id": 7}}'

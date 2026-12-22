@@ -314,6 +314,21 @@ async def test_a_released_agent_keeps_its_fixed_login(app_session: AppSessionFac
     assert (await _access(app_session, agent, conn, run)).credential.id == chosen  # type: ignore[union-attr]
 
 
+async def test_a_partly_released_agent_leaves_the_own_login_first(
+    app_session: AppSessionFactory,
+) -> None:
+    """Released for one area only, its login is for those who have none."""
+    agent, anna, conn, run = await _world(app_session, context=LIVE_CHAT, source="chat")
+    chosen = await _fixed(app_session, agent)
+    await _may_run(app_session, agent, anna)  # takes a seat in the released team
+    async with app_session(agent.tenant_id) as db:
+        await release_agent(db, agent, agent.department_id, KEY, "sales")
+    assert (await _access(app_session, agent, conn, run)).credential.id == chosen  # type: ignore[union-attr]
+    own = await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    access = await _access(app_session, agent, conn, run)
+    assert (access.credential.id, access.on_behalf_of) == (own, anna)  # type: ignore[union-attr]
+
+
 async def test_a_telegram_turn_uses_the_members_own_login(app_session: AppSessionFactory) -> None:
     agent, anna, conn, run = await _world(app_session, context=TELEGRAM_CHAT, source="chat")
     await _fixed(app_session, agent)

@@ -895,10 +895,12 @@ async def add_hired_agent(
     *,
     gated: bool,
     copy_from: GuardrailSet | None = None,
+    hired_by: uuid.UUID | None = None,
 ) -> int:
     """Add a just-built hired agent: its rules before its v1 (its department's
     and its narrowing's, `start_template_rules`; for a copy of an agent also
-    the source's published rules `copy_from`, `copy_rules`), its hire request
+    the source's published rules `copy_from`, `copy_rules`, tested for the
+    member `hired_by`), its hire request
     when the hire gate holds it, and its own fresh, empty memory store.
     Returns how many of `copy_from`'s rules were left out (0 for a template
     hire)."""
@@ -908,7 +910,7 @@ async def add_hired_agent(
     if copy_from is None:
         await start_template_rules(db, agent, dept)
     else:
-        dropped = await copy_rules(db, agent, dept, source_rules=copy_from)
+        dropped = await copy_rules(db, agent, dept, source_rules=copy_from, member_id=hired_by)
     if gated:
         await create_hire_request(db, agent=agent)
     db.add(MemoryStore(tenant_id=agent.tenant_id, tier="agent", owner_id=agent.id))

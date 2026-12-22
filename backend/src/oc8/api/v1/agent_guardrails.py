@@ -65,7 +65,9 @@ capped at 64 characters, outcome).
 They answer 404 for
 an agent the caller cannot edit; 422 `read_not_allowed` for a read the
 agent may not make on its own (`SetupReadRefused`; 422 `personal_login`
-when the agent acts with each person's own login), 502 `read_failed` when
+when the agent acts with each person's own login, 422 `no_data_access` when
+the caller may not see the record; `record-sample` then still answers with
+the field names, without their types), 502 `read_failed` when
 the system did not answer, 422 `record_unusable` (`reason`) when it did not
 answer with that record (`record-value` as `record-sample`), 422
 `invalid_example_id` for a retest example that is neither an integer nor
@@ -146,6 +148,7 @@ from oc8.guardrails.record_source import (
     base_check_path,
     field_options_read,
     fixed_entity,
+    may_see_evidence,
     record_value,
     sample_fields,
 )
@@ -159,8 +162,14 @@ from oc8.guardrails.setup_audit import (
     read_resource,
     take_setup_read,
 )
-from oc8.guardrails.setup_read import PERSONAL_LOGIN, SetupReadFailed, SetupReadRefused
+from oc8.guardrails.setup_read import (
+    NO_DATA_ACCESS,
+    PERSONAL_LOGIN,
+    SetupReadFailed,
+    SetupReadRefused,
+)
 from oc8.guardrails.status import (
+    ASKED_BY,
     InvalidEntity,
     InvalidExampleId,
     agent_catalog,
@@ -403,12 +412,13 @@ def _rule_dto(
     published: set[tuple[str, str]],
     locked: bool,
     may_edit: bool,
+    evidence: list[RuleEvidenceDTO] | None = None,
     catalog: Sequence[ConnectionActions] = (),
 ) -> RuleDTO:
     """The rule and its status; the test evidence, the person's example and
     entity and the entities the rule was tested on only for a caller who may
     edit the agent (`may_edit`, the predicate `authorize_agent_write`
-    enforces): its compared value is the record's. For an editor, the
+    enforces). `evidence`: as `_shown_evidence` leaves it. For an editor, the
     "how" names the tested entities a check path that takes its entity from
     the call is limited to."""
     digest = rule_hash(rule)
@@ -418,6 +428,7 @@ def _rule_dto(
         else None
     )
     detail = dict(row.detail or {}) if row is not None else {}
+    detail.pop(ASKED_BY, None)
     if not may_edit:
         # The person's example names a record, and its entity the kind of
         # record: an editor's to see.
@@ -432,7 +443,7 @@ def _rule_dto(
         interpretation=row.interpretation if row is not None else None,
         in_effect=in_effect(rule, status_) and (rule.id, digest) in published,
         needs_reconfirm=needs_reconfirm(rule),
-        check_path=_evidence(row.check_path) if row is not None and may_edit else None,
+        check_path=evidence if may_edit else None,
         entity_from_call=_entity_from_call(rule, catalog),
     )
     return RuleDTO.model_validate(
@@ -532,9 +543,32 @@ def _submitted_own_actions(items: Sequence[OwnActionIn]) -> list[OwnAction]:
     return out
 
 
-async def guardrails_dto(db: DbSession, agent: m.Agent, *, may_edit: bool) -> AgentGuardrailsDTO:
+async def _shown_evidence(
+    db: DbSession,
+    agent: m.Agent,
+    rule: GuardrailRule,
+    row: m.AgentGuardrailRuleStatus | None,
+    *,
+    member_id: uuid.UUID,
+) -> list[RuleEvidenceDTO] | None:
+    """The rule's test evidence for an editor: the compared value is the
+    record's, so it is left out for one who may not see that."""
+    found = _evidence(row.check_path) if row is not None else None
+    return found and [
+        item
+        if item.value is None
+        or await may_see_evidence(db, agent, rule, item.model_dump(), member_id=member_id)
+        else item.model_copy(update={"value": None})
+        for item in found
+    ]
+
+
+async def guardrails_dto(
+    db: DbSession, agent: m.Agent, *, may_edit: bool, member_id: uuid.UUID
+) -> AgentGuardrailsDTO:
     """The agent's working-copy rules with their statuses, its actions and
-    the admin's rows; the test evidence only when `may_edit`."""
+    the admin's rows, for the member who asks; the test evidence only when
+    `may_edit`."""
     dept = await db.get(m.Department, agent.department_id)
     gs = parse_guardrails(agent.guardrails or None, strict=False)
     rows = await stored_statuses(db, agent_id=agent.id)
@@ -561,6 +595,11 @@ async def guardrails_dto(db: DbSession, agent: m.Agent, *, may_edit: bool) -> Ag
                 published=published,
                 locked=r.id in locked,
                 may_edit=may_edit,
+                evidence=(
+                    await _shown_evidence(db, agent, r, current.get(r.id), member_id=member_id)
+                    if may_edit
+                    else None
+                ),
                 catalog=catalog,
             )
             for r in gs.rules
@@ -603,7 +642,7 @@ async def get_agent_guardrails(
     )
     if await needs_refresh(db, agent):
         schedule_refresh(agent.tenant_id, agent.id)
-    return await guardrails_dto(db, agent, may_edit=may_edit)
+    return await guardrails_dto(db, agent, may_edit=may_edit, member_id=actor.member.id)
 
 
 @router.put("/agents/{agent_id}/guardrails", response_model=AgentGuardrailsDTO)
@@ -631,7 +670,7 @@ async def put_agent_guardrails(
         )
     except RuleRefused as exc:
         raise refuse_rule(exc) from exc
-    return await guardrails_dto(db, agent, may_edit=True)
+    return await guardrails_dto(db, agent, may_edit=True, member_id=actor.member.id)
 
 
 async def _writable_connections(
@@ -858,7 +897,9 @@ def _read_refused(exc: Exception) -> HTTPException:
     far system's words."""
     if isinstance(exc, SetupReadRefused):
         # `personal_login`: the agent acts with each person's own login.
-        error = PERSONAL_LOGIN if exc.reason == PERSONAL_LOGIN else "read_not_allowed"
+        # `no_data_access`: the caller may not see the record.
+        known = exc.reason in (PERSONAL_LOGIN, NO_DATA_ACCESS)
+        error = exc.reason if known else "read_not_allowed"
         return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": error})
     if isinstance(exc, RecordUnusable):
         return HTTPException(
@@ -1003,7 +1044,8 @@ async def guardrail_record_sample(
 ) -> list[SampleFieldDTO]:
     """The field names and types of record `exampleId` as `checkPath` reads
     it (`record_source.sample_fields`, read without the seam's field list):
-    never a value (D1). `checkPath.field` may be empty. Nothing of the
+    never a value (D1), and no type for a caller who may not see the record.
+    `checkPath.field` may be empty. Nothing of the
     record is stored; the request is audited (without any value)."""
     agent = await _editable_agent(db, request, actor, agent_id)
     resource = read_resource(
@@ -1021,7 +1063,12 @@ async def guardrail_record_sample(
         await _take_setup_read(agent)
         try:
             found = await sample_fields(
-                db, agent, connection=body.connection, check_path=cp, example_id=body.example_id
+                db,
+                agent,
+                connection=body.connection,
+                check_path=cp,
+                example_id=body.example_id,
+                member_id=actor.member.id,
             )
         except (SetupReadRefused, SetupReadFailed, RecordUnusable, ValueError) as exc:
             raise _read_refused(exc) from None
@@ -1038,7 +1085,8 @@ async def guardrail_record_value(
 ) -> RecordValueDTO:
     """The value of `checkPath.field` of record `exampleId` and nothing else
     of it (`record_source.record_value`, as a `boolean` condition reads it
-    when asked); `type` null when the value is doubt. 422
+    when asked); `type` null when the value is doubt. 422 `no_data_access`
+    when the caller may not see it, 422
     `invalid_check_path` without a field, `record_unusable` as the sample
     for another record. Nothing of the record is stored; the request is
     audited (the field's path, never its value)."""
@@ -1067,6 +1115,7 @@ async def guardrail_record_value(
                 connection=body.connection,
                 check_path=cp,
                 example_id=body.example_id,
+                member_id=actor.member.id,
                 boolean=body.boolean,
             )
         except (SetupReadRefused, SetupReadFailed, RecordUnusable, ValueError) as exc:
@@ -1117,7 +1166,14 @@ async def guardrail_retest(
     async with _audited(actor, agent, RETESTED_AUDIT, resource, ok_db=db):
         await _take_setup_read(agent)
         try:
-            await retest(db, agent, rule_id, example_id=example_id, entity=entity)
+            await retest(
+                db,
+                agent,
+                rule_id,
+                member_id=actor.member.id,
+                example_id=example_id,
+                entity=entity,
+            )
         except LookupError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "rule not found") from exc
         except InvalidExampleId as exc:

@@ -424,7 +424,7 @@ async def _agent(
         )
         db.add(agent)
         await db.flush()
-        await upsert_statuses(db, agent=agent, gs=gs, catalog=_catalog("mail_odoo"))
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=_catalog("mail_odoo"), member_id=None)
         if publish:
             await publish_version(db, agent, origin="system")
         return tenant, agent.id
@@ -553,7 +553,7 @@ async def test_a_pending_unpublished_rule_is_not_in_effect(app_session: AppSessi
         assert agent is not None
         gs = parse_guardrails({"schema_version": 1, "rules": [UP_TO]}, strict=True)
         agent.guardrails = guardrails_json(gs)
-        await upsert_statuses(db, agent=agent, gs=gs, catalog=[])
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=[], member_id=None)
     # Checked in the working copy, but the runtime reads the published version.
     assert await _refresh(app_session, tenant, agent_id) == []
     assert (await _rows(app_session, tenant))["up-to"].check == "checkable"
@@ -636,7 +636,7 @@ async def test_refresh_interprets_text_only_and_stays_strict_until_accepted(
         accepted = GuardrailRule.model_validate({**proposal["rule"], "accepted": True})
         gs = GuardrailSet(rules=[accepted])
         agent.guardrails = guardrails_json(gs)
-        await upsert_statuses(db, agent=agent, gs=gs, catalog=[])
+        await upsert_statuses(db, agent=agent, gs=gs, catalog=[], member_id=None)
         await publish_version(db, agent, origin="person")
     assert await _verdict(app_session, tenant, agent_id, 50) == "approval"  # pending check
     assert await _refresh(app_session, tenant, agent_id) == ["t1"]

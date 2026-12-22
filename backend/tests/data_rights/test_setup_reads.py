@@ -1,0 +1,300 @@
+"""Setting a record rule up shows a person only what they may see: the value of
+an example record, and whether a test on one worked."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.agent import mcp_pool
+from oc8.guardrails.setup_read import NO_DATA_ACCESS, SetupReadRefused, setup_read
+from tests.api.test_agent_guardrails_api import _h, _http
+from tests.api.test_agent_guardrails_stage2_api import (
+    LISTING,
+    _base,
+    _read_body,
+    _record_rule,
+    _stored,
+)
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import credential_row, enable_plugin_row
+from tests.data_rights.rights import World, in_days, odoo
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
+
+#: What a call of the check path under test sends.
+READ = {"model": "account.move", "record_id": 412, "fields": ["amount_total"]}
+
+
+@dataclass
+class Setup:
+    """Nora's rules, edited by two administrators of her team."""
+
+    world: World
+    team: uuid.UUID
+    agent: m.Agent
+    ada: uuid.UUID
+    ben: uuid.UUID
+    jobs: list[Callable[[], Awaitable[None]]]
+    reads: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    record: dict[str, Any] = field(default_factory=lambda: {"id": 412, "amount_total": 3240.0})
+
+    async def post(self, path: str, body: dict[str, Any], who: str = "ada") -> Any:
+        async with _http() as c:
+            return await c.post(
+                f"{_base(self.agent.id)}/{path}", json=body, headers=_h(self.world.tenant, who)
+            )
+
+    async def save_rule(self, who: str = "ada") -> None:
+        body = {"schemaVersion": 1, "basic": "ausgewogen", "rules": [_record_rule()]}
+        async with _http() as c:
+            r = await c.put(_base(self.agent.id), json=body, headers=_h(self.world.tenant, who))
+        assert r.status_code == 200, r.text
+
+    async def status(self, who: str = "ada") -> dict[str, Any]:
+        async with _http() as c:
+            r = await c.get(_base(self.agent.id), headers=_h(self.world.tenant, who))
+        assert r.status_code == 200, r.text
+        found: dict[str, Any] = r.json()["rules"][0]["status"]
+        return found
+
+    async def run_checks(self) -> None:
+        """What a save, a retest or a page view starts in the background."""
+        assert self.jobs
+        jobs = list(self.jobs)
+        self.jobs.clear()
+        for job in jobs:
+            await job()
+
+
+@pytest.fixture
+async def setup(app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from oc8.guardrails import setup_audit
+
+    world = World(app_session)
+    odoo_on = {"enabled": True, "read": True, "modify": True}
+    team = await world.team(frame={"tools": {"odoo": odoo_on}})
+    agent = await world.agent(
+        team,
+        narrowing={"tools": {"odoo": odoo_on}},
+        definition={},
+        guardrails=_stored(own_actions=False),
+    )
+    await world.system(odoo(world.tenant))
+    await enable_plugin_row(app_session, world.tenant, "odoo_mcp")
+    await credential_row(app_session, world.tenant, owner=None)
+    made = Setup(
+        world,
+        team,
+        agent,
+        ada=await world.person("ada", team),
+        ben=await world.person("ben", team),
+        jobs=[],
+    )
+
+    async def call(_conn: uuid.UUID, *, tool: str, arguments: dict[str, Any], **_: Any) -> str:
+        made.reads.append((tool, dict(arguments)))
+        if tool == "search_records":
+            return json.dumps({"records": [{"id": 412}]})
+        return json.dumps({"record": made.record})
+
+    async def no_env(*_a: Any, **_kw: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(mcp_pool, "call", call)
+    monkeypatch.setattr(mcp_pool, "warm_tools", lambda *_a, **_k: list(LISTING))
+    monkeypatch.setattr("oc8.connections.runtime_env.resolve_mcp_env", no_env)
+    monkeypatch.setattr("oc8.guardrails.status._spawn", made.jobs.append)
+    setup_audit._setup_reads.clear()
+    yield made
+    setup_audit._setup_reads.clear()
+
+
+@pytest.mark.parametrize("released", [set(), {"contacts"}], ids=["nothing", "another-area"])
+async def test_a_value_is_not_shown_without_a_release(setup: Setup, released: set[str]) -> None:
+    await setup.world.release(setup.team, "odoo", released)
+    r = await setup.post("record-value", _read_body())
+    assert r.status_code == 422, r.text
+    # Neither the entity nor anything of the record.
+    assert r.json() == {"detail": {"error": NO_DATA_ACCESS}}
+    assert setup.reads == []
+    async with setup.world.app_session(setup.world.tenant) as db:
+        [event] = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "agent.guardrail_setup_read")
+        )
+        assert event.resource["outcome"] == NO_DATA_ACCESS
+        assert "3240" not in json.dumps(event.resource)
+
+
+async def test_a_value_is_shown_with_a_release(setup: Setup) -> None:
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    r = await setup.post("record-value", _read_body())
+    assert r.status_code == 200, r.text
+    assert r.json()["value"] == 3240.0
+    assert setup.reads == [("get_record", READ)]
+
+
+@pytest.mark.parametrize("days", [1, -1])
+async def test_an_agent_in_review_is_set_up_as_before(setup: Setup, days: int) -> None:
+    await setup.world.change(m.Agent, setup.agent.id, data_rights_review_until=in_days(days))
+    r = await setup.post("record-value", _read_body())
+    assert r.status_code == (200 if days > 0 else 422), r.text
+
+
+async def test_an_own_login_does_not_lift_a_read_with_the_organisations(setup: Setup) -> None:
+    await credential_row(setup.world.app_session, setup.world.tenant, owner=setup.ada, name="Mine")
+    r = await setup.post("record-value", _read_body())
+    assert r.json()["detail"] == {"error": NO_DATA_ACCESS}
+    assert setup.reads == []
+
+
+@pytest.mark.parametrize("names_only", [False, True])
+async def test_nobody_known_reads_nothing(setup: Setup, names_only: bool) -> None:
+    """Not even while the agent's review runs: a run is somebody's, a setup
+    read without a person is not."""
+    await setup.world.change(m.Agent, setup.agent.id, data_rights_review_until=in_days(1))
+    gone = await setup.world.person("gone", setup.team)
+    await setup.world.change(m.OrgMember, gone, deleted_at=in_days(-1))
+    for member_id in (None, uuid.uuid4(), gone):
+        async with setup.world.app_session(setup.world.tenant) as db:
+            agent = await db.get(m.Agent, setup.agent.id)
+            assert agent is not None
+            with pytest.raises(SetupReadRefused) as caught:
+                await setup_read(
+                    db,
+                    agent,
+                    member_id=member_id,
+                    connection="odoo",
+                    tool="get_record",
+                    arguments=READ,
+                    field_names_only=names_only,
+                )
+        assert caught.value.reason == NO_DATA_ACCESS
+    assert setup.reads == []
+
+
+async def test_field_names_stay_readable(setup: Setup) -> None:
+    """The kind of a value, or that there is none, is something the record
+    says: only the names go to somebody without a release."""
+    setup.record = {"id": 412, "amount_total": 3240.0, "ref": False}
+    r = await setup.post("record-sample", _read_body(field=""))
+    assert r.status_code == 200, r.text
+    assert r.json() == [
+        {"path": "record.id", "type": None},
+        {"path": "record.amount_total", "type": None},
+        {"path": "record.ref", "type": None},
+    ]
+    await setup.world.release_agent(setup.agent, "odoo", {"all"}, setup.team)
+    released = await setup.post("record-sample", _read_body(field=""))
+    assert {"path": "record.amount_total", "type": "number"} in released.json()
+
+
+async def test_a_rule_is_not_tested_for_somebody_without_a_release(setup: Setup) -> None:
+    await setup.save_rule()
+    await setup.run_checks()
+    found = await setup.status()
+    assert found["check"] == "uncheckable"
+    assert found["detail"] == {"reason": "test_failed", "failure": NO_DATA_ACCESS}
+    assert found["checkPath"] is None
+    assert setup.reads == []
+
+
+async def test_a_rule_is_tested_for_somebody_with_a_release(setup: Setup) -> None:
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    await setup.save_rule()
+    await setup.run_checks()
+    found = await setup.status()
+    assert found["check"] == "checkable"
+    assert found["checkPath"][0]["value"] == 3240.0
+    assert [tool for tool, _ in setup.reads] == ["search_records", "get_record"]
+
+
+async def _leaves(setup: Setup, who: uuid.UUID) -> None:
+    """Takes the seat of one of the two away; the other keeps the release."""
+    async with setup.world.app_session(setup.world.tenant) as db:
+        seat = await db.scalar(
+            select(m.OrgMemberDepartment).where(m.OrgMemberDepartment.member_id == who)
+        )
+        await db.delete(seat)
+
+
+async def test_a_retest_is_judged_for_whoever_asks_for_it(setup: Setup) -> None:
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    await _leaves(setup, setup.ben)
+    await setup.save_rule("ada")
+    setup.jobs.clear()
+    r = await setup.post("rules/rec/retest", {"exampleId": 412}, who="ben")
+    assert r.status_code == 204, r.text
+    await setup.run_checks()
+    assert (await setup.status())["detail"]["failure"] == NO_DATA_ACCESS
+    assert setup.reads == []
+    await setup.post("rules/rec/retest", {"exampleId": 412}, who="ada")
+    await setup.run_checks()
+    assert (await setup.status())["check"] == "checkable"
+
+
+async def test_a_tested_value_is_shown_only_to_who_may_see_it(setup: Setup) -> None:
+    """Both may edit the agent; the value the test compared is the record's."""
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    await _leaves(setup, setup.ben)
+    await setup.save_rule("ada")
+    await setup.run_checks()
+    [mine] = (await setup.status("ada"))["checkPath"]
+    [theirs] = (await setup.status("ben"))["checkPath"]
+    assert mine["value"] == 3240.0
+    assert theirs == {**mine, "value": None}
+
+
+async def test_a_page_view_tests_for_the_person_who_saved(setup: Setup) -> None:
+    """The background check of Ada's save was lost and Ben opens the page: the
+    test stays hers, and nobody reads there whose it is."""
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    await _leaves(setup, setup.ben)
+    await setup.save_rule("ada")
+    setup.jobs.clear()
+    async with setup.world.app_session(setup.world.tenant) as db:
+        row = await db.scalar(select(m.AgentGuardrailRuleStatus))
+        assert row is not None
+        row.updated_at = in_days(-1)
+    for who in ("ben", "ada"):
+        shown = await setup.status(who)
+        assert shown["check"] == "pending"
+        assert str(setup.ada) not in json.dumps(shown)
+    await setup.run_checks()
+    assert (await setup.status("ada"))["check"] == "checkable"
+
+
+async def test_a_rule_the_copilot_saves_is_tested_for_the_person_who_confirmed(
+    setup: Setup,
+) -> None:
+    from oc8.copilot.guardrail_rules import RuleInput, apply_rules
+    from oc8.guardrails.status import refresh_statuses
+
+    rule = _stored(_record_rule())["rules"][0]
+    raw = {k: v for k, v in rule.items() if k in ("id", "scope", "state", "conditions")}
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    await _leaves(setup, setup.ben)
+    for member_id, check in ((setup.ben, "uncheckable"), (setup.ada, "checkable")):
+        # Another rule each time: a version keeps its first verdict.
+        raw["conditions"][0]["value"] += 1
+        async with setup.world.app_session(setup.world.tenant) as db:
+            agent = await db.get(m.Agent, setup.agent.id)
+            assert agent is not None
+            await apply_rules(
+                db,
+                agent,
+                basic=None,
+                upsert=[RuleInput.model_validate(raw)],
+                remove=[],
+                actor_member_id=member_id,
+            )
+        async with setup.world.app_session(setup.world.tenant) as db:
+            await refresh_statuses(db, tenant_id=setup.world.tenant, agent_id=setup.agent.id)
+        assert (await setup.status())["check"] == check

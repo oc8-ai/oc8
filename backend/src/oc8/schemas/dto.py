@@ -1643,7 +1643,9 @@ class McpConnectionDTO(CamelModel):
 
 
 class HttpTestCallResultDTO(CamelModel):
-    """One test call of an HTTP API tool; `excerpt` never carries a secret."""
+    """One test call of an HTTP API tool; `excerpt` never carries a secret.
+    `content_withheld`: the API answered, and the caller may not see what
+    (`excerpt` is empty for that reason)."""
 
     ok: bool
     status: int | None = None
@@ -1652,6 +1654,7 @@ class HttpTestCallResultDTO(CamelModel):
     truncated: bool = False
     error_class: Literal["auth", "token", "blocked", "unreachable", "http"] | None = None
     message: str = ""
+    content_withheld: bool = False
 
 
 class HttpToolDTO(CamelModel):

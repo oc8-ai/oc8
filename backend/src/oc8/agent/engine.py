@@ -215,6 +215,7 @@ from oc8.data_rights.decide import (
     apply_check,
     check_data,
     lookups_allowed,
+    no_access_text,
 )
 from oc8.edition.tools import edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
@@ -1783,6 +1784,17 @@ async def run_agent(
                     return decision
                 return await apply_check(db, run=run_row, conn=conn, decision=decision, check=check)
 
+            async def _require_login(check: DataCheck, real: str, call_key: str | None) -> None:
+                """Fail a call that had no login when it was checked, as the
+                other runtimes fail it at the launch: with the reason, asking
+                the person to connect. No session is open for it here."""
+                conn = next((c for c in extra_conns if c.name == call_key), None)
+                if not check.no_login or conn is None or run_row is None:
+                    return
+                # A test run asks nobody.
+                await run_mcp_env(db, run=run_row, conn=conn, tool=real, record=not rehearsal)
+                raise PermissionError(no_access_text(conn))  # connected since
+
             async def _record_values(
                 real: str,
                 arguments: dict[str, Any],
@@ -1928,10 +1940,13 @@ async def run_agent(
                 route: tuple[Any, ...],
                 stored: Mapping[str, Any],
                 direct_view: DirectAccessView,
+                held_check: DataCheck,
             ) -> tuple[str, str, Decision, bool]:
                 """("run" | "refuse" | "park", why, the PEP's decision) for an
                 answered elicitation. `direct_view` is the Copilot's grants
-                loaded for THIS call, never the run's first view.
+                loaded for THIS call, never the run's first view; `held_check`
+                its data rights now: a release withdrawn while the call was
+                held refuses it.
 
                 The re-run is a new call -- the answer is merged into its
                 arguments -- so it is decided as the step loop decides any call:
@@ -1971,8 +1986,6 @@ async def run_agent(
                 held_tier = _call_tier(
                     auth_held, scopes=scopes, config=config, advertised=advertised
                 )
-                # A release withdrawn while the call was held refuses it.
-                held_check = await _data_check(real, arguments, call_key)
                 held_records = await _record_values(
                     real,
                     arguments,
@@ -2246,8 +2259,9 @@ async def run_agent(
                         )
                         parked_ctx = dict(parked.context or {})
                         held_view = await _direct_view()
+                        held_check = await _data_check(held_route[6], arguments, held_route[0])
                         effect, why, held_decision, held_gate_ok = await _held_verdict(
-                            tool_name, arguments, held_route, pending, held_view
+                            tool_name, arguments, held_route, pending, held_view, held_check
                         )
                         # The verdict may have spent a waiver (an atomic write
                         # to this very context): re-read, or the whole-context
@@ -2368,7 +2382,9 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 task_id=task.id,
                                 tc=held_tc,
-                                writes=held_writes,
+                                # Without a login nothing was judged: no
+                                # earlier answer either.
+                                writes=held_writes and not held_check.no_login,
                                 idempotent=held_idempotent,
                             )
                             if effect == "run"
@@ -2436,7 +2452,7 @@ async def run_agent(
                                 await held_hold.settle(succeeded=False)
                             held_sim = human_wait("approval")
                             finished = held_sim.output
-                        elif not await _claim_at_dispatch(
+                        elif not held_check.no_login and not await _claim_at_dispatch(
                             "held", reserved.get("held") or "", parked_ctx
                         ):
                             # Claimed just before it runs, after everything
@@ -2449,6 +2465,7 @@ async def run_agent(
                             held_reached = True
                             held_dispatched = True
                             try:
+                                await _require_login(held_check, held_route[6], held_route[0])
                                 finished = await server.call(tool_name, arguments)
                                 await record_for(
                                     db,
@@ -2496,7 +2513,9 @@ async def run_agent(
                                 )
                             except Exception as exc:
                                 finished = f"ERROR: {exc}"
-                                held_reached = not never_reached_the_tool(exc)
+                                held_reached = not (
+                                    held_check.no_login or never_reached_the_tool(exc)
+                                )
                             if held_hold is not None:
                                 # Reached the tool: counts, even if it failed.
                                 await held_hold.settle(succeeded=held_reached)
@@ -3543,9 +3562,10 @@ async def run_agent(
                             # Counted at dispatch, one call at a time: a
                             # prefetched call would run before its count.
                             break
-                        if (
-                            await _data_check(_pre_tc.name, _pre_tc.arguments, connection_key)
-                        ).refusal is not None:
+                        pre_check = await _data_check(
+                            _pre_tc.name, _pre_tc.arguments, connection_key
+                        )
+                        if pre_check.refusal is not None or pre_check.no_login:
                             # Refused at its turn below, which checks again.
                             break
                         read_batch.append(_pre_tc)
@@ -4384,6 +4404,10 @@ async def run_agent(
                         # would silently drag every denial into that average.
                         _tool_call_dispatched = True
                         writes = required_right(auth_tc.name, call_scopes) != "read"
+                        # Without a login nothing was judged: the call goes on
+                        # to fail for want of one, never to an earlier call's
+                        # answer.
+                        may_answer = not data_check.no_login
                         offered_tool = next(
                             (tool for tool in _offered() if tool.name == tc.name), None
                         )
@@ -4393,7 +4417,7 @@ async def run_agent(
                             and offered_tool.annotations.get("idempotentHint") is True
                         )
                         access_identity = record_identity(auth_tc.name, tc.arguments, call_focus)
-                        identity = access_identity if writes else None
+                        identity = access_identity if writes and may_answer else None
                         record_label = describe_focus(auth_tc.name, tc.arguments, call_focus) or (
                             f"{access_identity[0]} {access_identity[1]}"
                             if access_identity is not None
@@ -4696,7 +4720,7 @@ async def run_agent(
                                 ),
                                 # A person approved this very call: their
                                 # decision, not a repeat to refuse (E2E N1).
-                                approved=_approved(tc.id, _call_sig(tc)),
+                                approved=_approved(tc.id, _call_sig(tc)) or not may_answer,
                             )
                         ).refusal is not None:
                             # Before the call, not after: the point is that the
@@ -4727,7 +4751,7 @@ async def run_agent(
                                             tenant_id=tenant_id,
                                             task_id=task.id,
                                             tc=tc,
-                                            writes=writes,
+                                            writes=writes and may_answer,
                                             idempotent=idempotent,
                                         )
                                     )
@@ -4793,7 +4817,7 @@ async def run_agent(
                                 # The first result again, not a new call (and
                                 # counted nothing: see the reservation above).
                                 output = replay
-                            elif not await _claim_at_dispatch(tc.id, _call_sig(tc)):
+                            elif may_answer and not await _claim_at_dispatch(tc.id, _call_sig(tc)):
                                 # The approval is claimed here, just before the
                                 # call, after everything that may still refuse
                                 # it -- a refused call keeps it. Lost to a
@@ -4816,6 +4840,7 @@ async def run_agent(
                                     ) = precomputed_outputs.pop(tc.id)
                                 else:
                                     try:
+                                        await _require_login(data_check, auth_tc.name, call_key)
                                         output = await server.call(tc.name, tc.arguments)
                                     except ElicitationNeeded as exc:
                                         if rehearsal:
@@ -4857,14 +4882,23 @@ async def run_agent(
                                                 contains_restricted=contains_restricted,
                                             )
                                     except Exception as exc:  # surface tool errors to the model
-                                        tool_error = classify_exception(
-                                            exc,
-                                            duration_s=(
-                                                dt.datetime.now(dt.UTC) - _tool_call_started_at
-                                            ).total_seconds(),
+                                        if rehearsal and isinstance(exc, ConnectionRequired):
+                                            # A missing account would ask the
+                                            # person to connect it.
+                                            simulated = human_wait("account")
+                                            output = simulated.output
+                                            _tool_call_dispatched = False
+                                        else:
+                                            tool_error = classify_exception(
+                                                exc,
+                                                duration_s=(
+                                                    dt.datetime.now(dt.UTC) - _tool_call_started_at
+                                                ).total_seconds(),
+                                            )
+                                            output = f"ERROR: {exc}"
+                                        _reached_tool = may_answer and not never_reached_the_tool(
+                                            exc
                                         )
-                                        output = f"ERROR: {exc}"
-                                        _reached_tool = not never_reached_the_tool(exc)
                                 # A call that reached the tool counts, even if it
                                 # failed: the far system may have acted first.
                                 await usage_hold.settle(succeeded=_reached_tool)

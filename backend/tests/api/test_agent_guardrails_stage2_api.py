@@ -24,6 +24,7 @@ from oc8.guardrails.model import own_action_id
 from oc8.guardrails.setup_read import SetupReadRefused
 from tests.api.test_agent_guardrails_api import _h, _http
 from tests.conftest import AppSessionFactory
+from tests.connections.helpers import credential_row, enable_plugin_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -200,7 +201,15 @@ class _Reads:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def __call__(
-        self, db: Any, agent: Any, *, connection: str, tool: str, arguments: dict[str, Any]
+        self,
+        db: Any,
+        agent: Any,
+        *,
+        member_id: uuid.UUID,
+        connection: str,
+        tool: str,
+        arguments: dict[str, Any],
+        field_names_only: bool = False,
     ) -> str:
         self.calls.append((tool, dict(arguments)))
         if isinstance(self.answer, Exception):
@@ -387,12 +396,41 @@ async def _tested(app_session: AppSessionFactory) -> tuple[uuid.UUID, uuid.UUID,
     return tenant, dept_id, agent_id
 
 
+async def _may_see_invoices(
+    app_session: AppSessionFactory, tenant: uuid.UUID, dept_id: uuid.UUID
+) -> None:
+    """The editor (`_h`) sits in the agent's team, which may see accounting,
+    and the agent reaches its Odoo: the capa is on and has a login."""
+    await enable_plugin_row(app_session, tenant, "odoo_mcp")
+    await credential_row(app_session, tenant, owner=None)
+    async with app_session(tenant) as db:
+        editor = m.OrgMember(
+            tenant_id=tenant, subject="admin", subject_uuid=subject_uuid_for("admin")
+        )
+        db.add(editor)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=editor.id,
+                department_id=dept_id,
+                seat_role="dept_viewer",
+            )
+        )
+        db.add(
+            m.DataAreaRelease(
+                tenant_id=tenant, department_id=dept_id, tool_key="odoo", area="accounting"
+            )
+        )
+
+
 async def test_get_carries_the_test_evidence_typed_for_editors(
     app_session: AppSessionFactory, _odoo: None
 ) -> None:
     """F5: the evidence is the row's, on `RuleDTO.status.checkPath`, typed
     and camelCase."""
-    tenant, _dept, agent_id = await _tested(app_session)
+    tenant, dept_id, agent_id = await _tested(app_session)
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with _http() as c:
         r = await c.get(_base(agent_id), headers=_h(tenant))
     assert r.status_code == 200, r.text
@@ -416,6 +454,7 @@ async def test_evidence_is_shown_to_editors_only(
     from oc8.authz.permissions import SEAT_VIEWER
 
     tenant, dept_id, agent_id = await _tested(app_session)
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with app_session(tenant) as db:
         member = m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic"))
         db.add(member)

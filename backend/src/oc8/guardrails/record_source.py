@@ -38,6 +38,7 @@ import datetime as dt
 import json
 import logging
 import re
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -58,10 +59,12 @@ from oc8.guardrails.model import (
     GuardrailRule,
 )
 from oc8.guardrails.setup_read import (
+    NO_DATA_ACCESS,
     PERSONAL_LOGIN,
     SetupReadError,
     SetupReadFailed,
     SetupReadRefused,
+    may_see_read,
     setup_read,
     setup_read_resource,
 )
@@ -415,7 +418,9 @@ async def _read_example(
     connection: str,
     cp: CheckPath,
     example_id: Any,
+    member_id: uuid.UUID | None,
     unpinned: bool = False,
+    field_names_only: bool = False,
 ) -> tuple[str, ConnectionActions]:
     """The read's text output and the connection's entry. `unpinned`: read
     without the seam's field list (`fields_arg`), so the system answers with
@@ -433,7 +438,13 @@ async def _read_example(
     if req is None:
         raise RecordUnusable("entity_from_call")
     output = await setup_read(
-        db, agent, connection=connection, tool=req.read_tool, arguments=req.arguments
+        db,
+        agent,
+        member_id=member_id,
+        connection=connection,
+        tool=req.read_tool,
+        arguments=req.arguments,
+        field_names_only=field_names_only,
     )
     return output, entry
 
@@ -465,7 +476,8 @@ class SampleField:
 
     path: str
     #: None when the value does not say (an empty field on a capa
-    #: connection: Odoo writes `False` for any empty field).
+    #: connection: Odoo writes `False` for any empty field), or when the
+    #: person may not see the record.
     type: FieldType | None
 
 
@@ -497,6 +509,7 @@ async def sample_fields(
     connection: str,
     check_path: CheckPath,
     example_id: str | int,
+    member_id: uuid.UUID | None,
 ) -> list[SampleField]:
     """The field names (dotted paths, lists at index 0) and types of record
     `example_id` as `check_path` reads it, from the record object its
@@ -509,10 +522,29 @@ async def sample_fields(
     agent or the capa does not allow), `SetupReadFailed` or `RecordUnusable`
     (not that record). Read without the seam's field list, so the system
     answers with its default fields, not only the one the check path
-    compares."""
-    output, entry = await _read_example(
-        db, agent, connection=connection, cp=check_path, example_id=example_id, unpinned=True
-    )
+    compares. Somebody who may not see the record (`member_id`) gets the
+    names alone: a type says whether the field is empty."""
+
+    async def _read(*, field_names_only: bool) -> tuple[str, ConnectionActions]:
+        return await _read_example(
+            db,
+            agent,
+            connection=connection,
+            cp=check_path,
+            example_id=example_id,
+            member_id=member_id,
+            unpinned=True,
+            field_names_only=field_names_only,
+        )
+
+    typed = True
+    try:
+        output, entry = await _read(field_names_only=False)
+    except SetupReadRefused as exc:
+        if exc.reason != NO_DATA_ACCESS:
+            raise
+        typed = False
+        output, entry = await _read(field_names_only=True)
     data = _json(output)
     del output
     got_id = dig(data, check_path.response_id.split("."))
@@ -525,7 +557,7 @@ async def sample_fields(
     out: list[SampleField] = []
     depth = record_path.count(".") + 1 if record_path else 0
     _leaves(record, record_path, depth, out, capa=entry.capa)
-    return out
+    return out if typed else [SampleField(f.path, None) for f in out]
 
 
 @dataclass(frozen=True)
@@ -545,10 +577,12 @@ async def record_value(
     connection: str,
     check_path: CheckPath,
     example_id: str | int,
+    member_id: uuid.UUID | None,
     boolean: bool = False,
 ) -> RecordValue:
-    """The value of `check_path.field` of record `example_id`, and nothing
-    else of the response; nothing stored or logged. As the lookup reads it:
+    """The value of `check_path.field` of record `example_id`, for the
+    signed-in person `member_id`, and nothing else of the response; nothing
+    stored or logged. As the lookup reads it:
     an empty field (`False`) is no value unless `boolean` (a boolean
     condition reads it). Raises `ValueError` without a field or a usable
     example id (no read made), else as `sample_fields` -- `RecordUnusable`
@@ -557,7 +591,12 @@ async def record_value(
     if not check_path.field or not check_path.field.strip():
         raise ValueError("record_value needs the chosen field")
     output, _entry = await _read_example(
-        db, agent, connection=connection, cp=check_path, example_id=example_id
+        db,
+        agent,
+        connection=connection,
+        cp=check_path,
+        example_id=example_id,
+        member_id=member_id,
     )
     found, status = read_value(check_path, output, example_id, boolean=boolean)
     del output
@@ -684,6 +723,7 @@ async def _default_example(
     connection: str,
     spec: RecordLookupSpec | None,
     entity: str | None,
+    member_id: uuid.UUID | None,
 ) -> str | int | None:
     """The seam's example: the id of the first record its `example_tool`
     finds for `entity`; None when there is none."""
@@ -694,7 +734,12 @@ async def _default_example(
     except LookupError:
         return None
     output = await setup_read(
-        db, agent, connection=connection, tool=spec.example_tool, arguments=args
+        db,
+        agent,
+        member_id=member_id,
+        connection=connection,
+        tool=spec.example_tool,
+        arguments=args,
     )
     found = dig(_json(output), spec.example_id.split("."))
     return found if _usable_id(found) else None
@@ -705,11 +750,14 @@ async def probe_check_path(
     agent: m.Agent,
     rule: GuardrailRule,
     *,
+    member_id: uuid.UUID | None,
     example_id: Any = None,
     entity: Any = None,
 ) -> RecordTest | None:
     """The real-example test of `rule`'s record conditions (`status`'s
-    tester): per record condition the example (the person's `example_id`,
+    tester), for the person who asked for it (`member_id`): what they may not
+    see fails it (`NO_DATA_ACCESS`), since its outcome tells about a record.
+    Per record condition the example (the person's `example_id`,
     else the seam's first record of the entity the check path reads -- for
     a check path whose entity comes from each call, the person's `entity`;
     without one it is `entity_from_call`), one
@@ -748,7 +796,12 @@ async def probe_check_path(
                 reads = fixed_entity(cp, spec) or chosen
                 if reads not in examples:
                     examples[reads] = await _default_example(
-                        db, agent, connection=connection, spec=spec, entity=reads
+                        db,
+                        agent,
+                        connection=connection,
+                        spec=spec,
+                        entity=reads,
+                        member_id=member_id,
                     )
                 example = examples[reads]
             if not _usable_id(example):
@@ -757,7 +810,12 @@ async def probe_check_path(
             if req is None:
                 return RecordTest(ok=False, reason="entity_from_call", evidence=[])
             output = await setup_read(
-                db, agent, connection=connection, tool=req.read_tool, arguments=req.arguments
+                db,
+                agent,
+                member_id=member_id,
+                connection=connection,
+                tool=req.read_tool,
+                arguments=req.arguments,
             )
             found, status = read_value(cp, output, example, boolean=cond.type == "boolean")
             del output
@@ -781,8 +839,42 @@ async def probe_check_path(
                 }
             )
     except SetupReadRefused as exc:
-        reason = PERSONAL_LOGIN if exc.reason == PERSONAL_LOGIN else "refused"
+        reason = exc.reason if exc.reason in (PERSONAL_LOGIN, NO_DATA_ACCESS) else "refused"
         return RecordTest(ok=False, reason=reason, evidence=[])
     except (SetupReadFailed, RecordUnusable):
         return None
     return RecordTest(ok=True, reason="", evidence=evidence)
+
+
+async def may_see_evidence(
+    db: AsyncSession,
+    agent: m.Agent,
+    rule: GuardrailRule,
+    item: Mapping[str, Any],
+    *,
+    member_id: uuid.UUID | None,
+) -> bool:
+    """Whether `member_id` may see the value a passed test compared
+    (`probe_check_path`'s evidence `item` of `rule`): the read it came from,
+    judged for them now."""
+    index = item.get("index")
+    if not isinstance(index, int) or not 0 <= index < len(rule.conditions):
+        return False
+    cp = rule.conditions[index].field.check_path
+    if cp is None or rule.scope.connection is None or not _usable_id(item.get("example_id")):
+        return False
+    entry = await _connection_entry(db, agent, rule.scope.connection)
+    req = _example_request(
+        cp,
+        item["example_id"],
+        entity=item.get("entity"),
+        spec=entry.record_lookup if entry is not None else None,
+    )
+    return req is not None and await may_see_read(
+        db,
+        agent,
+        member_id=member_id,
+        connection=rule.scope.connection,
+        tool=req.read_tool,
+        arguments=req.arguments,
+    )

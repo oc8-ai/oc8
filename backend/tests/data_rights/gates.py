@@ -19,7 +19,9 @@ from oc8.agent import mcp_pool, mcp_warm
 from oc8.agent.control_tools import _create_delegation
 from oc8.agent.engine import run_agent
 from oc8.agent.harness.calls import call_sig
+from oc8.agent.tool_idempotency import record_invocation
 from oc8.auth import get_identity_provider
+from oc8.data_rights.decide import SessionLogin
 from oc8.main import create_app
 from oc8.modelrouter import (
     CompletionResult,
@@ -45,6 +47,8 @@ class Bridge:
     """The far system: every call and resource read that reached it, in order."""
 
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    #: The login each call ran on.
+    logins: list[uuid.UUID | None] = field(default_factory=list)
     answer: str = '{"records": [{"id": 1, "name": "INV-1"}]}'
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
@@ -70,15 +74,28 @@ class Gate:
         self.world = world
         self.bridge = Bridge()
         self.monkeypatch = monkeypatch
+        #: What the engine's sessions list.
+        self.tools = TOOLS
+        #: Systems the engine opens next to the one under test.
+        self.also: list[m.McpConnection] = []
+        #: The messages the engine's model was sent last.
+        self.sent: list[str] = []
         self._patch(monkeypatch)
 
     def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bridge = self.bridge
+        opened: list[uuid.UUID | None] = []
+        gate = self
+
+        def session_login(login: uuid.UUID | None) -> SessionLogin:
+            opened.append(login)
+            return SessionLogin(login)
 
         class Session:
             def __init__(self, *_a: Any, **_kw: Any) -> None:
                 self.tools = [
-                    NeutralTool(name=n, description=n, parameters={"type": "object"}) for n in TOOLS
+                    NeutralTool(name=n, description=n, parameters={"type": "object"})
+                    for n in gate.tools
                 ]
 
             async def __aenter__(self) -> Session:
@@ -88,11 +105,18 @@ class Gate:
                 return None
 
             async def call(self, name: str, arguments: dict[str, Any]) -> str:
+                bridge.logins.append(opened[0])
                 return await bridge.call(name, arguments)
 
         async def pooled(
-            _conn: uuid.UUID, *, tool: str, arguments: dict[str, Any], **_: Any
+            _conn: uuid.UUID,
+            *,
+            tool: str,
+            arguments: dict[str, Any],
+            identity: mcp_pool.SessionIdentity,
+            **_: Any,
         ) -> str:
+            bridge.logins.append(identity.login)
             return await bridge.call(tool, arguments)
 
         async def resource(_conn: uuid.UUID, *, uri: str, **_: Any) -> str:
@@ -102,6 +126,7 @@ class Gate:
             return {}
 
         monkeypatch.setattr("oc8.agent.mcp_client.McpSession", Session)
+        monkeypatch.setattr("oc8.agent.engine.SessionLogin", session_login)
         monkeypatch.setattr(mcp_pool, "call", pooled)
         monkeypatch.setattr(mcp_pool, "read_resource", resource)
         # The secret store is not what these tests are about.
@@ -258,6 +283,36 @@ class Gate:
             run.context = {**kept, "resolved_tool_approvals": [entry]}
             run.state = "running"
 
+    async def ran_before(self, tool: str, arguments: dict[str, Any], result: str) -> None:
+        """An earlier run of the same task made this very call."""
+        async with self.world.app_session(self.world.tenant) as db:
+            run = await db.get(m.AgentRun, self.run_id)
+            assert run is not None and run.task_id is not None
+            await record_invocation(
+                db,
+                tenant_id=self.world.tenant,
+                task_id=run.task_id,
+                tool=tool,
+                arguments=arguments,
+                result=result,
+            )
+
+    async def no_login(self) -> None:
+        """No login left for the system; the engine still has another one."""
+        async with self.world.app_session(self.world.tenant) as db:
+            await db.delete(await db.get_one(m.Credential, self.org_login))
+            dept = await db.get_one(m.Department, self.team)
+            conn = await db.get_one(m.McpConnection, self.conn.id)
+            # Not what is tested: a change wants its record read first.
+            conn.config = {**conn.config, "read_before_write": False}
+            policy = {"enabled": True, "read": True, "modify": True}
+            dept.frame = {**dept.frame, "tools": {**dept.frame["tools"], "billing": policy}}
+        if self.kind == "engine":
+            other = custom(self.world.tenant)
+            self.tools = ["list_payments"]
+            other.connected, other.department_id = True, self.team
+            self.also = [await self.world.system(other)]
+
     async def withdraw(self) -> None:
         async with self.world.app_session(self.world.tenant) as db:
             for model in (m.DataAreaRelease, m.AgentDataRelease):
@@ -287,6 +342,7 @@ class Gate:
         sent: dict[str, str] = {}
 
         def stream(*_a: Any, messages: Any = (), **_kw: Any) -> Any:
+            self.sent = [str(message.content) for message in messages]
             for message in messages:
                 if message.role == "tool":
                     sent[message.tool_call_id] = str(message.content)
@@ -313,12 +369,14 @@ class Gate:
             agent = await db.get(m.Agent, run.agent_id)
             conn = await db.get(m.McpConnection, self.conn.id)
             assert agent is not None and conn is not None
+            also = [await db.get_one(m.McpConnection, c.id) for c in self.also]
             result = await run_agent(
                 db,
                 agent=agent,
                 task_text="look it up",
                 tenant_id=self.world.tenant,
                 mcp_conn=conn,
+                mcp_conns=[conn, *also] if also else None,
                 run_id=run.id,
                 pre_decided=Decisions(run.context),
             )

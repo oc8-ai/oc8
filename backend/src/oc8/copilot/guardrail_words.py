@@ -133,6 +133,10 @@ TEST_FAILURE_WORDS: Final[dict[str, tuple[str, str]]] = {
         "einen Login zum Testen",
         "the agent reads with each person's own login, so there is no single login to test with",
     ),
+    "no_data_access": (
+        "wer den Test gestartet hat, darf diese Daten im System nicht sehen",
+        "whoever started the test may not see this data in the system",
+    ),
     "missing": ("das Feld fehlt im Datensatz", "the field is missing from the record"),
     "type": (
         "das Feld hat eine andere Art als die Regel",

@@ -21,9 +21,9 @@ from oc8 import models as m
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.areas import (
     call_areas,
-    declared_areas,
     entity_area,
     is_data_system,
+    resource_areas,
     unplaced_hint,
 )
 from oc8.data_rights.asker import UNIDENTIFIED, Asker, resolve_asker
@@ -83,8 +83,8 @@ async def decide_data(
 
     `own_account`: the call runs on the asker's OWN login, so the source
     system decides what they see. An unidentified asker has none: a login the
-    run may borrow, like a trigger creator's, is somebody else's. `areas`: what
-    the call touches when its arguments are not a tool's and cannot say.
+    run may borrow, like a trigger creator's, is somebody else's. `areas`:
+    judge these instead of the ones the call touches.
 
     1. no data system, or a call that returns no records: allowed
     2. the asker's own login: allowed
@@ -103,7 +103,7 @@ async def decide_data(
         return DataVerdict(False, "not_released", frozenset())
     if not is_data_system(conn):
         return DataVerdict(True, "no_data", frozenset())
-    placed = areas or call_areas(conn, tool, arguments)
+    placed = areas or _placed(conn, tool, arguments)
     if placed is not None and not placed:
         return DataVerdict(True, "no_data", frozenset())
     areas = placed or frozenset()
@@ -165,6 +165,17 @@ async def decide_data(
     return DataVerdict(False, "not_released" if asker.kind == "person" else "unidentified", areas)
 
 
+def _placed(
+    conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]
+) -> frozenset[str] | None:
+    # Deferred: the agent package imports this one.
+    from oc8.agent.control_tools import READ_RESOURCE
+
+    if tool == READ_RESOURCE.name:
+        return resource_areas(conn)
+    return call_areas(conn, tool, arguments)
+
+
 @dataclass(frozen=True)
 class SessionLogin:
     """The login a session that is already open was started with (None: the
@@ -187,7 +198,7 @@ class DataCheck:
     #: The person's own login the call was judged on.
     login: uuid.UUID | None = None
     #: No login resolved, so nothing was judged: the call must fail for want
-    #: of one.
+    #: of one, and until then return nothing stored or read before.
     no_login: bool = False
 
     def covers(self, login: uuid.UUID | None) -> bool:
@@ -281,15 +292,10 @@ async def _check(
     right: Literal["read", "modify"] | None,
 ) -> DataCheck:
     # Deferred: the connections package imports this one.
-    from oc8.agent.control_tools import READ_RESOURCE
     from oc8.connections.access import ConnectionRequired, resolve_tool_access
 
-    # A resource is named by an address nobody can place: it takes a right on
-    # everything the system has.
-    everything = frozenset(declared_areas(conn)) if tool == READ_RESOURCE.name else None
     if conn.tenant_id == agent.tenant_id and (
-        not is_data_system(conn)
-        or (not everything and call_areas(conn, tool, arguments) == frozenset())
+        not is_data_system(conn) or _placed(conn, tool, arguments) == frozenset()
     ):
         return DataCheck()
     asker = await resolve_asker(db, run)
@@ -321,7 +327,6 @@ async def _check(
         tool=tool,
         arguments=arguments,
         own_account=own_account,
-        areas=everything,
     )
     if verdict.allowed:
         return DataCheck(None, verdict.areas, asker, own_account, reads_data=True, login=login)
@@ -434,7 +439,7 @@ async def lookups_allowed(
     """Whether the reads a rule needs to judge the checked call may be made
     for the same person. Their answer decides whether the call is held, so it
     would tell what the record says."""
-    if check.refusal is not None:
+    if check.refusal is not None or check.no_login:
         return False
     if not check.reads_data or check.asker.kind == "automatic" or check.own_account:
         return True

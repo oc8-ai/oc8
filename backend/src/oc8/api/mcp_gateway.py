@@ -1721,6 +1721,9 @@ async def _call_tool(
     # Idempotency (§8.7 R5) for calls that CHANGE something. Reads are exempt:
     # replaying a search would hide the changes the agent is meant to observe.
     writes = required_right(tc.name, scopes) != "read"
+    # Without a login nothing was judged: the call goes on to fail for want of
+    # one, never to an earlier call's answer.
+    may_answer = not data_check.no_login
 
     # Who may touch this record, and how far this run may reach.
     #
@@ -1728,7 +1731,7 @@ async def _call_tool(
     # here and only here. A search names a kind of record rather than one, and
     # two agents reading the same queue is not a conflict -- it is how a queue
     # works.
-    identity = record_identity(tc.name, tc.arguments, focus_spec) if writes else None
+    identity = record_identity(tc.name, tc.arguments, focus_spec) if writes and may_answer else None
     if identity is not None:
         entity, ref = identity
         mine = await held_by_run(
@@ -1771,7 +1774,7 @@ async def _call_tool(
             await _rebind_tenant(db, run.tenant_id)
             return _tool_result(claim_refusal(label, holder), is_error=True)
 
-    if writes and run.task_id is not None:
+    if writes and may_answer and run.task_id is not None:
         replay = await replayed_result(
             db,
             tenant_id=run.tenant_id,
@@ -1826,7 +1829,7 @@ async def _call_tool(
     )
     # A call a person approved through its card is the person's decision: the
     # guard stops unattended repeats, never a human's "yes" (E2E N1).
-    if target is not None and not approved_call:
+    if target is not None and may_answer and not approved_call:
         if is_unparsable(target) or (
             run.task_id is not None
             and await already_delivered(

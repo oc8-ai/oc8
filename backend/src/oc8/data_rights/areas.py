@@ -107,6 +107,13 @@ def call_areas(
     return frozenset({area, *further})
 
 
+def resource_areas(conn: m.McpConnection) -> frozenset[str] | None:
+    """The areas an MCP resource of the connection touches. Its address says
+    nothing about which entity it is, and that may be one no area lists: on a
+    connection with a mapping it cannot be told (None)."""
+    return frozenset({"all"}) if declared_areas(conn) == ["all"] else None
+
+
 def entity_area(conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]) -> str | None:
     """The area of the entity a call names, whatever fields it uses. Not what
     the call touches (`call_areas`): only for telling who may be told more."""
