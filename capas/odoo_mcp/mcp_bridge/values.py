@@ -47,8 +47,8 @@ from mcp_bridge.fields import (
     writable_time,
 )
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.owned import ATTACHMENT, OWNED, holds_only_own_rows
-from mcp_bridge.owners import check_given_owner, check_owner, check_rows
+from mcp_bridge.owned import ATTACHMENT, holds_only_own_rows
+from mcp_bridge.owners import check_changes, check_owner, check_rows, given_owner, owned_by
 from mcp_bridge.properties import ids_only, linked_model
 
 MAX_VALUE_DEPTH = 20
@@ -172,8 +172,7 @@ async def checked_values(
     check = _Check(backend)
     sendable = [await check.values(model, change, 1) for change in changes]
     await check.collected_properties()
-    for owned, ids in check.rows.items():
-        await check_rows(backend, owned, ids, "write")
+    await check_changes(backend, check.rows, check.given)
     await check_files(backend, check.files)
     return sendable
 
@@ -198,6 +197,7 @@ class _Check:
         self._backend = backend
         self.files: list[int] = []
         self.rows: dict[str, list[int]] = {}
+        self.given: dict[str, list[tuple[Collection[int], dict[str, Any]]]] = {}
         self._properties: list[_Properties] = []
         self._moves: list[_Move] = []
 
@@ -210,12 +210,11 @@ class _Check:
         require_fields(model, defs, change.values)
         for name in change.values:
             await self._check_can_be_set(model, name, defs)
-        self._changed(model, change.ids)
-        if model in OWNED:
-            for at, row_id in await check_given_owner(
-                self._backend, model, change.values, change.where
-            ):
-                self._changed(at, [row_id])
+        if owned := await owned_by(self._backend, model):
+            self.rows.setdefault(model, []).extend(change.ids)
+            given = await given_owner(self._backend, model, owned, change.values, change.where)
+            if given:
+                self.given.setdefault(model, []).append((change.ids, given))
         return {
             name: await self._value(model, name, value, change, defs, depth)
             for name, value in change.values.items()
@@ -266,8 +265,8 @@ class _Check:
                     await _check_allowed(self._backend, relation, _CHANGE_OR_DELETE, place)
             if nothing_yet and (value is None or value is False):
                 return value  # there is nothing yet that it could empty
-            if is_one2many and not nothing_yet:
-                _check_not_emptied(model, relation, value, defs[name], place)
+            if is_one2many and not nothing_yet and _empties(value, relation, place):
+                await self._check_may_be_emptied(model, relation, defs[name], place)
             inner = Change({}, place)
             if is_one2many:
                 inverse = defs[name].get("relation_field") or None
@@ -279,9 +278,22 @@ class _Check:
             return await self._records(relation, value, inner, is_one2many, has_no_list, depth)
         return value
 
-    def _changed(self, model: str, ids: Iterable[int]) -> None:
-        if model in OWNED:
+    async def _changed(self, model: str, ids: Iterable[int]) -> None:
+        if await owned_by(self._backend, model):
             self.rows.setdefault(model, []).extend(ids)
+
+    async def _check_may_be_emptied(
+        self, model: str, relation: str, definition: Mapping[str, Any], place: str
+    ) -> None:
+        """Emptying or replacing a list changes rows that nobody named. If they
+        can belong to others than this record, they could not be checked."""
+        await _check_allowed(self._backend, relation, _CHANGE_OR_DELETE, place)
+        owned = await owned_by(self._backend, relation)
+        if owned and not holds_only_own_rows(model, definition, owned):
+            raise OdooRefused(
+                f"Invalid value for {place}: rows of {relation} can belong to other models, so "
+                "this list cannot be emptied or replaced. Remove entries one by one with [3, id]"
+            )
 
     def _linked(self, relation: str, ids: Iterable[int]) -> None:
         if relation == ATTACHMENT:
@@ -357,8 +369,8 @@ class _Check:
                     need = _IN_ONE2MANY[LINK] if command.ids else None
             if need is not None:
                 await _check_allowed(self._backend, relation, need, place)
-            if command.code == DELETE or is_one2many:
-                self._changed(relation, command.ids)
+            if command.ids and (command.code == DELETE or is_one2many):
+                await self._changed(relation, command.ids)
             if command.code in (LINK, SET):
                 self._linked(relation, command.ids)
                 if is_one2many:
@@ -637,18 +649,8 @@ async def _check_allowed(backend: Backend, model: str, need: _Need, place: str) 
             ) from None
 
 
-def _check_not_emptied(
-    model: str, relation: str, value: Any, definition: Mapping[str, Any], place: str
-) -> None:
-    """Emptying or replacing a list changes rows that nobody named. If they can
-    belong to others than this record, they could not be checked."""
-    if relation not in OWNED or holds_only_own_rows(model, definition):
-        return
-    if any(command.code in (CLEAR, SET) for command in _commands(value, relation, place)):
-        raise OdooRefused(
-            f"Invalid value for {place}: rows of {relation} can belong to other models, so this "
-            "list cannot be emptied or replaced. Remove entries one by one with [3, id]"
-        )
+def _empties(value: Any, relation: str, place: str) -> bool:
+    return any(command.code in (CLEAR, SET) for command in _commands(value, relation, place))
 
 
 def _check_link(value: Any, relation: str, place: str) -> None:

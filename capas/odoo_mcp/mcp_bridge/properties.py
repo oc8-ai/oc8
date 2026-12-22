@@ -2,19 +2,14 @@
 
 A property can link to records of any model, and `read` returns it as id and
 name, whether or not that model is open. Names are shown only for models known
-to be open; in every other case, also for a form not known here, the ids stay
-and the names go.
+to be open (see `owners.open_models`); in every other case, also for a form not
+known here, the ids stay and the names go.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
-
-from mcp_bridge.errors import OdooError
-from mcp_bridge.module_backend import Backend
-from mcp_bridge.owned import OWNED
-from mcp_bridge.tasks import together
 
 #: Field types that hold properties, or the definitions with their defaults.
 PROPERTY_TYPES = frozenset({"properties", "properties_definition"})
@@ -50,36 +45,9 @@ def linked_model(definition: Mapping[str, Any]) -> str:
     return model if isinstance(model, str) else ""
 
 
-async def is_open(backend: Backend, model: str) -> bool:
-    """False as well when it cannot be found out, and for a model whose rows
-    can belong to closed ones: which row it is was not looked at."""
-    if model in OWNED:
-        return False
-    try:
-        await backend.check_access(model, "read")
-    except OdooError:
-        return False
-    return True
-
-
-async def open_models(backend: Backend, values: Iterable[Any]) -> frozenset[str]:
-    """Which of the models that these property values link to may be read.
-    Asks nothing when there is no link."""
-    models = {
-        linked_model(entry)
-        for value in values
-        if _is_known_form(value)
-        for entry in value
-        if is_link(entry) and any(entry.get(key) for key in _NAMED_KEYS)
-    } - {""}
-    asked = sorted(models)
-    answers = await together(is_open(backend, model) for model in asked)
-    return frozenset(model for model, answer in zip(asked, answers, strict=True) if answer)
-
-
 def without_names(value: Any, allowed: Collection[str]) -> Any:
     """The value of a properties field, with names from `allowed` models only."""
-    if not _is_known_form(value):
+    if not is_known_form(value):
         return ids_only(value)
     return [
         entry
@@ -116,5 +84,5 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_known_form(value: Any) -> bool:
+def is_known_form(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(entry, dict) for entry in value)

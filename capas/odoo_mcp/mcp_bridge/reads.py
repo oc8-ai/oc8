@@ -40,12 +40,11 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.owners import check_rows, owner_condition, visible_rows
+from mcp_bridge.owners import check_rows, open_models, owner_condition, visible_rows
 from mcp_bridge.paths import check_query, closed_groupings, parse_domain
 from mcp_bridge.properties import (
     PROPERTY_TYPES,
     ids_only,
-    open_models,
     withheld_note,
     without_names,
 )
@@ -101,7 +100,7 @@ async def search_records(
     selection = select_fields(model, defs, fields)
     await check_query(backend, model, domain=conditions, order=order)
     if not owner_checked:
-        conditions = conditions + await owner_condition(backend, model)
+        conditions = conditions + await owner_condition(backend, model, conditions, with_context)
 
     async def page() -> tuple[list[int], _Found]:
         paging = {"offset": offset, "limit": size, **({"order": order} if order else {})}
@@ -202,7 +201,7 @@ async def aggregate_records(
         backend, model, domain=conditions, order=order, groupby=groupby, aggregates=aggregates
     )
     closed = await closed_groupings(backend, model, groupby)
-    conditions = conditions + await owner_condition(backend, model)
+    conditions = conditions + await owner_condition(backend, model, conditions, with_context)
     groups = await read_groups(
         backend,
         model,

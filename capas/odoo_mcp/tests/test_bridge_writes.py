@@ -1630,7 +1630,7 @@ async def test_a_file_cannot_be_given_to_a_closed_model(odoo: FakeBackend, owner
         {"res_model": PARTNER, "res_id": 900001},
         {"res_id": 5},
         {"res_model": False},
-        {"res_field": "x"},
+        {"res_field": "ref"},
         {"public": True},
         {"access_token": "known"},
         {"name": "only the name"},

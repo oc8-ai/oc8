@@ -179,7 +179,7 @@ def _heading(title: str, *more: str, width: int = 60) -> list[str]:
 
 async def _count(backend: Backend, model: str) -> str:
     await backend.check_access(model, "read")
-    domain = await owner_condition(backend, model)
+    domain = await owner_condition(backend, model, [], {})
     total = await backend.call(model, "search_count", [domain], {}, write=False)
     if not isinstance(total, int) or isinstance(total, bool):
         raise unexpected_answer()

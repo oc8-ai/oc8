@@ -30,7 +30,7 @@ def _evict() -> None:
 _evict()
 sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
 
-from mcp_bridge import module_backend, server  # noqa: E402
+from mcp_bridge import owners, server  # noqa: E402
 from mcp_bridge.owned import ATTACHMENT, MESSAGE, OWNED  # noqa: E402
 from odoo_module_server import (  # noqa: E402
     DB,
@@ -39,6 +39,7 @@ from odoo_module_server import (  # noqa: E402
     FakeOdoo,
     Reply,
     Request,
+    fault,
     matches,
     ok,
     refused,
@@ -50,11 +51,21 @@ sys.path.remove(str(PLUGIN_ROOT))
 _evict()
 
 PARTNER, READ_ONLY, CLOSED, IR_MODEL = "res.partner", "x.readonly", "x.off", "ir.model"
+#: Enabled, but not for reading.
+NO_READ = "x.noread"
 ALL = frozenset({"read", "write", "create", "unlink"})
 SECRET = "TOPSECRET"
 #: Rows of each table: whose they are, by id.
-OPEN_ROW, CLOSED_ROW, FREE_ROW, READ_ONLY_ROW = 1, 2, 3, 4
-OWNER_OF = {OPEN_ROW: PARTNER, CLOSED_ROW: CLOSED, FREE_ROW: False, READ_ONLY_ROW: READ_ONLY}
+OPEN_ROW, CLOSED_ROW, FREE_ROW, READ_ONLY_ROW, NO_READ_ROW = 1, 2, 3, 4, 5
+OWNER_OF = {
+    OPEN_ROW: PARTNER,
+    CLOSED_ROW: CLOSED,
+    FREE_ROW: False,
+    READ_ONLY_ROW: READ_ONLY,
+    NO_READ_ROW: NO_READ,
+}
+#: Not in the table, but built like one of them.
+CUSTOM = "x.custom.log"
 MODEL_IDS = {41: PARTNER, 42: CLOSED}
 
 
@@ -77,15 +88,16 @@ def _table(model: str) -> tuple[dict[str, Any], dict[int, dict[str, Any]]]:
     rows: dict[int, dict[str, Any]] = {
         i: {"id": i, "display_name": f"row {i}", "name": f"row {i}"} for i in OWNER_OF
     }
-    rows[CLOSED_ROW]["display_name"] = rows[CLOSED_ROW]["name"] = SECRET
+    for i in (CLOSED_ROW, NO_READ_ROW):
+        rows[i]["display_name"] = rows[i]["name"] = SECRET
     for name, id_name in owned.owners:
         fields |= {name: f("char"), id_name: f("many2one_reference")}
         for i, owner in OWNER_OF.items():
             rows[i] |= {name: owner, id_name: 1 if owner else False}
-    if owned.message:
-        fields[owned.message] = f("many2one", MESSAGE)
+    if owned.link:
+        fields[owned.link] = f("many2one", owned.behind)
         for i in OWNER_OF:
-            rows[i][owned.message] = [i, "message"]
+            rows[i][owned.link] = [i, "row"]
     for link in owned.named_by:
         fields[link] = f("many2one", IR_MODEL)
         for i in OWNER_OF:
@@ -110,6 +122,8 @@ class Odoo(FakeOdoo):
             },
             READ_ONLY: dict(COMMON),
             CLOSED: dict(COMMON),
+            NO_READ: dict(COMMON),
+            CUSTOM: {**COMMON, "model": f("char"), "res_id": f("integer")},
             IR_MODEL: {**COMMON, "model": f("char")},
         }
         self.rows: dict[str, dict[int, dict[str, Any]]] = {
@@ -124,6 +138,10 @@ class Odoo(FakeOdoo):
                 }
             },
             READ_ONLY: {1: {"id": 1, "display_name": "R", "name": "R"}},
+            CUSTOM: {
+                i: {"id": i, "name": f"row {i}", "model": owner, "res_id": 1}
+                for i, owner in OWNER_OF.items()
+            },
             IR_MODEL: {i: {"id": i, "model": name} for i, name in MODEL_IDS.items()},
         }
         for model in OWNED:
@@ -172,6 +190,7 @@ class Odoo(FakeOdoo):
         self.allowed = dict.fromkeys(self.fields, ALL) | {
             READ_ONLY: frozenset({"read"}),
             CLOSED: frozenset(),
+            NO_READ: frozenset({"write", "create"}),
         }
         self.execute = self._execute
         self.access = self._access
@@ -195,15 +214,20 @@ class Odoo(FakeOdoo):
         return rpc(getattr(self, f"do_{method}")(model, *args, **kwargs))
 
     def _found(self, model: str, domain: list[Any]) -> list[int]:
-        def value(at: str, row: dict[str, Any], path: str) -> Any:
-            name, _, rest = path.partition(".")
-            if not rest:
-                return row[name]
-            relation = self.fields[at][name]["relation"]
-            return value(relation, self.rows[relation][row[name][0]], rest) if row[name] else False
-
+        if model == ATTACHMENT and not any(c[0] in ("id", "res_field") for c in domain):
+            domain = [["res_field", "=", False], *domain]  # what Odoo does by itself
         rows = self.rows[model].items()
+        value = self._value
         return [i for i, row in rows if matches(domain, lambda path, r=row: value(model, r, path))]
+
+    def _value(self, model: str, row: dict[str, Any], path: str) -> Any:
+        name, _, rest = path.partition(".")
+        if not rest:
+            return row[name]
+        relation = self.fields[model][name]["relation"]
+        if not row[name]:
+            return False
+        return self._value(relation, self.rows[relation][row[name][0]], rest)
 
     def do_fields_get(self, model: str, attributes: list[str]) -> Any:
         return {
@@ -217,8 +241,17 @@ class Odoo(FakeOdoo):
     def do_search_count(self, model: str, domain: list[Any], context: Any = None) -> int:
         return len(self._found(model, domain))
 
-    def do_formatted_read_group(self, model: str, domain: list[Any], **more: Any) -> Any:
-        return [{"__count": len(self._found(model, domain)), "__extra_domain": [[1, "=", 1]]}]
+    def do_formatted_read_group(
+        self, model: str, domain: list[Any], groupby: list[str], limit: int, **more: Any
+    ) -> Any:
+        found = [self.rows[model][i] for i in self._found(model, domain)]
+        keys = [tuple(self._value(model, row, name) for name in groupby) for row in found]
+        if not groupby:
+            keys = keys or [()]
+        return [
+            {**dict(zip(groupby, key, strict=True)), "__count": len(found) and keys.count(key)}
+            for key in dict.fromkeys(keys)
+        ][:limit]
 
     def do_read(self, model: str, ids: list[int], names: list[str], context: Any = None) -> Any:
         rows = self.rows[model]
@@ -400,25 +433,131 @@ async def test_the_names_of_linked_rows_are_filtered_too(bridge: Any, odoo: Odoo
 
 
 @pytest.mark.asyncio
-async def test_the_enabled_models_are_asked_for_once(
+async def test_only_owners_that_occur_are_looked_up(bridge: Any, odoo: Odoo) -> None:
+    for _ in range(3):
+        await _result(bridge, "search_records", model=MESSAGE, fields=["name"])
+    asked = [r.path.split("/")[3] for r in odoo.requests if r.path.endswith("/access")]
+    assert sorted(asked) == sorted([MESSAGE, PARTNER, READ_ONLY, CLOSED, NO_READ])
+    assert odoo.count("/mcp/models") == 0
+    own = [["name", "=", "row 1"]]
+    odoo.requests.clear()
+    await _result(bridge, "search_records", model=MESSAGE, domain=own, fields=["name"])
+    (grouped,), (searched,) = odoo.sent("formatted_read_group"), odoo.sent("search")
+    assert grouped[2] == [own]
+    assert searched[2] == [[*own, "|", ["model", "=", False], ["model", "in", [PARTNER]]]]
+
+
+@pytest.mark.asyncio
+async def test_owners_that_cannot_all_be_listed_are_refused(
     bridge: Any, odoo: Odoo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for model in (MESSAGE, ATTACHMENT, MESSAGE):
-        await _result(bridge, "search_records", model=model, fields=["name"])
-    assert odoo.count("/mcp/models") == 1
-    later = module_backend._now() + module_backend.ACCESS_SECONDS + 1
-    monkeypatch.setattr(module_backend, "_now", lambda: later)
-    odoo.allowed[PARTNER] = frozenset()
-    found = await _result(bridge, "search_records", model=MESSAGE, fields=["name"])
-    assert found["total"] == 2
-    assert odoo.count("/mcp/models") == 2
+    monkeypatch.setattr(owners, "MAX_OWNERS", 4)
+    for name in ("search_records", "aggregate_records"):
+        assert "Narrow the domain" in await _refusal(bridge, name, model=MESSAGE)
+    monkeypatch.setattr(owners, "MAX_OWNERS", 5)
+    await _result(bridge, "search_records", model=MESSAGE, fields=["name"])
+    odoo.do_formatted_read_group = lambda *a, **k: [{"__count": 1}]  # type: ignore[method-assign]
+    assert "expected form" in await _refusal(bridge, "search_records", model=MESSAGE)
+    assert len(odoo.sent("search")) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_odoo_that_cannot_group_through_a_link(bridge: Any, odoo: Odoo) -> None:
+    """Before Odoo 19: then the owners of all messages are looked up."""
+
+    def execute(request: Request) -> Reply:
+        *_, model, method, args, kwargs = request.rpc
+        if method == "formatted_read_group":
+            return fault(1, f"The method '{model}.formatted_read_group' does not exist")
+        if method == "read_group":
+            assert "." not in kwargs["groupby"][0]
+            groups = odoo.do_formatted_read_group(
+                model, *args, groupby=kwargs["groupby"], limit=kwargs["limit"]
+            )
+            return rpc(groups)
+        return odoo._execute(request)
+
+    odoo.execute = execute
+    for _ in range(2):
+        found = await _result(bridge, "search_records", model="mail.notification", fields=["name"])
+        assert ([r["id"] for r in found["records"]], found["total"]) == (VISIBLE, 3)
+    assert [model for model, _, _ in odoo.sent("read_group")] == [MESSAGE]
+
+
+@pytest.mark.asyncio
+async def test_a_model_built_like_one_of_them_is_treated_as_one(bridge: Any, odoo: Odoo) -> None:
+    found = await _result(bridge, "search_records", model=CUSTOM, fields=["name"])
+    assert ([r["id"] for r in found["records"]], found["total"]) == (VISIBLE, 3)
+    assert "'x.off'" in await _refusal(bridge, "get_record", model=CUSTOM, record_id=CLOSED_ROW)
+    assert "'x.off'" in await _refusal(bridge, "delete_record", model=CUSTOM, record_id=CLOSED_ROW)
+    assert "'x.off'" in await _refusal(
+        bridge, "create_record", model=CUSTOM, values={"model": CLOSED}
+    )
+    odoo.fields[PARTNER]["log_ids"] = f("many2many", CUSTOM)
+    domain = [["log_ids.name", "ilike", "TOP"]]
+    bridge.backend()  # its definitions were not read yet
+    text = await _refusal(bridge, "search_records", model=PARTNER, domain=domain)
+    assert "can belong to other models" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["calendar.event", "ir.actions.act_window", "ir.model.data"])
+async def test_a_model_that_only_points_elsewhere_is_left_alone(
+    bridge: Any, odoo: Odoo, model: str
+) -> None:
+    odoo.fields[model], odoo.rows[model] = odoo.fields[CUSTOM], odoo.rows[CUSTOM]
+    odoo.allowed[model] = ALL
+    found = await _result(bridge, "search_records", model=model, fields=["name"])
+    assert found["total"] == len(OWNER_OF)
+    await _result(bridge, "get_record", model=model, record_id=CLOSED_ROW, fields=["name"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"model": f("many2one", IR_MODEL)}, {"res_id": f("char")}])
+async def test_other_fields_of_these_names_mean_nothing(
+    bridge: Any, odoo: Odoo, change: dict[str, Any]
+) -> None:
+    odoo.fields[CUSTOM] |= change
+    found = await _result(bridge, "search_records", model=CUSTOM, fields=["name"])
+    assert found["total"] == len(OWNER_OF)
+
+
+@pytest.mark.asyncio
+async def test_a_document_of_its_own_is_seen(bridge: Any, odoo: Odoo) -> None:
+    document = "documents.document"
+    odoo.rows[document][OPEN_ROW] |= {"res_model": document, "res_id": OPEN_ROW}
+    found = await _result(bridge, "search_records", model=document, fields=["name"])
+    assert [r["id"] for r in found["records"]] == VISIBLE
+    await _result(bridge, "get_record", model=document, record_id=OPEN_ROW, fields=["name"])
+
+
+@pytest.mark.asyncio
+async def test_files_stored_for_a_field_are_in_no_generic_read(bridge: Any, odoo: Odoo) -> None:
+    odoo.rows[ATTACHMENT][OPEN_ROW]["res_field"] = "hidden"
+    odoo.rows[ATTACHMENT][READ_ONLY_ROW]["res_field"] = "name"
+    rows = [OPEN_ROW, FREE_ROW, READ_ONLY_ROW]
+    for domain in ([], [["id", "in", rows]], ["|", ["res_field", "=", False], ["id", "!=", 0]]):
+        arguments = {"model": ATTACHMENT, "domain": domain}
+        found = await _result(bridge, "search_records", fields=["index_content"], **arguments)
+        assert ([r["id"] for r in found["records"]], found["total"]) == ([FREE_ROW], 1)
+        groups = (await _result(bridge, "aggregate_records", **arguments))["groups"]
+        assert groups[0]["__count"] == 1
+    named = await _result(
+        bridge, "get_record", model=PARTNER, record_id=1, fields=["attachment_ids"]
+    )
+    assert named["related_summaries"] is None
+    assert "Total count: 1" in (await bridge.read_resource("odoo://ir.attachment/count")).text
+    arguments = {"model": ATTACHMENT, "fields": ["index_content"]}
+    text = "belongs to a field of 'res.partner' that this user cannot see"
+    assert text in await _refusal(bridge, "get_record", record_id=OPEN_ROW, **arguments)
+    await _result(bridge, "get_record", record_id=READ_ONLY_ROW, **arguments)
 
 
 @pytest.mark.asyncio
 async def test_other_models_are_searched_as_before(bridge: Any, odoo: Odoo) -> None:
     await _result(bridge, "search_records", model=PARTNER, fields=["name"])
     assert {repr(args) for _, _, args in odoo.sent("search", "search_count")} == {"[[]]"}
-    assert odoo.count("/mcp/models") == 0
+    assert odoo.sent("formatted_read_group") == []
 
 
 # ---- through other models ----------------------------------------------------
@@ -580,6 +719,52 @@ async def test_a_row_cannot_be_given_to_such_an_owner(
             bridge, "update_record", model=model, record_id=FREE_ROW, values=values
         )
     assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("now", "values"),
+    [
+        ({"res_model": MESSAGE, "res_id": OPEN_ROW}, {"res_id": CLOSED_ROW}),
+        ({"res_model": PARTNER, "res_id": CLOSED_ROW}, {"res_model": MESSAGE}),
+        ({"res_model": PARTNER, "res_id": 1}, {"res_field": "hidden"}),
+    ],
+    ids=["only the id", "only the model", "only the field"],
+)
+async def test_half_an_owner_is_checked_with_the_half_that_is_there(
+    bridge: Any, odoo: Odoo, now: dict[str, Any], values: dict[str, Any]
+) -> None:
+    odoo.rows[ATTACHMENT][OPEN_ROW] |= now
+    each = [{"id": FREE_ROW, "values": {"name": "x"}}, {"id": OPEN_ROW, "values": values}]
+    ways: list[tuple[str, dict[str, Any]]] = [
+        ("update_record", {"model": ATTACHMENT, "record_id": OPEN_ROW, "values": values}),
+        ("update_records", {"model": ATTACHMENT, "record_ids": [3, OPEN_ROW], "values": values}),
+        ("update_records", {"model": ATTACHMENT, "updates": each}),
+        (
+            "update_record",
+            {
+                "model": PARTNER,
+                "record_id": 1,
+                "values": {"attachment_ids": [[1, OPEN_ROW, values]]},
+            },
+        ),
+    ]
+    for name, arguments in ways:
+        text = await _refusal(bridge, name, **arguments)
+        assert "belongs to" in text
+        assert "'x.off'" in text or "cannot see" in text
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+async def test_half_an_owner_named_by_the_id_of_its_model(bridge: Any, odoo: Odoo) -> None:
+    odoo.rows[IR_MODEL][43] = {"id": 43, "model": MESSAGE}
+    odoo.rows["mail.activity"][OPEN_ROW]["res_id"] = CLOSED_ROW
+    arguments = {"model": "mail.activity", "record_id": OPEN_ROW, "values": {"res_model_id": 43}}
+    text = await _refusal(bridge, "update_record", **arguments)
+    assert "mail.message record 2 belongs to 'x.off'" in text
+    odoo.rows["mail.activity"][OPEN_ROW]["res_id"] = OPEN_ROW
+    await _result(bridge, "update_record", **arguments)
 
 
 @pytest.mark.asyncio

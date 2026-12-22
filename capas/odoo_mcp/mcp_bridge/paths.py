@@ -26,8 +26,8 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT
 from mcp_bridge.module_backend import Backend
-from mcp_bridge.owned import OWNED, holds_only_own_rows
-from mcp_bridge.properties import is_open
+from mcp_bridge.owned import holds_only_own_rows
+from mcp_bridge.owners import is_open, owned_by
 from mcp_bridge.tasks import together
 
 MAX_DOMAIN_DEPTH = 20
@@ -124,7 +124,7 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
     linked = kind in RELATIONAL and bool(relation)
     if rest:
         if linked:
-            _check_leads_to_own_rows(step, defs[name])
+            await _check_leads_to_own_rows(backend, step, defs[name])
             return [replace(step, model=relation, parts=tuple(rest))]
         if kind == "properties" and len(rest) == 1 and step.nested is None:
             return await _follow_property(backend, step, name, rest[0])
@@ -138,17 +138,21 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
                 f"Field '{step.model}.{name}' does not link to records, so 'any' and 'not any' "
                 "do not work on it"
             )
-        _check_leads_to_own_rows(step, defs[name])
+        await _check_leads_to_own_rows(backend, step, defs[name])
         return [_Step(relation), *_domain_steps(relation, step.nested)]
     if not linked or not (step.through or (step.names_many and kind in TO_MANY)):
         return []
-    _check_leads_to_own_rows(step, defs[name])
+    await _check_leads_to_own_rows(backend, step, defs[name])
     return [_Step(relation)]
 
 
-def _check_leads_to_own_rows(step: _Step, definition: Mapping[str, Any]) -> None:
+async def _check_leads_to_own_rows(
+    backend: Backend, step: _Step, definition: Mapping[str, Any]
+) -> None:
     relation = str(definition["relation"])
-    if relation in OWNED and not holds_only_own_rows(step.model, definition):
+    await backend.check_access(relation, "read")
+    owned = await owned_by(backend, relation)
+    if owned and not holds_only_own_rows(step.model, definition, owned):
         raise _leads_to_others(f"{step.model}.{step.parts[0]}", relation)
 
 
@@ -169,7 +173,8 @@ async def _follow_property(backend: Backend, step: _Step, field: str, name: str)
     if step.names_many:
         return []
     for relation in known[name]["relations"]:
-        if relation in OWNED:
+        await backend.check_access(relation, "read")
+        if await owned_by(backend, relation):
             raise _leads_to_others(f"{step.model}.{field}.{name}", relation)
     return [_Step(relation) for relation in known[name]["relations"]]
 
