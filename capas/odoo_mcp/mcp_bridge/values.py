@@ -11,6 +11,10 @@ links only, but in a one2many the records taken out are deleted when they
 cannot exist without their parent, as order lines cannot. `fields_get` does
 not say whether that is so, hence all three need the right to delete.
 
+On a create, Odoo turns the commands of a related one2many into a list that
+replaces the one of the other record, so there every value can delete. Only
+commands of a delegated field are passed on as they are.
+
 Not checked: a delegated or related field writes to another record. `email`
 of `res.users` is stored at the contact, most fields of `product.product` at
 its template. Such a write is allowed when the model the call is made on is,
@@ -33,12 +37,16 @@ from mcp_bridge.fields import (
     property_definitions,
     require_fields,
     rows_by_id,
+    unexpected_answer,
     writable_time,
 )
 from mcp_bridge.module_backend import Backend, Operation
+from mcp_bridge.properties import ids_only, linked_model
 
 ATTACHMENT = "ir.attachment"
 MAX_VALUE_DEPTH = 20
+#: Stands for the id of a record that is only being created.
+_NEW = 0
 
 CREATE, UPDATE, DELETE, UNLINK, LINK, CLEAR, SET = range(7)
 
@@ -60,6 +68,7 @@ _SIMPLE_PROPERTIES = frozenset(
         "date",
         "datetime",
         "selection",
+        "separator",
         "signature",
     }
 )
@@ -72,6 +81,17 @@ class Change(NamedTuple):
     values: Mapping[str, Any]
     where: str
     ids: Collection[int] = ()
+
+
+class _Properties(NamedTuple):
+    """Values for one `properties` field. `sent` goes to Odoo and may still
+    be changed; without `ids` it is for a new record."""
+
+    model: str
+    field: str
+    ids: Collection[int]
+    sent: dict[str, Any]
+    place: str
 
 
 class _Command(NamedTuple):
@@ -109,6 +129,7 @@ async def checked_values(
     records is allowed. Check access to `model` first."""
     check = _Check(backend)
     sendable = [await check.values(model, change, 1) for change in changes]
+    await check.collected_properties()
     await check_files(backend, check.files)
     return sendable
 
@@ -141,12 +162,13 @@ async def _check_owner(backend: Backend, model: str, what: str) -> None:
 
 
 class _Check:
-    """One walk through the values of a call. The files they link to are
-    collected, to be looked up in one request."""
+    """One walk through the values of a call. The files they link to and the
+    properties are collected, to be looked up in one request each."""
 
     def __init__(self, backend: Backend) -> None:
         self._backend = backend
         self.files: list[int] = []
+        self._properties: list[_Properties] = []
 
     async def values(self, model: str, change: Change, depth: int) -> dict[str, Any]:
         if depth > MAX_VALUE_DEPTH:
@@ -156,7 +178,7 @@ class _Check:
         defs = await definitions(self._backend, model)
         require_fields(model, defs, change.values)
         for name in change.values:
-            _check_can_be_set(model, name, defs)
+            await self._check_can_be_set(model, name, defs)
         if model == ATTACHMENT:
             await self._file(change)
         return {
@@ -185,23 +207,33 @@ class _Check:
                     )
                 self.files.append(int(record_id))
         elif kind == "properties":
-            await self._properties(model, name, value, place)
+            if not isinstance(value, Mapping):
+                # In its other form, a list, Odoo also takes changes to the
+                # definition, which all records of the parent share.
+                raise OdooRefused(
+                    f"Invalid value for {place}: write properties as an object, "
+                    f'{{"<property name>": value}}. Got {_short(value)}'
+                )
+            sent = dict(value)
+            self._properties.append(_Properties(model, name, change.ids, sent, place))
+            return sent
         elif kind in TO_MANY:
-            # The list of a new record is empty, unless it is another record's
-            # that exists already: that of the template of a new variant.
-            is_empty = not change.ids and not defs[name].get("related")
-            return await self._records(str(kind), relation, value, place, is_empty, depth)
+            is_new = not change.ids
+            if is_new and kind == "one2many" and defs[name].get("related"):
+                # The list of a record that may exist already, as that of the
+                # template of a new variant.
+                if not value or not _is_delegated(name, defs):
+                    await _check_allowed(self._backend, relation, _CHANGE_OR_DELETE, place)
+            elif is_new and (value is None or value is False):
+                return value  # there is nothing yet that it could empty
+            return await self._records(str(kind), relation, value, place, depth)
         return value
 
     def _linked(self, relation: str, ids: Iterable[int]) -> None:
         if relation == ATTACHMENT:
             self.files += ids
 
-    async def _records(
-        self, kind: str, relation: str, value: Any, place: str, is_empty: bool, depth: int
-    ) -> Any:
-        if is_empty and (value is None or value is False):
-            return value
+    async def _records(self, kind: str, relation: str, value: Any, place: str, depth: int) -> Any:
         commands = _commands(value, relation, place)
         sendable = value
         for index, command in enumerate(commands):
@@ -236,22 +268,82 @@ class _Check:
         if not _WHO_MAY_OPEN.isdisjoint(change.values):
             self.files += change.ids
 
-    async def _properties(self, model: str, field: str, value: Any, place: str) -> None:
-        """Only `{name: value}`. In its other form, a list, Odoo also takes
-        changes to the definition, which all records of the parent share."""
-        if not isinstance(value, Mapping):
-            raise OdooRefused(
-                f"Invalid value for {place}: write properties as an object, "
-                f'{{"<property name>": value}}. Got {_short(value)}'
-            )
-        known = await property_definitions(self._backend, model, field) if value else {}
-        for name, item in value.items():
-            if name not in known:
-                raise OdooRefused(f"Invalid property {_short(name)} in {place}: it does not exist")
-            await self._property(known[name], item, f"{place}.{name}")
+    async def collected_properties(self) -> None:
+        """Odoo stores exactly the properties it is given: those left out are
+        emptied. So what the records have now is read first."""
+        current = await self._current_properties()
+        for item in self._properties:
+            lost: dict[str, list[int]] = {}
+            times: set[str] = set()
+            for record_id in item.ids or [_NEW]:
+                now = current.get((item.model, item.field, record_id), {})
+                for name, entry in now.items():
+                    if name not in item.sent and _is_filled(entry.get("value")):
+                        lost.setdefault(f"{name!r} ({entry.get('string') or name})", []).append(
+                            record_id
+                        )
+                times |= await self._check_properties(item, now)
+            if lost:
+                names = "; ".join(
+                    f"{name} of record {', '.join(map(str, ids))}" for name, ids in lost.items()
+                )
+                raise OdooRefused(
+                    f"Invalid value for {item.place}: Odoo replaces all properties of a record at "
+                    f"once, so this would empty {names}. Pass them too, with the value they have, "
+                    "or pass false to empty one on purpose"
+                )
+            for name in times:
+                item.sent[name] = writable_time(item.sent[name])
 
-    async def _property(self, definition: Mapping[str, Any], value: Any, place: str) -> None:
-        kind = definition.get("type")
+    async def _current_properties(
+        self,
+    ) -> dict[tuple[str, str, int], dict[str, Mapping[str, Any]]]:
+        """By model, field and record: the properties by name, each with its
+        definition and value. A record that does not exist is left out."""
+        wanted: dict[str, tuple[dict[int, None], dict[str, None]]] = {}
+        for item in self._properties:
+            if item.ids:
+                ids, fields = wanted.setdefault(item.model, ({}, {}))
+                ids.update(dict.fromkeys(item.ids))
+                fields[item.field] = None
+        found: dict[tuple[str, str, int], dict[str, Mapping[str, Any]]] = {}
+        for model, (ids, fields) in wanted.items():
+            await self._backend.check_access(model, "read")
+            query = [list(ids), list(fields)]
+            rows = rows_by_id(await self._backend.call(model, "read", query, {}, write=False))
+            for record_id, row in rows.items():
+                for field in fields:
+                    found[model, field, record_id] = _by_name(row.get(field))
+        return found
+
+    async def _check_properties(
+        self, item: _Properties, now: Mapping[str, Mapping[str, Any]]
+    ) -> set[str]:
+        """Check the values for one record that has the properties `now`.
+        Returns the names of those that are times."""
+        times = set()
+        for name, value in item.sent.items():
+            place = f"{item.place}.{name}"
+            if name in now:
+                kind, relations = now[name].get("type"), [linked_model(now[name])]
+            else:
+                known = await property_definitions(self._backend, item.model, item.field)
+                if name not in known:
+                    raise OdooRefused(
+                        f"Invalid property {_short(name)} in {item.place}: it does not exist"
+                    )
+                kind, relations = known[name].get("type"), known[name]["relations"]
+            has = now[name].get("value") if name in now else None
+            await self._property(kind, relations, value, has, place)
+            if kind == "datetime":
+                times.add(name)
+        return times
+
+    async def _property(
+        self, kind: Any, relations: Iterable[str], value: Any, has: Any, place: str
+    ) -> None:
+        """`has` is the value now. What is there already may stay, also a link
+        to a closed model: leaving it out would empty it."""
         if value is None or value is False:
             return
         if kind in ("many2one", "many2many"):
@@ -261,31 +353,78 @@ class _Check:
                 raise OdooRefused(
                     f"Invalid value for {place}: it takes {form}, got {_short(value)}"
                 )
-            for relation in definition["relations"] if ids else []:
+            linked = ids_only(has)
+            linked = linked if isinstance(linked, list) else [linked]
+            added = [i for i in ids if i not in linked]
+            for relation in relations if added else []:
                 await _check_owner(self._backend, relation, f"{place} would link to")
-                self._linked(relation, ids)
+                self._linked(relation, added)
             return
         is_list = isinstance(value, list | tuple)
-        if kind == "tags" and is_list and all(isinstance(item, str) for item in value):
+        if kind == "tags" and is_list and all(isinstance(entry, str) for entry in value):
             return
-        if kind not in _SIMPLE_PROPERTIES or not isinstance(value, str | int | float):
+        fits = kind in _SIMPLE_PROPERTIES and isinstance(value, str | int | float)
+        if not fits and not (_is_filled(has) and value == has):
             raise OdooRefused(
                 f"Invalid value for {place}: this does not fit a property of type "
                 f"{_short(kind)}, got {_short(value)}"
             )
 
+    async def _check_can_be_set(self, model: str, name: str, defs: Definitions) -> None:
+        """Odoo ignores such a value and still reports success."""
+        if defs[name].get("type") == "properties_definition":
+            reason = "it defines properties for other records, which has to be done in Odoo"
+        elif name in _ODOOS_OWN or await self._is_computed(name, defs):
+            reason = "Odoo sets it itself"
+        else:
+            return
+        raise OdooRefused(f"Field '{name}' on {model} cannot be set: {reason}. Leave it out")
 
-def _check_can_be_set(model: str, name: str, defs: Definitions) -> None:
-    """Odoo ignores such a value and still reports success."""
-    definition = defs[name]
-    computed = bool(definition.get("readonly")) and definition.get("store") is False
-    if definition.get("type") == "properties_definition":
-        reason = "it defines properties for other records, which has to be done in Odoo"
-    elif name in _ODOOS_OWN or computed:
-        reason = "Odoo sets it itself"
-    else:
-        return
-    raise OdooRefused(f"Field '{name}' on {model} cannot be set: {reason}. Leave it out")
+    async def _is_computed(self, name: str, defs: Definitions) -> bool:
+        """Read-only and stored nowhere. A delegated field is never stored in
+        the model itself, so there its original decides, if it can be seen."""
+        if not defs[name].get("readonly") or defs[name].get("store") is not False:
+            return False
+        if not _is_delegated(name, defs):
+            return True
+        owner = str(defs[_related_path(defs[name])[0]].get("relation"))
+        try:
+            await self._backend.check_access(owner, "read")
+        except OdooLoginRefused:
+            raise
+        except OdooRefused:
+            return True
+        original = await definitions(self._backend, owner)
+        return name not in original or await self._is_computed(name, original)
+
+
+def _by_name(properties: Any) -> dict[str, Mapping[str, Any]]:
+    if properties is None or properties is False:
+        return {}
+    if not isinstance(properties, list) or not all(
+        isinstance(entry, Mapping) and isinstance(entry.get("name"), str) for entry in properties
+    ):
+        raise unexpected_answer()
+    return {entry["name"]: entry for entry in properties}
+
+
+def _is_filled(value: Any) -> bool:
+    """Also for 0, which a person may have entered."""
+    return value is not None and value is not False and value not in ("", [], {})
+
+
+def _related_path(definition: Mapping[str, Any]) -> list[str]:
+    related = definition.get("related") or ""
+    return related.split(".") if isinstance(related, str) else [str(part) for part in related]
+
+
+def _is_delegated(name: str, defs: Definitions) -> bool:
+    """Whether the field is one of the record behind a required link, under
+    the same name, as those of a template are at its variants."""
+    path = _related_path(defs[name])
+    link = defs.get(path[0], {})
+    is_link = link.get("type") == "many2one" and bool(link.get("required"))
+    return len(path) == 2 and path[1] == name and is_link
 
 
 async def _check_allowed(backend: Backend, model: str, need: _Need, place: str) -> None:

@@ -156,10 +156,24 @@ FIELDS: dict[str, dict[str, Any]] = {
     },
     VARIANT: {
         **COMMON,
-        "product_tmpl_id": f("many2one", TEMPLATE),
+        "product_tmpl_id": f("many2one", TEMPLATE, required=True),
+        "other_id": f("many2one", TEMPLATE),
+        # The same list under another name, and one of a record that is optional.
+        "renamed_ids": f("one2many", LINE, related="product_tmpl_id.line_ids", store=False),
+        "other_ids": f("one2many", LINE, related="other_id.other_ids", store=False),
+        "far_ids": f("one2many", LINE, related="product_tmpl_id.x_id.far_ids", store=False),
+        "code": f("char", related="product_tmpl_id.code", readonly=True, store=False),
+        "stock": f("float", related="product_tmpl_id.stock", readonly=True, store=False),
+        "other_code": f("char", related="other_id.other_code", readonly=True, store=False),
         "line_ids": f("one2many", LINE, related="product_tmpl_id.line_ids", store=False),
         "tag_ids": f("many2many", TAG, related="product_tmpl_id.tag_ids", store=False),
         "own_ids": f("one2many", LINE),
+    },
+    TEMPLATE: {
+        **COMMON,
+        "code": f("char", readonly=True),
+        "other_code": f("char", readonly=True),
+        "stock": f("float", readonly=True, store=False),
     },
 }
 DEFINITIONS = [
@@ -171,6 +185,8 @@ DEFINITIONS = [
     {"name": "nowhere", "type": "many2one"},
     {"name": "file", "type": "many2one", "comodel": ATTACHMENT},
     {"name": "odd", "type": "matrix"},
+    {"name": "when", "type": "datetime"},
+    {"name": "folded", "type": "separator"},
 ]
 ALL = frozenset({"read", "write", "create", "unlink"})
 KEEP = ALL - {"unlink"}
@@ -191,6 +207,7 @@ class FakeBackend:
             TASK: KEEP,
             PROJECT: KEEP,
             VARIANT: KEEP,
+            TEMPLATE: KEEP,
             ATTACHMENT: KEEP,
             DOCUMENT: KEEP,
             "account.account": frozenset({"read", "create"}),
@@ -205,6 +222,7 @@ class FakeBackend:
                 7: {"res_model": OFF},
             },
             PROJECT: {1: {"props_def": DEFINITIONS}},
+            TASK: {i: {"props": []} for i in (6, 900001)},
         }
         self.answers: dict[str, Any] = {}
         self.calls: list[tuple[str, str, list[Any], dict[str, Any]]] = []
@@ -256,7 +274,7 @@ class FakeBackend:
         ids, fields = args
         if fields != ["display_name"]:
             rows = self.rows[model]
-            return [{"id": i, fields[0]: rows[i][fields[0]]} for i in ids if i in rows]
+            return [{"id": i} | {n: rows[i][n] for n in fields} for i in ids if i in rows]
         return [{"id": i, "display_name": self.names[i]} for i in ids if i in self.names]
 
     async def check_access(self, model: str, operation: str) -> None:
@@ -867,10 +885,189 @@ async def test_a_property_value_can_be_nothing_but_a_value(odoo: FakeBackend, va
 
 @pytest.mark.asyncio
 async def test_property_values_are_written(odoo: FakeBackend) -> None:
-    value = {"note": "x", "tags": ["a"], "who": 3, "many": [3, 4], "closed": False, "file": 6}
+    value = {
+        "folded": True,
+        "note": "x",
+        "tags": ["a"],
+        "who": 3,
+        "many": [3, 4],
+        "closed": False,
+        "file": 6,
+    }
     await _sent_everywhere(odoo, _ways(odoo, TASK, "child_ids"), {"props": value}, value)
     empty = {"note": False, "tags": False, "who": None, "many": []}
     await _sent_everywhere(odoo, _ways(odoo, TASK, "child_ids"), {"props": empty}, empty)
+
+
+def _task(**filled: Any) -> dict[str, Any]:
+    """A task as `read` gives it: every property, with its definition."""
+    return {
+        "props": [
+            d | {"string": d["name"].title(), "value": filled.get(d["name"], False)}
+            for d in DEFINITIONS
+        ]
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current", "given", "lost"),
+    [
+        ({"note": "a", "who": [3, "Jane"]}, {"note": "b"}, ["who"]),
+        ({"note": "a", "who": [3, "Jane"], "tags": ["t"]}, {}, ["note", "tags", "who"]),
+        ({"many": [[3, "Jane"]]}, {"note": "b"}, ["many"]),
+        ({"closed": [9, "Secret"]}, {"note": "b"}, ["closed"]),
+        ({"note": 0}, {"tags": []}, ["note"]),
+        ({"odd": {"x": 1}}, {"note": "b"}, ["odd"]),
+    ],
+    ids=repr,
+)
+async def test_properties_left_out_are_not_emptied_unasked(
+    odoo: FakeBackend, current: dict[str, Any], given: dict[str, Any], lost: list[str]
+) -> None:
+    """Odoo stores exactly what it is given, and nothing is merged."""
+    odoo.rows[TASK] = {6: _task(**current), 900001: _task(**current)}
+    updates = _ways(odoo, TASK, "child_ids")
+    del updates[:2], updates[-2]  # the creates
+    for way in updates:
+        with pytest.raises(OdooRefused, match="would empty") as caught:
+            await way({"props": given})
+        text = str(caught.value)
+        assert sorted(name for name in current if f"'{name}'" in text) == lost
+        assert "pass false" in text
+        assert "Secret" not in text
+    assert odoo.changes == []
+    on_purpose = given | dict.fromkeys(lost, False)
+    await _sent_everywhere(odoo, updates, {"props": on_purpose}, on_purpose)
+
+
+@pytest.mark.asyncio
+async def test_a_new_record_has_no_properties_to_lose(odoo: FakeBackend) -> None:
+    odoo.rows[TASK] = {}
+    ways = _ways(odoo, TASK, "child_ids")
+    await _sent_everywhere(odoo, [*ways[:2], ways[-2]], {"props": {"note": "x"}}, {"note": "x"})
+    assert [m for m, method, args, _ in odoo.calls if args[1:] == [["props"]]] == []
+
+
+@pytest.mark.asyncio
+async def test_current_properties_are_read_once_and_before_any_write(odoo: FakeBackend) -> None:
+    ids = [1, 2, 3]
+    odoo.names |= dict.fromkeys(ids, "task")
+    odoo.rows[TASK] = {i: _task() for i in ids} | {3: _task(who=[3, "Jane"])}
+    full = {"props": {"note": "x", "who": False}}
+    updates = [{"id": i, "values": full} for i in ids]
+    lossy = {"props": {"note": "x"}}
+    for arguments in (
+        {"record_ids": ids, "values": lossy},
+        {"updates": [*updates[:2], {"id": 3, "values": lossy}]},
+    ):
+        with pytest.raises(OdooRefused, match=r"would empty 'who' \(Who\) of record 3\b"):
+            await writes.update_records(odoo, TASK, **arguments)
+    assert odoo.changes == []
+    odoo.calls.clear()
+    await writes.update_records(odoo, TASK, updates=updates)
+    reads = [args for _, method, args, _ in odoo.calls if method == "read"]
+    assert reads == [[ids, ["props"]], [ids, ["display_name"]]]
+
+
+@pytest.mark.asyncio
+async def test_what_a_record_already_has_can_be_passed_back(odoo: FakeBackend) -> None:
+    """Of a link to a closed model the agent sees the id only, and leaving it
+    out would empty it."""
+    odoo.rows[ATTACHMENT][8] = {"res_model": OFF}
+    current = {"closed": [9, "Secret"], "nowhere": [4, "x"], "file": [7, "a.pdf"], "odd": {"x": 1}}
+    odoo.rows[TASK] = dict.fromkeys((6, 900001), _task(**current, folded=True))
+    ways = _ways(odoo, TASK, "child_ids")
+    updates = [*ways[2:5], ways[-1]]
+    given = {"note": "new", "closed": 9, "nowhere": 4, "file": 7, "odd": {"x": 1}, "folded": True}
+    await _sent_everywhere(odoo, updates, {"props": given}, given)
+    odoo.changes.clear()
+    for name, other in (("closed", 10), ("nowhere", 5), ("file", 8), ("odd", {"x": 2})):
+        await _refused_everywhere(
+            odoo, updates, {"props": given | {name: other}}, rf"props\.{name}|attachment 8"
+        )
+    # Shared values: it has to be there in every one of the records.
+    odoo.names[6] = "task"
+    odoo.rows[TASK][6] = _task(**current | {"closed": [10, "Secret"]}, folded=True)
+    with pytest.raises(OdooAccessDenied, match=r"closed would link to 'x\.off'"):
+        await writes.update_records(odoo, TASK, [900001, 6], {"props": given})
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+async def test_links_in_a_list_of_a_closed_model_can_be_kept_or_dropped(
+    odoo: FakeBackend,
+) -> None:
+    entry = {"name": "many", "type": "many2many", "comodel": OFF, "value": [[8, "a"], [9, "b"]]}
+    odoo.rows[TASK][900001] = {"props": [entry]}
+    for ids in ([8, 9], [9], []):
+        await writes.update_record(odoo, TASK, 900001, {"props": {"many": ids}})
+    with pytest.raises(OdooAccessDenied, match="many would link to"):
+        await writes.update_record(odoo, TASK, 900001, {"props": {"many": [8, 9, 10]}})
+    assert len(odoo.changes) == 3
+    # Files: 7 belongs to a closed model and is there already, 6 is added.
+    files = entry | {"comodel": ATTACHMENT, "value": [[7, "a.pdf"]]}
+    odoo.rows[TASK][900001] = {"props": [files]}
+    await writes.update_record(odoo, TASK, 900001, {"props": {"many": [7, 6]}})
+    assert len(odoo.changes) == 4
+
+
+@pytest.mark.asyncio
+async def test_current_properties_in_an_unknown_form_stop_the_write(odoo: FakeBackend) -> None:
+    for form in ({"note": "x"}, "x", [["note", "x"]], [{"type": "char", "value": "x"}]):
+        odoo.rows[TASK][900001] = {"props": form}
+        with pytest.raises(OdooUnreachable, match="expected form"):
+            await writes.update_record(odoo, TASK, 900001, {"props": {"note": "y"}})
+    assert odoo.changes == []
+    odoo.rows[TASK][900001] = {"props": False}
+    await writes.update_record(odoo, TASK, 900001, {"props": {"note": "y"}})
+    assert len(odoo.changes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_time_in_a_property_is_converted_as_well(odoo: FakeBackend) -> None:
+    time = "2026-01-15T12:00:00+02:00"
+    given = {"note": time, "when": time}
+    sent = {"note": time, "when": "2026-01-15 10:00:00"}
+    await _sent_everywhere(odoo, _ways(odoo, TASK, "child_ids"), {"props": given}, sent)
+    assert given["when"] == time
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["renamed_ids", "other_ids", "far_ids", "line_ids"])
+@pytest.mark.parametrize("value", [[], False, [NEW], [[4, 3]], [CHANGE]], ids=repr)
+async def test_a_list_of_another_record_is_replaced_by_a_create(
+    odoo: FakeBackend, name: str, value: Any
+) -> None:
+    """Unless it is the delegated one itself: there, commands are commands."""
+    new = _ways(odoo, VARIANT)[:2]
+    if name == "line_ids" and value:
+        await _sent_everywhere(odoo, new, {name: value}, {name: value})
+        return
+    text = f"{name} would change or delete sale\\.order\\.line records.*'unlink' not allowed"
+    await _refused_everywhere(odoo, new, {name: value}, text)
+    odoo.access[LINE] = ALL
+    await _sent_everywhere(odoo, new, {name: value}, {name: value})
+    odoo.access[LINE] = ALL - {"write"}
+    with pytest.raises(OdooAccessDenied, match="Operation 'write' not allowed"):
+        await new[0]({name: value})
+    # On a record that exists, commands do what they say.
+    odoo.access[LINE] = KEEP
+    if value:
+        await writes.update_record(odoo, VARIANT, 900001, {name: value})
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_field_is_judged_by_its_original(odoo: FakeBackend) -> None:
+    """`code` is stored at the template, and a write to the variant gets there."""
+    ways = _ways(odoo, VARIANT)
+    await _sent_everywhere(odoo, ways, {"code": "x"}, {"code": "x"})
+    odoo.changes.clear()
+    for name in ("stock", "other_code"):
+        await _refused_everywhere(odoo, ways, {name: 5}, f"Field '{name}' on {VARIANT} cannot")
+    # Without a look at the template it is not known.
+    odoo.access[TEMPLATE] = frozenset({"write"})
+    await _refused_everywhere(odoo, ways, {"code": "x"}, "Field 'code' on .* cannot be set")
 
 
 @pytest.mark.asyncio
