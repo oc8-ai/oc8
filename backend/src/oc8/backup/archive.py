@@ -134,6 +134,12 @@ async def export_archive(
     equal `tenant_id` in this session), so isolation is enforced twice
     rather than only by application code.
     """
+    # The conditions of `backup.oscar` are nested so deep that Postgres would
+    # compile each statement first (JIT), for seconds each. -1 is never, and ends
+    # with this transaction. Not `jit = off`: asyncpg saves and restores `jit`
+    # when it meets a new column type, for the session, so the "off" would stay
+    # on the pooled connection.
+    await db.execute(text("SELECT set_config('jit_above_cost', '-1', true)"))
     organization = await db.get(m.Organization, tenant_id)
     if organization is None:
         raise BackupError(f"no organization found for tenant {tenant_id}")

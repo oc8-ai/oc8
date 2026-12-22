@@ -32,9 +32,11 @@ from typing import Any, Final
 from sqlalchemy import (
     CTE,
     ColumnElement,
+    FromClause,
     Select,
     String,
     Table,
+    Uuid,
     and_,
     case,
     cast,
@@ -62,6 +64,9 @@ OSCAR: Final = "oscar"
 #: a run's `chat_session_id` or `followup` also limits who sees it and what it
 #: may do, and an id that leads nowhere is what a deleted chat leaves behind.
 _NOBODY: Final = str(uuid.UUID(int=0))
+
+#: How Postgres writes an id as text.
+_ID: Final = "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
 
 #: The kinds of pin (`chat.context`) that can name something of Oscar's, and
 #: their tables. Their label is copied into the pin, their text into the run.
@@ -110,33 +115,38 @@ def _ids_as_text(name: str, tenant_id: uuid.UUID, prefix: str = "") -> Select[tu
 def _of_a_chat(chat: ColumnElement[str], tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """`chat`, a chat's id as text, is one with Oscar -- or names a chat that
     was deleted: whose it was cannot be told any more, so it counts as his."""
-    session = table_by_name("chat_session")
-    kept = select(cast(session.c.id, String)).where(
-        session.c.tenant_id == tenant_id, ~_stays_out("chat_session", tenant_id)
-    )
-    return and_(chat.is_not(None), chat.not_in(kept.correlate(None)))
+    return and_(chat.is_not(None), _none_of("chat_session", tenant_id, chat))
+
+
+def _as_id(raw: ColumnElement[Any]) -> ColumnElement[uuid.UUID | None]:
+    """`raw`, from a JSON value, as an id; NULL when it is not written as one."""
+    return case((raw.regexp_match(_ID), cast(raw, Uuid)))
 
 
 def _none_of(name: str, tenant_id: uuid.UUID, ref: ColumnElement[Any]) -> ColumnElement[bool]:
-    """`ref`, an id as text, names no row of `name` that is Oscar's or none that
+    """`ref`, an id or one as text, names no row of `name` that is Oscar's or none that
     exists (whose it was cannot be told). Asks what is Oscar's own only, not
     what else stays out: `_quoting` builds the rest on it."""
-    table = table_by_name(name)
+    table = table_by_name(name).alias()
     if name == "approval_request":
         owned = _oscars_card(table, tenant_id)
     elif name == "file_attachment":
         owned = _oscars_file(table, tenant_id)
     elif name == "chat_message":
-        owned = _none_of("chat_session", tenant_id, cast(table.c.session_id, String))
+        owned = _none_of("chat_session", tenant_id, table.c.session_id)
     else:
         owned = table.c.agent_id.in_(oscar_agent_ids())
-    others = select(cast(table.c.id, String)).where(
-        table.c.tenant_id == tenant_id, ~func.coalesce(owned, false())
+    # Looked up by its key for each `ref`: a list of every id, as NOT IN reads
+    # it, stops fitting in memory in a big organisation. No id finds no row.
+    others = select(table.c.id).where(
+        table.c.id == (ref if isinstance(ref.type, Uuid) else _as_id(ref)),
+        table.c.tenant_id == tenant_id,
+        ~func.coalesce(owned, false()),
     )
-    return func.coalesce(ref, "").not_in(others.correlate(None))
+    return ~others.correlate_except(table).exists()
 
 
-def _oscars_card(card: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+def _oscars_card(card: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """A card names its run, and a direct-access one its chat, in the payload."""
     task = table_by_name("task")
     his_tasks = select(task.c.id).where(
@@ -155,7 +165,7 @@ def _oscars_card(card: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     )
 
 
-def _figures_only(card: Table, _tenant_id: uuid.UUID) -> ColumnElement[bool]:
+def _figures_only(card: FromClause, _tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """The card of a used-up budget (`metering.budget`) is raised under the
     agent that hit the limit, holds figures only, and is what lifts the pause."""
     return and_(
@@ -165,8 +175,8 @@ def _figures_only(card: Table, _tenant_id: uuid.UUID) -> ColumnElement[bool]:
     )
 
 
-def _oscars_file(file: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
-    owner = cast(file.c.owner_id, String)
+def _oscars_file(file: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    owner = file.c.owner_id
     # Not sent yet, a file names the chat instead of the message.
     of_chat = and_(
         _none_of("chat_session", tenant_id, owner), _none_of("chat_message", tenant_id, owner)
@@ -212,8 +222,18 @@ def _quoting(tenant_id: uuid.UUID) -> CTE:
         )
         .select_from(run)
         .join(pin, true())
-        .outerjoin(card, and_(kind == "approval", cast(card.c.id, String) == target))
-        .outerjoin(file, and_(kind == "file", cast(file.c.id, String) == target))
+        .outerjoin(
+            card,
+            and_(
+                kind == "approval",
+                card.c.tenant_id == tenant_id,
+                cast(card.c.id, String) == target,
+            ),
+        )
+        .outerjoin(
+            file,
+            and_(kind == "file", file.c.tenant_id == tenant_id, cast(file.c.id, String) == target),
+        )
         # Only a chat's turn has a manifest (`chat.service._build_turn_context`).
         .where(run.c.tenant_id == tenant_id, run.c.source == "chat", kind.in_(PINNED))
         .cte("run_with_a_pin")
@@ -221,22 +241,32 @@ def _quoting(tenant_id: uuid.UUID) -> CTE:
     first = select(named.c.id, named.c.task_id).where(named.c.oscars)
     quoting = first.cte("quoting_run", recursive=True)
     return quoting.union(
-        select(named.c.id, named.c.task_id).join(
+        select(named.c.id, named.c.task_id)
+        .join(
             quoting,
             or_(named.c.of_run == cast(quoting.c.id, String), named.c.of_task == quoting.c.task_id),
         )
+        # Can match nothing, and would be compared with every quoting run.
+        .where(or_(named.c.of_run.is_not(None), named.c.of_task.is_not(None)))
     )
 
 
+def _in_quoting(ref: ColumnElement[Any], name: str, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """DISTINCT changes no answer, only the estimate: Postgres expects millions
+    of rows from a recursive query and then reads them all again for each `ref`
+    instead of hashing them once."""
+    return ref.in_(select(_quoting(tenant_id).c[name]).distinct())
+
+
 def _quoting_run(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
-    return table.c.id.in_(select(_quoting(tenant_id).c.id))
+    return _in_quoting(table.c.id, "id", tenant_id)
 
 
 def _of_a_quoting_task(task_id: ColumnElement[Any], tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """All turns of a chat work on one task, so what names only the task may be
     a quoting turn's. The task itself says no more than the header oc8 puts
     before pinned text (its title is cut there)."""
-    return task_id.in_(select(_quoting(tenant_id).c.task_id))
+    return _in_quoting(task_id, "task_id", tenant_id)
 
 
 def _call_of_a_quoting_task(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
@@ -254,7 +284,7 @@ def _summary_of_a_quoting_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElem
     return table.c.session_id.in_(
         select(message.c.session_id).where(
             message.c.tenant_id == tenant_id,
-            message.c.run_id.in_(select(_quoting(tenant_id).c.id)),
+            _in_quoting(message.c.run_id, "id", tenant_id),
         )
     )
 
@@ -482,7 +512,7 @@ def _stays_out(name: str, tenant_id: uuid.UUID) -> ColumnElement[bool]:
         ref = table.c[column]
         terms.append(ref.in_(oscar_agent_ids() if target == OSCAR else _ids(target, tenant_id)))
         if target in ("agent_run", "chat_session"):
-            terms.append(and_(ref.is_not(None), _none_of(target, tenant_id, cast(ref, String))))
+            terms.append(and_(ref.is_not(None), _none_of(target, tenant_id, ref)))
     if rule.extra is not None:
         terms.append(rule.extra(table, tenant_id))
     out = func.coalesce(or_(*terms), false())

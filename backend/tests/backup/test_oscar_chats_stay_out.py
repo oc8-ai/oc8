@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import tarfile
 import uuid
@@ -24,12 +25,15 @@ from sqlalchemy import (
     Numeric,
     Uuid,
     delete,
+    event,
     insert,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
@@ -1148,6 +1152,86 @@ async def test_a_restore_after_a_pinned_turn_leaves_nothing_dangling(
         session = await db.get(m.ChatSession, turn.session)
         assert session is not None and session.current_leaf_id == turn.answer
         await _nothing_dangles(db, world.tenant)
+
+
+async def test_a_run_whose_pin_names_no_id_stays_out(
+    app_session: AppSessionFactory, world: World
+) -> None:
+    """Whose it was cannot be told, and a damaged pin must not end the export."""
+    odd: list[Any] = [None, "", "nope", str(world.plain["agent_run"][0]).upper(), 7]
+    kinds = ("run", "approval", "file", "chat_session")
+    async with app_session(world.tenant) as db:
+        runs = [
+            m.AgentRun(
+                tenant_id=world.tenant,
+                agent_id=world.nora,
+                state="done",
+                source="chat",
+                context={"context_manifest": [{"kind": kind, "id": raw}]},
+            )
+            for kind in kinds
+            for raw in odd
+        ]
+        whole = m.AgentRun(
+            tenant_id=world.tenant,
+            agent_id=world.nora,
+            state="done",
+            source="chat",
+            context={"context_manifest": "broken"},
+        )
+        db.add_all([*runs, whole])
+        await db.flush()
+        out, stays = {str(r.id) for r in runs}, str(whole.id)
+    _, tables = _read(await _export(app_session, world.tenant))
+    kept = set(_by_id(tables, "agent_run"))
+    assert kept & out == set() and stays in kept
+
+
+async def test_the_export_reads_without_jit_and_only_the_export(
+    world: World, settings_env: None
+) -> None:
+    """The nested conditions look so expensive to Postgres that it compiles each
+    statement first, for longer than all of them run: a minute and a half for
+    300 runs with a pin. On a pooled connection the setting must end with the
+    transaction."""
+    now = text("SELECT current_setting('jit'), current_setting('jit_above_cost'), pg_backend_pid()")
+    may_compile = (
+        "SELECT current_setting('jit')::bool AND current_setting('jit_above_cost')::float >= 0"
+    )
+    seen: list[tuple[bool, str]] = []
+
+    def ask(_conn: Any, cursor: Any, statement: str, *_: Any) -> None:
+        if not exporting or "set_config" in statement:
+            return
+        cursor.execute(may_compile)
+        seen.append((cursor.fetchone()[0], statement))
+
+    exporting = False
+    engine = create_async_engine(os.environ["OC8_DATABASE_URL"], poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            event.listen(conn.sync_connection, "before_cursor_execute", ask)
+            before = (await conn.execute(now)).one()
+            assert before[0] == "on" and float(before[1]) >= 0, (
+                "the server's default; else this shows nothing"
+            )
+            await conn.commit()
+            for end in (conn.commit, conn.rollback):
+                async with AsyncSession(conn, expire_on_commit=False) as db:
+                    await db.execute(
+                        text("SELECT set_config('app.tenant_id', :t, true)"),
+                        {"t": str(world.tenant)},
+                    )
+                    exporting = True
+                    await export_archive(db, tenant_id=world.tenant, passphrase=None)
+                    exporting = False
+                    await end()
+                assert (await conn.execute(now)).one() == before
+                await conn.rollback()
+    finally:
+        await engine.dispose()
+    assert len(seen) > len(exported_tables())
+    assert [statement[:80] for compiles, statement in seen if compiles] == []
 
 
 async def test_the_card_that_lifts_a_budget_pause_stays(
