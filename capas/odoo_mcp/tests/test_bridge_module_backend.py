@@ -51,6 +51,7 @@ sys.path.insert(0, str(PLUGIN_ROOT))
 from mcp_bridge import config, module_backend  # noqa: E402
 from mcp_bridge.errors import (  # noqa: E402
     OdooAccessDenied,
+    OdooAnswerTooLarge,
     OdooError,
     OdooNotConfigured,
     OdooRateLimited,
@@ -765,7 +766,7 @@ async def test_an_oversized_reply_is_refused(
         if zipped
         else Reply(body=body)
     )
-    with pytest.raises(OdooRefused, match="fewer records"):
+    with pytest.raises(OdooAnswerTooLarge, match="fewer records"):
         await _read(backend)
     with pytest.raises(WriteOutcomeUnknown):
         await _write(backend)
@@ -835,7 +836,7 @@ async def test_a_missing_module_is_said_plainly(odoo: FakeOdoo, backend: Any) ->
             500,
             "Internal Server Error in MCPObjectController: Invalid field 'nope' on 'res.country'",
             OdooRefused,
-            "Invalid field 'nope' on 'res.country'",
+            "Odoo error: Invalid field 'nope' on 'res.country'",
         ),
         (
             403,
@@ -854,7 +855,7 @@ async def test_a_missing_module_is_said_plainly(odoo: FakeOdoo, backend: Any) ->
             "Internal Server Error in MCPObjectController: Record does not exist or has been "
             "deleted.\n(Record: res.partner(5,), User: 7)",
             OdooRefused,
-            "Record does not exist or has been deleted.\n(Record: res.partner(5,))",
+            "Odoo error: Record does not exist or has been deleted.\n(Record: res.partner(5,))",
         ),
     ],
 )
@@ -1027,6 +1028,27 @@ async def test_errors_carry_no_url_or_login(
 
 
 # ---- access ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_operations_answer_like_the_access_check_with_the_same_request(
+    odoo: FakeOdoo, backend: Any
+) -> None:
+    expected = {"read": True, "create": True, "write": True, "unlink": False}
+    assert await backend.operations("res.partner") == expected
+    await backend.check_access("res.partner", "read")
+    assert odoo.count("/mcp/models/res.partner/access") == 1
+
+    odoo.access = lambda r: ok({"model": "a.b", "enabled": False, "operations": {"read": True}})
+    assert await backend.operations("a.b") == dict.fromkeys(expected, False)
+    odoo.access = lambda r: refused(404, "Model 'x.y' not found in Odoo instance.")
+    with pytest.raises(OdooRefused, match="not found"):
+        await backend.operations("x.y")
+
+
+@pytest.mark.asyncio
+async def test_user_id_is_the_one_the_login_belongs_to(odoo: FakeOdoo, backend: Any) -> None:
+    assert await backend.user_id() == UID
 
 
 @pytest.mark.asyncio

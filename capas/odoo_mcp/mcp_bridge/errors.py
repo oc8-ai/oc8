@@ -58,6 +58,10 @@ class OdooAccessDenied(OdooRefused):
     default_message = "Access denied by Odoo."
 
 
+class OdooAnswerTooLarge(OdooRefused):
+    """A read asked for more than the bridge takes in at once."""
+
+
 class OdooUnreachable(OdooError):
     """No usable answer. For a write: it was provably not carried out."""
 

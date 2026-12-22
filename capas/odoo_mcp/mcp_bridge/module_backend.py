@@ -32,7 +32,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from typing import Any, Literal, Protocol, TypeGuard
+from typing import Any, Literal, Protocol, TypeGuard, get_args
 from urllib.parse import urlsplit
 
 import httpx
@@ -41,6 +41,7 @@ from defusedxml.xmlrpc import DefusedExpatParser
 from mcp_bridge.config import BridgeConfig
 from mcp_bridge.errors import (
     OdooAccessDenied,
+    OdooAnswerTooLarge,
     OdooError,
     OdooRateLimited,
     OdooRefused,
@@ -50,6 +51,7 @@ from mcp_bridge.errors import (
 )
 
 Operation = Literal["read", "write", "create", "unlink"]
+OPERATIONS: tuple[Operation, ...] = get_args(Operation)
 
 MAX_REQUESTS = 8
 #: Firewalls and proxies drop idle connections silently. A write on such a
@@ -111,7 +113,9 @@ class Backend(Protocol):
     `call` returns what the method returned, as Python values: Odoo's `false`
     stays `False`. It leaves the allow-list to the other side; tools ask
     `check_access` first, which returns when the operation is allowed and
-    raises in every other case, also when it could not find out.
+    raises in every other case, also when it could not find out. `operations`
+    answers the same question for all four at once, without raising for a
+    "no". `user_id` is the login's own record in `res.users`.
     """
 
     async def call(
@@ -120,7 +124,11 @@ class Backend(Protocol):
 
     async def check_access(self, model: str, operation: Operation) -> None: ...
 
+    async def operations(self, model: str) -> dict[Operation, bool]: ...
+
     async def models(self) -> list[dict[str, Any]]: ...
+
+    async def user_id(self) -> int: ...
 
     async def aclose(self) -> None: ...
 
@@ -255,16 +263,20 @@ class ModuleBackend:
         return await self._xmlrpc(_OBJECT, "execute_kw", params, write=write, login=login)
 
     async def check_access(self, model: str, operation: Operation) -> None:
-        _check_model_name(model)
-        access = self._access.get(model)
-        if access is None or access.expires <= _now():
-            access = await self._once(f"access {model}", lambda: self._fetch_access(model))
+        access = await self._access_to(model)
         if not access.enabled:
             raise _not_enabled(model)
         if access.operations.get(operation) is not True:
             raise OdooAccessDenied(
                 f"Access denied: Operation '{operation}' not allowed on model '{model}'"
             )
+
+    async def operations(self, model: str) -> dict[Operation, bool]:
+        access = await self._access_to(model)
+        return {o: access.enabled and access.operations.get(o) is True for o in OPERATIONS}
+
+    async def user_id(self) -> int:
+        return (await self._logged_in()).uid
 
     async def models(self) -> list[dict[str, Any]]:
         """The enabled models, `{"model", "name"}` each."""
@@ -280,6 +292,13 @@ class ModuleBackend:
         await self._http_new.aclose()
 
     # ---- access --------------------------------------------------------------
+
+    async def _access_to(self, model: str) -> _Access:
+        _check_model_name(model)
+        access = self._access.get(model)
+        if access is None or access.expires <= _now():
+            access = await self._once(f"access {model}", lambda: self._fetch_access(model))
+        return access
 
     async def _fetch_access(self, model: str) -> _Access:
         asked = _now()
@@ -479,7 +498,8 @@ class ModuleBackend:
             return OdooAccessDenied(_LOGIN_REFUSED)
         if fault.faultCode == 403:
             return OdooAccessDenied(message)
-        return OdooRefused(message)
+        # Says whose words follow: the rest of the bridge's refusals are its own.
+        return OdooRefused(f"Odoo error: {message}" if message else None)
 
     # ---- HTTP ----------------------------------------------------------------
 
@@ -551,7 +571,7 @@ class ModuleBackend:
             if write:
                 failure = WriteOutcomeUnknown()
             elif isinstance(exc, _TooLarge):
-                failure = OdooRefused(str(exc))
+                failure = OdooAnswerTooLarge(str(exc))
         except Exception as exc:
             # Not only httpx's own: a damaged TLS record, for one, comes
             # through as a bare ssl.SSLError.
