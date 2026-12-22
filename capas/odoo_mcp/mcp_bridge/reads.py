@@ -14,7 +14,13 @@ from typing import Any
 
 from mcp_bridge.arguments import check_record_id
 from mcp_bridge.arguments import with_context as context_argument
-from mcp_bridge.errors import OdooAnswerTooLarge, OdooError, OdooLoginRefused, OdooRefused
+from mcp_bridge.errors import (
+    OdooAnswerTooLarge,
+    OdooError,
+    OdooLoginRefused,
+    OdooRecordMissing,
+    OdooRefused,
+)
 from mcp_bridge.fields import (
     ALL_FIELDS,
     ATTRIBUTES,
@@ -142,7 +148,7 @@ async def get_record(
     selection = select_fields(model, defs, fields)
     found = await _read(backend, model, [record_id], selection, defs, with_context)
     if record_id not in found.rows:
-        raise OdooRefused(f"Record not found: {model} with ID {record_id}")
+        raise OdooRecordMissing(f"Record not found: {model} with ID {record_id}")
     allowed, unnamed = await _property_names(backend, found.rows, selection.names, defs)
     record = record_values(model, found.rows[record_id], selection.names, defs, allowed)
     summaries, no_summary = await _summaries(backend, record, defs, with_context)

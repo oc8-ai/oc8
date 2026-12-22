@@ -189,10 +189,10 @@ async def check_files(backend: Backend, ids: Iterable[int]) -> None:
         raise OdooRefused(f"Record(s) not found: {ATTACHMENT} with ID(s) {missing}")
     for file_id in wanted:
         if owner := rows[file_id].get("res_model"):
-            await _check_owner(backend, str(owner), f"attachment {file_id} belongs to")
+            await check_owner(backend, str(owner), f"attachment {file_id} belongs to")
 
 
-async def _check_owner(backend: Backend, model: str, what: str) -> None:
+async def check_owner(backend: Backend, model: str, what: str) -> None:
     try:
         await backend.check_access(model, "read")
     except OdooLoginRefused:
@@ -389,7 +389,7 @@ class _Check:
                     f"got {_short(owner)}"
                 )
             if owner:
-                await _check_owner(self._backend, owner, f"{change.where} would attach a file to")
+                await check_owner(self._backend, owner, f"{change.where} would attach a file to")
         if not _WHO_MAY_OPEN.isdisjoint(change.values):
             self.files += change.ids
 
@@ -541,7 +541,7 @@ class _Check:
             linked = linked if isinstance(linked, list) else [linked]
             added = [i for i in ids if i not in linked]
             for relation in relations if added else []:
-                await _check_owner(self._backend, relation, f"{place} would link to")
+                await check_owner(self._backend, relation, f"{place} would link to")
                 self._linked(relation, added)
             return
         is_list = isinstance(value, list | tuple)

@@ -52,6 +52,10 @@ class OdooRefused(OdooError):
     default_message = "Odoo refused the request without saying why."
 
 
+class OdooRecordMissing(OdooRefused):
+    """There is no such record, or this login cannot see it."""
+
+
 class OdooAccessDenied(OdooRefused):
     """The login, the model or the operation is not allowed."""
 

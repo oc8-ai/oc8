@@ -22,6 +22,7 @@ from mcp_bridge.errors import (
     OdooMethodDenied,
     OdooMethodMissing,
     OdooNotStarted,
+    OdooRecordMissing,
     OdooRefused,
     WriteOutcomeUnknown,
 )
@@ -43,7 +44,7 @@ _MESSAGE_TYPES = ("comment", "notification")
 _now = time.monotonic
 
 
-def _start_by() -> float:
+def latest_start() -> float:
     """The latest time at which this call may still start a write."""
     return _now() + SERIES_SECONDS
 
@@ -51,14 +52,14 @@ def _start_by() -> float:
 async def create_record(
     backend: Backend, model: str, values: dict[str, Any], context: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    start_by = _start_by()
+    start_by = latest_start()
     in_context = with_context(context)
     await backend.check_access(model, "create")
     if not values:
         raise OdooRefused("No values provided for record creation")
     sent = await checked_values(backend, model, [Change(values, "values")])
     answer = await backend.call(model, "create", sent, in_context, write=True, start_by=start_by)
-    (record_id,) = _changed_ids(answer, 1)
+    (record_id,) = changed_ids(answer, 1)
     records, note = await _named(backend, model, [record_id], in_context)
     return {
         "success": True,
@@ -76,7 +77,7 @@ async def create_records(
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """All in one `create`: Odoo makes every record, or none."""
-    start_by = _start_by()
+    start_by = latest_start()
     in_context = with_context(context)
     if not records:
         raise OdooRefused("No records provided")
@@ -88,7 +89,7 @@ async def create_records(
     changes = [Change(values, f"records[{index}]") for index, values in enumerate(records)]
     sent = await checked_values(backend, model, changes)
     answer = await backend.call(model, "create", [sent], in_context, write=True, start_by=start_by)
-    ids = _changed_ids(answer, len(records))
+    ids = changed_ids(answer, len(records))
     created, note = await _named(backend, model, ids, in_context)
     return {
         "success": True,
@@ -106,13 +107,13 @@ async def update_record(
     values: dict[str, Any],
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    start_by = _start_by()
+    start_by = latest_start()
     in_context = with_context(context)
     await backend.check_access(model, "write")
     check_record_id(record_id)
     _check_not_empty(values)
     (sent,) = await checked_values(backend, model, [Change(values, "values", [record_id])])
-    await _check_record_exists(backend, model, record_id, in_context)
+    await check_record_exists(backend, model, record_id, in_context)
     await _change(backend, model, "write", [[record_id], sent], in_context, start_by)
     records, note = await _named(backend, model, [record_id], in_context)
     return {
@@ -132,7 +133,7 @@ async def update_records(
     updates: list[dict[str, Any]] | None = None,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    start_by = _start_by()
+    start_by = latest_start()
     in_context = with_context(context)
     if updates is not None:
         if record_ids is not None or values is not None:
@@ -155,7 +156,7 @@ async def update_records(
 
 
 async def delete_record(backend: Backend, model: str, record_id: int) -> dict[str, Any]:
-    start_by = _start_by()
+    start_by = latest_start()
     await backend.check_access(model, "unlink")
     check_record_id(record_id)
     await backend.check_access(model, "read")
@@ -185,7 +186,7 @@ async def post_message(
     body_is_html: bool = False,
     subject: str | None = None,
 ) -> dict[str, Any]:
-    start_by = _start_by()
+    start_by = latest_start()
     await backend.check_access(model, "write")
     check_record_id(record_id)
     if not body.strip():
@@ -197,7 +198,7 @@ async def post_message(
     if partner_ids:
         await _check_recipients(backend, partner_ids, subtype)
     await check_files(backend, attachment_ids or [])
-    await _check_record_exists(backend, model, record_id, {})
+    await check_record_exists(backend, model, record_id, {})
     message: dict[str, Any] = {
         "body": body if body_is_html else _as_html(body),
         # Without it, Odoo 17 and later show the tags as text.
@@ -221,7 +222,7 @@ async def post_message(
         raise OdooRefused(
             f"Model '{model}' does not support chatter (no mail.thread inheritance)."
         ) from None
-    (message_id,) = _changed_ids(answer, 1)
+    (message_id,) = changed_ids(answer, 1)
     return {"success": True, "message_id": message_id}
 
 
@@ -330,8 +331,8 @@ def _check_choice(name: str, value: str, allowed: tuple[str, ...]) -> None:
         raise OdooRefused(f"{name} must be {' or '.join(map(repr, allowed))}, got {value!r}")
 
 
-def _not_found(model: str, record_id: int) -> OdooRefused:
-    return OdooRefused(f"Record not found: {model} with ID {record_id}")
+def _not_found(model: str, record_id: int) -> OdooRecordMissing:
+    return OdooRecordMissing(f"Record not found: {model} with ID {record_id}")
 
 
 async def _missing(
@@ -348,7 +349,7 @@ async def _missing(
     return [record_id for record_id in ids if record_id not in found]
 
 
-async def _check_record_exists(
+async def check_record_exists(
     backend: Backend, model: str, record_id: int, in_context: dict[str, Any]
 ) -> None:
     if await _missing(backend, model, [record_id], in_context):
@@ -403,7 +404,7 @@ async def _change(
         raise WriteOutcomeUnknown
 
 
-def _changed_ids(answer: Any, count: int) -> list[int]:
+def changed_ids(answer: Any, count: int) -> list[int]:
     """The ids of what was made. Odoo gives one id bare or in a list."""
     ids = answer if isinstance(answer, list) else [answer]
     if len(ids) != count or not all(map(is_record_id, ids)):

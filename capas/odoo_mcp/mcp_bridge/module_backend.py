@@ -122,7 +122,9 @@ class Backend(Protocol):
     returns when the operation is allowed and raises in every other case, also
     when it could not find out. `operations` answers the same question for all
     four at once, without raising for a "no". `user_id` is the login's own
-    record in `res.users`. `record_url` is where a person opens a record.
+    record in `res.users`. `record_url` is where a person opens a record,
+    `download_url` where they get a file: `path` is the id of an attachment or
+    `model/id/field`.
     `check_sendable` raises for values `call` would refuse to send, so a
     series of writes can be checked beforehand.
     """
@@ -147,6 +149,8 @@ class Backend(Protocol):
     async def user_id(self) -> int: ...
 
     def record_url(self, model: str, record_id: int) -> str: ...
+
+    def download_url(self, path: str) -> str: ...
 
     async def check_sendable(self, values: Any) -> None: ...
 
@@ -315,6 +319,9 @@ class ModuleBackend:
 
     def record_url(self, model: str, record_id: int) -> str:
         return f"{self._config.url}/odoo/{model}/{record_id}"
+
+    def download_url(self, path: str) -> str:
+        return f"{self._config.url}/web/content/{path}?download=true"
 
     async def check_sendable(self, values: Any) -> None:
         await asyncio.to_thread(_encode, "execute_kw", (values,))
