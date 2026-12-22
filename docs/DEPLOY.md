@@ -1232,8 +1232,12 @@ connections themselves.
     before.
     - **Where to set it:** on the page of the department, tab **Connections**
       (**Guardrails** for a personal department), "Records one run may
-      change". Empty means the default of 5, and "No limit" lifts it. It
-      holds from the next run on, and needs the right to manage departments.
+      change". Empty means the default of 5, and "No limit" lifts it.
+      One bulk call still takes at most 100 records, even without a limit.
+      Changing it needs the right to manage departments.
+      Agents on oc8's own engine take a new limit with their next run. Runs in
+      an isolated runtime and through the MCP gateway take it at once, so
+      lowering it can stop a run in progress.
       In a personal department, the owner is asked to confirm a higher limit;
       until they do, its agents cannot use the logins and triggers the owner
       had confirmed.

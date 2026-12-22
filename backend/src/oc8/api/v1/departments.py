@@ -795,7 +795,10 @@ async def set_department_limits(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> DepartmentLimitsDTO:
-    """Set how many records one run may change. It holds from the next run on.
+    """Set how many records one run may change. oc8's own engine reads it when
+    a run starts, so there it holds from the next run on. An isolated runtime
+    and the MCP gateway read it on every call: it holds at once, and lowering
+    it can stop a run in progress.
 
     In a personal department the frame is part of what the owner confirmed: a
     looser limit leaves their confirmations waiting for their card
