@@ -30,7 +30,14 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
-from mcp_bridge.paths import check_query, parse_domain
+from mcp_bridge.paths import check_query, closed_groupings, parse_domain
+from mcp_bridge.properties import (
+    PROPERTY_TYPES,
+    ids_only,
+    open_models,
+    withheld_note,
+    without_names,
+)
 from mcp_bridge.tasks import together
 
 DEFAULT_RECORDS = 25
@@ -98,13 +105,14 @@ async def search_records(
     )
     if not isinstance(total, int) or isinstance(total, bool):
         raise unexpected_answer()
+    allowed, unnamed = await _property_names(backend, found.rows, selection.names, defs)
     # `read` may sort differently or leave records out.
     records = [
-        record_values(model, found.rows[record_id], selection.names, defs)
+        record_values(model, found.rows[record_id], selection.names, defs, allowed)
         for record_id in ids
         if record_id in found.rows
     ]
-    notes = [selection.withheld_note, found.note]
+    notes = [selection.withheld_note, unnamed, found.note]
     if wanted > size and total > offset + size:
         notes.append(
             f"limit was cut to {size}, the most per call, and {total} records match. "
@@ -138,11 +146,13 @@ async def get_record(
     found = await _read(backend, model, [record_id], selection, defs, with_context)
     if record_id not in found.rows:
         raise OdooRefused(f"Record not found: {model} with ID {record_id}")
-    record = record_values(model, found.rows[record_id], selection.names, defs)
-    summaries, unnamed = await _summaries(backend, record, defs, with_context)
+    allowed, unnamed = await _property_names(backend, found.rows, selection.names, defs)
+    record = record_values(model, found.rows[record_id], selection.names, defs, allowed)
+    summaries, no_summary = await _summaries(backend, record, defs, with_context)
+    problems = [unnamed, found.note, no_summary]
     return {
         "record": record,
-        "metadata": _selection_metadata(selection, len(record), len(defs), [found.note, unnamed]),
+        "metadata": _selection_metadata(selection, len(record), len(defs), problems),
         "related_summaries": summaries,
         "skipped_fields": found.failed or None,
     }
@@ -168,6 +178,7 @@ async def aggregate_records(
     await check_query(
         backend, model, domain=conditions, order=order, groupby=groupby, aggregates=aggregates
     )
+    closed = await closed_groupings(backend, model, groupby)
     groups = await read_groups(
         backend,
         model,
@@ -180,8 +191,13 @@ async def aggregate_records(
         with_context=with_context,
     )
     more = len(groups) > size
+    shown = [
+        {key: ids_only(value) if key in closed else value for key, value in group.items()}
+        for group in groups[:size]
+    ]
+    note = withheld_note(closed) if shown != groups[:size] else None
     return {
-        "groups": [plain(group, odoo_time) for group in groups[:size]],
+        "groups": [plain(group, odoo_time) for group in shown],
         "model": model,
         "groupby": groupby,
         "aggregates": aggregates,
@@ -189,6 +205,8 @@ async def aggregate_records(
         "next_hint": f"aggregate_records with offset={offset + size}, limit={size}"
         if more
         else None,
+        # Not part of the recorded result, so only there when it is needed.
+        **({"note": note} if note else {}),
     }
 
 
@@ -368,6 +386,21 @@ async def _read(
     if left and len(found.failed) + len(found.untried) >= len(selection.names) - 1:
         raise everything
     return replace(found, rows={i: row for i, row in found.rows.items() if i in left})
+
+
+async def _property_names(
+    backend: Backend, rows: _Rows, names: list[str], defs: Definitions
+) -> tuple[frozenset[str], str | None]:
+    """The models whose names properties may show, and a note on the rest."""
+    places = [name for name in names if defs[name].get("type") in PROPERTY_TYPES]
+    values = {name: [row[name] for row in rows.values() if row.get(name)] for name in places}
+    allowed = await open_models(backend, [value for found in values.values() for value in found])
+    cut = [
+        name
+        for name, found in values.items()
+        if any(without_names(value, allowed) != value for value in found)
+    ]
+    return allowed, withheld_note(cut)
 
 
 async def _read_in_parts(attempt: _Attempt, names: list[str], reason: str) -> _Found:

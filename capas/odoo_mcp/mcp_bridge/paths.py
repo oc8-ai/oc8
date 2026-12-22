@@ -19,11 +19,13 @@ from mcp_bridge.fields import (
     RELATIONAL,
     TO_MANY,
     Definitions,
+    definitions,
     property_definitions,
     readable_fields,
 )
 from mcp_bridge.groups import COUNT
 from mcp_bridge.module_backend import Backend
+from mcp_bridge.properties import is_open
 from mcp_bridge.tasks import together
 
 MAX_DOMAIN_DEPTH = 20
@@ -139,12 +141,32 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
 
 
 async def _follow_property(backend: Backend, step: _Step, field: str, name: str) -> list[_Step]:
-    """Odoo goes no further than the property, but a grouping by one shows the
-    names of the records it links to."""
+    """Odoo goes no further than the property. A link needs its model to be
+    open; one to an unknown model has the empty name, which never is. Only a
+    grouping passes: `closed_groupings` tells whose names to withhold."""
     known = await property_definitions(backend, step.model, field)
     if name not in known:
         raise step.invalid()
-    return [_Step(relation) for relation in known[name]["relations"]]
+    return [] if step.names_many else [_Step(relation) for relation in known[name]["relations"]]
+
+
+async def closed_groupings(backend: Backend, model: str, groupby: Iterable[str]) -> list[str]:
+    """The entries that group by a property linking to a model that is not
+    open. Call `check_query` first, which follows the same paths."""
+    closed = []
+    for spec in groupby:
+        name, *rest = spec.partition(":")[0].split(".")
+        at = model
+        while rest:
+            defs = await definitions(backend, at)
+            if defs[name].get("type") == "properties":
+                links = (await property_definitions(backend, at, name))[rest[0]]["relations"]
+                if not all(await together(is_open(backend, link) for link in links)):
+                    closed.append(spec)
+                break
+            at = str(defs[name].get("relation"))
+            name, *rest = rest
+    return closed
 
 
 # ---- domains -----------------------------------------------------------------

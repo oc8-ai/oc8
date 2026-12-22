@@ -880,7 +880,6 @@ HIDDEN_PATHS: dict[str, dict[str, Any]] = {
     "aggregate": {"aggregates": ["user_id.id:max"]},
     "aggregate order": {"groupby": ["name"], "order": "__count desc, user_id.login"},
     "aggregate domain": {"groupby": ["name"], "domain": [["user_id.login", "=", "x"]]},
-    "groupby property": {"groupby": ["task_properties.owner"]},
     "groupby to-many": {"groupby": ["watcher_ids"]},
     "groupby to-many after a dot": {"groupby": ["parent_id.watcher_ids"]},
     "groupby one2many": {"groupby": ["login_ids"]},
@@ -1701,3 +1700,179 @@ async def test_the_old_method_is_remembered_only_once_it_has_worked(
             await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
         assert str(caught.value) == str(error)
     assert len(odoo.sent("formatted_read_group")) == 2
+
+
+# ---- names inside properties -------------------------------------------------
+
+
+def _property(name: str, kind: str, value: Any, **more: Any) -> dict[str, Any]:
+    return {"name": name, "type": kind, "string": name.title(), "value": value, **more}
+
+
+#: As `read` returns the field: the definition of each property and its value.
+#: Links come with their names, also in the default.
+PROPERTIES = [
+    _property("size", "integer", 3),
+    _property("note", "char", "Jane"),
+    _property("labels", "tags", ["a"], tags=[["a", "A", 1]]),
+    _property("country", "many2one", [57, "Germany"], comodel=COUNTRY),
+    _property("owner", "many2one", [5, "Jane"], comodel=USERS, default=[6, "Joe"]),
+    _property("team", "many2many", [[5, "Jane"], [6, "Joe"]], comodel=USERS),
+    _property("empty", "many2one", False, comodel=USERS),
+    _property("gone", "many2one", [7, "Secret"], comodel="x.gone"),
+    _property("nameless", "many2one", [8, "Secret"], comodel=False),
+    _property("undefined", "many2many", [[9, "Secret"]]),
+    _property("newkind", "many2any", [10, "Secret"]),
+]
+IDS_ONLY = {
+    "owner": 5,
+    "team": [5, 6],
+    "gone": 7,
+    "nameless": 8,
+    "undefined": [9],
+    "newkind": 10,
+}
+WITHHELD = "names of linked records in task_properties were withheld"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [["task_properties"], ["__all__"]])
+async def test_names_from_a_closed_model_are_withheld_from_properties(
+    odoo: FakeOdoo, fields: list[str]
+) -> None:
+    odoo.off.add(USERS)
+    odoo.records[PARTNER][900001]["task_properties"] = PROPERTIES
+    odoo.answers = _found(900001)
+    found = await reads.search_records(odoo, PARTNER, fields=fields)
+    got = await reads.get_record(odoo, PARTNER, 900001, fields=fields)
+    expected = [
+        {**entry, "value": IDS_ONLY.get(entry["name"], entry["value"])} for entry in PROPERTIES
+    ]
+    expected[4]["default"] = 6
+    for record in (found["records"][0], got["record"]):
+        assert record["task_properties"] == expected
+    for note in (found["note"], got["metadata"]["note"]):
+        assert WITHHELD in note
+    assert "Secret" not in json.dumps([found, got])
+
+
+@pytest.mark.asyncio
+async def test_names_in_properties_stay_when_the_model_is_open(odoo: FakeOdoo) -> None:
+    entries = PROPERTIES[:7]
+    odoo.records[PARTNER][900001]["task_properties"] = entries
+    odoo.answers = _found(900001)
+    found = await reads.search_records(odoo, PARTNER, fields=["task_properties"])
+    got = await reads.get_record(odoo, PARTNER, 900001, fields=["task_properties"])
+    assert found["records"][0]["task_properties"] == entries
+    assert got["record"]["task_properties"] == entries
+    assert (found["note"], got["metadata"]) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_withholds_the_names_and_keeps_the_record(
+    odoo: FakeOdoo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check = odoo.check_access
+
+    async def check_access(model: str, operation: str) -> None:
+        if model == USERS:
+            raise OdooRateLimited(5)
+        await check(model, operation)
+
+    monkeypatch.setattr(odoo, "check_access", check_access)
+    odoo.records[PARTNER][900001]["task_properties"] = PROPERTIES[4:5]
+    got = await reads.get_record(odoo, PARTNER, 900001, fields=["task_properties"])
+    assert got["record"]["task_properties"][0]["value"] == 5
+    assert WITHHELD in got["metadata"]["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "shape", [{"owner": [5, "Jane"]}, [[5, "Jane"]], "Jane", [{"value": [5, "Jane"]}]]
+)
+async def test_properties_in_an_unknown_shape_show_no_names(odoo: FakeOdoo, shape: Any) -> None:
+    odoo.records[PARTNER][900001]["task_properties"] = shape
+    got = await reads.get_record(odoo, PARTNER, 900001, fields=["task_properties"])
+    assert "Jane" not in json.dumps(got)
+    assert WITHHELD in got["metadata"]["note"]
+
+
+@pytest.mark.asyncio
+async def test_defaults_in_a_property_definition_show_no_names(odoo: FakeOdoo) -> None:
+    _with_properties(odoo)
+    odoo.off.add(USERS)
+    entry = {"name": "owner", "type": "many2one", "comodel": USERS, "default": [6, "Joe"]}
+    odoo.records[COUNTRY][57]["task_definition"] = [entry]
+    got = await reads.get_record(odoo, COUNTRY, 57, fields=["task_definition"])
+    assert got["record"]["task_definition"] == [{**entry, "default": 6}]
+
+
+@pytest.mark.asyncio
+async def test_records_without_properties_cost_no_extra_check(odoo: FakeOdoo) -> None:
+    # An empty link shows no name either.
+    odoo.records[PARTNER][900001]["task_properties"] = PROPERTIES[6:7]
+    odoo.answers = _found(900001) | _groups()
+    await reads.search_records(odoo, PARTNER, fields=["name"])
+    await reads.get_record(odoo, PARTNER, 900001, fields=["name", "task_properties"])
+    await reads.aggregate_records(odoo, PARTNER, groupby=["user_id", "create_date:month"])
+    assert odoo.checked == {PARTNER}
+    assert [c[1] for c in odoo.calls].count("fields_get") == 1
+
+
+def test_a_record_shows_no_property_names_unless_told_that_the_model_is_open() -> None:
+    """The write tools share this function."""
+    row = {"id": 1, "task_properties": PROPERTIES[4:5]}
+    args = (PARTNER, row, ["task_properties"], PARTNER_FIELDS)
+    assert "Jane" not in json.dumps(fields_module.record_values(*args))
+    shown = fields_module.record_values(*args, open_models={USERS})
+    assert shown["task_properties"] == PROPERTIES[4:5]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("comodel", [USERS, "x.gone", False, None])
+async def test_a_grouping_by_a_property_of_a_closed_model_shows_ids_only(
+    odoo: FakeOdoo, comodel: Any, old: bool
+) -> None:
+    _with_properties(odoo)
+    odoo.off.add(USERS)
+    definition = odoo.records[COUNTRY][57]["task_definition"][0]
+    if comodel is None:
+        del definition["comodel"]
+    else:
+        definition["comodel"] = comodel
+    spec = "task_properties.owner"
+    group = {spec: [5, "Jane"], "__extra_domain": [[spec, "=", 5]], "__count": 1}
+    nobody = {spec: False, "__extra_domain": [[spec, "=", False]], "__count": 2}
+    if old:
+        odoo.answers |= {
+            "formatted_read_group": OdooRefused(MISSING["18"]),
+            "read_group": [{spec: [5, "Jane"], "__count": 1}, {spec: False, "__count": 2}],
+        }
+    else:
+        odoo.answers |= _groups(group, nobody)
+    result = await reads.aggregate_records(odoo, PARTNER, groupby=[spec])
+    assert result["groups"] == [{**group, spec: 5}, nobody]
+    assert "names of linked records in task_properties.owner were withheld" in result["note"]
+
+
+@pytest.mark.asyncio
+async def test_a_grouping_by_a_property_of_an_open_model_keeps_the_names(odoo: FakeOdoo) -> None:
+    _with_properties(odoo)
+    group = {"task_properties.owner": [5, "Jane"], "__extra_domain": [], "__count": 1}
+    odoo.answers |= _groups(group)
+    result = await reads.aggregate_records(odoo, PARTNER, groupby=["task_properties.owner"])
+    assert result["groups"] == [group]
+    assert "note" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("comodel", [False, "x.gone"])
+async def test_a_filter_on_a_property_without_a_known_model_is_refused(
+    odoo: FakeOdoo, comodel: Any
+) -> None:
+    _with_properties(odoo)
+    odoo.records[COUNTRY][57]["task_definition"][0]["comodel"] = comodel
+    with pytest.raises(OdooRefused):
+        await reads.search_records(odoo, PARTNER, domain=[["task_properties.owner", "ilike", "J"]])
+    assert not odoo.sent("search_count")

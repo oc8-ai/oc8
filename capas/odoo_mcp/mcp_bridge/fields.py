@@ -18,6 +18,7 @@ from weakref import WeakKeyDictionary
 
 from mcp_bridge.errors import OdooRefused, OdooUnreachable
 from mcp_bridge.module_backend import Backend
+from mcp_bridge.properties import PROPERTY_TYPES, is_link, linked_model, without_names
 
 #: One model's fields as `fields_get` describes them. Shared: do not change it.
 Definitions = Mapping[str, dict[str, Any]]
@@ -186,10 +187,9 @@ async def _fetch_property_definitions(backend: Backend, model: str, field: str) 
     for row in rows:
         for item in row.get(source) or []:
             if isinstance(item, dict) and isinstance(item.get("name"), str):
-                relation = item.get("comodel")
                 known = found.setdefault(item["name"], {"type": item.get("type"), "relations": []})
-                if relation and relation not in known["relations"]:
-                    known["relations"].append(relation)
+                if is_link(item) and linked_model(item) not in known["relations"]:
+                    known["relations"].append(linked_model(item))
     return found
 
 
@@ -298,12 +298,18 @@ def binary_uri(model: str, record_id: int, field: str) -> str:
 
 
 def record_values(
-    model: str, row: Mapping[str, Any], names: Collection[str], defs: Definitions
+    model: str,
+    row: Mapping[str, Any],
+    names: Collection[str],
+    defs: Definitions,
+    open_models: Collection[str] = frozenset(),
 ) -> dict[str, Any]:
     """One row of `read` as it goes to the agent: `id` and `names`, no more.
 
     A file is replaced by the address it can be read at, a time gets its zone;
     everything else stays as Odoo sent it, `false` for an empty value included.
+    Properties show the names of linked records only for `open_models`, which
+    `properties.open_models` finds out.
     """
     values: dict[str, Any] = {"id": row["id"]}
     for name in names:
@@ -311,6 +317,8 @@ def record_values(
             value, kind = row[name], defs[name].get("type")
             if kind == "binary":
                 values[name] = binary_uri(model, row["id"], name) if value else False
+            elif kind in PROPERTY_TYPES:
+                values[name] = plain(without_names(value, open_models))
             elif kind == "datetime" and isinstance(value, str) and _ODOO_TIME.fullmatch(value):
                 values[name] = f"{value.replace(' ', 'T')}+00:00"
             else:
