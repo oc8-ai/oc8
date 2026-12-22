@@ -213,9 +213,9 @@ from oc8.data_rights.decide import (
     DataCheck,
     Reader,
     SessionLogin,
-    account_of,
     apply_check,
     check_data,
+    login_key,
     lookups_allowed,
     no_access_text,
     stored_reader,
@@ -946,6 +946,10 @@ async def run_agent(
                 else []
             )
 
+        def _conn_named(key: str | None) -> m.McpConnection | None:
+            """The run's connection under that key."""
+            return next((c for c in extra_conns if c.name == key), None)
+
         async def _direct_view() -> DirectAccessView:
             """The Copilot's grants as they stand NOW. Loaded for every call,
             never cached for the run: a grant revoked or a seat lost since the
@@ -1144,7 +1148,7 @@ async def run_agent(
         async def _link_ctx(connection_name: str | None) -> LinkContext | None:
             # The connection that owns the tool, with its RESOLVED env: a
             # personal login's base URL lives there, not in the config.
-            owner = next((item for item in extra_conns if item.name == connection_name), None)
+            owner = _conn_named(connection_name)
             if owner is None and len(extra_conns) == 1:
                 owner = extra_conns[0]
             # Declared at all? Resolving the env can mint a token; a connection
@@ -1723,7 +1727,7 @@ async def run_agent(
                 hold = await _direct.direct_hold(
                     db,
                     run=run_row,
-                    conn=next((c for c in extra_conns if c.name == conn_key), None),
+                    conn=_conn_named(conn_key),
                     decision=decision,
                     direct=direct_run,
                 )
@@ -1766,7 +1770,7 @@ async def run_agent(
                 (`oc8.data_rights`), judged per call and on what would be
                 sent, with the login its open session runs on. Without a run
                 nobody can have asked: only a direct `run_agent` call."""
-                conn = next((c for c in extra_conns if c.name == call_key), None)
+                conn = _conn_named(call_key)
                 if conn is None or run_row is None or toolset is not None:
                     return DataCheck()
                 return await check_data(
@@ -1781,10 +1785,10 @@ async def run_agent(
 
             async def _stored_reader(check: DataCheck, real: str, call_key: str | None) -> Reader:
                 """Who would read an earlier result of the checked call.
-                Without a run or a connection there is no login to compare."""
-                conn = next((c for c in extra_conns if c.name == call_key), None)
+                Without a run or a connection nobody asked for it."""
+                conn = _conn_named(call_key)
                 if conn is None or run_row is None or toolset is not None:
-                    return Reader(automatic=True)
+                    return Reader(_ran_on(call_key), automatic=True)
                 return await stored_reader(
                     db,
                     check,
@@ -1797,16 +1801,16 @@ async def run_agent(
 
             def _ran_on(call_key: str | None) -> uuid.UUID | None:
                 """The login a call just made ran on, where one is known."""
-                conn = next((c for c in extra_conns if c.name == call_key), None)
+                conn = _conn_named(call_key)
                 session = session_logins.get(conn.id) if conn is not None else None
                 if conn is None or session is None:
                     return None
-                return account_of(conn, session.login)
+                return login_key(conn, session.login)
 
             async def _apply_data_check(
                 decision: Decision, check: DataCheck, call_key: str | None
             ) -> Decision:
-                conn = next((c for c in extra_conns if c.name == call_key), None)
+                conn = _conn_named(call_key)
                 if conn is None or run_row is None:
                     return decision
                 return await apply_check(db, run=run_row, conn=conn, decision=decision, check=check)
@@ -1815,8 +1819,8 @@ async def run_agent(
                 """Fail a call that had no login when it was checked, as the
                 other runtimes fail it at the launch: with the reason, asking
                 the person to connect. No session is open for it here."""
-                conn = next((c for c in extra_conns if c.name == call_key), None)
-                if not check.no_login or conn is None or run_row is None:
+                conn = _conn_named(call_key)
+                if check.may_answer or conn is None or run_row is None:
                     return
                 # A test run asks nobody.
                 await run_mcp_env(db, run=run_row, conn=conn, tool=real, record=not rehearsal)
@@ -1866,7 +1870,7 @@ async def run_agent(
                 )
                 if not plan:
                     return NO_RECORD_VALUES
-                owner = next((c for c in extra_conns if c.name == call_key), None)
+                owner = _conn_named(call_key)
                 if owner is not None and not await lookups_allowed(
                     db,
                     data_check,
@@ -1953,7 +1957,7 @@ async def run_agent(
                             per_value = bundle.value_spec
                             spec = bundle.focus_spec
                         real = found.tool
-                owner = next((c for c in extra_conns if c.name == call_key), None)
+                owner = _conn_named(call_key)
                 config = (
                     owner.config
                     if owner is not None and isinstance(owner.config, dict)
@@ -2305,9 +2309,7 @@ async def run_agent(
                                 held_decision,
                                 view=held_view,
                                 call_key=held_route[0],
-                                owner=next(
-                                    (c for c in extra_conns if c.name == held_route[0]), None
-                                ),
+                                owner=_conn_named(held_route[0]),
                                 right=required_right(held_route[6], held_route[1]),
                             )
                             if checked.effect is Effect.DENY:
@@ -2411,7 +2413,7 @@ async def run_agent(
                                 tc=held_tc,
                                 # Without a login nothing was judged: no
                                 # earlier answer either.
-                                writes=held_writes and not held_check.no_login,
+                                writes=held_writes and held_check.may_answer,
                                 reader=await _stored_reader(
                                     held_check, held_route[6], held_route[0]
                                 ),
@@ -2482,7 +2484,7 @@ async def run_agent(
                                 await held_hold.settle(succeeded=False)
                             held_sim = human_wait("approval")
                             finished = held_sim.output
-                        elif not held_check.no_login and not await _claim_at_dispatch(
+                        elif held_check.may_answer and not await _claim_at_dispatch(
                             "held", reserved.get("held") or "", parked_ctx
                         ):
                             # Claimed just before it runs, after everything
@@ -2545,7 +2547,7 @@ async def run_agent(
                             except Exception as exc:
                                 finished = f"ERROR: {exc}"
                                 held_reached = not (
-                                    held_check.no_login or never_reached_the_tool(exc)
+                                    not held_check.may_answer or never_reached_the_tool(exc)
                                 )
                             if held_hold is not None:
                                 # Reached the tool: counts, even if it failed.
@@ -3596,7 +3598,7 @@ async def run_agent(
                         pre_check = await _data_check(
                             _pre_tc.name, _pre_tc.arguments, connection_key
                         )
-                        if pre_check.refusal is not None or pre_check.no_login:
+                        if pre_check.refusal is not None or not pre_check.may_answer:
                             # Refused at its turn below, which checks again.
                             break
                         read_batch.append(_pre_tc)
@@ -3662,7 +3664,7 @@ async def run_agent(
                                 call_focus = bundle.focus_spec
                                 call_outward = bundle.outward_tools
                             auth_tc = ToolCall(id=tc.id, name=found.tool, arguments=tc.arguments)
-                    owner = next((item for item in extra_conns if item.name == call_key), None)
+                    owner = _conn_named(call_key)
                     call_config = (
                         owner.config
                         if owner is not None and isinstance(owner.config, dict)
@@ -3788,7 +3790,7 @@ async def run_agent(
                             decision,
                             view=direct_view,
                             call_key=call_key,
-                            owner=next((c for c in extra_conns if c.name == call_key), None),
+                            owner=_conn_named(call_key),
                             right=required_right(auth_tc.name, call_scopes),
                         )
                     # The Copilot's read_resource is a core tool, so it is not a
@@ -3804,9 +3806,7 @@ async def run_agent(
                     ):
                         read_key = str(tc.arguments.get("connection", "")).strip() or None
                         if read_key is not None and read_key in direct_view.granted:
-                            direct_read_conn = next(
-                                (c for c in extra_conns if c.name == read_key), None
-                            )
+                            direct_read_conn = _conn_named(read_key)
                             if decision.effect is not Effect.DENY:
                                 decision = await _direct_right_check(
                                     decision,
@@ -4438,7 +4438,7 @@ async def run_agent(
                         # Without a login nothing was judged: the call goes on
                         # to fail for want of one, never to an earlier call's
                         # answer.
-                        may_answer = not data_check.no_login
+                        may_answer = data_check.may_answer
                         offered_tool = next(
                             (tool for tool in _offered() if tool.name == tc.name), None
                         )

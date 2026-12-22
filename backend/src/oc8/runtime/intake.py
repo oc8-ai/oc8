@@ -106,6 +106,11 @@ async def enqueue_run(
         # Who asked, stamped where a run cannot show it otherwise: a forged
         # stamp would lend a person's data rights or lift the limit.
         context = {k: v for k, v in context.items() if k != ASKER_KEY}
+    if source != "decision":
+        from oc8.connections.causal import DECISION_OF_KEY
+
+        # Which run asked for the decision: a person's own login is lent along it.
+        context = {k: v for k, v in context.items() if k != DECISION_OF_KEY}
     # 1. Coalesce (best-effort): fold a repeat fire onto a still-queued run so
     #    it doesn't stack a second identical job. RLS scopes this to the tenant.
     #    Gate on ``idempotency_key is None``: coalescing only matches

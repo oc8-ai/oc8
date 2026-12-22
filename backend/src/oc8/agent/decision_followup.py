@@ -27,6 +27,7 @@ from oc8.connections.acting import (
     carried_person,
     resolve_acting_person,
 )
+from oc8.connections.causal import DECISION_OF_KEY
 from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import FOR_PERSON, present
@@ -112,6 +113,7 @@ async def _carried_from_asking_run(
     if acting.member_id is not None and reason.strip() and approval.decided_by != acting.member_id:
         acting = ActingPerson(None, NO_ACTING_PERSON)
     carried: dict[str, Any] = {
+        DECISION_OF_KEY: str(asking.id),
         **carried_person(acting),
         **asker_stamp(
             await asker_after_words(

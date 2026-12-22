@@ -126,9 +126,9 @@ from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
     DataCheck,
     Reader,
-    account_of,
     apply_check,
     check_data,
+    login_key,
     lookups_allowed,
     no_access_text,
     stored_reader,
@@ -1724,7 +1724,7 @@ async def _call_tool(
     writes = required_right(tc.name, scopes) != "read"
     # Without a login nothing was judged: the call goes on to fail for want of
     # one, never to an earlier call's answer.
-    may_answer = not data_check.no_login
+    may_answer = data_check.may_answer
 
     # Who may touch this record, and how far this run may reach.
     #
@@ -2002,7 +2002,7 @@ async def _call_tool(
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             target=target,
-            account=account_of(conn, launch.identity.login),
+            account=login_key(conn, launch.identity.login),
         )
     if writes and run.task_id is not None:
         # Only a SUCCESSFUL side effect is worth replaying; recording a failure
@@ -2014,7 +2014,7 @@ async def _call_tool(
             tool=tc.name,
             arguments=tc.arguments,
             result=output,
-            account=account_of(conn, launch.identity.login),
+            account=login_key(conn, launch.identity.login),
         )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.

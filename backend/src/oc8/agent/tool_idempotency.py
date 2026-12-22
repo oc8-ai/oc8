@@ -19,8 +19,8 @@ Two deliberate limits:
   agent report having created a second quote that does not exist, which is a
   worse failure than the duplicate it prevents.
 
-- **A result belongs to the login it was made with.** Somebody the call is
-  judged for on another login is told only that it was already done
+- **A result belongs to the login it was made with.** A call on another login,
+  automatic work included, is told only that it was already done
   (`ALREADY_DONE`): what that login saw is not theirs to read.
 
 The trade-off this accepts: two *intentionally* identical writes inside one task
@@ -159,7 +159,7 @@ async def record_invocation(
     account: uuid.UUID | None = None,
 ) -> None:
     """Remember that this call ran, so a repeat can be answered from it.
-    `account`: the login it ran on (`data_rights.decide.account_of`); without
+    `account`: the login it ran on (`data_rights.decide.login_key`); without
     one, only automatic work gets the result back.
 
     A losing race is swallowed: two containers can attempt the same call after a

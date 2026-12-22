@@ -26,7 +26,7 @@ from oc8.agent.tool_idempotency import (
 from oc8.data_rights.decide import Reader
 from tests.conftest import AppSessionFactory
 
-#: Nobody asked: a stored answer is given as it is.
+#: Nobody asked: gets an answer whose login nobody noted.
 ANYONE = Reader(automatic=True)
 
 pytestmark = pytest.mark.asyncio

@@ -3542,7 +3542,8 @@ class GuardrailLimitDTO(CamelModel):
 class RuleEvidenceDTO(CamelModel):
     """What a passed real-example test read for one record condition: the
     condition's `index`, the read tool, the example's id, the compared value
-    and when -- nothing else of the record."""
+    and when -- nothing else of the record. Id and value are None for an
+    editor who may not see that record."""
 
     index: int
     read_tool: str

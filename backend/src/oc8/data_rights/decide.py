@@ -189,17 +189,18 @@ class Reader:
     """Whom a call is judged for, when it finds a result stored earlier.
     Without anything known it reads nothing."""
 
-    #: The login the call would run on (`account_of`).
+    #: The login the call would run on (`login_key`).
     account: uuid.UUID | None = None
-    #: Nobody asked: a schedule's work, or a call without a run.
+    #: Nobody asked: a schedule's work, or a call without a run. It may also
+    #: read a result whose login nobody recorded.
     automatic: bool = False
 
     def may_read(self, account: uuid.UUID | None) -> bool:
         """Whether a result made with `account` (None: not known) is theirs."""
-        return self.automatic or (account is not None and account == self.account)
+        return self.automatic if account is None else account == self.account
 
 
-def account_of(conn: m.McpConnection, login: uuid.UUID | None) -> uuid.UUID:
+def login_key(conn: m.McpConnection, login: uuid.UUID | None) -> uuid.UUID:
     """Which login a call on `conn` runs on, as an id to compare: `login`, or
     else the one the connection is pinned to, or the connection itself, whose
     settings hold it."""
@@ -217,32 +218,31 @@ async def stored_reader(
     session: SessionLogin | None = None,
 ) -> Reader:
     """Who would read what an earlier call of the checked one left. A check
-    that had nothing to judge did not ask for the login; it is resolved here."""
+    that had nothing to judge, or that nobody asked for, did not ask for the
+    login; it is resolved here."""
     from oc8.connections.access import ConnectionRequired, resolve_tool_access
 
-    if check.reads_data:
-        if check.asker.kind == "automatic":
-            return Reader(automatic=True)
-        return Reader(account_of(conn, check.login))
-    if check.refusal is not None or check.no_login:
+    if check.reads_data and check.asker.kind != "automatic":
+        return Reader(login_key(conn, check.login))
+    if check.refusal is not None or not check.may_answer:
         return Reader()
+    automatic = False
     try:
         async with _contained(db):
             asker = await resolve_asker(db, run)
-            if asker.kind == "automatic":
-                return Reader(automatic=True)
+            automatic = asker.kind == "automatic"
             if session is not None:
-                return Reader(account_of(conn, session.login))
+                return Reader(login_key(conn, session.login), automatic)
             access = await resolve_tool_access(
                 db, run=run, agent=agent, conn=conn, tool=tool, asker=asker
             )
             found = access.oauth_connection or access.credential
-            return Reader(account_of(conn, found.id if found is not None else None))
+            return Reader(login_key(conn, found.id if found is not None else None), automatic)
     except ConnectionRequired:
-        return Reader()
+        pass
     except Exception as exc:
         logger.warning("login of %s not resolved: %s", conn.name, type(exc).__name__)
-        return Reader()
+    return Reader(automatic=automatic)
 
 
 @dataclass(frozen=True)
@@ -262,40 +262,15 @@ class DataCheck:
     #: of one, and until then return nothing stored or read before.
     no_login: bool = False
 
+    @property
+    def may_answer(self) -> bool:
+        """Whether the call may be answered at all, a stored result included."""
+        return not self.no_login
+
     def covers(self, login: uuid.UUID | None) -> bool:
         """Whether the check still holds for a session on `login`, resolved
         after it. A person may disconnect or connect a login in between."""
-        return not self.no_login and (not self.own_account or login == self.login)
-
-
-async def guard_data(
-    db: AsyncSession,
-    *,
-    run: m.AgentRun,
-    agent: m.Agent,
-    conn: m.McpConnection,
-    tool: str,
-    arguments: Mapping[str, Any],
-    decision: Decision,
-    session: SessionLogin | None = None,
-    right: Literal["read", "modify"] | None = None,
-    ctx: dict[str, Any] | None = None,
-) -> Decision:
-    """`decision`, or a denial when the call may not reach whoever asked. A
-    gate that reads a record before it decides uses the two halves."""
-    if decision.effect is Effect.DENY:
-        return decision
-    check = await check_data(
-        db,
-        run=run,
-        agent=agent,
-        conn=conn,
-        tool=tool,
-        arguments=arguments,
-        session=session,
-        right=right,
-    )
-    return await apply_check(db, run=run, conn=conn, decision=decision, check=check, ctx=ctx)
+        return self.may_answer and (not self.own_account or login == self.login)
 
 
 async def check_data(
@@ -504,7 +479,7 @@ async def lookups_allowed(
     """Whether the reads a rule needs to judge the checked call may be made
     for the same person. Their answer decides whether the call is held, so it
     would tell what the record says."""
-    if check.refusal is not None or check.no_login:
+    if check.refusal is not None or not check.may_answer:
         return False
     if not check.reads_data or check.asker.kind == "automatic" or check.own_account:
         return True

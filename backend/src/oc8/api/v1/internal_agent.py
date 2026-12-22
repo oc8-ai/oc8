@@ -194,9 +194,9 @@ from oc8.data_rights.asker import with_text_author
 from oc8.data_rights.decide import (
     DataCheck,
     Reader,
-    account_of,
     apply_check,
     check_data,
+    login_key,
     no_access_text,
     stored_reader,
 )
@@ -1841,7 +1841,7 @@ async def _finish_elicitation(
             task_id=run.task_id,
             tc=held_tc,
             # Without a login nothing was judged: no earlier answer either.
-            writes=held_writes and not held_check.no_login,
+            writes=held_writes and held_check.may_answer,
             reader=(
                 await stored_reader(db, held_check, run=run, agent=agent, conn=conn, tool=tool)
                 if held_writes
@@ -1922,7 +1922,7 @@ async def _finish_elicitation(
                     writes=held_writes,
                     output=output,
                     idempotent=held_idempotent,
-                    account=account_of(conn, launch.identity.login),
+                    account=login_key(conn, launch.identity.login),
                 )
             except ElicitationNeeded as exc:
                 # Asked again: suspend for the operator, as the engine does and
@@ -5130,7 +5130,7 @@ async def _dispatch_one_tool(
     writes = required_right(tc.name, scopes) != "read"
     # Without a login nothing was judged: the call goes on to fail for want of
     # one, never to an earlier call's answer.
-    may_answer = not data_check.no_login
+    may_answer = data_check.may_answer
     access_identity = record_identity(tc.name, tc.arguments, focus_spec)
     identity = access_identity if writes and may_answer else None
     record_label = describe_focus(tc.name, tc.arguments, focus_spec) or (
@@ -5450,7 +5450,7 @@ async def _dispatch_one_tool(
                     launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx)
                     if not data_check.covers(launch.identity.login):
                         raise PermissionError(no_access_text(conn))
-                    ran_on = account_of(conn, launch.identity.login)
+                    ran_on = login_key(conn, launch.identity.login)
                     clock.mark("access")
                     in_pool = True
                     pool = pool_launch(conn, launch)

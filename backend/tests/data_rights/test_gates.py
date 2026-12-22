@@ -277,13 +277,24 @@ async def test_an_answer_of_an_unknown_login_is_another_logins(gate: Gate) -> No
     assert gate.bridge.calls == []
 
 
-async def test_automatic_work_gets_the_first_answer_as_before(gate: Gate) -> None:
+async def test_automatic_work_gets_an_answer_whose_login_nobody_noted(gate: Gate) -> None:
     await _two_people(gate, own=False)
     await gate.ran_before("create_record", WRITE_INVOICE, STORED)
     await gate.next_run(None)
     result = await gate.call("create_record", WRITE_INVOICE)
     assert "STORED-INVOICE" in result.text
     assert gate.bridge.calls == []
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["same-login", "a-persons-login"])
+async def test_automatic_work_gets_the_answer_of_its_own_login_only(gate: Gate, own: bool) -> None:
+    await _two_people(gate, own=own)
+    await gate.call("create_record", WRITE_INVOICE)
+    await gate.next_run(None)
+    result = await gate.call("create_record", WRITE_INVOICE)
+    assert ("INV-1" in result.text) is not own
+    assert ("already carried out in this task" in result.text) is own
+    assert len(gate.bridge.calls) == 1
 
 
 @pytest.mark.parametrize("own", [False, True], ids=["same-login", "other-login"])

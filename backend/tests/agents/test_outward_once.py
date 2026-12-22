@@ -31,7 +31,7 @@ from oc8.data_rights.decide import Reader
 from oc8.modelrouter import ToolCall
 from tests.conftest import AppSessionFactory
 
-#: Nobody asked: a stored answer is given as it is.
+#: Nobody asked: gets an answer whose login nobody noted.
 ANYONE = Reader(automatic=True)
 
 pytestmark = pytest.mark.asyncio
@@ -363,4 +363,6 @@ async def test_a_refusal_names_people_only_to_the_login_that_wrote_to_them(
         # One of the two was written to on another login.
         assert "@example.com" not in await refusal(both, Reader(mine))
         assert "@example.com" not in await refusal(ann, Reader())
-        assert "bob@example.com" in await refusal(both, ANYONE)
+        # Automatic work is no exception: only for its own login.
+        assert "@example.com" not in await refusal(both, ANYONE)
+        assert "ann@example.com" in await refusal(ann, Reader(mine, automatic=True))

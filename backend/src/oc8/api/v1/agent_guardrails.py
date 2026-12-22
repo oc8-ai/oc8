@@ -66,10 +66,10 @@ They answer 404 for
 an agent the caller cannot edit; 422 `read_not_allowed` for a read the
 agent may not make on its own (`SetupReadRefused`; 422 `personal_login`
 when the agent acts with each person's own login, 422 `no_data_access` when
-the caller may not see the record; `record-sample` then still answers with
-the field names, without their types), 502 `read_failed` when
-the system did not answer, 422 `record_unusable` (`reason`) when it did not
-answer with that record (`record-value` as `record-sample`), 422
+the caller may not see the record: nothing is read then, for
+`record-sample` either), 502 `read_failed` when the system did not
+answer, 422 `record_unusable` (`reason`) when it did not answer with that
+record (`record-value` as `record-sample`), 422
 `invalid_example_id` for a retest example that is neither an integer nor
 a text of 1 to 64 characters, 422 `invalid_entity` for a retest entity
 that is not a technical name, 422 `not_understood` / 503
@@ -551,14 +551,14 @@ async def _shown_evidence(
     *,
     member_id: uuid.UUID,
 ) -> list[RuleEvidenceDTO] | None:
-    """The rule's test evidence for an editor: the compared value is the
-    record's, so it is left out for one who may not see that."""
+    """The rule's test evidence for an editor: the example names a record and
+    the compared value is that record's, so both are left out for one who may
+    not see it."""
     found = _evidence(row.check_path) if row is not None else None
     return found and [
         item
-        if item.value is None
-        or await may_see_evidence(db, agent, rule, item.model_dump(), member_id=member_id)
-        else item.model_copy(update={"value": None})
+        if await may_see_evidence(db, agent, rule, item.model_dump(), member_id=member_id)
+        else item.model_copy(update={"value": None, "example_id": None})
         for item in found
     ]
 

@@ -30,7 +30,7 @@ import datetime as dt
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -65,52 +65,74 @@ class LoginChoice:
     oauth_connection: m.OAuthConnection | None = None
 
 
+#: Run sources a trigger starts, which lend a person's own login only on the
+#: consent their trigger carries.
+_TRIGGER_SOURCES: Final = frozenset({"cron", "event", "webhook"})
+#: Run sources that may lend a person's own login where work begins, ...
+_BEGINS: Final = frozenset({"manual", "chat", "flow", "batch"}) | _TRIGGER_SOURCES
+#: ... and where a run goes on with the work of another one, which it names.
+#: A source in neither set never lends one: a handoff, which somebody else
+#: shapes and accepts, a rehearsal, and any source nobody has decided about.
+_GOES_ON: Final = frozenset({"delegation", "decision"})
+
+
+async def _consented(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID) -> bool:
+    """Whether no trigger is behind `run`, or one of `member_id`'s that they
+    confirmed for the agent as it is."""
+    if not is_triggered(run):
+        return run.source not in _TRIGGER_SOURCES
+    return await _trigger_owner_ok(db, run, member_id) and await schedule_confirmed(db, run)
+
+
 async def asker_with_own_login(
     db: AsyncSession, run: m.AgentRun | None, asker: Asker | None = None
 ) -> uuid.UUID | None:
     """The person asking whose own login `run` uses first, or None: nobody
-    identified asks, their account was withheld, or it is a rehearsal.
+    identified asks, their account was withheld, or the run's source, or that
+    of the run the work began with, is not one that lends it (`_BEGINS`,
+    `_GOES_ON`).
 
-    A run started from another one (a delegation, however many hops down, a
-    wake-up, a handoff) lends it only to an agent they work with already or
-    could have started themselves (`member_may_run_agent`), and only while the
-    run at the root of the chain is at most a day old. The server-side chain
-    is read, carried keys alone are never trusted. A run a trigger started (a
-    follow-up too) lends it only on the consent every personal account needs
-    there: their own trigger, confirmed for the agent as it is.
+    A run that goes on with another one's work (a delegation, however many
+    hops down, a wake-up, a decision carried out) lends it only while the run
+    the work began with is at most a day old, and not at all when that run
+    cannot be told. A delegation or a decision, and work a flow or a batch
+    started, lends it only to an agent they could have started themselves
+    (`member_may_run_agent`). The server-side chain is read, carried keys
+    alone are never trusted. Where a trigger started the run or the work it
+    goes on with (a follow-up too), it takes the consent every personal
+    account needs there: their own trigger, confirmed for the agent as it is.
     `asker`: when the caller knows it."""
-    if run is None:
+    if run is None or run.source not in _BEGINS | _GOES_ON:
         return None
     # Deferred: all of them reach modules that import this one.
-    from oc8.agent.rehearsal import REHEARSAL_SOURCE
     from oc8.connections.causal import LIVE_ORIGIN_MAX_AGE, causal_root, has_causal_link
     from oc8.copilot.agent_match import member_may_run_agent
     from oc8.data_rights.asker import ASKER_KEY, resolve_asker
 
     ctx = run.context if isinstance(run.context, dict) else {}
-    if ctx.get(ACTING_PERSON_WITHHELD) or run.source == REHEARSAL_SOURCE:
+    if ctx.get(ACTING_PERSON_WITHHELD):
         return None
     asker = asker if asker is not None else await resolve_asker(db, run)
     if asker.kind != "person" or asker.member_id is None:
         return None
-    if is_triggered(run) and not (
-        await _trigger_owner_ok(db, run, asker.member_id) and await schedule_confirmed(db, run)
-    ):
+    if not await _consented(db, run, asker.member_id):
         return None
     started_with: uuid.UUID | None = None
     claim: object = None
-    if has_causal_link(run):
-        root = await causal_root(db, run)
-        if root is None or root.created_at is None:
+    if has_causal_link(run, through_decisions=True):
+        root = await causal_root(db, run, through_decisions=True)
+        if root is None or root.created_at is None or root.source not in _BEGINS:
             return None
         if root.created_at < dt.datetime.now(dt.UTC) - LIVE_ORIGIN_MAX_AGE:
             return None
+        if not await _consented(db, root, asker.member_id):
+            return None
         root_ctx = root.context if isinstance(root.context, dict) else {}
         claim = root_ctx.get("operator_role")
-        if run.source != "delegation":
+        if run.source not in _GOES_ON:
             started_with = root.agent_id  # it goes on with its own work
-    elif run.source == "delegation":
-        return None  # every delegation has its link
+    elif run.source in _GOES_ON:
+        return None  # it does not say whose work it goes on with
     elif ASKER_KEY not in ctx:
         return asker.member_id  # they started this very run
     agent = await db.get(m.Agent, run.agent_id)

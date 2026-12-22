@@ -405,6 +405,10 @@ describe("stage 2 in the browser", () => {
     expect(formatTestEvidence({ ...e, value: "draft" }, "de", "text")).toBe(
       "Test an RE-2026-0412: draft",
     );
+    // Somebody who may not see the record gets neither its number nor its value.
+    const hidden = { ...e, exampleId: null, value: null };
+    expect(formatTestEvidence(hidden, "de", "number")).toBe("Getestet");
+    expect(formatTestEvidence(hidden, "en", "number")).toBe("Tested");
   });
 
   it("shows an own action's row by its own rule only", () => {

@@ -317,7 +317,8 @@ async def test_a_retest_is_judged_for_whoever_asks_for_it(setup: Setup) -> None:
 
 
 async def test_a_tested_value_is_shown_only_to_who_may_see_it(setup: Setup) -> None:
-    """Both may edit the agent; the value the test compared is the record's."""
+    """Both may edit the agent; the value the test compared is the record's,
+    and the example names it."""
     await setup.world.release(setup.team, "odoo", {"accounting"})
     await _leaves(setup, setup.ben)
     await setup.save_rule("ada")
@@ -325,7 +326,23 @@ async def test_a_tested_value_is_shown_only_to_who_may_see_it(setup: Setup) -> N
     [mine] = (await setup.status("ada"))["checkPath"]
     [theirs] = (await setup.status("ben"))["checkPath"]
     assert mine["value"] == 3240.0
-    assert theirs == {**mine, "value": None}
+    assert mine["exampleId"] == 412
+    assert theirs == {**mine, "value": None, "exampleId": None}
+
+
+async def test_the_example_of_an_empty_field_is_hidden_too(setup: Setup) -> None:
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    await _leaves(setup, setup.ben)
+    await setup.save_rule("ada")
+    await setup.run_checks()
+    async with setup.world.app_session(setup.world.tenant) as db:
+        row = (await db.scalars(select(m.AgentGuardrailRuleStatus))).one()
+        assert row.check_path is not None
+        [item] = row.check_path["conditions"]
+        row.check_path = {"conditions": [{**item, "value": None}]}
+    [mine] = (await setup.status("ada"))["checkPath"]
+    [theirs] = (await setup.status("ben"))["checkPath"]
+    assert (mine["exampleId"], theirs["exampleId"]) == (412, None)
 
 
 async def test_the_audit_names_no_record(setup: Setup) -> None:

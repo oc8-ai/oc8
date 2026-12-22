@@ -5,7 +5,9 @@ all.
 
 `control_tools.person_token_role` inherits a web turn's role claim along it;
 `connections.login.asker_with_own_login` lends a person's own login along it
-only while the run it ends in is recent.
+only while the run it ends in is recent. The run that carries out a decision
+names the run that asked for it (`DECISION_OF_KEY`); only a caller that says
+`through_decisions` follows that, since a role claim does not outlive it.
 """
 
 from __future__ import annotations
@@ -23,15 +25,25 @@ from oc8 import models as m
 #: still use the own login of the person who asked.
 LIVE_ORIGIN_MAX_AGE: Final = dt.timedelta(hours=24)
 
+#: In a `decision` run's context: the run that asked for the decision. Written
+#: by `agent.decision_followup` only; `enqueue_run` drops it from any other run.
+DECISION_OF_KEY: Final = "decision_of_run_id"
 
-def _link(run: m.AgentRun) -> str | None:
+
+def _link(run: m.AgentRun, *, through_decisions: bool = False) -> str | None:
     ctx = run.context if isinstance(run.context, dict) else {}
     link = ctx.get("wake_of_run_id") or ctx.get("parent_run_id")
+    if not link and through_decisions and run.source == "decision":
+        link = ctx.get(DECISION_OF_KEY)
     return str(link) if link else None
 
 
 async def causal_ancestors(
-    db: AsyncSession, run: m.AgentRun, *, same_session: bool = False
+    db: AsyncSession,
+    run: m.AgentRun,
+    *,
+    same_session: bool = False,
+    through_decisions: bool = False,
 ) -> AsyncIterator[m.AgentRun]:
     """The runs up `run`'s causal chain, nearest first. Stops (silently) at a
     malformed or repeated link, a run that is gone or of another tenant, after
@@ -45,7 +57,7 @@ async def causal_ancestors(
     current = run
     seen = {run.id}
     for _hop in range(2 * MAX_DELEGATION_DEPTH + 2):
-        link = _link(current)
+        link = _link(current, through_decisions=through_decisions)
         try:
             next_id = uuid.UUID(link) if link else None
         except (ValueError, TypeError):
@@ -62,17 +74,25 @@ async def causal_ancestors(
         yield current
 
 
-def has_causal_link(run: m.AgentRun) -> bool:
+def has_causal_link(run: m.AgentRun, *, through_decisions: bool = False) -> bool:
     """Whether `run` was started from another run and says which."""
-    return _link(run) is not None
+    return _link(run, through_decisions=through_decisions) is not None
 
 
 async def causal_root(
-    db: AsyncSession, run: m.AgentRun, *, same_session: bool = False
+    db: AsyncSession,
+    run: m.AgentRun,
+    *,
+    same_session: bool = False,
+    through_decisions: bool = False,
 ) -> m.AgentRun | None:
     """The run at the top of `run`'s causal chain, or None when `run` has no
     link or `causal_ancestors` stopped before a run without one."""
     root: m.AgentRun | None = None
-    async for ancestor in causal_ancestors(db, run, same_session=same_session):
+    async for ancestor in causal_ancestors(
+        db, run, same_session=same_session, through_decisions=through_decisions
+    ):
         root = ancestor
-    return root if root is not None and not has_causal_link(root) else None
+    if root is None or has_causal_link(root, through_decisions=through_decisions):
+        return None
+    return root
