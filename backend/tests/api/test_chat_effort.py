@@ -19,7 +19,7 @@ from oc8.main import create_app
 from oc8.runtime.supervision_hook import NOOP_SUPERVISION_RUN_HOOK
 from oc8.schemas.dto import ChatSessionDTO
 from tests.conftest import AppSessionFactory
-from tests.copilot.helpers import copilot_seat
+from tests.copilot.helpers import chat_with_another_agent, copilot_seat
 
 pytestmark = pytest.mark.asyncio
 
@@ -284,6 +284,7 @@ async def test_a_reader_sees_the_level_and_cannot_change_it(
     async with app_session(tenant) as db:
         alice = await copilot_seat(db, tenant, "alice")
         bob = await copilot_seat(db, tenant, "bob")
+        await chat_with_another_agent(db, tenant, alice, bob)
         chat = await db.get(m.ChatSession, alice.session_id)
         assert chat is not None
         chat.effort = "thorough"

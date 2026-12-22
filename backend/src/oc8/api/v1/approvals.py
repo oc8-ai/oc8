@@ -112,7 +112,7 @@ async def decide(
 
     # No names, as the caller knows what they decided -- but no link into a
     # colleague's chat either.
-    others_chats = await cards_of_others_chats(db, [result.approval], actor.scope.member_subject)
+    others_chats = await cards_of_others_chats(db, [result.approval], actor.scope.member_id)
     dto = approval_to_dto(result.approval, ApprovalNames(others_chats=others_chats))
     dto.rule_pending = rule_pending
     # Only a decision that wakes a parked run (a held tool call, a direct-access

@@ -176,8 +176,7 @@ ALLOWED: dict[str, str] = {
         "the Copilot's own run, to refuse an operator writing a colleague's notes"
     ),
     "copilot/privacy.py": (
-        "the rule itself: whose conversation a run of Oscar's is; ids and the member's "
-        "subject only, no content"
+        "the rule itself: whose conversation a run of Oscar's is; ids only, no content"
     ),
     "copilot/tools.py": (
         "the Copilot's own executing run's context (door_of), for its own tool call; "

@@ -275,7 +275,7 @@ def timeline_runs(
     )
     if agent.is_tenant_assistant:
         # Never a colleague's, "All runs" or not.
-        stmt = stmt.where(not_(others_oscar_run(member.subject)))
+        stmt = stmt.where(not_(others_oscar_run(member.id)))
     if not all_runs:
         # Implied by both remaining arms, said once at the top so a chat run
         # is rejected on the column before any JSON is read. The walk itself

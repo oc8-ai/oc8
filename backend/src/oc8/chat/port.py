@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.audience import session_audience
+from oc8.copilot.privacy import oscar_agent_ids
 
 Access = Literal["owner", "reader"]
 
@@ -139,6 +140,8 @@ async def search_candidates(
             m.ChatSession.tenant_id == member.tenant_id,
             m.ChatSession.member_id != member.id,
             m.ChatSession.temporary.is_(False),
+            # Never shared (`audience.extra_readers`), so never worth the scan.
+            m.ChatSession.agent_id.not_in(oscar_agent_ids()),
         )
         .order_by(m.ChatSession.last_message_at.desc().nulls_last(), m.ChatSession.id.desc())
         .limit(limit)

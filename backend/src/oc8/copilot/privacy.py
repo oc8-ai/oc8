@@ -16,9 +16,12 @@ A run Oscar DELEGATED carries the chat's id but belongs to the other agent, and
 follows that agent's rules. Usage totals and Oscar's own configuration are
 nobody's chat. Server jobs do not ask here.
 
-`reader` is always the subject of the person reading
-(`DepartmentScope.member_subject`), None for a caller with no member row, who
-reads no such run at all.
+`reader` is always the member id of the person reading
+(`DepartmentScope.member_id`), None for a caller with no member row, who reads
+no such run at all. Never a sign-in name: it is unique among live members only,
+so a removed member's can be somebody else's by now. What names a member only
+by sign-in name, or a chat that is deleted, shows nobody
+(`runtime.person.conversation_member_sql`).
 """
 
 from __future__ import annotations
@@ -27,16 +30,21 @@ import uuid
 from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, and_, exists, literal, not_, or_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, false, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.ids import uuid_or_none
 from oc8.models.chat import ChatSession
 from oc8.models.core import Agent
-from oc8.models.identity import OrgMember
 from oc8.models.ops import Task
 from oc8.models.run import AgentRun
-from oc8.runtime.person import conversation_member_sql, ctx_text, run_columns, run_literals
+from oc8.runtime.person import (
+    conversation_member_sql,
+    ctx_text,
+    is_conversation_of_sql,
+    run_columns,
+    run_literals,
+)
 
 
 def oscar_agent_ids() -> Select[tuple[uuid.UUID]]:
@@ -44,24 +52,19 @@ def oscar_agent_ids() -> Select[tuple[uuid.UUID]]:
     return select(Agent.id).where(Agent.is_tenant_assistant.is_(True))
 
 
-def _is(subject: ColumnElement[str], reader: str | None) -> ColumnElement[bool]:
-    # '' is "nobody", which no reader is.
-    return and_(subject != "", subject == literal(reader or ""))
-
-
 def others_oscar_run(
-    reader: str | None, *, agent_id: Any = AgentRun.agent_id
+    reader: uuid.UUID | None, *, agent_id: Any = AgentRun.agent_id
 ) -> ColumnElement[bool]:
     """The queried run is Oscar's and not `reader`'s. `agent_id` is the column
     naming the run's agent when the run itself may be missing (an outer join):
     a missing run of Oscar's is somebody else's."""
     return and_(
         agent_id.in_(oscar_agent_ids()),
-        not_(_is(conversation_member_sql(run_columns()), reader)),
+        true() if reader is None else not_(is_conversation_of_sql(run_columns(), reader)),
     )
 
 
-async def is_others_oscar_run(db: AsyncSession, run: Any, reader: str | None) -> bool:
+async def is_others_oscar_run(db: AsyncSession, run: Any, reader: uuid.UUID | None) -> bool:
     """`others_oscar_run` for a loaded run."""
     agent = await db.get(Agent, run.agent_id)
     if agent is None or not agent.is_tenant_assistant:
@@ -69,22 +72,19 @@ async def is_others_oscar_run(db: AsyncSession, run: Any, reader: str | None) ->
     return reader is None or await run_member(db, run) != reader
 
 
-async def run_member(db: AsyncSession, run: Any) -> str | None:
-    """The subject of the member whose conversation a loaded run belongs to."""
-    subject = await db.scalar(select(conversation_member_sql(run_literals(run))))
-    return subject or None
+async def run_member(db: AsyncSession, run: Any) -> uuid.UUID | None:
+    """The member whose conversation a loaded run belongs to."""
+    return await db.scalar(select(conversation_member_sql(run_literals(run))))
 
 
-def others_oscar_task(reader: str | None) -> ColumnElement[bool]:
+def others_oscar_task(reader: uuid.UUID | None) -> ColumnElement[bool]:
     """The queried task is an Oscar chat's -- its title is the chat's first
     message -- and not one of `reader`'s own chats."""
     own = exists(
-        select(ChatSession.id)
-        .join(OrgMember, OrgMember.id == ChatSession.member_id)
-        .where(
+        select(ChatSession.id).where(
             ChatSession.task_id == Task.id,
             ChatSession.tenant_id == Task.tenant_id,
-            OrgMember.subject == literal(reader or ""),
+            ChatSession.member_id == reader if reader is not None else false(),
         )
     )
     return and_(
@@ -94,7 +94,9 @@ def others_oscar_task(reader: str | None) -> ColumnElement[bool]:
     )
 
 
-def readable_by_run(executing: Any, *, member: str | None, is_oscar: bool) -> ColumnElement[bool]:
+def readable_by_run(
+    executing: Any, *, member: uuid.UUID | None, is_oscar: bool
+) -> ColumnElement[bool]:
     """The queried run may be read by a TOOL of the run `executing`: itself,
     and any run but Oscar's; of Oscar's, those of the very chat `executing` works for, and
     for Oscar himself those of the member he is talking to (`run_member`)."""
@@ -106,14 +108,14 @@ def readable_by_run(executing: Any, *, member: str | None, is_oscar: bool) -> Co
     if chat:
         allowed.append(ctx_text(cols, "chat_session_id") == str(chat))
     if is_oscar and member is not None:
-        allowed.append(_is(conversation_member_sql(cols), member))
+        allowed.append(is_conversation_of_sql(cols, member))
     return or_(*allowed)
 
 
 async def oscar_run_members(
     db: AsyncSession, run_ids: Collection[uuid.UUID]
-) -> dict[uuid.UUID, str | None]:
-    """For each of `run_ids` that is a run of Oscar's: its member's subject."""
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """For each of `run_ids` that is a run of Oscar's: its member."""
     if not run_ids:
         return {}
     rows = await db.execute(
@@ -121,41 +123,40 @@ async def oscar_run_members(
             AgentRun.id.in_(run_ids), AgentRun.agent_id.in_(oscar_agent_ids())
         )
     )
-    return {run_id: subject or None for run_id, subject in rows.all()}
+    return {row[0]: row[1] for row in rows.all()}
 
 
 async def oscar_session_members(
     db: AsyncSession, session_ids: Collection[uuid.UUID]
-) -> dict[uuid.UUID, str | None]:
-    """For each of `session_ids` that is a chat with Oscar: its member's subject."""
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """For each of `session_ids` that is a chat with Oscar: its member."""
     if not session_ids:
         return {}
     rows = await db.execute(
-        select(ChatSession.id, OrgMember.subject)
-        .outerjoin(OrgMember, OrgMember.id == ChatSession.member_id)
-        .where(ChatSession.id.in_(session_ids), ChatSession.agent_id.in_(oscar_agent_ids()))
+        select(ChatSession.id, ChatSession.member_id).where(
+            ChatSession.id.in_(session_ids), ChatSession.agent_id.in_(oscar_agent_ids())
+        )
     )
     return {row[0]: row[1] for row in rows.all()}
 
 
 async def oscar_task_members(
     db: AsyncSession, task_ids: Collection[uuid.UUID]
-) -> dict[uuid.UUID, str | None]:
-    """For each of `task_ids` that is an Oscar chat's task: its member's
-    subject, None once the chat is gone."""
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """For each of `task_ids` that is an Oscar chat's task: its member,
+    None once the chat is gone."""
     if not task_ids:
         return {}
     rows = await db.execute(
-        select(Task.id, OrgMember.subject)
+        select(Task.id, ChatSession.member_id)
         .outerjoin(ChatSession, ChatSession.task_id == Task.id)
-        .outerjoin(OrgMember, OrgMember.id == ChatSession.member_id)
         .where(Task.id.in_(task_ids), Task.assigned_agent_id.in_(oscar_agent_ids()))
     )
     return {row[0]: row[1] for row in rows.all()}
 
 
 async def cards_of_others_chats(
-    db: AsyncSession, cards: Collection[Any], reader: str | None
+    db: AsyncSession, cards: Collection[Any], reader: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
     """The approval cards Oscar raised in a chat that is not `reader`'s. Who
     may decide one still sees the card, but no way into the chat or its run."""

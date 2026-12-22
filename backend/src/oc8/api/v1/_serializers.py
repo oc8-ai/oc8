@@ -263,7 +263,7 @@ _NO_NAMES = ApprovalNames()
 
 
 async def resolve_approval_names(
-    db: AsyncSession, rows: Sequence[m.ApprovalRequest], *, reader: str | None
+    db: AsyncSession, rows: Sequence[m.ApprovalRequest], *, reader: uuid.UUID | None
 ) -> ApprovalNames:
     """Four batched lookups, never one per row.
 
@@ -274,7 +274,7 @@ async def resolve_approval_names(
     admitted, so it can see nothing the caller could not -- a personal agent's
     card is admitted to its owner alone (`approvals.repo.private_card`), and
     the run excerpt and run id are read only for runs of the cards' own agents,
-    and never for a colleague's chat with Oscar (`reader` is the subject of the
+    and never for a colleague's chat with Oscar (`reader` is the member id of the
     person who gets the cards).
     """
     if not rows:

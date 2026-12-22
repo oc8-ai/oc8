@@ -151,7 +151,7 @@ async def open_clarifications(
     # is NOT NULL, so `NOT IN` never meets a NULL here.
     stmt = stmt.where(Agent.department_id.not_in(private_department_ids(scope)))
     # What Oscar asks in a chat, he asks its member.
-    stmt = stmt.where(not_(others_oscar_run(scope.member_subject, agent_id=Clarification.agent_id)))
+    stmt = stmt.where(not_(others_oscar_run(scope.member_id, agent_id=Clarification.agent_id)))
 
     # `id` breaks the tie, and it is not decoration: `created_at` defaults to
     # `now()`, which in Postgres is TRANSACTION start time -- two questions asked
@@ -279,7 +279,7 @@ async def answer_clarification(
     ).scalar_one_or_none()
     if run is None:  # pragma: no cover - clarification.run_id is NOT NULL
         return None
-    if await is_others_oscar_run(db, run, actor.scope.member_subject):
+    if await is_others_oscar_run(db, run, actor.scope.member_id):
         return None
     if row.status != "open":
         # Not merely redundant with the run-state check below. `resolve_clarification`

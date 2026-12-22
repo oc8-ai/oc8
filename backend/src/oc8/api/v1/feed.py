@@ -133,7 +133,7 @@ async def list_approvals(
     # Four batched lookups for the whole page, not four per row: the detail pane
     # names the agent, the department and the task, and resolving those while
     # rendering is how a queue of a hundred becomes four hundred and one requests.
-    names = await resolve_approval_names(db, rows, reader=actor.scope.member_subject)
+    names = await resolve_approval_names(db, rows, reader=actor.scope.member_id)
     # "Immer erlauben" adds the agent's rule where the caller may edit it.
     as_rule = await rule_offers(request, db, actor, rows)
     # The rule suggestion a card reached, where the caller may edit the agent.

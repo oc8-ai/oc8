@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
-from sqlalchemy import select
+from sqlalchemy import not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -87,6 +87,7 @@ from oc8.connections.connect import (
 )
 from oc8.connections.credential_env import credential_env_targets
 from oc8.connections.tool_connection import not_retired, without_reserved
+from oc8.copilot.privacy import others_oscar_task
 from oc8.credentials.enablement import (
     choose_for_department,
     enable_for_department,
@@ -2191,8 +2192,12 @@ async def internal_task(
     db: DbSession,
     principal: Principal = Depends(require_scope("api:tasks.read")),
 ) -> InternalTaskDTO:
-    """Minimal tenant-scoped read demonstrating the plugin scope gate."""
-    task = await db.get(m.Task, task_id)
+    """Minimal tenant-scoped read demonstrating the plugin scope gate. A
+    member's chat with Oscar is no plugin's to read: its task's title is the
+    chat's first message (`copilot.privacy`)."""
+    task = (
+        await db.execute(select(m.Task).where(m.Task.id == task_id, not_(others_oscar_task(None))))
+    ).scalar_one_or_none()
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "task not found")
     return InternalTaskDTO(id=str(task.id), title=task.title, status=task.state)

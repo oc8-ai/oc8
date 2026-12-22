@@ -15,7 +15,7 @@ from oc8.edition.runtime import RuntimeComposition
 from oc8.main import create_app
 from oc8.runtime.supervision_hook import NOOP_SUPERVISION_RUN_HOOK
 from tests.conftest import AppSessionFactory
-from tests.copilot.helpers import copilot_seat
+from tests.copilot.helpers import chat_with_another_agent, copilot_seat
 
 pytestmark = pytest.mark.asyncio
 
@@ -32,6 +32,7 @@ async def test_reader_reads_and_cannot_write(
     async with app_session(tenant) as db:
         alice = await copilot_seat(db, tenant, "alice")
         bob = await copilot_seat(db, tenant, "bob")
+        await chat_with_another_agent(db, tenant, alice, bob)
         chat = await db.get(m.ChatSession, alice.session_id)
         assert chat is not None
         run = m.AgentRun(
@@ -91,6 +92,7 @@ async def test_reader_gets_one_redacted_channel(
     async with app_session(tenant) as db:
         alice = await copilot_seat(db, tenant, "alice")
         bob = await copilot_seat(db, tenant, "bob")
+        await chat_with_another_agent(db, tenant, alice, bob)
         chat = await db.get(m.ChatSession, alice.session_id)
         assert chat is not None
         chat.pinned_refs = [{"kind": "data_source", "id": str(secret_object), "label": "Payroll"}]
@@ -218,6 +220,7 @@ async def test_a_failing_extension_fails_closed_to_owner_only(
     async with app_session(tenant) as db:
         alice = await copilot_seat(db, tenant, "alice")
         bob = await copilot_seat(db, tenant, "bob")
+        await chat_with_another_agent(db, tenant, alice, bob)
         db.add(
             m.ChatMessage(
                 tenant_id=tenant, session_id=alice.session_id, role="user", content="hello"
@@ -255,6 +258,7 @@ async def test_a_readers_export_redacts_file_names_as_the_screen_does(
     async with app_session(tenant) as db:
         alice = await copilot_seat(db, tenant, "alice")
         bob = await copilot_seat(db, tenant, "bob")
+        await chat_with_another_agent(db, tenant, alice, bob)
         chat = await db.get(m.ChatSession, alice.session_id)
         assert chat is not None
         msg = m.ChatMessage(tenant_id=tenant, session_id=chat.id, role="user", content="see this")

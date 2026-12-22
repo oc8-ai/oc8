@@ -645,6 +645,28 @@ async def lists_preview(
     return found is not None
 
 
+async def cards_listing_file(
+    db: AsyncSession, *, actor: DecisionActor, file_id: uuid.UUID
+) -> list[ApprovalRequest]:
+    """The held calls `actor` may see (`visible_to`) that name this file: as
+    one the call sends, or as a page oc8 rendered of one. The caller still
+    asks whether the actor may decide one, and whether it LISTS the file
+    (`previews.card.listed_file_ids`)."""
+    rows = await db.execute(
+        select(ApprovalRequest).where(
+            ApprovalRequest.tenant_id == actor.member.tenant_id,
+            ApprovalRequest.action_type == "tool_send",
+            func.jsonb_path_exists(
+                ApprovalRequest.payload,
+                cast("$ ? (@.files[*].file_id == $id || @.previews.*[*] == $id)", JSONPATH),
+                func.jsonb_build_object("id", str(file_id)),
+            ),
+            visible_to(actor),
+        )
+    )
+    return list(rows.scalars())
+
+
 async def pending_card_locked(
     db: AsyncSession, *, tenant_id: uuid.UUID, approval_id: uuid.UUID
 ) -> bool:

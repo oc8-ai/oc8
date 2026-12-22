@@ -256,6 +256,24 @@ async def on_run_failed(db: AsyncSession, run: m.AgentRun) -> None:
     await _guarded(db, f"run {run.id}", _hook)
 
 
+async def _of_a_chat_with_oscar(db: AsyncSession, run: m.AgentRun) -> list[uuid.UUID] | None:
+    """The one live member a run of Oscar's belongs to, or nobody
+    (`copilot.privacy`); None for any other agent's run."""
+    from oc8.copilot.privacy import oscar_run_members
+
+    conversation = await oscar_run_members(db, [run.id])
+    if run.id not in conversation:
+        return None
+    found = await db.scalars(
+        select(m.OrgMember.id).where(
+            m.OrgMember.tenant_id == run.tenant_id,
+            m.OrgMember.id == conversation[run.id],
+            m.OrgMember.deleted_at.is_(None),
+        )
+    )
+    return list(found.all())
+
+
 async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Tell the person behind the run that raised it, unless they decided it."""
 
@@ -274,7 +292,11 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         ).scalar_one_or_none()
         if run is None:
             return
-        person = (await resolve_acting_person(db, run)).member_id
+        conversation = await _of_a_chat_with_oscar(db, run)
+        if conversation is None:
+            person = (await resolve_acting_person(db, run)).member_id
+        else:
+            person = conversation[0] if conversation else None
         if person is None or person == approval.decided_by:
             return
         decider = await db.get(m.OrgMember, approval.decided_by) if approval.decided_by else None
@@ -464,19 +486,11 @@ async def clarification_addressees(
     question of Oscar's is asked of the member he is talking to, and of nobody
     else (`copilot.privacy`)."""
     from oc8.authz.scope import scope_for_member
-    from oc8.copilot.privacy import oscar_run_members
     from oc8.workspace.queue import may_answer_clarification
 
-    conversation = await oscar_run_members(db, [run.id])
-    if run.id in conversation:
-        found = await db.scalars(
-            select(m.OrgMember.id).where(
-                m.OrgMember.tenant_id == run.tenant_id,
-                m.OrgMember.subject == conversation[run.id],
-                m.OrgMember.deleted_at.is_(None),
-            )
-        )
-        return list(found.all())
+    conversation = await _of_a_chat_with_oscar(db, run)
+    if conversation is not None:
+        return conversation
     person = (await resolve_acting_person(db, run)).member_id
     department_id = await db.scalar(select(m.Agent.department_id).where(m.Agent.id == agent_id))
     answerers: list[uuid.UUID] = []

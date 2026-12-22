@@ -289,7 +289,7 @@ class RunResolver(_Summarized):
         agent = await reachable_chat_agent(
             db, authority=viewer.authority, scope=viewer.scope, agent_id=run.agent_id
         )
-        if agent is None or await is_others_oscar_run(db, run, viewer.member.subject):
+        if agent is None or await is_others_oscar_run(db, run, viewer.member.id):
             return False
         whose = await whose_run(db, run)
         if whose.is_own(viewer.member.subject) or await self._of_own_chat(db, viewer, run):

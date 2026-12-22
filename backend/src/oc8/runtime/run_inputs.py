@@ -34,6 +34,7 @@ from oc8.authz.authority import Authority
 from oc8.authz.permissions import AGENT, MANAGE, RUN_CONTROL, perm
 from oc8.authz.scope import DepartmentScope
 from oc8.chat.reach import reachable_chat_agent
+from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import carries_secret_value
 from oc8.db.session import tenant_session
 from oc8.runtime.fencing import fence, one_line
@@ -110,7 +111,7 @@ async def may_steer_run(
     # Same predicate as every other chat door: a member who lost the agent
     # cannot steer it, even a run he started himself.
     agent = await reachable_chat_agent(db, authority=authority, scope=scope, agent_id=run.agent_id)
-    if agent is None:
+    if agent is None or await is_others_oscar_run(db, run, member.id):
         return False
     # One rule with Live and watch (Ruling 54): somebody's run is steered by
     # that person alone; only the agent's own autonomous run by its managers.

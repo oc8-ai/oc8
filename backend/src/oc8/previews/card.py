@@ -207,6 +207,18 @@ def file_previews(
     return None, None
 
 
+def listed_file_ids(payload: Mapping[str, Any]) -> set[str]:
+    """Exactly the files a card shows whoever decides it: those the call
+    resolved to, and the page images of them."""
+    out: set[str] = set()
+    entries = payload.get("files")
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, Mapping) and entry.get("resolved") and entry.get("file_id"):
+            out.add(str(entry["file_id"]))
+            out.update(file_previews(payload, entry, created_at=None)[0] or [])
+    return out
+
+
 def file_lines(payload: Mapping[str, Any]) -> list[str]:
     """The card's files as text, for a messenger: name and size of each (or
     the reference that did not resolve), then where they go. Empty when the

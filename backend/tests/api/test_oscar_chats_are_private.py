@@ -76,7 +76,9 @@ async def _member(db: Any, tenant: uuid.UUID, subject: str) -> m.OrgMember:
     row = (
         await db.execute(
             select(m.OrgMember).where(
-                m.OrgMember.tenant_id == tenant, m.OrgMember.subject == subject
+                m.OrgMember.tenant_id == tenant,
+                m.OrgMember.subject == subject,
+                m.OrgMember.deleted_at.is_(None),
             )
         )
     ).scalar_one()
@@ -240,7 +242,7 @@ async def test_run_lists_and_the_run_itself_leave_it_out(
             assert r.status_code == 404, (path, r.text)
 
 
-async def test_a_run_of_a_deleted_chat_stays_its_members(
+async def test_a_run_of_a_deleted_chat_is_nobodys(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     async with _http() as c:
@@ -251,7 +253,7 @@ async def test_a_run_of_a_deleted_chat_stays_its_members(
                 await db.delete(await db.get(m.ChatSession, sid))
         boss = _headers(foreign.tenant, "boss")
         assert (await c.get(f"/api/v1/runs/{foreign.run}", headers=boss)).status_code == 404
-        assert (await c.get(f"/api/v1/runs/{own.run}", headers=boss)).status_code == 200
+        assert (await c.get(f"/api/v1/runs/{own.run}", headers=boss)).status_code == 404
 
 
 async def test_an_emergency_stop_answers_without_content(

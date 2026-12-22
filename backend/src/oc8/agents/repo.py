@@ -407,7 +407,7 @@ class RunReach:
     #: The subject of the person reading. Of the tenant Assistant's runs a
     #: reach admits only this member's own (`copilot.privacy`), whatever else
     #: it admits; None admits none of them.
-    reader: str | None = None
+    reader: uuid.UUID | None = None
     #: Only on the emergency-stop reach (`cancel_reach`): every member's
     #: Assistant run may be stopped. Its route answers without content.
     every_conversation: bool = False
@@ -452,7 +452,7 @@ def _base_reach(*, authority: Authority, scope: DepartmentScope, permission: str
             every_agent=True,
             departments=frozenset(),
             private=frozenset(),
-            reader=scope.member_subject,
+            reader=scope.member_id,
         )
     held = permission in authority.tenant_wide
     departments = scope.viewable if held else frozenset()
@@ -460,7 +460,7 @@ def _base_reach(*, authority: Authority, scope: DepartmentScope, permission: str
         every_agent=False,
         departments=departments | scope.owner_departments_for(permission),
         private=frozenset(),
-        reader=scope.member_subject,
+        reader=scope.member_id,
     )
 
 

@@ -887,7 +887,7 @@ async def department_board(
         (
             await db.execute(
                 select(m.Task)
-                .where(m.Task.department_id == dept_id, on_the_board(actor.scope.member_subject))
+                .where(m.Task.department_id == dept_id, on_the_board(actor.scope.member_id))
                 .order_by(m.Task.created_at.desc(), m.Task.id.desc())
             )
         )

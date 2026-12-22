@@ -52,10 +52,10 @@ async def test_scoped_endpoint_enforced(app_session: AppSessionFactory) -> None:
             assert denied.status_code == 403
 
 
-async def test_scoped_endpoint_non_plugin_principal_bypasses_scope_check(
+async def test_scoped_endpoint_is_for_plugins_only(
     app_session: AppSessionFactory,
 ) -> None:
-    """A non-plugin principal (e.g. operator) isn't subject to scope gating."""
+    """A person carries no scopes, so nothing here could check one."""
     tenant = uuid.UUID(str(ACME_TENANT_ID))
     async with app_session(tenant) as db:
         task = m.Task(
@@ -78,4 +78,4 @@ async def test_scoped_endpoint_non_plugin_principal_bypasses_scope_check(
                 f"/api/v1/capas/internal/tasks/{task_id}",
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
-            assert r.status_code == 200, r.text
+            assert r.status_code == 403, r.text

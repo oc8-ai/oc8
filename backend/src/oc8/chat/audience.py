@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.reach import member_can_reach_agent
+from oc8.copilot.privacy import oscar_session_members
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +45,12 @@ def use_extra_readers(fn: ExtraReaders | None) -> AbstractContextManager[None]:
 async def extra_readers(db: AsyncSession, *, session: m.ChatSession) -> list[uuid.UUID]:
     """The members an extension admits as readers, filtered here: same tenant,
     existing, not offboarded, not the owner. An extension's ids are never
-    trusted as given."""
+    trusted as given. Nobody for a chat with Oscar, which is its member's
+    alone (`copilot.privacy`): an extension cannot open one."""
     fn = _EXTRA.get()
     if fn is None:
+        return []
+    if await oscar_session_members(db, [session.id]):
         return []
     # A failing extension must never take chat down: it fails closed to
     # owner-only. The SAVEPOINT keeps the caller's transaction usable if the

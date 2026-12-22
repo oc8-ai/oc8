@@ -28,6 +28,7 @@ from oc8.connections.acting import (
     resolve_acting_person,
 )
 from oc8.connections.causal import DECISION_OF_KEY
+from oc8.copilot.privacy import oscar_run_members
 from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import FOR_PERSON, present
@@ -111,6 +112,12 @@ async def _carried_from_asking_run(
         return {}
     acting = await resolve_acting_person(db, asking)
     if acting.member_id is not None and reason.strip() and approval.decided_by != acting.member_id:
+        acting = ActingPerson(None, NO_ACTING_PERSON)
+    conversation = await oscar_run_members(db, [asking.id])
+    if asking.id in conversation and conversation[asking.id] != acting.member_id:
+        # Whose the follow-up is hangs on the member id it carries
+        # (`copilot.privacy`). Once the chat is deleted only a sign-in name is
+        # left to look one up by, and that may be somebody else's by now.
         acting = ActingPerson(None, NO_ACTING_PERSON)
     carried: dict[str, Any] = {
         DECISION_OF_KEY: str(asking.id),

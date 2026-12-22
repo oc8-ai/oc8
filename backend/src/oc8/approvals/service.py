@@ -541,9 +541,10 @@ async def publish_created(
     left. Their title and detail are that person's (spec A4).
 
     `data` is the envelope when the caller's differs from the usual one.
-    `title`/`detail` travel in it. `after_commit`
-    publishes once the caller's transaction commits (`publish_after_commit`);
-    the decision who hears of it is made now, on this session.
+    `title`/`detail` travel in it -- never for a card of Oscar's, whichever
+    envelope. `after_commit` publishes once the caller's transaction commits
+    (`publish_after_commit`); the decision who hears of it is made now, on this
+    session.
     """
     if is_member_owned(approval):
         return
@@ -570,6 +571,13 @@ async def publish_created(
             "detail": approval.detail,
         }
     )
+    if approval.agent_id is not None:
+        raiser = await db.get(m.Agent, approval.agent_id)
+        if raiser is None or raiser.is_tenant_assistant:
+            # What Oscar asks quotes a member's chat (`copilot.privacy`), and
+            # the whole tenant hears this event: ids only. Who may see the
+            # card fetches it.
+            event = {"approval_id": str(approval_id), "agent_id": str(approval.agent_id)}
 
     async def _publish() -> None:
         from oc8.realtime.bus import get_event_bus

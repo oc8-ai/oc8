@@ -28,9 +28,11 @@ from sqlalchemy import (
     case,
     cast,
     exists,
+    false,
     func,
     literal,
     not_,
+    null,
     or_,
     select,
 )
@@ -116,7 +118,7 @@ def is_own(person: str | None, subject: str) -> bool:
 AUTONOMOUS_SOURCES: Final = frozenset(
     {"cron", "event", "webhook", "delegation", "decision", "handoff"}
 )
-#: Every context key `run_person_sql` reads; nothing else is bound.
+#: Every context key `run_person_sql` reads.
 _WHOSE_KEYS: Final = (*PERSON_KEYS, "on_behalf_of", "chat_session_id", "trigger_id")
 _CANONICAL_UUID: Final = (
     "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
@@ -146,10 +148,13 @@ def run_columns() -> RunColumns:
 def run_literals(run: Any) -> RunColumns:
     """`run`'s values as it is in memory (the caller may hold it unflushed);
     only the keys the expression reads, never the transcript."""
+    from oc8.connections.acting import ACTING_PERSON_WITHHELD
+
     ctx = run.context if isinstance(run.context, Mapping) else {}
+    keys = (*_WHOSE_KEYS, ACTING_PERSON_WITHHELD)
     return RunColumns(
         literal(run.source, Text),
-        literal({k: ctx[k] for k in _WHOSE_KEYS if k in ctx}, JSONB),
+        literal({k: ctx[k] for k in keys if k in ctx}, JSONB),
         literal(run.tenant_id, Uuid),
     )
 
@@ -163,6 +168,18 @@ def ctx_text(cols: RunColumns, key: str) -> ColumnElement[str]:
 def _as_uuid(text: ColumnElement[str]) -> ColumnElement[uuid.UUID]:
     """The text as a UUID, NULL unless canonical (never a cast error)."""
     return cast(case((text.regexp_match(_CANONICAL_UUID), text)), Uuid)
+
+
+def _acts_for_its_creator() -> ColumnElement[bool]:
+    """Anyone who reaches a webhook's URL fires it: it borrows its creator's
+    account only when the creator said so -- as does every flow's trigger
+    (`connections.acting.needs_say_so`)."""
+    from oc8 import models as m
+
+    return or_(
+        and_(m.Trigger.flow_id.is_(None), m.Trigger.kind.not_in(("webhook", "event"))),
+        m.Trigger.acts_for_creator,
+    )
 
 
 def _acting_subject(cols: RunColumns) -> ColumnElement[str]:
@@ -192,13 +209,7 @@ def _acting_subject(cols: RunColumns) -> ColumnElement[str]:
         .where(
             m.Trigger.id == _as_uuid(trigger_raw),
             m.Trigger.tenant_id == tenant,
-            # Anyone who reaches a webhook's URL fires it: it borrows its
-            # creator's account only when the creator said so -- as does
-            # every flow's trigger (`connections.acting.needs_say_so`).
-            or_(
-                and_(m.Trigger.flow_id.is_(None), m.Trigger.kind.not_in(("webhook", "event"))),
-                m.Trigger.acts_for_creator,
-            ),
+            _acts_for_its_creator(),
             *active,
         )
         .scalar_subquery()
@@ -251,20 +262,66 @@ def _session_member(cols: RunColumns) -> ColumnElement[str]:
     return case((found, func.coalesce(member, "")), else_=named)
 
 
-def conversation_member_sql(cols: RunColumns) -> ColumnElement[str]:
-    """The subject of the member whose conversation the run belongs to ('' for
-    nobody): the member of its chat session, whoever wrote the turn. Once that
-    session is deleted, or for a run of no chat, the person it is
-    (`run_person_sql`)."""
+def conversation_member_sql(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
+    """The id of the member whose conversation the run belongs to, NULL for
+    nobody. An id and never a sign-in name: a removed member's name can be
+    given to somebody else, who must not inherit what was said (R45).
+
+    * a run that names a chat is that chat's member's, whoever wrote the turn
+      -- and nobody's once the chat is deleted (R44);
+    * a run of no chat: `_member_without_a_chat`."""
     from oc8 import models as m
 
-    found = exists(
-        select(m.ChatSession.id).where(
-            m.ChatSession.id == _as_uuid(ctx_text(cols, "chat_session_id")),
+    session_raw = ctx_text(cols, "chat_session_id")
+    of_chat = (
+        select(m.ChatSession.member_id)
+        .where(
+            m.ChatSession.id == _as_uuid(session_raw),
             m.ChatSession.tenant_id == cols.tenant_id,
         )
+        .scalar_subquery()
     )
-    return case((found, _session_member(cols)), else_=run_person_sql(cols))
+    return case((session_raw != "", of_chat), else_=_member_without_a_chat(cols))
+
+
+def is_conversation_of_sql(cols: RunColumns, member_id: uuid.UUID) -> ColumnElement[bool]:
+    """`conversation_member_sql(cols) == member_id`, never NULL, for a query
+    over many runs: the member's chats are read once and hashed, so a run
+    costs one look at its chat's id instead of a lookup of its own."""
+    from oc8 import models as m
+
+    session_raw = ctx_text(cols, "chat_session_id")
+    own_chats = select(cast(m.ChatSession.id, Text)).where(m.ChatSession.member_id == member_id)
+    return case(
+        (session_raw != "", session_raw.in_(own_chats)),
+        else_=func.coalesce(_member_without_a_chat(cols) == member_id, false()),
+    )
+
+
+def _member_without_a_chat(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
+    """Whose a run that names no chat is: the member's whose id core stored on
+    it (`on_behalf_of`), else the creator's of the schedule that started it. A
+    run whose person was withheld, or that names somebody only by sign-in
+    name, is nobody's."""
+    from oc8 import models as m
+    from oc8.connections.acting import ACTING_PERSON_WITHHELD
+
+    carried = ctx_text(cols, "on_behalf_of")
+    of_schedule = (
+        select(m.Trigger.created_by_member_id)
+        .where(
+            m.Trigger.id == _as_uuid(ctx_text(cols, "trigger_id")),
+            m.Trigger.tenant_id == cols.tenant_id,
+            _acts_for_its_creator(),
+        )
+        .scalar_subquery()
+    )
+    return case(
+        (ctx_text(cols, ACTING_PERSON_WITHHELD) != "", null()),
+        (carried != "", _as_uuid(carried)),
+        (or_(*(ctx_text(cols, key) != "" for key in PERSON_KEYS)), null()),
+        else_=of_schedule,
+    )
 
 
 def run_person_sql(cols: RunColumns) -> ColumnElement[str]:

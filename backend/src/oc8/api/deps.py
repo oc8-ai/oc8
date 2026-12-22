@@ -304,7 +304,10 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Principal]]:
 
 
 def require_departmental(
-    permission: str, *, or_tenant_wide: str | None = None, or_board_share: bool = False
+    permission: str,
+    *,
+    or_tenant_wide: str | tuple[str, ...] | None = None,
+    or_board_share: bool = False,
 ) -> Callable[..., Awaitable[HumanActor]]:
     """Admit a caller who holds `permission` tenant-wide OR in at least one seat
     OR (when given) `or_tenant_wide` tenant-wide.
@@ -313,18 +316,17 @@ def require_departmental(
     of `require_permission`: only the routes that can be reached from a seat go
     looking for one, and the other 110 never load a seat they have no use for.
 
-    `or_tenant_wide` exists for exactly one caller today: `chat.py`'s six
-    session routes, which resolve a `HumanActor` (for its `member`/`scope`,
-    used for session OWNERSHIP) via `require_departmental(perm(AGENT, VIEW))`
-    even for a caller who holds no `agent:view` seat anywhere, as long as they
-    hold `copilot:use` tenant-wide -- see `_assistant_visible`. It is boxed in
-    a 1-tuple and read back through a local inside `_dep` rather than closed
-    over directly: `test_every_route_is_governed._closed_over_permission`
-    returns the FIRST string-valued freevar cell it finds on the closure, and
-    Python does not guarantee freevar cell order matches declaration order --
-    an unboxed second string parameter could nondeterministically be picked up
-    instead of `permission`, silently mislabelling which permission a route is
-    pinned on.
+    `or_tenant_wide` (one permission, or several of which any will do) serves
+    routes that resolve a `HumanActor` for its `member`/`scope` and decide by
+    OWNERSHIP behind this gate: `chat.py`'s session routes, reached by a caller
+    who holds no `agent:view` seat anywhere as long as they hold `copilot:use`
+    tenant-wide (see `_assistant_visible`), and the file routes. The closure
+    holds it as a tuple, never as a string:
+    `test_every_route_is_governed._closed_over_permission` returns the FIRST
+    string-valued freevar cell it finds, and Python does not guarantee freevar
+    cell order matches declaration order -- a second string could
+    nondeterministically be picked up instead of `permission`, silently
+    mislabelling which permission a route is pinned on.
 
     `or_board_share` exists for the data-board read routes (`api/v1/boards.py`):
     it also admits a member to whom a board is shared BY NAME, though they hold no
@@ -349,12 +351,12 @@ def require_departmental(
     """
     if permission not in ALL_PERMISSIONS:
         raise ValueError(f"unknown permission {permission!r}; add it to oc8.authz.permissions")
-    if or_tenant_wide is not None and or_tenant_wide not in ALL_PERMISSIONS:
-        raise ValueError(f"unknown permission {or_tenant_wide!r}; add it to oc8.authz.permissions")
-    _or_tenant_wide_box = (or_tenant_wide,)
+    alternatives = (or_tenant_wide,) if isinstance(or_tenant_wide, str) else or_tenant_wide or ()
+    for other in alternatives:
+        if other not in ALL_PERMISSIONS:
+            raise ValueError(f"unknown permission {other!r}; add it to oc8.authz.permissions")
 
     async def _dep(request: Request, principal: CurrentPrincipal, db: DbSession) -> HumanActor:
-        or_tenant_wide = _or_tenant_wide_box[0]
         try:
             # `upsert=True`: the first workspace request is what mints the person,
             # which is what keeps `approval_request.decided_by` from being NULL
@@ -373,7 +375,7 @@ def require_departmental(
         admitted = (
             permission in authority.tenant_wide
             or scope.holds_anywhere(permission)
-            or (or_tenant_wide is not None and or_tenant_wide in authority.tenant_wide)
+            or not authority.tenant_wide.isdisjoint(alternatives)
         )
         if not admitted and or_board_share and member is not None:
             admitted = await has_direct_share(db, member.id)
@@ -749,20 +751,23 @@ def unguarded(reason: str) -> Callable[[], None]:
 
 
 def require_scope(*scopes: str) -> Callable[[Principal], Awaitable[Principal]]:
-    """For ``kind=="plugin"`` principals, 403 unless every scope is granted.
+    """Admits a ``kind=="plugin"`` principal that holds every scope; 403 for
+    everybody else.
 
-    Non-plugin principals (operators, agents) pass through unchecked — they're
-    still governed by ``require_role`` where applicable.
+    A person or an agent carries no scopes, so there is nothing here that
+    could check them: a route behind this gate is a plugin's alone, never one
+    anybody's token of the tenant opens.
     """
 
     async def _dep(principal: CurrentPrincipal) -> Principal:
-        if principal.kind == "plugin":
-            missing = [s for s in scopes if s not in principal.scopes]
-            if missing:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"missing scopes: {', '.join(missing)}",
-                )
+        if principal.kind != "plugin":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "for plugins only")
+        missing = [s for s in scopes if s not in principal.scopes]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"missing scopes: {', '.join(missing)}",
+            )
         return principal
 
     return _dep

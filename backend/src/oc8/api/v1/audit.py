@@ -15,10 +15,11 @@ import csv
 import datetime as dt
 import io
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
@@ -103,15 +104,78 @@ _METADATA_CHANGE_ACTIONS: frozenset[str] = frozenset(
 )
 
 
-#: What an event of somebody else's chat with Oscar does not show: the same
-#: content, and the headings that quote it.
-_CHAT_CONTENT_KEYS: frozenset[str] = _PERSONAL_CONTENT_KEYS | {
-    "title",
-    "detail",
-    "message",
-    "purpose",
-    "filename",
-}
+#: What an event of somebody else's chat with Oscar shows, beside its ids
+#: (`_is_id_entry`): states, kinds and counts. An allow-list, so a key a later
+#: event brings is hidden until somebody decides it holds no words.
+_CHAT_SHOWN_KEYS: frozenset[str] = frozenset(
+    {
+        # What was used, and how it ended.
+        "tool",
+        "tool_key",
+        "component_key",
+        "kind",
+        "action_type",
+        "access",
+        "mode",
+        "state",
+        "was_state",
+        "status",
+        "outcome",
+        "ok",
+        "succeeded",
+        "force",
+        "door",
+        "urgency",
+        "classification",
+        "model_locality",
+        # How much.
+        "bytes",
+        "chars",
+        "found",
+        "released",
+        "narrowed_to",
+        "operation_count",
+        "superseded",
+        "page",
+        "seconds",
+        "reserved_seconds",
+        "rows",
+        "managers",
+    }
+)
+#: A state or a name of oc8's own: one word, no sentence.
+_ONE_WORD = re.compile(r"[A-Za-z0-9_.:/-]{1,120}")
+
+
+def _is_id_entry(key: str, value: object) -> bool:
+    if key == "on_behalf_of" or key.endswith("_id"):
+        return value is None or _as_uuid(value) is not None
+    if key.endswith("_ids"):
+        return isinstance(value, list) and all(_as_uuid(v) is not None for v in value)
+    return False
+
+
+def _shown_of_a_chat(resource: dict[str, Any]) -> dict[str, Any]:
+    """The ids, states and counts of an event of a colleague's Oscar chat. The
+    value is checked too: a known key that holds words is left out."""
+    return {
+        k: v
+        for k, v in resource.items()
+        if _is_id_entry(k, v)
+        or (
+            k in _CHAT_SHOWN_KEYS
+            and (
+                v is None
+                or isinstance(v, bool | int | float)
+                or (isinstance(v, str) and _ONE_WORD.fullmatch(v) is not None)
+            )
+        )
+    }
+
+
+#: Oscar's own bookkeeping for one member, named as `member_id`: the event
+#: names no chat and no run, and its reason is free text.
+_OF_A_MEMBER: Final = ("copilot.responsibility_", "copilot.followup_")
 
 
 def _content_keys(action: str) -> frozenset[str]:
@@ -133,8 +197,6 @@ class _Reader:
     hides: Callable[[uuid.UUID], bool]
     #: The reader's own member row, if any.
     member_id: uuid.UUID | None
-    #: Its subject: whose chats with Oscar the reader's are.
-    subject: str | None
 
 
 async def _personal_reader(db: DbSession, principal: Principal) -> _Reader:
@@ -144,13 +206,12 @@ async def _personal_reader(db: DbSession, principal: Principal) -> _Reader:
     try:
         member, scope = await scope_for_principal(db, principal)
     except PermissionError:
-        return _Reader(hides=lambda _department_id: True, member_id=None, subject=None)
+        return _Reader(hides=lambda _department_id: True, member_id=None)
     return _Reader(
         hides=lambda department_id: personal_content_hidden(
             kind=DEPARTMENT_KIND_PERSONAL, department_id=department_id, scope=scope
         ),
         member_id=member.id if member is not None else None,
-        subject=scope.member_subject,
     )
 
 
@@ -236,9 +297,7 @@ async def _events_to_dtos(
                 dto.reason = None
         elif ev.id in others_chats:
             if isinstance(dto.resource, dict):
-                dto.resource = {
-                    k: v for k, v in dto.resource.items() if k not in _CHAT_CONTENT_KEYS
-                }
+                dto.resource = _shown_of_a_chat(dto.resource)
             dto.reason = None
         out.append(dto)
     return out
@@ -250,13 +309,21 @@ async def _of_others_chats(
     """The events of one page that come from a colleague's chat with Oscar
     (`copilot.privacy`): what Oscar did in it, whichever run or chat it names,
     and what a person did that names the chat or its run. An event of Oscar's
-    that names none the reader owns is a colleague's (fail closed). Not: what
+    that names none the reader owns is a colleague's (fail closed). A
+    responsibility is the named member's, whoever closed it. Not: what
     an agent Oscar delegated to did, a change to Oscar's configuration, or an
     approval's decision, whose words are the approver's."""
     named = {
         ev.id: {
             key: _as_uuid((ev.resource if isinstance(ev.resource, dict) else {}).get(key))
-            for key in ("chat_session_id", "session_id", "run_id", "task_id", "agent_id")
+            for key in (
+                "chat_session_id",
+                "session_id",
+                "run_id",
+                "task_id",
+                "agent_id",
+                "member_id",
+            )
         }
         for ev in events
     }
@@ -276,6 +343,10 @@ async def _of_others_chats(
     out: set[uuid.UUID] = set()
     for ev in events:
         keys = named[ev.id]
+        if ev.action.startswith(_OF_A_MEMBER):
+            if keys["member_id"] is None or keys["member_id"] != reader.member_id:
+                out.add(ev.id)
+            continue
         # The strongest link first; the first one that resolves decides.
         links = [
             members[ref]
@@ -298,7 +369,7 @@ async def _of_others_chats(
                 continue
             if reader.member_id is not None and ev.actor_id == reader.member_id:
                 continue
-        if not links or links[0] is None or links[0] != reader.subject:
+        if not links or links[0] is None or links[0] != reader.member_id:
             out.add(ev.id)
     return out
 

@@ -401,6 +401,10 @@ async def run(
     # principal. A non-operator run falls through to agent/tenant attribution.
     if principal.kind == "operator":
         context["originating_operator"] = principal.subject
+        if agent.is_tenant_assistant:
+            # Whose run of Oscar's it is, is told by the member id alone
+            # (`copilot.privacy`). The same person either way.
+            context["on_behalf_of"] = str(actor.member.id)
     if body.mcp_connection_id is not None:
         context["mcp_connection_id"] = str(body.mcp_connection_id)
 
@@ -624,7 +628,7 @@ async def cancel_run(
     reach = await resolve_cancel_reach(request, db, actor)
     run_row = await _reachable_run(db, reach, actor, run_id)
     private = await _private_to_caller(db, actor, run_row) or await is_others_oscar_run(
-        db, run_row, actor.scope.member_subject
+        db, run_row, actor.scope.member_id
     )
 
     current = RunState(run_row.state)

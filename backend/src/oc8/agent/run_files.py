@@ -50,10 +50,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from sqlalchemy import or_, select
+from sqlalchemy import not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.copilot.privacy import oscar_run_members, others_oscar_run
 from oc8.db.session import tenant_session
 from oc8.runtime.person import (
     SEVERAL_PEOPLE,
@@ -252,8 +253,20 @@ class RunFiles:
         ).scalar_one_or_none()
         if run is None or run.agent_id != self.agent_id:
             return None
-        whose = await whose_run(db, run)
         cols = run_columns()
+        conversation = await oscar_run_members(db, [run.id])
+        if run.id in conversation:
+            # Oscar's runs are a member's by id (`copilot.privacy`), never by
+            # a sign-in name somebody else may hold by now.
+            member = conversation[run.id]
+            if member is None:
+                return None
+            return select(m.AgentRun.id).where(
+                m.AgentRun.tenant_id == self.tenant_id,
+                m.AgentRun.agent_id == self.agent_id,
+                not_(others_oscar_run(member)),
+            )
+        whose = await whose_run(db, run)
         if whose.autonomous:
             alike = autonomous_sql(cols)
         elif whose.person and whose.person != SEVERAL_PEOPLE:

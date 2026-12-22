@@ -101,7 +101,7 @@ async def _lookup_run(db: AsyncSession, run_id: uuid.UUID) -> PersonalAudience |
         return None
     member_id = await db.scalar(
         select(m.OrgMember.id).where(
-            m.OrgMember.subject == members[run_id], m.OrgMember.deleted_at.is_(None)
+            m.OrgMember.id == members[run_id], m.OrgMember.deleted_at.is_(None)
         )
     )
     return PersonalAudience(personal=True, owner_member_id=member_id)

@@ -13,7 +13,7 @@ from oc8 import models as m
 from oc8.chat.audience import is_reader_only, session_audience, use_extra_readers
 from oc8.chat.port import get_messages, list_sessions, search_candidates, session_access
 from tests.conftest import AppSessionFactory
-from tests.copilot.helpers import copilot_seat
+from tests.copilot.helpers import chat_with_another_agent, copilot_seat
 
 pytestmark = pytest.mark.asyncio
 
@@ -38,6 +38,7 @@ async def test_port_only_returns_what_the_member_may_open(
     async with app_session(tenant) as db:
         alice_seat = await copilot_seat(db, tenant, "alice")
         bob_seat = await copilot_seat(db, tenant, "bob")
+        await chat_with_another_agent(db, tenant, bob_seat, alice_seat)
         alice = await _member(db, alice_seat.member_id)
         theirs = await db.get(m.ChatSession, bob_seat.session_id)
         mine = await db.get(m.ChatSession, alice_seat.session_id)
@@ -85,6 +86,7 @@ async def test_extension_reader_ids_are_filtered(app_session: AppSessionFactory)
         alice = await copilot_seat(db, tenant, "alice")
         ok = await copilot_seat(db, tenant, "ok")
         gone = await copilot_seat(db, tenant, "gone")
+        await chat_with_another_agent(db, tenant, alice, ok, gone)
         gone_row = await _member(db, gone.member_id)
         gone_row.deleted_at = dt.datetime.now(tz=dt.UTC)
         await db.flush()

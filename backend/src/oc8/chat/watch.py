@@ -32,7 +32,7 @@ async def may_watch_run(
     run = (await db.execute(select(m.AgentRun).where(m.AgentRun.id == run_id))).scalar_one_or_none()
     if run is None or run.tenant_id != member.tenant_id:
         return False
-    if await is_others_oscar_run(db, run, member.subject):
+    if await is_others_oscar_run(db, run, member.id):
         return False
     if not await member_can_reach_agent(
         db, member=member, agent_id=run.agent_id, token_role=token_role

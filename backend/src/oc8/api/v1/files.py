@@ -17,13 +17,13 @@ from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1._chat_common import session_owned_by_caller
 from oc8.approvals.repo import lists_preview
 from oc8.authz.authority import authority_for_principal
-from oc8.authz.permissions import AGENT, VIEW, perm
+from oc8.authz.permissions import AGENT, APPROVAL_DECIDE, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.audio_files import enqueue_audio_transcription
 from oc8.chat.files_kb import enqueue_chat_file_ingest, forget_chat_file
 from oc8.schemas.dto import FileAttachmentDTO
 from oc8.storage import s3
-from oc8.storage.attachment_access import member_may_open_attachment
+from oc8.storage.attachment_access import decider_may_open, member_may_open_attachment
 from oc8.storage.attachments import (
     AttachmentTooLarge,
     UnsupportedContentType,
@@ -34,6 +34,14 @@ from oc8.storage.attachments import (
 )
 
 router = APIRouter()
+
+#: Who may ask for a file at all: beside `agent:view`, every member with Oscar
+#: (the files of their own runs) and whoever decides approvals (the files a
+#: card lists). Which file, `_readable_attachment` decides: a 404 for the rest.
+_Reader = Annotated[
+    HumanActor,
+    Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=(COPILOT_USE, APPROVAL_DECIDE))),
+]
 
 
 def _attachment_dto(row: m.FileAttachment) -> FileAttachmentDTO:
@@ -148,14 +156,28 @@ async def _owned_attachment(
     return row
 
 
+async def _readable_attachment(
+    request: Request, db: DbSession, actor: HumanActor, attachment_id: uuid.UUID
+) -> m.FileAttachment:
+    """`_owned_attachment`, or a file on a card this caller may decide
+    (`decider_may_open`). For the routes that read, never the one that deletes."""
+    try:
+        return await _owned_attachment(request, db, actor, attachment_id)
+    except HTTPException:
+        row = await db.get(m.FileAttachment, attachment_id)
+        if row is not None and await decider_may_open(db, actor=actor, row=row):
+            return row
+        raise
+
+
 @router.get("/files/{attachment_id}")
 async def download_file(
     attachment_id: uuid.UUID,
     request: Request,
     db: DbSession,
-    actor: Annotated[HumanActor, Depends(require_departmental(perm(AGENT, VIEW)))],
+    actor: _Reader,
 ) -> Response:
-    row = await _owned_attachment(request, db, actor, attachment_id)
+    row = await _readable_attachment(request, db, actor, attachment_id)
     raw = await s3.get_object(row.bucket_key)
     return Response(
         content=raw,
@@ -181,11 +203,11 @@ async def file_status(
     attachment_id: uuid.UUID,
     request: Request,
     db: DbSession,
-    actor: Annotated[HumanActor, Depends(require_departmental(perm(AGENT, VIEW)))],
+    actor: _Reader,
 ) -> FileAttachmentDTO:
     """A file's metadata without its bytes, under the download's own access
     rule: what an audio file's chip polls while it is transcribed."""
-    return _attachment_dto(await _owned_attachment(request, db, actor, attachment_id))
+    return _attachment_dto(await _readable_attachment(request, db, actor, attachment_id))
 
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -206,13 +228,13 @@ async def preview_image(
     attachment_id: uuid.UUID,
     request: Request,
     db: DbSession,
-    actor: Annotated[HumanActor, Depends(require_departmental(perm(AGENT, VIEW)))],
+    actor: _Reader,
 ) -> Response:
     """A page image of a held call's file, inline, for its card. Only the
     images oc8's preview made (`_is_card_preview`), under the download's own
     access rule; anything else is the same 404 as a file this caller may not
     see."""
-    row = await _owned_attachment(request, db, actor, attachment_id)
+    row = await _readable_attachment(request, db, actor, attachment_id)
     if not await _is_card_preview(db, row):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
     raw = await s3.get_object(row.bucket_key)
