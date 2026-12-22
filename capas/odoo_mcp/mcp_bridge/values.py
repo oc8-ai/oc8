@@ -41,6 +41,7 @@ from mcp_bridge.fields import (
     definitions,
     definitions_of,
     property_definitions,
+    related_path,
     require_fields,
     rows_by_id,
     unexpected_answer,
@@ -48,7 +49,14 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.module_backend import Backend, Operation
 from mcp_bridge.owned import ATTACHMENT, holds_only_own_rows
-from mcp_bridge.owners import check_changes, check_owner, check_rows, given_owner, owned_by
+from mcp_bridge.owners import (
+    check_changes,
+    check_linked,
+    check_owner,
+    check_rows,
+    given_owner,
+    owned_by,
+)
 from mcp_bridge.properties import ids_only, linked_model
 
 MAX_VALUE_DEPTH = 20
@@ -95,6 +103,8 @@ class Change(NamedTuple):
     ids: Collection[int] = ()
     inverse: str | None = ""
     owners: Collection[int] | None = ()
+    #: The model with that list; empty when it is not known.
+    parent: str = ""
 
     def linked_by(self, link: str) -> list[int] | None:
         """The existing records `link` of a new record will point to. That can
@@ -212,7 +222,15 @@ class _Check:
             await self._check_can_be_set(model, name, defs)
         if owned := await owned_by(self._backend, model):
             self.rows.setdefault(model, []).extend(change.ids)
-            given = await given_owner(self._backend, model, owned, change.values, change.where)
+            given = await given_owner(
+                self._backend,
+                model,
+                owned,
+                change.values,
+                change.where,
+                change.inverse,
+                change.parent,
+            )
             if given:
                 self.given.setdefault(model, []).append((change.ids, given))
         return {
@@ -273,7 +291,7 @@ class _Check:
                 owners: Collection[int] | None = change.ids
                 if not nothing_yet and (is_related or inverse is None):
                     owners = None  # the list of another record, or by an unknown link
-                inner = Change({}, place, (), inverse, owners)
+                inner = Change({}, place, (), inverse, owners, "" if is_related else model)
             has_no_list = nothing_yet and is_related
             return await self._records(relation, value, inner, is_one2many, has_no_list, depth)
         return value
@@ -302,7 +320,7 @@ class _Check:
     def _moved(
         self, model: str, name: str, target: int, change: Change, defs: Definitions, place: str
     ) -> None:
-        path = _related_path(defs[name])
+        path = related_path(defs[name])
         behind = None
         if len(path) == 2:
             behind = str(defs.get(path[0], {}).get("relation")), path[1]
@@ -325,7 +343,7 @@ class _Check:
         place: str,
     ) -> _Properties:
         """Those of a new record may be written to an existing one behind it."""
-        path, link = _related_path(defs[name]), str(defs[name].get("definition_record"))
+        path, link = related_path(defs[name]), str(defs[name].get("definition_record"))
         owner = str(defs.get(path[0], {}).get("relation"))
         if change.ids:
             links = (link, path[0]) if path[0] else (link,)
@@ -374,6 +392,14 @@ class _Check:
             if command.code in (LINK, SET):
                 self._linked(relation, command.ids)
                 if is_one2many:
+                    await check_linked(
+                        self._backend,
+                        relation,
+                        command.ids,
+                        created.inverse,
+                        created.parent,
+                        place,
+                    )
                     owners = list(created.owners or ())
                     target = owners[0] if len(owners) == 1 else None
                     self._moves += [
@@ -568,7 +594,7 @@ class _Check:
             return False
         if not _is_delegated(model, name, defs):
             return True
-        owner = str(defs[_related_path(defs[name])[0]].get("relation"))
+        owner = str(defs[related_path(defs[name])[0]].get("relation"))
         try:
             await self._backend.check_access(owner, "read")
         except OdooLoginRefused:
@@ -594,20 +620,15 @@ def _is_filled(value: Any) -> bool:
     return value is not None and value is not False and value not in ("", [], {})
 
 
-def _related_path(definition: Mapping[str, Any]) -> list[str]:
-    related = definition.get("related") or ""
-    return related.split(".") if isinstance(related, str) else [str(part) for part in related]
-
-
 def _is_delegated(model: str, name: str, defs: Definitions) -> bool:
-    path = _related_path(defs[name])
+    path = related_path(defs[name])
     return len(path) == 2 and path[1] == name and (model, path[0]) in _DELEGATING
 
 
 def _behind(model: str, name: str, defs: Definitions, change: Change) -> list[int] | None:
     """The existing records that a related field of a new record writes to:
     none if that record is created along with it, None if it is not known."""
-    path = _related_path(defs[name])
+    path = related_path(defs[name])
     ids = change.linked_by(path[0]) if len(path) == 2 else None
     return ids if ids or _is_delegated(model, name, defs) else None
 

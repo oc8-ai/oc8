@@ -30,6 +30,7 @@ ALL_FIELDS = "__all__"
 MAX_DEFAULT_FIELDS = 15
 DEFINITION_SECONDS = 300.0
 MAX_CACHED_MODELS = 64
+MAX_OUTLINES = 1000
 
 #: What `definitions` asks Odoo for.
 ATTRIBUTES = (
@@ -133,7 +134,9 @@ class _Cached:
 
 
 #: Per backend, because what `fields_get` lists depends on the login's rights.
-_cache: WeakKeyDictionary[Backend, OrderedDict[str, _Cached]] = WeakKeyDictionary()
+_Caches = WeakKeyDictionary[Backend, OrderedDict[str, _Cached]]
+_cache: _Caches = WeakKeyDictionary()
+_outlines: _Caches = WeakKeyDictionary()
 
 
 async def definitions(backend: Backend, model: str) -> Definitions:
@@ -158,6 +161,16 @@ def as_definitions(answer: Any) -> Definitions:
     if not isinstance(answer, dict) or not all(isinstance(d, dict) for d in answer.values()):
         raise unexpected_answer()
     return answer
+
+
+async def outline(backend: Backend, model: str, names: Collection[str]) -> Definitions:
+    """Type and storage of a few fields only, for a look at many models."""
+    query = {"attributes": ["type", "store"], "allfields": sorted(names)}
+
+    async def fetch() -> Definitions:
+        return as_definitions(await backend.call(model, "fields_get", [], query, write=False))
+
+    return await _remembered(backend, f"{model} {' '.join(sorted(names))}", fetch, _outlines)
 
 
 async def property_definitions(backend: Backend, model: str, field: str) -> Definitions:
@@ -218,6 +231,12 @@ def _source(fields: Definitions, field: str) -> tuple[str, str] | None:
     return (owner, column) if isinstance(owner, str) and isinstance(column, str) else None
 
 
+def related_path(definition: Mapping[str, Any]) -> list[str]:
+    """The fields a related field goes through; `[""]` for another one."""
+    related = definition.get("related") or ""
+    return related.split(".") if isinstance(related, str) else [str(part) for part in related]
+
+
 def _merged(rows: Iterable[Mapping[str, Any]], column: str) -> Definitions:
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -229,15 +248,21 @@ def _merged(rows: Iterable[Mapping[str, Any]], column: str) -> Definitions:
     return found
 
 
-async def _remembered(backend: Backend, key: str, fetch: Callable[[], Any]) -> Definitions:
-    cache = _cache.setdefault(backend, OrderedDict())
+async def _remembered(
+    backend: Backend,
+    key: str,
+    fetch: Callable[[], Any],
+    caches: _Caches | None = None,
+) -> Definitions:
+    most = MAX_CACHED_MODELS if caches is None else MAX_OUTLINES
+    cache = (_cache if caches is None else caches).setdefault(backend, OrderedDict())
     cached = cache.get(key)
     if cached is None or cached.expires <= _now():
         asked = _now()
         cached = _Cached(asked + DEFINITION_SECONDS, await fetch())
         cache[key] = cached
     cache.move_to_end(key)
-    while len(cache) > MAX_CACHED_MODELS:
+    while len(cache) > most:
         cache.popitem(last=False)
     return cached.fields
 

@@ -91,6 +91,10 @@ ONLY_POINTS = frozenset(
 )
 
 
+#: The fields `looks_owned` looks at.
+TELLING = frozenset({"res_model", "model", "res_id"})
+
+
 def looks_owned(definitions: Mapping[str, Mapping[str, Any]]) -> Owned | None:
     """The same for a model that is not in the table, by its fields: a stored
     `res_model` or `model` with a text, next to a stored number `res_id`."""
