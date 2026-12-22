@@ -676,9 +676,21 @@ _PUSHED = [
     ("check_run", "completed", AUTOMATIC),
     ("workflow_run", "completed", AUTOMATIC),
     ("status", "", AUTOMATIC),
+    ("pull_request", "stacked", AUTOMATIC),
+    ("issues", "field_added", AUTOMATIC),
+    ("issues", "field_removed", AUTOMATIC),
+    ("issues", "status_changed", AUTOMATIC),
+    ("create", "", AUTOMATIC),
+    ("delete", "", AUTOMATIC),
+    ("deployment_status", "created", AUTOMATIC),
+    ("merge_group", "checks_requested", AUTOMATIC),
+    ("pull_request_review_thread", "resolved", AUTOMATIC),
+    ("sub_issues", "sub_issue_added", AUTOMATIC),
+    ("commit_comment", "created", OUTSIDE),
     # An action or an event it does not know.
     ("issues", "invented", UNIDENTIFIED),
     ("pull_request", "invented", UNIDENTIFIED),
+    ("commit_comment", "invented", UNIDENTIFIED),
     ("gollum", "", UNIDENTIFIED),
 ]
 
