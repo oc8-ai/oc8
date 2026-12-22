@@ -52,15 +52,12 @@ WHERE_IT_IS_SET = 'The limit is set on the department\'s page, under "Records on
 
 def own_records_per_run(frame: Mapping[str, Any] | None) -> int | None:
     """The ceiling the department has set itself (0: none), or None when it
-    has not set one and the default holds."""
+    has not set one and the default holds. So it does for a damaged value,
+    which must never read as "no limit"."""
     limits = (frame or {}).get(LIMITS_KEY)
-    if not isinstance(limits, dict) or RECORDS_PER_RUN not in limits:
-        return None
-    try:
-        value = int(limits[RECORDS_PER_RUN])
-    except (TypeError, ValueError):
-        return None
-    return max(0, value)
+    value = limits.get(RECORDS_PER_RUN) if isinstance(limits, dict) else None
+    # `type`, not `isinstance`: false is an int too.
+    return value if type(value) is int and value >= 0 else None
 
 
 def records_per_run(frame: Mapping[str, Any] | None) -> int:

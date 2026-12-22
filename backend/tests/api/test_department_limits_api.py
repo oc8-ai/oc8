@@ -94,6 +94,24 @@ async def test_a_department_without_limits_gets_none_from_the_default(
 
 
 @pytest.mark.parametrize(
+    "limits",
+    [
+        *({"records_per_run": v} for v in (-1, False, True, 0.5, "0", "7", None, [0])),
+        "none",
+        [0],
+        None,
+    ],
+)
+async def test_a_damaged_stored_limit_reads_as_the_default(
+    app_session: AppSessionFactory, limits: Any
+) -> None:
+    frame = {**_FRAME, "limits": limits}
+    assert records_per_run(frame) == DEFAULT_RECORDS_PER_RUN
+    tenant, dept_id = await _seed_department(app_session, frame=frame)
+    assert (await _get(tenant, dept_id))["recordsPerRun"] is None
+
+
+@pytest.mark.parametrize(
     "body",
     [
         {},  # an empty form is not "no limit"

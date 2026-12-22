@@ -106,6 +106,15 @@ def check_policy_limits(policies: dict[str, Any]) -> dict[str, Any]:
     (`check_manifest_limits`), never on every parse of a stored version: a
     stored manifest must keep parsing, and the runtime closes a bad policy
     for its own tool key (`ToolPolicy.from_json`)."""
+    # Deferred: `oc8.agent` imports the capas.
+    from oc8.agent.blast_radius import LIMITS_KEY, RECORDS_PER_RUN, own_records_per_run
+
+    if isinstance(policies, dict) and LIMITS_KEY in policies:
+        limits = policies[LIMITS_KEY]
+        if not isinstance(limits, dict) or (
+            RECORDS_PER_RUN in limits and own_records_per_run(policies) is None
+        ):
+            raise ValueError(f"{LIMITS_KEY}.{RECORDS_PER_RUN} must be a whole number from 0")
     tools = policies.get("tools") if isinstance(policies, dict) else None
     if not isinstance(tools, dict):
         return policies
