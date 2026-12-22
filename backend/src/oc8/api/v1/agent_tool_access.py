@@ -35,6 +35,7 @@ from oc8.connections.tool_connection import connection_for_context, tool_connect
 from oc8.credentials.enablement import for_another_agent
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required, require_complete
+from oc8.data_rights.asker import Asker
 from oc8.schemas.dto import AccessOptionDTO, AgentToolAccessDTO, EffectiveLoginDTO
 from oc8.schemas.requests import SetAgentToolAccessRequest
 
@@ -287,7 +288,12 @@ async def effective_login(
         # the person looking: the agent's choice with its consent checks, an
         # older pinned login row, their own login, the department's.
         _acting, _integration, choice = await agent_login(
-            db, run=_live_chat(agent, actor.member.id), agent=agent, conn=conn
+            db,
+            run=_live_chat(agent, actor.member.id),
+            agent=agent,
+            conn=conn,
+            # The run is never stored, so nothing on it could tell.
+            asker=Asker("person", actor.member.id),
         )
     except ConnectionRequired as exc:
         return EffectiveLoginDTO(reason=exc.reason, missing=exc.missing)

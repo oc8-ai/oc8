@@ -38,6 +38,7 @@ from oc8.modelrouter import (
     chunk_from_result,
 )
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 pytestmark = pytest.mark.asyncio
 
@@ -405,7 +406,11 @@ async def _run_isolated(
             agent_id=agent.id,
             task_id=task.id,
             state=RunState.RUNNING.value,
-            context={"task": "Look things up and summarise.", "mcp_connection_id": str(conn.id)},
+            context={
+                **NOBODY_ASKED,
+                "task": "Look things up and summarise.",
+                "mcp_connection_id": str(conn.id),
+            },
         )
         db.add(run)
         await db.flush()
@@ -486,8 +491,7 @@ def _latest_working_state(messages: list[NeutralMessage]) -> str:
     blocks = [
         str(message.content)
         for message in messages
-        if message.role == "user"
-        and str(message.content).startswith("# Working state")
+        if message.role == "user" and str(message.content).startswith("# Working state")
     ]
     assert blocks
     return blocks[-1]
@@ -533,9 +537,7 @@ async def test_both_runtimes_produce_the_same_transcript(
         (isolated, isolated_stored),
     ):
         masked_outgoing = [
-            message
-            for message in outgoing
-            if "masked to save context" in str(message.content)
+            message for message in outgoing if "masked to save context" in str(message.content)
         ]
         assert masked_outgoing
         stored_by_call = {message.tool_call_id: message for message in stored}
@@ -543,9 +545,7 @@ async def test_both_runtimes_produce_the_same_transcript(
             original = stored_by_call[masked_message.tool_call_id]
             assert len(str(original.content)) > len(str(masked_message.content))
             assert len(str(original.content)) > 2_000
-        assert not any(
-            "masked to save context" in str(message.content) for message in stored
-        )
+        assert not any("masked to save context" in str(message.content) for message in stored)
 
     roles_and_heads = [(role, str(content)[:24]) for role, content, _, _ in left]
     assert ("user", "You are repeating the ex") in roles_and_heads, "C5 repeat nudge missing"
@@ -565,9 +565,9 @@ async def test_both_runtimes_produce_the_same_transcript(
             if role == "user" and "Re-read these" in str(content)
         ]
         assert len(reminder_indexes) == 2
-        assert all(
-            transcript[index - 1][0] == "assistant" for index in reminder_indexes
-        ), "verify nudge must follow, rather than accept, the attempted finish"
+        assert all(transcript[index - 1][0] == "assistant" for index in reminder_indexes), (
+            "verify nudge must follow, rather than accept, the attempted finish"
+        )
         assert transcript[-1][0] == "assistant"
 
     assert in_process_text == isolated_text

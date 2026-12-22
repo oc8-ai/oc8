@@ -303,6 +303,14 @@ def read_request(cp: CheckPath, arguments: Mapping[str, Any]) -> ReadRequest | L
     return ReadRequest(read_tool=cp.read_tool, arguments=read_args, record_id=record_id)
 
 
+def planned_reads(
+    plan: Sequence[tuple[CheckPath, Any, bool]], arguments: Mapping[str, Any]
+) -> list[tuple[str, dict[str, Any]]]:
+    """The reads a plan makes for a call: the tool and its arguments."""
+    requests = [read_request(cp, arguments) for cp, _rule_ids, _boolean in plan]
+    return [(r.read_tool, r.arguments) for r in requests if isinstance(r, ReadRequest)]
+
+
 def read_value(
     cp: CheckPath, output: str, record_id: str | int, *, boolean: bool = False
 ) -> tuple[FieldValue, LookupStatus]:

@@ -25,9 +25,11 @@ from oc8.conversations.log import ConversationRef, recent, record
 from oc8.conversations.outbound import message_id_of, record_outbound_call
 from oc8.credentials import registry
 from oc8.credentials.enablement import set_departments
+from oc8.data_rights.asker import OUTSIDE, asker_stamp
 from tests.api.test_internal_agent import _post_tool
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row
+from tests.data_rights.rights import release_agent
 from tests.factories import _make_agent
 
 pytestmark = pytest.mark.asyncio
@@ -141,6 +143,7 @@ async def _world(
         )
         db.add_all([conn, task])
         await db.flush()
+        await release_agent(db, agent, None, KEY)
         run = m.AgentRun(
             tenant_id=tenant,
             agent_id=agent.id,
@@ -148,6 +151,8 @@ async def _world(
             state="running",
             source="webhook",
             context={
+                # A customer wrote; the agent may answer customers with it.
+                **asker_stamp(OUTSIDE),
                 "task": "x",
                 "mcp_connection_id": str(conn.id),
                 "tool_file_arguments": {},

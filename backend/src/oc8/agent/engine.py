@@ -209,6 +209,13 @@ from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_out
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.data_rights.asker import record_text_author
+from oc8.data_rights.decide import (
+    DataCheck,
+    SessionLogin,
+    apply_check,
+    check_data,
+    lookups_allowed,
+)
 from oc8.edition.tools import edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -554,7 +561,9 @@ async def _open_mcp_session(
     mcp_conn: m.McpConnection,
     run: m.AgentRun | None = None,
     record: bool = True,
+    logins: dict[uuid.UUID, SessionLogin] | None = None,
 ) -> Any:
+    """An unentered session. `logins` gets the login it is started with."""
     cfg = mcp_conn.config if isinstance(mcp_conn.config, dict) else {}
     # With a run, the run decides whose account the bridge gets
     # (connections/access.py); a missing one raises ConnectionRequired, which
@@ -567,6 +576,8 @@ async def _open_mcp_session(
         if run is not None
         else None
     )
+    if logins is not None and launch is not None:
+        logins[mcp_conn.id] = SessionLogin(launch.identity.login)
     env = (
         launch.env
         if launch is not None
@@ -772,6 +783,8 @@ async def run_agent(
     # The run's MCP sessions, opening in the background from before the
     # preamble on (mcp_warm); left in every case once the run is over.
     startup_box: list[mcp_warm.StartupSessions] = []
+    #: The login each open session was started with, by connection.
+    session_logins: dict[uuid.UUID, SessionLogin] = {}
 
     async def _run() -> RunResult:
         settings = get_settings()
@@ -1241,7 +1254,12 @@ async def run_agent(
             for conn in extra_conns:
                 try:
                     opened_cm = await _open_mcp_session(
-                        db, tenant_id=tenant_id, mcp_conn=conn, run=run_row, record=False
+                        db,
+                        tenant_id=tenant_id,
+                        mcp_conn=conn,
+                        run=run_row,
+                        record=False,
+                        logins=session_logins,
                     )
                 except Exception as exc:
                     prepared.append((conn, None, exc))
@@ -1737,6 +1755,34 @@ async def run_agent(
                     "skill_tool_names": sorted(s.tool_name for s in active_skills),
                 }
 
+            async def _data_check(
+                real: str, arguments: dict[str, Any], call_key: str | None
+            ) -> DataCheck:
+                """Whether a connection call's data may reach whoever asked
+                (`oc8.data_rights`), judged per call and on what would be
+                sent, with the login its open session runs on. Without a run
+                nobody can have asked: only a direct `run_agent` call."""
+                conn = next((c for c in extra_conns if c.name == call_key), None)
+                if conn is None or run_row is None or toolset is not None:
+                    return DataCheck()
+                return await check_data(
+                    db,
+                    run=run_row,
+                    agent=agent,
+                    conn=conn,
+                    tool=real,
+                    arguments=strip_justification(arguments)[0],
+                    session=session_logins.get(conn.id),
+                )
+
+            async def _apply_data_check(
+                decision: Decision, check: DataCheck, call_key: str | None
+            ) -> Decision:
+                conn = next((c for c in extra_conns if c.name == call_key), None)
+                if conn is None or run_row is None:
+                    return decision
+                return await apply_check(db, run=run_row, conn=conn, decision=decision, check=check)
+
             async def _record_values(
                 real: str,
                 arguments: dict[str, Any],
@@ -1747,6 +1793,7 @@ async def run_agent(
                 config: dict[str, Any],
                 value_spec: dict[str, Any] | None,
                 attribute_specs: Sequence[dict[str, Any]],
+                data_check: DataCheck,
             ) -> Mapping[tuple[str, str], FieldValue]:
                 """What the agent's rules in effect compare of the record this
                 connection call acts on, read before the call is decided
@@ -1756,8 +1803,11 @@ async def run_agent(
                 mode refuses it anyway. Audited once
                 per call; nothing read reaches the model or the transcript.
                 `value_spec` and `attribute_specs` are the ones the call itself
-                is gated with, so a read is gated alike."""
+                is gated with, so a read is gated alike. What the asking person
+                may not see (`data_check`) is not read for a rule either."""
                 if server is None or call_key is None or agent.is_tenant_assistant:
+                    return NO_RECORD_VALUES
+                if data_check.refusal is not None:
                     return NO_RECORD_VALUES
                 routed = isinstance(server, RoutedToolset)
                 if not routed and call_key != connection_key:
@@ -1767,13 +1817,23 @@ async def run_agent(
                     # Refused by the turn's mode whatever the record says.
                     return NO_RECORD_VALUES
                 right = required_right(real, scopes)
-                if not guardrail_lookup.planned(
+                plan = guardrail_lookup.planned(
                     guardrail_ctx,
                     connection=call_key,
                     tool=real,
                     tier=tier,
                     right=right,
                     arguments=arguments,
+                )
+                if not plan:
+                    return NO_RECORD_VALUES
+                owner = next((c for c in extra_conns if c.name == call_key), None)
+                if owner is not None and not await lookups_allowed(
+                    db,
+                    data_check,
+                    agent=agent,
+                    conn=owner,
+                    reads=guardrail_lookup.planned_reads(plan, arguments),
                 ):
                     return NO_RECORD_VALUES
                 key = call_key
@@ -1911,6 +1971,8 @@ async def run_agent(
                 held_tier = _call_tier(
                     auth_held, scopes=scopes, config=config, advertised=advertised
                 )
+                # A release withdrawn while the call was held refuses it.
+                held_check = await _data_check(real, arguments, call_key)
                 held_records = await _record_values(
                     real,
                     arguments,
@@ -1920,6 +1982,7 @@ async def run_agent(
                     config=config,
                     value_spec=held_value_spec,
                     attribute_specs=guardrails,
+                    data_check=held_check,
                 )
                 decision = _authorize(
                     agent,
@@ -1946,6 +2009,7 @@ async def run_agent(
                     direct_access=direct_view,
                     record_values=held_records,
                 )
+                decision = await _apply_data_check(decision, held_check, call_key)
                 verdict = decided.get(_call_sig(held)) if decided is not None else None
                 held_entry = decided.entry(_call_sig(held)) if decided is not None else {}
                 if decision.effect is Effect.DENY:
@@ -3479,6 +3543,11 @@ async def run_agent(
                             # Counted at dispatch, one call at a time: a
                             # prefetched call would run before its count.
                             break
+                        if (
+                            await _data_check(_pre_tc.name, _pre_tc.arguments, connection_key)
+                        ).refusal is not None:
+                            # Refused at its turn below, which checks again.
+                            break
                         read_batch.append(_pre_tc)
                     if len(read_batch) > 1:
                         _read_batch_semaphore = asyncio.Semaphore(5)
@@ -3597,6 +3666,13 @@ async def run_agent(
                         and not (auth_tc.name == tc.name and edition.claims(tc.name))
                         and tc.id not in file_refusals
                     )
+                    # May the call's data reach whoever asked: checked before
+                    # anything is read for it, applied to the decision below.
+                    data_check = (
+                        await _data_check(auth_tc.name, auth_tc.arguments, call_key)
+                        if connection_call
+                        else DataCheck()
+                    )
                     call_records = (
                         await _record_values(
                             auth_tc.name,
@@ -3607,6 +3683,7 @@ async def run_agent(
                             config=call_config,
                             value_spec=call_value_spec,
                             attribute_specs=call_guardrails,
+                            data_check=data_check,
                         )
                         if connection_call
                         else NO_RECORD_VALUES
@@ -3687,6 +3764,7 @@ async def run_agent(
                                     owner=direct_read_conn,
                                     right="read",
                                 )
+                    decision = await _apply_data_check(decision, data_check, call_key)
                     if tc.id in call_justifications:
                         justification = call_justifications[tc.id]
                     else:

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
 from oc8.agent import mcp_warm
@@ -224,7 +225,7 @@ async def _two_runs(
                 agent_id=agent.id,
                 state="running",
                 source="manual",
-                context=context,
+                context={**NOBODY_ASKED, **context},
             )
             db.add(run)
             await db.flush()

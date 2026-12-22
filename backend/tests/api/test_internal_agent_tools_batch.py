@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+from tests.data_rights.rights import NOBODY_ASKED
+
 
 def _agent_token(tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID) -> str:
     from oc8.auth import get_identity_provider
@@ -98,6 +100,7 @@ async def _seed_mcp_run(
         state="running",
         # Listed, as a run is before it calls a tool: where its tools take a file is known.
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_id": str(conn.id),
             "tool_file_arguments": {},
@@ -920,6 +923,7 @@ async def _seed_consolidated_run(
         task_id=task.id,
         state="running",
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_ids": [str(odoo.id), str(crm.id)],
             "tool_routes": routes

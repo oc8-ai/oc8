@@ -7,7 +7,9 @@ import datetime as dt
 import uuid
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.auth import Principal
@@ -15,6 +17,8 @@ from oc8.authz.scope import HumanActor, scope_for_member
 from oc8.capas.discovery import find_plugin
 from oc8.capas.manifest import parse_manifest
 from oc8.capas.materialise import unbound_connection
+from oc8.data_rights.asker import AUTOMATIC, asker_stamp
+from oc8.data_rights.releases import ALL_AREAS
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import member
@@ -38,6 +42,53 @@ def custom(tenant: uuid.UUID, name: str = "billing") -> m.McpConnection:
     return m.McpConnection(
         tenant_id=tenant, name=name, server_url="https://x.example", transport="http", config={}
     )
+
+
+#: The context of a run nobody asked for (a schedule's, an automatic event's):
+#: data rights do not limit it.
+NOBODY_ASKED: Final[dict[str, Any]] = asker_stamp(AUTOMATIC)
+
+
+async def release_agent(
+    db: AsyncSession, agent: m.Agent, team: uuid.UUID | None, tool_key: str, area: str = ALL_AREAS
+) -> None:
+    """`agent` answers the people of `team` (None: the outside people it
+    talks to) with `area` of the system."""
+    db.add(
+        m.AgentDataRelease(
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            tool_key=tool_key,
+            area=area,
+            department_id=team,
+            audience="department" if team is not None else "conversation",
+        )
+    )
+    await db.flush()
+
+
+async def released_chat(db: AsyncSession, agent: m.Agent, tool_key: str) -> m.ChatSession:
+    """A chat with `agent` of a member of its team, which it is released to
+    answer with everything of the system."""
+    assert agent.department_id is not None
+    person = m.OrgMember(
+        tenant_id=agent.tenant_id, subject="asker", subject_uuid=uuid.uuid4(), display_name="Asker"
+    )
+    db.add(person)
+    await db.flush()
+    db.add(
+        m.OrgMemberDepartment(
+            tenant_id=agent.tenant_id,
+            member_id=person.id,
+            department_id=agent.department_id,
+            seat_role="dept_viewer",
+        )
+    )
+    await release_agent(db, agent, agent.department_id, tool_key)
+    session = m.ChatSession(tenant_id=agent.tenant_id, agent_id=agent.id, member_id=person.id)
+    db.add(session)
+    await db.flush()
+    return session
 
 
 @dataclass

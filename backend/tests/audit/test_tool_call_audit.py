@@ -17,6 +17,7 @@ from tests.agent.test_engine_parallel_reads import (
     _turn,
 )
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED, released_chat
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
@@ -89,11 +90,9 @@ async def _run(
         run_id: uuid.UUID | None = None
         session_id: uuid.UUID | None = None
         if with_run:
-            context: dict[str, Any] = {"task": "go"}
+            context: dict[str, Any] = {**NOBODY_ASKED, "task": "go"}
             if chat:
-                session = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=uuid.uuid4())
-                db.add(session)
-                await db.flush()
+                session = await released_chat(db, agent, "things")
                 session_id = session.id
                 context["chat_session_id"] = str(session.id)
             run = m.AgentRun(
@@ -270,14 +269,17 @@ async def test_isolated_and_gateway_calls_are_audited_the_same_way(
 
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
     _FakeMcp.calls = []
-    session_id = uuid.uuid4()
 
     # Isolated control plane: POST /internal/agent/{run}/tool.
     isolated = uuid.uuid4()
     async with app_session(isolated) as db:
         agent_id, run_id = await _mcp_backed_run(db, isolated)
         run = await db.get(m.AgentRun, run_id)
-        assert run is not None
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and agent is not None
+        conn = await db.get(m.McpConnection, uuid.UUID(run.context["mcp_connection_id"]))
+        assert conn is not None
+        session_id = (await released_chat(db, agent, conn.name)).id
         run.context = {**run.context, "chat_session_id": str(session_id)}
         await db.flush()
     code, body = await _post_tool(isolated, agent_id, run_id, "search_records", {"model": "x"})

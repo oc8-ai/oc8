@@ -25,6 +25,7 @@ from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 pytestmark = pytest.mark.asyncio
 
@@ -183,7 +184,7 @@ async def _seed(
         agent_id=agent.id,
         task_id=task.id,
         state="running",
-        context={"task": "x", "mcp_connection_id": str(conn.id)},
+        context={**NOBODY_ASKED, "task": "x", "mcp_connection_id": str(conn.id)},
     )
     db.add(run)
     await db.flush()
@@ -2054,7 +2055,7 @@ async def _colleague(
         agent_id=agent.id,
         task_id=task.id,
         state="running",
-        context={"task": "x", "mcp_connection_id": str(conn_id)},
+        context={**NOBODY_ASKED, "task": "x", "mcp_connection_id": str(conn_id)},
     )
     db.add(run)
     await db.flush()

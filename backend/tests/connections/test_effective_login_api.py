@@ -26,6 +26,7 @@ from tests.connections.test_login_resolver import (  # noqa: F401  (fixture)
     _test_pack,
 )
 from tests.connections.test_login_resolver import _world as _resolver_world
+from tests.data_rights.rights import release_agent
 
 pytestmark = pytest.mark.asyncio
 
@@ -156,10 +157,11 @@ async def test_effective_login_matches_the_runtime_for_a_pinned_legacy_connectio
     app_session: AppSessionFactory,
 ) -> None:
     """An agent pinned to an older login row (`/mcp/logins`, unconsolidated)
-    runs on that login -- even when the person looking has their own."""
+    and released to the team of the person looking runs on that login -- even
+    when they have their own."""
     agent, _anna, _conn, _run = await _world(app_session)
     root = await member(app_session, agent.tenant_id, "root@acme.test")
-    await _login(app_session, agent.tenant_id, name="Mine", owner=root)
+    mine = await _login(app_session, agent.tenant_id, name="Mine", owner=root)
     pinned = await _login(app_session, agent.tenant_id, name="Pinned")
     async with app_session(agent.tenant_id) as db:
         row = m.McpConnection(
@@ -176,6 +178,18 @@ async def test_effective_login_matches_the_runtime_for_a_pinned_legacy_connectio
         live = await db.get(m.Agent, agent.id)
         assert live is not None
         live.narrowing = {"tools": {KEY: {"enabled": True, "connection_id": str(row.id)}}}
+    # Not released yet: their own login comes first.
+    assert (await _effective(agent))["credentialId"] == str(mine)
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=agent.tenant_id,
+                member_id=root,
+                department_id=agent.department_id,
+                seat_role="dept_viewer",
+            )
+        )
+        await release_agent(db, agent, agent.department_id, KEY)
     body = await _effective(agent)
     assert (body["credentialId"], body["credentialName"], body["source"], body["reason"]) == (
         str(pinned),

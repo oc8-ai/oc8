@@ -107,6 +107,18 @@ def call_areas(
     return frozenset({area, *further})
 
 
+def entity_area(conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]) -> str | None:
+    """The area of the entity a call names, whatever fields it uses. Not what
+    the call touches (`call_areas`): only for telling who may be told more."""
+    from oc8.agent.tool_semantics import call_entity
+
+    declared = _manifest_connection(conn)
+    if declared is None or tool not in declared.served_tools:
+        return None
+    entity = call_entity(tool, dict(arguments), declared.config.get("focus_spec"))
+    return declared.data_areas.get(entity)
+
+
 def unplaced_hint(conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]) -> str | None:
     """Text for the model when `call_areas` refused a call that other fields
     could make: the entity and the fields it may use. Built from the manifest

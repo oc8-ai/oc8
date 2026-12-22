@@ -19,6 +19,8 @@ from typing import Any
 import pytest
 from sqlalchemy import select, text, update
 
+from tests.data_rights.rights import NOBODY_ASKED
+
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x03\x00\x00\x00\x02\x08\x02\x00\x00\x00"
 
 
@@ -122,6 +124,7 @@ async def _seed(
         task_id=task.id,
         state="running",
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_id": str(conn.id),
             # Listed: where its tools take a file is known.
@@ -243,6 +246,9 @@ BEFORE = 19
 #: statements that read past the identity map) is in. The mark of the
 #: agent's skill assignments rides in the first of them (fix round 1).
 AFTER = 17
+#: What the data rights check adds to a call of a run nobody asked for: one
+#: savepoint, so that an error in the check blocks the call and not the run.
+DATA_CHECK = 2
 
 
 @pytest.mark.asyncio
@@ -292,7 +298,7 @@ async def test_a_tools_batch_runs_fewer_statements_per_call(
     assert [r["status"] for r in body["results"]] == ["ok"] * 3, body
     assert len(ends) == 3
     per_call = [ends[1] - ends[0], ends[2] - ends[1]]
-    assert max(per_call) <= AFTER < BEFORE, "\n".join(statements[ends[0] :])
+    assert max(per_call) - DATA_CHECK <= AFTER < BEFORE, "\n".join(statements[ends[0] :])
 
 
 # -------------------------------------------------------- built once a batch
@@ -768,6 +774,7 @@ async def _two_systems(db: Any, tenant: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID
         task_id=task.id,
         state="running",
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "tool_routes": {
                 "search_records": ["odoo", "search_records"],

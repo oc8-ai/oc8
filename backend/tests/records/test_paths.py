@@ -24,6 +24,7 @@ from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _t
 from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
 from tests.api.test_mcp_gateway import _rpc, _seed, _token
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED, released_chat
 
 pytestmark = pytest.mark.asyncio
 
@@ -162,7 +163,9 @@ async def test_the_isolated_runtime_hands_the_model_a_record_link(
         assert conn is not None
         conn.config = {**conn.config, **ODOO_CONFIG}
         # A copilot turn: the link belongs to the conversation, not the task.
-        session = uuid.uuid4()
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        session = (await released_chat(db, agent, conn.name)).id
         run.context = {**run.context, "chat_session_id": str(session)}
 
     code, body = await _post_tool(tenant, agent_id, run_id, "search_records", ARGS)
@@ -237,6 +240,7 @@ async def test_the_engine_links_a_held_call_re_run_with_the_operator_s_answer(
             agent_id=agent.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "pending_elicitation": {
                     "connection": "things",
                     "tool": "create_record",

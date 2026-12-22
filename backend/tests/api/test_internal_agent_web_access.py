@@ -16,6 +16,7 @@ from oc8.agent.harness.calls import call_sig
 from oc8.modelrouter import ToolCall
 from tests.api.test_internal_agent import _plain_agent_run, _post_tool
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 pytestmark = pytest.mark.asyncio
 
@@ -545,6 +546,7 @@ async def test_a_connections_own_fetch_url_is_not_web_gated(
             task_id=task.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "task": "x",
                 "mcp_connection_id": str(conn.id),
                 "tool_routes": {"web.fetch_url": ["web", "fetch_url"]},

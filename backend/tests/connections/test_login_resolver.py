@@ -35,8 +35,10 @@ from oc8.connections.runtime_env import run_mcp_env
 from oc8.credentials import registry
 from oc8.credentials.enablement import set_departments
 from oc8.credentials.service import update_credential
+from oc8.data_rights.asker import record_text_author, resolve_asker
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row, member
+from tests.data_rights.rights import release_agent
 from tests.factories import _make_agent
 
 pytestmark = pytest.mark.asyncio
@@ -168,6 +170,14 @@ LIVE_CHAT = {
     "chat_session_id": "<session>",
     "door": "web",
 }
+TELEGRAM_CHAT = {
+    **LIVE_CHAT,
+    "door": "telegram",
+    "chat_channel": "telegram",
+    "chat_channel_external_id": "4711",
+}
+#: A schedule's run; the trigger is gone, which changes nothing here.
+SCHEDULED = {"trigger_id": str(uuid.uuid4())}
 
 
 async def _login(
@@ -254,13 +264,99 @@ async def test_live_chat_uses_the_persons_own_login(app_session: AppSessionFacto
 async def test_a_scheduled_run_ignores_the_persons_own_login(
     app_session: AppSessionFactory,
 ) -> None:
-    agent, anna, conn, run = await _world(app_session, source="manual")
+    agent, anna, conn, run = await _world(app_session, source="cron", context=SCHEDULED)
     dept = await _login(
         app_session, agent.tenant_id, name="Dept", departments={agent.department_id}
     )
     await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
     access = await _access(app_session, agent, conn, run)
     assert access.credential.id == dept  # type: ignore[union-attr]
+
+
+async def _fixed(app_session: AppSessionFactory, agent: m.Agent) -> uuid.UUID:
+    """The agent's fixed login, chosen by an administrator."""
+    chosen = await _login(app_session, agent.tenant_id, name="Chosen")
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=agent.tenant_id,
+                agent_id=agent.id,
+                tool_key=KEY,
+                mode="fixed",
+                credential_id=chosen,
+                set_with_manage=True,
+            )
+        )
+    return chosen
+
+
+async def test_the_askers_own_login_beats_the_agents_fixed_one(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, anna, conn, run = await _world(app_session, context=LIVE_CHAT, source="chat")
+    chosen = await _fixed(app_session, agent)
+    # Without a login of their own, the agent's choice still applies.
+    assert (await _access(app_session, agent, conn, run)).credential.id == chosen  # type: ignore[union-attr]
+    own = await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    access = await _access(app_session, agent, conn, run)
+    assert (access.credential.id, access.on_behalf_of) == (own, anna)  # type: ignore[union-attr]
+
+
+async def test_a_released_agent_keeps_its_fixed_login(app_session: AppSessionFactory) -> None:
+    agent, anna, conn, run = await _world(app_session, context=LIVE_CHAT, source="chat")
+    chosen = await _fixed(app_session, agent)
+    own = await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    async with app_session(agent.tenant_id) as db:
+        await release_agent(db, agent, agent.department_id, KEY)
+    # Released to a team Anna is not in.
+    assert (await _access(app_session, agent, conn, run)).credential.id == own  # type: ignore[union-attr]
+    await _may_run(app_session, agent, anna)  # takes a seat there
+    assert (await _access(app_session, agent, conn, run)).credential.id == chosen  # type: ignore[union-attr]
+
+
+async def test_a_telegram_turn_uses_the_members_own_login(app_session: AppSessionFactory) -> None:
+    agent, anna, conn, run = await _world(app_session, context=TELEGRAM_CHAT, source="chat")
+    await _fixed(app_session, agent)
+    own = await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    access = await _access(app_session, agent, conn, run)
+    assert (access.credential.id, access.on_behalf_of) == (own, anna)  # type: ignore[union-attr]
+
+
+async def test_a_scheduled_run_keeps_the_fixed_login(app_session: AppSessionFactory) -> None:
+    agent, anna, conn, run = await _world(app_session, source="cron", context=SCHEDULED)
+    chosen = await _fixed(app_session, agent)
+    await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    assert (await _access(app_session, agent, conn, run)).credential.id == chosen  # type: ignore[union-attr]
+
+
+async def test_a_turn_whose_person_was_withheld_keeps_the_fixed_login(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, anna, conn, run = await _world(
+        app_session,
+        context={**LIVE_CHAT, ACTING_PERSON_WITHHELD: SOMEONE_ELSES_WORDS},
+        source="chat",
+    )
+    chosen = await _fixed(app_session, agent)
+    await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    assert (await _access(app_session, agent, conn, run)).credential.id == chosen  # type: ignore[union-attr]
+
+
+async def test_words_written_into_somebodys_schedule_do_not_lend_the_writers_login(
+    app_session: AppSessionFactory,
+) -> None:
+    """Anna answered a question of a schedule that is not hers: she is the
+    asker, but a trigger's run lends only the login of whoever set it up."""
+    agent, anna, conn, run = await _world(app_session, source="cron", context=SCHEDULED)
+    chosen = await _fixed(app_session, agent)
+    await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.AgentRun, run)
+        assert row is not None
+        await record_text_author(db, row, anna)
+        await db.refresh(row)
+        assert (await resolve_asker(db, row)).member_id == anna
+    assert (await _access(app_session, agent, conn, run)).credential.id == chosen  # type: ignore[union-attr]
 
 
 # A delegation from a person's live web chat turn, as `_create_delegation`
@@ -289,27 +385,18 @@ async def test_a_delegation_from_a_live_web_chat_uses_the_persons_own_login(
     assert (access.credential.id, access.on_behalf_of) == (own, anna)  # type: ignore[union-attr]
 
 
-async def test_the_agents_fixed_login_still_wins_over_the_persons_own_in_a_delegation(
+async def test_the_persons_own_login_wins_over_the_agents_fixed_one_in_a_delegation(
     app_session: AppSessionFactory,
 ) -> None:
-    agent, anna, conn, run = await _world(
-        app_session, context=DELEGATED_FROM_LIVE_CHAT, source="delegation"
-    )
-    await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
-    chosen = await _login(app_session, agent.tenant_id, name="Chosen")
+    agent, anna, conn, chat_run = await _world(app_session, context=LIVE_CHAT, source="chat")
+    await _may_run(app_session, agent, anna)
+    chosen = await _fixed(app_session, agent)
+    own = await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    sub_run = await _delegate_from(app_session, agent, chat_run, 1)
+    assert (await _access(app_session, agent, conn, sub_run)).credential.id == own  # type: ignore[union-attr]
     async with app_session(agent.tenant_id) as db:
-        db.add(
-            m.AgentToolAccess(
-                tenant_id=agent.tenant_id,
-                agent_id=agent.id,
-                tool_key=KEY,
-                mode="fixed",
-                credential_id=chosen,
-                set_with_manage=True,
-            )
-        )
-    access = await _access(app_session, agent, conn, run)
-    assert (access.kind, access.credential.id) == ("credential", chosen)  # type: ignore[union-attr]
+        await release_agent(db, agent, agent.department_id, KEY)
+    assert (await _access(app_session, agent, conn, sub_run)).credential.id == chosen  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(
@@ -327,24 +414,6 @@ async def test_a_delegation_from_a_followup_or_trigger_does_not_use_the_persons_
     agent, anna, conn, run = await _world(
         app_session, context={**DELEGATED_FROM_LIVE_CHAT, **extra}, source="delegation"
     )
-    dept = await _login(
-        app_session, agent.tenant_id, name="Dept", departments={agent.department_id}
-    )
-    await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
-    access = await _access(app_session, agent, conn, run)
-    assert access.credential.id == dept  # type: ignore[union-attr]
-
-
-async def test_a_delegation_from_a_messenger_turn_does_not_use_the_persons_own_login(
-    app_session: AppSessionFactory,
-) -> None:
-    ctx = {
-        **DELEGATED_FROM_LIVE_CHAT,
-        "door": "telegram",
-        "chat_channel": "telegram",
-        "chat_channel_external_id": "4711",
-    }
-    agent, anna, conn, run = await _world(app_session, context=ctx, source="delegation")
     dept = await _login(
         app_session, agent.tenant_id, name="Dept", departments={agent.department_id}
     )
@@ -452,25 +521,18 @@ async def test_a_nested_delegation_from_a_live_web_chat_uses_the_persons_own_log
     assert (access.credential.id, access.on_behalf_of) == (own, anna)  # type: ignore[union-attr]
 
 
-async def test_a_delegation_from_a_messenger_chat_turn_keeps_the_department_login(
+async def test_a_delegation_from_a_messenger_chat_turn_uses_the_persons_own_login(
     app_session: AppSessionFactory,
 ) -> None:
-    """Through the real delegation path: the carried door decides."""
-    ctx = {
-        **LIVE_CHAT,
-        "door": "telegram",
-        "chat_channel": "telegram",
-        "chat_channel_external_id": "4711",
-    }
-    agent, anna, conn, chat_run = await _world(app_session, context=ctx, source="chat")
+    """Through the real delegation path: a member on a messenger is as much
+    the asker as on the web."""
+    agent, anna, conn, chat_run = await _world(app_session, context=TELEGRAM_CHAT, source="chat")
     await _may_run(app_session, agent, anna)
-    dept = await _login(
-        app_session, agent.tenant_id, name="Dept", departments={agent.department_id}
-    )
-    await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
+    await _login(app_session, agent.tenant_id, name="Dept", departments={agent.department_id})
+    own = await _login(app_session, agent.tenant_id, name="Mine", owner=anna)
     sub_run = await _delegate_from(app_session, agent, chat_run, 2)
     access = await _access(app_session, agent, conn, sub_run)
-    assert access.credential.id == dept  # type: ignore[union-attr]
+    assert (access.credential.id, access.on_behalf_of) == (own, anna)  # type: ignore[union-attr]
 
 
 async def test_a_delegation_whose_chain_does_not_reach_a_live_web_turn_uses_no_own_login(

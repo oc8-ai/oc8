@@ -21,6 +21,7 @@ from tests.api.test_internal_agent_mcp_pool import (
     odoo_plugin,  # noqa: F401 -- a fixture
 )
 from tests.api.test_internal_agent_tools_batch import _post_tools
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8.agent import mcp_warmup
 
@@ -89,7 +90,7 @@ async def _two_systems(app_session: Any) -> tuple[uuid.UUID, uuid.UUID, uuid.UUI
             agent_id=agent.id,
             task_id=task.id,
             state="running",
-            context={"task": "x", "mcp_connection_ids": [str(c.id) for c in conns]},
+            context={**NOBODY_ASKED, "task": "x", "mcp_connection_ids": [str(c.id) for c in conns]},
         )
         db.add(run)
         await db.flush()

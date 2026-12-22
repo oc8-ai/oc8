@@ -42,6 +42,7 @@ from oc8.agent import cache_flow, mcp_pool, mcp_warmup
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     FIND_TOOLS,
+    READ_RESOURCE,
     ControlOutcome,
     audited_decision,
     execute_control_tool,
@@ -190,6 +191,7 @@ from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.data_rights.asker import with_text_author
+from oc8.data_rights.decide import DataCheck, apply_check, check_data, no_access_text
 from oc8.edition.tools import EditionOffer, edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -987,6 +989,8 @@ class _ConnectionLaunch:
     #: What every `mcp_pool` entry point takes for this launch (`pool_launch`).
     pool: dict[str, Any]
     scopes: dict[str, Any] | None
+    #: Whether its resources are listed: their names can be record names.
+    lists_resources: bool = True
 
 
 @dataclass(frozen=True)
@@ -998,6 +1002,28 @@ class _PreparedTools:
     guardrails: GuardrailContext
     #: connection name -> the configuration notice its login raised.
     notices: dict[str, dict[str, Any]]
+
+
+async def _resources_allowed(
+    db: DbSession, run: m.AgentRun, conn: m.McpConnection, launch: McpLaunchEnv
+) -> bool:
+    """Whether the names of the connection's resources may reach whoever
+    asked: as reading one (`control_tools._execute_read_resource`)."""
+    if conn.transport == "manual_http":
+        return False  # has none
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
+        return False
+    check = await check_data(
+        db,
+        run=run,
+        agent=agent,
+        conn=conn,
+        tool=READ_RESOURCE.name,
+        arguments={},
+        right="read",
+    )
+    return check.refusal is None and check.covers(launch.identity.login)
 
 
 async def _prepare_connection_tools(
@@ -1077,6 +1103,7 @@ async def _prepare_connection_tools(
                     cfg=cfg,
                     pool=pool,
                     scopes=_manifest_scopes(conn),
+                    lists_resources=await _resources_allowed(db, run, conn, launch),
                 ),
                 None,
             )
@@ -1118,7 +1145,11 @@ async def _list_connection_tools(
             if launch.transport == "manual_http":
                 listed_resources, listed_prompts = [], []
             else:
-                listed_resources = await mcp_pool.resources(launch.connection_id, **launch.pool)
+                listed_resources = (
+                    await mcp_pool.resources(launch.connection_id, **launch.pool)
+                    if launch.lists_resources
+                    else []
+                )
                 listed_prompts = await mcp_pool.prompt_names(launch.connection_id, **launch.pool)
         except Exception as exc:
             logger.warning(
@@ -1368,6 +1399,7 @@ async def _record_values(
     tier: RiskTier,
     value_spec: dict[str, Any] | None,
     guardrails: GuardrailContext,
+    data_check: DataCheck,
 ) -> Mapping[tuple[str, str], FieldValue]:
     """What the agent's rules compare of the record a connection call acts
     on, read before it is decided (`mcp_gateway.pool_record_values`): a read
@@ -1397,6 +1429,7 @@ async def _record_values(
         value_spec=value_spec,
         attribute_specs=_manifest_guardrail_attributes(conn),
         annotations_of=_annotations,
+        data_check=data_check,
     )
 
 
@@ -1453,6 +1486,7 @@ def _held_call_verdict(
     stored: Mapping[str, Any] | None = None,
     decisions: Decisions | None = None,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
+    data_refusal: str | None = None,
 ) -> tuple[str, str, bool, dict[str, Any]]:
     """What happens to a held connection call now: ("run" | "refuse" | "park",
     why, whether it runs on an approval, the card's terms). A call that runs
@@ -1479,6 +1513,7 @@ def _held_call_verdict(
     `guard`: the call's tier, thresholds and value spec (`_held_guard`), as
     its lookup used them. `record_values`: the lookups made for exactly these
     arguments (`_record_values`); without them every record field is doubt.
+    `data_refusal`: why the call may not reach whoever asked (`check_data`).
     """
     frame = dept.frame if dept is not None else {}
     narrowing = pinned["narrowing"] or {}
@@ -1510,6 +1545,8 @@ def _held_call_verdict(
     verdict = held_decisions.get(_call_sig(held))
     if decision.effect is Effect.DENY:
         return "refuse", decision.reason or "denied", False, {}
+    if data_refusal is not None:
+        return "refuse", data_refusal, False, {}
     if verdict == "reject":
         return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False, {}
     # The gate before the park: its refusals (read-before-write, a
@@ -1662,6 +1699,12 @@ async def _finish_elicitation(
         if conn is not None and tool and file_refusal is None
         else None
     )
+    # As in /tools: a release withdrawn while the call was held refuses it.
+    held_check = (
+        await check_data(db, run=run, agent=agent, conn=conn, tool=tool, arguments=arguments)
+        if conn is not None and held_guard is not None
+        else DataCheck()
+    )
     # The record the rules compare, read on the arguments decided below.
     held_records = (
         await _record_values(
@@ -1675,6 +1718,7 @@ async def _finish_elicitation(
             tier=held_guard.tier,
             value_spec=held_guard.value_spec,
             guardrails=guardrails,
+            data_check=held_check,
         )
         if held_guard is not None
         else NO_RECORD_VALUES
@@ -1696,10 +1740,18 @@ async def _finish_elicitation(
             stored=pending,
             decisions=decisions,
             record_values=held_records,
+            data_refusal=held_check.refusal,
         )
         if conn is not None and held_guard is not None
         else ("refuse", file_refusal or "", False, {})
     )
+    if conn is not None and (effect != "refuse" or why == held_check.refusal):
+        # The areas noted, or the way to connect a login shown.
+        applied = await apply_check(
+            db, run=run, conn=conn, decision=Decision(Effect.ALLOW), check=held_check, ctx=ctx
+        )
+        if applied.effect is Effect.DENY:
+            effect, why, on_approval, held_card = "refuse", applied.reason, False, {}
     if (effect == "park" or on_approval) and (
         unknown := _unknown_files_refusal(ctx, advertised, conn)
     ):
@@ -1828,6 +1880,8 @@ async def _finish_elicitation(
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
                 launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx)
+                if not held_check.covers(launch.identity.login):
+                    raise PermissionError(no_access_text(conn))
                 pool = pool_launch(conn, launch)
                 held_reached = True
                 with collect_kept_files() as held_kept:
@@ -3701,6 +3755,7 @@ async def _precompute_leading_reads(
     guardrails = await batch.guardrails(db, agent, dept)
     #: (call, the name its dispatch sends it under, its stripped arguments).
     leading: list[tuple[ToolBody, str, dict[str, Any]]] = []
+    checks: list[DataCheck] = []
     for call in calls:
         if call.local_result is not None:
             break
@@ -3801,6 +3856,13 @@ async def _precompute_leading_reads(
             # Counted at dispatch, one call at a time: a prefetched call would
             # run before its count.
             break
+        data_check = await check_data(
+            db, run=run, agent=agent, conn=conn, tool=real, arguments=stripped
+        )
+        if data_check.refusal is not None:
+            # Refused at its dispatch, which checks again.
+            break
+        checks.append(data_check)
         leading.append((call, real, stripped))
     if len(leading) < 2:
         return {}
@@ -3813,6 +3875,8 @@ async def _precompute_leading_reads(
     except ConnectionRequired:
         # A missing account: per-call dispatch fails each call with the reason.
         return {}
+    if not all(check.covers(launch.identity.login) for check in checks):
+        return {}  # changed since: per-call dispatch decides
     access_ms = int((time.perf_counter() - access_started) * 1000)
     pool = pool_launch(conn, launch)
     sem = asyncio.Semaphore(_read_parallel_limit())
@@ -4456,6 +4520,20 @@ async def _dispatch_one_tool(
     call_tier = _call_tier(
         tc, advertised=body.name, renamed=renamed, conn=conn, schemas=ctx.get("tool_schemas", [])
     )
+    # May the call's data reach whoever asked: checked before anything is read
+    # for it, applied to the decision below. Judged on what would be sent.
+    data_check = (
+        await check_data(
+            db,
+            run=run,
+            agent=agent,
+            conn=conn,
+            tool=tc.name,
+            arguments=strip_justification(tc.arguments)[0],
+        )
+        if conn is not None and not is_control_call and unreachable is None
+        else DataCheck()
+    )
     # A connection's own call reads the record its rules compare first, on
     # the (file-pinned) arguments decided below.
     record_values = (
@@ -4470,6 +4548,7 @@ async def _dispatch_one_tool(
             tier=call_tier,
             value_spec=call_value_spec,
             guardrails=guardrails,
+            data_check=data_check,
         )
         if not is_control_call and file_refusal is None and unreachable is None
         else NO_RECORD_VALUES
@@ -4513,6 +4592,10 @@ async def _dispatch_one_tool(
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)
     if file_refusal is None and unknown_files and decision.effect is Effect.REQUIRE_APPROVAL:
         decision = Decision(Effect.DENY, unknown_files)
+    if conn is not None:
+        decision = await apply_check(
+            db, run=run, conn=conn, decision=decision, check=data_check, ctx=ctx
+        )
     stripped, justification = strip_justification(tc.arguments)
     tc.arguments = stripped
     transcript = list(ctx.get("transcript", []))
@@ -5337,6 +5420,8 @@ async def _dispatch_one_tool(
                     # as a tool error, exactly like an unreachable bridge. A
                     # replayed write needs no bridge and now mints nothing.
                     launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx)
+                    if not data_check.covers(launch.identity.login):
+                        raise PermissionError(no_access_text(conn))
                     clock.mark("access")
                     in_pool = True
                     pool = pool_launch(conn, launch)

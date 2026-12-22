@@ -915,3 +915,32 @@ def test_the_manifest_refuses_a_mismatched_field_rule(extra: dict[str, Any]) -> 
     )
     with pytest.raises(ValidationError):
         ToolPackConnection(**{**base, **extra})
+
+
+def test_an_approver_cannot_edit_what_decides_the_areas() -> None:
+    """An approved call may run with another text than it was asked with, under
+    the rights of whoever asked. No argument an approver may change says which
+    entity, field or filter the call uses."""
+    from oc8.capas.discovery import discover_plugins
+    from oc8.capas.manifest import parse_manifest
+    from oc8.runtime.approval_resume import EDITABLE_KEYS
+
+    mapped = 0
+    for plugin in discover_plugins():
+        pack = parse_manifest(plugin.manifest).tool_pack if plugin.manifest else None
+        for conn in pack.connections if pack is not None else []:
+            if not conn.data_areas:
+                continue
+            mapped += 1
+            focus = conn.config.get("focus_spec") or {}
+            deciding = {
+                focus.get("entity_field"),
+                *conn.path_arguments,
+                *conn.filter_arguments,
+                *conn.sort_arguments,
+                *conn.value_arguments,
+                *conn.field_list_arguments.values(),
+                *(name for names in conn.refused_arguments.values() for name in names),
+            }
+            assert not deciding & EDITABLE_KEYS, plugin.name
+    assert mapped

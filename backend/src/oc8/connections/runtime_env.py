@@ -47,19 +47,20 @@ from oc8.capas.materialise import tool_pack_row
 from oc8.connections.access import (
     ConnectionRequired,
     ToolAccess,
+    account_of,
     resolve_tool_access,
 )
-from oc8.connections.acting import resolve_acting_person
 from oc8.connections.credential_env import copied_missing, with_login
 from oc8.connections.integrations import (
     enabled_tool_pack_connection,
     integration_enabled,
     integration_for_connection,
 )
-from oc8.connections.login import holds_copied_login, live_member_for, offer_problem
+from oc8.connections.login import asker_with_own_login, holds_copied_login, offer_problem
 from oc8.connections.tool_connection import tool_connections
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required
+from oc8.data_rights.decide import OWN_LOGIN_NEEDED
 from oc8.data_rights.systems import add_made_by_a_call
 from oc8.oauth.errors import OAuthReauthRequired
 from oc8.runtime.run_context import merge_context
@@ -315,14 +316,19 @@ async def _clear_tool_notice(
 
 
 async def _clear_connection_required(
-    db: AsyncSession, run: m.AgentRun, integration: str, ctx: dict[str, Any] | None
+    db: AsyncSession, run: m.AgentRun, integration: str, ctx: dict[str, Any] | None, *, own: bool
 ) -> None:
     """This integration works now (the person reconnected): its call to
-    action is stale. Another integration's stays."""
+    action is stale. Another integration's stays, and one that asks for the
+    person's own login stays until the launch uses it (`own`)."""
 
     def _is_ours(context: Any) -> bool:
         cta = context.get("connection_required") if isinstance(context, dict) else None
-        return isinstance(cta, dict) and cta.get("integration") == integration
+        return (
+            isinstance(cta, dict)
+            and cta.get("integration") == integration
+            and (own or cta.get("reason") != OWN_LOGIN_NEEDED)
+        )
 
     if _is_ours(run.context):
         await merge_context(db, run, {"connection_required": None})
@@ -466,7 +472,9 @@ async def run_mcp_env(
                 ctx.update(patch)
         raise required from None
     if clear and not listing and access.integration is not None:
-        await _clear_connection_required(db, run, access.integration.name, ctx)
+        await _clear_connection_required(
+            db, run, access.integration.name, ctx, own=account_of(access) == "own"
+        )
     if clear and access.integration is not None:
         await _clear_tool_notice(db, run, conn.name, ctx)
     if tool is not None:
@@ -573,9 +581,7 @@ async def integration_connections(
         .scalars()
         .all()
     )
-    live_member: uuid.UUID | None = None
-    if run is not None:
-        live_member = await live_member_for(db, run, await resolve_acting_person(db, run))
+    live_member = await asker_with_own_login(db, run)
     out: list[m.McpConnection] = []
     for name in wanted:
         conn = found.get(name)

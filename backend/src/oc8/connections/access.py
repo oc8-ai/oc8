@@ -37,6 +37,7 @@ from oc8.data_rights.areas import CUSTOM_CAPA_KEY
 
 if TYPE_CHECKING:
     from oc8.connections.login import LoginChoice
+    from oc8.data_rights.asker import Asker
 
 
 #: Reasons a listing reports as a notice (`ConnectionRequired.is_notice`).
@@ -200,12 +201,13 @@ async def resolve_tool_access(
     conn: m.McpConnection,
     tool: str | None = None,
     right: Literal["read", "modify"] | None = None,
+    asker: Asker | None = None,
 ) -> ToolAccess:
     """`tool`: the call this access serves -- a Copilot direct-access write
     needs a department granting `modify`. `"*"`: a bridge serving every call
     of the run (`whole_bridge_access`). None: a listing or an env lookup
     (`read`). `right` overrides what `tool` implies (a core tool reading
-    through the connection)."""
+    through the connection). `asker`: as `agent_login`."""
     # Deferred: direct_access -> usable -> access would be a cycle at import;
     # login imports this module.
     from oc8.connections.direct_access import active_grant, direct_access_run
@@ -224,21 +226,29 @@ async def resolve_tool_access(
         return await resolve_direct_access(
             db, member_id=direct.member_id, conn=conn, right=right or call_right(conn, tool)
         )
-    acting, integration, choice = await agent_login(db, run=run, agent=agent, conn=conn)
+    acting, integration, choice = await agent_login(
+        db, run=run, agent=agent, conn=conn, asker=asker
+    )
     if integration is None or choice is None:
         return ToolAccess("legacy", None, acting.member_id)
     return _to_access(choice, integration, acting.member_id)
 
 
 async def agent_login(
-    db: AsyncSession, *, run: m.AgentRun, agent: m.Agent, conn: m.McpConnection
+    db: AsyncSession,
+    *,
+    run: m.AgentRun,
+    agent: m.Agent,
+    conn: m.McpConnection,
+    asker: Asker | None = None,
 ) -> tuple[ActingPerson, Integration | None, LoginChoice | None]:
     """The login an agent's run uses through `conn` (no Copilot direct
     access): who acts, the integration (None: not a connectable one, the
     row's own config applies) and the resolver's choice. Raises
     `ConnectionRequired` as the run would. The one path for the runtime and
-    for showing which login a tool uses."""
-    from oc8.connections.login import live_member_for, resolve_login
+    for showing which login a tool uses. `asker`: who asks, when the caller
+    knows it (else `resolve_asker`)."""
+    from oc8.connections.login import asker_with_own_login, resolve_login
 
     acting = await resolve_acting_person(db, run)
     integration = integration_for_connection(conn)
@@ -248,17 +258,22 @@ async def agent_login(
         # Disabling keeps the plugin's rows (there is no uninstall): its tools
         # act through nobody's account until it is enabled again.
         raise ConnectionRequired(integration, "not_configured")
+    member_id = await asker_with_own_login(db, run, asker)
     choice = await resolve_login(
         db,
         agent=agent,
         integration=integration,
         conn=conn,
-        live_member_id=await live_member_for(db, run, acting),
+        live_member_id=member_id,
         department_ids=[agent.department_id],
         right="read",
         run=run,
         acting=acting,
     )
+    login = choice.oauth_connection or choice.credential
+    if member_id is not None and login is not None and login.owner_member_id == member_id:
+        # The asking person's own login: they are the one it acts for.
+        acting = ActingPerson(member_id)
     return acting, integration, choice
 
 
@@ -631,6 +646,11 @@ def _trigger_ids(run: m.AgentRun) -> list[object]:
     if isinstance(followup, dict):
         raws.append(followup.get("trigger_id"))
     return [raw for raw in raws if raw is not None]
+
+
+def is_triggered(run: m.AgentRun) -> bool:
+    """Whether a trigger is behind the run (`_trigger_ids`)."""
+    return bool(_trigger_ids(run))
 
 
 async def schedule_confirmed(db: AsyncSession, run: m.AgentRun) -> bool:

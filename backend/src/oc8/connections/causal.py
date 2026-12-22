@@ -4,8 +4,8 @@ model): a wake-up -> `wake_of_run_id` (the sub-run that finished) -> its
 all.
 
 `control_tools.person_token_role` inherits a web turn's role claim along it;
-`connections.login.live_member_for` lends a person's own login along it only
-when it ends in that person's live web turn (`causal_web_origin`).
+`connections.login.asker_with_own_login` lends a person's own login along it
+only while the run it ends in is recent.
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 
-#: How old the person's web turn at the root of a chain may be for a run
-#: further down to still count as theirs, live.
+#: How old the run at the root of a chain may be for a run further down to
+#: still use the own login of the person who asked.
 LIVE_ORIGIN_MAX_AGE: Final = dt.timedelta(hours=24)
 
 
@@ -76,35 +76,3 @@ async def causal_root(
     async for ancestor in causal_ancestors(db, run, same_session=same_session):
         root = ancestor
     return root if root is not None and not has_causal_link(root) else None
-
-
-async def causal_web_origin(
-    db: AsyncSession, run: m.AgentRun, person: m.OrgMember
-) -> m.AgentRun | None:
-    """The live web turn of `person` that `run` descends from, or None.
-
-    The chain's root (the first run with no causal link, every hop in the
-    same tenant and chat session as `run`) must be a chat turn through the
-    web door the person wrote themselves (`originating_operator`), not a
-    follow-up, a triggered run, a delegation or wake-up, nor one whose person
-    was withheld, and at most `LIVE_ORIGIN_MAX_AGE` old. A wake-up is only
-    ever a hop on the way, never the root."""
-    from oc8.connections.acting import ACTING_PERSON_WITHHELD
-
-    if not (run.context or {}).get("chat_session_id"):
-        return None
-    root = await causal_root(db, run, same_session=True)
-    if root is None:
-        return None
-    ctx = root.context if isinstance(root.context, dict) else {}
-    if root.source != "chat" or ctx.get("door") != "web":
-        return None
-    if ctx.get("parent_task_id") or ctx.get("followup") or ctx.get("trigger_id"):
-        return None
-    if ctx.get(ACTING_PERSON_WITHHELD):
-        return None
-    if ctx.get("originating_operator") != person.subject or person.tenant_id != run.tenant_id:
-        return None
-    if root.created_at is None or root.created_at < dt.datetime.now(dt.UTC) - LIVE_ORIGIN_MAX_AGE:
-        return None
-    return root

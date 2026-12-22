@@ -125,6 +125,13 @@ from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
 from oc8.data_rights.asker import record_text_author
+from oc8.data_rights.decide import (
+    DataCheck,
+    apply_check,
+    check_data,
+    lookups_allowed,
+    no_access_text,
+)
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -882,6 +889,7 @@ async def pool_record_values(
     value_spec: dict[str, Any] | None,
     attribute_specs: Sequence[dict[str, Any]],
     annotations_of: guardrail_lookup.AnnotationsOf,
+    data_check: DataCheck,
 ) -> Mapping[tuple[str, str], FieldValue]:
     """What the agent's rules in effect compare of the record a connection
     call acts on, read before the call is decided (`oc8.guardrails.lookup`)
@@ -892,8 +900,9 @@ async def pool_record_values(
     written to the transcript. Shared by the gateway and the isolated
     runtime's `/tool` and held re-run.
     `value_spec` and `attribute_specs` are the ones the call itself is gated
-    with, so a read is gated alike."""
-    if conn is None or agent.is_tenant_assistant:
+    with, so a read is gated alike. `data_check`: the call's own data rights
+    check; what the asking person may not see is not read for a rule either."""
+    if conn is None or agent.is_tenant_assistant or data_check.refusal is not None:
         return NO_RECORD_VALUES
     scopes = _manifest_scopes(conn)
     if mode_withholds(mode_from_context(run.context), tool, tool_scopes=scopes):
@@ -903,7 +912,13 @@ async def pool_record_values(
     plan = guardrail_lookup.planned(
         guardrails, connection=conn.name, tool=tool, tier=tier, right=right, arguments=arguments
     )
-    if not plan:
+    if not plan or not await lookups_allowed(
+        db,
+        data_check,
+        agent=agent,
+        conn=conn,
+        reads=guardrail_lookup.planned_reads(plan, arguments),
+    ):
         return NO_RECORD_VALUES
     cfg = _cfg(conn)
     # Each read's launch environment is resolved here, on this request's
@@ -917,9 +932,8 @@ async def pool_record_values(
         ):
             continue
         try:
-            launches[cp.read_tool] = await run_mcp_env(
-                db, run=run, conn=conn, tool=cp.read_tool, record=False
-            )
+            launch = await run_mcp_env(db, run=run, conn=conn, tool=cp.read_tool, record=False)
+            launches[cp.read_tool] = launch if data_check.covers(launch.identity.login) else None
         except Exception as exc:
             logger.warning(
                 "guardrail lookup on %s has no launch environment: %s",
@@ -1474,6 +1488,13 @@ async def _call_tool(
         shown = advertised_as(run.context, connection or "", read_tool)
         return _gate_spec(run.context, shown).get("annotations")
 
+    # May the call's data reach whoever asked: checked before anything is read
+    # for it, applied to the decision below. Judged on what would be sent.
+    data_check = (
+        await check_data(db, run=run, agent=agent, conn=conn, tool=tc.name, arguments=tc.arguments)
+        if conn is not None and not is_core_call(tc.name, routed=routed)
+        else DataCheck()
+    )
     # The record the rules compare is read first, on the arguments decided
     # below.
     record_values = (
@@ -1489,6 +1510,7 @@ async def _call_tool(
             value_spec=value_spec,
             attribute_specs=attribute_specs,
             annotations_of=_read_annotations,
+            data_check=data_check,
         )
         if conn is not None and file_refusal is None and not is_core_call(tc.name, routed=routed)
         else NO_RECORD_VALUES
@@ -1528,6 +1550,8 @@ async def _call_tool(
         decision = Decision(
             Effect.DENY, await _unknown_files_reason(db, run, conn, tc.name, advertised)
         )
+    if conn is not None:
+        decision = await apply_check(db, run=run, conn=conn, decision=decision, check=data_check)
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     decisions = await live_decisions(
@@ -1852,6 +1876,8 @@ async def _call_tool(
         launch = await _env(conn, db, run, tool=tc.name)
         env = launch.env
         clock.mark("access")
+        if not data_check.covers(launch.identity.login):
+            raise PermissionError(no_access_text(conn))
     except ConnectionRequired as exc:
         # Already recorded on the run for the "connect" call to action; the
         # model gets the reason verbatim (it starts `connection_required:`).

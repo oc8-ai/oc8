@@ -414,10 +414,23 @@ async def test_the_copilots_own_narrowing_binds_a_direct_call(
     assert entry["state"] == "denied"
 
 
+#: Rows a release covers together: two servers added by hand under one name are
+#: two systems, and a shared name is never released.
+ONE_SYSTEM = {"_plugin_name": "things_pack", "_connection_key": "primary"}
+
+
+async def _of_one_system(db: AsyncSession, office: DirectOffice) -> None:
+    row = await db.get(m.McpConnection, office.connection_id)
+    assert row is not None
+    row.config = {**row.config, **ONE_SYSTEM}
+    await db.flush()
+
+
 async def _two_departments(db: AsyncSession, tenant: uuid.UUID) -> tuple[DirectOffice, uuid.UUID]:
     """Anna reads through Sales (the older row) and may also change through
     Ops (read + modify, a newer row)."""
     office = await direct_office(db, tenant, policy=READ_ONLY)
+    await _of_one_system(db, office)
     ops = m.Department(tenant_id=tenant, name="Ops", frame={"tools": {"things": READ_WRITE}})
     db.add(ops)
     await db.flush()
@@ -437,7 +450,7 @@ async def _two_departments(db: AsyncSession, tenant: uuid.UUID) -> tuple[DirectO
             transport="stdio",
             server_url="stdio://things-ops",
             connected=True,
-            config={"command": "y", "args": []},
+            config={"command": "y", "args": [], **ONE_SYSTEM},
             scopes=SCOPES,
             created_at=dt.datetime.now(dt.UTC) + dt.timedelta(minutes=1),
         )
@@ -528,6 +541,7 @@ async def _org_wide_office(db: AsyncSession, tenant: uuid.UUID) -> tuple[DirectO
     """Sales: read-only, its own row. Ops: read + modify, NO row of its own.
     A connected organisation-wide (department-less) row exists."""
     office = await direct_office(db, tenant, policy=READ_ONLY)
+    await _of_one_system(db, office)
     ops = m.Department(tenant_id=tenant, name="Ops", frame={"tools": {"things": READ_WRITE}})
     db.add(ops)
     await db.flush()
@@ -547,7 +561,7 @@ async def _org_wide_office(db: AsyncSession, tenant: uuid.UUID) -> tuple[DirectO
             transport="stdio",
             server_url="stdio://things-org",
             connected=True,
-            config={"command": "z", "args": []},
+            config={"command": "z", "args": [], **ONE_SYSTEM},
             scopes=SCOPES,
         )
     )
@@ -614,7 +628,7 @@ async def test_an_org_wide_row_is_refused_a_change_once_the_granting_department_
                     transport="stdio",
                     server_url="stdio://things-ops",
                     connected=True,
-                    config={"command": "y", "args": []},
+                    config={"command": "y", "args": [], **ONE_SYSTEM},
                     scopes=SCOPES,
                 )
             )

@@ -20,9 +20,11 @@ from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
+from oc8.data_rights.decide import DataCheck
 from oc8.guardrails.model import GuardrailRule, own_action_id, rule_hash
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result
 
@@ -779,6 +781,7 @@ async def _isolated_run(
         task_id=task.id,
         state="running",
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_id": str(conn.id),
             "tool_file_arguments": {},
@@ -858,6 +861,7 @@ async def _isolated(
             tier=guard.tier,
             value_spec=guard.value_spec,
             guardrails=guardrails,
+            data_check=DataCheck(),
         )
         held, why, _on_approval, _card = internal_agent._held_call_verdict(
             agent=loaded_agent,
@@ -1435,6 +1439,7 @@ async def test_no_lookup_for_a_call_the_mode_withholds(
             tier=guard.tier,
             value_spec=guard.value_spec,
             guardrails=guardrails,
+            data_check=DataCheck(),
         )
     assert values == {} and _Server.calls == []
 

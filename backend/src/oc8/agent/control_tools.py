@@ -3833,6 +3833,7 @@ async def _execute_read_resource(
         require_enabled,
         run_mcp_env,
     )
+    from oc8.data_rights.decide import apply_check, check_data, no_access_text
 
     connection = str(tc.arguments.get("connection", "")).strip()
     uri = str(tc.arguments.get("uri", "")).strip()
@@ -3867,6 +3868,20 @@ async def _execute_read_resource(
     cfg = row.config if isinstance(row.config, dict) else {}
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     if run is not None:
+        check = await check_data(
+            db,
+            run=run,
+            agent=agent,
+            conn=row,
+            tool=READ_RESOURCE.name,
+            arguments=tc.arguments,
+            right="read",
+        )
+        guarded = await apply_check(
+            db, run=run, conn=row, decision=Decision(Effect.ALLOW), check=check, ctx=None
+        )
+        if guarded.effect is Effect.DENY:
+            return ControlOutcome(output=f"ERROR: {guarded.reason}")
         # The run decides whose account the bridge gets (connections/access.py).
         try:
             # Reading a resource: a read-only login suffices (the core tool is
@@ -3874,6 +3889,8 @@ async def _execute_read_resource(
             launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
         except ConnectionRequired as exc:
             return ControlOutcome(output=str(exc))
+        if not check.covers(launch.identity.login):
+            return ControlOutcome(output=f"ERROR: {no_access_text(row)}")
     else:
         try:
             await require_enabled(db, row)

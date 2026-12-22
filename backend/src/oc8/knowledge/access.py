@@ -7,8 +7,8 @@ viewer holding one of them. This module answers the two questions that
 needs:
 
 * `viewer_for_run` -- the person a run's answer goes back to, if any. Only a
-  live chat or Copilot turn, or a delegation traced back to one
-  (`live_member_for`). Scheduled, triggered, manual, handoff and flow runs
+  chat or Copilot turn, on the web or a messenger, or a delegation traced
+  back to one (`live_member_for`). Scheduled, triggered, manual, handoff and flow runs
   answer channels other people read, so they view as nobody.
 * `visible_principals` -- the principals a viewer holds for one source,
   from the `PrincipalResolver` the capa that contributes the source's
@@ -49,7 +49,6 @@ from oc8.capas.contributions import (
     connectors_for,
     principal_resolver_for,
 )
-from oc8.connections.acting import resolve_acting_person
 from oc8.connections.login import live_member_for
 from oc8.knowledge.connectors.registry import (
     connector_types,
@@ -153,14 +152,9 @@ TENANT_ONLY = Viewer(member_id=None)
 async def viewer_for_run(db: AsyncSession, run: m.AgentRun | None) -> Viewer:
     """The run's viewer: the person `live_member_for` finds, else nobody.
 
-    `resolve_acting_person` only feeds `live_member_for` the run's carried
-    person; whether that person is the viewer is `live_member_for`'s call
-    alone. A run acting for someone it does not answer to live (a trigger
-    acting for its creator, a handoff) views as nobody."""
-    if run is None:
-        return TENANT_ONLY
-    member_id = await live_member_for(db, run, await resolve_acting_person(db, run))
-    return Viewer(member_id=member_id)
+    A run acting for someone it does not answer to live (a trigger acting for
+    its creator, a handoff) views as nobody."""
+    return Viewer(member_id=await live_member_for(db, run))
 
 
 async def _owning_plugin(db: AsyncSession, data_source: m.DataSource) -> str | None:
