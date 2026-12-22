@@ -3,7 +3,8 @@
 A file is untrusted. Its declared type decides only how it is shown; an image
 has to look like one as well, and a PDF is parsed in a process of its own.
 Whoever reads an attachment must be allowed to read `ir.attachment` and the
-model it belongs to. A file in a field is read through that field's model.
+model it belongs to. A file in a field is read through that field's model; the
+fields of an attachment hold the attachment itself and are treated as such.
 """
 
 from __future__ import annotations
@@ -18,17 +19,17 @@ from typing import Any
 
 from mcp_bridge.arguments import check_record_id
 from mcp_bridge.errors import (
-    OdooAccessDenied,
     OdooAnswerTooLarge,
     OdooRecordMissing,
     OdooRefused,
 )
 from mcp_bridge.fields import binary_uri, readable_fields, rows_by_id, unexpected_answer
 from mcp_bridge.module_backend import Backend
+from mcp_bridge.owned import ATTACHMENT
+from mcp_bridge.owners import check_rows
 from mcp_bridge.pdf import read_pdf
 from mcp_bridge.reads import search_records
 from mcp_bridge.tasks import together
-from mcp_bridge.values import ATTACHMENT, check_owner
 from mcp_bridge.writes import changed_ids, check_record_exists, latest_start
 
 #: An answer of Odoo may have 16 MiB, and base64 makes a file a third larger.
@@ -120,13 +121,22 @@ async def read_attachment(
 async def list_record_attachments(backend: Backend, model: str, record_id: int) -> dict[str, Any]:
     await backend.check_access(model, "read")
     check_record_id(record_id)
+    await check_rows(backend, model, [record_id])
     # Files kept in a field of the record are not attachments a person added.
     domain = [["res_model", "=", model], ["res_id", "=", record_id], ["res_field", "=", False]]
     shown = ["name", "mimetype", "file_size", "type", "create_date"]
     _, found = await together(
         [
             check_record_exists(backend, model, record_id, {}),
-            search_records(backend, ATTACHMENT, domain, shown, MAX_LISTED, order="id desc"),
+            search_records(
+                backend,
+                ATTACHMENT,
+                domain,
+                shown,
+                MAX_LISTED,
+                order="id desc",
+                owner_checked=True,
+            ),
         ]
     )
     total = found["total"]
@@ -167,6 +177,7 @@ async def upload_attachment(
     if not name.strip():
         raise OdooRefused("The file needs a name")
     size = await asyncio.to_thread(_checked_size, data)
+    await check_rows(backend, model, [record_id], "write")
     await check_record_exists(backend, model, record_id, {})
     values = {"name": name, "datas": data, "res_model": model, "res_id": record_id}
     if mimetype:
@@ -208,18 +219,8 @@ async def read_file(backend: Backend, attachment_id: int, *, only_shown: bool = 
     type is one that is shown."""
     await backend.check_access(ATTACHMENT, "read")
     check_record_id(attachment_id)
-    about = ["name", "mimetype", "file_size", "type", "url", "res_model", "res_field"]
-    row = await _row(backend, attachment_id, about)
-    if owner := row.get("res_model"):
-        await check_owner(backend, str(owner), f"attachment {attachment_id} belongs to")
-        # The content of a field, which this login may not be allowed to see.
-        if (name := row.get("res_field")) and name not in await readable_fields(
-            backend, str(owner)
-        ):
-            raise OdooAccessDenied(
-                f"Access denied: attachment {attachment_id} belongs to a field of '{owner}' that "
-                "this user cannot see"
-            )
+    await check_rows(backend, ATTACHMENT, [attachment_id])
+    row = await _row(backend, attachment_id, ["name", "mimetype", "file_size", "type", "url"])
     mimetype = str(row.get("mimetype") or UNKNOWN_TYPE).partition(";")[0].strip().lower()
     size = _size(row)
     data, missing = None, None
@@ -252,6 +253,7 @@ async def read_field(backend: Backend, model: str, record_id: int, name: str) ->
     if defs[name].get("type") != "binary":
         raise OdooRefused(f"Field '{name}' on '{model}' is not a binary field")
     check_record_id(record_id)
+    await check_rows(backend, model, [record_id])
     uri, path = binary_uri(model, record_id, name), f"{model}/{record_id}/{name}"
     try:
         answer = await backend.call(model, "read", [[record_id], [name]], {}, write=False)

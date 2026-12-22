@@ -28,6 +28,7 @@ from mcp_bridge.errors import (
 )
 from mcp_bridge.fields import Rows, definitions, rows_by_id, unexpected_answer
 from mcp_bridge.module_backend import Backend
+from mcp_bridge.owners import check_rows
 from mcp_bridge.values import Change, check_files, checked_values
 
 MAX_RECORDS = 100
@@ -160,6 +161,7 @@ async def delete_record(backend: Backend, model: str, record_id: int) -> dict[st
     await backend.check_access(model, "unlink")
     check_record_id(record_id)
     await backend.check_access(model, "read")
+    await check_rows(backend, model, [record_id], "write")
     query = [[record_id], ["display_name"]]
     rows = rows_by_id(await backend.call(model, "read", query, {}, write=False))
     if record_id not in rows:
@@ -195,6 +197,7 @@ async def post_message(
     _check_choice("message_type", message_type, _MESSAGE_TYPES)
     for linked_id in [*(partner_ids or []), *(attachment_ids or [])]:
         check_record_id(linked_id)
+    await check_rows(backend, model, [record_id], "write")
     if partner_ids:
         await _check_recipients(backend, partner_ids, subtype)
     await check_files(backend, attachment_ids or [])

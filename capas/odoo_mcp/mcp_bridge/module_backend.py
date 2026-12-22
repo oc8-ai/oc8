@@ -121,7 +121,8 @@ class Backend(Protocol):
     allow-list to the other side; tools ask `check_access` first, which
     returns when the operation is allowed and raises in every other case, also
     when it could not find out. `operations` answers the same question for all
-    four at once, without raising for a "no". `user_id` is the login's own
+    four at once, without raising for a "no". `enabled_models` are the names in
+    `models`, remembered as long as the answers on access are. `user_id` is the login's own
     record in `res.users`. `record_url` is where a person opens a record,
     `download_url` where they get a file: `path` is the id of an attachment or
     `model/id/field`.
@@ -145,6 +146,8 @@ class Backend(Protocol):
     async def operations(self, model: str) -> dict[Operation, bool]: ...
 
     async def models(self) -> list[dict[str, Any]]: ...
+
+    async def enabled_models(self) -> frozenset[str]: ...
 
     async def user_id(self) -> int: ...
 
@@ -250,6 +253,8 @@ class ModuleBackend:
         self._login_refused_until = 0.0
         self._login_refusal = ""
         self._access: dict[str, _Access] = {}
+        self._enabled: frozenset[str] = frozenset()
+        self._enabled_until = 0.0
         self._shared: dict[str, _Shared] = {}
 
     def _client(self, tls: Any, *, keep: int) -> httpx.AsyncClient:
@@ -332,6 +337,16 @@ class ModuleBackend:
         if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
             raise OdooUnreachable("Odoo's list of models is not readable.")
         return models
+
+    async def enabled_models(self) -> frozenset[str]:
+        if self._enabled_until <= _now():
+            await self._once("enabled models", self._fetch_enabled_models)
+        return self._enabled
+
+    async def _fetch_enabled_models(self) -> None:
+        asked = _now()
+        self._enabled = frozenset(str(m.get("model")) for m in await self.models())
+        self._enabled_until = asked + ACCESS_SECONDS
 
     async def aclose(self) -> None:
         for shared in list(self._shared.values()):

@@ -69,6 +69,32 @@ def fault(code: int, text: str) -> Reply:
 Handler = Callable[[Request], Any]
 
 
+def matches(domain: list[Any], value_of: Callable[[str], Any]) -> bool:
+    """Whether a record fits an Odoo domain. `value_of` gives the value a
+    field, or a path of fields, has in it."""
+
+    def holds(condition: Any) -> bool:
+        path, operator, expected = condition
+        if path == 1:
+            return True
+        value = value_of(path)
+        if operator == "ilike":
+            return str(expected).lower() in str(value or "").lower()
+        checks = {"=": lambda: value == expected, "!=": lambda: value != expected}
+        return checks.get(operator, lambda: value in expected)()
+
+    results: list[bool] = []
+    for item in reversed(domain):
+        if item == "!":
+            results.append(not results.pop())
+        elif item in ("&", "|"):
+            first, second = results.pop(), results.pop()
+            results.append((first and second) if item == "&" else (first or second))
+        else:
+            results.append(holds(item))
+    return all(results)
+
+
 class FakeOdoo:
     """Answers like the module does; a test replaces `execute` or `routes`."""
 

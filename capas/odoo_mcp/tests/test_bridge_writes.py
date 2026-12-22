@@ -296,6 +296,8 @@ class FakeBackend:
         ids, fields = args
         if fields != ["display_name"]:
             rows = self.rows[model]
+            if model == ATTACHMENT:
+                rows = {i: {"res_id": False, "res_field": False} | row for i, row in rows.items()}
             return [{"id": i} | {n: rows[i][n] for n in fields} for i in ids if i in rows]
         return [{"id": i, "display_name": self.names[i]} for i in ids if i in self.names]
 
@@ -1631,6 +1633,7 @@ async def test_a_file_cannot_be_given_to_a_closed_model(odoo: FakeBackend, owner
         {"res_field": "x"},
         {"public": True},
         {"access_token": "known"},
+        {"name": "only the name"},
     ],
     ids=repr,
 )
@@ -1651,8 +1654,6 @@ async def test_a_file_cannot_be_taken_from_a_closed_model(
     for way in ways:
         await way(6)
     assert len(odoo.changes) == 4
-    await writes.update_record(odoo, ATTACHMENT, 7, {"name": "only the name"})
-    assert len(odoo.changes) == 5
 
 
 @pytest.mark.asyncio

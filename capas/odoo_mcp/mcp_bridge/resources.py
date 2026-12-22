@@ -36,6 +36,7 @@ from mcp_bridge.fields import (
     unexpected_answer,
 )
 from mcp_bridge.module_backend import Backend
+from mcp_bridge.owners import owner_condition
 from mcp_bridge.reads import DEFAULT_RECORDS, MAX_SELECTION, get_record, search_records
 
 TEXT_TYPE = "text/plain"
@@ -178,7 +179,8 @@ def _heading(title: str, *more: str, width: int = 60) -> list[str]:
 
 async def _count(backend: Backend, model: str) -> str:
     await backend.check_access(model, "read")
-    total = await backend.call(model, "search_count", [[]], {}, write=False)
+    domain = await owner_condition(backend, model)
+    total = await backend.call(model, "search_count", [domain], {}, write=False)
     if not isinstance(total, int) or isinstance(total, bool):
         raise unexpected_answer()
     lines = _heading(f"Count Result: {model}")

@@ -3,14 +3,15 @@
 Odoo follows `partner_id.country_id.code` through other models, and the module
 checks only the model the call is made on. So a query is walked here first:
 each model on the way must be open for reading, and a path that cannot be
-followed to its end is refused instead of being left to Odoo.
+followed to its end is refused instead of being left to Odoo. So is one that
+leads to rows of other models (see `owned`), unless they are the record's own.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -25,6 +26,7 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT
 from mcp_bridge.module_backend import Backend
+from mcp_bridge.owned import OWNED, holds_only_own_rows
 from mcp_bridge.properties import is_open
 from mcp_bridge.tasks import together
 
@@ -122,6 +124,7 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
     linked = kind in RELATIONAL and bool(relation)
     if rest:
         if linked:
+            _check_leads_to_own_rows(step, defs[name])
             return [replace(step, model=relation, parts=tuple(rest))]
         if kind == "properties" and len(rest) == 1 and step.nested is None:
             return await _follow_property(backend, step, name, rest[0])
@@ -135,9 +138,25 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
                 f"Field '{step.model}.{name}' does not link to records, so 'any' and 'not any' "
                 "do not work on it"
             )
+        _check_leads_to_own_rows(step, defs[name])
         return [_Step(relation), *_domain_steps(relation, step.nested)]
-    through = step.through or (step.names_many and kind in TO_MANY)
-    return [_Step(relation)] if linked and through else []
+    if not linked or not (step.through or (step.names_many and kind in TO_MANY)):
+        return []
+    _check_leads_to_own_rows(step, defs[name])
+    return [_Step(relation)]
+
+
+def _check_leads_to_own_rows(step: _Step, definition: Mapping[str, Any]) -> None:
+    relation = str(definition["relation"])
+    if relation in OWNED and not holds_only_own_rows(step.model, definition):
+        raise _leads_to_others(f"{step.model}.{step.parts[0]}", relation)
+
+
+def _leads_to_others(place: str, relation: str) -> OdooRefused:
+    return OdooRefused(
+        f"{place} leads to {relation}, whose rows can belong to other models, also to closed "
+        f"ones. Search {relation} itself first, then use the ids you find"
+    )
 
 
 async def _follow_property(backend: Backend, step: _Step, field: str, name: str) -> list[_Step]:
@@ -147,7 +166,12 @@ async def _follow_property(backend: Backend, step: _Step, field: str, name: str)
     known = await property_definitions(backend, step.model, field)
     if name not in known:
         raise step.invalid()
-    return [] if step.names_many else [_Step(relation) for relation in known[name]["relations"]]
+    if step.names_many:
+        return []
+    for relation in known[name]["relations"]:
+        if relation in OWNED:
+            raise _leads_to_others(f"{step.model}.{field}.{name}", relation)
+    return [_Step(relation) for relation in known[name]["relations"]]
 
 
 async def closed_groupings(backend: Backend, model: str, groupby: Iterable[str]) -> list[str]:

@@ -13,6 +13,7 @@ from typing import Any
 
 from mcp_bridge.errors import OdooError
 from mcp_bridge.module_backend import Backend
+from mcp_bridge.owned import OWNED
 from mcp_bridge.tasks import together
 
 #: Field types that hold properties, or the definitions with their defaults.
@@ -50,7 +51,10 @@ def linked_model(definition: Mapping[str, Any]) -> str:
 
 
 async def is_open(backend: Backend, model: str) -> bool:
-    """False as well when it cannot be found out."""
+    """False as well when it cannot be found out, and for a model whose rows
+    can belong to closed ones: which row it is was not looked at."""
+    if model in OWNED:
+        return False
     try:
         await backend.check_access(model, "read")
     except OdooError:

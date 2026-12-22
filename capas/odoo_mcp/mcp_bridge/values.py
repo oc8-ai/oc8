@@ -3,7 +3,9 @@
 A value of a one2many or many2many field is a list of commands, and through
 them one write can create, change and delete records of other models. The
 module checks only the model the call is made on, so every linked model is
-checked here, however deep the commands are nested.
+checked here, however deep the commands are nested. Rows of files, messages
+and the like are changed only with the right to change the record they belong
+to, and none is given to a record that may not be changed (see `owners`).
 
 Which commands delete is Odoo's rule. 2 always does. 3 takes a record out of
 the list, 5 empties the list and 6 replaces it; in a many2many that removes
@@ -45,9 +47,10 @@ from mcp_bridge.fields import (
     writable_time,
 )
 from mcp_bridge.module_backend import Backend, Operation
+from mcp_bridge.owned import ATTACHMENT, OWNED, holds_only_own_rows
+from mcp_bridge.owners import check_given_owner, check_owner, check_rows
 from mcp_bridge.properties import ids_only, linked_model
 
-ATTACHMENT = "ir.attachment"
 MAX_VALUE_DEPTH = 20
 #: Stands for the id of a record that is only being created.
 _NEW = 0
@@ -61,9 +64,6 @@ _DELEGATING = frozenset({("product.product", "product_tmpl_id"), ("res.users", "
 
 #: Kept by Odoo itself; it drops them from a write without a word.
 _ODOOS_OWN = BOOKKEEPING | {"id", "parent_path"}
-#: Fields of a file that say whose it is, or let others open it.
-_OWNER = frozenset({"res_model", "res_id", "res_field"})
-_WHO_MAY_OPEN = _OWNER | {"public", "access_token"}
 #: Properties that hold one simple value.
 _SIMPLE_PROPERTIES = frozenset(
     {
@@ -172,6 +172,8 @@ async def checked_values(
     check = _Check(backend)
     sendable = [await check.values(model, change, 1) for change in changes]
     await check.collected_properties()
+    for owned, ids in check.rows.items():
+        await check_rows(backend, owned, ids, "write")
     await check_files(backend, check.files)
     return sendable
 
@@ -182,34 +184,20 @@ async def check_files(backend: Backend, ids: Iterable[int]) -> None:
     wanted = list(dict.fromkeys(ids))
     if not wanted:
         return
-    await backend.check_access(ATTACHMENT, "read")
-    query = [wanted, ["res_model"]]
-    rows = rows_by_id(await backend.call(ATTACHMENT, "read", query, {}, write=False))
-    if missing := [i for i in wanted if i not in rows]:
+    existing = await check_rows(backend, ATTACHMENT, wanted)
+    if missing := [i for i in wanted if i not in existing]:
         raise OdooRefused(f"Record(s) not found: {ATTACHMENT} with ID(s) {missing}")
-    for file_id in wanted:
-        if owner := rows[file_id].get("res_model"):
-            await check_owner(backend, str(owner), f"attachment {file_id} belongs to")
-
-
-async def check_owner(backend: Backend, model: str, what: str) -> None:
-    try:
-        await backend.check_access(model, "read")
-    except OdooLoginRefused:
-        raise
-    except OdooRefused:
-        raise OdooAccessDenied(
-            f"Access denied: {what} '{model}', which is not accessible via MCP"
-        ) from None
 
 
 class _Check:
-    """One walk through the values of a call. The files they link to and the
-    properties are collected, to be looked up in one request each."""
+    """One walk through the values of a call. The files they link to, the
+    properties, and the rows changed that belong to other records are
+    collected, to be looked up in one request each."""
 
     def __init__(self, backend: Backend) -> None:
         self._backend = backend
         self.files: list[int] = []
+        self.rows: dict[str, list[int]] = {}
         self._properties: list[_Properties] = []
         self._moves: list[_Move] = []
 
@@ -222,8 +210,12 @@ class _Check:
         require_fields(model, defs, change.values)
         for name in change.values:
             await self._check_can_be_set(model, name, defs)
-        if model == ATTACHMENT:
-            await self._file(change)
+        self._changed(model, change.ids)
+        if model in OWNED:
+            for at, row_id in await check_given_owner(
+                self._backend, model, change.values, change.where
+            ):
+                self._changed(at, [row_id])
         return {
             name: await self._value(model, name, value, change, defs, depth)
             for name, value in change.values.items()
@@ -274,6 +266,8 @@ class _Check:
                     await _check_allowed(self._backend, relation, _CHANGE_OR_DELETE, place)
             if nothing_yet and (value is None or value is False):
                 return value  # there is nothing yet that it could empty
+            if is_one2many and not nothing_yet:
+                _check_not_emptied(model, relation, value, defs[name], place)
             inner = Change({}, place)
             if is_one2many:
                 inverse = defs[name].get("relation_field") or None
@@ -284,6 +278,10 @@ class _Check:
             has_no_list = nothing_yet and is_related
             return await self._records(relation, value, inner, is_one2many, has_no_list, depth)
         return value
+
+    def _changed(self, model: str, ids: Iterable[int]) -> None:
+        if model in OWNED:
+            self.rows.setdefault(model, []).extend(ids)
 
     def _linked(self, relation: str, ids: Iterable[int]) -> None:
         if relation == ATTACHMENT:
@@ -359,6 +357,8 @@ class _Check:
                     need = _IN_ONE2MANY[LINK] if command.ids else None
             if need is not None:
                 await _check_allowed(self._backend, relation, need, place)
+            if command.code == DELETE or is_one2many:
+                self._changed(relation, command.ids)
             if command.code in (LINK, SET):
                 self._linked(relation, command.ids)
                 if is_one2many:
@@ -377,21 +377,6 @@ class _Check:
                 values = await self.values(relation, inner, depth + 1)
                 sendable[index] = [code, target_id, values]
         return sendable
-
-    async def _file(self, change: Change) -> None:
-        """Whose file it is decides who can open it, so neither a file may be
-        taken from a closed model nor one be given to it."""
-        owner = change.values.get("res_model")
-        if owner is not None and owner is not False:
-            if not isinstance(owner, str):
-                raise OdooRefused(
-                    f"Invalid value for {change.where}.res_model: it takes the name of a model, "
-                    f"got {_short(owner)}"
-                )
-            if owner:
-                await check_owner(self._backend, owner, f"{change.where} would attach a file to")
-        if not _WHO_MAY_OPEN.isdisjoint(change.values):
-            self.files += change.ids
 
     async def collected_properties(self) -> None:
         """Odoo stores exactly the properties it is given: those left out are
@@ -650,6 +635,20 @@ async def _check_allowed(backend: Backend, model: str, need: _Need, place: str) 
             raise OdooAccessDenied(
                 f"Access denied: {place} would {need.effect} {model} records. {reason}.{hint}"
             ) from None
+
+
+def _check_not_emptied(
+    model: str, relation: str, value: Any, definition: Mapping[str, Any], place: str
+) -> None:
+    """Emptying or replacing a list changes rows that nobody named. If they can
+    belong to others than this record, they could not be checked."""
+    if relation not in OWNED or holds_only_own_rows(model, definition):
+        return
+    if any(command.code in (CLEAR, SET) for command in _commands(value, relation, place)):
+        raise OdooRefused(
+            f"Invalid value for {place}: rows of {relation} can belong to other models, so this "
+            "list cannot be emptied or replaced. Remove entries one by one with [3, id]"
+        )
 
 
 def _check_link(value: Any, relation: str, place: str) -> None:

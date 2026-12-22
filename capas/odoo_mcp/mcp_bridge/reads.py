@@ -40,6 +40,7 @@ from mcp_bridge.fields import (
 )
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.module_backend import Backend, Operation
+from mcp_bridge.owners import check_rows, owner_condition, visible_rows
 from mcp_bridge.paths import check_query, closed_groupings, parse_domain
 from mcp_bridge.properties import (
     PROPERTY_TYPES,
@@ -86,7 +87,11 @@ async def search_records(
     offset: int = 0,
     order: str | None = None,
     context: dict[str, Any] | None = None,
+    *,
+    owner_checked: bool = False,
 ) -> dict[str, Any]:
+    """`owner_checked` is not an argument of the tool: the caller has made sure
+    that all records the domain can find belong to an open one."""
     wanted = _limit(limit, DEFAULT_RECORDS)
     size = min(wanted, MAX_RECORDS)
     _check_offset(offset, size)
@@ -95,6 +100,8 @@ async def search_records(
     defs = await readable_fields(backend, model)
     selection = select_fields(model, defs, fields)
     await check_query(backend, model, domain=conditions, order=order)
+    if not owner_checked:
+        conditions = conditions + await owner_condition(backend, model)
 
     async def page() -> tuple[list[int], _Found]:
         paging = {"offset": offset, "limit": size, **({"order": order} if order else {})}
@@ -146,6 +153,19 @@ async def get_record(
     defs = await readable_fields(backend, model)
     check_record_id(record_id)
     selection = select_fields(model, defs, fields)
+    return await read_record(backend, model, record_id, selection, defs, with_context)
+
+
+async def read_record(
+    backend: Backend,
+    model: str,
+    record_id: int,
+    selection: Selection,
+    defs: Definitions,
+    with_context: dict[str, Any],
+) -> dict[str, Any]:
+    """`get_record` for fields that are already chosen."""
+    await check_rows(backend, model, [record_id])
     found = await _read(backend, model, [record_id], selection, defs, with_context)
     if record_id not in found.rows:
         raise OdooRecordMissing(f"Record not found: {model} with ID {record_id}")
@@ -182,6 +202,7 @@ async def aggregate_records(
         backend, model, domain=conditions, order=order, groupby=groupby, aggregates=aggregates
     )
     closed = await closed_groupings(backend, model, groupby)
+    conditions = conditions + await owner_condition(backend, model)
     groups = await read_groups(
         backend,
         model,
@@ -466,6 +487,8 @@ async def _summaries(
                 failed.add(model)
             return {}
         try:
+            if not (ids := await visible_rows(backend, model, ids)):
+                return {}
             return rows_by_id(
                 await _ask(backend, model, "read", [ids, ["display_name"]], with_context)
             )

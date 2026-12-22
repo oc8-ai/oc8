@@ -53,6 +53,7 @@ from odoo_module_server import (  # noqa: E402
     Reply,
     Request,
     fault,
+    matches,
     ok,
     refused,
     rpc,
@@ -260,13 +261,7 @@ class Odoo(FakeOdoo):
         }
 
     def _matching(self, model: str, domain: list[Any]) -> list[int]:
-        def fits(row: dict[str, Any]) -> bool:
-            return all(
-                row[name] in value if operator == "in" else row[name] == value
-                for name, operator, value in domain
-            )
-
-        return [i for i, row in self.rows[model].items() if fits(row)]
+        return [i for i, row in self.rows[model].items() if matches(domain, row.__getitem__)]
 
     def do_search(
         self,
