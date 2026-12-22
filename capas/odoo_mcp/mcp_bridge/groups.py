@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 from weakref import WeakSet
 
-from mcp_bridge.errors import OdooRefused
+from mcp_bridge.errors import OdooAccessDenied, OdooLoginRefused, OdooRefused
 from mcp_bridge.fields import definitions, property_definitions, unexpected_answer
 from mcp_bridge.module_backend import Backend
 
@@ -24,7 +24,7 @@ _METHOD_MISSING = re.compile(
     r" 'formatted_read_group'"
     r"|The method '[\w.]+\.formatted_read_group' does not exist)\.?"
 )
-#: Backends whose Odoo said so.
+#: Backends where the new method is missing and the old one has worked.
 _old: WeakSet[Backend] = WeakSet()
 
 
@@ -54,9 +54,8 @@ async def read_groups(
                 )
             )
         except OdooRefused as exc:
-            if not _METHOD_MISSING.fullmatch(str(exc)):
+            if not _is_missing(exc, model):
                 raise
-        _old.add(backend)
 
     kinds = {spec: await _kind(backend, model, spec) for spec in groupby}
     names = _aggregate_names(aggregates)
@@ -75,10 +74,25 @@ async def read_groups(
     rows = _rows(
         await backend.call(model, "read_group", [domain], query | with_context, write=False)
     )
+    _old.add(backend)
     try:
         return [_as_new(row, kinds, aggregates, names) for row in rows]
     except (KeyError, TypeError, IndexError):
         raise unexpected_answer() from None
+
+
+def _is_missing(refusal: OdooRefused, model: str) -> bool:
+    """Whether `formatted_read_group` is not there, as opposed to this query
+    not being allowed. The module answers for a method it does not know as for
+    a forbidden one. Read access was checked before and the module checks
+    `read_group` as well, so trying that opens nothing."""
+    text = str(refusal)
+    if isinstance(refusal, OdooLoginRefused):
+        return False
+    if isinstance(refusal, OdooAccessDenied):
+        denied = f"Access denied by MCP for model '{model}' method 'formatted_read_group'"
+        return text.removesuffix(".") == denied
+    return bool(_METHOD_MISSING.fullmatch(text))
 
 
 def _rows(answer: Any) -> list[dict[str, Any]]:

@@ -1459,6 +1459,8 @@ MISSING = {
     "17": "Odoo error: type object 'res.country' has no attribute 'formatted_read_group'",
     "18": "Odoo error: The method 'res.country.formatted_read_group' does not exist",
 }
+#: The module's own answer, for a method it does not know or does not allow.
+MODULE_REFUSES = "Access denied by MCP for model 'res.country' method 'formatted_read_group'."
 MONTH = {"from": "2026-01-01 00:00:00", "to": "2026-02-01 00:00:00"}
 
 #: What `read_group` answers for a recorded case. It names an aggregate as we
@@ -1617,9 +1619,15 @@ async def test_that_the_method_is_missing_is_remembered_per_backend(odoo: FakeOd
         OdooRefused("Odoo error: 'res.country' object has no attribute 'x_broken'"),
         OdooRefused("Odoo error: bad value \"The method 'a.formatted_read_group' does not exist\""),
         OdooRefused(MISSING["18"] + ", says a customer's module"),
+        OdooRefused("Odoo error: You are not allowed to access 'Country' (res.country) records."),
+        OdooAccessDenied("Access denied by MCP for model 'res.country' method 'read_group'."),
         OdooAccessDenied(
-            "Access denied by MCP for model 'res.country' method 'formatted_read_group'."
+            "Access denied by MCP for model 'res.country' method 'formatted_read_group_x'."
         ),
+        OdooAccessDenied("Access denied by MCP for model 'a.b' method 'formatted_read_group'."),
+        OdooAccessDenied("Access denied: Model 'res.country' is not enabled for MCP access."),
+        OdooRefused(MODULE_REFUSES),
+        OdooLoginRefused(MODULE_REFUSES),
         OdooRateLimited(),
         OdooUnreachable(),
     ],
@@ -1655,3 +1663,41 @@ async def test_the_old_method_answering_something_else_is_an_error(odoo: FakeOdo
     odoo.answers = {"formatted_read_group": OdooRefused(MISSING["17"]), "read_group": [{"x": 1}]}
     with pytest.raises(OdooUnreachable, match="expected form"):
         await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
+
+
+@pytest.mark.asyncio
+async def test_the_module_refusing_the_new_method_leads_to_the_old_one(odoo: FakeOdoo) -> None:
+    odoo.answers = {
+        "formatted_read_group": OdooAccessDenied(MODULE_REFUSES),
+        "read_group": [{"code": "CH", "__count": 1}],
+    }
+    for _ in range(2):
+        result = await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
+        assert result["groups"] == [
+            {"code": "CH", "__extra_domain": [["code", "=", "CH"]], "__count": 1}
+        ]
+    assert len(odoo.sent("formatted_read_group")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing", [OdooAccessDenied(MODULE_REFUSES), OdooRefused(MISSING["17"])], ids=["403", "17"]
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        OdooAccessDenied("Access denied by MCP for model 'res.country' method 'read_group'."),
+        OdooRefused("Odoo error: no"),
+        OdooRateLimited(),
+        OdooUnreachable(),
+    ],
+)
+async def test_the_old_method_is_remembered_only_once_it_has_worked(
+    odoo: FakeOdoo, missing: OdooError, error: OdooError
+) -> None:
+    odoo.answers = {"formatted_read_group": missing, "read_group": error}
+    for _ in range(2):
+        with pytest.raises(type(error)) as caught:
+            await reads.aggregate_records(odoo, COUNTRY, groupby=["code"])
+        assert str(caught.value) == str(error)
+    assert len(odoo.sent("formatted_read_group")) == 2
