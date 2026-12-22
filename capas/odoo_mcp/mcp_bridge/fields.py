@@ -38,6 +38,7 @@ ATTRIBUTES = (
     "required",
     "readonly",
     "relation",
+    "related",
     "selection",
     "store",
     "definition_record",
@@ -113,6 +114,10 @@ _SECRET = re.compile(
     re.IGNORECASE,
 )
 
+_ZONED_TIME = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)",
+    re.ASCII | re.IGNORECASE,
+)
 _ODOO_TIME = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?", re.ASCII)
 
 _now = time.monotonic
@@ -339,6 +344,18 @@ def odoo_time(value: dt.datetime) -> str:
     """The form Odoo itself writes, as in a group's domain."""
     utc = value.astimezone(dt.UTC) if value.tzinfo else value
     return utc.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def writable_time(value: Any) -> Any:
+    """A time with a zone, as `record_values` gives it, in the form Odoo takes.
+    Anything else stays as it is, for Odoo to judge."""
+    if not isinstance(value, str) or not _ZONED_TIME.fullmatch(value):
+        return value
+    try:
+        utc = dt.datetime.fromisoformat(value.upper()).astimezone(dt.UTC)
+    except (ValueError, OverflowError):
+        return value
+    return utc.replace(tzinfo=None).isoformat(sep=" ", timespec="seconds")
 
 
 def plain(value: Any, time_text: Callable[[dt.datetime], str] = iso_time) -> Any:

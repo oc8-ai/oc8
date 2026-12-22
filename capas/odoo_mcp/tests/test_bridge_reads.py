@@ -531,6 +531,7 @@ DEFINITION_ATTRIBUTES = [
     "required",
     "readonly",
     "relation",
+    "related",
     "selection",
     "store",
     "definition_record",

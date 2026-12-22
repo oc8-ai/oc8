@@ -46,6 +46,7 @@ from mcp_bridge.errors import (
     OdooLoginRefused,
     OdooMethodDenied,
     OdooMethodMissing,
+    OdooNotStarted,
     OdooRateLimited,
     OdooRefused,
     OdooUnreachable,
@@ -115,17 +116,26 @@ class Backend(Protocol):
     """One way to reach Odoo. The tools know nothing else about it.
 
     `call` returns what the method returned, as Python values: Odoo's `false`
-    stays `False`. It leaves the allow-list to the other side; tools ask
-    `check_access` first, which returns when the operation is allowed and
-    raises in every other case, also when it could not find out. `operations`
-    answers the same question for all four at once, without raising for a
-    "no". `user_id` is the login's own record in `res.users`. `record_url` is
-    where a person opens a record. `check_sendable` raises for values `call`
-    would refuse to send, so a series of writes can be checked beforehand.
+    stays `False`. With `start_by`, a time of `time.monotonic`, it raises
+    `OdooNotStarted` instead of sending the request any later. It leaves the
+    allow-list to the other side; tools ask `check_access` first, which
+    returns when the operation is allowed and raises in every other case, also
+    when it could not find out. `operations` answers the same question for all
+    four at once, without raising for a "no". `user_id` is the login's own
+    record in `res.users`. `record_url` is where a person opens a record.
+    `check_sendable` raises for values `call` would refuse to send, so a
+    series of writes can be checked beforehand.
     """
 
     async def call(
-        self, model: str, method: str, args: list[Any], kwargs: dict[str, Any], *, write: bool
+        self,
+        model: str,
+        method: str,
+        args: list[Any],
+        kwargs: dict[str, Any],
+        *,
+        write: bool,
+        start_by: float | None = None,
     ) -> Any: ...
 
     async def check_access(self, model: str, operation: Operation) -> None: ...
@@ -261,7 +271,14 @@ class ModuleBackend:
     # ---- what the tools use --------------------------------------------------
 
     async def call(
-        self, model: str, method: str, args: list[Any], kwargs: dict[str, Any], *, write: bool
+        self,
+        model: str,
+        method: str,
+        args: list[Any],
+        kwargs: dict[str, Any],
+        *,
+        write: bool,
+        start_by: float | None = None,
     ) -> Any:
         """Run `model.method` as the login. `write` says whether it can change
         anything; that alone decides if a dropped request may be repeated."""
@@ -271,7 +288,13 @@ class ModuleBackend:
         login = await self._logged_in()
         params = (self._config.database, login.uid, login.secret, model, method, args, kwargs)
         return await self._xmlrpc(
-            _OBJECT, "execute_kw", params, write=write, login=login, target=(model, method)
+            _OBJECT,
+            "execute_kw",
+            params,
+            write=write,
+            login=login,
+            target=(model, method),
+            start_by=start_by,
         )
 
     async def check_access(self, model: str, operation: Operation) -> None:
@@ -485,9 +508,10 @@ class ModuleBackend:
         write: bool,
         login: _Login | None = None,
         target: tuple[str, str] | None = None,
+        start_by: float | None = None,
     ) -> Any:
         content = await asyncio.to_thread(_encode, method, params)
-        async with self._slot(login):
+        async with self._slot(login, start_by):
             answer = await self._send(
                 "POST", path, headers={"Content-Type": "text/xml"}, content=content, write=write
             )
@@ -561,10 +585,20 @@ class ModuleBackend:
         raise OdooUnreachable(f"Odoo answered with an error (HTTP {status}).")
 
     @asynccontextmanager
-    async def _slot(self, login: _Login | None = None) -> AsyncIterator[None]:
+    async def _slot(
+        self, login: _Login | None = None, start_by: float | None = None
+    ) -> AsyncIterator[None]:
         """Held for one request until its answer is evaluated, so a refused
         `login` is known before the next one starts and is not sent again."""
-        async with self._slots:
+        try:
+            async with asyncio.timeout(None if start_by is None else start_by - _now()):
+                await self._slots.acquire()
+        except TimeoutError:
+            raise OdooNotStarted from None
+        try:
+            # A free slot is taken without waiting, so also when time is up.
+            if start_by is not None and _now() > start_by:
+                raise OdooNotStarted
             if (
                 login is not None
                 and login is not self._login
@@ -572,6 +606,8 @@ class ModuleBackend:
             ):
                 raise OdooLoginRefused(self._login_refusal)
             yield
+        finally:
+            self._slots.release()
 
     async def _send(
         self,

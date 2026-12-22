@@ -83,13 +83,24 @@ class OdooUnreachable(OdooError):
     default_message = "Odoo is not reachable."
 
 
+class OdooNotStarted(OdooUnreachable):
+    """A write was held back, because it could no longer end in time."""
+
+    default_message = (
+        "Nothing was changed: Odoo was too slow or too busy before the change could be sent, so "
+        "it was not started. Try again later, or with fewer records at once."
+    )
+
+
 class OdooRateLimited(OdooError):
     """Odoo, or a proxy in front of it, asks for fewer requests. The words
     "rate limit" are what oc8 recognises to send fewer calls at once."""
 
     def __init__(self, retry_after: float | None = None) -> None:
         wait = f" Retry after {retry_after:g} s." if retry_after is not None else ""
-        super().__init__(f"Odoo's rate limit is reached (HTTP 429); nothing was done.{wait}")
+        super().__init__(
+            f"Odoo's rate limit is reached (HTTP 429); this request was not carried out.{wait}"
+        )
         self.retry_after = retry_after
 
 
