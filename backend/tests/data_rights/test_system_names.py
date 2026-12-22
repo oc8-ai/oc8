@@ -1,0 +1,453 @@
+"""A release belongs to the system it was given for: its name passes to no
+other system, and it goes when the system does."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+from httpx import AsyncClient, Response
+from sqlalchemy import delete, select
+
+from oc8 import models as m
+from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.copilot.capabilities import InvalidOperation, apply_operation
+from oc8.data_rights.releases import set_department_areas
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import api, headers, install
+from tests.data_rights.rights import World, custom
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas")]
+
+BILLING = "billing"
+ODOO = "odoo"
+
+
+@pytest.fixture
+def world(app_session: AppSessionFactory) -> World:
+    return World(app_session)
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    async with api() as c:
+        yield c
+
+
+def _admin(world: World) -> dict[str, str]:
+    return headers(world.tenant, "boss", "org_admin")
+
+
+async def _released(world: World, name: str, kind: str = "department") -> None:
+    team = await world.team()
+    if kind == "department":
+        await world.release(team, name, {"all"})
+    elif kind == "agent":
+        await world.release_agent(await world.agent(team), name, {"all"}, team)
+    else:
+        await world.release_agent(await world.agent(team), name, {"all"}, None)
+
+
+async def _names(world: World) -> set[str]:
+    """The systems anything is released of."""
+    async with world.app_session(world.tenant) as db:
+        return {
+            *await db.scalars(select(m.DataAreaRelease.tool_key)),
+            *await db.scalars(select(m.AgentDataRelease.tool_key)),
+        }
+
+
+async def _connections(world: World) -> list[str]:
+    async with world.app_session(world.tenant) as db:
+        return sorted(await db.scalars(select(m.McpConnection.name)))
+
+
+async def _audit(world: World) -> list[m.AuditEvent]:
+    async with world.app_session(world.tenant) as db:
+        return list(
+            await db.scalars(
+                select(m.AuditEvent)
+                .where(m.AuditEvent.category == "data_rights")
+                .order_by(m.AuditEvent.seq)
+            )
+        )
+
+
+async def _create(c: AsyncClient, world: World, name: str) -> Response:
+    body = {"name": name, "transport": "http", "serverUrl": "https://other.example"}
+    return await c.post("/api/v1/mcp/connections", json=body, headers=_admin(world))
+
+
+async def _patch(c: AsyncClient, world: World, conn: m.McpConnection, **body: Any) -> Response:
+    return await c.patch(f"/api/v1/mcp/connections/{conn.id}", json=body, headers=_admin(world))
+
+
+async def _delete(c: AsyncClient, world: World, conn_id: uuid.UUID) -> None:
+    r = await c.delete(f"/api/v1/mcp/connections/{conn_id}", headers=_admin(world))
+    assert r.status_code == 204, r.text
+
+
+def _taken(r: Response) -> None:
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == f"the name '{BILLING}' is taken by a system with data releases"
+
+
+# --------------------------------------------------------------------- by hand
+
+
+@pytest.mark.parametrize("kind", ["department", "agent", "conversation"])
+async def test_a_released_name_is_taken(world: World, client: AsyncClient, kind: str) -> None:
+    await world.system(custom(world.tenant))
+    other = await world.system(custom(world.tenant, "other"))
+    await _released(world, BILLING, kind)
+    _taken(await _create(client, world, BILLING))
+    _taken(await _patch(client, world, other, name=BILLING))
+    assert await _connections(world) == [BILLING, "other"]
+    assert await _names(world) == {BILLING}
+
+
+async def test_a_name_without_releases_here_is_free(world: World, client: AsyncClient) -> None:
+    foreign = World(world.app_session)
+    await _released(foreign, BILLING)
+    await _released(world, "crm")
+    assert (await _create(client, world, BILLING)).status_code == 201
+    assert (await _create(client, world, BILLING)).status_code == 201
+    assert await _names(foreign) == {BILLING}
+
+
+async def test_saving_without_a_new_name_is_never_refused(
+    world: World, client: AsyncClient
+) -> None:
+    conn = await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    r = await _patch(client, world, conn, name=BILLING, args=["-v"])
+    assert r.status_code == 200, r.text
+    r = await _patch(client, world, conn, args=["-q"])
+    assert r.status_code == 200, r.text
+    assert await _names(world) == {BILLING}
+
+
+# ------------------------------------------------------------------- withdrawn
+
+
+@pytest.mark.parametrize("how", ["rename", "delete"])
+async def test_the_releases_go_with_the_last_connection(
+    world: World, client: AsyncClient, how: str
+) -> None:
+    """Audited as the withdrawals they are; the name is free afterwards."""
+    team, other = await world.team(), await world.team("Other")
+    boss = await world.person("boss")
+    agent = await world.agent(team)
+    conns = [await world.system(custom(world.tenant)) for _ in range(2)]
+    await world.release(team, BILLING, {"all"})
+    await world.release(team, "crm", {"all"})
+    await world.release_agent(agent, BILLING, {"all"}, other)
+    await world.release_agent(agent, BILLING, {"all"}, None)
+
+    async def leave(conn: m.McpConnection) -> None:
+        if how == "delete":
+            await _delete(client, world, conn.id)
+        else:
+            r = await _patch(client, world, conn, name="new")
+            assert r.status_code == 200, r.text
+
+    await leave(conns[0])
+    assert await _names(world) == {BILLING, "crm"}
+    assert await _audit(world) == []
+    await leave(conns[1])
+    assert await _names(world) == {"crm"}
+    events = {event.action: event for event in await _audit(world)}
+    assert len(events) == 2
+    assert events["data_rights.department_changed"].resource == {
+        "department_id": str(team),
+        "tool_key": BILLING,
+        "before": ["all"],
+        "after": [],
+    }
+    assert events["data_rights.agent_changed"].resource == {
+        "agent_id": str(agent.id),
+        "tool_key": BILLING,
+        "before": {"areas": ["all"], "department_ids": [str(other)], "conversations": True},
+        "after": {"areas": [], "department_ids": [], "conversations": False},
+    }
+    for event in events.values():
+        assert event.actor_id == boss
+        assert (event.responsible_type, event.responsible_id) == ("operator", "boss")
+    assert (await _create(client, world, BILLING)).status_code == 201
+
+
+async def test_a_retired_row_is_no_connection_left(world: World, client: AsyncClient) -> None:
+    conn = await world.system(custom(world.tenant))
+    retired = custom(world.tenant)
+    retired.config = {RETIRED_KEY: str(conn.id)}
+    await world.system(retired)
+    await _released(world, BILLING)
+    await _delete(client, world, conn.id)
+    assert await _names(world) == set()
+
+
+async def test_a_refused_rename_withdraws_nothing(world: World, client: AsyncClient) -> None:
+    conn = await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    r = await _patch(client, world, conn, name="new", departmentId=str(uuid.uuid4()))
+    assert r.status_code == 404, r.text
+    assert await _names(world) == {BILLING}
+
+
+# ----------------------------------------------------------------------- capas
+
+
+def _manifest(capa: str, *, connection: str = BILLING, version: str = "1.0.0") -> dict[str, Any]:
+    return {
+        "name": capa,
+        "version": version,
+        "type": "tool_pack",
+        "summary": "Numbers.",
+        "tool_pack": {
+            "connections": [
+                {
+                    "key": "default",
+                    "name": connection,
+                    "server_url": f"https://{capa}.example",
+                    "transport": "http",
+                    "config": {},
+                }
+            ]
+        },
+        "setup": {
+            "title": capa,
+            "fields": [],
+            "mcp": {"connection_key": "default", "name": connection},
+        },
+    }
+
+
+async def _install(
+    c: AsyncClient, world: World, manifest: dict[str, Any], origin: str = "custom"
+) -> Response:
+    body = {"manifest": manifest, "origin": origin, "trustLevel": "community"}
+    return await c.post("/api/v1/capas", json=body, headers=_admin(world))
+
+
+async def _post(c: AsyncClient, world: World, capa_id: str, step: str) -> Response:
+    body = {"enable": {"grantedPermissions": []}, "disable": {}, "setup": {"values": {}}}[step]
+    return await c.post(f"/api/v1/capas/{capa_id}/{step}", json=body, headers=_admin(world))
+
+
+async def _added(c: AsyncClient, world: World, manifest: dict[str, Any]) -> str:
+    r = await _install(c, world, manifest)
+    assert r.status_code == 201, r.text
+    capa_id = str(r.json()["pluginId"])
+    r = await _post(c, world, capa_id, "enable")
+    assert r.status_code == 200, r.text
+    return capa_id
+
+
+async def _row(world: World, name: str) -> m.McpConnection:
+    async with world.app_session(world.tenant) as db:
+        return (await db.scalars(select(m.McpConnection).where(m.McpConnection.name == name))).one()
+
+
+async def test_a_capas_life_changes_no_release(world: World, client: AsyncClient) -> None:
+    capa_id = await _added(client, world, _manifest("ledger"))
+    await _released(world, BILLING)
+    for step in ("enable", "setup", "disable", "enable"):
+        r = await _post(client, world, capa_id, step)
+        assert r.status_code == 200, (step, r.text)
+        assert await _names(world) == {BILLING}, step
+    r = await _install(client, world, _manifest("ledger", version="1.1.0"))
+    assert r.status_code == 201, r.text
+    assert (await _post(client, world, capa_id, "enable")).status_code == 200
+    assert await _names(world) == {BILLING}
+    assert await _audit(world) == []
+
+
+async def test_a_lazy_row_may_go_while_its_capa_is_enabled(
+    world: World, client: AsyncClient
+) -> None:
+    capa_id = await install(client, _admin(world), "odoo_mcp")
+    await _released(world, ODOO)
+    await _delete(client, world, (await _row(world, ODOO)).id)
+    assert await _names(world) == {ODOO}
+    # Enabling makes the row again: still the same system.
+    assert (await _post(client, world, capa_id, "disable")).status_code == 200
+    async with world.app_session(world.tenant) as db:
+        permissions = await db.scalar(select(m.CapaVersion.permissions))
+    r = await client.post(
+        f"/api/v1/capas/{capa_id}/enable",
+        json={"grantedPermissions": permissions},
+        headers=_admin(world),
+    )
+    assert r.status_code == 200, r.text
+    assert await _names(world) == {ODOO}
+    assert await _connections(world) == [ODOO]
+
+
+async def test_a_disabled_capas_last_row_takes_the_releases(
+    world: World, client: AsyncClient
+) -> None:
+    capa_id = await install(client, _admin(world), "odoo_mcp")
+    await _released(world, ODOO)
+    assert (await _post(client, world, capa_id, "disable")).status_code == 200
+    assert await _names(world) == {ODOO}
+    await _delete(client, world, (await _row(world, ODOO)).id)
+    assert await _names(world) == set()
+
+
+async def test_an_enabled_capa_keeps_no_release_of_another_system(
+    world: World, client: AsyncClient
+) -> None:
+    """A server added by hand under the name of a capa's tool was the system."""
+    by_hand = await world.system(custom(world.tenant, ODOO))
+    await install(client, _admin(world), "odoo_mcp")
+    assert await _connections(world) == [ODOO]
+    await _released(world, ODOO)
+    await _delete(client, world, by_hand.id)
+    assert await _names(world) == set()
+
+
+async def test_a_row_two_enabled_capas_could_make_keeps_no_release(
+    world: World, client: AsyncClient
+) -> None:
+    await install(client, _admin(world), "odoo_mcp")
+    await _added(client, world, _manifest("twin", connection=ODOO))
+    await _released(world, ODOO)
+    await _delete(client, world, (await _row(world, ODOO)).id)
+    assert await _names(world) == set()
+
+
+@pytest.mark.parametrize("origin", ["custom", "local"])
+async def test_a_new_capa_cannot_take_a_released_name(
+    world: World, client: AsyncClient, origin: str
+) -> None:
+    await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    _taken(await _install(client, world, _manifest("ledger"), origin))
+    # Nor by the name its setup gives the connection.
+    manifest = _manifest("ledger", connection="ledger")
+    manifest["setup"]["mcp"]["name"] = BILLING
+    _taken(await _install(client, world, manifest, origin))
+
+
+async def test_a_capas_update_cannot_take_a_released_name(
+    world: World, client: AsyncClient
+) -> None:
+    await _added(client, world, _manifest("ledger", connection="ledger"))
+    await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    _taken(await _install(client, world, _manifest("ledger", version="1.1.0")))
+
+
+async def test_enabling_cannot_take_a_name_released_since_the_install(
+    world: World, client: AsyncClient
+) -> None:
+    installed = await _install(client, world, _manifest("ledger"))
+    await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    capa_id = str(installed.json()["pluginId"])
+    _taken(await _post(client, world, capa_id, "enable"))
+    async with world.app_session(world.tenant) as db:
+        assert "enabled" not in set(await db.scalars(select(m.CapaInstallation.status)))
+
+
+@pytest.mark.parametrize("operation", ["capa.install", "plugin.enable"])
+async def test_an_oscar_proposal_is_refused_the_same_way(
+    world: World, client: AsyncClient, operation: str
+) -> None:
+    data: dict[str, Any] = {"type": operation}
+    if operation == "capa.install":
+        data |= {"diskPluginId": "odoo_mcp"}
+        name = ODOO
+    else:
+        installed = await _install(client, world, _manifest("ledger"))
+        data |= {"pluginId": installed.json()["pluginId"], "grantedPermissions": []}
+        name = BILLING
+    await world.system(custom(world.tenant, name))
+    await _released(world, name)
+    async with world.app_session(world.tenant) as db:
+        with pytest.raises(InvalidOperation) as refused:
+            await apply_operation(db, tenant_id=world.tenant, data=data, actor_member_id=None)
+        assert refused.value.reason == "system_name_taken"
+        await db.rollback()
+
+
+async def test_a_name_kept_for_one_capa_is_not_anothers(world: World, client: AsyncClient) -> None:
+    """Both were installed while the name was free; the row of the first is
+    gone, so nothing but its manifest says whose the release is."""
+    second = await _install(client, world, _manifest("second"))
+    await _added(client, world, _manifest("ledger"))
+    await _released(world, BILLING)
+    async with world.app_session(world.tenant) as db:
+        await db.execute(delete(m.McpConnection))
+    _taken(await _post(client, world, str(second.json()["pluginId"]), "enable"))
+
+
+async def test_a_setup_gives_a_renamed_row_no_released_name(
+    world: World, client: AsyncClient
+) -> None:
+    capa_id = await _added(client, world, _manifest("ledger"))
+    row = await _row(world, BILLING)
+    assert (await _patch(client, world, row, name="mine")).status_code == 200
+    await world.system(custom(world.tenant))
+    await _released(world, BILLING)
+    _taken(await _post(client, world, capa_id, "setup"))
+    assert await _connections(world) == [BILLING, "mine"]
+
+
+async def test_a_setup_that_renames_the_last_row_withdraws(
+    world: World, client: AsyncClient
+) -> None:
+    capa_id = await _added(client, world, _manifest("ledger"))
+    row = await _row(world, BILLING)
+    assert (await _patch(client, world, row, name="mine")).status_code == 200
+    await _released(world, "mine")
+    r = await _post(client, world, capa_id, "setup")
+    assert r.status_code == 200, r.text
+    assert await _connections(world) == [BILLING]
+    assert await _names(world) == set()
+
+
+# ------------------------------------------------------------------------ race
+
+
+@pytest.mark.parametrize("how", ["rename", "delete"])
+async def test_a_release_saved_meanwhile_does_not_outlive_its_system(
+    world: World, client: AsyncClient, how: str
+) -> None:
+    """The save holds the system's name until it commits: the rename waits,
+    and withdraws what was saved."""
+    team = await world.team()
+    boss = await world.actor(await world.person("boss", team))
+    conn = await world.system(custom(world.tenant))
+    async with world.app_session(world.tenant) as db:
+        await set_department_areas(
+            db, actor=boss, department_id=team, tool_key=BILLING, areas={"all"}
+        )
+        leaving = asyncio.create_task(
+            _patch(client, world, conn, name="new")
+            if how == "rename"
+            else client.delete(f"/api/v1/mcp/connections/{conn.id}", headers=_admin(world))
+        )
+        _done, waiting = await asyncio.wait({leaving}, timeout=1)
+        assert waiting
+    assert (await leaving).status_code in (200, 204)
+    assert await _names(world) == set()
+
+
+async def test_a_name_is_not_given_away_while_it_is_released(
+    world: World, client: AsyncClient
+) -> None:
+    team = await world.team()
+    boss = await world.actor(await world.person("boss", team))
+    await world.system(custom(world.tenant))
+    async with world.app_session(world.tenant) as db:
+        await set_department_areas(
+            db, actor=boss, department_id=team, tool_key=BILLING, areas={"all"}
+        )
+        creating = asyncio.create_task(_create(client, world, BILLING))
+        _done, waiting = await asyncio.wait({creating}, timeout=1)
+        assert waiting
+    _taken(await creating)

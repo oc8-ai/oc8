@@ -36,6 +36,7 @@ from oc8.capas.manifest import (
 )
 from oc8.capas.registry import enabled_capability_registry
 from oc8.constants import CORE_VERSION
+from oc8.data_rights.systems import claim_capa_names
 from oc8.departments.frames import fit_narrowing_to_frame, typed_frame
 from oc8.departments.personal import (
     PersonalFrameViolation,
@@ -322,6 +323,9 @@ async def install_plugin(
     ).scalar_one_or_none()
     if plugin is not None and (origin == "custom") != (plugin.origin == "custom"):
         raise PluginError(f"{manifest.name!r} is already installed from elsewhere")
+    await claim_capa_names(
+        db, tenant_id=tenant_id, capa=manifest.name, manifest=manifest.model_dump(mode="json")
+    )
     if plugin is None:
         plugin = Capa(
             tenant_id=tenant_id,

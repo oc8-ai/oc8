@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -23,12 +23,23 @@ from oc8.departments.repo import live_department, member_departments
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 
 if TYPE_CHECKING:
+    from oc8.auth import Principal
     from oc8.authz.scope import HumanActor
 
 #: On an agent release: everything the agent can reach in the system, calls
 #: nobody can place included. On a department's it is only the one area of a
 #: system without a mapping, never a wildcard.
 ALL_AREAS = "all"
+
+
+async def lock_systems(db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]) -> None:
+    """Hold these system names until the transaction ends: a release is saved
+    for a name, or the name changes hands (`data_rights.systems`), one after
+    the other. Always taken before the rows of a department, an agent or a
+    connection, and in one order."""
+    for name in sorted(names):
+        key = f"data-rights-system:{tenant_id}:{name}"
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 
 
 async def set_department_areas(
@@ -43,6 +54,7 @@ async def set_department_areas(
     of their own; empty withdraws it. Raises `ValueError` for a department or
     system that is not the organisation's, and for an undeclared area."""
     tenant_id = actor.principal.tenant_id
+    await lock_systems(db, tenant_id, {tool_key})
     # Locked: of two saves at once the second replaces the first one's set.
     await _team_department(db, tenant_id, department_id, lock=True)
     mine = (
@@ -64,9 +76,10 @@ async def set_department_areas(
                 released_by=actor.member.id,
             )
         )
-    await _audit(
+    await audit_change(
         db,
-        actor,
+        actor.principal,
+        actor.member.id,
         "data_rights.department_changed",
         {
             "department_id": str(department_id),
@@ -93,6 +106,7 @@ async def set_agent_release(
     `ALL_AREAS` is taken for every system. Raises `ValueError` as
     `set_department_areas`, and for areas without an audience."""
     tenant_id = actor.principal.tenant_id
+    await lock_systems(db, tenant_id, {tool_key})
     agent = await db.scalar(
         select(m.Agent.id)
         .where(m.Agent.id == agent_id, m.Agent.tenant_id == tenant_id, m.Agent.deleted_at.is_(None))
@@ -133,15 +147,16 @@ async def set_agent_release(
                 released_by=actor.member.id,
             )
         )
-    await _audit(
+    await audit_change(
         db,
-        actor,
+        actor.principal,
+        actor.member.id,
         "data_rights.agent_changed",
         {
             "agent_id": str(agent_id),
             "tool_key": tool_key,
-            "before": _agent_set(before),
-            "after": _agent_set(after),
+            "before": agent_set(before),
+            "after": agent_set(after),
         },
     )
 
@@ -263,7 +278,7 @@ def _refuse_undeclared(tool_key: str, areas: set[str], known: frozenset[str]) ->
         raise ValueError(f"{tool_key} does not declare {', '.join(sorted(unknown))}")
 
 
-def _agent_set(rows: set[tuple[str, uuid.UUID | None]]) -> dict[str, Any]:
+def agent_set(rows: set[tuple[str, uuid.UUID | None]]) -> dict[str, Any]:
     return {
         "areas": sorted({area for area, _ in rows}),
         "department_ids": sorted({str(d) for _, d in rows if d is not None}),
@@ -271,16 +286,20 @@ def _agent_set(rows: set[tuple[str, uuid.UUID | None]]) -> dict[str, Any]:
     }
 
 
-async def _audit(
-    db: AsyncSession, actor: HumanActor, action: str, resource: dict[str, Any]
+async def audit_change(
+    db: AsyncSession,
+    principal: Principal,
+    member_id: uuid.UUID | None,
+    action: str,
+    resource: dict[str, Any],
 ) -> None:
     await append_event(
         db,
-        tenant_id=actor.principal.tenant_id,
+        tenant_id=principal.tenant_id,
         actor_type="operator",
-        actor_id=actor.member.id,
+        actor_id=member_id,
         category="data_rights",
         action=action,
         resource=resource,
-        principal=actor.principal,
+        principal=principal,
     )

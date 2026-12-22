@@ -19,11 +19,12 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.capas.claude_hooks import register_claude_hooks_for_capa, unregister_claude_hooks_for_capa
 from oc8.capas.discovery import find_plugin, on_disk_deferred_permissions
 from oc8.capas.manifest import DEFERRABLE_PERMISSIONS
 from oc8.capas.materialise import materialise_plugin_data
 from oc8.capas.service import PluginError
-from oc8.capas.claude_hooks import register_claude_hooks_for_capa, unregister_claude_hooks_for_capa
+from oc8.data_rights.systems import claim_capa_names
 from oc8.hooks.executor import InProcessExecutor, SandboxedExecutor
 from oc8.hooks.registry import HookRegistry, get_hook_registry
 from oc8.hooks.types import HookHandler
@@ -246,6 +247,8 @@ async def enable_plugin(
             f"plugin {capa_id} installation is quarantined by the circuit "
             "breaker and cannot be silently re-enabled"
         )
+    # Again after installing: a release may have been given since.
+    await claim_capa_names(db, tenant_id=tenant_id, capa=plugin.name, manifest=version.manifest)
     if inst.status == "enabled":
         # Re-enable of an already-enabled installation (e.g. re-consent
         # after a permission change): tear down the prior registration

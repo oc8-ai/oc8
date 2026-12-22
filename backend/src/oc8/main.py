@@ -20,6 +20,7 @@ from oc8.credentials.service import (
     IncompleteCredential,
     UrlWithoutScheme,
 )
+from oc8.data_rights.systems import SystemNameTaken
 from oc8.db.engine import dispose_engine
 from oc8.edition import EditionExtension
 from oc8.edition.runtime import (
@@ -194,6 +195,12 @@ def create_app(
             status_code=409,
             content={"detail": {"code": "credential_routing_duplicate", "field": exc.field}},
         )
+
+    @app.exception_handler(SystemNameTaken)
+    async def system_name_taken(request: Request, exc: SystemNameTaken) -> JSONResponse:
+        """A connection given the name of a system with data releases: the same
+        409 from every route that names one, by hand or through a capa."""
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @app.exception_handler(UrlWithoutScheme)
     async def credential_url_scheme(request: Request, exc: UrlWithoutScheme) -> JSONResponse:

@@ -42,6 +42,8 @@ from oc8.credentials.service import (
     missing_required,
     test_credential,
 )
+from oc8.data_rights.releases import lock_systems
+from oc8.data_rights.systems import claim_name, withdraw_unless_named
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
 from oc8.realtime.emit import publish_mcp_test_log
 from oc8.schemas.dto import (
@@ -388,6 +390,7 @@ async def create_connection(
     # input, and that input is the address with the password in it.
     if body.transport == "manual_http" and base_url_has_login(body.server_url):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, LOGIN_IN_BASE_URL)
+    await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
     conn = m.McpConnection(
         id=uuid.uuid4(),
         tenant_id=principal.tenant_id,
@@ -423,7 +426,12 @@ async def update_connection(
     conn = await db.get(m.McpConnection, conn_id)
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
-    if body.name is not None:
+    old_name = conn.name
+    renamed = body.name is not None and body.name != old_name
+    if body.name is not None and renamed:
+        await lock_systems(db, principal.tenant_id, {old_name, body.name})
+        await _reread_locked(db, conn, name=old_name)
+        await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
         conn.name = body.name
     if body.department_id is not None:
         # The foreign key alone would accept another organisation's department
@@ -458,7 +466,26 @@ async def update_connection(
     # app.tenant_id = '' and failed the uuid cast -- a 500 for a change that had
     # already been written. `tenant_session` commits when the request ends.
     await db.flush()
+    if renamed:
+        await withdraw_unless_named(db, principal=principal, name=old_name)
     return _to_dto(conn)
+
+
+async def _reread_locked(db: DbSession, conn: m.McpConnection, *, name: str) -> None:
+    """The connection as stored now, its row locked: `name` was read before
+    the name's lock was held, and another edit may have come first."""
+    stored = await db.scalar(
+        select(m.McpConnection)
+        .where(m.McpConnection.id == conn.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if stored is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
+    if stored.name != name:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "this connection changed meanwhile; load it again"
+        )
 
 
 @router.delete(
@@ -478,11 +505,17 @@ async def delete_connection(
     references a connection by NAME, not by this row's id (capas/export.py's
     own docstring confirms the convention), so nothing holds a foreign key to
     it -- at worst a stale name reference resolves to "no connection", the
-    same already-handled case as a name that was never configured."""
+    same already-handled case as a name that was never configured. Data
+    releases, which name it too, go with the last connection of the name."""
     conn = await db.get(m.McpConnection, conn_id)
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
+    name = conn.name
+    await lock_systems(db, principal.tenant_id, {name})
+    await _reread_locked(db, conn, name=name)
     await db.delete(conn)
+    await db.flush()
+    await withdraw_unless_named(db, principal=principal, name=name, deleted=conn)
     await db.commit()
     # Its pooled sessions hold its secrets: closed now, not at their idle
     # timeout. After the commit, so a call in between cannot reopen one.
