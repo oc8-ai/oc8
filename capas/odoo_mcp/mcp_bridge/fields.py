@@ -1,0 +1,347 @@
+"""What a model's fields are, which of them to read, and their values as JSON.
+
+Everything here is about fields the caller may see: Odoo leaves the others out
+of `fields_get`, so a hidden field looks like one that does not exist.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import re
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+from weakref import WeakKeyDictionary
+
+from mcp_bridge.errors import OdooRefused, OdooUnreachable
+from mcp_bridge.module_backend import Backend
+
+#: One model's fields as `fields_get` describes them. Shared: do not change it.
+Definitions = Mapping[str, dict[str, Any]]
+
+ALL_FIELDS = "__all__"
+MAX_DEFAULT_FIELDS = 15
+DEFINITION_SECONDS = 300.0
+MAX_CACHED_MODELS = 64
+
+#: What `definitions` asks Odoo for.
+ATTRIBUTES = (
+    "type",
+    "string",
+    "required",
+    "readonly",
+    "relation",
+    "selection",
+    "store",
+    "definition_record",
+    "definition_record_field",
+)
+TO_MANY = frozenset({"one2many", "many2many"})
+RELATIONAL = TO_MANY | {"many2one"}
+#: Who changed a record when: on every model, and rarely what is asked for.
+BOOKKEEPING = frozenset({"create_uid", "create_date", "write_uid", "write_date"})
+
+_VALUE_TYPES = frozenset(
+    {
+        "char",
+        "integer",
+        "float",
+        "monetary",
+        "boolean",
+        "date",
+        "datetime",
+        "selection",
+        "many2one",
+    }
+)
+#: Fields that tell most about a record, best first.
+_COMMON = (
+    "name",
+    "active",
+    "state",
+    "stage_id",
+    "ref",
+    "code",
+    "default_code",
+    "email",
+    "phone",
+    "partner_id",
+    "date",
+    "date_order",
+    "invoice_date",
+    "invoice_date_due",
+    "date_deadline",
+    "amount_total",
+    "amount_residual",
+    "expected_revenue",
+    "list_price",
+    "currency_id",
+    "priority",
+    "parent_id",
+    "child_ids",
+    "category_id",
+    "tag_ids",
+    "user_id",
+    "user_ids",
+    "team_id",
+    "project_id",
+    "product_id",
+    "city",
+    "country_id",
+    "company_id",
+)
+_RANK = {name: rank for rank, name in enumerate(_COMMON)}
+
+#: Types that can hold a secret. "Has a password" as a yes/no is none, and a
+#: link to a record shows its name only.
+_SECRET_TYPES = frozenset({"char", "text", "html", "json", "binary"})
+#: Matched against the technical name and the label: a field made in Studio is
+#: called x_studio_char_1 and only its label says "Password".
+_SECRET = re.compile(
+    r"passw|passphrase|passcode|kennwort|token(?![ _]type)|credential|secret(?!ar)|signup_url"
+    r"|(?<![^\W_])(?:pass|pwd|pin|otp|totp|cvv|cvc)(?![^\W_])"
+    r"|(?<![^\W_])(?:api|private|access|auth|client|encryption|signing)[ _-]?key",
+    re.IGNORECASE,
+)
+
+_ODOO_TIME = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?", re.ASCII)
+
+_now = time.monotonic
+
+# ---- field metadata ----------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Cached:
+    expires: float
+    fields: Definitions
+
+
+#: Per backend, because what `fields_get` lists depends on the login's rights.
+_cache: WeakKeyDictionary[Backend, OrderedDict[str, _Cached]] = WeakKeyDictionary()
+
+
+async def definitions(backend: Backend, model: str) -> Definitions:
+    """The fields of `model`. Check access to the model first."""
+    return await _remembered(backend, model, lambda: _fetch_definitions(backend, model))
+
+
+async def readable_fields(backend: Backend, model: str) -> Definitions:
+    """`definitions` for a model that is only read, access check included."""
+    await backend.check_access(model, "read")
+    return await definitions(backend, model)
+
+
+async def _fetch_definitions(backend: Backend, model: str) -> Definitions:
+    fields = await backend.call(
+        model, "fields_get", [], {"attributes": list(ATTRIBUTES)}, write=False
+    )
+    return as_definitions(fields)
+
+
+def as_definitions(answer: Any) -> Definitions:
+    if not isinstance(answer, dict) or not all(isinstance(d, dict) for d in answer.values()):
+        raise unexpected_answer()
+    return answer
+
+
+async def property_definitions(backend: Backend, model: str, field: str) -> Definitions:
+    """The properties of the `properties` field `field`, by technical name.
+
+    `fields_get` does not list them: each record they belong to (the project of
+    a task) defines its own. Reading them there needs access to that model.
+    """
+    key = f"{model}.{field}"
+    return await _remembered(
+        backend, key, lambda: _fetch_property_definitions(backend, model, field)
+    )
+
+
+#: How many records are searched for property definitions.
+_MAX_DEFINING_RECORDS = 500
+
+
+async def _fetch_property_definitions(backend: Backend, model: str, field: str) -> Definitions:
+    fields = await definitions(backend, model)
+    link = fields.get(str(fields[field].get("definition_record")), {})
+    owner, source = link.get("relation"), fields[field].get("definition_record_field")
+    if not isinstance(owner, str) or not isinstance(source, str):
+        return {}
+    await backend.check_access(owner, "read")
+    archived_too = {"context": {"active_test": False}}
+    ids = await backend.call(
+        owner,
+        "search",
+        [[[source, "!=", False]]],
+        {"limit": _MAX_DEFINING_RECORDS, **archived_too},
+        write=False,
+    )
+    rows = await backend.call(owner, "read", [ids, [source]], {}, write=False) if ids else []
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        for item in row.get(source) or []:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                relation = item.get("comodel")
+                known = found.setdefault(item["name"], {"type": item.get("type"), "relations": []})
+                if relation and relation not in known["relations"]:
+                    known["relations"].append(relation)
+    return found
+
+
+async def _remembered(backend: Backend, key: str, fetch: Callable[[], Any]) -> Definitions:
+    cache = _cache.setdefault(backend, OrderedDict())
+    cached = cache.get(key)
+    if cached is None or cached.expires <= _now():
+        asked = _now()
+        cached = _Cached(asked + DEFINITION_SECONDS, await fetch())
+        cache[key] = cached
+    cache.move_to_end(key)
+    while len(cache) > MAX_CACHED_MODELS:
+        cache.popitem(last=False)
+    return cached.fields
+
+
+# ---- which fields to read ----------------------------------------------------
+
+
+def is_password_like(name: str, definition: Mapping[str, Any]) -> bool:
+    """Whether the field looks like it holds a password, key or token."""
+    if definition.get("type") not in _SECRET_TYPES:
+        return False
+    return bool(_SECRET.search(name) or _SECRET.search(str(definition.get("string") or "")))
+
+
+def default_fields(defs: Definitions) -> list[str]:
+    """What to read when nobody said which fields: at most 15.
+
+    First `id` and `display_name`, then what the model requires, then the
+    fields in `_COMMON`, then other stored fields with a simple value. Never a
+    file, HTML or something password-like.
+    """
+
+    def usable(name: str) -> bool:
+        kind = defs[name].get("type")
+        return kind not in ("binary", "html") and not is_password_like(name, defs[name])
+
+    def by_rank(names: Iterable[str]) -> list[str]:
+        return sorted(names, key=lambda name: (_RANK.get(name, len(_RANK)), name))
+
+    candidates = [name for name in defs if usable(name)]
+    chosen: list[str] = [name for name in ("id", "display_name") if name in candidates]
+    chosen += by_rank(name for name in candidates if defs[name].get("required"))
+    chosen += by_rank(name for name in candidates if name in _RANK)
+    chosen += sorted(
+        name
+        for name in candidates
+        if defs[name].get("store")
+        and defs[name].get("type") in _VALUE_TYPES
+        and name not in BOOKKEEPING
+    )
+    return list(dict.fromkeys(chosen))[:MAX_DEFAULT_FIELDS]
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """The fields one read asks for; `id` is always among them, first."""
+
+    names: list[str]
+    method: str  # "smart_defaults", "all" or "explicit"
+    withheld: list[str]
+
+    @property
+    def withheld_note(self) -> str | None:
+        if not self.withheld:
+            return None
+        return (
+            f"Credential-like field(s) withheld: {', '.join(self.withheld)} — request explicitly "
+            "by name to include (use the 'fields' parameter)."
+        )
+
+
+def select_fields(model: str, defs: Definitions, requested: list[str] | None) -> Selection:
+    """None and an empty list mean the default, `__all__` every field."""
+    named = [name for name in requested or [] if name != ALL_FIELDS]
+    require_fields(model, defs, named)
+    secret = sorted(n for n in defs if is_password_like(n, defs[n]) and n not in named)
+    if not requested:
+        names, method = default_fields(defs), "smart_defaults"
+    elif ALL_FIELDS in requested:
+        hidden = set(secret)
+        names, method = [name for name in defs if name not in hidden], "all"
+    else:
+        names, method, secret = named, "explicit", []
+    return Selection(list(dict.fromkeys(["id", *names])), method, secret)
+
+
+def require_fields(model: str, defs: Definitions, names: Iterable[str]) -> None:
+    """Raise for names that are not fields of `model`."""
+    unknown = [name for name in dict.fromkeys(names) if name not in defs]
+    if unknown:
+        one = len(unknown) == 1
+        raise OdooRefused(
+            f"Invalid field{'' if one else 's'} {', '.join(map(repr, unknown))} on {model}: "
+            f"{'it does' if one else 'they do'} not exist, or this user cannot see "
+            f"{'it' if one else 'them'}"
+        )
+
+
+# ---- values ------------------------------------------------------------------
+
+
+def binary_uri(model: str, record_id: int, field: str) -> str:
+    return f"odoo://{model}/record/{record_id}/{field}"
+
+
+def record_values(
+    model: str, row: Mapping[str, Any], names: Collection[str], defs: Definitions
+) -> dict[str, Any]:
+    """One row of `read` as it goes to the agent: `id` and `names`, no more.
+
+    A file is replaced by the address it can be read at, a time gets its zone;
+    everything else stays as Odoo sent it, `false` for an empty value included.
+    """
+    values: dict[str, Any] = {"id": row["id"]}
+    for name in names:
+        if name in row:
+            value, kind = row[name], defs[name].get("type")
+            if kind == "binary":
+                values[name] = binary_uri(model, row["id"], name) if value else False
+            elif kind == "datetime" and isinstance(value, str) and _ODOO_TIME.fullmatch(value):
+                values[name] = f"{value.replace(' ', 'T')}+00:00"
+            else:
+                values[name] = plain(value)
+    return values
+
+
+def iso_time(value: dt.datetime) -> str:
+    """Odoo's times are UTC, and come without a zone."""
+    aware = value.astimezone(dt.UTC) if value.tzinfo else value.replace(tzinfo=dt.UTC)
+    return aware.isoformat()
+
+
+def odoo_time(value: dt.datetime) -> str:
+    """The form Odoo itself writes, as in a group's domain."""
+    utc = value.astimezone(dt.UTC) if value.tzinfo else value
+    return utc.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def plain(value: Any, time_text: Callable[[dt.datetime], str] = iso_time) -> Any:
+    """`value` with only what JSON knows: bytes become base64."""
+    if isinstance(value, Mapping):
+        return {str(key): plain(item, time_text) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [plain(item, time_text) for item in value]
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    if isinstance(value, dt.datetime):
+        return time_text(value)
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    return value
+
+
+def unexpected_answer() -> OdooUnreachable:
+    return OdooUnreachable("Odoo's answer does not have the expected form.")

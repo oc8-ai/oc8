@@ -1,0 +1,259 @@
+"""Where a query leads: every field it names, and every model it goes through.
+
+Odoo follows `partner_id.country_id.code` through other models, and the module
+checks only the model the call is made on. So a query is walked here first:
+each model on the way must be open for reading, and a path that cannot be
+followed to its end is refused instead of being left to Odoo.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+from mcp_bridge.errors import OdooRefused
+from mcp_bridge.fields import (
+    RELATIONAL,
+    Definitions,
+    property_definitions,
+    readable_fields,
+)
+from mcp_bridge.module_backend import Backend
+from mcp_bridge.tasks import together
+
+COUNT = "__count"
+MAX_DOMAIN_DEPTH = 20
+
+_JOINERS = {"&": 1, "|": 1, "!": 0}
+_ANY = frozenset({"any", "not any"})
+_HIERARCHY = frozenset({"child_of", "parent_of"})
+#: `create_date.month_number` in a domain compares a part of the date.
+_DATE_PARTS = frozenset(
+    {
+        "year_number",
+        "quarter_number",
+        "month_number",
+        "iso_week_number",
+        "day_of_year",
+        "day_of_month",
+        "day_of_week",
+        "hour_number",
+        "minute_number",
+        "second_number",
+    }
+)
+_PATH = re.compile(r"[a-z_]\w*(?:\.\w+)*", re.ASCII | re.IGNORECASE)
+#: `field`, `path.to.field`, `create_date:month`, `amount:sum`
+_SPEC = re.compile(r"([a-z_]\w*(?:\.\w+)*)(?::[a-z_]+)?", re.ASCII | re.IGNORECASE)
+#: One term of an order. Which words may follow is Odoo's to judge; they can
+#: only be words, so no second field hides behind the first.
+_TERM = re.compile(
+    r"([a-z_]\w*(?:\.\w+)*)(?::[a-z_]+)?(?:\s+[a-z]+){0,4}", re.ASCII | re.IGNORECASE
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Step:
+    """The rest of a path, seen from `model`. Without parts only the model
+    itself is of interest."""
+
+    model: str
+    parts: tuple[str, ...] = ()
+    #: The path as the caller wrote it, for the error. None inside a domain,
+    #: where Odoo names the model and field that failed.
+    written: str | None = None
+    #: The condition looks into the records the last field links to.
+    through: bool = False
+    nested: list[Any] | None = None
+
+    def invalid(self) -> OdooRefused:
+        name = f"{self.model}.{'.'.join(self.parts)}" if self.written is None else self.written
+        return OdooRefused(f"Invalid field {name!r} in request")
+
+
+async def check_query(
+    backend: Backend,
+    model: str,
+    *,
+    domain: list[Any] | None = None,
+    order: str | None = None,
+    specs: Iterable[str] = (),
+) -> None:
+    """Raise unless `model` and every model the query goes through may be read
+    and every field it names exists. `domain` comes from `parse_domain`;
+    `specs` are the groupby and aggregate entries of a grouping."""
+    steps = [_Step(model), *_domain_steps(model, domain or [])]
+    steps += [_Step(model, tuple(path.split(".")), path) for path in _order_paths(order)]
+    steps += [_Step(model, tuple(path.split(".")), path) for path in _spec_paths(specs)]
+    known: dict[str, Definitions] = {}
+    while steps:
+        models = [m for m in dict.fromkeys(step.model for step in steps) if m not in known]
+        found = await together(readable_fields(backend, m) for m in models)
+        known.update(zip(models, found, strict=True))
+        following = await together(_follow(backend, step, known[step.model]) for step in steps)
+        steps = [step for steps_after in following for step in steps_after]
+
+
+async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Step]:
+    if not step.parts:
+        return []
+    name, *rest = step.parts
+    if name not in defs:
+        raise step.invalid()
+    kind = defs[name].get("type")
+    relation = str(defs[name].get("relation") or "")
+    linked = kind in RELATIONAL and bool(relation)
+    if rest:
+        if linked:
+            return [_Step(relation, tuple(rest), step.written, step.through, step.nested)]
+        if kind == "properties" and len(rest) == 1 and step.nested is None:
+            return await _follow_property(backend, step, name, rest[0])
+        is_part = kind in ("date", "datetime") and len(rest) == 1 and rest[0] in _DATE_PARTS
+        if is_part and step.written is None and step.nested is None:
+            return []
+        raise step.invalid()
+    if step.nested is not None:
+        if not linked:
+            raise OdooRefused(
+                f"Field '{step.model}.{name}' does not link to records, so 'any' and 'not any' "
+                "do not work on it"
+            )
+        return [_Step(relation), *_domain_steps(relation, step.nested)]
+    return [_Step(relation)] if linked and step.through else []
+
+
+async def _follow_property(backend: Backend, step: _Step, field: str, name: str) -> list[_Step]:
+    """Odoo goes no further than the property, but a grouping by one shows the
+    names of the records it links to."""
+    known = await property_definitions(backend, step.model, field)
+    if name not in known:
+        raise step.invalid()
+    return [_Step(relation) for relation in known[name]["relations"]]
+
+
+# ---- domains -----------------------------------------------------------------
+
+
+def parse_domain(domain: Any) -> list[Any]:
+    """The domain as a list, also when it was sent as JSON text. Raises when
+    it is not built like one; what the operators mean is left to Odoo."""
+    if domain is None:
+        return []
+    if isinstance(domain, str):
+        if not domain.strip():
+            return []
+        try:
+            domain = json.loads(domain)
+        except (ValueError, RecursionError):
+            domain = None
+    if not isinstance(domain, list):
+        raise OdooRefused(
+            'Invalid domain: write it as a list of conditions, e.g. [["name", "ilike", "acme"]]'
+        )
+    _check_domain(domain, "domain", 1)
+    return domain
+
+
+def _check_domain(domain: list[Any], where: str, depth: int) -> None:
+    if depth > MAX_DOMAIN_DEPTH:
+        raise OdooRefused(f"Invalid domain: more than {MAX_DOMAIN_DEPTH} domains inside each other")
+    missing = 0
+    for index, item in enumerate(domain):
+        missing = missing or 1  # conditions side by side are joined by "and"
+        if isinstance(item, str) and item in _JOINERS:
+            missing += _JOINERS[item]
+        else:
+            _check_condition(item, f"{where}[{index}]", depth)
+            missing -= 1
+    if missing:
+        raise OdooRefused(
+            f"Unbalanced domain: its '&'/'|'/'!' operators need {missing} more condition(s)"
+        )
+
+
+def _check_condition(item: Any, where: str, depth: int) -> None:
+    if not isinstance(item, list | tuple) or len(item) != 3:
+        raise OdooRefused(
+            f"Invalid domain condition {_short(item)} at {where}: a condition has three parts, "
+            "['field', 'operator', value]"
+        )
+    if _is_constant(item):
+        return
+    path, operator, value = item
+    if not isinstance(path, str) or not _PATH.fullmatch(path):
+        raise OdooRefused(f"Invalid field {_short(path)} at {where}: it is not a field name")
+    if not isinstance(operator, str):
+        raise OdooRefused(f"Invalid operator {_short(operator)} at {where}: it must be a text")
+    # Odoo reads operators in any case, so "ANY" opens a domain as well.
+    if operator.lower() in _ANY:
+        if not isinstance(value, list | tuple):
+            raise OdooRefused(f"Invalid value at {where}: '{operator}' takes a domain, a list")
+        _check_domain(list(value), f"{where}[2]", depth + 1)
+    elif any(isinstance(v, list | tuple | dict) for v in _values(value)):
+        raise OdooRefused(
+            f"Invalid value at {where}: '{_short(operator)}' takes a single value or a list of "
+            "single values. Use 'any' for conditions on linked records"
+        )
+
+
+def _is_constant(item: Any) -> bool:
+    """`[1, "=", 1]` and `[0, "=", 1]`: always and never true."""
+    return isinstance(item[0], int) and item[0] in (0, 1) and item[1] == "=" and item[2] == 1
+
+
+def _domain_steps(model: str, domain: Iterable[Any]) -> Iterator[_Step]:
+    for item in domain:
+        if isinstance(item, str) or _is_constant(item):
+            continue
+        path, operator, value = item
+        operator = operator.lower()
+        parts = tuple(path.split("."))
+        if operator in _ANY:
+            yield _Step(model, parts, nested=list(value))
+        else:
+            # A text is looked up among the names of the linked records, and
+            # for a user that includes the login.
+            through = operator in _HIERARCHY or any(isinstance(v, str) for v in _values(value))
+            yield _Step(model, parts, through=through)
+
+
+def _values(value: Any) -> Iterable[Any]:
+    if isinstance(value, dict):
+        return [value]
+    return value if isinstance(value, list | tuple) else [value]
+
+
+# ---- order, groupby, aggregates ----------------------------------------------
+
+
+def _order_paths(order: str | None) -> Iterator[str]:
+    for term in (order or "").split(","):
+        if not (term := term.strip()):
+            continue
+        match = _TERM.fullmatch(term)
+        if match is None:
+            raise OdooRefused(
+                f'Invalid "order" specified ({_short(order)}). Write field names separated by '
+                "commas, each optionally followed by asc or desc"
+            )
+        if match[1] != COUNT:
+            yield match[1]
+
+
+def _spec_paths(specs: Iterable[str]) -> Iterator[str]:
+    for spec in specs:
+        if spec == COUNT:
+            continue
+        match = _SPEC.fullmatch(spec)
+        if match is None:
+            raise OdooRefused(f"Invalid field {_short(spec)} in request")
+        yield match[1]
+
+
+def _short(value: Any) -> str:
+    text = value if isinstance(value, str) else repr(value)
+    text = text if len(text) <= 200 else f"{text[:200]}…"
+    return text
