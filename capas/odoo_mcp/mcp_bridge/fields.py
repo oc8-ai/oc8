@@ -196,9 +196,9 @@ async def _fetch_property_definitions(backend: Backend, model: str, field: str) 
 
 async def definitions_of(
     backend: Backend, model: str, field: str, owner_ids: Collection[int]
-) -> Definitions | None:
-    """Like `property_definitions`, but only what these records define, and as
-    it is now. None if `fields_get` does not tell where that is."""
+) -> dict[int, Definitions] | None:
+    """Like `property_definitions`, but what each of these records defines, and
+    as it is now. None if `fields_get` does not tell where that is."""
     source = _source(await definitions(backend, model), field)
     if source is None:
         return None
@@ -208,7 +208,7 @@ async def definitions_of(
     rows = rows_by_id(await backend.call(owner, "read", query, {}, write=False))
     if missing := [i for i in owner_ids if i not in rows]:
         raise OdooRefused(f"Record(s) not found: {owner} with ID(s) {missing}")
-    return _merged(rows.values(), column)
+    return {i: _merged([rows[i]], column) for i in owner_ids}
 
 
 def _source(fields: Definitions, field: str) -> tuple[str, str] | None:

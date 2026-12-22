@@ -406,17 +406,20 @@ class _Check:
                     "the record that defines these properties. Change that link first, then set "
                     "the properties in a second call"
                 )
+        defined = await self._defined_by_parents()
         for item in self._properties:
             lost: dict[str, list[int]] = {}
             times: set[str] = set()
-            for record_id in item.ids or [_NEW]:
-                now = _by_name(rows[item.model, record_id][item.field]) if item.ids else {}
+            for known in [] if item.ids else await self._known_to(item, defined):
+                times |= await self._check_new(item, known)
+            for record_id in item.ids:
+                now = _by_name(rows[item.model, record_id][item.field])
                 for name, entry in now.items():
                     if name not in item.sent and _is_filled(entry.get("value")):
                         lost.setdefault(f"{name!r} ({entry.get('string') or name})", []).append(
                             record_id
                         )
-                times |= await self._check_properties(item, now)
+                times |= await self._check_present(item, record_id, now)
             if lost:
                 names = "; ".join(
                     f"{name} of {item.model} record {', '.join(map(str, ids))}"
@@ -453,31 +456,69 @@ class _Check:
                 found[model, record_id] = row
         return found
 
-    async def _check_properties(
-        self, item: _Properties, now: Mapping[str, Mapping[str, Any]]
-    ) -> set[str]:
-        """Check the values for one record that has the properties `now`.
+    async def _defined_by_parents(self) -> dict[tuple[str, str], dict[int, Definitions]]:
+        """By model and field: what each parent named for a new record defines.
+        All parents of a field are read at once; there may be 100 records."""
+        wanted: dict[tuple[str, str], dict[int, None]] = {}
+        for item in self._properties:
+            if item.defined_by:
+                wanted.setdefault((item.model, item.field), {}).update(
+                    dict.fromkeys(item.defined_by)
+                )
+        found = {}
+        for (model, field), ids in wanted.items():
+            known = await definitions_of(self._backend, model, field, ids)
+            if known is not None:
+                found[model, field] = known
+        return found
+
+    async def _known_to(
+        self, item: _Properties, defined: Mapping[tuple[str, str], Mapping[int, Definitions]]
+    ) -> list[Definitions]:
+        """What the parents of a new record define, each on its own, or what
+        all parents there are define if it is not known which it will be."""
+        by_parent = defined.get((item.model, item.field))
+        if item.defined_by and by_parent is not None:
+            return [by_parent[i] for i in item.defined_by]
+        if not item.sent:
+            return []
+        return [await property_definitions(self._backend, item.model, item.field)]
+
+    async def _check_new(self, item: _Properties, known: Definitions) -> set[str]:
+        """Check the values for a new record whose properties are `known`.
         Returns the names of those that are times."""
         times = set()
         for name, value in item.sent.items():
-            place = f"{item.place}.{name}"
-            if name in now:
-                kind, relations = now[name].get("type"), [linked_model(now[name])]
-            else:
-                known = None
-                if item.defined_by:
-                    known = await definitions_of(
-                        self._backend, item.model, item.field, item.defined_by
-                    )
-                if known is None:
-                    known = await property_definitions(self._backend, item.model, item.field)
-                if name not in known:
-                    raise OdooRefused(
-                        f"Invalid property {_short(name)} in {item.place}: it does not exist"
-                    )
-                kind, relations = known[name].get("type"), known[name]["relations"]
-            has = now[name].get("value") if name in now else None
-            await self._property(kind, relations, value, has, place)
+            if name not in known:
+                raise OdooRefused(
+                    f"Invalid property {_short(name)} in {item.place}: it does not exist"
+                )
+            kind = known[name].get("type")
+            await self._property(
+                kind, known[name]["relations"], value, None, f"{item.place}.{name}"
+            )
+            if kind == "datetime":
+                times.add(name)
+        return times
+
+    async def _check_present(
+        self, item: _Properties, record_id: int, now: Mapping[str, Mapping[str, Any]]
+    ) -> set[str]:
+        """The same for a record that exists and has the properties `now`. Odoo
+        drops any others without a word."""
+        times = set()
+        for name, value in item.sent.items():
+            if name not in now:
+                has = ", ".join(f"{n!r} ({e.get('string') or n})" for n, e in now.items())
+                raise OdooRefused(
+                    f"Invalid property {_short(name)} in {item.place}: {item.model} record "
+                    f"{record_id} does not have it. It has {has or 'none'}"
+                )
+            entry = now[name]
+            kind = entry.get("type")
+            await self._property(
+                kind, [linked_model(entry)], value, entry.get("value"), f"{item.place}.{name}"
+            )
             if kind == "datetime":
                 times.add(name)
         return times

@@ -146,7 +146,7 @@ FIELDS: dict[str, dict[str, Any]] = {
     TASK: {
         **COMMON,
         "project_id": f("many2one", PROJECT),
-        "child_ids": f("one2many", TASK),
+        "child_ids": f("one2many", TASK, relation_field="parent_id"),
         "props": f(
             "properties", definition_record="project_id", definition_record_field="props_def"
         ),
@@ -244,7 +244,7 @@ class FakeBackend:
                 7: {"res_model": OFF},
             },
             PROJECT: {1: {"props_def": DEFINITIONS}},
-            TASK: {i: {"props": []} for i in (6, 900001)},
+            TASK: {i: _task() for i in (6, 900001)},
         }
         self.answers: dict[str, Any] = {}
         self.calls: list[tuple[str, str, list[Any], dict[str, Any]]] = []
@@ -1044,8 +1044,124 @@ async def test_current_properties_in_an_unknown_form_stop_the_write(odoo: FakeBa
             await writes.update_record(odoo, TASK, 900001, {"props": {"note": "y"}})
     assert odoo.changes == []
     odoo.rows[TASK][900001] = {"props": False}
-    await writes.update_record(odoo, TASK, 900001, {"props": {"note": "y"}})
+    await writes.update_record(odoo, TASK, 900001, {"props": {}})
     assert len(odoo.changes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_property_the_record_does_not_have_is_refused(odoo: FakeBackend) -> None:
+    """Odoo drops it without a word. That another project defines it is of no
+    use to this task."""
+    only_who = [e for e in _task()["props"] if e["name"] == "who"]
+    odoo.rows[TASK] = {i: {"props": only_who} for i in (6, 900001)}
+    ways = _ways(odoo, TASK, "child_ids")
+    updates = [*ways[2:5], ways[-1]]
+    for value in ("x", False):
+        text = r"'note' in .*props: project\.task record \d+ does not have it.*It has 'who' \(Who\)"
+        await _refused_everywhere(odoo, updates, {"props": {"note": value}}, text)
+    # One of several is enough to stop them all.
+    odoo.names |= {5: "a", 6: "b"}
+    odoo.rows[TASK][5] = _task()
+    values = {"props": {"note": "x"}}
+    with pytest.raises(OdooRefused, match=r"project\.task record 6 does not have it"):
+        await writes.update_records(odoo, TASK, [5, 6], values)
+    with pytest.raises(OdooRefused, match=r"updates\[1\].*project\.task record 6 does not"):
+        await writes.update_records(
+            odoo, TASK, updates=[{"id": 5, "values": values}, {"id": 6, "values": values}]
+        )
+    odoo.rows[TASK][6] = {"props": False}
+    with pytest.raises(OdooRefused, match=r"record 6 does not have it\. It has none"):
+        await writes.update_record(odoo, TASK, 6, values)
+    assert odoo.changes == []
+
+
+FIVE = {"note": "x", "tags": ["a"], "who": 3, "many": [3, 4], "when": "2026-01-15 12:00:00"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("projects", [1, 10])
+async def test_definitions_are_read_once_for_a_bulk_create(
+    odoo: FakeBackend, projects: int
+) -> None:
+    for i in range(1, projects + 1):
+        odoo.rows[PROJECT][i] = {"props_def": DEFINITIONS}
+    odoo.answers["create"] = list(range(1, 101))
+    records = [{"project_id": i % projects + 1, "props": FIVE} for i in range(100)]
+    await writes.create_records(odoo, TASK, records)
+    reads = [args for model, _, args, _ in odoo.calls if model == PROJECT]
+    assert [(sorted(ids), fields) for ids, fields in reads] == [
+        (list(range(1, projects + 1)), ["props_def"])
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_properties_need_no_definitions(odoo: FakeBackend) -> None:
+    odoo.answers["create"] = 900001
+    await writes.create_record(odoo, TASK, {"props": {}})
+    assert [method for model, method, *_ in odoo.calls if model == PROJECT] == []
+
+
+@pytest.mark.asyncio
+async def test_each_new_record_is_checked_against_its_own_parent(odoo: FakeBackend) -> None:
+    _with_templates(odoo)
+    odoo.names |= {1: "one", 2: "two"}
+    good, link = {"project_id": 1, "props": {"who": 3}}, {"project_id": 2, "props": {"who": 3}}
+    with pytest.raises(OdooAccessDenied, match=r"records\[1\]\.props\.who would link to"):
+        await writes.create_records(odoo, TASK, [good, link])
+    # Created in the lists of both projects, but only one knows the property.
+    nested = {"task_ids": [[0, 0, {"props": {"note": "x"}}]]}
+    with pytest.raises(OdooRefused, match=r"'note'.* does not exist"):
+        await writes.update_records(odoo, PROJECT, [1, 2], nested)
+    assert odoo.changes == []
+
+
+def _rich_records(count: int) -> list[dict[str, Any]]:
+    """Records that need every kind of look-up, each with ids of its own."""
+    return [
+        {
+            "project_id": 1 + i % 10,
+            "props": FIVE | {"file": 1000 + i},
+            "child_ids": [
+                [0, 0, {"project_id": 1 + i % 10, "props": FIVE | {"file": 2000 + i}}],
+                [0, 0, {"props": {"file": 1000 + i}}],
+                [1, 3000 + i, {"props": FIVE}],
+                [1, 4000 + i, {"project_id": 1, "props": FIVE}],
+            ],
+        }
+        for i in range(count)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["create_records", "update_records", "updates"])
+async def test_a_bulk_call_sends_no_more_requests_than_a_small_one(tool: str) -> None:
+    sent: list[list[tuple[str, str]]] = []
+    for count in (10, 100):
+        odoo = FakeBackend()
+        odoo.rows[PROJECT] = {i: {"props_def": DEFINITIONS} for i in range(1, 11)}
+        odoo.rows[ATTACHMENT] = {i: {"res_model": PARTNER} for i in range(1000, 2100)}
+        task = {**_task(), "project_id": [1, "one"]}
+        odoo.rows[TASK] = {i: task for i in (*range(1, 101), *range(3000, 4100))}
+        odoo.names |= {i: "task" for i in range(1, 101)}
+        ids, records = list(range(1, count + 1)), _rich_records(count)
+        if tool == "create_records":
+            odoo.answers["create"] = ids
+            await writes.create_records(odoo, TASK, records)
+        elif tool == "update_records":
+            shared = {"child_ids": [c for r in records for c in r["child_ids"]]}
+            await writes.update_records(odoo, TASK, ids, shared)
+        else:
+            updates = [
+                {"id": i, "values": {**r, "project_id": 1}}
+                for i, r in zip(ids, records, strict=True)
+            ]
+            await writes.update_records(odoo, TASK, updates=updates)
+        assert len(odoo.changes) == (count if tool == "updates" else 1)
+        for _, method, args, _ in odoo.calls:
+            assert method != "read" or len(set(args[0])) == len(args[0])
+        sent.append([(model, method) for model, method, *_ in odoo.calls if method != "write"])
+    assert sent[0] == sent[1]
+    assert len(sent[1]) <= 9, sent[1]
 
 
 @pytest.mark.asyncio
