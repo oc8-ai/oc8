@@ -7,7 +7,10 @@ all.
 `connections.login.asker_with_own_login` lends a person's own login along it
 only while the run it ends in is recent. The run that carries out a decision
 names the run that asked for it (`DECISION_OF_KEY`); only a caller that says
-`through_decisions` follows that, since a role claim does not outlive it.
+`through_decisions` follows that. `person_token_role` does not: a decision's
+run inherits no role claim. `asker_with_own_login` does, and there the claim
+of the run the chain ends in counts across a decision too, only to judge
+whether the person could have started the agent (`member_may_run_agent`).
 """
 
 from __future__ import annotations

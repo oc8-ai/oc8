@@ -413,14 +413,16 @@ def _rule_dto(
     locked: bool,
     may_edit: bool,
     evidence: list[RuleEvidenceDTO] | None = None,
+    sees_example: bool = False,
     catalog: Sequence[ConnectionActions] = (),
 ) -> RuleDTO:
-    """The rule and its status; the test evidence, the person's example and
-    entity and the entities the rule was tested on only for a caller who may
-    edit the agent (`may_edit`, the predicate `authorize_agent_write`
-    enforces). `evidence`: as `_shown_evidence` leaves it. For an editor, the
-    "how" names the tested entities a check path that takes its entity from
-    the call is limited to."""
+    """The rule and its status; the test evidence and the entities the rule
+    was tested on only for a caller who may edit the agent (`may_edit`, the
+    predicate `authorize_agent_write` enforces), the person's example and
+    entity only for an editor who may see that record (`sees_example`,
+    `_may_see_example`). `evidence`: as `_shown_evidence` leaves it. For an
+    editor, the "how" names the tested entities a check path that takes its
+    entity from the call is limited to."""
     digest = rule_hash(rule)
     status_ = (
         RuleStatus(rule_hash=row.rule_hash, check=row.check, detail=dict(row.detail or {}))  # type: ignore[arg-type]
@@ -429,11 +431,12 @@ def _rule_dto(
     )
     detail = dict(row.detail or {}) if row is not None else {}
     detail.pop(ASKED_BY, None)
-    if not may_edit:
+    if not (may_edit and sees_example):
         # The person's example names a record, and its entity the kind of
-        # record: an editor's to see.
+        # record.
         detail.pop("example_id", None)
         detail.pop("entity", None)
+    if not may_edit:
         detail.pop(TESTED_ENTITIES, None)
     else:
         _scope_how(detail)
@@ -563,6 +566,30 @@ async def _shown_evidence(
     ]
 
 
+async def _may_see_example(
+    db: DbSession,
+    agent: m.Agent,
+    rule: GuardrailRule,
+    row: m.AgentGuardrailRuleStatus | None,
+    *,
+    member_id: uuid.UUID,
+) -> bool:
+    """Whether an editor may see the example (and entity) a person chose for
+    the rule's test: the record, judged as `_shown_evidence` judges a tested
+    one, by every condition that reads it. An entity without an example names
+    no record to judge, so it is nobody's to see."""
+    detail = (row.detail or {}) if row is not None else {}
+    if detail.get("example_id") is None:
+        return False
+    chosen = {"example_id": detail["example_id"], "entity": detail.get("entity")}
+    reads = [i for i, c in enumerate(rule.conditions) if c.field.source == "record"]
+    for index in reads:
+        item = {**chosen, "index": index}
+        if not await may_see_evidence(db, agent, rule, item, member_id=member_id):
+            return False
+    return bool(reads)
+
+
 async def guardrails_dto(
     db: DbSession, agent: m.Agent, *, may_edit: bool, member_id: uuid.UUID
 ) -> AgentGuardrailsDTO:
@@ -600,6 +627,8 @@ async def guardrails_dto(
                     if may_edit
                     else None
                 ),
+                sees_example=may_edit
+                and await _may_see_example(db, agent, r, current.get(r.id), member_id=member_id),
                 catalog=catalog,
             )
             for r in gs.rules

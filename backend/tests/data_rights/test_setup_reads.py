@@ -19,6 +19,7 @@ from tests.api.test_agent_guardrails_api import _h, _http
 from tests.api.test_agent_guardrails_stage2_api import (
     LISTING,
     _base,
+    _from_call_rule,
     _read_body,
     _record_rule,
     _stored,
@@ -343,6 +344,23 @@ async def test_the_example_of_an_empty_field_is_hidden_too(setup: Setup) -> None
     [mine] = (await setup.status("ada"))["checkPath"]
     [theirs] = (await setup.status("ben"))["checkPath"]
     assert (mine["exampleId"], theirs["exampleId"]) == (412, None)
+
+
+async def test_the_chosen_example_is_shown_only_to_who_may_see_it(setup: Setup) -> None:
+    """The example and the kind of record a person names for a test, while it
+    waits: as the tested one, hidden from an editor who may not see it."""
+    stored = _stored(own_actions=False)
+    stored["rules"] = [_from_call_rule()]
+    await setup.world.change(m.Agent, setup.agent.id, guardrails=stored)
+    await setup.world.release(setup.team, "odoo", {"accounting"})
+    await _leaves(setup, setup.ben)
+    r = await setup.post("rules/rec/retest", {"exampleId": 412, "entity": "account.move"})
+    assert r.status_code == 204, r.text
+    waiting = {"reason": "test_pending"}
+    mine, theirs = await setup.status("ada"), await setup.status("ben")
+    assert mine["detail"] == {**waiting, "example_id": 412, "entity": "account.move"}
+    assert theirs["detail"] == waiting
+    assert mine["check"] == theirs["check"] == "pending"
 
 
 async def test_the_audit_names_no_record(setup: Setup) -> None:
