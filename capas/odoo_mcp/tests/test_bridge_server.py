@@ -1128,7 +1128,8 @@ async def test_a_pdf_without_text_is_a_link(bridge: Any, odoo: Odoo) -> None:
 async def test_a_pdf_that_takes_too_long_is_ended_and_holds_nobody_up(
     bridge: Any, odoo: Odoo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    program = "import sys, time\nsys.stdin.buffer.read()\nwhile True: pass\n"
+    # The alarm ends it should pytest be killed before the bridge ends it.
+    program = "import signal, sys\nsignal.alarm(30)\nsys.stdin.buffer.read()\nwhile True: pass\n"
     path = tmp_path / "slow.py"
     path.write_text(program)
     monkeypatch.setattr(pdf, "_PROGRAM", path)
