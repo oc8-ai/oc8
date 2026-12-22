@@ -4619,6 +4619,9 @@ msgstr ""
 msgid "is one of"
 msgstr ""
 
+msgid "It also deletes linked records."
+msgstr ""
+
 msgid "It has not worked yet."
 msgstr ""
 
@@ -9828,6 +9831,9 @@ msgid "this month"
 msgstr ""
 
 msgid "This month"
+msgstr ""
+
+msgid "This one call changes 1 record."
 msgstr ""
 
 msgid "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login."

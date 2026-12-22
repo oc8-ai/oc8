@@ -32,14 +32,67 @@ function formatReasonValue(value: unknown): string {
   return String(value);
 }
 
+type Translate = (en: string, de: string) => string;
+
+/** What one call does beyond its name (`CallEffects` in
+ *  `agent/bulk_calls.py`): how many records it changes, their total value
+ *  where known, and that it deletes linked records. `null` for an ordinary
+ *  call. */
+function formatEffects(raw: unknown, t: Translate): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const effects = raw as Record<string, unknown>;
+  const said: string[] = [];
+  if (typeof effects.records === "number") {
+    const records = effects.records.toLocaleString();
+    const one = effects.records === 1;
+    const total = typeof effects.total === "number" ? effects.total.toLocaleString() : null;
+    if (total === null) {
+      said.push(
+        one
+          ? t("This one call changes 1 record.", "Dieser eine Aufruf ändert 1 Datensatz.")
+          : t(
+              `This one call changes ${records} records.`,
+              `Dieser eine Aufruf ändert ${records} Datensätze.`,
+            ),
+      );
+    } else {
+      const worth = effects.partial ? t(`at least ${total}`, `mindestens ${total}`) : total;
+      said.push(
+        one
+          ? t(
+              `This one call changes 1 record with a total value of ${worth}.`,
+              `Dieser eine Aufruf ändert 1 Datensatz mit einem Gesamtwert von ${worth}.`,
+            )
+          : t(
+              `This one call changes ${records} records with a total value of ${worth}.`,
+              `Dieser eine Aufruf ändert ${records} Datensätze mit einem Gesamtwert von ${worth}.`,
+            ),
+      );
+    }
+  }
+  if (effects.deletes_linked) {
+    said.push(
+      t("It also deletes linked records.", "Dabei werden auch verknüpfte Datensätze gelöscht."),
+    );
+  }
+  return said.length > 0 ? said.join(" ") : null;
+}
+
 /** Turns `ApprovalDTO.reasonContext` (Decision.reason_code/context, see
  *  `authz/pdp.py`) into a translated sentence. `null` for anything not raised
  *  via `authorize_tool_call` or a `reason_code` this pane doesn't know yet --
- *  the caller falls back to the raw `detail` string in that case. */
+ *  the caller falls back to the raw `detail` string in that case. A call that
+ *  does more than its name says is told so after the reason. */
 export function formatReasonContext(
   reasonContext: Approval["reasonContext"],
-  t: (en: string, de: string) => string,
+  t: Translate,
 ): string | null {
+  const reason = formatReason(reasonContext, t);
+  const effects = reason && formatEffects(reasonContext?.effects, t);
+  return effects ? `${reason} ${effects}` : reason;
+}
+
+function formatReason(reasonContext: Approval["reasonContext"], t: Translate): string | null {
   if (!reasonContext || typeof reasonContext.code !== "string") return null;
   switch (reasonContext.code) {
     case "condition_matched": {
