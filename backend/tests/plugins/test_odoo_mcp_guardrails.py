@@ -32,7 +32,15 @@ _GUARDRAILS_DIR = _PLUGINS_DIR / "odoo_mcp" / "guardrails"
 
 # odoo_mcp's real tool classification (tool_pack.toml scopes): no tool is
 # `write`, so every guardrail's `write` must be False.
-_SEND_TOOLS = {"create_record", "update_record", "delete_record", "post_message"}
+_SEND_TOOLS = {
+    "create_record",
+    "update_record",
+    "create_records",
+    "update_records",
+    "delete_record",
+    "post_message",
+    "upload_attachment",
+}
 _READ_TOOLS = {
     "search_records",
     "get_record",
@@ -93,7 +101,7 @@ def test_all_keys_are_unique() -> None:
 
 
 def test_no_tool_is_write_so_guardrails_reflect_send_only_capability() -> None:
-    # odoo_mcp's connection scopes classify every one of its 9 tools as
+    # odoo_mcp's connection scopes classify every one of its tools as
     # read or send, never write (tool_pack.toml). After collapsing write/send
     # into modify, guardrails that allowed send should now allow modify;
     # read-only guardrails should have modify=false.
@@ -230,7 +238,24 @@ def test_sales_autonomous_with_limit_excludes_delete_record() -> None:
     assert g.modify is True
     assert g.approval_eur == 1000
     assert "delete_record" not in g.only
-    assert set(g.only) == _READ_TOOLS | {"create_record", "update_record", "post_message"}
+    assert set(g.only) == _READ_TOOLS | {
+        "create_record",
+        "update_record",
+        "create_records",
+        "update_records",
+        "post_message",
+    }
+
+
+def test_a_guardrail_that_allows_a_single_write_allows_its_bulk_tool() -> None:
+    """The core judges a bulk call as the single calls it stands for, so an
+    entry that lists one without the other would only withhold a tool."""
+    for g in _library().guardrail:
+        for single, bulk in (
+            ("create_record", "create_records"),
+            ("update_record", "update_records"),
+        ):
+            assert (single in g.only) == (bulk in g.only), g.key
 
 
 def test_helpdesk_reply_needs_approval_exact_values() -> None:

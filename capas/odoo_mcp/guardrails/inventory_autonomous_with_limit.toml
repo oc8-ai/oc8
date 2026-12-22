@@ -16,7 +16,7 @@ read = true
 modify = true
 approval_eur = 500
 approval_actions = []
-only = ["search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records", "create_record", "update_record", "post_message"]
+only = ["search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records", "create_record", "update_record", "create_records", "update_records", "post_message"]
 
 [[adjustable]]
 field = "approval_eur"

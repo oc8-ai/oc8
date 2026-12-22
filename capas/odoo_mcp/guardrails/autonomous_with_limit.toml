@@ -16,5 +16,5 @@ approval_eur = 1000
 # exactly where the limit cannot reach, so the tool is out of reach instead.
 only = [
   "search_records", "get_record", "list_models", "list_resource_templates",
-  "aggregate_records", "create_record", "update_record", "post_message",
+  "aggregate_records", "create_record", "update_record", "create_records", "update_records", "post_message",
 ]

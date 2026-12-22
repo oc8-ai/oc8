@@ -43,14 +43,20 @@ ODOO_API_KEY = "password"
 # modifies. Modifies are the value-gated actions, so a department frame can
 # require approval on them above a €-threshold.
 #
-# READ THIS BEFORE ADDING A GUARDRAIL ENTRY. These 9 tools are the entire
+# READ THIS BEFORE ADDING A GUARDRAIL ENTRY. These 16 tools are the entire
 # alphabet every preset and every guardrails/ library entry is built from, and
 # not one of them is scoped to a specific Odoo model -- so nothing in
 # guardrails/ can restrict a call to "sale.order" versus "helpdesk.ticket", or
 # tell a status-changing update apart from any other update.
 [connections.scopes]
-read = ["search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records"]
-modify = ["create_record", "update_record", "delete_record", "post_message"]
+read = [
+  "search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records",
+  "get_fields", "get_current_context", "read_attachment", "list_record_attachments",
+]
+modify = [
+  "create_record", "update_record", "delete_record", "post_message",
+  "create_records", "update_records", "upload_attachment",
+]
 
 # How the bridge is launched. oc8 forwards only the env below and resolves the
 # password from the secret store into ODOO_PASSWORD. `uv tool run` is used
@@ -93,6 +99,83 @@ delete_record = "Allow {connection} to delete {record}?"
 # this run's queue. A `subtype = "note"` call never counts as reaching anyone.
 [connections.config.outward_skip_spec.post_message]
 subtype = ["note"]
+
+# NEUTRAL SEAM (bulk_tools): which tools do to several records what another
+# tool does to one. The core reads such a call as the single calls it stands
+# for, so every guardrail, limit and count on the single tool holds for it.
+# `updates` entries are {id, values}; `record_ids` with `values` is the other
+# form, one id per record.
+[connections.config.bulk_tools.create_records]
+single = "create_record"
+items = "records"
+item_as = "values"
+
+[connections.config.bulk_tools.update_records]
+single = "update_record"
+items = "updates"
+item_fields = { id = "record_id", values = "values" }
+ids = "record_ids"
+id_as = "record_id"
+
+# NEUTRAL SEAM (linked_deletes): how the values of a write delete linked
+# records -- an x2many command [code, id, values]. Such a write also has to
+# meet every guardrail on delete_record. 0 create and 1 update carry values of
+# their own; 2 deletes; 3 unlink, 5 clear and 6 set (and a plain list of ids,
+# which is a set) take records out of the list, which deletes them on a
+# one2many; 4 links.
+[connections.config.linked_deletes]
+tool = "delete_record"
+arguments = { create_record = "values", update_record = "values" }
+delete = [2]
+unlink = [3, 5, 6]
+nested = [0, 1]
+plain = [4]
+
+# Where false or null empties a list: the one2many fields of Odoo 19 (community
+# and enterprise), by name. Most follow the first patterns; the others are
+# listed one by one, per model where the same name is a plain field elsewhere.
+[connections.config.linked_deletes.list_fields]
+"*" = [
+  "*_ids", "*_line", "*_lines", "*_ids_*", "x_*one2many*", "lines", "tasks",
+  "correct_answer_id", "dependencies_id", "exclude_for", "export_fields",
+  "filtered_location", "helpdesk_team", "l10n_hr_edi_addendum_id", "ldaps",
+  "log_contracts", "log_drivers", "log_services", "model_access",
+  "product_return_moves", "push_reminder_posts", "reconciliation_invoice_id",
+  "related_moves", "reversal_move_id", "unpaid_invoices", "user_timer_id",
+  "*_mod347_data",
+]
+"ir.model" = ["field_id"]
+"ir.ui.menu" = ["child_id"]
+"l10n_it.ddt" = ["invoice_id"]
+"product.category" = ["child_id"]
+"product.public.category" = ["child_id"]
+"res.partner.bank" = ["journal_id"]
+"resource.resource" = ["employee_id"]
+"website.menu" = ["child_id"]
+
+# many2many fields, where taking a record out only unlinks it: replacing the
+# tags of a lead is a plain update. Any other list counts as a one2many.
+[connections.config.linked_deletes.link_only]
+"account.move" = ["invoice_line_ids.tax_ids", "line_ids.tax_ids"]
+"account.move.line" = ["tax_ids"]
+"calendar.event" = ["alarm_ids", "categ_ids", "partner_ids"]
+"crm.lead" = ["tag_ids"]
+"crm.team" = ["favorite_user_ids", "member_ids"]
+"event.event" = ["tag_ids"]
+"helpdesk.team" = ["member_ids", "stage_ids"]
+"helpdesk.ticket" = ["tag_ids"]
+"hr.employee" = ["category_ids"]
+"product.template" = [
+  "accessory_product_ids", "alternative_product_ids", "optional_product_ids",
+  "product_tag_ids", "public_categ_ids", "route_ids", "supplier_taxes_id", "taxes_id",
+]
+"project.project" = ["favorite_user_ids", "tag_ids"]
+"project.task" = ["depend_on_ids", "dependent_ids", "tag_ids", "user_ids"]
+"purchase.order" = ["order_line.tax_ids", "order_line.taxes_id"]
+"purchase.order.line" = ["tax_ids", "taxes_id"]
+"res.partner" = ["category_id"]
+"sale.order" = ["order_line.tax_id", "order_line.tax_ids", "tag_ids"]
+"sale.order.line" = ["tax_id", "tax_ids"]
 
 # NEUTRAL SEAM (tool_notes): free text appended to a specific tool's own
 # description, applied generically by oc8.agent.tool_notes -- core has no
@@ -154,7 +237,7 @@ qty_field = "product_uom_qty"
 key = "order_value"
 label = "Order value"
 datatype = "number"
-tools = ["create_record", "update_record"]
+tools = ["create_record", "update_record", "create_records", "update_records"]
 
 [connections.guardrail_attributes.extract]
 direct_fields = ["expected_revenue", "amount_total", "amount_untaxed", "price_total", "price_subtotal"]
@@ -171,7 +254,7 @@ qty_field = "product_uom_qty"
 key = "model"
 label = "Odoo model"
 datatype = "string"
-tools = ["create_record", "update_record", "delete_record"]
+tools = ["create_record", "update_record", "delete_record", "create_records", "update_records"]
 
 [connections.guardrail_attributes.extract]
 field = "model"
@@ -309,6 +392,36 @@ verb = "Replied on"
 object = "{model_label} {id}"
 running = "Replying on {model_label} {id}"
 
+[connections.tool_labels.create_records]
+verb = "Created"
+object = "new {model_label}"
+running = "Creating new {model_label}"
+
+[connections.tool_labels.update_records]
+verb = "Updated"
+object = "{model_label}"
+running = "Updating {model_label}"
+
+[connections.tool_labels.get_fields]
+verb = "Checked which fields are available"
+running = "Checking which fields are available"
+
+[connections.tool_labels.get_current_context]
+verb = "Checked the user and company"
+running = "Checking the user and company"
+
+[connections.tool_labels.read_attachment]
+verb = "Read an attachment"
+running = "Reading an attachment"
+
+[connections.tool_labels.list_record_attachments]
+verb = "Listed the attachments"
+running = "Listing the attachments"
+
+[connections.tool_labels.upload_attachment]
+verb = "Attached a file"
+running = "Attaching a file"
+
 # English plural nouns for the Odoo models this connection's agents touch,
 # keyed by the raw value a call's `model` argument carries. A model absent
 # here has no label, and a label that needs one falls back to the
@@ -326,7 +439,7 @@ running = "Replying on {model_label} {id}"
 # {base_url}, {model}, {id} -- and knows nothing else about Odoo.
 #
 # Declared HERE, at the connection's top level, and NOT under
-# [connections.config]: only the five DECLARED_SEAMS config keys are copied
+# [connections.config]: only the DECLARED_SEAMS config keys are copied
 # onto an already-installed connection (capas/materialise.py), and only on a
 # re-enable. Everything at this level is read live off this file, so editing
 # the line below takes effect within the discovery cache's 5s TTL with no

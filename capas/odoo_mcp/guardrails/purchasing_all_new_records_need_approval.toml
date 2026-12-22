@@ -10,7 +10,7 @@
 kind = "library"
 key = "purchasing_all_new_records_need_approval"
 label = "Every new record needs approval (including new suppliers)"
-summary = "Every create_record call needs approval -- including creating a quote or contact, not only a new supplier. No tool distinguishes a new supplier from any other new record, so this rule is deliberately broader than 'new suppliers only', to stay honest about what it can enforce. Despite the 'every new record' framing, this covers neither update_record nor delete_record -- an already-created supplier can still be changed or deleted without review; only the initial create is checked."
+summary = "Every create_record or create_records call needs approval -- including creating a quote or contact, not only a new supplier. No tool distinguishes a new supplier from any other new record, so this rule is deliberately broader than 'new suppliers only', to stay honest about what it can enforce. Despite the 'every new record' framing, this covers neither update_record nor delete_record -- an already-created supplier can still be changed or deleted without review; only the initial create is checked."
 use_case = "purchasing"
 read = true
 modify = true

@@ -16,4 +16,4 @@ read = true
 modify = true
 approval_eur = ""
 approval_actions = []
-only = ["search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records", "create_record", "update_record"]
+only = ["search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records", "create_record", "update_record", "create_records", "update_records"]

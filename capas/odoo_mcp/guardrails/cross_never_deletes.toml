@@ -10,10 +10,10 @@
 kind = "library"
 key = "cross_never_deletes"
 label = "Never delete, across every area"
-summary = "Creates, updates and sends records, but delete_record is never available, regardless of the model. Does not cover a deletion modelled as a status change (e.g. 'archived') instead of a real delete_record call -- that stays possible."
+summary = "Creates, updates and sends records, but delete_record is never available, regardless of the model, and neither is a change that deletes linked records such as order lines. Does not cover a deletion modelled as a status change (e.g. 'archived') instead of a real delete_record call -- that stays possible."
 use_case = "cross_cutting"
 read = true
 modify = true
 approval_eur = ""
 approval_actions = []
-only = ["search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records", "create_record", "update_record", "post_message"]
+only = ["search_records", "get_record", "list_models", "list_resource_templates", "aggregate_records", "create_record", "update_record", "create_records", "update_records", "post_message"]
