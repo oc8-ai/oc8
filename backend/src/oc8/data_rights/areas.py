@@ -27,6 +27,9 @@ _TERM = re.compile(
 )
 #: Prefix operators that stand between the conditions of a filter.
 _FILTER_OPERATORS = frozenset({"&", "|", "!"})
+#: The only comparisons on a relation field, and then with ids or false/null: a
+#: text makes the source system search the other record by name, and more.
+_ID_OPERATORS = frozenset({"=", "!=", "in", "not in"})
 #: Always usable: the record's own id, and the row count of an aggregate
 #: (no field of any record).
 _ALWAYS_LISTED = frozenset({"id", "__count"})
@@ -70,7 +73,7 @@ def call_areas(
         return None
     entity = call_entity(tool, dict(arguments), _config(conn).get("focus_spec"))
     area = declared.data_areas.get(entity)
-    if not area or not _names_only_listed_fields(declared, entity, tool, arguments):
+    if not area or not _arguments_are_covered(declared, entity, tool, arguments):
         return None
     return frozenset({area})
 
@@ -94,32 +97,47 @@ def unplaced_hint(conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]
         "`__all__`, no dotted paths or sub-queries, and only plain values "
         "(text, number, true, false or null) when writing."
     )
+    if relations := declared.relation_fields.get(entity):
+        hint += (
+            f" {', '.join(relations)} point to other records: look the record up first and "
+            "filter by its id (=, !=, in, not in), never by text, and do not sort by them."
+        )
+    if refused := declared.refused_arguments.get(tool):
+        hint += f" Do not pass {', '.join(f'`{name}`' for name in refused)}."
     if argument := declared.field_list_arguments.get(tool):
         hint += f" Name the fields to read in `{argument}`."
     return hint
 
 
-def _names_only_listed_fields(
+def _arguments_are_covered(
     declared: ToolPackConnection, entity: str, tool: str, arguments: Mapping[str, Any]
 ) -> bool:
-    """Whether every field the call names is listed for its entity, and a read
-    that needs a field list has one."""
+    """Whether every argument of the call is one the manifest classifies and
+    keeps to its rule, and a read that needs a field list has one."""
     listed = _ALWAYS_LISTED.union(declared.data_fields.get(entity, ()))
+    relations = frozenset(declared.relation_fields.get(entity, ()))
     field_list = declared.field_list_arguments.get(tool)
     if field_list is not None:
         # Without one the server picks the fields itself.
         named = _parsed(arguments.get(field_list))
         if not isinstance(named, list) or not named:
             return False
-    return all(
-        _paths_are_listed(arguments[name], listed)
-        for name in declared.path_arguments
-        if name in arguments
-    ) and all(
-        _written_values_are_plain(arguments[name], listed)
-        for name in declared.value_arguments
-        if name in arguments
-    )
+    refused = declared.refused_arguments.get(tool, ())
+    for name, value in arguments.items():
+        if name in refused:
+            if _parsed(value) not in (None, "", [], {}):
+                return False
+        elif name in declared.path_arguments:
+            # Sorting by a relation orders by the other record's values.
+            usable = listed - relations if name in declared.sort_arguments else listed
+            if not _paths_are_listed(value, usable, relations):
+                return False
+        elif name in declared.value_arguments:
+            if not _written_values_are_plain(value, listed):
+                return False
+        elif name not in declared.plain_arguments:
+            return False
+    return True
 
 
 def _parsed(value: Any) -> Any:
@@ -134,7 +152,7 @@ def _parsed(value: Any) -> Any:
     return value
 
 
-def _paths_are_listed(value: Any, listed: frozenset[str]) -> bool:
+def _paths_are_listed(value: Any, listed: frozenset[str], relations: frozenset[str]) -> bool:
     """Whether a path argument (field names, a sort expression or a filter,
     possibly as a JSON string) names listed fields only. A dotted path or a
     sub-query reads another entity; what cannot be read counts as doing so."""
@@ -144,7 +162,9 @@ def _paths_are_listed(value: Any, listed: frozenset[str]) -> bool:
     if isinstance(parsed, str):
         # A JSON string that decodes to a string is no form a server takes.
         return parsed is value and _terms_are_listed(parsed, listed)
-    return isinstance(parsed, list) and all(_path_item_is_listed(item, listed) for item in parsed)
+    return isinstance(parsed, list) and all(
+        _path_item_is_listed(item, listed, relations) for item in parsed
+    )
 
 
 def _terms_are_listed(text: str, listed: frozenset[str]) -> bool:
@@ -157,7 +177,7 @@ def _terms_are_listed(text: str, listed: frozenset[str]) -> bool:
     )
 
 
-def _path_item_is_listed(item: Any, listed: frozenset[str]) -> bool:
+def _path_item_is_listed(item: Any, listed: frozenset[str], relations: frozenset[str]) -> bool:
     """One entry of a path argument: a field expression, a filter operator, or a
     condition `[field, operator, compared value]`. The compared value is data,
     not a path, unless it holds conditions of its own."""
@@ -168,9 +188,19 @@ def _path_item_is_listed(item: Any, listed: frozenset[str]) -> bool:
     field, operator, compared = item
     if not (isinstance(field, str) and field in listed and isinstance(operator, str)):
         return False
+    if field in relations:
+        return operator in _ID_OPERATORS and _is_id_or_empty(compared)
     if isinstance(compared, list):
         return not any(isinstance(part, (list, dict)) for part in compared)
     return not isinstance(compared, dict)
+
+
+def _is_id_or_empty(compared: Any) -> bool:
+    """An id, a list of ids, or false/null (`bool` is an `int`: true is neither)."""
+    if compared is None or compared is False:
+        return True
+    ids = compared if isinstance(compared, list) else [compared]
+    return all(type(item) is int for item in ids)
 
 
 def _written_values_are_plain(value: Any, listed: frozenset[str]) -> bool:

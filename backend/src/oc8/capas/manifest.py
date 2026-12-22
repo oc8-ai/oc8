@@ -775,6 +775,16 @@ class ToolPackConnection(BaseModel):
     #: Read tools that must name their fields, by the argument that does (a
     #: member of `path_arguments`): without it the server picks them itself.
     field_list_arguments: dict[str, str] = {}
+    #: Per mapped entity, the listed fields that point to another record. A
+    #: filter compares them with ids only, and they cannot be sorted by.
+    relation_fields: dict[str, list[str]] = {}
+    #: Members of `path_arguments` that order the result.
+    sort_arguments: list[str] = []
+    #: Per tool, arguments that make a call unplaceable unless empty.
+    refused_arguments: dict[str, list[str]] = {}
+    #: Arguments that name no field and reach no other record. With
+    #: `data_areas`, an argument in none of these lists cannot be placed.
+    plain_arguments: list[str] = []
 
     @property
     def served_tools(self) -> set[str]:
@@ -816,6 +826,22 @@ class ToolPackConnection(BaseModel):
         )
         if bad:
             raise ValueError(f"connection '{self.key}' data_fields are not field names: {bad}")
+        unknown = sorted(
+            f"{entity}.{name}"
+            for entity, names in self.relation_fields.items()
+            for name in names
+            if name not in self.data_fields.get(entity, ())
+        )
+        if unknown:
+            raise ValueError(
+                f"connection '{self.key}' relation_fields not in data_fields: {unknown}"
+            )
+        if set(self.sort_arguments) - set(self.path_arguments):
+            raise ValueError(f"connection '{self.key}' sort_arguments must be path_arguments")
+        if unserved := sorted(set(self.refused_arguments) - self.served_tools):
+            raise ValueError(
+                f"connection '{self.key}' refused_arguments for tools it does not serve: {unserved}"
+            )
         for tool, argument in self.field_list_arguments.items():
             if tool not in self.served_tools or argument not in self.path_arguments:
                 raise ValueError(

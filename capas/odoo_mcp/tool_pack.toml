@@ -22,6 +22,14 @@ metadata_tools = ["list_models", "list_resource_templates"]
 path_arguments = ["domain", "fields", "order", "groupby", "aggregates"]
 value_arguments = ["values"]
 field_list_arguments = { search_records = "fields", get_record = "fields" }
+sort_arguments = ["order"]
+# Every other argument of the served tools (mcp-server-odoo 0.9.0): harmless
+# ones here, the rest in `refused_arguments` below. An argument in no list is
+# blocked, so check this when bumping the bridge.
+plain_arguments = [
+    "model", "record_id", "limit", "offset",
+    "body", "subject", "subtype", "message_type", "body_is_html",
+]
 
 # env var name -> the credential_type's own field key (odoo_login.toml: url,
 # database, username, password). Without this a login created from that
@@ -323,6 +331,112 @@ ODOO_API_KEY = "password"
     "fold",
     "project_ids",
 ]
+
+# The fields above that point to another record (every many-to-one and x2many).
+# A text filter on one makes Odoo search the other record by name, email, VAT or
+# login, so they are compared with ids only and never sorted by.
+[connections.relation_fields]
+"res.partner" = [
+    "parent_id",
+    "child_ids",
+    "category_id",
+    "state_id",
+    "country_id",
+    "title",
+    "user_id",
+    "team_id",
+]
+"crm.lead" = [
+    "stage_id",
+    "partner_id",
+    "user_id",
+    "team_id",
+    "tag_ids",
+    "country_id",
+    "lost_reason_id",
+]
+"crm.stage" = [
+    "team_id",
+]
+"crm.team" = [
+    "user_id",
+]
+"sale.order" = [
+    "partner_id",
+    "partner_shipping_id",
+    "currency_id",
+    "user_id",
+    "team_id",
+    "opportunity_id",
+    "order_line",
+]
+"sale.order.line" = [
+    "order_id",
+    "order_partner_id",
+    "salesman_id",
+    "product_id",
+]
+"account.move" = [
+    "partner_id",
+    "currency_id",
+    "invoice_user_id",
+    "team_id",
+    "journal_id",
+    "invoice_line_ids",
+    "invoice_payment_term_id",
+]
+"account.move.line" = [
+    "move_id",
+    "partner_id",
+    "account_id",
+    "journal_id",
+    "product_id",
+    "currency_id",
+]
+"account.payment" = [
+    "partner_id",
+    "currency_id",
+    "journal_id",
+]
+"helpdesk.ticket" = [
+    "stage_id",
+    "team_id",
+    "user_id",
+    "partner_id",
+    "tag_ids",
+    "ticket_type_id",
+]
+"helpdesk.stage" = [
+    "team_ids",
+]
+"project.project" = [
+    "partner_id",
+    "user_id",
+    "stage_id",
+    "tag_ids",
+]
+"project.task" = [
+    "project_id",
+    "stage_id",
+    "user_ids",
+    "partner_id",
+    "tag_ids",
+    "parent_id",
+    "child_ids",
+]
+"project.task.type" = [
+    "project_ids",
+]
+
+# A message must not carry attachments (any record's, by guessed id) or extra
+# recipients; `context` switches company, language and archived records.
+[connections.refused_arguments]
+post_message = ["attachment_ids", "partner_ids"]
+search_records = ["context"]
+get_record = ["context"]
+aggregate_records = ["context"]
+create_record = ["context"]
+update_record = ["context"]
 
 # Right classification for the bridge's tools (drives the frame check): reads vs.
 # modifies. Modifies are the value-gated actions, so a department frame can

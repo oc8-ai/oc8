@@ -465,3 +465,186 @@ def test_a_shipped_tool_without_a_login_is_no_data_system(
 def test_the_manifest_refuses_an_unknown_area() -> None:
     with pytest.raises(ValidationError):
         ToolPackConnection(name="x", server_url="", data_areas={"a.b": "secret"})
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        ["partner_id", "ilike", "a@b.de"],
+        ["partner_id", "=", "Acme"],
+        ["partner_id", "=like", "Ac%"],
+        ["partner_id", "=ilike", "acme"],
+        ["partner_id", "not ilike", "x"],
+        ["partner_id", "in", ["Acme"]],
+        ["partner_id", "in", [1, "Acme"]],
+        ["partner_id", "=", True],
+        ["partner_id", "=", 1.5],
+        ["partner_id", "=?", 3],
+        ["partner_id", ">", 3],
+        ["partner_id", "child_of", 3],
+        ["partner_id", "parent_of", [3]],
+        ["partner_id", "ilike", 3],
+        ["user_id", "ilike", "admin"],
+        ["order_line", "ilike", "chair"],
+    ],
+)
+def test_a_relation_is_filtered_by_id_only(
+    odoo_conn: m.McpConnection, condition: list[Any]
+) -> None:
+    for domain in ([condition], json.dumps([condition])):
+        call = {"model": "sale.order", "fields": ["name"], "domain": domain}
+        assert call_areas(odoo_conn, "search_records", call) is None
+        assert call_areas(odoo_conn, "aggregate_records", {**call, "fields": None}) is None
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        ["partner_id", "=", 7],
+        ["partner_id", "!=", False],
+        ["partner_id", "=", None],
+        ["partner_id", "in", [7, 8]],
+        ["partner_id", "not in", []],
+        ["user_id", "in", False],
+    ],
+)
+def test_a_relation_filtered_by_id_is_placed(
+    odoo_conn: m.McpConnection, condition: list[Any]
+) -> None:
+    call = {"model": "sale.order", "fields": ["name"], "domain": [condition]}
+    assert call_areas(odoo_conn, "search_records", call) == frozenset({"sales"})
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"order": "partner_id"}, {"order": "name asc, user_id desc"}],
+)
+@pytest.mark.parametrize("tool", ["search_records", "aggregate_records"])
+def test_a_relation_cannot_be_sorted_by(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any]
+) -> None:
+    call = {"model": "sale.order", **arguments}
+    if tool == "search_records":
+        call["fields"] = ["name"]
+    assert call_areas(odoo_conn, tool, call) is None
+
+
+def test_a_relation_can_still_be_grouped_by(odoo_conn: m.McpConnection) -> None:
+    call = {"model": "sale.order", "groupby": ["partner_id"], "aggregates": ["user_id:array_agg"]}
+    assert call_areas(odoo_conn, "aggregate_records", call) == frozenset({"sales"})
+
+
+def test_every_odoo_relation_field_is_marked() -> None:
+    found = find_plugin("odoo_mcp")
+    assert found is not None and found.manifest is not None
+    pack = parse_manifest(found.manifest).tool_pack
+    assert pack is not None
+    conn = pack.connections[0]
+    unmarked = [
+        (entity, name)
+        for entity, names in conn.data_fields.items()
+        for name in names
+        # `order_line` and `title` are relations without the usual suffix.
+        if (name.endswith(("_id", "_ids")) or name in ("order_line", "title"))
+        and name not in conn.relation_fields.get(entity, [])
+    ]
+    assert unmarked == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("post_message", {"attachment_ids": [5]}),
+        ("post_message", {"partner_ids": [5]}),
+        ("post_message", {"attachment_ids": "[5]"}),
+        ("post_message", {"partner_ids": 5}),
+        ("search_records", {"context": {"allowed_company_ids": [2]}}),
+        ("update_record", {"context": '{"active_test": false}'}),
+        # Arguments the manifest covers by no list.
+        ("post_message", {"email_to": "x@y.de"}),
+        ("search_records", {"field_names": ["total_invoiced"]}),
+        ("delete_record", {"record_ids": [1, 2]}),
+        ("update_record", {"updates": []}),
+        ("get_record", {"surprise": None}),
+    ],
+)
+def test_a_refused_or_unknown_argument_cannot_be_placed(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any]
+) -> None:
+    call = {"model": "res.partner", "record_id": 1, "fields": ["name"], **arguments}
+    if tool not in ("search_records", "get_record"):
+        del call["fields"]
+    assert call_areas(odoo_conn, tool, call) is None
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (
+            "post_message",
+            {
+                "record_id": 1,
+                "body": "Hello [there]",
+                "subtype": "comment",
+                "message_type": "comment",
+                "body_is_html": False,
+                "subject": "Re: offer",
+                "attachment_ids": None,
+                "partner_ids": [],
+            },
+        ),
+        ("delete_record", {"record_id": 1}),
+        ("search_records", {"fields": ["name"], "limit": 5, "offset": 10, "context": None}),
+        ("update_record", {"record_id": 1, "values": {"name": "x"}, "context": {}}),
+    ],
+)
+def test_the_ordinary_arguments_of_every_tool_pass(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any]
+) -> None:
+    call = {"model": "res.partner", **arguments}
+    assert call_areas(odoo_conn, tool, call) == frozenset({"contacts"})
+
+
+def test_the_hint_says_to_filter_a_relation_by_id(odoo_conn: m.McpConnection) -> None:
+    call = {"model": "sale.order", "fields": ["name"], "domain": [["partner_id", "ilike", "acme"]]}
+    hint = unplaced_hint(odoo_conn, "search_records", call)
+    assert hint is not None
+    assert "look the record up first and filter by its id" in hint
+    assert "partner_id" in hint
+    assert "acme" not in hint
+
+
+def test_the_hint_names_the_refused_arguments(odoo_conn: m.McpConnection) -> None:
+    call = {"model": "res.partner", "record_id": 1, "body": "x", "attachment_ids": [991]}
+    hint = unplaced_hint(odoo_conn, "post_message", call)
+    assert hint is not None
+    assert "`attachment_ids`" in hint and "`partner_ids`" in hint
+    assert "991" not in hint
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"relation_fields": {"a.b": ["owner_id"]}},
+        {"relation_fields": {"c.d": ["name"]}},
+        {"sort_arguments": ["order"]},
+        {"refused_arguments": {"serch": ["context"]}},
+    ],
+)
+def test_the_manifest_refuses_a_mismatched_rule(extra: dict[str, Any]) -> None:
+    base: dict[str, Any] = {
+        "name": "x",
+        "server_url": "",
+        "scopes": {"read": ["search"]},
+        "path_arguments": ["fields"],
+        "data_areas": {"a.b": "sales"},
+        "data_fields": {"a.b": ["name"]},
+    }
+    ToolPackConnection(
+        **base,
+        relation_fields={"a.b": ["name"]},
+        sort_arguments=["fields"],
+        refused_arguments={"search": ["context"]},
+    )
+    with pytest.raises(ValidationError):
+        ToolPackConnection(**{**base, **extra})
