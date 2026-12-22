@@ -35,6 +35,7 @@ from oc8.agent.run_limits import run_tokens
 from oc8.agents.pause import is_paused
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY, batch_context, batch_of
 from oc8.batches.template import unknown_placeholders
+from oc8.data_rights.asker import UNIDENTIFIED, asker_stamp, flow_run_asker
 from oc8.notifications.service import notify
 from oc8.realtime.bus import get_event_bus
 from oc8.runtime.intake import enqueue_run
@@ -428,18 +429,20 @@ async def _flow_trigger_keys(db: AsyncSession, batch: m.AgentBatch) -> dict[str,
     as the flow's agent stages' runs do (`flow_agent_stage._run_context`):
     its id, so a person's own account is lent only on the trigger's terms
     (`connections.access.schedule_confirmed`); and, for every flow batch,
-    the flow-tree marker and the chain depth."""
+    the flow-tree marker, the chain depth and who is behind the flow
+    (`data_rights.asker`)."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY, TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
 
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
     if flow_run is None:
-        return {}
+        return asker_stamp(UNIDENTIFIED)
     context = flow_run.context or {}
     # Its flow's tree, whoever started the flow: what an item run leads to
     # never fires a finished-event (`flow_context.FLOW_ROOT_KEY`).
     keys: dict[str, Any] = {
         FLOW_ROOT_KEY: str(flow_run.id),
         TRIGGER_DEPTH_KEY: context.get(TRIGGER_DEPTH_KEY, 0),
+        **asker_stamp(await flow_run_asker(db, flow_run)),
     }
     trigger_id = context.get(TRIGGER_ID_KEY)
     if isinstance(trigger_id, str) and trigger_id:

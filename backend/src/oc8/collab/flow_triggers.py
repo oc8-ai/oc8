@@ -49,6 +49,7 @@ from oc8.auth.principal import Principal
 from oc8.collab.flow_context import (
     ENGINE_KEYS,
     EVENT_FIELDS_KEY,
+    FLOW_ASKER_KEY,
     TRIGGER_DEPTH_KEY,
     TRIGGER_ID_KEY,
     read_path,
@@ -59,6 +60,7 @@ from oc8.collab.flow_context import (
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, start_flow_run
 from oc8.collab.flow_spec import parse_flow_spec
 from oc8.collab.flow_validation import AGENT_NOT_STARTABLE, validate_flow_spec
+from oc8.data_rights.asker import ASKER_KEY, UNIDENTIFIED, Asker, asker_stamp
 from oc8.models.triggers import START_DATA_KEY
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
@@ -630,10 +632,14 @@ async def start_flow_from_trigger(
     payload: Any,
     key: str | None,
     depth: int = 0,
+    *,
+    asker: Asker = UNIDENTIFIED,
 ) -> m.FlowRun | Skip:
     """Start the trigger's flow for one event carrying `payload`, or say why
     not. `key` makes the start exactly-once (None: never deduped); `depth`
-    is the new run's place in a chain of finished-triggers.
+    is the new run's place in a chain of finished-triggers. `asker` is who is
+    behind the event, whom everything the flow starts answers to
+    (`data_rights.asker`): a caller that knows of nobody must say `AUTOMATIC`.
 
     Never commits. The trigger's row is locked for the caller's transaction,
     so fires of one trigger are counted against its cap one at a time. The
@@ -694,6 +700,7 @@ async def start_flow_from_trigger(
     context[EVENT_FIELDS_KEY] = from_event
     context[TRIGGER_DEPTH_KEY] = depth
     context[TRIGGER_ID_KEY] = str(trigger.id)
+    context[FLOW_ASKER_KEY] = asker_stamp(asker)[ASKER_KEY]
     if len(json.dumps(context, default=str).encode()) > MAX_START_DATA_BYTES:
         return await _skip(db, trigger, START_DATA_TOO_LARGE)
     try:

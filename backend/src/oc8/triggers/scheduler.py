@@ -19,6 +19,7 @@ from oc8 import models as m
 from oc8.agents.pause import clear_paused_skip, is_paused, note_paused_skip
 from oc8.agents.retire import AGENT_MISSING
 from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, asker_stamp
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
@@ -171,6 +172,9 @@ async def fire_trigger(
         context["event_payload"] = event.payload
     coalesce_key = f"trigger:{trigger.id}"
     conversation = event.conversation if event is not None else None
+    if conversation is not None:
+        # Also without a login (a poller's), where no coalesce key says so.
+        context.update(asker_stamp(OUTSIDE))
     if conversation is not None and conversation_login_id is not None:
         context["conversation"] = {
             "source": trigger.event_source or "",
@@ -225,7 +229,10 @@ async def fire_flow_trigger(
     data: Any = event.payload if event is not None else payload
     # Written before the start reads the row again under its lock.
     await db.flush()
-    started = await start_flow_from_trigger(db, trigger, data, key)
+    outside = event is not None and event.conversation is not None
+    started = await start_flow_from_trigger(
+        db, trigger, data, key, asker=OUTSIDE if outside else AUTOMATIC
+    )
     return isinstance(started, m.FlowRun)
 
 

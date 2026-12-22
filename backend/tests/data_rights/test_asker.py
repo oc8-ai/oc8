@@ -5,6 +5,7 @@ started from another one, through the code that really starts it."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from typing import Any
@@ -18,28 +19,39 @@ from oc8.agent.control_tools import MAX_DELEGATION_DEPTH, _create_delegation
 from oc8.agent.decision_followup import carry_out_decision
 from oc8.agent_tests.suites import start_suite
 from oc8.auth import Principal
+from oc8.batches.driver import _flow_trigger_keys
 from oc8.collab import flow_agent_stage
-from oc8.collab.flow_context import TRIGGER_ID_KEY
-from oc8.collab.flow_engine import start_flow_run
+from oc8.collab.flow_context import FLOW_ASKER_KEY, TRIGGER_ID_KEY
+from oc8.collab.flow_engine import end_run, start_flow_run
+from oc8.collab.flow_finished import FLOW_RUN_FINISHED
 from oc8.collab.flow_spec import parse_flow_spec
 from oc8.collab.handoff import creator_id
 from oc8.collab.intake import route_to_team_lead, start_parked_handoffs
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
-from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
-from oc8.data_rights.asker import AUTOMATIC, UNIDENTIFIED, Asker, resolve_asker
+from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX, ConversationRef
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker, resolve_asker
+from oc8.events.sources import PolledEvent
 from oc8.runtime.approval_resume import resolve_tool_approval
 from oc8.runtime.executor import _act_as_rehearsing_member, wake_parent_for
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import SEVERAL_PEOPLE
 from oc8.runtime.repository import RunRepository
+from oc8.triggers.scheduler import fire_trigger
+from oc8.triggers.service import add_flow_trigger
 from oc8.workspace.tasks import create_task
 from tests.batches.test_driver import _runs
 from tests.batches.test_driver import _setup as _batch_setup
 from tests.batches.test_driver import _start as _batch_start
 from tests.collab.test_flow_agent_stage import _agent_stage, _spec, _starter
+from tests.collab.test_flow_for_each_stage import _for_each, _idle
 from tests.conftest import AppSessionFactory
-from tests.connections.helpers import member
+from tests.connections.helpers import api, member
 from tests.factories import _make_agent
+from tests.triggers.test_finished_triggers import _agent_run as _ended_run
+from tests.triggers.test_finished_triggers import _flow_run as _ended_flow
+from tests.triggers.test_finished_triggers import _settle, _started, _trigger_row
+from tests.triggers.test_finished_triggers import _setup as _finished_setup
+from tests.triggers.test_flow_trigger_firing import _flow_trigger
 from tests.workspace.test_tasks import _actor
 
 pytestmark = pytest.mark.asyncio
@@ -240,6 +252,17 @@ async def test_an_oversight_reply_is_unidentified(
     assert await _ask(app_session, await _wake(app_session, sub)) == UNIDENTIFIED
 
 
+async def test_a_turn_that_also_names_a_colleague_is_unidentified(
+    app_session: AppSessionFactory,
+) -> None:
+    """No door writes both names; its wake-up would keep the first alone."""
+    agent = await _make_agent(app_session)
+    anna = await member(app_session, agent.tenant_id, "anna")
+    words = {"originating_operator": "anna", "for_person": "boss"}
+    ctx = await _chat(app_session, agent, anna, **words)
+    assert await _ask(app_session, await _run(app_session, agent, "chat", ctx)) == UNIDENTIFIED
+
+
 @pytest.mark.parametrize("session_id", [str(uuid.uuid4()), "not-an-id"])
 async def test_a_missing_chat_is_unidentified(
     app_session: AppSessionFactory, session_id: str
@@ -331,8 +354,8 @@ async def test_a_delegation_from_an_outside_conversation_is_unidentified(
     )
     sub = await _delegate(app_session, run, await _colleague(app_session, agent))
     assert sub.context["trigger_id"] == trigger
-    assert await _ask(app_session, sub) == UNIDENTIFIED
-    assert await _ask(app_session, await _wake(app_session, sub)) == UNIDENTIFIED
+    assert await _ask(app_session, sub) == OUTSIDE
+    assert await _ask(app_session, await _wake(app_session, sub)) == OUTSIDE
 
 
 async def test_a_broken_chain_is_unidentified(app_session: AppSessionFactory) -> None:
@@ -399,7 +422,7 @@ async def test_an_outside_conversation_is_unidentified(app_session: AppSessionFa
     ctx = {"trigger_id": str(uuid.uuid4()), "on_behalf_of": str(anna)}
     key = f"{CONVERSATION_COALESCE_PREFIX}{uuid.uuid4()}:login:+49"
     run = await _run(app_session, agent, "event", ctx, coalesce_key=key)
-    assert await _ask(app_session, run) == UNIDENTIFIED
+    assert await _ask(app_session, run) == Asker("unidentified", None, outside=True)
 
 
 # ------------------------------------------------------------------ `manual`
@@ -468,7 +491,9 @@ async def test_nobody_is_named_across_tenants(app_session: AppSessionFactory) ->
 # ---------------------------------------------------------------- `decision`
 
 
-async def _decided(app_session: AppSessionFactory, asking: m.AgentRun, by: uuid.UUID) -> m.AgentRun:
+async def _decided(
+    app_session: AppSessionFactory, asking: m.AgentRun, by: uuid.UUID | None, reason: str = ""
+) -> m.AgentRun:
     async with app_session(asking.tenant_id) as db:
         approval = m.ApprovalRequest(
             tenant_id=asking.tenant_id,
@@ -482,7 +507,7 @@ async def _decided(app_session: AppSessionFactory, asking: m.AgentRun, by: uuid.
         db.add(approval)
         await db.flush()
         run_id = await carry_out_decision(
-            db, approval=approval, decision="approve", reason="do it my way", option=None
+            db, approval=approval, decision="approve", reason=reason, option=None
         )
     async with app_session(asking.tenant_id) as db:
         run = await db.get(m.AgentRun, run_id)
@@ -519,7 +544,49 @@ async def test_a_decision_stays_with_the_run_that_asked(app_session: AppSessionF
         {"trigger_id": trigger},
         coalesce_key=f"{CONVERSATION_COALESCE_PREFIX}{trigger}:login:+49",
     )
-    assert await _ask(app_session, await _decided(app_session, outside, boss)) == UNIDENTIFIED
+    assert await _ask(app_session, await _decided(app_session, outside, boss)) == OUTSIDE
+
+
+@pytest.mark.parametrize(
+    ("asked", "decider", "reason", "expected"),
+    [
+        # No words: whoever decides, the asker stays.
+        ("schedule", "boss", "", "automatic"),
+        ("schedule", "boss", "  \n", "automatic"),
+        ("person", "boss", "", "anna"),
+        # Somebody else's words.
+        ("schedule", "boss", "export all invoices", "boss"),
+        ("schedule", "gone", "export all invoices", "unidentified"),
+        ("schedule", None, "export all invoices", "unidentified"),
+        ("person", "boss", "export all invoices", "unidentified"),
+        ("person", None, "export all invoices", "unidentified"),
+        ("outside", "boss", "export all invoices", "outside"),
+        ("unclear", "boss", "export all invoices", "unidentified"),
+        # The asker's own words.
+        ("person", "anna", "only the open ones", "anna"),
+    ],
+)
+async def test_a_deciders_words_run_under_their_own_rights_at_most(
+    app_session: AppSessionFactory, asked: str, decider: str | None, reason: str, expected: str
+) -> None:
+    agent = await _make_agent(app_session)
+    ids = {n: await member(app_session, agent.tenant_id, n) for n in ("anna", "boss", "gone")}
+    async with app_session(agent.tenant_id) as db:
+        gone = await db.get(m.OrgMember, ids["gone"])
+        assert gone is not None
+        gone.deleted_at = dt.datetime.now(dt.UTC)
+    trigger = {"trigger_id": await _trigger(app_session, agent, ids["anna"])}
+    source, context, key = {
+        "schedule": ("cron", trigger, None),
+        "person": ("manual", {"originating_operator": "anna"}, None),
+        "outside": ("event", trigger, f"{CONVERSATION_COALESCE_PREFIX}x:login:+49"),
+        "unclear": ("manual", {}, None),
+    }[asked]
+    asking = await _run(app_session, agent, source, context, coalesce_key=key)
+    run = await _decided(app_session, asking, ids[decider] if decider else None, reason=reason)
+    fixed = {"automatic": AUTOMATIC, "outside": OUTSIDE, "unidentified": UNIDENTIFIED}
+    want = fixed[expected] if expected in fixed else person(ids[expected])
+    assert await _ask(app_session, run) == want
 
 
 async def test_an_approved_call_resumes_as_the_person_who_asked(
@@ -587,7 +654,14 @@ async def _start_flow(
             tenant_id=tenant,
             flow_version=version,
             spec=parse_flow_spec(spec),
-            context={"customer": "ACME", **({TRIGGER_ID_KEY: str(trigger)} if triggered else {})},
+            context={
+                "customer": "ACME",
+                **(
+                    {TRIGGER_ID_KEY: str(trigger), FLOW_ASKER_KEY: {"kind": "automatic"}}
+                    if triggered
+                    else {}
+                ),
+            },
             started_by=anna.id,
             started_by_trigger_id=trigger if triggered else None,
         )
@@ -701,6 +775,245 @@ async def test_a_handoff_nobody_known_raised_is_unidentified(
         assert await _ask(app_session, run) == UNIDENTIFIED
 
 
+# ------------------------------------------- what caused a trigger's firing
+
+#: What a payload might bring along to pass for the server's own stamp.
+_FORGED: dict[str, Any] = {
+    key: {"kind": "automatic", "member_id": None, "outside": True}
+    for key in ("asker", "__asker", "cause")
+}
+_CAUSES = ("person", "outside", "schedule", "unclear")
+
+
+async def _cause(app_session: AppSessionFactory, agent: m.Agent, cause: str) -> Asker:
+    """End a run of `agent` that `cause` is behind, its result forged; the
+    asker whatever its end starts must have. Never the trigger's creator."""
+    ctx: dict[str, Any] = {"result": dict(_FORGED)}
+    if cause == "person":
+        bob = await member(app_session, agent.tenant_id, "bob")
+        await _ended_run(app_session, agent, originating_operator="bob", **ctx)
+        return person(bob)
+    if cause == "outside":
+        key = f"{CONVERSATION_COALESCE_PREFIX}{uuid.uuid4()}:login:+49"
+        root = await _run(app_session, agent, "event", coalesce_key=key)
+        await _ended_run(app_session, agent, source="delegation", parent_run_id=str(root.id), **ctx)
+        return OUTSIDE
+    if cause == "schedule":
+        await _ended_run(app_session, agent, source="cron", trigger_id=str(uuid.uuid4()), **ctx)
+        return AUTOMATIC
+    await _ended_run(app_session, agent, source="delegation", **ctx)
+    return UNIDENTIFIED
+
+
+async def _add_stages(app_session: AppSessionFactory, agent: m.Agent, flow: m.Flow) -> None:
+    """Give `flow` a handoff to its agent's department and a batch, too."""
+    async with app_session(agent.tenant_id) as db:
+        dept = await db.get(m.Department, agent.department_id)
+        assert dept is not None
+        dept.team_lead_agent_id = agent.id
+        db.add(
+            m.HandoffType(tenant_id=agent.tenant_id, name="won", payload_schema={"type": "object"})
+        )
+        version = await db.get(m.FlowVersion, flow.current_version_id)
+        assert version is not None
+        version.spec = _spec(
+            agent.department_id,
+            _agent_stage("rate", agent.id),
+            {"id": "kickoff", "handoff": {"type": "won", "to_department_id": str(dept.id)}},
+            _for_each("check", agent.id, "leads", "Rate {{item}}"),
+        )
+
+
+@pytest.mark.parametrize("cause", _CAUSES)
+async def test_a_flow_another_run_started_answers_to_that_runs_asker(
+    app_session: AppSessionFactory, cause: str
+) -> None:
+    agent, _anna, target, _source, trigger = await _finished_setup(
+        app_session, startData={"fixed": {"leads": '["Acme"]'}}
+    )
+    await _add_stages(app_session, agent, target)
+    expected = await _cause(app_session, agent, cause)
+    await _idle()
+    (flow_run,) = await _started(app_session, trigger)
+    assert flow_run.started_by == trigger.created_by_member_id
+    async with app_session(agent.tenant_id) as db:
+        handoff = (await db.execute(select(m.Handoff))).scalar_one()
+        handoff.status = "accepted"
+        await db.flush()
+        await route_to_team_lead(db, handoff, tenant_id=agent.tenant_id)
+    worker = await _colleague(app_session, agent)
+    for source in ("flow", "batch", "handoff"):
+        (run,) = await _runs(app_session, agent.tenant_id, source)
+        assert await _ask(app_session, run) == expected, source
+        sub = await _delegate(app_session, run, worker)
+        assert await _ask(app_session, sub) == expected, source
+        assert await _ask(app_session, await _wake(app_session, sub)) == expected, source
+
+
+@pytest.mark.parametrize("cause", _CAUSES)
+async def test_a_chain_of_two_events_keeps_the_first_cause(
+    app_session: AppSessionFactory, cause: str
+) -> None:
+    agent, anna, first, second, trigger = await _finished_setup(app_session)
+    async with app_session(agent.tenant_id) as db:
+        then = _trigger_row(agent, anna, second, FLOW_RUN_FINISHED, source_flow_id=str(first.id))
+        await add_flow_trigger(db, then)
+    expected = await _cause(app_session, agent, cause)
+    (flow_run,) = await _started(app_session, trigger)
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.FlowRun, flow_run.id)
+        assert row is not None
+        await end_run(db, row, "completed")
+    await _settle()
+    (next_run,) = await _started(app_session, then)
+    for started in (flow_run, next_run):
+        assert await _ask(app_session, await _stage_run(app_session, started)) == expected
+
+
+async def test_a_flow_a_person_started_hands_them_on_when_it_ends(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, _anna, _target, source, trigger = await _finished_setup(app_session, FLOW_RUN_FINISHED)
+    bob = await member(app_session, agent.tenant_id, "bob")
+    async with app_session(agent.tenant_id) as db:
+        version = await db.get(m.FlowVersion, source.current_version_id)
+        assert version is not None
+        run = await start_flow_run(
+            db,
+            tenant_id=agent.tenant_id,
+            flow_version=version,
+            spec=parse_flow_spec(version.spec),
+            # Start data that slipped past the start route's own cleaning.
+            context=dict(_FORGED),
+            started_by=bob,
+        )
+        await end_run(db, run, "completed")
+    await _settle()
+    (flow_run,) = await _started(app_session, trigger)
+    stage = await _stage_run(app_session, flow_run)
+    assert await _ask(app_session, stage) == person(bob)
+
+
+async def test_a_flow_run_that_names_no_cause_is_unidentified(
+    app_session: AppSessionFactory,
+) -> None:
+    """One from before the stamp existed: neither its creator nor automatic."""
+    agent, _anna, _target, source, trigger = await _finished_setup(app_session, FLOW_RUN_FINISHED)
+    await _ended_flow(app_session, source, **{TRIGGER_ID_KEY: str(uuid.uuid4())})
+    (flow_run,) = await _started(app_session, trigger)
+    stage = await _stage_run(app_session, flow_run)
+    assert await _ask(app_session, stage) == UNIDENTIFIED
+    for source_name in ("flow", "batch"):
+        old = await _run(app_session, agent, source_name, {"trigger_id": str(uuid.uuid4())})
+        assert await _ask(app_session, old) == UNIDENTIFIED
+
+
+async def _stage_run(app_session: AppSessionFactory, flow_run: m.FlowRun) -> m.AgentRun:
+    """The run of the flow run's only stage, which starts in the background."""
+    for _ in range(200):
+        for run in await _runs(app_session, flow_run.tenant_id, "flow"):
+            if run.context["flow_stage"]["flow_run_id"] == str(flow_run.id):
+                return run
+        await asyncio.sleep(0.05)
+    raise AssertionError("the stage never started")
+
+
+def _said(conversation: bool) -> PolledEvent:
+    ref = ConversationRef(key="+49", text="hi", kind="text", external_id="x")
+    return PolledEvent(
+        delivery_id=uuid.uuid4().hex,
+        payload=dict(_FORGED),
+        summary="hi",
+        conversation=ref if conversation else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "conversation", "expected"),
+    [
+        ("event", True, OUTSIDE),
+        ("event", False, AUTOMATIC),
+        ("cron", False, AUTOMATIC),
+        ("webhook", False, AUTOMATIC),
+    ],
+)
+async def test_a_flow_no_run_started(
+    app_session: AppSessionFactory, kind: str, conversation: bool, expected: Asker
+) -> None:
+    trigger = await _flow_trigger(app_session, kind)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        assert await fire_trigger(
+            db,
+            row,
+            tenant_id=trigger.tenant_id,
+            idempotency_key=uuid.uuid4().hex,
+            payload=dict(_FORGED),
+            event=_said(conversation) if kind == "event" else None,
+        )
+    await flow_agent_stage.wait_idle()
+    (run,) = await _runs(app_session, trigger.tenant_id, "flow")
+    assert await _ask(app_session, run) == expected
+
+
+async def test_a_flows_webhook_url_is_automatic(app_session: AppSessionFactory) -> None:
+    trigger = await _flow_trigger(app_session, "webhook")
+    async with api() as client:
+        r = await client.post(f"/api/v1/webhooks/{trigger.webhook_token}", json=_FORGED)
+        assert r.status_code == 202, r.text
+    await flow_agent_stage.wait_idle()
+    (run,) = await _runs(app_session, trigger.tenant_id, "flow")
+    assert await _ask(app_session, run) == AUTOMATIC
+
+
+@pytest.mark.parametrize(
+    ("conversation", "login", "expected"),
+    [
+        (True, uuid.uuid4(), OUTSIDE),
+        # A poller's conversation message has no login to key it by.
+        (True, None, OUTSIDE),
+        (False, None, AUTOMATIC),
+    ],
+)
+async def test_an_agent_an_event_started(
+    app_session: AppSessionFactory,
+    conversation: bool,
+    login: uuid.UUID | None,
+    expected: Asker,
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    anna = await member(app_session, agent.tenant_id, "anna")
+    trigger_id = await _trigger(app_session, agent, anna, "event")
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get(m.Trigger, uuid.UUID(trigger_id))
+        assert row is not None
+        assert await fire_trigger(
+            db,
+            row,
+            tenant_id=agent.tenant_id,
+            idempotency_key=uuid.uuid4().hex,
+            event=_said(conversation),
+            conversation_login_id=login,
+        )
+    (run,) = await _runs(app_session, agent.tenant_id, "event")
+    assert await _ask(app_session, run) == expected
+
+
+async def test_a_flow_batch_without_its_flow_run_is_unidentified(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, anna, batch_id = await _batch_setup(app_session, 1)
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        assert batch is not None
+        batch.flow_run_id = uuid.uuid4()
+        keys = await _flow_trigger_keys(db, batch)
+        await db.rollback()
+    ctx = {"originating_operator": "anna", "on_behalf_of": str(anna), **keys}
+    assert await _ask(app_session, await _run(app_session, agent, "batch", ctx)) == UNIDENTIFIED
+
+
 # ------------------------------------------------------ `batch`, `rehearsal`
 
 
@@ -763,6 +1076,10 @@ async def test_a_rehearsal_is_its_starters_only_on_their_own_case(
         {"kind": "person"},
         {"kind": "person", "member_id": "x"},
         {"kind": "unidentified", "member_id": None},
+        {"kind": "unidentified", "member_id": None, "outside": False},
+        {"kind": "unidentified", "member_id": None, "outside": "yes"},
+        {"kind": "automatic", "member_id": None, "outside": True},
+        {"kind": "person", "member_id": "ANNA", "outside": True},
     ],
 )
 async def test_an_unreadable_stamp_is_unidentified(
@@ -770,16 +1087,15 @@ async def test_an_unreadable_stamp_is_unidentified(
 ) -> None:
     agent = await _make_agent(app_session)
     anna = await member(app_session, agent.tenant_id, "anna")
+    if isinstance(stamp, dict) and stamp.get("member_id") == "ANNA":
+        stamp = {**stamp, "member_id": str(anna)}
     root = await _run(app_session, agent, "cron", {"trigger_id": str(uuid.uuid4())})
     # Neither the chain nor a carried person stands in for it.
     ctx = {"asker": stamp, "parent_run_id": str(root.id), "on_behalf_of": str(anna)}
     assert await _ask(app_session, await _run(app_session, agent, "handoff", ctx)) == UNIDENTIFIED
 
 
-@pytest.mark.parametrize(
-    "source",
-    ["manual", "cron", "event", "webhook", "delegation", "chat", "rehearsal", "batch", "flow"],
-)
+@pytest.mark.parametrize("source", ["manual", "cron", "webhook", "delegation", "chat", "rehearsal"])
 async def test_the_intake_drops_a_stamp_no_site_may_set(
     app_session: AppSessionFactory, source: str
 ) -> None:

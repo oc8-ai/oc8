@@ -19,6 +19,8 @@ from typing import Any, Final, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.batches.context import BATCH_SOURCE
+from oc8.collab.flow_context import FLOW_ASKER_KEY, FLOW_SOURCE, TRIGGER_ID_KEY
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, _active
 from oc8.connections.causal import causal_root, has_causal_link
 from oc8.ids import uuid_or_none
@@ -29,7 +31,9 @@ from oc8.runtime.person import PERSON_KEYS, present
 #: tell. Written by core only (`asker_stamp`); `intake.enqueue_run` drops it
 #: from every run whose source is not in `STAMPED_SOURCES`.
 ASKER_KEY: Final = "asker"
-STAMPED_SOURCES: Final = frozenset({"handoff", "decision"})
+#: The stamp of an `event` run is written only when it is a message of a
+#: conversation (`triggers.scheduler.fire_trigger`).
+STAMPED_SOURCES: Final = frozenset({"handoff", "decision", "event", FLOW_SOURCE, BATCH_SOURCE})
 #: Runs another run or a handoff started. What they carry (`trigger_id`,
 #: `on_behalf_of`) is a copy, which says whose account applies, not who asked.
 _CONTINUED_SOURCES: Final = frozenset({"delegation", "decision", "handoff"})
@@ -39,16 +43,20 @@ _CONTINUED_SOURCES: Final = frozenset({"delegation", "decision", "handoff"})
 class Asker:
     kind: Literal["person", "unidentified", "automatic"]
     member_id: uuid.UUID | None
+    #: The root of the work is a conversation with somebody outside the
+    #: organisation. Only with `unidentified`; false for every other doubt.
+    outside: bool = False
 
 
 UNIDENTIFIED: Final = Asker("unidentified", None)
 AUTOMATIC: Final = Asker("automatic", None)
+OUTSIDE: Final = Asker("unidentified", None, outside=True)
 
 
 def asker_stamp(asker: Asker) -> dict[str, Any]:
     """The context keys that hand `asker` on to a run with no causal link."""
     member_id = str(asker.member_id) if asker.member_id is not None else None
-    return {ASKER_KEY: {"kind": asker.kind, "member_id": member_id}}
+    return {ASKER_KEY: {"kind": asker.kind, "member_id": member_id, "outside": asker.outside}}
 
 
 async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
@@ -60,11 +68,11 @@ async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
     the schedule's creator."""
     ctx = _context(run)
     if is_conversation_key(run.coalesce_key):
-        return UNIDENTIFIED  # somebody outside the organisation
+        return OUTSIDE
     if present(ctx.get("chat_session_id")):
         return await _chat_asker(db, run, ctx)
     if ASKER_KEY in ctx:
-        return await _stamped(db, run, ctx[ASKER_KEY])
+        return await _stamped(db, run.tenant_id, ctx[ASKER_KEY])
     if has_causal_link(run):
         root = await causal_root(db, run)
         # A root has no link of its own, so this goes one level down at most.
@@ -72,7 +80,9 @@ async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
     if run.source in _CONTINUED_SOURCES:
         return UNIDENTIFIED
     if present(ctx.get("trigger_id")):
-        return AUTOMATIC
+        # A triggered flow's run says what caused the flow; one without that
+        # stamp is from before it existed.
+        return UNIDENTIFIED if run.source in (FLOW_SOURCE, BATCH_SOURCE) else AUTOMATIC
     if present(ctx.get("originating_operator")):
         # Deferred: the rehearsal module loads the agent package.
         from oc8.agent.rehearsal import withholds_personal_accounts
@@ -80,7 +90,16 @@ async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
         if await withholds_personal_accounts(db, run):
             return UNIDENTIFIED  # a colleague wrote the case the starter runs
         return await _by_subject(db, run, str(ctx["originating_operator"]))
-    return await _member(db, run, ctx.get("on_behalf_of"))
+    return await member_asker(db, run.tenant_id, ctx.get("on_behalf_of"))
+
+
+async def flow_run_asker(db: AsyncSession, run: m.FlowRun) -> Asker:
+    """Who is behind a flow run: the cause of the event that fired its trigger
+    (its creator, `started_by`, did not ask), else the member who started it."""
+    ctx = run.context if isinstance(run.context, dict) else {}
+    if run.started_by_trigger_id is not None or TRIGGER_ID_KEY in ctx:
+        return await _stamped(db, run.tenant_id, ctx.get(FLOW_ASKER_KEY))
+    return await member_asker(db, run.tenant_id, run.started_by)
 
 
 def _context(run: m.AgentRun) -> Mapping[str, Any]:
@@ -99,22 +118,25 @@ async def _chat_asker(db: AsyncSession, run: m.AgentRun, ctx: Mapping[str, Any])
     named = [ctx[key] for key in PERSON_KEYS if present(ctx.get(key))]
     if owner is None or any(name != owner.subject for name in named):
         return UNIDENTIFIED
-    return await _member(db, run, owner.id)
+    return await member_asker(db, run.tenant_id, owner.id)
 
 
-async def _stamped(db: AsyncSession, run: m.AgentRun, stamp: object) -> Asker:
+async def _stamped(db: AsyncSession, tenant_id: uuid.UUID, stamp: object) -> Asker:
     if not isinstance(stamp, Mapping):
         return UNIDENTIFIED
-    if stamp.get("kind") == "automatic":
+    kind, outside = stamp.get("kind"), stamp.get("outside", False)
+    if outside is not False:
+        return OUTSIDE if outside is True and kind == "unidentified" else UNIDENTIFIED
+    if kind == "automatic":
         return AUTOMATIC
-    if stamp.get("kind") == "person":
-        return await _member(db, run, stamp.get("member_id"))
+    if kind == "person":
+        return await member_asker(db, tenant_id, stamp.get("member_id"))
     return UNIDENTIFIED
 
 
-async def _member(db: AsyncSession, run: m.AgentRun, raw: object) -> Asker:
-    """The live member of the run's own organisation with this id."""
-    member_id = await _active(db, run.tenant_id, uuid_or_none(raw))
+async def member_asker(db: AsyncSession, tenant_id: uuid.UUID, raw: object) -> Asker:
+    """The live member of the organisation with this id, else nobody."""
+    member_id = await _active(db, tenant_id, uuid_or_none(raw))
     return Asker("person", member_id) if member_id is not None else UNIDENTIFIED
 
 

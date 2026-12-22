@@ -98,6 +98,7 @@ from oc8.collab.flow_triggers import (
     skip_fire,
     start_flow_from_trigger,
 )
+from oc8.data_rights.asker import Asker, flow_run_asker, resolve_asker
 from oc8.ids import uuid_or_none
 from oc8.runtime.states import RunState
 
@@ -291,6 +292,8 @@ class Finished:
     payload: dict[str, Any]
     #: The depth a run it starts has.
     depth: int
+    #: Who the run answers to, and so does whatever it starts.
+    asker: Asker
     #: A flow run's final context, for `condition`.
     context: Mapping[str, Any] | None = None
     #: A flow run's owning department: its OWN version's, which after a move
@@ -332,7 +335,7 @@ def counts(run: m.AgentRun) -> bool:
     )
 
 
-def agent_run_finished(run: m.AgentRun) -> Finished | None:
+async def agent_run_finished(db: AsyncSession, run: m.AgentRun) -> Finished | None:
     """`run`'s ending as an `agent_run.finished`; None when it fires nothing
     (not ended completed or failed, or from an excluded source)."""
     outcome = AGENT_OUTCOMES.get(run.state)
@@ -373,6 +376,7 @@ def agent_run_finished(run: m.AgentRun) -> Finished | None:
         outcome=outcome,
         payload=payload,
         depth=_depth(ctx),
+        asker=await resolve_asker(db, run),
     )
 
 
@@ -421,6 +425,7 @@ async def flow_run_finished(db: AsyncSession, run: m.FlowRun) -> Finished | None
         outcome=run.status,
         payload=payload,
         depth=_depth(ctx),
+        asker=await flow_run_asker(db, run),
         context=ctx,
         run_department_id=run_department_id,
     )
@@ -559,7 +564,9 @@ async def fire_finished(
         # it still stands for runs of the flow as it is now.
         started = await skip_fire(db, trigger, SOURCE_NOT_VISIBLE)
     else:
-        started = await start_flow_from_trigger(db, trigger, finished.payload, key, finished.depth)
+        started = await start_flow_from_trigger(
+            db, trigger, finished.payload, key, finished.depth, asker=finished.asker
+        )
     if isinstance(started, Skip) and started.reason != DUPLICATE:
         # Kept, so the sweep does not try the ending again later.
         _keep_skipped(await _cursor_row(db, trigger), key)
@@ -601,7 +608,7 @@ async def _fire_in_own_session(tenant_id: uuid.UUID, event_type: str, run_id: uu
             finished: Finished | None
             if event_type == AGENT_RUN_FINISHED:
                 run = await db.get(m.AgentRun, run_id)
-                finished = agent_run_finished(run) if run is not None else None
+                finished = await agent_run_finished(db, run) if run is not None else None
             else:
                 flow_run = await db.get(m.FlowRun, run_id)
                 finished = await flow_run_finished(db, flow_run) if flow_run else None
@@ -798,7 +805,7 @@ async def _sweep_trigger(
         finished: Finished | None
         if agent:
             run = await db.get(m.AgentRun, run_id)
-            finished = agent_run_finished(run) if run is not None else None
+            finished = await agent_run_finished(db, run) if run is not None else None
         else:
             flow_run = await db.get(m.FlowRun, run_id)
             finished = await flow_run_finished(db, flow_run) if flow_run else None

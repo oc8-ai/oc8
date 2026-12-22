@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.pause import is_paused
-from oc8.data_rights.asker import AUTOMATIC, UNIDENTIFIED, Asker, asker_stamp
+from oc8.data_rights.asker import UNIDENTIFIED, Asker, asker_stamp, flow_run_asker
 from oc8.realtime.emit import publish_after_commit, record_activity
 from oc8.runtime.intake import enqueue_run, publish_run
 from oc8.runtime.repository import RunRepository
@@ -75,17 +75,14 @@ async def _handoff_asker(db: AsyncSession, handoff: m.Handoff) -> Asker:
         flow_run = await db.get(m.FlowRun, handoff.flow_run_id)
         if flow_run is None or flow_run.tenant_id != handoff.tenant_id:
             return UNIDENTIFIED
-        if flow_run.started_by_trigger_id is not None:
-            return AUTOMATIC
-        member_id = flow_run.started_by
-    else:
-        member_id = await db.scalar(
-            select(m.OrgMember.id).where(
-                m.OrgMember.tenant_id == handoff.tenant_id,
-                m.OrgMember.subject_uuid == handoff.created_by,
-                m.OrgMember.deleted_at.is_(None),
-            )
+        return await flow_run_asker(db, flow_run)
+    member_id = await db.scalar(
+        select(m.OrgMember.id).where(
+            m.OrgMember.tenant_id == handoff.tenant_id,
+            m.OrgMember.subject_uuid == handoff.created_by,
+            m.OrgMember.deleted_at.is_(None),
         )
+    )
     return Asker("person", member_id) if member_id is not None else UNIDENTIFIED
 
 
