@@ -1,0 +1,51 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "=",
+        "DE"
+      ]
+    ],
+    "fields": []
+  },
+  "result": {
+    "records": [
+      {
+        "id": 57,
+        "display_name": "Germany",
+        "name": "Germany",
+        "code": "DE",
+        "state_required": false,
+        "phone_code": 49,
+        "vat_label": "VAT",
+        "address_view_id": false,
+        "currency_id": [
+          125,
+          "EUR"
+        ],
+        "zip_required": true,
+        "name_position": "before",
+        "address_format": "%(street)s\n%(street2)s\n%(zip)s %(city)s\n%(country_name)s",
+        "image_url": "/base/static/img/country_flags/de.png",
+        "country_group_codes": [
+          "EU",
+          "EU_PREFIX",
+          "SEPA",
+          "EU-VAT",
+          "INTRASTAT"
+        ],
+        "is_mercado_pago_supported_country": false
+      }
+    ],
+    "total": 1,
+    "limit": 25,
+    "offset": 0,
+    "model": "res.country",
+    "note": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

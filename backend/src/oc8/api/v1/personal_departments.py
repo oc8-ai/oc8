@@ -86,7 +86,7 @@ from oc8.departments.personal import (
     default_frame_agents,
     follow_default,
     get_or_create_personal_department,
-    lock_owned_frame,
+    lock_frame,
     owned_personal_department,
     personal_defaults,
     personal_department_summaries,
@@ -423,7 +423,7 @@ async def hire_personal_agent(
     # against the department as locked (a frame write takes the same lock),
     # so a change committed since the list answers 409 and the transaction,
     # the department created just now included, rolls back.
-    await lock_owned_frame(db, dept)
+    await lock_frame(db, dept)
     frame_tools = await _hire_frame_tools(db, tenant_id=principal.tenant_id, dept=dept)
 
     async def check_offer() -> None:

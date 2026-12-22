@@ -68,6 +68,13 @@ def limit_refusal(limit: UsageLimit, now: dt.datetime) -> str:
     """What the model is told instead of the call. Says which limit, and when
     it resets -- a bare denial reads as a broken tool and gets retried."""
     resets = window_end(limit.per, window_start(limit.per, now))
+    if limit.cost > 1:
+        return (
+            f"ERROR: this one call counts {limit.cost} times, more than the "
+            f"{_PERIOD_WORD[limit.per].lower()} limit of {limit.max} for {limit.describe()} still "
+            f"allows; resets at {resets:%H:%M} UTC. This is a policy decision, not a tool error "
+            "-- do not work around it with another tool."
+        )
     return (
         f"ERROR: {_PERIOD_WORD[limit.per]} limit of {limit.max} reached for "
         f"{limit.describe()}; resets at {resets:%H:%M} UTC. This is a policy "
@@ -85,13 +92,14 @@ async def take(
     limit: UsageLimit,
     now: dt.datetime,
 ) -> bool:
-    """Count one call against `limit`, or return False when it is full.
+    """Count one call (`limit.cost` times) against `limit`, or return False
+    when that no longer fits.
 
     Check and increment are one statement: the upsert's `WHERE` is evaluated
     against the row as it is once this transaction holds its lock, so a
     concurrent `take` that committed the last slot first is seen here.
     """
-    if limit.max <= 0:
+    if limit.max < max(limit.cost, 1):
         return False
     table = m.ToolUsageCounter.__table__
     stmt = (
@@ -104,12 +112,12 @@ async def take(
             tools_key=limit.key,
             period=limit.per,
             window_start=window_start(limit.per, now),
-            count=1,
+            count=limit.cost,
         )
         .on_conflict_do_update(
             constraint="uq_tool_usage_counter_window",
-            set_={"count": table.c.count + 1, "updated_at": dt.datetime.now(dt.UTC)},
-            where=table.c.count < limit.max,
+            set_={"count": table.c.count + limit.cost, "updated_at": dt.datetime.now(dt.UTC)},
+            where=table.c.count + limit.cost <= limit.max,
         )
         .returning(m.ToolUsageCounter.count)
     )
@@ -135,9 +143,9 @@ async def give_back(
             m.ToolUsageCounter.tools_key == limit.key,
             m.ToolUsageCounter.period == limit.per,
             m.ToolUsageCounter.window_start == window_start(limit.per, now),
-            m.ToolUsageCounter.count > 0,
+            m.ToolUsageCounter.count >= limit.cost,
         )
-        .values(count=m.ToolUsageCounter.count - 1, updated_at=dt.datetime.now(dt.UTC))
+        .values(count=m.ToolUsageCounter.count - limit.cost, updated_at=dt.datetime.now(dt.UTC))
     )
 
 

@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://ir.ui.menu/fields"
+  },
+  "result": {
+    "code": -32603,
+    "message": "Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+    "data": {
+      "uri": "odoo://ir.ui.menu/fields"
+    }
+  },
+  "is_error": true
+}

@@ -1,0 +1,13 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "fields": [
+      "name",
+      "no_such_field"
+    ]
+  },
+  "result": "Error executing tool get_record: Invalid field 'no_such_field' on res.partner: it does not exist, or this user cannot see it",
+  "is_error": true
+}

@@ -8,6 +8,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const setToolsMutate = vi.fn();
+const setLimitsMutate = vi.fn();
+const limits = vi.hoisted(() => ({
+  data: { recordsPerRun: null as number | null, defaultRecordsPerRun: 5 },
+}));
 const GITHUB = vi.hoisted(() => ({
   enabled: true,
   read: true,
@@ -40,6 +44,8 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
       isError: false,
     }),
     useSetDepartmentTools: () => ({ mutate: setToolsMutate, isPending: false }),
+    useDepartmentLimits: () => ({ data: limits.data, isError: false }),
+    useSetDepartmentLimits: () => ({ mutate: setLimitsMutate, isPending: false }),
     useMcpLogins: () => ({
       data: [
         {
@@ -87,7 +93,11 @@ function renderPanel(personal = false) {
   );
 }
 
-beforeEach(() => setToolsMutate.mockReset());
+beforeEach(() => {
+  setToolsMutate.mockReset();
+  setLimitsMutate.mockReset();
+  limits.data = { recordsPerRun: null, defaultRecordsPerRun: 5 };
+});
 
 describe("DepartmentGuardrailsPanel on a shared department", () => {
   it("has no guardrail editor and says where an agent's limits are set", () => {
@@ -156,5 +166,55 @@ describe("DepartmentGuardrailsPanel on a personal department", () => {
   it("keeps the admin's frame editor with its deviation count", () => {
     renderPanel(true);
     expect(screen.getByText(/3.*12|3 von 12|3 of 12/i)).toBeInTheDocument();
+  });
+});
+
+describe.each([false, true])("Records one run may change (personal: %s)", (personal) => {
+  const field = () => screen.getByRole("textbox", { name: "Records one run may change" });
+  const noLimit = () => screen.getByRole("checkbox", { name: "No limit" });
+  const save = () => screen.getByRole("button", { name: "Save" });
+
+  it("saves a whole number", () => {
+    renderPanel(personal);
+    expect(field()).toHaveValue("");
+    expect(field()).toHaveAttribute("placeholder", "5");
+    expect(save()).toBeDisabled();
+    fireEvent.change(field(), { target: { value: "20" } });
+    fireEvent.click(save());
+    expect(setLimitsMutate.mock.calls[0][0]).toBe(20);
+  });
+
+  it("saves an empty field as the default, never as no limit", () => {
+    limits.data = { recordsPerRun: 20, defaultRecordsPerRun: 5 };
+    renderPanel(personal);
+    expect(field()).toHaveValue("20");
+    fireEvent.change(field(), { target: { value: " " } });
+    fireEvent.click(save());
+    expect(setLimitsMutate.mock.calls[0][0]).toBeNull();
+  });
+
+  it("lifts the limit through the checkbox only", () => {
+    renderPanel(personal);
+    fireEvent.click(noLimit());
+    expect(field()).toBeDisabled();
+    fireEvent.click(save());
+    expect(setLimitsMutate.mock.calls[0][0]).toBe(0);
+  });
+
+  it("shows a lifted limit and can set one again", () => {
+    limits.data = { recordsPerRun: 0, defaultRecordsPerRun: 5 };
+    renderPanel(personal);
+    expect(noLimit()).toBeChecked();
+    fireEvent.click(noLimit());
+    expect(field()).toHaveValue("");
+    fireEvent.click(save());
+    expect(setLimitsMutate.mock.calls[0][0]).toBeNull();
+  });
+
+  it.each(["0", "-1", "2.5", "1e3", "ten"])("refuses %s", (text) => {
+    renderPanel(personal);
+    fireEvent.change(field(), { target: { value: text } });
+    expect(save()).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a whole number from 1.");
   });
 });

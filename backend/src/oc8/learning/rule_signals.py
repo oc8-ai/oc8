@@ -103,7 +103,7 @@ from oc8 import models as m
 from oc8.approvals import repo
 from oc8.approvals.allow_rules import VIA as ALWAYS_ALLOW
 from oc8.db.session import tenant_session
-from oc8.guardrails.card_rule import LEARNABLE_SOURCES
+from oc8.guardrails.card_rule import LEARNABLE_SOURCES, held_as_another
 from oc8.guardrails.catalog import (
     admin_frame_of,
     admin_rule_ids,
@@ -148,6 +148,7 @@ def card_key(approval: m.ApprovalRequest) -> ActionKey | None:
         or not isinstance(verdict, Mapping)
         or verdict.get("state") != "approval"
         or verdict.get("source") not in SIGNAL_SOURCES
+        or held_as_another(verdict)
     ):
         return None
     connection, tool = verdict.get("connection"), verdict.get("tool")

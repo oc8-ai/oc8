@@ -1,6 +1,6 @@
 # Curated use-case library entry (design doc §7) -- one of odoo_mcp's 28
 # documented ERP scenarios, written as documentation by example for anyone
-# building an oc8 tool-pack plugin. Every entry is built from the SAME 9
+# building an oc8 tool-pack plugin. Every entry is built from the SAME
 # generic tools (tool_pack.toml's connection scopes); none of them can restrict
 # a call to one Odoo model, so entries differ in prose and in the specific
 # approval_eur/approval_actions/only chosen, not in a deeper technical
@@ -10,7 +10,7 @@
 kind = "library"
 key = "purchasing_all_new_records_need_approval"
 label = "Every new record needs approval (including new suppliers)"
-summary = "Every create_record call needs approval -- including creating a quote or contact, not only a new supplier. No tool distinguishes a new supplier from any other new record, so this rule is deliberately broader than 'new suppliers only', to stay honest about what it can enforce. Despite the 'every new record' framing, this covers neither update_record nor delete_record -- an already-created supplier can still be changed or deleted without review; only the initial create is checked."
+summary = "Every create_record or create_records call needs approval -- including creating a quote or contact, not only a new supplier. No tool distinguishes a new supplier from any other new record, so this rule is deliberately broader than 'new suppliers only', to stay honest about what it can enforce. Despite the 'every new record' framing, this covers neither update_record nor delete_record -- an already-created supplier can still be changed or deleted without review; only the initial create is checked."
 use_case = "purchasing"
 read = true
 modify = true

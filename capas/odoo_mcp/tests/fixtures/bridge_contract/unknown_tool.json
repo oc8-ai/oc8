@@ -1,0 +1,6 @@
+{
+  "tool": "no_such_tool",
+  "arguments": {},
+  "result": "Unknown tool: no_such_tool",
+  "is_error": true
+}

@@ -1,0 +1,8 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "uri": "odoo://res.partner/record/900001"
+  },
+  "result": "Error executing tool read_attachment: Pass an odoo://attachment/{id} or odoo://{model}/record/{id}/{field} URI",
+  "is_error": true
+}

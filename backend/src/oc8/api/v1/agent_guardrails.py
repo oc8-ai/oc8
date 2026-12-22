@@ -85,7 +85,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
@@ -293,10 +293,13 @@ def _action_dto(
     connection: str,
     entry: ActionEntry,
     own_action: OwnAction | None = None,
+    single: ActionEntry | None = None,
 ) -> ActionDTO:
     """The row of `entry`'s tool, or of `own_action` (a call of that tool):
     its state, and the rules that speak for it -- an own action's rules
-    count on its own row only, never on its generic tool's."""
+    count on its own row only, never on its generic tool's. A bulk tool's row
+    (`single`: the tool it stands for) is never milder than its single
+    tool's."""
     own_id = own_action.id if own_action is not None else None
     verdict = static_state(
         gs,
@@ -312,19 +315,29 @@ def _action_dto(
     admin = _admin_floor(admin_frame, connection, entry)
     if admin is not None and STATE_RANK[admin] >= STATE_RANK[state]:
         state, source = stricter(state, admin), "admin"
+    locked = admin == "never"
+    if single is not None:
+        of_single = _action_dto(gs, statuses, admin_frame, connection, single)
+        locked = locked or of_single.locked
+        theirs = cast(State, of_single.state)
+        if STATE_RANK[theirs] > STATE_RANK[state]:
+            state, source = theirs, of_single.state_source
     kinds = kinds_of(entry.tier, entry.right)
     known_own = frozenset(a.id for a in gs.own_actions)
     calls_own = frozenset() if own_id is None else frozenset({own_id})
     count = sum(
         1
         for r in gs.rules
-        if rule_applies(
-            r,
-            connection=connection,
-            tool=entry.tool,
-            kinds=kinds,
-            own_actions=calls_own,
-            known_own=known_own,
+        if any(
+            rule_applies(
+                r,
+                connection=connection,
+                tool=tool,
+                kinds=kinds,
+                own_actions=calls_own,
+                known_own=known_own,
+            )
+            for tool in (entry.tool, *((single.tool,) if single is not None else ()))
         )
     )
     return ActionDTO(
@@ -336,7 +349,7 @@ def _action_dto(
         state=state,
         state_source=source,
         rule_count=count,
-        locked=admin == "never",
+        locked=locked,
         fields=[_field_dto(f) for f in entry.fields],
         own_action_id=own_id,
     )
@@ -364,12 +377,20 @@ def _connection_dto(
     statuses: Mapping[str, RuleStatus],
     admin_frame: Mapping[str, Any] | None,
 ) -> ConnectionActionsDTO:
+    by_tool = {a.tool: a for a in catalog.actions}
     return ConnectionActionsDTO(
         connection=catalog.connection,
         label=catalog.label,
         actions=[
             *(
-                _action_dto(gs, statuses, admin_frame, catalog.connection, a)
+                _action_dto(
+                    gs,
+                    statuses,
+                    admin_frame,
+                    catalog.connection,
+                    a,
+                    single=by_tool.get(a.single or ""),
+                )
                 for a in catalog.actions
             ),
             *_own_action_rows(catalog, gs, statuses, admin_frame),

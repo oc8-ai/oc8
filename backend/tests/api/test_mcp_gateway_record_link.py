@@ -233,8 +233,8 @@ async def test_an_approved_create_links_its_customer_and_then_its_result(
 
     async def _created(*_a: Any, tool: str, **_kw: Any) -> str:
         ran.append(tool)
-        # mcp-server-odoo 0.9.0's real CreateResult (schemas.py,
-        # tools._handle_create_record_tool): the record sits under "record".
+        # The Odoo bridge's real answer to a create: the record sits under
+        # "record".
         return json.dumps(
             {
                 "success": True,

@@ -1,0 +1,14 @@
+{
+  "tool": "get_current_context",
+  "arguments": {},
+  "result": {
+    "user_name": "Example User",
+    "login": "user@example.com",
+    "timezone": "Europe/Brussels",
+    "company_id": 1,
+    "company_name": "Example Company",
+    "allowed_companies": null,
+    "text": "You are connected to Odoo via MCP as:\n- User: Example User (login: user@example.com)\n- Timezone: Europe/Brussels\n- Active company: Example Company (ID: 1)\n\nDatetime handling:\n- All datetimes stored and returned by Odoo are in UTC.\n- Provide datetimes to tools in UTC.\n- Convert to the user's timezone only for display."
+  },
+  "is_error": false
+}

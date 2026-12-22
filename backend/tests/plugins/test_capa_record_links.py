@@ -105,15 +105,14 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
         {"ODOO_URL": "https://odoo.acme.de"},
         ["https://odoo.acme.de/odoo/sale.order/42"],
     ),
-    # The four below copy mcp-server-odoo 0.9.0's real result shapes
-    # (mcp_server_odoo/schemas.py and the handlers in tools.py). The record of
+    # The four below copy the Odoo bridge's real result shapes (recorded in
+    # capas/odoo_mcp/tests/fixtures/bridge_contract/). The record of
     # a single-record result sits under "record", next to the server's own
     # "url" -- the top level has no id.
     (
         "odoo_mcp",
         "search_records",
         {"model": "sale.order", "domain": [], "limit": 10},
-        # schemas.SearchResult / tools._handle_search_tool
         {
             "records": [
                 {"id": 42, "display_name": "S00042"},
@@ -131,7 +130,6 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
         "odoo_mcp",
         "get_record",
         {"model": "sale.order", "record_id": 42},
-        # schemas.RecordResult / tools._handle_get_record_tool
         {
             "record": {"id": 42, "name": "S00042", "amount_total": 3900.0},
             "metadata": {
@@ -150,7 +148,6 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
         "odoo_mcp",
         "create_record",
         {"model": "sale.order", "values": {"partner_id": 7}},
-        # schemas.CreateResult / tools._handle_create_record_tool
         {
             "success": True,
             "record": {"id": 43, "display_name": "S00043"},
@@ -164,7 +161,6 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
         "odoo_mcp",
         "update_record",
         {"model": "sale.order", "record_id": 42, "values": {"note": "x"}},
-        # schemas.UpdateResult / tools._handle_update_record_tool
         {
             "success": True,
             "record": {"id": 42, "display_name": "S00042"},

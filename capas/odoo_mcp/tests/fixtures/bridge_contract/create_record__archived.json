@@ -1,0 +1,20 @@
+{
+  "tool": "create_record",
+  "arguments": {
+    "model": "res.partner",
+    "values": {
+      "name": "oc8 contract 20260101-000000 archived",
+      "active": false
+    }
+  },
+  "result": {
+    "success": true,
+    "record": {
+      "id": 900002,
+      "display_name": "oc8 contract 20260101-000000 archived"
+    },
+    "url": "https://odoo.example.com/odoo/res.partner/900002",
+    "message": "Successfully created res.partner record with ID 900002"
+  },
+  "is_error": false
+}

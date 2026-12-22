@@ -1,0 +1,9 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "x_oc8.no_such_model",
+    "record_id": 1
+  },
+  "result": "Error executing tool get_record: Model 'x_oc8.no_such_model' not found in Odoo instance.",
+  "is_error": true
+}

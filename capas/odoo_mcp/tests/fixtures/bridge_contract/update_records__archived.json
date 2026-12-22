@@ -1,0 +1,24 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "record_ids": [
+      900002
+    ],
+    "values": {
+      "ref": "oc8 contract archived bulk"
+    }
+  },
+  "result": {
+    "success": true,
+    "updated_count": 1,
+    "records": [
+      {
+        "id": 900002,
+        "display_name": "oc8 contract 20260101-000000 archived"
+      }
+    ],
+    "message": "Successfully updated 1 res.partner record(s)"
+  },
+  "is_error": false
+}

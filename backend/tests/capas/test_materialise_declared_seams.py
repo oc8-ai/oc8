@@ -10,6 +10,7 @@ direct DB patch (live-observed) -- see oc8.agent.tool_notes."""
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from oc8 import models as m
 from oc8.capas.manifest import ToolPackConnection
@@ -61,3 +62,27 @@ def test_an_unchanged_tool_notes_value_does_not_touch_the_connection() -> None:
     _refresh_declared_seams(existing, declared)
 
     assert existing.config is before, "identical declared value must not reassign config"
+
+
+def test_the_bulk_seams_reach_an_already_installed_connection() -> None:
+    """Without them a rule on a single-record tool would not hold for its
+    bulk tool on any connection installed before they existed."""
+    config: dict[str, Any] = {
+        "bulk_tools": {"make_many": {"single": "make", "items": "rows", "item_as": "values"}},
+        "linked_deletes": {
+            "tool": "erase",
+            "arguments": {"make": "values"},
+            "delete": [2],
+            "unlink": [3],
+            "nested": [0, 1],
+            "plain": [4],
+        },
+    }
+    scopes = {"read": ["look"], "modify": ["make", "make_many", "erase"]}
+    existing = _connection(command="uv")
+    declared = ToolPackConnection(name="odoo", server_url="", scopes=scopes, config=config)
+
+    _refresh_declared_seams(existing, declared)
+
+    assert existing.config == {"command": "uv", **config}
+    assert existing.scopes == scopes

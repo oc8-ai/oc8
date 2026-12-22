@@ -1,0 +1,241 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "res.country",
+    "field_names": [
+      "__all__"
+    ],
+    "attributes": [
+      "type"
+    ]
+  },
+  "result": {
+    "model": "res.country",
+    "fields": [
+      {
+        "name": "address_format",
+        "type": "text",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "address_view_id",
+        "type": "many2one",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "code",
+        "type": "char",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "country_group_codes",
+        "type": "json",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "country_group_ids",
+        "type": "many2many",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "create_date",
+        "type": "datetime",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "create_uid",
+        "type": "many2one",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "currency_id",
+        "type": "many2one",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "display_name",
+        "type": "char",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "id",
+        "type": "integer",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "image_url",
+        "type": "char",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "is_mercado_pago_supported_country",
+        "type": "boolean",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "is_stripe_supported_country",
+        "type": "boolean",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "name",
+        "type": "char",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "name_position",
+        "type": "selection",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "phone_code",
+        "type": "integer",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "state_ids",
+        "type": "one2many",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "state_required",
+        "type": "boolean",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "vat_label",
+        "type": "char",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "write_date",
+        "type": "datetime",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "write_uid",
+        "type": "many2one",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "zip_required",
+        "type": "boolean",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      }
+    ],
+    "total": 22,
+    "omitted": null,
+    "note": null
+  },
+  "is_error": false
+}

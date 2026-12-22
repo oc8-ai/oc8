@@ -1,0 +1,1887 @@
+{
+  "tools": [
+    {
+      "name": "search_records",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "offset": {
+            "default": 0,
+            "type": "integer"
+          },
+          "order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "active_test": {
+                    "type": "boolean"
+                  },
+                  "allowed_company_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "skipped_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "records",
+          "total",
+          "limit",
+          "offset",
+          "model"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_record",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "integer"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "active_test": {
+                    "type": "boolean"
+                  },
+                  "allowed_company_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "record_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "record": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FieldSelectionMetadata"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "related_summaries": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/$defs/RelatedSummary"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "skipped_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "record"
+        ],
+        "type": "object",
+        "$defs": {
+          "FieldSelectionMetadata": {
+            "properties": {
+              "fields_returned": {
+                "type": "integer"
+              },
+              "field_selection_method": {
+                "type": "string"
+              },
+              "total_fields_available": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "fields_returned",
+              "field_selection_method"
+            ],
+            "type": "object"
+          },
+          "RelatedSummary": {
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "display_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "display_name"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_fields",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "field_names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "attributes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/$defs/FieldInfo"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "omitted": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "fields",
+          "total"
+        ],
+        "type": "object",
+        "$defs": {
+          "FieldInfo": {
+            "additionalProperties": true,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "string": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "required": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "readonly": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "relation": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "selection": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "items": {},
+                      "type": "array"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "selection_more": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_current_context",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "user_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "login": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "company_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "company_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "allowed_companies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/CompanyInfo"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object",
+        "$defs": {
+          "CompanyInfo": {
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_models",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/$defs/ModelInfo"
+            },
+            "type": "array"
+          },
+          "yolo_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/YoloModeInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "total_available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "type": "object",
+        "$defs": {
+          "ModelInfo": {
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "operations": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ModelOperations"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "model",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ModelOperations": {
+            "properties": {
+              "read": {
+                "type": "boolean"
+              },
+              "write": {
+                "type": "boolean"
+              },
+              "create": {
+                "type": "boolean"
+              },
+              "unlink": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "read",
+              "write",
+              "create",
+              "unlink"
+            ],
+            "type": "object"
+          },
+          "YoloModeInfo": {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "level": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "warning": {
+                "type": "string"
+              },
+              "operations": {
+                "$ref": "#/$defs/ModelOperations"
+              }
+            },
+            "required": [
+              "enabled",
+              "level",
+              "description",
+              "warning",
+              "operations"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_resource_templates",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "templates": {
+            "items": {
+              "$ref": "#/$defs/ResourceTemplateInfo"
+            },
+            "type": "array"
+          },
+          "enabled_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "total_models": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "templates",
+          "enabled_models",
+          "total_models",
+          "note"
+        ],
+        "type": "object",
+        "$defs": {
+          "ResourceTemplateInfo": {
+            "properties": {
+              "uri_template": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "parameters": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "example": {
+                "type": "string"
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "uri_template",
+              "description",
+              "parameters",
+              "example"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "create_record",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "active_test": {
+                    "type": "boolean"
+                  },
+                  "allowed_company_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "values"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "record": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "url": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "record",
+          "url",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_records",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "active_test": {
+                    "type": "boolean"
+                  },
+                  "allowed_company_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "records"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "created_count": {
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "created_count",
+          "records",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "update_record",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "integer"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "active_test": {
+                    "type": "boolean"
+                  },
+                  "allowed_company_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "record_id",
+          "values"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "record": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "url": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "record",
+          "url",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "update_records",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "values": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "updates": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "active_test": {
+                    "type": "boolean"
+                  },
+                  "allowed_company_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "updated_count": {
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "updated_count",
+          "records",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "delete_record",
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "record_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "deleted_id": {
+            "type": "integer"
+          },
+          "deleted_name": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "deleted_id",
+          "deleted_name",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "post_message",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "integer"
+          },
+          "body": {
+            "type": "string"
+          },
+          "subtype": {
+            "default": "note",
+            "enum": [
+              "note",
+              "comment"
+            ],
+            "type": "string"
+          },
+          "message_type": {
+            "default": "comment",
+            "enum": [
+              "comment",
+              "notification"
+            ],
+            "type": "string"
+          },
+          "partner_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "attachment_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "body_is_html": {
+            "default": false,
+            "type": "boolean"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "record_id",
+          "body"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "message_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "message_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_attachment",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "attachment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "uri": {
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "mimetype": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "kind": {
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "truncated": {
+            "default": false,
+            "type": "boolean"
+          },
+          "download_url": {
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "uri",
+          "kind",
+          "download_url"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_record_attachments",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "record_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "integer"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/$defs/AttachmentInfo"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "record_id",
+          "attachments",
+          "total"
+        ],
+        "type": "object",
+        "$defs": {
+          "AttachmentInfo": {
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "mimetype": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "size": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "type": {
+                "type": "string"
+              },
+              "create_date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "uri": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "type",
+              "uri"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "upload_attachment",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "mimetype": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model",
+          "record_id",
+          "name",
+          "data"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "attachment_id": {
+            "type": "integer"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "attachment_id",
+          "uri",
+          "name",
+          "size",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "aggregate_records",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "groupby": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "aggregates": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "offset": {
+            "default": 0,
+            "type": "integer"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "tz": {
+                    "type": "string"
+                  },
+                  "active_test": {
+                    "type": "boolean"
+                  },
+                  "allowed_company_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "groups": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "model": {
+            "type": "string"
+          },
+          "groupby": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "aggregates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "has_more": {
+            "default": false,
+            "type": "boolean"
+          },
+          "next_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "groups",
+          "model",
+          "groupby",
+          "aggregates"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "resource_templates": [
+    {
+      "uriTemplate": "odoo://{model}/record/{record_id}",
+      "mimeType": "text/plain"
+    },
+    {
+      "uriTemplate": "odoo://{model}/search",
+      "mimeType": "text/plain"
+    },
+    {
+      "uriTemplate": "odoo://{model}/count",
+      "mimeType": "text/plain"
+    },
+    {
+      "uriTemplate": "odoo://{model}/fields",
+      "mimeType": "text/plain"
+    },
+    {
+      "uriTemplate": "odoo://{model}/record/{record_id}/{field}",
+      "mimeType": "application/octet-stream"
+    },
+    {
+      "uriTemplate": "odoo://attachment/{attachment_id}",
+      "mimeType": "application/octet-stream"
+    }
+  ]
+}

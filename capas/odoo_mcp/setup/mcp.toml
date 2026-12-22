@@ -1,10 +1,13 @@
-# Must stay IDENTICAL to tool_pack.toml's own `connections.config` command/args:
-# both describe launching the same bridge.
+# Must stay IDENTICAL to tool_pack.toml's own `connections.config` command/args
+# and PYTHONPATH: both describe launching the same bridge.
 connection_key = "primary"
 name = "odoo"
-command = "uv"
-args = ["tool", "run", "mcp-server-odoo==0.9.0"]
+command = "python"
+args = ["-m", "mcp_bridge"]
 department_field = "department"
+
+[env]
+PYTHONPATH = "/app/capas/odoo_mcp"
 
 [env_fields]
 ODOO_URL = "url"
@@ -13,11 +16,7 @@ ODOO_USER = "username"
 
 [secret_env_fields]
 ODOO_PASSWORD = "system"
-# Same value under a second env var name, same reasoning as
-# tool_pack.toml's `credential_env_fields` mapping for the login-picker path:
-# ODOO_API_KEY selects mcp-server-odoo's correct API-key auth; ODOO_PASSWORD
-# alone makes it try an interactive /web/session/authenticate login instead,
-# which Odoo refuses for an API key. Without this, "Save & test" via the
-# Capa setup dialog launched the bridge with only ODOO_PASSWORD set, so a
-# correct API key still failed with what looked like "wrong credentials".
+# Same value under a second env var name, as in tool_pack.toml's
+# `credential_env_fields`: the bridge tries it as an API key first, then as a
+# password.
 ODOO_API_KEY = "system"

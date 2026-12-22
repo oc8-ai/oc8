@@ -1,0 +1,19 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "resembles",
+        "DE"
+      ]
+    ],
+    "fields": [
+      "code"
+    ],
+    "limit": 1
+  },
+  "result": "Error executing tool search_records: Odoo error: Invalid operator in condition ('code', 'resembles', 'DE')",
+  "is_error": true
+}

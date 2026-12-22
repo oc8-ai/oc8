@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent.bulk_calls import record_identities as _real_record_identities
 from oc8.agent.control_tools import (
     ControlOutcome,
 )
@@ -27,7 +28,6 @@ from oc8.agent.control_tools import (
 from oc8.agent.engine import run_agent
 from oc8.agent.harness.stages.a_masking import mask_observations as _real_mask_observations
 from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
-from oc8.agent.tool_semantics import record_identity as _real_record_identity
 from oc8.api.v1.internal_agent import _to_messages
 from oc8.modelrouter import (
     CompletionResult,
@@ -95,15 +95,18 @@ def _output_file(call_id: str) -> ToolCall:
     )
 
 
-def _record_identity(
-    tool: str, arguments: dict[str, Any], focus_spec: dict[str, Any] | None
-) -> tuple[str, str] | None:
+def _record_identities(
+    tool: str,
+    arguments: dict[str, Any],
+    focus_spec: dict[str, Any] | None,
+    config: dict[str, Any] | None,
+) -> tuple[tuple[str, str], ...]:
     # `todo_write` is a successful control-tool call whose frame decision is
     # not ALLOW, so no gate verdict/tier exists. Giving it an identity ensures
     # both runtimes exercise the guarded note_access call site.
     if tool == "todo_write":
-        return ("todo", "synthetic")
-    return _real_record_identity(tool, arguments, focus_spec)
+        return (("todo", "synthetic"),)
+    return _real_record_identities(tool, arguments, focus_spec, config)
 
 
 async def _execute_control_tool(*args: Any, **kwargs: Any) -> Any:
@@ -324,7 +327,7 @@ async def _run_in_process(
     # The engine opens tools through open_tool_session (2b1ea0b2), which builds
     # the session in mcp_client -- the same seam the isolated side patches.
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _StubSession)
-    monkeypatch.setattr("oc8.agent.engine.record_identity", _record_identity)
+    monkeypatch.setattr("oc8.agent.engine.record_identities", _record_identities)
     monkeypatch.setattr("oc8.agent.engine.execute_control_tool", _execute_control_tool)
     monkeypatch.setattr(
         "oc8.agent.engine.mask_observations",
@@ -380,7 +383,7 @@ async def _run_isolated(
     mask_calls: list[tuple[list[NeutralMessage], list[NeutralMessage]]] = []
     monkeypatch.setattr("oc8.api.v1.internal_agent.stream_completion_with_fallback", stream)
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _StubSession)
-    monkeypatch.setattr("oc8.api.v1.internal_agent.record_identity", _record_identity)
+    monkeypatch.setattr("oc8.api.v1.internal_agent.record_identities", _record_identities)
     monkeypatch.setattr(
         "oc8.api.v1.internal_agent.execute_control_tool",
         _execute_control_tool,
@@ -486,8 +489,7 @@ def _latest_working_state(messages: list[NeutralMessage]) -> str:
     blocks = [
         str(message.content)
         for message in messages
-        if message.role == "user"
-        and str(message.content).startswith("# Working state")
+        if message.role == "user" and str(message.content).startswith("# Working state")
     ]
     assert blocks
     return blocks[-1]
@@ -533,9 +535,7 @@ async def test_both_runtimes_produce_the_same_transcript(
         (isolated, isolated_stored),
     ):
         masked_outgoing = [
-            message
-            for message in outgoing
-            if "masked to save context" in str(message.content)
+            message for message in outgoing if "masked to save context" in str(message.content)
         ]
         assert masked_outgoing
         stored_by_call = {message.tool_call_id: message for message in stored}
@@ -543,9 +543,7 @@ async def test_both_runtimes_produce_the_same_transcript(
             original = stored_by_call[masked_message.tool_call_id]
             assert len(str(original.content)) > len(str(masked_message.content))
             assert len(str(original.content)) > 2_000
-        assert not any(
-            "masked to save context" in str(message.content) for message in stored
-        )
+        assert not any("masked to save context" in str(message.content) for message in stored)
 
     roles_and_heads = [(role, str(content)[:24]) for role, content, _, _ in left]
     assert ("user", "You are repeating the ex") in roles_and_heads, "C5 repeat nudge missing"
@@ -565,9 +563,9 @@ async def test_both_runtimes_produce_the_same_transcript(
             if role == "user" and "Re-read these" in str(content)
         ]
         assert len(reminder_indexes) == 2
-        assert all(
-            transcript[index - 1][0] == "assistant" for index in reminder_indexes
-        ), "verify nudge must follow, rather than accept, the attempted finish"
+        assert all(transcript[index - 1][0] == "assistant" for index in reminder_indexes), (
+            "verify nudge must follow, rather than accept, the attempted finish"
+        )
         assert transcript[-1][0] == "assistant"
 
     assert in_process_text == isolated_text

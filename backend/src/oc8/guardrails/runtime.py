@@ -45,12 +45,14 @@ import uuid
 import zoneinfo
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.bulk_calls import counted_limits, stands_for
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.authz import pdp
 from oc8.authz.pdp import Decision, Effect, ToolPolicy, UsageLimit
@@ -126,6 +128,9 @@ _EVERY_CALL: tuple[tuple[RiskTier, str], ...] = (
 )
 
 _CHANGE_TIERS: tuple[RiskTier, ...] = ("write", "outward", "destructive", "irreversible")
+
+#: A call without arguments (an immutable default).
+_NO_ARGUMENTS: Mapping[str, Any] = MappingProxyType({})
 
 _OPEN_ENTRY: dict[str, Any] = {"enabled": True, "read": True, "modify": True}
 
@@ -486,6 +491,13 @@ def _recipient_term(facts: CallFacts) -> dict[str, Any] | None:
     return {"unclear": True}
 
 
+def _judged_as(facts: CallFacts) -> dict[str, str]:
+    """The single tool a bulk call was held as: allowing the bulk tool for
+    good would not lift that, so its card offers no such thing
+    (`card_rule`)."""
+    return {} if facts.called_as is None else {"judged_as": facts.tool}
+
+
 #: Why a verdict was reached, in words for a person and the model -- never
 #: a rule id (that stays in `context["guardrail"]`, for the audit).
 _BECAUSE: dict[str, str] = {
@@ -503,7 +515,7 @@ _BECAUSE: dict[str, str] = {
 
 
 def _reason(v: Verdict, facts: CallFacts) -> str:
-    what = f"{facts.tool!r} on {facts.connection!r}"
+    what = f"{(facts.called_as or facts.tool)!r} on {facts.connection!r}"
     by = _BECAUSE.get(v.source, "the agent's guardrails")
     if v.source == "skill":
         threshold, actual = v.context.get("threshold"), v.context.get("actual")
@@ -564,6 +576,7 @@ def decide_connection_call(
             "rule_id": verdict.rule_id,
             "state": verdict.state,
             **_learning_terms(verdict, facts, value_eur, cond),
+            **_judged_as(facts),
         },
         **verdict.context,
     }
@@ -675,7 +688,9 @@ def offers_listed(
     annotations: Mapping[str, Any] | None,
 ) -> bool:
     """`offers` for a tool as a server lists it: tiered and classified the
-    way the gate tiers a call of it without arguments."""
+    way the gate tiers a call of it without arguments. A bulk tool
+    (`agent.bulk_calls`) is offered only where its single tool may run too:
+    every call of it is judged as calls of that one."""
     tier = classify_tier(
         tool,
         scopes=dict(scopes) if scopes is not None else None,
@@ -684,12 +699,17 @@ def offers_listed(
         arguments={},
         core=False,
     )
-    return offers(
-        ctx,
-        connection=connection,
-        tool=tool,
-        tier=tier,
-        right=pdp.required_right(tool, scopes),
+    single = stands_for(config, tool)
+    return all(
+        offers(
+            ctx,
+            connection=connection,
+            tool=name,
+            tier=tier,
+            right=pdp.required_right(name, scopes),
+        )
+        for name in (tool, single)
+        if name is not None
     )
 
 
@@ -732,17 +752,29 @@ def reachable_of(payload: Mapping[str, Any], frame: Mapping[str, Any]) -> list[s
 
 
 def usage_limits(
-    ctx: GuardrailContext, *, connection: str | None, tool: str, tier: RiskTier, right: str
+    ctx: GuardrailContext,
+    *,
+    connection: str | None,
+    tool: str,
+    tier: RiskTier,
+    right: str,
+    config: Mapping[str, Any] | None = None,
+    arguments: Mapping[str, Any] = _NO_ARGUMENTS,
 ) -> tuple[UsageLimit, ...]:
     """The usage limits a call of `tool` counts against: the rules' and, as a
     floor, a closed admin frame's. Two limits on the same tools and window
-    share one counter (the tighter `max`)."""
+    share one counter (the tighter `max`). With the connection's `config`, a
+    call that stands for several counts as often (`bulk_calls.counted_limits`)."""
     if connection is None:
         return ()
-    own = limits_for(ctx.rules, connection=connection, tool=tool, kinds=kinds_of(tier, right))
     admin = _admin_policies(ctx)
-    floor = pdp.usage_limits_for(admin.get(connection), tool) if admin is not None else ()
-    return tuple(lim for lim in pdp.merge_limits(own, floor) if lim.covers(tool))
+
+    def _on(name: str) -> tuple[UsageLimit, ...]:
+        own = limits_for(ctx.rules, connection=connection, tool=name, kinds=kinds_of(tier, right))
+        floor = pdp.usage_limits_for(admin.get(connection), name) if admin is not None else ()
+        return tuple(lim for lim in pdp.merge_limits(own, floor) if lim.covers(name))
+
+    return counted_limits(_on, config=config, tool=tool, arguments=arguments)
 
 
 def basic_posture(

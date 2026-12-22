@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Any
 
 from oc8 import models as m
+from oc8.agent.bulk_calls import bulk_call, call_effects
 from oc8.agent.control_tools import (
     BOARD_WRITE,
     BUILDER_TOOL_NAMES,
@@ -28,7 +30,6 @@ from oc8.agent.harness.stages.b_direct_access import (
     direct_access_decision,
 )
 from oc8.agent.harness.stages.b_risk_tier import RiskTier
-from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.authz.pdp import (
     NOT_THIS_CONNECTION,
     Decision,
@@ -39,9 +40,10 @@ from oc8.authz.pdp import (
 from oc8.chat.modes import MODE_WITHHELD, ChatMode, mode_refusal
 from oc8.edition.tools import NO_EDITION_OFFER, EditionOffer
 from oc8.guardrails.compare import FieldValue
-from oc8.guardrails.facts import call_facts
+from oc8.guardrails.facts import CallFacts, call_facts
 from oc8.guardrails.model import FieldRef
 from oc8.guardrails.runtime import GuardrailContext, decide_connection_call
+from oc8.guardrails.subjects import Subject, strictest, subjects
 from oc8.memory.policy import authorize_memory_write
 from oc8.memory.router import MAX_MEMORY_CONTENT_LENGTH
 from oc8.modelrouter import ToolCall
@@ -73,6 +75,7 @@ def authorize(
     direct_access: DirectAccessView = NO_DIRECT_ACCESS,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
     recipient_fields: Mapping[str, Sequence[str]] | None = None,
+    config: Mapping[str, Any] | None = None,
 ) -> Decision:
     """PEP for a tool call. Every connection tool is decided by the agent's
     guardrail rules (`oc8.guardrails.runtime.decide_connection_call`): its
@@ -133,7 +136,12 @@ def authorize(
     `recipient_fields` are the connection's capa-declared recipient paths
     per tool (`recipients.recipient_fields_spec`, read off the manifest).
     Without them (a generic connection, or a tool the capa leaves out) a
-    recipients condition is doubt: it never loosens, a tightening one holds."""
+    recipients condition is doubt: it never loosens, a tightening one holds.
+
+    `config` is the connection's own: what it declares of its bulk tools and
+    of deletes inside a write's values (`oc8.agent.bulk_calls`). Such a call
+    is decided as every call it stands for, the strictest verdict winning
+    (`oc8.guardrails.subjects`), and one that is held says what it does."""
     if narrowing is None:
         narrowing = agent.narrowing or {}
     if is_team_lead is None:
@@ -177,20 +185,41 @@ def authorize(
         # Its own EUR threshold still applies: a department policy only adds
         # gates.
         agent_threshold = (agent.presentation or {}).get("approval_value_eur")
-        return direct_access_decision(
-            direct_access,
-            connection_key=connection_key,
-            tool=tc.name,
-            scopes=tool_scopes,
-            value=extract_value(tc.arguments, value_spec),
-            attributes=extract_attributes(
-                tc.arguments, _applicable_attributes(tc, guardrail_attribute_specs)
+        unclear = _unclear(tc, config)
+        if unclear is not None:
+            return unclear
+        return _saying_what(
+            strictest(
+                [
+                    direct_access_decision(
+                        direct_access,
+                        connection_key=connection_key,
+                        tool=s.tool,
+                        scopes=tool_scopes,
+                        value=s.value,
+                        attributes=s.attributes,
+                        extra_thresholds=(
+                            float(agent_threshold) if agent_threshold is not None else None,
+                            *skill_thresholds,
+                        ),
+                        narrowing=narrowing,
+                    )
+                    for s in subjects(
+                        config=config,
+                        tool=tc.name,
+                        tier=tier,
+                        right=required_right(tc.name, tool_scopes),
+                        scopes=tool_scopes,
+                        arguments=tc.arguments,
+                        input_schema=input_schema,
+                        value_spec=value_spec,
+                        attribute_specs=guardrail_attribute_specs,
+                    )
+                ]
             ),
-            extra_thresholds=(
-                float(agent_threshold) if agent_threshold is not None else None,
-                *skill_thresholds,
-            ),
-            narrowing=narrowing,
+            tc,
+            config=config,
+            value_spec=value_spec,
         )
     if not core_call:
         # A connection's tool, even if it shares a core tool's name: none of the
@@ -201,12 +230,14 @@ def authorize(
             connection_key=connection_key,
             tier=tier,
             right=required_right(tc.name, tool_scopes),
+            scopes=tool_scopes,
             input_schema=input_schema,
             skill_thresholds=skill_thresholds,
             value_spec=value_spec,
             guardrail_attribute_specs=guardrail_attribute_specs,
             record_values=record_values,
             recipient_fields=recipient_fields,
+            config=config,
         )
     if tc.name == "ask_user":
         return Decision(Effect.ALLOW)
@@ -416,9 +447,40 @@ def mode_withholds(
     )
 
 
-def _applicable_attributes(tc: ToolCall, specs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The guardrail attribute specs that apply to this tool."""
-    return [spec for spec in specs if not spec.get("tools") or tc.name in spec["tools"]]
+def _unclear(tc: ToolCall, config: Mapping[str, Any] | None) -> Decision | None:
+    """The refusal of a bulk call whose records cannot be read: nobody could
+    say which rules it meets. None for every other call."""
+    bulk = bulk_call(config, tc.name, tc.arguments)
+    if bulk is None or not bulk.unclear:
+        return None
+    return Decision(
+        Effect.DENY,
+        f"the records of this {tc.name!r} call cannot be read: {bulk.unclear}. "
+        "Nothing was changed.",
+        reason_code="bulk_call_unclear",
+    )
+
+
+def _saying_what(
+    decision: Decision,
+    tc: ToolCall,
+    *,
+    config: Mapping[str, Any] | None,
+    value_spec: Mapping[str, Any] | None,
+) -> Decision:
+    """A held call's decision, saying what the call does beyond its name (how
+    many records, their value, linked records it deletes): in words for the
+    card and the channels, and as terms the card translates."""
+    if decision.effect is not Effect.REQUIRE_APPROVAL:
+        return decision
+    effects = call_effects(config, tc.name, tc.arguments, value_spec)
+    if not effects.sentence():
+        return decision
+    return replace(
+        decision,
+        reason=f"{decision.reason}. {effects.sentence()}",
+        context={**decision.context, "effects": effects.as_context()},
+    )
 
 
 def _rules_decision(
@@ -432,36 +494,86 @@ def _rules_decision(
     skill_thresholds: Sequence[float | None],
     value_spec: dict[str, Any] | None,
     guardrail_attribute_specs: Sequence[dict[str, Any]],
+    scopes: Mapping[str, Any] | None = None,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
     recipient_fields: Mapping[str, Sequence[str]] | None = None,
+    config: Mapping[str, Any] | None = None,
 ) -> Decision:
     """The agent's guardrail rules' verdict on a connection tool: its record
     fields from `record_values` (doubt without one), and the own actions of
-    the set it is."""
+    the set it is. A call that stands for several is judged as each of them
+    (`subjects`); the strictest verdict wins."""
     if connection_key is None:
-        denied = frame_denial(guardrails.assigned, connection_key=None, right=right, tool=tc.name)
+        denied = frame_denial(
+            guardrails.assigned,
+            connection_key=None,
+            right=right,
+            tool=tc.name,
+        )
         assert denied is not None  # no connection is always a denial
         return denied
-    applicable = _applicable_attributes(tc, guardrail_attribute_specs)
+    unclear = _unclear(tc, config)
+    if unclear is not None:
+        return unclear
     refs: list[FieldRef] = [c.field for r in guardrails.rules.rules for c in r.conditions]
-    facts = call_facts(
-        connection=connection_key,
+    declared = recipient_fields or {}
+    judged: list[tuple[CallFacts, float | None, Mapping[str, Any]]] = []
+    decisions: list[Decision] = []
+    for s in subjects(
+        config=config,
         tool=tc.name,
         tier=tier,
         right=right,
+        scopes=scopes,
         arguments=tc.arguments,
         input_schema=input_schema,
         value_spec=value_spec,
         attribute_specs=guardrail_attribute_specs,
-        refs=refs,
-        record_values=record_values,
-        own_actions=guardrails.rules.own_actions,
-        recipient_fields=(recipient_fields or {}).get(tc.name),
-    )
-    return decide_connection_call(
-        guardrails,
-        facts=facts,
-        skill_thresholds=skill_thresholds,
-        value_eur=extract_value(tc.arguments, value_spec),
-        attributes=extract_attributes(tc.arguments, applicable),
+    ):
+        fields = declared.get(s.tool)
+        facts = call_facts(
+            connection=connection_key,
+            tool=s.tool,
+            tier=s.tier,
+            right=s.right,
+            arguments=s.arguments,
+            input_schema=s.input_schema,
+            value_spec=s.value_spec,
+            attribute_specs=guardrail_attribute_specs,
+            refs=refs,
+            # Looked up for the record the call names, not for the ones it
+            # would delete.
+            record_values=NO_RECORD_VALUES if s.unknown else record_values,
+            own_actions=None if s.unknown else guardrails.rules.own_actions,
+            recipient_fields=fields,
+            called_as=s.called_as,
+            valued=s.valued,
+            totals=s.totals,
+            record_index=s.record_index,
+        )
+        if (terms := (facts, s.value, s.attributes)) in judged:
+            # Many records with the same terms: one verdict stands for all.
+            continue
+        judged.append(terms)
+        decision = decide_connection_call(
+            guardrails,
+            facts=facts,
+            skill_thresholds=skill_thresholds,
+            value_eur=s.value,
+            attributes=s.attributes,
+        )
+        decisions.append(_as_a_delete(decision, tc, s) if s.unknown else decision)
+    return _saying_what(strictest(decisions), tc, config=config, value_spec=value_spec)
+
+
+def _as_a_delete(decision: Decision, tc: ToolCall, subject: Subject) -> Decision:
+    """The delete tool's verdict on a write whose values delete linked
+    records, worded as one on the write."""
+    context = dict(decision.context)
+    if isinstance(verdict := context.get("guardrail"), Mapping):
+        context["guardrail"] = {**verdict, "judged_as": subject.tool}
+    return replace(
+        decision,
+        reason=f"{tc.name!r} would delete linked records, and {decision.reason}",
+        context=context,
     )

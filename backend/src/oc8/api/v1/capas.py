@@ -62,6 +62,7 @@ from oc8.capas.manifest import (
     http_api_login_in_base_url,
     parse_manifest,
 )
+from oc8.capas.materialise import PYTHON_PATH, merged_python_path
 from oc8.capas.service import (
     HireOverrides,
     HireReport,
@@ -1034,6 +1035,10 @@ async def apply_plugin_setup(
         managed_env |= chosen.env_targets
         managed_secret_env |= chosen.env_targets
     env = {k: v for k, v in dict(cfg.get("env", {})).items() if k not in managed_env} | env
+    if PYTHON_PATH in setup.mcp.env:
+        # Declared, but not the form's alone: an update keeps the operator's
+        # own entries too.
+        env[PYTHON_PATH] = merged_python_path(setup.mcp.env[PYTHON_PATH], cfg)
     secret_env = {
         k: v for k, v in dict(cfg.get("secret_env", {})).items() if k not in managed_secret_env
     } | secret_env

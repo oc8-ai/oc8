@@ -1,0 +1,21 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "=",
+        "DE"
+      ]
+    ],
+    "fields": [
+      "code"
+    ],
+    "context": {
+      "no_such_key": 1
+    }
+  },
+  "result": "Error executing tool search_records: Unknown context key(s): no_such_key. Allowed keys: lang, tz, active_test, allowed_company_ids.",
+  "is_error": true
+}

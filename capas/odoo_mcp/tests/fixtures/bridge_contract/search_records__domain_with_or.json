@@ -1,0 +1,41 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      "|",
+      [
+        "code",
+        "=",
+        "AT"
+      ],
+      [
+        "code",
+        "=",
+        "CH"
+      ]
+    ],
+    "fields": [
+      "code"
+    ]
+  },
+  "result": {
+    "records": [
+      {
+        "id": 12,
+        "code": "AT"
+      },
+      {
+        "id": 43,
+        "code": "CH"
+      }
+    ],
+    "total": 2,
+    "limit": 25,
+    "offset": 0,
+    "model": "res.country",
+    "note": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

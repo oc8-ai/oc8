@@ -1,0 +1,29 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "uri": "odoo://res.partner/record/900001/image_1920"
+  },
+  "result": {
+    "uri": "odoo://res.partner/record/900001/image_1920",
+    "name": "image_1920",
+    "mimetype": "image/png",
+    "size": 69,
+    "kind": "image",
+    "text": null,
+    "truncated": false,
+    "download_url": "https://odoo.example.com/web/content/res.partner/900001/image_1920?download=true",
+    "note": null
+  },
+  "is_error": false,
+  "content": [
+    {
+      "text": "{\n  \"uri\": \"odoo://res.partner/record/900001/image_1920\",\n  \"name\": \"image_1920\",\n  \"mimetype\": \"image/png\",\n  \"size\": 69,\n  \"kind\": \"image\",\n  \"truncated\": false,\n  \"download_url\": \"https://odoo.example.com/web/content/res.partner/900001/image_1920?download=true\"\n}",
+      "type": "text"
+    },
+    {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+      "mimeType": "image/png",
+      "type": "image"
+    }
+  ]
+}

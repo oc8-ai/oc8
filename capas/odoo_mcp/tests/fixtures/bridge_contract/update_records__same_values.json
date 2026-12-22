@@ -1,0 +1,29 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "record_ids": [
+      900003,
+      900004
+    ],
+    "values": {
+      "ref": "oc8 contract both"
+    }
+  },
+  "result": {
+    "success": true,
+    "updated_count": 2,
+    "records": [
+      {
+        "id": 900003,
+        "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 1"
+      },
+      {
+        "id": 900004,
+        "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 2"
+      }
+    ],
+    "message": "Successfully updated 2 res.partner record(s)"
+  },
+  "is_error": false
+}

@@ -1,0 +1,9 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "attachment_id": 920001,
+    "uri": "odoo://attachment/920001"
+  },
+  "result": "Error executing tool read_attachment: Pass exactly one of uri or attachment_id",
+  "is_error": true
+}

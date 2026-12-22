@@ -1,0 +1,11 @@
+{
+  "tool": "create_record",
+  "arguments": {
+    "model": "ir.ui.menu",
+    "values": {
+      "name": "oc8 contract 20260101-000000 refused"
+    }
+  },
+  "result": "Error executing tool create_record: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

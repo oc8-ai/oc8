@@ -1,0 +1,12 @@
+{
+  "tool": "create_record",
+  "arguments": {
+    "model": "res.partner",
+    "values": {
+      "name": "oc8 contract 20260101-000000 refused",
+      "parent_id": 999999999
+    }
+  },
+  "result": "Error executing tool create_record: Odoo error: Record does not exist or has been deleted. (Record: res.partner(999999999,), User: 800001)",
+  "is_error": true
+}

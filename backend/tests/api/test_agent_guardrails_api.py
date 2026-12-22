@@ -158,6 +158,31 @@ async def test_get_returns_basic_rules_actions_admin_rows(
     assert all(f["ref"]["source"] == "capa" for a in email["actions"] for f in a["fields"])
 
 
+async def test_a_bulk_tools_row_is_never_milder_than_its_single_tools(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    rule = _rule("r1", {"connection": "email", "tool": "mail_send"}, "never")
+    tenant, _dept, agent_id = await _seed(
+        app_session, guardrails={"schema_version": 1, "basic": "selbststaendig", "rules": [rule]}
+    )
+    async with app_session(tenant) as db:
+        conn = (await db.execute(select(m.McpConnection))).scalars().one()
+        conn.config = {
+            **conn.config,
+            "bulk_tools": {
+                "mail_mark_read": {"single": "mail_send", "items": "rows", "item_as": "values"}
+            },
+        }
+    async with _http() as c:
+        r = await c.get(f"/api/v1/agents/{agent_id}/guardrails", headers=_h(tenant))
+    [email] = r.json()["actions"]
+    by_tool = {a["tool"]: a for a in email["actions"]}
+    for key in ("state", "stateSource", "ruleCount"):
+        assert by_tool["mail_mark_read"][key] == by_tool["mail_send"][key], key
+    assert (by_tool["mail_send"]["state"], by_tool["mail_send"]["ruleCount"]) == ("never", 1)
+    assert by_tool["mail_move"]["state"] == "auto"
+
+
 async def test_personal_agent_shows_the_admins_rows_locked(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     frame = {

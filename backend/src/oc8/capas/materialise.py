@@ -30,7 +30,7 @@ import logging
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -230,17 +230,57 @@ async def _materialise_flow(db: AsyncSession, *, tenant_id: uuid.UUID, manifest:
 
 #: Parts of a connection's config that are DECLARED by the manifest and never
 #: chosen by an operator: the neutral seams -- how a call's value and its record
-#: are read, and which of its tools reach a person. Everything else -- the
+#: are read, which of its tools reach a person, and which calls do more than
+#: their name says (`agent.bulk_calls`). Everything else -- the
 #: command, the URL, the database, the credentials -- is the operator's, and a
 #: plugin upgrade must not touch it. One exception: a launch still exactly as
-#: an earlier version shipped it (`_refresh_declared_seams`).
-DECLARED_SEAMS = ("focus_spec", "value_spec", "outward_tools", "outward_skip_spec", "tool_notes")
+#: an earlier version shipped it, with the `PYTHONPATH` that belongs to it
+#: (`_refresh_declared_seams`).
+DECLARED_SEAMS = (
+    "focus_spec",
+    "value_spec",
+    "outward_tools",
+    "outward_skip_spec",
+    "tool_notes",
+    "bulk_tools",
+    "linked_deletes",
+)
 
 #: How a stdio bridge is started: its command and arguments.
 Launch = tuple[str, tuple[str, ...]]
 
 
-def _launch_of(config: Any) -> Launch | None:
+#: Where `python -m <bridge>` finds a bridge that a capa ships itself: part of
+#: how it is started, though it sits in `env` beside the operator's values.
+PYTHON_PATH = "PYTHONPATH"
+
+
+def _python_path(config: dict[str, Any]) -> str:
+    env = config.get("env")
+    value = env.get(PYTHON_PATH) if isinstance(env, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def merged_python_path(declared: str, config: dict[str, Any]) -> str:
+    """`declared` first, then the entries the row's `config` has beyond it.
+    Those stay because they are the operator's, but behind: the bridge has to
+    be the capa's own."""
+    own = [p for p in _python_path(config).split(":") if p and p not in declared.split(":")]
+    return ":".join([declared, *own])
+
+
+def _with_python_path(config: dict[str, Any], declared: str) -> dict[str, Any]:
+    env = config.get("env")
+    return {
+        **config,
+        "env": {
+            **(env if isinstance(env, dict) else {}),
+            PYTHON_PATH: merged_python_path(declared, config),
+        },
+    }
+
+
+def launch_of(config: Any) -> Launch | None:
     if not isinstance(config, dict) or not isinstance(config.get("command"), str):
         return None
     args = config.get("args")
@@ -257,11 +297,11 @@ def _launches_shipped(manifest: Any) -> dict[str, set[Launch]]:
         return found
     pack = manifest.get("tool_pack")
     for conn in pack.get("connections", []) if isinstance(pack, dict) else []:
-        if isinstance(conn, dict) and (launch := _launch_of(conn.get("config"))) is not None:
+        if isinstance(conn, dict) and (launch := launch_of(conn.get("config"))) is not None:
             found.setdefault(str(conn.get("key", "default")), set()).add(launch)
     setup = manifest.get("setup")
     mcp = setup.get("mcp") if isinstance(setup, dict) else None
-    if isinstance(mcp, dict) and (launch := _launch_of(mcp)) is not None:
+    if isinstance(mcp, dict) and (launch := launch_of(mcp)) is not None:
         found.setdefault(str(mcp.get("connection_key", "default")), set()).add(launch)
     return found
 
@@ -311,6 +351,12 @@ def _refresh_declared_seams(
     (`shipped_launches`) was never chosen by anyone, and takes the new one
     -- and only when the row is `plugin`'s own (`_owned_by`). A pinned
     bridge version reaches installed connections that way.
+
+    The declared `PYTHONPATH` moves in the same step: without it the new
+    launch may not find its bridge. Every other env value stays. A row already
+    on the new launch but with no `PYTHONPATH` at all gets it too: an oc8 that
+    did not know this yet updated the command alone, and the bridge cannot
+    start like that.
     """
     config = dict(existing.config or {})
     declared = dict(conn.config)
@@ -319,18 +365,23 @@ def _refresh_declared_seams(
         if key in declared and config.get(key) != declared[key]:
             config[key] = declared[key]
             changed = True
-    new_launch = _launch_of(declared)
-    old_launch = _launch_of(config)
+    new_launch = launch_of(declared)
+    old_launch = launch_of(config)
     if (
         plugin
         and _owned_by(existing, plugin=plugin, key=conn.key)
         and new_launch is not None
         and old_launch is not None
-        and old_launch != new_launch
-        and old_launch in shipped_launches
     ):
-        config["command"], config["args"] = new_launch[0], list(new_launch[1])
-        changed = True
+        python_path = _python_path(declared)
+        moves = old_launch != new_launch and old_launch in shipped_launches
+        incomplete = old_launch == new_launch and not _python_path(config)
+        if moves:
+            config["command"], config["args"] = new_launch[0], list(new_launch[1])
+            changed = True
+        if python_path and (moves or incomplete):
+            config = _with_python_path(config, python_path)
+            changed = True
     if changed:
         existing.config = config
     scopes = conn.scopes if isinstance(conn.scopes, dict) else list(conn.scopes)
@@ -350,26 +401,36 @@ async def _materialise_tool_pack(
         # the same plugin legitimately has several rows under one name. Reading
         # this as one-or-none crashed the whole enable as soon as a second
         # department was set up -- and every one of them needs the refresh.
-        existing = (
+        #
+        # By name OR by the plugin's markers: a connection can be renamed, and
+        # is this plugin's all the same.
+        rows = (
             (
                 await db.execute(
                     select(m.McpConnection).where(
                         m.McpConnection.tenant_id == tenant_id,
-                        m.McpConnection.name == conn.name,
+                        or_(
+                            m.McpConnection.name == conn.name,
+                            and_(
+                                m.McpConnection.config["_plugin_name"].astext == manifest.name,
+                                m.McpConnection.config["_connection_key"].astext == conn.key,
+                            ),
+                        ),
                     )
                 )
             )
             .scalars()
             .all()
         )
-        if existing:
-            for row in existing:
-                if _owned_by(row, plugin=manifest.name, key=conn.key):
-                    _refresh_declared_seams(
-                        row, conn, shipped.get(conn.key, set()), plugin=manifest.name
-                    )
-            continue
-        db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
+        for row in rows:
+            if _owned_by(row, plugin=manifest.name, key=conn.key):
+                _refresh_declared_seams(
+                    row, conn, shipped.get(conn.key, set()), plugin=manifest.name
+                )
+        # Only the name counts here: departments and agents name the tool by
+        # it, so a renamed row does not stand in for the tool's own.
+        if not any(row.name == conn.name for row in rows):
+            db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
     await db.flush()
 
 

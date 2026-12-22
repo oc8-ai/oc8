@@ -39,6 +39,15 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from oc8 import models as m
 from oc8.agent import cache_flow, mcp_pool, mcp_warmup
+from oc8.agent.bulk_calls import (
+    changed_records,
+    describe_call,
+    names_a_record,
+    record_identities,
+    stands_for,
+    the_record,
+)
+from oc8.agent.claims import give_back_created, pending_claims
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     FIND_TOOLS,
@@ -90,8 +99,8 @@ from oc8.agent.harness.stages.b_clarify import (
 )
 from oc8.agent.harness.stages.b_idempotency import record_for, replay_for
 from oc8.agent.harness.stages.b_outward import check_outward, remember_outward
-from oc8.agent.harness.stages.b_read_before_write import note_access
-from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
+from oc8.agent.harness.stages.b_read_before_write import note_accesses
+from oc8.agent.harness.stages.b_risk_tier import RiskTier, card_tier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
     record_limit_refusal,
     reserve_usage,
@@ -131,7 +140,7 @@ from oc8.agent.harness.wrap_up import (
     wrap_up_reply,
 )
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
+from oc8.agent.mcp_pool import CallTiming, changed_nothing, never_reached_the_tool
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
 from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
@@ -150,7 +159,6 @@ from oc8.agent.run_files import (
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
-from oc8.agent.tool_semantics import describe_focus, describes_a_record, record_identity
 from oc8.agent.view_images import CARRIED_KEY as CARRIED_IMAGES_KEY
 from oc8.agent.view_images import (
     NO_VISION_TIER,
@@ -772,8 +780,9 @@ def _b_gate(
         config=cfg,
         basic=guardrails.rules.basic,
         rules_decided=rules_decided,
-        record_label=describe_focus(tc.name, tc.arguments, focus_spec) or "",
-        identity=record_identity(tc.name, tc.arguments, focus_spec),
+        record_label=describe_call(tc.name, tc.arguments, focus_spec, cfg) or "",
+        identity=None,
+        identities=record_identities(tc.name, tc.arguments, focus_spec, cfg),
         procedures=_active_procedures(list(active_skills)),
         web_consent=web_consent,
         web_core=core,
@@ -1504,6 +1513,7 @@ def _held_call_verdict(
         # Always the connection's tool, whatever core tool shares its name.
         routed=True,
         record_values=record_values,
+        config=_mcp_params(conn),
     )
     held_decisions = decisions if decisions is not None else Decisions(ctx)
     verdict = held_decisions.get(_call_sig(held))
@@ -1529,7 +1539,9 @@ def _held_call_verdict(
         return "refuse", gate.reason or "denied", False, {}
     held_by = card_guardrail(decision.context, connection=conn.name, tool=tool, gate=gate)
     card: dict[str, Any] = {
-        "risk_tier": guard.tier,
+        "risk_tier": card_tier(
+            guard.tier, tool, arguments, scopes=_manifest_scopes(conn), config=_mcp_params(conn)
+        ),
         "connection_id": str(conn.id),
         **({"guardrail": held_by} if held_by is not None else {}),
     }
@@ -1745,6 +1757,8 @@ async def _finish_elicitation(
         return "waiting_for_approval", why
     refusal = why if effect == "refuse" else None
     dispatched = False
+    #: No longer to be made: what the call claimed before it asked goes back.
+    created_nothing = True
     #: Answered by the tool or by a replay: only then is there a result to
     #: audit. A usage refusal never reached the tool.
     ran = False
@@ -1799,6 +1813,8 @@ async def _finish_elicitation(
                         schemas=ctx.get("tool_schemas", []),
                     ),
                     right=required_right(tool, _manifest_scopes(conn)),
+                    config=_mcp_params(conn),
+                    arguments=arguments,
                 ),
             )
             if replayed is None
@@ -1806,6 +1822,7 @@ async def _finish_elicitation(
         )
         if replayed is not None:
             ran = True
+            created_nothing = False
             output = replayed
         elif held_hold is not None and held_hold.refusal is not None:
             await record_limit_refusal(
@@ -1824,6 +1841,7 @@ async def _finish_elicitation(
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
             held_reached = False
+            created_nothing = False
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
                 launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx)
@@ -1865,6 +1883,7 @@ async def _finish_elicitation(
                     "advertised": advertised,
                     "arguments": arguments,
                     "question": exc.message,
+                    "claimed": pending.get("claimed") or [],
                     "skill_guards": pending.get("skill_guards") or [],
                     "skill_tool_names": pending.get("skill_tool_names") or [],
                 }
@@ -1882,6 +1901,7 @@ async def _finish_elicitation(
                 return "waiting_for_input", exc.message
             except Exception as exc:
                 output = f"ERROR: {exc}"
+                created_nothing = not held_reached or changed_nothing(exc)
                 held_reached = held_reached and not never_reached_the_tool(exc)
             if held_hold is not None:
                 # Reached the tool: counts, even if it failed.
@@ -1918,6 +1938,10 @@ async def _finish_elicitation(
         files, lines = _workspace_files(held_kept, placement)
         placed.extend(files)
         output = "\n".join(lines) + "\n" + output
+    if created_nothing:
+        await give_back_created(
+            db, tenant_id=run.tenant_id, run_id=run.id, taken=pending_claims(pending)
+        )
     ctx.pop("pending_elicitation", None)
     transcript.append(
         _from_message(
@@ -3288,13 +3312,14 @@ async def _step(
                 annotations=offered.annotations if offered is not None else None,
                 arguments=strip_justification(t.arguments)[0],
             )
-            if conn is not None and guardrail_lookup.planned(
+            if conn is not None and guardrail_lookup.planned_reads(
                 step_guardrails,
                 connection=conn.name,
                 tool=t.name,
                 tier=pre_tier,
                 right=required_right(t.name, scopes),
                 arguments=t.arguments,
+                config=cfg,
             ):
                 # A call whose rules read a record is never a batching hint:
                 # its lookup runs in /tool.
@@ -3320,6 +3345,7 @@ async def _step(
                 # A hint only, but it must agree with /tools: a call the mode
                 # withholds is not a batchable read.
                 chat_mode=mode_from_context(ctx),
+                config=cfg,
             )
             if pre_decision.effect is not Effect.ALLOW:
                 break
@@ -3341,6 +3367,8 @@ async def _step(
                 tool=t.name,
                 tier=pre_tier,
                 right=required_right(t.name, scopes),
+                config=cfg,
+                arguments=t.arguments,
             ):
                 break
             tool_tiers[t.id] = "read"
@@ -3744,13 +3772,14 @@ async def _precompute_leading_reads(
             conn=conn,
             schemas=schemas,
         )
-        if guardrail_lookup.planned(
+        if guardrail_lookup.planned_reads(
             guardrails,
             connection=conn.name,
             tool=tc.name,
             tier=pre_tier,
             right=required_right(tc.name, scopes),
             arguments=tc.arguments,
+            config=cfg,
         ):
             # A call whose rules read a record is never prefetched: its
             # lookup runs in `_dispatch_one_tool`.
@@ -3779,6 +3808,7 @@ async def _precompute_leading_reads(
             # live agent row's draft.
             narrowing=batch.pinned["narrowing"] or {},
             is_team_lead=bool(batch.pinned["is_team_lead"]),
+            config=cfg,
         )
         if pre_decision.effect is not Effect.ALLOW:
             break
@@ -3793,6 +3823,8 @@ async def _precompute_leading_reads(
             tool=real,
             tier=pre_tier,
             right=required_right(real, scopes),
+            config=cfg,
+            arguments=stripped,
         ):
             # Counted at dispatch, one call at a time: a prefetched call would
             # run before its count.
@@ -4402,7 +4434,7 @@ async def _dispatch_one_tool(
     async def _record_url() -> str | None:
         # The address of the record this call names, so the live log, the
         # task card and a held approval can open it.
-        ident = record_identity(tc.name, tc.arguments, focus_spec)
+        ident = the_record(record_identities(tc.name, tc.arguments, focus_spec, cfg))
         if ident is None:
             return None
         return link_for(await _link_ctx(), entity=ident[0], ref=ident[1], args=tc.arguments)
@@ -4496,6 +4528,7 @@ async def _dispatch_one_tool(
         edition_offer=edition,
         routed=renamed,
         record_values=record_values,
+        config=cfg,
     )
     if file_refusal is not None and decision.effect is not Effect.DENY:
         # Refused before it is held: an approval of a call that cannot run
@@ -4648,6 +4681,8 @@ async def _dispatch_one_tool(
                     tool=tc.name,
                     tier=call_tier,
                     right=required_right(tc.name, scopes),
+                    config=cfg,
+                    arguments=tc.arguments,
                 ),
             )
         )
@@ -4655,6 +4690,22 @@ async def _dispatch_one_tool(
         # Never ask a person to approve a call the usage limit would refuse
         # once approved.
         decision = Decision(Effect.DENY, usage_limit_reason(full))
+    if (
+        decision.effect is Effect.REQUIRE_APPROVAL
+        and conn is not None
+        and not is_control_call
+        and stands_for(cfg, tc.name) is not None
+    ):
+        too_far = await check_blast_radius(
+            db,
+            tenant_id=run.tenant_id,
+            run_id=run.id,
+            frame=frame,
+            identities=changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id),
+        )
+        if too_far is not None:
+            # Nor one that reaches more records than a run may change.
+            decision = Decision(Effect.DENY, too_far.removeprefix("ERROR: "))
 
     # A reading core tool runs under the frame's routine verdict on a
     # connection it does not belong to: audited as the ALLOW that applied,
@@ -4730,7 +4781,7 @@ async def _dispatch_one_tool(
         # containerized gateway's equivalent branch uses -- so a held write
         # looks identical to an operator whichever runtime raised it.
         held_ctx = await _link_ctx()
-        held_record = record_identity(tc.name, tc.arguments, focus_spec)
+        held_record = the_record(record_identities(tc.name, tc.arguments, focus_spec, cfg))
         link = (
             link_for(held_ctx, entity=held_record[0], ref=held_record[1], args=tc.arguments)
             if held_record is not None
@@ -4780,7 +4831,7 @@ async def _dispatch_one_tool(
                         tc,
                         connection=conn.name if conn is not None else "oc8",
                         config=cfg,
-                        record_label=describe_focus(tc.name, tc.arguments, focus_spec) or "",
+                        record_label=describe_call(tc.name, tc.arguments, focus_spec, cfg) or "",
                     )
                     if guardrail_runtime.rules_decided(decision)
                     else ""
@@ -4805,7 +4856,9 @@ async def _dispatch_one_tool(
                         # Any other held call: its tier and connection, as the
                         # engine stores them (`engine._card_connection`), so
                         # "Immer erlauben" is offered alike in both runtimes.
-                        "risk_tier": call_tier,
+                        "risk_tier": card_tier(
+                            call_tier, tc.name, tc.arguments, scopes=scopes, config=cfg
+                        ),
                         **(
                             {"connection_id": None}
                             if is_control_call and not is_edition_call
@@ -5026,10 +5079,15 @@ async def _dispatch_one_tool(
     kept_files: list[KeptFile] = []
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
-    access_identity = record_identity(tc.name, tc.arguments, focus_spec)
-    identity = access_identity if writes else None
-    record_label = describe_focus(tc.name, tc.arguments, focus_spec) or (
-        f"{access_identity[0]} {access_identity[1]}" if access_identity is not None else ""
+    #: The claims this very call made, given back if it creates nothing.
+    claimed: list[tuple[str, str]] = []
+    created_nothing = False
+    access_identities = record_identities(tc.name, tc.arguments, focus_spec, cfg)
+    identities = (
+        changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id) if writes else ()
+    )
+    record_label = describe_call(tc.name, tc.arguments, focus_spec, cfg) or (
+        " ".join(access_identities[0]) if len(access_identities) == 1 else ""
     )
     clock.mark("guards")
     control = (
@@ -5189,7 +5247,7 @@ async def _dispatch_one_tool(
             tenant_id=run.tenant_id,
             run_id=run.id,
             frame=frame,
-            identity=identity,
+            identities=identities,
         )
     ) is not None:
         output = blast_refusal
@@ -5205,8 +5263,9 @@ async def _dispatch_one_tool(
             tenant_id=run.tenant_id,
             run_id=run.id,
             agent_id=agent.id,
-            identity=identity,
+            identities=identities,
             label=record_label,
+            taken=claimed,
         )
     ) is not None:
         output = claim_refusal
@@ -5264,6 +5323,8 @@ async def _dispatch_one_tool(
                 tool=tc.name,
                 tier=call_tier,
                 right=required_right(tc.name, scopes),
+                config=cfg,
+                arguments=tc.arguments,
             ),
         )
     ).refusal is not None:
@@ -5287,7 +5348,7 @@ async def _dispatch_one_tool(
     else:
         # The blast radius, the claim, the outward check and the usage hold.
         clock.mark("guards")
-        focus = describe_focus(tc.name, tc.arguments, focus_spec)
+        focus = describe_call(tc.name, tc.arguments, focus_spec, cfg)
         if focus is not None:
             await note_focus(
                 db,
@@ -5295,7 +5356,7 @@ async def _dispatch_one_tool(
                 agent_id=agent.id,
                 task_id=run.task_id,
                 focus=focus,
-                specific=describes_a_record(tc.name, tc.arguments, focus_spec),
+                specific=names_a_record(tc.name, tc.arguments, focus_spec, cfg),
                 record_url=await _record_url(),
             )
         # Idempotency (§8.7 R5), and only for calls that CHANGE something: a
@@ -5373,6 +5434,7 @@ async def _dispatch_one_tool(
                             "advertised": body.name,
                             "arguments": dict(tc.arguments),
                             "question": exc.message,
+                            "claimed": [list(identity) for identity in claimed],
                             **_skill_snapshot(active_skills),
                         }
                 except Exception as exc:  # surface to the model
@@ -5388,6 +5450,7 @@ async def _dispatch_one_tool(
                             duration_s=(dt.datetime.now(dt.UTC) - started_at).total_seconds(),
                         )
                         output = f"ERROR: {exc}"
+                        created_nothing = not reached_tool or changed_nothing(exc)
                         reached_tool = reached_tool and not never_reached_the_tool(exc)
                 if in_pool:
                     clock.split_pool(timing)
@@ -5449,6 +5512,8 @@ async def _dispatch_one_tool(
                     urls=issued,
                 )
 
+    if created_nothing or not dispatched:
+        await give_back_created(db, tenant_id=run.tenant_id, run_id=run.id, taken=claimed)
     succeeded = suspend is None and tool_error is None and not output.startswith("ERROR:")
     # A file the call fetched goes to the shell, for /workspace/input; the
     # model reads where it is, never its bytes. Ahead of the rest of the
@@ -5470,12 +5535,11 @@ async def _dispatch_one_tool(
         # The host (or search) a person approved, once reached: later calls
         # to it this run pass the gate.
         harness.note_web_access(tc, core=is_control_call and not is_edition_call)
-        if access_identity is not None and conn is not None:
-            note_access(
+        if conn is not None:
+            note_accesses(
                 harness.state.ledger,
+                access_identities,
                 connection=conn.name,
-                kind=access_identity[0],
-                id=access_identity[1],
                 label=record_label,
                 step_no=harness.state.step_no,
                 wrote=writes,

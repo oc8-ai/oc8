@@ -1,0 +1,41 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "domain": [
+      [
+        "name",
+        "=like",
+        "oc8 contract 20260101-000000%"
+      ],
+      [
+        "active",
+        "=",
+        false
+      ]
+    ],
+    "model": "res.partner",
+    "fields": [
+      "name",
+      "active",
+      "ref"
+    ],
+    "order": "id"
+  },
+  "result": {
+    "records": [
+      {
+        "id": 900002,
+        "name": "oc8 contract 20260101-000000 archived",
+        "active": false,
+        "ref": false
+      }
+    ],
+    "total": 1,
+    "limit": 25,
+    "offset": 0,
+    "model": "res.partner",
+    "note": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

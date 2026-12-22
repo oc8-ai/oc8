@@ -13,6 +13,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import CONTRACT, MANAGE, VIEW, perm
 from oc8.collab.contracts import ContractViolation, department_emits
 from oc8.collab.emit import emit_event
+from oc8.departments.personal import lock_frame
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -197,6 +198,7 @@ async def set_contracts(
         # can be held for them (`departments.personal.apply_held_tools`): a
         # department with an owner takes no contracts edit at all.
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": "frame_owned_by_member"})
+    await lock_frame(db, dept)
     frame = dict(dept.frame or {})
     frame["emits"] = list(dict.fromkeys(body.emits))  # dedupe, preserve order
     frame["intakes"] = [

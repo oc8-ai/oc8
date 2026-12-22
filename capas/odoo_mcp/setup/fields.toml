@@ -4,7 +4,7 @@
 # departments/connections, so a tenant can hold several different Odoo systems
 # side by side and just pick which one each connection uses.
 title = "Set up Odoo"
-description = "Connect your Odoo instance. The Odoo 'MCP Server' add-on must already be installed."
+description = "Connect your Odoo instance. The Odoo 'MCP Server' add-on must already be installed. If agents are to create activities, also enable the model 'Models' (ir.model) for reading in that add-on."
 submit_label = "Save & test"
 
 [[fields]]

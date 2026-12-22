@@ -1,0 +1,11 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 999999999,
+    "data": "b2M4",
+    "name": "oc8 contract 20260101-000000 missing_record"
+  },
+  "result": "Error executing tool upload_attachment: Record not found: res.partner with ID 999999999",
+  "is_error": true
+}

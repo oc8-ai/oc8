@@ -1,0 +1,10 @@
+{
+  "tool": "update_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "values": {}
+  },
+  "result": "Error executing tool update_record: No values provided for record update",
+  "is_error": true
+}

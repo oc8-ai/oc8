@@ -1,0 +1,35 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "=",
+        "ZZZ"
+      ]
+    ]
+  },
+  "result": {
+    "groups": [
+      {
+        "__extra_domain": [
+          [
+            1,
+            "=",
+            1
+          ]
+        ],
+        "__count": 0
+      }
+    ],
+    "model": "res.country",
+    "groupby": [],
+    "aggregates": [
+      "__count"
+    ],
+    "has_more": false,
+    "next_hint": null
+  },
+  "is_error": false
+}

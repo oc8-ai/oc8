@@ -30,9 +30,17 @@ from sqlalchemy import text
 from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.agent.blast_radius import alarm as blast_alarm
-from oc8.agent.blast_radius import records_per_run, records_touched
+from oc8.agent.blast_radius import new_records, records_per_run, records_touched
 from oc8.agent.blast_radius import refusal as blast_refusal
-from oc8.agent.claims import claim_record, held_by_run
+from oc8.agent.bulk_calls import (
+    changed_records,
+    describe_call,
+    names_a_record,
+    record_identities,
+    stands_for,
+    the_record,
+)
+from oc8.agent.claims import claim_records, give_back_created
 from oc8.agent.claims import refusal as claim_refusal
 from oc8.agent.control_tools import (
     ASK_USER,
@@ -56,7 +64,8 @@ from oc8.agent.elicitation import ElicitationNeeded
 from oc8.agent.engine import _authorize, _call_sig
 from oc8.agent.harness.call_phases import PhaseClock
 from oc8.agent.harness.stages.b_authorize import NO_RECORD_VALUES, is_core_call, mode_withholds
-from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
+from oc8.agent.harness.stages.b_blast_radius import check_blast_radius
+from oc8.agent.harness.stages.b_risk_tier import RiskTier, card_tier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
     record_limit_refusal,
     reserve_usage,
@@ -64,7 +73,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_limit_reason,
 )
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
-from oc8.agent.mcp_pool import CallTiming, never_reached_the_tool
+from oc8.agent.mcp_pool import CallTiming, changed_nothing, never_reached_the_tool
 from oc8.agent.outward import (
     already_delivered,
     is_unparsable,
@@ -90,10 +99,7 @@ from oc8.agent.tool_idempotency import (
 )
 from oc8.agent.tool_routing import Route, build_routes, resolve
 from oc8.agent.tool_semantics import (
-    describe_focus,
-    describes_a_record,
     focus_ref_id,
-    record_identity,
     record_title,
 )
 from oc8.agents.versioning import resolve_version
@@ -899,20 +905,27 @@ async def pool_record_values(
         # Refused by the run's mode whatever the record says.
         return NO_RECORD_VALUES
     right = required_right(tool, scopes)
-    plan = guardrail_lookup.planned(
-        guardrails, connection=conn.name, tool=tool, tier=tier, right=right, arguments=arguments
+    cfg = _cfg(conn)
+    plan = guardrail_lookup.planned_reads(
+        guardrails,
+        connection=conn.name,
+        tool=tool,
+        tier=tier,
+        right=right,
+        arguments=arguments,
+        config=cfg,
     )
     if not plan:
         return NO_RECORD_VALUES
-    cfg = _cfg(conn)
     # Each read's launch environment is resolved here, on this request's
     # session, before any read starts: a read cut off at its deadline is
     # abandoned, and must not be left holding the session. Asks nobody for an
     # account (`record=False`): a read without one is doubt.
     launches: dict[str, McpLaunchEnv | None] = {}
-    for cp, _rule_ids, _boolean in plan:
+    for item in plan:
+        cp = item.path
         if cp.read_tool in launches or not isinstance(
-            guardrail_lookup.read_request(cp, arguments), guardrail_lookup.ReadRequest
+            guardrail_lookup.read_request(cp, item.arguments), guardrail_lookup.ReadRequest
         ):
             continue
         try:
@@ -1518,6 +1531,7 @@ async def _call_tool(
         edition_offer=edition,
         routed=routed,
         record_values=record_values,
+        config=cfg,
     )
     if file_refusal is not None and decision.effect is not Effect.DENY:
         # Refused before it is held: an approval of a call that cannot run
@@ -1558,6 +1572,8 @@ async def _call_tool(
                     tool=tc.name,
                     tier=call_tier,
                     right=required_right(tc.name, scopes),
+                    config=cfg,
+                    arguments=tc.arguments,
                 ),
             )
         )
@@ -1565,6 +1581,17 @@ async def _call_tool(
         # Never ask a person to approve a call the usage limit would refuse
         # once approved.
         decision = Decision(Effect.DENY, usage_limit_reason(full))
+    if decision.effect is Effect.REQUIRE_APPROVAL and stands_for(cfg, tc.name) is not None:
+        too_far = await check_blast_radius(
+            db,
+            tenant_id=run.tenant_id,
+            run_id=run.id,
+            frame=frame,
+            identities=changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id),
+        )
+        if too_far is not None:
+            # Nor one that reaches more records than a run may change.
+            decision = Decision(Effect.DENY, too_far.removeprefix("ERROR: "))
 
     await append_event(
         db,
@@ -1588,7 +1615,7 @@ async def _call_tool(
         # gets None here, which resolves to no link.
         # Config only: the env is resolved further down, for a call that runs.
         held_ctx = link_context(conn)
-        held_record = record_identity(tc.name, tc.arguments, focus_spec)
+        held_record = the_record(record_identities(tc.name, tc.arguments, focus_spec, cfg))
         # Why the call is held, for "Immer erlauben" and for learning from
         # the decision (`guardrails.card_rule`), as the other runtimes store it.
         held_by = card_guardrail(
@@ -1609,7 +1636,7 @@ async def _call_tool(
                 # The call's tier and connection, as the engine stores them
                 # (`engine._card_connection`): None for a core tool, which no
                 # agent rule can name, whatever connection the run has.
-                "risk_tier": call_tier,
+                "risk_tier": card_tier(call_tier, tc.name, tc.arguments, scopes=scopes, config=cfg),
                 **(
                     {"connection_id": None}
                     if is_core_call(tc.name, routed=routed)
@@ -1703,16 +1730,25 @@ async def _call_tool(
     # here and only here. A search names a kind of record rather than one, and
     # two agents reading the same queue is not a conflict -- it is how a queue
     # works.
-    identity = record_identity(tc.name, tc.arguments, focus_spec) if writes else None
-    if identity is not None:
-        entity, ref = identity
-        mine = await held_by_run(
-            db, tenant_id=run.tenant_id, entity=entity, record_ref=ref, run_id=run.id
-        )
-        if not mine:
+    identities = (
+        changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id) if writes else ()
+    )
+    #: The claims this very call made, given back if it creates nothing.
+    claimed: list[tuple[str, str]] = []
+
+    async def _created_nothing() -> None:
+        await give_back_created(db, tenant_id=run.tenant_id, run_id=run.id, taken=claimed)
+
+    if identities:
+        new = await new_records(db, tenant_id=run.tenant_id, run_id=run.id, identities=identities)
+        if new:
             limit = records_per_run(frame)
             touched = await records_touched(db, tenant_id=run.tenant_id, run_id=run.id)
+            if limit and touched < limit < touched + len(new):
+                # Only this one call is too big: the run may go on with less.
+                return _tool_result(blast_refusal(touched, limit, more=len(new)), is_error=True)
             if limit and touched >= limit:
+                entity, ref = new[0]
                 return await _stop_for_blast_radius(
                     db,
                     run=run,
@@ -1722,16 +1758,21 @@ async def _call_tool(
                     touched=touched,
                     limit=limit,
                 )
-        holder = await claim_record(
+        taken = await claim_records(
             db,
             tenant_id=run.tenant_id,
-            entity=entity,
-            record_ref=ref,
+            identities=identities,
             run_id=run.id,
             agent_id=agent.id,
+            taken=claimed,
         )
-        if holder is not None:
-            label = describe_focus(tc.name, tc.arguments, focus_spec) or f"{entity} {ref}"
+        if taken is not None:
+            (entity, ref), holder = taken
+            label = (
+                describe_call(tc.name, tc.arguments, focus_spec, cfg)
+                if len(identities) == 1
+                else None
+            ) or f"{entity} {ref}"
             # Recorded, or the only evidence that two agents coordinated at all
             # would be the ABSENCE of a duplicate -- which looks exactly like
             # nothing having happened.
@@ -1808,6 +1849,7 @@ async def _call_tool(
                 db, tenant_id=run.tenant_id, task_id=run.task_id, target=target
             )
         ):
+            await _created_nothing()
             return _tool_result(refusal_for(target), is_error=True)
 
     # Usage limits, last before the call: anything refused above never used up
@@ -1823,9 +1865,12 @@ async def _call_tool(
             tool=tc.name,
             tier=call_tier,
             right=required_right(tc.name, scopes),
+            config=cfg,
+            arguments=tc.arguments,
         ),
     )
     if usage_hold.refusal is not None:
+        await _created_nothing()
         await record_limit_refusal(
             db,
             tenant_id=run.tenant_id,
@@ -1839,8 +1884,8 @@ async def _call_tool(
         await _rebind_tenant(db, run.tenant_id)
         return _tool_result(usage_hold.refusal, is_error=True)
 
-    focus = describe_focus(tc.name, tc.arguments, focus_spec)
-    names_record = describes_a_record(tc.name, tc.arguments, focus_spec)
+    focus = describe_call(tc.name, tc.arguments, focus_spec, cfg)
+    names_record = names_a_record(tc.name, tc.arguments, focus_spec, cfg)
     clock.mark("guards")
     started = time.monotonic()
     try:
@@ -1858,6 +1903,7 @@ async def _call_tool(
             db, run=run, agent=agent, conn=conn, tool=tc.name, ok=False, started=started
         )
         await usage_hold.settle(succeeded=False)
+        await _created_nothing()
         if rehearsal:
             # Nothing recorded: a test run asks nobody to connect an account.
             return _tool_result(human_wait("account").output)
@@ -1867,6 +1913,7 @@ async def _call_tool(
             db, run=run, agent=agent, conn=conn, tool=tc.name, ok=False, started=started
         )
         await usage_hold.settle(succeeded=False)
+        await _created_nothing()
         return _tool_result(f"ERROR: {exc}", is_error=True)
     # The approval is claimed here, just before dispatch -- after every check
     # that may still refuse the call (usage, the account, the guards above), so
@@ -1877,6 +1924,7 @@ async def _call_tool(
     if approved_call:
         if await claim_approval(db, run, decisions, _call_sig(tc)) is None:
             await usage_hold.settle(succeeded=False)
+            await _created_nothing()
             if rehearsal:
                 # A rehearsal never asks a person: the lost approval is simulated.
                 return _tool_result(human_wait("approval").output)
@@ -1886,7 +1934,7 @@ async def _call_tool(
     link_ctx = link_context(conn, env)
     record_url = (
         link_for(link_ctx, entity=ident[0], ref=ident[1], args=tc.arguments)
-        if (ident := record_identity(tc.name, tc.arguments, focus_spec))
+        if (ident := the_record(record_identities(tc.name, tc.arguments, focus_spec, cfg)))
         else None
     )
     if focus is not None:
@@ -1936,6 +1984,8 @@ async def _call_tool(
         # the far system may have acted first. Only a session that never
         # opened gives the count back.
         await usage_hold.settle(succeeded=not never_reached_the_tool(exc))
+        if changed_nothing(exc):
+            await _created_nothing()
         return _tool_result(f"ERROR: {exc}", is_error=True)
     clock.split_pool(timing)
     # Reached the tool: counts, even if the tool reported an error.

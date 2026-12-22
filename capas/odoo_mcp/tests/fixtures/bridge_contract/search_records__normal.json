@@ -1,0 +1,38 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "=",
+        "DE"
+      ]
+    ],
+    "fields": [
+      "name",
+      "code",
+      "currency_id"
+    ]
+  },
+  "result": {
+    "records": [
+      {
+        "id": 57,
+        "name": "Germany",
+        "code": "DE",
+        "currency_id": [
+          125,
+          "EUR"
+        ]
+      }
+    ],
+    "total": 1,
+    "limit": 25,
+    "offset": 0,
+    "model": "res.country",
+    "note": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

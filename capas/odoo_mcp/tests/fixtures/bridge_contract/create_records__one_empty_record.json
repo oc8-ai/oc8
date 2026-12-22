@@ -1,0 +1,15 @@
+{
+  "tool": "create_records",
+  "arguments": {
+    "model": "res.partner",
+    "records": [
+      {
+        "name": "oc8 contract 20260101-000000 bulk good"
+      },
+      {}
+    ]
+  },
+  "result": "Error executing tool create_records: Record 1: provide a non-empty object of field values",
+  "is_error": true,
+  "records_created": 0
+}

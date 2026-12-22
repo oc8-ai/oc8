@@ -1,0 +1,61 @@
+{
+  "tool": "list_record_attachments",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001
+  },
+  "result": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "attachments": [
+      {
+        "id": 920005,
+        "name": "oc8 contract 20260101-000000 long_text",
+        "mimetype": "text/plain",
+        "size": 100001,
+        "type": "binary",
+        "create_date": "2026-01-15T12:00:00+00:00",
+        "uri": "odoo://attachment/920005"
+      },
+      {
+        "id": 920004,
+        "name": "oc8 contract 20260101-000000 pdf",
+        "mimetype": "application/pdf",
+        "size": 375,
+        "type": "binary",
+        "create_date": "2026-01-15T12:00:00+00:00",
+        "uri": "odoo://attachment/920004"
+      },
+      {
+        "id": 920003,
+        "name": "oc8 contract 20260101-000000 binary",
+        "mimetype": "application/octet-stream",
+        "size": 16,
+        "type": "binary",
+        "create_date": "2026-01-15T12:00:00+00:00",
+        "uri": "odoo://attachment/920003"
+      },
+      {
+        "id": 920002,
+        "name": "oc8 contract 20260101-000000 image",
+        "mimetype": "image/png",
+        "size": 69,
+        "type": "binary",
+        "create_date": "2026-01-15T12:00:00+00:00",
+        "uri": "odoo://attachment/920002"
+      },
+      {
+        "id": 920001,
+        "name": "oc8 contract 20260101-000000 text",
+        "mimetype": "text/plain",
+        "size": 17,
+        "type": "binary",
+        "create_date": "2026-01-15T12:00:00+00:00",
+        "uri": "odoo://attachment/920001"
+      }
+    ],
+    "total": 5,
+    "note": null
+  },
+  "is_error": false
+}

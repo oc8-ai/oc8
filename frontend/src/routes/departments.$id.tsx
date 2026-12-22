@@ -24,6 +24,7 @@ import { InlineRename } from "@/components/inline-rename";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 import { FrameGuardrailsEditor } from "@/components/frame-guardrails-editor";
 import { DepartmentConnectionsPanel } from "@/components/department-connections-panel";
+import { RecordsPerRunField } from "@/components/records-per-run-field";
 import { MemoryEditor } from "@/components/memory-editor";
 import { KnowledgeAssignment } from "@/components/knowledge-assignment";
 import { StatCard } from "@/components/stat-card";
@@ -717,7 +718,7 @@ function DeleteDepartmentModal({
 /** The department's tools tab. A personal department's closed frame is the
  *  admin's limit for its agents and keeps the frame editor; a shared one only
  *  switches connections and names their default login -- what an agent may
- *  do there is its rules. */
+ *  do there is its rules. Both say how many records one run may change. */
 export function DepartmentGuardrailsPanel({
   departmentId,
   personal = false,
@@ -761,6 +762,7 @@ export function DepartmentGuardrailsPanel({
           saveTools={saveTools}
           saving={setTools.isPending}
         />
+        <RecordsPerRunField departmentId={departmentId} />
       </Panel>
     );
   }
@@ -774,6 +776,7 @@ export function DepartmentGuardrailsPanel({
         saving={setTools.isPending}
         saveTools={saveTools}
       />
+      <RecordsPerRunField departmentId={departmentId} />
     </Panel>
   );
 }

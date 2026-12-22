@@ -1,0 +1,11 @@
+{
+  "tool": "post_message",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 999999999,
+    "body": "oc8 contract",
+    "subtype": "note"
+  },
+  "result": "Error executing tool post_message: Record not found: res.partner with ID 999999999",
+  "is_error": true
+}

@@ -1,0 +1,29 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "=",
+        "ZZZ"
+      ]
+    ],
+    "groupby": [
+      "currency_id"
+    ]
+  },
+  "result": {
+    "groups": [],
+    "model": "res.country",
+    "groupby": [
+      "currency_id"
+    ],
+    "aggregates": [
+      "__count"
+    ],
+    "has_more": false,
+    "next_hint": null
+  },
+  "is_error": false
+}

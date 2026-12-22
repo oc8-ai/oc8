@@ -1,0 +1,12 @@
+{
+  "tool": "create_record",
+  "arguments": {
+    "model": "res.partner",
+    "values": {
+      "name": "oc8 contract 20260101-000000 refused",
+      "no_such_field": 1
+    }
+  },
+  "result": "Error executing tool create_record: Invalid field 'no_such_field' on res.partner: it does not exist, or this user cannot see it",
+  "is_error": true
+}

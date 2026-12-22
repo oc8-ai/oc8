@@ -1,0 +1,36 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001
+  },
+  "result": {
+    "record": {
+      "id": 900001,
+      "display_name": "oc8 contract 20260101-000000",
+      "name": "oc8 contract 20260101-000000",
+      "active": true,
+      "autopost_bills": "<autopost_bills>",
+      "group_rfq": "<group_rfq>",
+      "group_on": "<group_on>",
+      "email_normalized": false,
+      "ref": false,
+      "company_registry": false,
+      "street": false,
+      "street2": false,
+      "city": false,
+      "email": false,
+      "phone": false,
+      "parent_id": false
+    },
+    "metadata": {
+      "fields_returned": 16,
+      "field_selection_method": "smart_defaults",
+      "total_fields_available": 231,
+      "note": "Limited fields returned for performance. Use fields=['__all__'] for all fields or get_fields for the available fields."
+    },
+    "related_summaries": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

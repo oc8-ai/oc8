@@ -26,13 +26,16 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.bulk_calls import NEW_RECORD
 from oc8.runtime.states import TERMINAL
 
 
@@ -72,6 +75,27 @@ async def claim_record(
     Returns None when the record is now this run's -- including when it already
     was. Returns the current holder when someone else has it and is still alive.
     """
+    holder, _new = await _take(
+        db,
+        tenant_id=tenant_id,
+        entity=entity,
+        record_ref=record_ref,
+        run_id=run_id,
+        agent_id=agent_id,
+    )
+    return holder
+
+
+async def _take(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    entity: str,
+    record_ref: str,
+    run_id: uuid.UUID,
+    agent_id: uuid.UUID,
+) -> tuple[Holder | None, bool]:
+    """`claim_record`, and whether this very call made the claim."""
     stmt = (
         pg_insert(m.RecordClaim)
         .values(
@@ -88,7 +112,7 @@ async def claim_record(
         .returning(m.RecordClaim.id)
     )
     if (await db.execute(stmt)).scalar_one_or_none() is not None:
-        return None
+        return None, True
 
     existing = (
         await db.execute(
@@ -100,7 +124,7 @@ async def claim_record(
         )
     ).scalar_one_or_none()
     if existing is None:  # released between the insert and the read
-        return await claim_record(
+        return await _take(
             db,
             tenant_id=tenant_id,
             entity=entity,
@@ -109,7 +133,7 @@ async def claim_record(
             agent_id=agent_id,
         )
     if existing.run_id == run_id:
-        return None
+        return None, False
 
     holder_run = await db.get(m.AgentRun, existing.run_id)
     alive = holder_run is not None and holder_run.state not in {s.value for s in TERMINAL}
@@ -119,12 +143,95 @@ async def claim_record(
         existing.run_id = run_id
         existing.agent_id = agent_id
         await db.flush()
-        return None
+        return None, False
 
     agent = await db.get(m.Agent, existing.agent_id)
-    return Holder(
+    holder = Holder(
         agent_name=agent.name if agent is not None else "a colleague",
         since=existing.created_at,
+    )
+    return holder, False
+
+
+async def claim_records(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    identities: Sequence[tuple[str, str]],
+    run_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    taken: list[tuple[str, str]] | None = None,
+) -> tuple[tuple[str, str], Holder] | None:
+    """`claim_record` for every record of one call, all or none: None when all
+    of them are this run's, else the first one somebody else holds. `taken`
+    gets the ones this call claimed and the run did not hold before."""
+    made: list[tuple[str, str]] = []
+
+    async def _claim(identity: tuple[str, str]) -> Holder | None:
+        holder, new = await _take(
+            db,
+            tenant_id=tenant_id,
+            entity=identity[0],
+            record_ref=identity[1],
+            run_id=run_id,
+            agent_id=agent_id,
+        )
+        if new:
+            made.append(identity)
+        return holder
+
+    if len(identities) == 1:
+        holder = await _claim(identities[0])
+        if holder is not None:
+            return identities[0], holder
+    else:
+        async with db.begin_nested() as attempt:
+            # The same order in every run, so two calls on the same records
+            # never wait for each other crosswise.
+            for identity in sorted(identities):
+                holder = await _claim(identity)
+                if holder is not None:
+                    await attempt.rollback()
+                    return identity, holder
+    if taken is not None:
+        taken += made
+    return None
+
+
+def pending_claims(pending: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The claims a call made before it stopped to ask a person, as kept in
+    the run's `pending_elicitation`."""
+    raw = pending.get("claimed")
+    return [
+        (str(item[0]), str(item[1]))
+        for item in (raw if isinstance(raw, list) else [])
+        if isinstance(item, list) and len(item) == 2
+    ]
+
+
+async def give_back_created(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    run_id: uuid.UUID | None,
+    taken: Sequence[tuple[str, str]],
+) -> None:
+    """Undo a call's claims on records it was about to create, because it
+    provably created none: refused before it was sent, or failed with nothing
+    changed. `taken`: the claims this very call made (`claim_records`); the
+    ones on records that exist stay, the run is still working on those.
+
+    Without this a corrected retry would count the same records again. A call
+    whose outcome is not known keeps them: the records may be there."""
+    refs = [ref for _entity, ref in taken if ref.startswith(NEW_RECORD)]
+    if run_id is None or not refs:
+        return
+    await db.execute(
+        delete(m.RecordClaim).where(
+            m.RecordClaim.tenant_id == tenant_id,
+            m.RecordClaim.run_id == run_id,
+            m.RecordClaim.record_ref.in_(refs),
+        )
     )
 
 

@@ -1,0 +1,19 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "data": "AAECAwQFBgcICQoLDA0ODw==",
+    "name": "oc8 contract 20260101-000000 binary",
+    "mimetype": "application/octet-stream"
+  },
+  "result": {
+    "success": true,
+    "attachment_id": 920003,
+    "uri": "odoo://attachment/920003",
+    "name": "oc8 contract 20260101-000000 binary",
+    "size": 16,
+    "message": "Attached oc8 contract 20260101-000000 binary to res.partner record 900001"
+  },
+  "is_error": false
+}

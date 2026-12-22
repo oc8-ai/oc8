@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from oc8.agent.harness.state import EntityRef, Ledger
@@ -46,6 +47,34 @@ def note_access(
     entity.last_read_step = step_no
 
 
+def note_accesses(
+    ledger: Ledger,
+    identities: Sequence[tuple[str, str]],
+    *,
+    connection: str,
+    label: str,
+    step_no: int,
+    wrote: bool,
+    tool: str,
+    exempt_unverified: bool = False,
+) -> None:
+    """`note_access` for every record a call named. `label` describes the
+    call, so it names a record only when there is one."""
+    for kind, id in identities:
+        known = entity_key(connection, kind, id) in ledger.entities
+        note_access(
+            ledger,
+            connection=connection,
+            kind=kind,
+            id=id,
+            label=label if len(identities) == 1 else "" if known else f"{kind} {id}",
+            step_no=step_no,
+            wrote=wrote,
+            tool=tool,
+            exempt_unverified=exempt_unverified,
+        )
+
+
 def read_before_write_denial(
     *,
     tool: str,
@@ -55,10 +84,13 @@ def read_before_write_denial(
     connection: str,
     config: dict[str, Any] | None,
     label: str,
+    identities: Sequence[tuple[str, str]] = (),
 ) -> str | None:
-    """Return the deny text, or None to allow."""
+    """Return the deny text, or None to allow. `identities`: every record of
+    a call that changes several; each of them has to be read first."""
     cfg = config or {}
-    if cfg.get("read_before_write", True) is False or identity is None or tier == "read":
+    named = [*identities, *([identity] if identity is not None else [])]
+    if cfg.get("read_before_write", True) is False or not named or tier == "read":
         return None
     # Creates name a record that does not exist yet (e.g. calendar_create_event
     # keyed on `start` for outward-once). Requiring a prior read is impossible
@@ -67,10 +99,19 @@ def read_before_write_denial(
     if isinstance(create_tools, list) and tool in create_tools:
         return None
 
-    kind, id = identity
-    entity = ledger.entities.get(entity_key(connection, kind, id))
-    if entity is not None and entity.last_read_step is not None:
+    unread = [
+        (kind, id)
+        for kind, id in named
+        if (entity := ledger.entities.get(entity_key(connection, kind, id))) is None
+        or entity.last_read_step is None
+    ]
+    if not unread:
         return None
+    if len(named) == 1:
+        kind, id = unread[0]
+        what, it = f"{label} ({kind} {id})", "it"
+    else:
+        what, it = ", ".join(f"{kind} {id}" for kind, id in unread), "each of them"
 
     lookup_tools = cfg.get("entity_lookup_tools") or []
     # A search names a kind of record, never one (`record_identity`), so it can
@@ -85,7 +126,7 @@ def read_before_write_denial(
     else:
         suggestion = "a search/read tool"
     return (
-        f"Precondition not met: you have not read {label} ({kind} {id}) in this run.\n"
-        f"Read it first — e.g. {suggestion} —\n"
+        f"Precondition not met: you have not read {what} in this run.\n"
+        f"Read {it} first — e.g. {suggestion} —\n"
         "then make the change. This is a policy decision, not a tool error."
     )

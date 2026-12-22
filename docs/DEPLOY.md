@@ -1058,10 +1058,11 @@ that connection and identity is closed. The calls in flight are spread over
 up to `OC8_MCP_SESSIONS_PER_LOGIN` sessions per key, and each session takes
 as many calls at once as its capa declares in `concurrent_calls` in
 `tool_pack.toml` (default 1, at most 16; declare more only for a server that
-shares no unsafe client or state between calls). Of the bundled capas,
-`discord`, `google_workspace`, `microsoft365`, `moodle`, `slack`, `teams`,
-`whatsapp` and `wordpress` set 4; `email` and the external bridges (such as
-the Odoo MCP server) keep 1.
+shares no unsafe client or state between calls). A connection that starts
+another server than the capa declares, such as a launch set by hand, takes 1.
+Of the bundled capas, `discord`, `google_workspace`, `microsoft365`,
+`moodle`, `odoo_mcp`, `slack`, `teams`, `whatsapp` and `wordpress` set 4; `email` and the external bridges
+keep 1.
 
 **Warm-up.** When a run resumes (after an approval, a question or a pause),
 its first step opens the sessions its connections need in the background,
@@ -1150,6 +1151,158 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.84.0:** oc8's own Odoo bridge. **No migration.** The
+  `odoo_mcp` capa (1.13.0) starts the bridge it ships itself,
+  `python -m mcp_bridge`, instead of the package `mcp-server-odoo`. In Odoo
+  nothing changes: the add-on "MCP Server" is still required, with the same
+  settings and logins.
+  - **Do this:** update the app first, then the capas tree (a plain `git pull`
+    with Docker Compose does both), then click **Update** on Odoo under Capas,
+    in every organisation. Only that click changes a connection: it moves
+    every Odoo connection still on a launch oc8 shipped to the new bridge,
+    together with the `PYTHONPATH` the bridge needs, and brings the new rules
+    below. A connection you renamed is moved too, and keeps its name. Your
+    address, database, login and other environment values stay. If you had set
+    a `PYTHONPATH` of your own, it is kept behind oc8's.
+    If you clicked **Update** while the old app was still running, the bridge
+    cannot start (`No module named mcp_bridge`): once the new app runs, turn
+    Odoo off and on again under Capas.
+  - **Until you click, Odoo keeps working on the old bridge**, but without
+    the new rules below. An Odoo connection that is set up before the click
+    starts the old bridge too, and is moved with the others. The image still
+    contains `mcp-server-odoo` 0.9.0 for this, and starts it without PyPI.
+    **This is the last release that does.** Update Odoo in every organisation
+    soon, and before the next release: from then on a connection that still
+    starts `mcp-server-odoo` has to download it from PyPI, and does not work
+    where PyPI cannot be reached.
+  - **Connections oc8 does not move.** A launch you set by hand stays as it
+    is, and so does a connection that was not created by the Odoo capa. If
+    they start `mcp-server-odoo`, change them before the next release. This
+    lists every connection that still does; run it after the update, as the
+    database's superuser. It shows only the names of the environment
+    variables: their values can be secrets.
+
+    ```sql
+    SELECT tenant_id, id, name, department_id, config->>'_plugin_name' AS capa,
+           ARRAY(SELECT jsonb_object_keys(config->'env')) AS env_names
+    FROM mcp_connection
+    WHERE config::text LIKE '%mcp-server-odoo%' AND NOT config ? '_retired_into';
+    ```
+
+    - `capa` is `odoo_mcp` and `env_names` has no `PYTHONPATH`: send only
+      `{"command": "python", "args": ["-m", "mcp_bridge"]}` to
+      `PATCH /api/v1/mcp/connections/{id}`. Without `env` in the request, the
+      values stay as they are. Then disable and enable Odoo under Capas, which
+      adds the `PYTHONPATH`, and test the connection.
+    - `capa` is `odoo_mcp` and `env_names` has a `PYTHONPATH`: the bridge needs
+      `/app/capas/odoo_mcp` first in it. For the shared connection (no
+      `department_id`), open the setup of Odoo under Capas, choose the login
+      and save: that writes the launch and keeps your entries behind it. For
+      any other, send `env` in the same `PATCH`. It replaces the whole map, so
+      it must hold every name in `env_names`. oc8 does not show the values:
+      address, database and user are those of the Odoo login, and the rest is
+      what you once entered. Take secrets from your password store, not from
+      the database. Then test the connection.
+    - `capa` is empty: set Odoo up under Capas and delete the old connection.
+      Do not only change its launch: it never gets the rules for bulk writes
+      and linked records described below.
+    - To keep `mcp-server-odoo` beyond this release without PyPI, install it
+      in an image built on oc8's: `uv tool install mcp-server-odoo==0.9.0`,
+      with `UV_TOOL_DIR` set to a folder the app's user can read. `uv tool run`
+      then finds it there. `uvx mcp-server-odoo` does not work in the image,
+      now or before.
+  - **Bulk writes follow the rules for single writes.** A rule, limit or
+    approval on `create_record` or `update_record` now also holds for
+    `create_records` and `update_records`, for each record and for the total
+    value. Usage limits count records, not calls.
+  - **Removing linked records needs the delete approval.** An update that
+    deletes, removes or replaces linked records (order lines, for example), or
+    empties such a list, needs the approval `delete_record` needs, and is
+    refused where deleting is forbidden. Replacing tags and similar plain
+    links stays an ordinary update.
+    Known limit: a change to linked records inside an update meets the rules
+    of the outer model, not a condition on the inner one. A rule "never change
+    `sale.order.line`" does not stop an update of `sale.order` that changes
+    its lines.
+  - **Records of a bulk write count towards the limit of changed records per
+    run** (5 by default), of a bulk update as well as of a bulk create. Under
+    0.83.0 neither counted. An agent that updates or creates six or more
+    records with one call is now refused, and nothing is changed, unless its
+    department allows more. Creating records one by one does not count, as
+    before.
+    - **Where to set it:** on the page of the department, tab **Connections**
+      (**Guardrails** for a personal department), "Records one run may
+      change". Empty means the default of 5, and "No limit" lifts it.
+      One bulk call still takes at most 100 records, even without a limit.
+      Changing it needs the right to manage departments.
+      Agents on oc8's own engine take a new limit with their next run. Runs in
+      an isolated runtime and through the MCP gateway take it at once, so
+      lowering it can stop a run in progress.
+      In a personal department, the owner is asked to confirm a higher limit;
+      until they do, its agents cannot use the logins and triggers the owner
+      had confirmed.
+      Over the API: `PUT /api/v1/departments/{id}/limits` with
+      `{"recordsPerRun": 20}` (`0` is no limit, `null` the default). A
+      department template sets it for new departments with
+      `limits.records_per_run` in its frame.
+    - **Do this:** before you click **Update**, raise the limit in every
+      department whose agents change more than five records in a run.
+  - **Every record of a bulk update must have been read first**, one by one
+    with `get_record` and in the same run. A search does not count. Under
+    0.83.0 this was asked for single updates only. Large bulk updates
+    therefore take more steps than before. Agents whose tools run through
+    oc8's MCP gateway are not asked for it, as before.
+  - **Counts, totals and sums on documents** may include a document that hangs
+    on another document whose model is not enabled in the add-on. The document
+    itself is never shown, but a person who may use the agent can confirm a
+    guessed word in it through such a count.
+  - **Activities:** an agent that creates an activity with `res_model_id`
+    needs the model `ir.model` enabled for reading in the add-on.
+  - The new bridge runs up to four calls at once. An Odoo connection with
+    another launch keeps one call per session, as before. The same now holds
+    for every capa: a connection whose launch you set by hand gets one call
+    per session, also where the capa declares four.
+  - New optional variable `OC8_MCP_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`,
+    `ERROR`; default `WARNING`): how much the Odoo bridge logs. oc8 copies a
+    bridge's log to its own only when the bridge fails to start. In Helm, set
+    it through `oc8.extraEnv`.
+  - `/opt/uv-tools` and the build arguments `ODOO_MCP_VERSION` and
+    `ODOO_MCP_DEPS_AS_OF` leave the backend image with the next release. Until
+    then `/opt/uv-tools` must stay readable for the app's user, as under
+    0.83.0. `uv` stays, for the Gitea and Jira capas.
+  - **Rolling back to 0.83.0** needs no database step, but every Odoo
+    connection that was moved stops working there (`No module named
+    mcp_bridge`), because 0.83.0 does not have the new bridge. For each one,
+    in every organisation:
+    1. `GET /api/v1/mcp/connections` lists the connections. Take those with
+       `pluginName` `odoo_mcp` whose `args` are `["-m", "mcp_bridge"]`.
+    2. Send `{"command": "uv", "args": ["tool", "run",
+       "mcp-server-odoo==0.9.0"]}` to `PATCH /api/v1/mcp/connections/{id}`.
+       Leave `env` out: the values stay, and the `PYTHONPATH` in them does not
+       disturb the old bridge.
+    3. Test the connection.
+
+    While on 0.83.0, do **not** click **Update** on Odoo, do not disable and
+    enable it, and do not save its setup: oc8 still has the 1.13.0 capa stored
+    and would write the new launch again, or refuse. If it happened, repeat
+    step 2.
+    In an organisation that first installed Odoo at 1.13.0, that **Update**
+    goes through and stores 1.12.2; after upgrading again, its **Update** back
+    to 1.13.0 is refused as already installed, so it stays on 1.12.2, without
+    the rules for bulk writes, until the next version of the capa.
+
+    **The rules for bulk writes are gone on 0.83.0.** `create_records` and
+    `update_records` are then judged only by rules that name them, and an
+    update that removes linked records counts as a plain update. A tool list
+    saved under 0.84.0 that names the bulk tools still allows them. Where
+    single writes need an approval or are limited, forbid the two bulk tools
+    before you roll back.
+
+    After upgrading again, disable and enable Odoo under Capas: that moves the
+    connections back. Run the query above; for a connection it still lists,
+    send `{"command": "python", "args": ["-m", "mcp_bridge"]}` in the same way
+    as in step 2. Test the connections.
+  The Helm chart goes to 0.33.0 (values unchanged), `appVersion` 0.84.0.
 - **Upgrading to 0.83.0:** a pinned, preinstalled Odoo bridge.
   **No migration**, no new environment variables. What changes:
   - The backend image now preinstalls `mcp-server-odoo` 0.9.0 under

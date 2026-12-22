@@ -1,0 +1,17 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "res.country",
+    "field_names": [
+      "no_such_field"
+    ]
+  },
+  "result": {
+    "model": "res.country",
+    "fields": [],
+    "total": 0,
+    "omitted": null,
+    "note": "res.country has no field named no_such_field."
+  },
+  "is_error": false
+}

@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://res.partner.category/record/910001"
+  },
+  "result": [
+    {
+      "mimeType": "text/plain",
+      "text": "==================================================\nRecord: res.partner.category/910001\nName: oc8 contract 20260101-000000 tag\n==================================================\nFields:\n  color: 5\n  active: Yes\n  parent_path: 910001/\nRelationships:\n  parent_id: Not set\n  child_ids: No records\n  partner_ids: 1 record(s)\n    → View all: use the search_records tool with model='res.partner', domain=[[\"id\", \"in\", [900001]]]",
+      "uri": "odoo://res.partner.category/record/910001"
+    }
+  ],
+  "is_error": false
+}

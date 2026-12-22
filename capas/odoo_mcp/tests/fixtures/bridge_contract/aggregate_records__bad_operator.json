@@ -1,0 +1,11 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.country",
+    "aggregates": [
+      "phone_code:median"
+    ]
+  },
+  "result": "Error executing tool aggregate_records: Odoo error: Invalid aggregate method 'median' for 'phone_code:median'.",
+  "is_error": true
+}
