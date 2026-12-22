@@ -122,7 +122,7 @@ id_as = "record_id"
 # meet every guardrail on delete_record. 0 create and 1 update carry values of
 # their own; 2 deletes; 3 unlink, 5 clear and 6 set (and a plain list of ids,
 # which is a set) take records out of the list, which deletes them on a
-# one2many; 4 links.
+# one2many; 4 links. 2 and 3 name the one record they are about.
 [connections.config.linked_deletes]
 tool = "delete_record"
 arguments = { create_record = "values", update_record = "values" }
@@ -130,6 +130,7 @@ delete = [2]
 unlink = [3, 5, 6]
 nested = [0, 1]
 plain = [4]
+names_one = [2, 3]
 
 # Where false or null empties a list: the one2many fields of Odoo 19 (community
 # and enterprise), by name. Most follow the first patterns; the others are

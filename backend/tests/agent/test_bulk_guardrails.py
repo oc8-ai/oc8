@@ -434,6 +434,17 @@ async def test_never_deletes_refuses_a_nested_delete(
     await _all(app_session, monkeypatch, Case("never-old", [], _write([[2, 5]]), "deny", True))
 
 
+async def test_a_list_field_nobody_declared_is_held_by_its_command(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No pattern knows this name. The bridge refuses `false` for it and asks
+    for this form."""
+    call = _write([[5]], "x_studio_positions")
+    await _all(app_session, monkeypatch, Case("own", [], call, "park", offered=True))
+    never = _on("delete_record", "never")
+    await _all(app_session, monkeypatch, Case("own-n", [never], call, "deny", offered=True))
+
+
 async def test_an_acknowledged_delete_rule_lets_a_nested_delete_run(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -545,7 +556,7 @@ async def test_the_card_says_what_will_happen_and_the_approved_call_runs(
     assert len(details) == 3
     assert all(
         "This one call changes 2 records with a total value of 1,200.00." in d
-        and "deletes linked records" in d
+        and "It also deletes 1 linked record." in d
         for d in details
     )
     effect = await parity._gateway(

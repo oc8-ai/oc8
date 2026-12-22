@@ -71,8 +71,20 @@ function formatEffects(raw: unknown, t: Translate): string | null {
     }
   }
   if (effects.deletes_linked) {
+    const count = effects.deletes_count;
+    const deleted = typeof count === "number" ? count.toLocaleString() : null;
     said.push(
-      t("It also deletes linked records.", "Dabei werden auch verknüpfte Datensätze gelöscht."),
+      deleted === null
+        ? t("It also deletes linked records.", "Dabei werden auch verknüpfte Datensätze gelöscht.")
+        : count === 1
+          ? t(
+              "It also deletes 1 linked record.",
+              "Dabei wird auch 1 verknüpfter Datensatz gelöscht.",
+            )
+          : t(
+              `It also deletes ${deleted} linked records.`,
+              `Dabei werden auch ${deleted} verknüpfte Datensätze gelöscht.`,
+            ),
     );
   }
   return said.length > 0 ? said.join(" ") : null;

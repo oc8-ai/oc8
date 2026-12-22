@@ -742,7 +742,8 @@ class LinkedDeletes(BaseModel):
     it where it cannot exist alone), the ones in `nested` carry values of
     their own as their third part, and the ones in `plain` do neither. Any
     other code counts as a delete, and so does a plain list of ids, which
-    replaces the list.
+    replaces the list. `names_one`: the codes that delete exactly the record
+    they name, so that a person can be told how many a call deletes.
 
     Nothing in a call says what kind a field is. `list_fields` are the name
     patterns of fields that hold linked records, where an empty value empties
@@ -758,6 +759,7 @@ class LinkedDeletes(BaseModel):
     unlink: list[int]
     nested: list[int]
     plain: list[int]
+    names_one: list[int] = []
     list_fields: dict[str, list[str]] = {}
     link_only: dict[str, list[str]] = {}
 

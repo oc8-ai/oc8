@@ -31,6 +31,15 @@ describe("formatReasonContext", () => {
     );
   });
 
+  it("says how many linked records will be deleted, where that is known", () => {
+    const told = (count: number, t: typeof en) =>
+      formatReasonContext({ ...rule, effects: { deletes_linked: true, deletes_count: count } }, t);
+    expect(told(1, en)).toMatch(/It also deletes 1 linked record\.$/);
+    expect(told(3, en)).toMatch(/It also deletes 3 linked records\.$/);
+    expect(told(1, de)).toMatch(/Dabei wird auch 1 verknüpfter Datensatz gelöscht\.$/);
+    expect(told(3, de)).toMatch(/Dabei werden auch 3 verknüpfte Datensätze gelöscht\.$/);
+  });
+
   it("leaves every other call's reason as it was, and an unknown one to the detail", () => {
     expect(formatReasonContext(rule, en)).toBe(
       "The agent's guardrails require approval for this action.",

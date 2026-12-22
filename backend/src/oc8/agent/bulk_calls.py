@@ -183,21 +183,29 @@ def linked_deletes(
 ) -> int:
     """How many commands in the call's values delete linked records, or may:
     whatever is not recognised counts. 0 without the seam."""
+    return _deletes(config, tool, arguments)[0]
+
+
+def _deletes(
+    config: Mapping[str, Any] | None, tool: str, arguments: Mapping[str, Any]
+) -> tuple[int, int | None]:
+    """`linked_deletes`, and how many records that are; None: not known."""
     raw = _seam(config, LINKED_DELETES)
     if not raw:
-        return 0
+        return 0, None
     try:
         spec = LinkedDeletes.model_validate(raw)
     except ValidationError:
-        return 1
+        return 1, None
     bulk = bulk_call(config, tool, arguments)
     name = spec.arguments.get(tool if bulk is None else bulk.single)
     if name is None:
-        return 0
+        return 0, None
     if bulk is not None and bulk.unclear:
-        return 1
+        return 1, None
     focus = _focus(config)
     found = 0
+    named: list[tuple[str, Any]] = []
     for call in (arguments,) if bulk is None else bulk.calls:
         values = call.get(name)
         if values is None:
@@ -209,9 +217,10 @@ def linked_deletes(
             link_only=frozenset(spec.link_only.get(entity, ())),
             lists=(*everywhere, *spec.list_fields.get(entity, ())),
             nested_lists=tuple(p for names in spec.list_fields.values() for p in names),
+            named=named,
         )
         found += walk.values(values, "", 0)
-    return found
+    return found, len(set(named)) if found == len(named) else None
 
 
 def _focus(config: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -227,6 +236,8 @@ class _Walk:
     link_only: frozenset[str]
     lists: tuple[str, ...]
     nested_lists: tuple[str, ...]
+    #: Gets the field and id of every record a command deletes by name.
+    named: list[tuple[str, Any]]
 
     def values(self, values: Any, path: str, depth: int) -> int:
         if not isinstance(values, Mapping) or depth > _MAX_NESTING:
@@ -255,9 +266,11 @@ class _Walk:
             return 1
         if code in self.spec.nested:
             return self.values(item[2] if len(item) == 3 else None, f"{path}.", depth + 1)
-        if code in self.spec.unlink:
-            return 0 if links_only else 1
-        return 0 if code in self.spec.plain else 1
+        if code in self.spec.plain or (code in self.spec.unlink and links_only):
+            return 0
+        if code in self.spec.names_one and len(item) > 1 and _is_id(item[1]):
+            self.named.append((path, item[1]))
+        return 1
 
 
 # ------------------------------------------------------------- what it touches
@@ -378,6 +391,8 @@ class CallEffects:
     #: Some of the records carry no value that could be read.
     partial: bool = False
     deletes: int = 0
+    #: How many records these are, where the call says so.
+    deleted: int | None = None
 
     def as_context(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -388,6 +403,8 @@ class CallEffects:
                 out["partial"] = self.partial
         if self.deletes:
             out["deletes_linked"] = True
+            if self.deleted is not None:
+                out["deletes_count"] = self.deleted
         return out
 
     def sentence(self) -> str:
@@ -400,7 +417,9 @@ class CallEffects:
                 text += f" with a total value of {least}{self.total:,.2f}"
             said.append(f"{text}.")
         if self.deletes:
-            said.append("It also deletes linked records.")
+            many = "" if self.deleted is None else f"{self.deleted} "
+            noun = "record" if self.deleted == 1 else "records"
+            said.append(f"It also deletes {many}linked {noun}.")
         return " ".join(said)
 
 
@@ -413,9 +432,9 @@ def call_effects(
     """The effects of a call; empty for one that does only what it says.
     `value_spec`: the one the call is gated with (default: the config's)."""
     bulk = bulk_call(config, tool, arguments)
-    deletes = linked_deletes(config, tool, arguments)
+    deletes, deleted = _deletes(config, tool, arguments)
     if bulk is None:
-        return CallEffects(deletes=deletes)
+        return CallEffects(deletes=deletes, deleted=deleted)
     spec = dict(value_spec if value_spec is not None else _seam(config, "value_spec"))
     amounts = [extract_value(call, spec) for call in bulk.calls]
     known = [amount for amount in amounts if amount is not None]
@@ -424,6 +443,7 @@ def call_effects(
         total=sum(known) if known else None,
         partial=len(known) < len(amounts),
         deletes=deletes,
+        deleted=deleted,
     )
 
 
