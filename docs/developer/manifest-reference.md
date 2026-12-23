@@ -374,7 +374,8 @@ preselect = '{"contacts":"read"}'
 
 - The value is a JSON object as text, `{"<entry>":"<level>"}`, stored with its
   keys sorted; empty means no entry. Besides the declared entries a person may
-  add others by technical name (`a.b_c`), 200 in all. Anything else is refused
+  add others by technical name (`a.b_c`), 200 in all, each name at most 128
+  characters. Anything else is refused
   with 422 `credential_access_list`.
 - An `access_list` is never required and takes no `default`: an empty list
   allows nothing.
@@ -383,8 +384,15 @@ preselect = '{"contacts":"read"}'
   stored value, so a login saved before the field existed keeps working.
 - `names_account = false` says the field does not decide which account the
   login reaches. Changing it neither asks for the stored password again nor
-  restarts the triggers that listen on the login. Not allowed for a password or
-  an address.
+  restarts the triggers that listen on the login. Refused for a `password` or
+  `url` field and for a field whose key is `host` or ends in `_host`. Nothing
+  else is recognised as an address: never set it on any other field that
+  decides where the login goes.
+- A select with `names_account = false` may only control (`shown_when`) fields
+  that set it too. Otherwise the choice alone could bring up another stored
+  address and send the stored password there.
+- A select's value must be one of its `options`; a new or changed value that is
+  not is refused with 422 `credential_select_option`.
 - `label` and `help` of levels and entries, and every `option_labels` text, are
   looked up in the capa's `i18n/<locale>.po`.
 

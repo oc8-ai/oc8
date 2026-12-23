@@ -12,7 +12,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from oc8.authz.pdp import UsageLimit
-from oc8.credentials.access_list import parse_access_list
+from oc8.credentials.access_list import MAX_ENTRY_LENGTH, parse_access_list
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
 
 logger = logging.getLogger(__name__)
@@ -1080,7 +1080,7 @@ class AccessEntry(BaseModel):
     """An entry of an `access_list` field a person gives a level to."""
 
     model_config = ConfigDict(extra="forbid")
-    key: str = Field(min_length=1)
+    key: str = Field(min_length=1, max_length=MAX_ENTRY_LENGTH)
     label: str
     help: str = ""
 
@@ -1213,9 +1213,11 @@ class SetupFieldSpec(BaseModel):
     @model_validator(mode="after")
     def _secrets_and_addresses_name_the_account(self) -> SetupFieldSpec:
         # Otherwise a stored secret could be sent to a new address without
-        # being typed again. A field keyed `host` is an address too
-        # (`oc8.credentials.service._guard_url_fields`).
-        if not self.names_account and (self.kind in ("password", "url") or self.key == "host"):
+        # being typed again. Known as an address: a `url` field, and a field
+        # keyed `host` or `..._host`. Any other key is the author's to judge.
+        if not self.names_account and (
+            self.kind in ("password", "url") or self.key == "host" or self.key.endswith("_host")
+        ):
             raise ValueError(
                 f"field {self.key!r} sets names_account = false, which a password or an "
                 "address may not"
@@ -1257,6 +1259,13 @@ def _check_shown_when(fields: Sequence[SetupFieldSpec]) -> None:
                 raise ValueError(
                     f"field {field.key!r} has shown_when on {cond.field!r}, which is not "
                     "a select field"
+                )
+            if field.names_account and not controller.names_account:
+                # Switching the controller alone would bring up another stored
+                # address and send the stored secret there unasked.
+                raise ValueError(
+                    f"field {field.key!r} names the account but has shown_when on "
+                    f"{cond.field!r}, which sets names_account = false"
                 )
         earlier[field.key] = field
 

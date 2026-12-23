@@ -25,7 +25,7 @@ from oc8.capas.loader import TRUSTED, import_entry_point
 from oc8.capas.manifest import field_shown, parse_manifest
 from oc8.connections.checks import reason_for_exception
 from oc8.credentials.access_list import canonical_access_list
-from oc8.credentials.errors import CredentialCheckFailed, InvalidAccessList
+from oc8.credentials.errors import CredentialCheckFailed, InvalidAccessList, UnknownOption
 from oc8.credentials.registry import (
     CredentialTypeNotFound,
     find_credential_type_owner,
@@ -197,6 +197,38 @@ def _without_unsaid(cred_type: Any, stored: dict[str, Any], sent: dict[str, Any]
     return {k: v for k, v in sent.items() if k not in unsaid or v != unsaid[k]}
 
 
+def _without_blank_choices(cred_type: Any, values: dict[str, Any]) -> dict[str, Any]:
+    """`values` without a blank for a select whose missing value means its
+    default: a blank is no option, so it counts as not sent."""
+    keys = {f.key for f in cred_type.fields if means_default(f)}
+    return {k: v for k, v in values.items() if k not in keys or _text(v)}
+
+
+def refuse_unknown_options(
+    cred_type: Any, values: dict[str, Any], stored: dict[str, Any] | None = None
+) -> None:
+    """Raise `UnknownOption` (422 `credential_select_option`) for a select in
+    `values` whose value is not an option. One that is already `stored` is
+    not re-judged: its type may have changed since."""
+    for field in cred_type.fields:
+        value = _text(values.get(field.key))
+        if field.kind != "select" or not value or value in field.options:
+            continue
+        if value != _text((stored or {}).get(field.key)):
+            raise UnknownOption(field.key)
+
+
+def _edit_values(
+    cred_type: Any, stored: dict[str, Any], field_values: dict[str, Any], secret_keys: set[str]
+) -> dict[str, Any]:
+    """The plain values an edit of a login with `stored` changes or repeats,
+    in their stored form: the one rule for saving an edit and checking it."""
+    sent = keep_origins(cred_type, _plain(field_values, secret_keys))
+    sent = _canonical_lists(cred_type, _without_blank_choices(cred_type, sent))
+    refuse_unknown_options(cred_type, sent, stored)
+    return _without_unsaid(cred_type, stored, sent)
+
+
 def _account_values(cred_type: Any, values: dict[str, Any]) -> dict[str, Any]:
     """The values that may say which account the login reaches: all but those
     of a field declared `names_account = false`."""
@@ -268,8 +300,12 @@ async def create_credential(
     secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
     refuse_urls_without_scheme(cred_type, field_values)
     plain_values = _canonical_lists(
-        cred_type, keep_origins(cred_type, _plain(field_values, secret_keys))
+        cred_type,
+        _without_blank_choices(
+            cred_type, keep_origins(cred_type, _plain(field_values, secret_keys))
+        ),
     )
+    refuse_unknown_options(cred_type, plain_values)
     # Backfill a non-secret field's TOML-declared `default` when the caller's
     # `field_values` omits it entirely. A `CredentialPicker` create-form only
     # ever shows `field.default` as a placeholder -- it never commits that
@@ -368,11 +404,7 @@ async def update_credential(
         secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
         # Only what this edit changes: a stored address is not re-judged.
         refuse_urls_without_scheme(cred_type, field_values)
-        plain_updates = _without_unsaid(
-            cred_type,
-            cred.field_values,
-            _canonical_lists(cred_type, keep_origins(cred_type, _plain(field_values, secret_keys))),
-        )
+        plain_updates = _edit_values(cred_type, cred.field_values, field_values, secret_keys)
         merged = {**cred.field_values, **plain_updates}
         # A blank secret leaves the stored one in place, so only a new
         # non-blank value or an existing ref makes a secret present.
@@ -773,6 +805,8 @@ async def check_credential_values(
             cred_type=cred_type,
             field_values=field_values,
         )
+    else:
+        refuse_unknown_options(cred_type, field_values)
     values = collect_required_values(cred_type, field_values)
     return await _run_validate(
         db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type, values=values
@@ -801,6 +835,7 @@ async def check_system_values(
     if cred_type is None:
         raise CredentialTypeNotFound(credential_type)
     refuse_urls_without_scheme(cred_type, field_values)
+    refuse_unknown_options(cred_type, field_values)
     values = collect_required_values(cred_type, field_values)
     return await _run_validate(
         db,
@@ -843,9 +878,7 @@ async def _edited_values(
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id)
     secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
     stored = dict(cred.field_values or {})
-    sent = _without_unsaid(
-        cred_type, stored, keep_origins(cred_type, _plain(field_values, secret_keys))
-    )
+    sent = _edit_values(cred_type, stored, field_values, secret_keys)
     changed = [
         key
         for key, value in _account_values(cred_type, sent).items()
@@ -922,6 +955,8 @@ async def test_credential(
             # `validate_s3`) applies, the same way the connector itself
             # already tolerates it not being in `config`.
             continue
+        if means_default(field) and not values[field.key].strip():
+            values[field.key] = field.default
     try:
         try:
             values = _canonical_lists(cred_type, values)

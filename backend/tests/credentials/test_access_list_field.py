@@ -119,6 +119,7 @@ async def _login(
     *,
     owner: uuid.UUID | None = None,
     drop: tuple[str, ...] = (),
+    name: str = "Tool",
     **values: Any,
 ) -> uuid.UUID:
     """A stored login; `drop` removes values, as in a row saved before the
@@ -127,7 +128,7 @@ async def _login(
         cred = await service.create_credential(
             db,
             tenant_id=tenant,
-            name="Tool",
+            name=name,
             credential_type=_TYPE,
             field_values={**_BASE, "password": _SECRET, **values},
             owner_member_id=owner,
@@ -199,13 +200,34 @@ def test_option_labels_belong_to_a_select() -> None:
 
 
 @pytest.mark.parametrize(
-    ("key", "kind"), [("password", "password"), ("url", "url"), ("host", "text")]
+    ("key", "kind"),
+    [("password", "password"), ("url", "url"), ("host", "text"), ("smtp_host", "text")],
 )
 def test_a_secret_or_an_address_always_names_the_account(key: str, kind: str) -> None:
     with pytest.raises(ValidationError, match="names_account"):
         SetupFieldSpec.model_validate(
             {"key": key, "label": "X", "kind": kind, "names_account": False}
         )
+
+
+@pytest.mark.parametrize("key", ["url", "username", "password"])
+def test_a_choice_beside_the_account_cannot_switch_what_names_it(key: str) -> None:
+    """Otherwise changing the choice alone would send the stored secret to
+    whichever address it brings up."""
+    kind = {"url": "url", "password": "password"}.get(key, "text")
+    shown = SetupFieldSpec.model_validate(
+        {
+            "key": key,
+            "label": "X",
+            "kind": kind,
+            "shown_when": {"field": "access", "any_of": ["direct"]},
+        }
+    )
+    with pytest.raises(ValidationError, match="names_account"):
+        CredentialTypeSpec(name="t", display_name="T", fields=[_switch(), shown])
+    with pytest.raises(ValidationError, match="names_account"):
+        PluginSetupSpec(title="T", fields=[_switch(), shown])
+    CredentialTypeSpec(name="t", display_name="T", fields=[_switch(names_account=True), shown])
 
 
 def test_an_access_list_is_no_setup_field() -> None:
@@ -234,9 +256,10 @@ _REFUSED = [
     '{"A B":"read"}',
     '{"a\\n":"read"}',
     json.dumps({f"m{n}": "read" for n in range(201)}),
+    json.dumps({"m" * 129: "read"}),
     "[" * 100_000,
 ]
-_REFUSED_IDS = ["text", "array", "level", "number", "key", "newline", "too many", "deep"]
+_REFUSED_IDS = ["text", "array", "level", "number", "key", "newline", "too many", "long", "deep"]
 
 
 @pytest.mark.parametrize("raw", _REFUSED, ids=_REFUSED_IDS)
@@ -259,6 +282,9 @@ async def test_an_invalid_list_is_refused_on_save_and_on_check(
 async def test_two_hundred_entries_are_accepted(app_session: AppSessionFactory) -> None:
     raw = json.dumps({f"m{n}": "read" for n in range(200)})
     assert len(parse_access_list(_list_field(), raw)) == 200
+    assert parse_access_list(_list_field(), json.dumps({"m" * 128: "read"}))
+    with pytest.raises(ValidationError):
+        AccessEntry(key="m" * 129, label="Too long")
 
 
 async def test_a_stored_list_is_canonical(app_session: AppSessionFactory) -> None:
@@ -378,6 +404,98 @@ async def test_switching_back_keeps_the_stored_list(app_session: AppSessionFacto
     cred_id = await _login(app_session, tenant, access="direct", models='{"a":"read"}')
     stored = await _edit(app_session, tenant, cred_id, field_values={"access": "module"})
     assert stored == {**_BASE, "access": "module", "models": '{"a":"read"}'}
+
+
+# --- the value of a select --------------------------------------------------
+
+
+@pytest.mark.parametrize("blank", ["", "  ", None])
+async def test_a_blank_switch_counts_as_not_sent(
+    app_session: AppSessionFactory, blank: str | None
+) -> None:
+    tenant = uuid.uuid4()
+    old = await _login(app_session, tenant, drop=("access",))
+    assert await _edit(app_session, tenant, old, field_values={"access": blank}) == _BASE
+    direct = await _login(app_session, tenant, name="Direct", access="direct")
+    stored = await _edit(app_session, tenant, direct, field_values={"access": blank})
+    assert stored["access"] == "direct"
+    async with app_session(tenant) as db:
+        checked = await service._edited_values(
+            db,
+            tenant_id=tenant,
+            credential_id=direct,
+            cred_type=_spec(),
+            field_values={"access": blank},
+        )
+        assert checked["access"] == "direct"
+    new = await _login(app_session, tenant, name="New", access=blank)
+    async with app_session(tenant) as db:
+        cred = await service.get_credential(db, tenant_id=tenant, credential_id=new)
+        assert cred.field_values["access"] == "module"
+
+
+async def test_a_stored_blank_switch_is_tested_as_the_default(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, str]] = []
+
+    async def fake(db: Any, **kwargs: Any) -> None:
+        seen.append(dict(kwargs["values"]))
+
+    monkeypatch.setattr(service, "_run_validate", fake)
+    tenant = uuid.uuid4()
+    cred_id = await _login(app_session, tenant)
+    async with app_session(tenant) as db:
+        cred = await service.get_credential(db, tenant_id=tenant, credential_id=cred_id)
+        cred.field_values = {**cred.field_values, "access": ""}
+        await db.flush()
+        await service.test_credential(db, tenant_id=tenant, credential_id=cred_id)
+    assert seen[0]["access"] == "module"
+
+
+async def test_a_value_that_is_no_option_is_refused(app_session: AppSessionFactory) -> None:
+    from oc8.credentials.errors import UnknownOption
+
+    tenant = uuid.uuid4()
+    cred_id = await _login(app_session, tenant)
+    odd = "sideways-9f"
+    with pytest.raises(UnknownOption) as exc:
+        await _login(app_session, tenant, name="Other", access=odd)
+    assert exc.value.field == "access" and odd not in str(exc.value)
+    with pytest.raises(UnknownOption):
+        await _edit(app_session, tenant, cred_id, field_values={"access": odd})
+    async with app_session(tenant) as db:
+        for credential_id in (None, cred_id):
+            with pytest.raises(UnknownOption):
+                await service.check_credential_values(
+                    db,
+                    tenant_id=tenant,
+                    credential_type=_TYPE,
+                    field_values={**_BASE, "password": _SECRET, "access": odd},
+                    credential_id=credential_id,
+                )
+    async with api() as c:
+        r = await c.patch(
+            f"/api/v1/credentials/{cred_id}",
+            json={"fieldValues": {"access": odd}},
+            headers=headers(tenant, "admin@acme.test", "org_admin"),
+        )
+    assert r.status_code == 422
+    assert r.json() == {"detail": {"code": "credential_select_option", "field": "access"}}
+
+
+async def test_an_odd_value_already_stored_does_not_block_a_rename(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    cred_id = await _login(app_session, tenant)
+    async with app_session(tenant) as db:
+        cred = await service.get_credential(db, tenant_id=tenant, credential_id=cred_id)
+        cred.field_values = {**cred.field_values, "access": "gone"}
+    stored = await _edit(
+        app_session, tenant, cred_id, name="New", field_values={"access": "gone", "password": "n"}
+    )
+    assert stored["access"] == "gone"
 
 
 # --- the account behind the login ------------------------------------------

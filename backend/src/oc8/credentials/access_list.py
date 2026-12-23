@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 #: Most entries one list may name.
 MAX_ENTRIES = 200
+#: Longest name of an entry.
+MAX_ENTRY_LENGTH = 128
 #: An entry a person adds by its technical name, next to the declared ones.
 _OTHER_ENTRY = re.compile(r"[a-z0-9_]+(\.[a-z0-9_]+)*")
 
@@ -35,6 +37,8 @@ def parse_access_list(field: SetupFieldSpec, raw: Any) -> dict[str, str]:
     levels = {level.key for level in field.levels}
     declared = {entry.key for entry in field.entries}
     for entry, level in value.items():
+        if len(entry) > MAX_ENTRY_LENGTH:
+            raise InvalidAccessList(field.key)
         if entry not in declared and not _OTHER_ENTRY.fullmatch(entry):
             raise InvalidAccessList(field.key)
         if not isinstance(level, str) or level not in levels:

@@ -24,6 +24,15 @@ class CredentialCheckFailed(ValueError):
         self.internal = internal or detail or ""
 
 
+class UnknownOption(ValueError):
+    """The value given for a select field is not one of its options. `field`
+    names the field key; the value itself is never repeated."""
+
+    def __init__(self, field: str) -> None:
+        self.field = field
+        super().__init__(f"not one of the field's options: {field}")
+
+
 class InvalidAccessList(ValueError):
     """The value given for an `access_list` field is not a list of its entries
     with one of its levels each. `field` names the field key."""
