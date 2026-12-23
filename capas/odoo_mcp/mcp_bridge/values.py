@@ -342,6 +342,11 @@ class _Check:
                         f"{_short(value)}"
                     )
                 await check_owner(self._backend, linked, f"{place} would link to")
+        elif kind == "reference" and value and self._backend.guards_related:
+            # Where it leads could not be checked.
+            raise OdooRefused(
+                f"Invalid value for {place}: write it as '<model>,<record id>', got {_short(value)}"
+            )
         elif kind == "properties":
             if not isinstance(value, Mapping):
                 # In its other form, a list, Odoo also takes changes to the

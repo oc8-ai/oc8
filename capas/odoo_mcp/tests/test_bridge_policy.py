@@ -1845,12 +1845,16 @@ async def test_a_reference_is_not_set_to_a_closed_model(odoo: Odoo, bridge: Any)
         "ir.cron,1",
         "x",
         f"{STAGE},x",
+        [PARTNER, 4],
+        {"model": PARTNER, "id": 4},
+        4,
+        True,
     ):
         values = {"about": value}
         await _refusal(bridge, "create_record", model=LEAD, values=values)
         await _refusal(bridge, "update_record", model=LEAD, record_id=1, values=values)
     assert odoo.changes == []
-    for value in (f"{STAGE},5", f"{ATTACHMENT},{OPEN_ROW}", False):
+    for value in (f"{STAGE},5", f"{ATTACHMENT},{OPEN_ROW}", False, None, ""):
         await _result(bridge, "update_record", model=LEAD, record_id=1, values={"about": value})
 
 
