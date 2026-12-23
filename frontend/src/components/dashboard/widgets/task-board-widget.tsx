@@ -12,6 +12,7 @@ import { ApiError } from "@/lib/api";
 import { useCreateTask, useDepartments, useTaskBoard, type TaskBoardRow } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { useWidgetLabel } from "@/components/dashboard/widget-labels";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { WidgetTitle } from "@/components/dashboard/widget-title";
 import { cn } from "@/lib/utils";
 
@@ -168,7 +169,11 @@ function TaskCard({ row }: { row: TaskBoardRow }) {
         isDone && "opacity-70",
       )}
     >
-      <div className={cn("leading-snug", isDone && "line-through")}>{row.title}</div>
+      {row.contentHidden ? (
+        <ContentWithheld className="text-xs leading-snug" />
+      ) : (
+        <div className={cn("leading-snug", isDone && "line-through")}>{row.title}</div>
+      )}
       <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
         <span className="truncate">{row.departmentName}</span>
         {row.agentName && (

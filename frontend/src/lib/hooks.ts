@@ -265,6 +265,8 @@ export interface TaskBoardRow {
   parentTaskId: string | null;
   delegationDepth: number;
   createdAt: string;
+  /** The title is not for this reader, and is left out. */
+  contentHidden?: boolean;
 }
 
 export interface ClarificationAnswer {
