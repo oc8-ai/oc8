@@ -532,14 +532,18 @@ it deliberately, not to save space you have.
 
 ## Reaching systems on your own network
 
-Live credential checks ("Check connection") and website knowledge sources
-refuse private, loopback and link-local addresses by default, so a typed-in URL
-cannot be used to probe your internal network. If a connected system lives
-there (an ERP on a LAN host, an object store on the container host), allow it
+Live credential checks ("Check connection"), website knowledge sources and the
+calls agents make to Odoo directly (without the add-on) refuse private, loopback
+and link-local addresses by default, so a typed-in URL cannot be used to probe
+your internal network. If a connected system lives there (an ERP on a LAN host, an object store on the container host), allow it
 with `OC8_OUTBOUND_ALLOWED_PRIVATE` in `.env` (Helm: `oc8.outboundAllowedPrivate`):
 comma-separated CIDRs and/or exact hostnames, for example
 `10.20.0.0/16,host.docker.internal`. Cloud metadata addresses
 (`169.254.169.254`, `fd00:ec2::254`) stay refused whatever is listed.
+
+Every tool server that oc8 starts itself (stdio) gets this list in its
+environment, third-party ones included. It holds no secrets, but it does name
+your networks and hosts.
 
 ### Trusting a private certificate authority
 
@@ -1203,7 +1207,9 @@ connections themselves.
     Odoo, stay on the add-on.
   - **Before Odoo 19** the direct way needs `/jsonrpc`. A firewall in front of
     Odoo must let it through. From 19 on it uses `/json/2`, and `/jsonrpc` for a
-    password.
+    password. A key on Odoo 19 is checked at `/jsonrpc` as well: Odoo must be
+    reachable there, or the address must answer 404. A firewall that answers
+    403 there blocks the login.
   - **Remove the add-on from Odoo only when no login uses it any more.** This
     lists the logins that still do, in every organisation; run it as the
     database's superuser:
