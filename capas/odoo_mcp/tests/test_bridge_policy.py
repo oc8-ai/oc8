@@ -1858,36 +1858,6 @@ async def test_a_reference_is_not_set_to_a_closed_model(odoo: Odoo, bridge: Any)
         await _result(bridge, "update_record", model=LEAD, record_id=1, values={"about": value})
 
 
-# ---- rows of the record itself ------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_a_field_may_show_the_records_own_rows(odoo: Odoo, bridge: Any) -> None:
-    """As a filter through the same list does."""
-    odoo.tables.fields[LEAD]["activity_summary"] = taken("char", "activity_ids.summary")
-    odoo.tables.fields[LEAD]["found_summary"] = taken("char", "found_ids.summary")
-    odoo.tables.fields[LEAD]["found_ids"] = f("one2many", ACTIVITY)
-    lead = {"model": LEAD, "record_id": 1}
-    await _result(bridge, "get_record", **lead, fields=["activity_summary"])
-    by_path = [["activity_ids.summary", "=", "x"], ["activity_summary", "=", "x"]]
-    odoo.tables.rows[LEAD][1]["activity_ids.summary"] = "y"
-    await _result(bridge, "search_records", model=LEAD, domain=by_path)
-    await _refusal(bridge, "get_record", **lead, fields=["found_summary"])
-    async with _bridge(odoo, area_activities=None) as without:
-        text = await _refusal(without, "get_record", **lead, fields=["activity_summary"])
-        assert f"'{ACTIVITY}'" in text
-
-
-# ---- list_models -------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_list_models_shows_what_is_open_and_installed(bridge: Any) -> None:
-    found = await _result(bridge, "list_models")
-    listed = {row["model"]: row for row in found["models"]}
-    # crm.tag, for one, is open but not installed here.
-    opened = {LEAD, STAGE, ATTACHMENT, MESSAGE, ACTIVITY, VARIANT, LOG, EVENT, TEAM}
-    assert listed.keys() == opened | {"res.users", "res.company", MODELS}
 # ---- fields that may hold a password or key ----------------------------------
 
 #: As in every Odoo, on a model that is only open because something else is.
@@ -2021,6 +1991,36 @@ async def test_a_key_can_still_be_written(odoo: Odoo, bridge: Any) -> None:
     assert odoo.changes
 
 
+# ---- rows of the record itself ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_field_may_show_the_records_own_rows(odoo: Odoo, bridge: Any) -> None:
+    """As a filter through the same list does."""
+    odoo.tables.fields[LEAD]["activity_summary"] = taken("char", "activity_ids.summary")
+    odoo.tables.fields[LEAD]["found_summary"] = taken("char", "found_ids.summary")
+    odoo.tables.fields[LEAD]["found_ids"] = f("one2many", ACTIVITY)
+    lead = {"model": LEAD, "record_id": 1}
+    await _result(bridge, "get_record", **lead, fields=["activity_summary"])
+    by_path = [["activity_ids.summary", "=", "x"], ["activity_summary", "=", "x"]]
+    odoo.tables.rows[LEAD][1]["activity_ids.summary"] = "y"
+    await _result(bridge, "search_records", model=LEAD, domain=by_path)
+    await _refusal(bridge, "get_record", **lead, fields=["found_summary"])
+    async with _bridge(odoo, area_activities=None) as without:
+        text = await _refusal(without, "get_record", **lead, fields=["activity_summary"])
+        assert f"'{ACTIVITY}'" in text
+
+
+# ---- list_models -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_models_shows_what_is_open_and_installed(bridge: Any) -> None:
+    found = await _result(bridge, "list_models")
+    listed = {row["model"]: row for row in found["models"]}
+    # crm.tag, for one, is open but not installed here.
+    opened = {LEAD, STAGE, ATTACHMENT, MESSAGE, ACTIVITY, VARIANT, LOG, EVENT, TEAM}
+    assert listed.keys() == opened | {"res.users", "res.company", MODELS}
     assert listed[LEAD]["name"] == f"Name of {LEAD}"
     assert all(listed[LEAD]["operations"].values())
     assert listed["res.users"]["operations"]["write"] is False
