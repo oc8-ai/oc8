@@ -4330,7 +4330,7 @@ msgstr "Volgende stap"
 
 #, fuzzy
 msgid "No access"
-msgstr "Jouw toegang"
+msgstr "Geen toegang"
 
 #, fuzzy
 msgid "No access token: the token URL refused or did not answer. The API itself was not called."

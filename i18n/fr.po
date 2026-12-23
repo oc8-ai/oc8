@@ -4466,7 +4466,7 @@ msgstr "Étape suivante"
 
 #, fuzzy
 msgid "No access"
-msgstr "Votre accès"
+msgstr "Aucun accès"
 
 #, fuzzy
 msgid "No access token: the token URL refused or did not answer. The API itself was not called."

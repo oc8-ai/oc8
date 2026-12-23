@@ -3466,7 +3466,7 @@ msgstr "Nächster Schritt"
 #, fuzzy
 #| msgid "Your access"
 msgid "No access"
-msgstr "Dein Zugriff"
+msgstr "Kein Zugriff"
 
 msgid "No access token: the token URL refused or did not answer. The API itself was not called."
 msgstr "Kein Zugriffstoken: Die Token-URL hat abgelehnt oder nicht geantwortet. Die API selbst wurde nicht aufgerufen."
