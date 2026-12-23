@@ -735,7 +735,7 @@ describe("agents that wait for a decision", () => {
     }
     fireEvent.click(submit(dialog));
     const alert = await within(dialog).findByRole("alert");
-    expect(alert).toHaveTextContent("Odoo");
+    expect(alert).toHaveTextContent("deshalb läuft die Prüfung weiter. Nicht gespeichert:Odoo");
     expect(alert).not.toHaveTextContent("Billing");
     expect(alert).not.toHaveTextContent("unknown_area");
     expect(put).toHaveBeenCalledTimes(2);

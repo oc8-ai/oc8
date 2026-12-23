@@ -6137,6 +6137,9 @@ msgstr ""
 msgid "Not every test passes. You can still publish."
 msgstr ""
 
+msgid "Not everything was saved, so the review goes on. Not saved:"
+msgstr ""
+
 msgid "Not everything was saved. Missing:"
 msgstr ""
 

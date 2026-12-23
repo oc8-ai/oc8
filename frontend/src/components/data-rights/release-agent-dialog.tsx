@@ -155,7 +155,7 @@ export function ReleaseAgentDialog({
         <div className="text-xs text-muted-foreground">
           <SchedulesGoOn />
         </div>
-        {release.isError && <Failure agent={agent.name} error={release.error} />}
+        {release.isError && <Failure agent={agent.name} ends={ends} error={release.error} />}
         <DialogFooter className="gap-2">
           <Button variant="outline" disabled={release.isPending} onClick={onClose}>
             {t("Cancel", "Abbrechen")}
@@ -172,21 +172,23 @@ export function ReleaseAgentDialog({
   );
 }
 
-function Failure({ agent, error }: { agent: string; error: unknown }) {
+function Failure({ agent, ends, error }: { agent: string; ends: boolean; error: unknown }) {
   const t = useT();
   return (
     <div role="alert" className="text-sm text-destructive">
-      <FailureText agent={agent} error={error} t={t} />
+      <FailureText agent={agent} ends={ends} error={error} t={t} />
     </div>
   );
 }
 
 function FailureText({
   agent,
+  ends,
   error,
   t,
 }: {
   agent: string;
+  ends: boolean;
   error: unknown;
   t: ReturnType<typeof useT>;
 }) {
@@ -241,7 +243,14 @@ function FailureText({
     );
   return (
     <>
-      <p>{t("Not everything was saved. Missing:", "Nicht alles wurde gespeichert. Es fehlt:")}</p>
+      <p>
+        {ends
+          ? t(
+              "Not everything was saved, so the review goes on. Not saved:",
+              "Nicht alles wurde gespeichert, deshalb läuft die Prüfung weiter. Nicht gespeichert:",
+            )
+          : t("Not everything was saved. Missing:", "Nicht alles wurde gespeichert. Es fehlt:")}
+      </p>
       <ul className="list-inside list-disc">
         {error.failed.map((one) => (
           <li key={one.label}>
