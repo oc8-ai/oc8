@@ -85,7 +85,12 @@ _LEVELS = ("read", "write", "delete")
 _MODEL_NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 _NEVER = re.compile(
     r"(?:ir|base|base_import|res\.users|ai|iap|payment|fetchmail|mcp|bus)\..*"
-    r"|(?:auth|res\.groups|res\.config).*"
+    r"|(?:auth|res\.groups|res\.config|res\.device).*"
+    r"|(?:certificate|account_edi_proxy_client|change\.password)\..*|l10n_\w+\.certificate.*"
+    r"|(?:google|microsoft)\..*credentials.*"
+    r"|mail\.(?:ice\.server|partner\.device|push(?:\..*)?)"
+    r"|account\.online\.link|amazon\.account|calendar\.provider\.config|whatsapp\.account"
+    r"|l10n_ar\.afipws\.connection|l10n_eg_edi\.thumb\.drive"
 )
 _NOT_NEVER = frozenset({"ir.attachment", "ir.model"})
 

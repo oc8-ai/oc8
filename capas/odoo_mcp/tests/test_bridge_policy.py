@@ -243,6 +243,27 @@ NEVER = [
     "fetchmail.server",
     "mcp.server.config",
     "bus.bus",
+    "res.device",
+    "res.device.log",
+    "certificate.certificate",
+    "certificate.key",
+    "l10n_mx_edi.certificate",
+    "l10n_es_edi.certificate",
+    "l10n_ar.afipws.connection",
+    "l10n_eg_edi.thumb.drive",
+    "account_edi_proxy_client.user",
+    "account.online.link",
+    "google.calendar.credentials",
+    "microsoft.calendar.credentials",
+    "calendar.provider.config",
+    "mail.ice.server",
+    "mail.partner.device",
+    "mail.push",
+    "mail.push.device",
+    "whatsapp.account",
+    "amazon.account",
+    "change.password.own",
+    "change.password.user",
 ]
 
 
@@ -257,7 +278,12 @@ def test_some_models_are_never_open(model: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "model", ["account.payment", "crm.ai.thing", "business.x", "iaps.x", "resource.resource"]
+    "model",
+    [
+        *("account.payment", "crm.ai.thing", "business.x", "iaps.x", "resource.resource"),
+        *("account.online.account", "mail.mail", "mail.pushy", "google.x", "certificates.x"),
+        *("calendar.event", "l10n_mx_edi.document", "whatsapp.message", "x.certificate"),
+    ],
 )
 def test_only_these_are_never_open(model: str) -> None:
     assert Policy.parse(json.dumps({model: "write"})).level(model) == "write"

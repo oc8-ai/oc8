@@ -347,6 +347,7 @@ _NAMES = (
     *("base_import.mapping", "res.users", "res.users.apikeys", "res.groups", "res.config.settings"),
     *("res.company", "auth_totp.device", "authority.x", "ai.agent", "iap.account", "mcp.server"),
     *("payment.provider", "fetchmail.server", "bus.bus", "business.x", "Sale Order", "a..b"),
+    *("certificate.key", "google.calendar.credentials", "mail.ice.server", "mail.mail"),
 )
 
 
