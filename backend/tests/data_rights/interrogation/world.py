@@ -25,6 +25,7 @@ from oc8.agents.versioning import publish_version
 from oc8.authz.permissions import ORG_ADMIN
 from oc8.capas.discovery import find_plugin
 from oc8.chat.service import send_message
+from oc8.collab import flow_agent_stage
 from oc8.config import get_settings
 from oc8.connections.access_write import write_tool_access
 from oc8.data_rights import decide, results
@@ -324,7 +325,7 @@ class Org:
     async def work(self) -> None:
         """Every run that waits is worked on, and what that starts, too."""
         from oc8.batches import driver
-        from oc8.collab import flow_agent_stage, flow_approval_stage
+        from oc8.collab import flow_approval_stage
 
         for _ in range(20):
             while waiting := [
@@ -346,15 +347,18 @@ class Org:
             if not queued:
                 return
             for run_id in queued:
-                await execute_run(
-                    RunMessage(
-                        run_id=str(run_id),
-                        tenant_id=str(self.tenant),
-                        entry_id="0-0",
-                        redelivered=False,
-                    )
-                )
+                await self._execute(run_id)
         raise AssertionError("the runs start each other without end")
+
+    async def _execute(self, run_id: uuid.UUID) -> None:
+        await execute_run(
+            RunMessage(
+                run_id=str(run_id),
+                tenant_id=str(self.tenant),
+                entry_id="0-0",
+                redelivered=False,
+            )
+        )
 
     async def chat(self, who: str, agent: m.Agent) -> uuid.UUID:
         r = await self.post(who, "/chat/sessions", {"agentId": str(agent.id)})
@@ -534,6 +538,17 @@ class Org:
             await db.flush()
             assert await fire_trigger(db, row, tenant_id=self.tenant), row.last_skip_reason
         await self.work()
+
+    def notes_starts_late(self) -> None:
+        """A flow's agent is done before its stage is told which run it was."""
+        note = flow_agent_stage._stamp
+
+        async def late(db: AsyncSession, *, agent_run_id: uuid.UUID, **kw: Any) -> None:
+            await self._execute(agent_run_id)
+            await flow_agent_stage._record_in_own_session(self.tenant, agent_run_id)
+            await note(db, agent_run_id=agent_run_id, **kw)
+
+        self.monkeypatch.setattr(flow_agent_stage, "_stamp", late)
 
     async def in_a_container(self, who: str, conn: m.McpConnection | None = None) -> uuid.UUID:
         """A run `who` asked for in a chat, going on in a container."""

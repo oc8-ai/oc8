@@ -48,13 +48,20 @@ def _agent_stage(stage_id: str, agent_id: uuid.UUID) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     ("failing", "read_by", "quoted"),
-    [("buy", None, False), ("ask", None, True), ("ask", "ask", False), ("ask", "buy", False)],
+    [
+        ("buy", None, False),
+        ("ask", None, True),
+        ("ask", "ask", False),
+        ("ask", "buy", False),
+        ("ask", "buy, and ask never ran", True),
+    ],
 )
 async def test_the_notice_quotes_an_error_only_from_an_agent_the_starter_sees(
     app_session: AppSessionFactory, failing: str, read_by: str | None, quoted: bool
 ) -> None:
     """Anna sits in Vertrieb. `ask` ran Vertrieb's agent, `buy` Einkauf's; the
-    run of `read_by` read data nobody released to her."""
+    run of `read_by` read data nobody released to her. Why a run could not be
+    started is in oc8's own words, which quote nothing."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         vertrieb = m.Department(tenant_id=tenant, name="Vertrieb")
@@ -99,6 +106,12 @@ async def test_the_notice_quotes_an_error_only_from_an_agent_the_starter_sees(
             started_by=anna.id,
         )
         if read_by is not None:
+            read_by, _, never_ran = read_by.partition(",")
+            if not never_ran:
+                own = m.AgentRun(tenant_id=tenant, agent_id=seller.id, state="failed", context={})
+                db.add(own)
+                await db.flush()
+                set_stage(run, "ask", run_id=str(own.id))
             read = m.AgentRun(
                 tenant_id=tenant,
                 agent_id=seller.id if read_by == "ask" else buyer.id,
@@ -107,6 +120,7 @@ async def test_the_notice_quotes_an_error_only_from_an_agent_the_starter_sees(
             )
             db.add(read)
             await db.flush()
+            set_stage(run, "ask", fired_at="2026-12-23T10:00:00+00:00")
             set_stage(run, read_by, run_id=str(read.id))
         await record_outcome(
             db, flow_run_id=run.id, stage_id=failing, outcome="failed", error=f"boom {SECRET}"

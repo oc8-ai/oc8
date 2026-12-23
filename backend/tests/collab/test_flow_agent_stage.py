@@ -1059,6 +1059,8 @@ async def test_failed_attempt_retries_then_fails(app_session: AppSessionFactory)
     assert rate["last_attempt_error"] == "The model is unavailable"
     assert "error" not in rate
     assert run.status == "running"
+    # Whose error that is stays known: what it read decides who may see it.
+    assert rate["earlier_attempts"] == [{"run_id": str(first.id)}]
     second = await _stage_run(app_session, run, "rate")
     assert second.id != first.id
     assert second.idempotency_key == f"flow:{run.id}:rate:2"
@@ -1073,6 +1075,53 @@ async def test_failed_attempt_retries_then_fails(app_session: AppSessionFactory)
     assert stage_state(run, "rate")["attempt"] == 2
     assert run.status == "failed"
     assert len(await _runs(app_session, agent.tenant_id, FLOW_SOURCE)) == 2
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+async def test_a_run_that_ends_before_its_start_is_noted_is_known_as_it_settles(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, retries: int
+) -> None:
+    """What settling sends out asks which runs the flow holds. The late note then
+    changes nothing, nor does housekeeping."""
+    settle, note = flow_agent_stage._settle_attempt, flow_agent_stage._stamp
+    known: list[Any] = []
+    ended: list[uuid.UUID] = []
+
+    async def settling(db: AsyncSession, *, flow_run_id: uuid.UUID, **kw: Any) -> None:
+        held = await db.get(m.FlowRun, flow_run_id, populate_existing=True)
+        known.append(stage_state(held, "rate").get("run_id"))
+        await settle(db, flow_run_id=flow_run_id, **kw)
+
+    async def late(db: AsyncSession, *, agent_run_id: uuid.UUID, **kw: Any) -> None:
+        if not ended:
+            ended.append(agent_run_id)
+            async with app_session(agent.tenant_id) as other:
+                live = await other.get_one(m.AgentRun, agent_run_id)
+                live.state = RunState.FAILED.value
+                live.context = {**live.context, "error": "The model is unavailable"}
+                await other.flush()
+                await flow_agent_stage.record_agent_run(other, live)
+        await note(db, agent_run_id=agent_run_id, **kw)
+
+    monkeypatch.setattr(flow_agent_stage, "_settle_attempt", settling)
+    monkeypatch.setattr(flow_agent_stage, "_stamp", late)
+    agent = await _make_agent(app_session, status="idle")
+    stage = _agent_stage("rate", agent.id)
+    stage["agent"]["retries"] = retries
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        spec = _spec(agent.department_id, stage)
+        run = await _flow_run(db, agent, spec, started_by=member.id, customer="ACME")
+    await flow_agent_stage.wait_idle()
+    await _sweep(app_session, agent.tenant_id)
+    rate = stage_state(await _reload(app_session, run), "rate")
+    assert known == [str(ended[0])]
+    if retries:
+        assert (rate["status"], rate["attempt"]) == ("running", 2)
+        assert rate["earlier_attempts"] == [{"run_id": str(ended[0])}]
+        assert rate["run_id"] not in (None, str(ended[0]))
+    else:
+        assert (rate["status"], rate["run_id"]) == ("failed", str(ended[0]))
 
 
 async def test_timeout_cancels_and_retries(app_session: AppSessionFactory) -> None:

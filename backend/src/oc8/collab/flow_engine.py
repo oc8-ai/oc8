@@ -263,6 +263,17 @@ def _finished_reason(
     )
 
 
+def _never_ran(run: m.FlowRun, stage_id: str) -> bool:
+    """Whether the agent stage failed as its run could not be started: the
+    reason is oc8's own words, and quotes nothing an agent read."""
+    state = stage_state(run, stage_id)
+    return (
+        state.get("kind") == "agent"
+        and state.get("fired_at") is not None
+        and state.get("run_id") is None
+    )
+
+
 async def _starter_sees_stage_work(
     db: AsyncSession, run: m.FlowRun, spec: FlowSpec | None, stage_id: str
 ) -> bool:
@@ -327,7 +338,7 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
     # What a stage failed on may quote any stage before it, and what started the run.
     show_error = ending is None or (
         await _starter_sees_stage_work(db, run, spec, ending)
-        and not await flow_hidden(db, run, member_id=run.started_by)
+        and (_never_ran(run, ending) or not await flow_hidden(db, run, member_id=run.started_by))
     )
     reason = _finished_reason(run, spec, show_error=show_error) or (
         "Every stage has finished.",

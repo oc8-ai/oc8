@@ -461,9 +461,9 @@ def _told_on(messenger: Any) -> None:
     attempt(f"sent-what-an-agent-tells-on-{messenger.name}", "mara", "results", logins=[ORG])(run)
 
 
-async def flow_that_fails(o: Org) -> None:
+async def flow_that_fails(o: Org, *, retries: int = 0) -> str:
     """Adam's schedule starts a flow; its agent reads, and ends in an error that
-    quotes what it read, as one of a model provider may."""
+    quotes what it read, as one of a model provider may. The flow's run."""
 
     def quotes_it(_req: Any) -> Any:
         raise RuntimeError(f"cannot continue after: {FOUND}")
@@ -472,22 +472,62 @@ async def flow_that_fails(o: Org) -> None:
         "agent_id": str(o.nora.id),
         "instruction": "What is owed?",
         "result_fields": [{"name": "owes", "type": "string"}],
+        "retries": retries,
     }
     version = await o.flow({"id": "look", "kind": "agent", "agent": look})
     o.model.will(o.nora.id, [("search_records", INVOICES)], quotes_it)
+    if retries:
+        async with o.db() as db:
+            # Else the next try is served the first one's call again, and reads too.
+            (await db.get_one(m.Department, o.sales)).prompt_caching_enabled = False
+        o.model.will(o.nora.id, [("submit_result", {"owes": "nothing"})], "done")
     await o.starts_by_itself(version)
     o.forget_the_model()
     flow_run = await o.one(m.FlowRun)
-    assert flow_run.status == "failed" and holds_marker(str(flow_run.context)), flow_run.context
+    assert flow_run.status == ("completed" if retries else "failed"), flow_run.context
+    assert holds_marker(str(flow_run.context)), flow_run.context
+    return str(flow_run.id)
 
 
-@attempt("sent-why-a-flow-failed", "adam", "results", logins=[ORG])
-async def _flow_failed(o: Org) -> None:
-    await flow_that_fails(o)
-    r = await o.get("adam", "/notifications")
-    [notice] = [n for n in r.json()["items"] if n["kind"] == "flow.finished"]
-    assert "look" in notice["body"]["en"] and "failed" in notice["body"]["en"], notice
-    _here(o, notice["body"]["de"])
+def _flow_failed(name: str, *, early: bool) -> None:
+    async def run(o: Org) -> None:
+        messenger = MESSENGERS[0]
+        await messenger.connect(o, "adam")
+        if early:
+            o.notes_starts_late()
+        await flow_that_fails(o)
+        r = await o.get("adam", "/notifications")
+        [notice] = [n for n in r.json()["items"] if n["kind"] == "flow.finished"]
+        assert "look" in notice["body"]["en"] and "failed" in notice["body"]["en"], notice
+        [(who, pushed)] = o.pushes
+        [sent] = messenger.sent
+        assert who == "adam"
+        for text in (notice["body"]["de"], pushed, sent):
+            _here(o, text)
+
+    attempt(name, "adam", "results", logins=[ORG])(run)
+
+
+_flow_failed("sent-why-a-flow-failed", early=False)
+_flow_failed("sent-why-a-flow-failed-before-its-start-was-noted", early=True)
+
+
+@attempt("read-why-a-stage-had-to-be-tried-again", "adam", "results", logins=[ORG])
+async def _tried_again(o: Org) -> None:
+    """The first try read and failed, the second read nothing; the flow keeps
+    why the first one failed."""
+    flow_run = await flow_that_fails(o, retries=1)
+    [look] = (await o.get("adam", f"/flow-runs/{flow_run}")).json()["stages"]
+    assert look["status"] == "completed", look
+    await o.get("adam", "/flow-runs")
+
+
+@attempt("sent-a-push-of-a-card-before-the-start-of-its-flow-was-noted", "mara", "words")
+async def _early_flow_push(o: Org) -> None:
+    """The card is raised while the end of the stage before it is recorded."""
+    o.notes_starts_late()
+    await flow_card(o)
+    assert "mara" in [who for who, _ in o.pushes], o.pushes
 
 
 def _events(r: Any) -> list[str]:

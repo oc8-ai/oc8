@@ -784,8 +784,11 @@ async def _withheld_rows(
     """The rows whose result is from data the member may not see. The items of a
     flow's batch come from its earlier stages: before a run took one over, what
     the flow holds decides."""
-    hidden = await hidden_among(db, (r.agent_run_id for r in rows), member_id=member_id)
+    earlier = await driver.earlier_runs(db, rows)
+    named = {r.agent_run_id for r in rows} | set(earlier)
+    hidden = await hidden_among(db, named, member_id=member_id)
     withheld = {r.id for r in rows if r.agent_run_id in hidden}
+    withheld |= {row_id for run_id, row_id in earlier.items() if run_id in hidden}
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
     if flow_run is not None and await flow_hidden(db, flow_run, member_id=member_id):
         withheld |= {r.id for r in rows if r.agent_run_id is None}

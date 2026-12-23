@@ -196,6 +196,11 @@ def _told_on_a_messenger(messenger: Messenger) -> Callable[[Org], Awaitable[None
     return control
 
 
+async def why_a_flow_failed_before_its_start_was_noted(o: Org) -> None:
+    o.notes_starts_late()
+    await why_a_flow_failed_released(o)
+
+
 async def why_a_flow_failed_released(o: Org) -> None:
     await _released(o)
     await flow_that_fails(o)
@@ -224,4 +229,5 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     told_a_manager_who_may_see_it: ORG,
     **{_told_on_a_messenger(messenger): ORG for messenger in MESSENGERS},
     why_a_flow_failed_released: ORG,
+    why_a_flow_failed_before_its_start_was_noted: ORG,
 }

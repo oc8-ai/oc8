@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from oc8 import models as m
+from oc8.api.v1.agent_batches import _withheld_rows
 from oc8.batches import driver
 from oc8.batches.export import ExportRow, export_rows
 from oc8.collab import flow_agent_stage
@@ -293,6 +294,24 @@ async def test_item_retry_and_timeout(app_session: AppSessionFactory) -> None:
     assert check["result"]["rows"][0]["error"] == "Timed out after 30 minutes"
     assert run.status == "failed"
     assert len(await _runs(app_session, agent.tenant_id)) == 3
+
+
+async def test_an_item_tried_again_keeps_its_last_error_from_who_may_not_see_it(
+    app_session: AppSessionFactory,
+) -> None:
+    """The error is the first try's, whose run the row no longer names."""
+    agent, member, run = await _start(app_session, _check(retries=1), leads=["a", "b"])
+    batch = await _batch_of(app_session, run, "check")
+    (first,) = await _runs(app_session, agent.tenant_id)
+    read = {"data_areas": ["odoo_mcp/primary:accounting"], "data_areas_unasked": True}
+    await _end_and_settle(
+        app_session, first, state=RunState.FAILED, extra={"error": "owes 4711", **read}
+    )
+    async with app_session(agent.tenant_id) as db:
+        rows = await _rows(app_session, agent.tenant_id, batch.id, rehearsal=False)
+        assert (rows[0].status, rows[0].error) == ("running", "owes 4711")
+        assert rows[0].agent_run_id not in (None, first.id)
+        assert await _withheld_rows(db, batch, rows, member_id=member.id) == {rows[0].id}
 
 
 async def test_manual_batch_rows_never_retry_by_themselves(app_session: AppSessionFactory) -> None:
