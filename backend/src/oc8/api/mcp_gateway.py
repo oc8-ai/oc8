@@ -1916,6 +1916,7 @@ async def _call_tool(
             tool=tc.name,
             arguments=tc.arguments,
             refusal=usage_hold.refusal,
+            link=run_link(run.id, run.context),
             originating_operator=run.context.get("originating_operator"),
         )
         await db.commit()

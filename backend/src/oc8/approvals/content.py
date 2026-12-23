@@ -33,11 +33,21 @@ class _Work:
     #: The flow run's id, whether or not there still is one.
     flows: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
     flow_runs: dict[uuid.UUID, m.FlowRun] = field(default_factory=dict)
+    #: The cards whose run or flow run nobody finds any more. What it had read
+    #: cannot be told, so it may have been anything.
+    lost: frozenset[uuid.UUID] = frozenset()
+
+
+async def lost_runs(db: AsyncSession, run_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Those of the runs that are not there any more."""
+    if not run_ids:
+        return set()
+    return run_ids - set(await db.scalars(select(m.AgentRun.id).where(m.AgentRun.id.in_(run_ids))))
 
 
 async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> _Work:
     """The flow run a card names, or the run it names, or else every run of its
-    task that read anything: in at most two queries for all the cards."""
+    task that read anything: in at most three queries for all the cards."""
     work = _Work()
     of_task: dict[uuid.UUID, list[uuid.UUID]] = {}
     for card in cards:
@@ -48,9 +58,14 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
             work.runs[card.id] = {run_id}
         elif card.task_id is not None:
             of_task.setdefault(card.task_id, []).append(card.id)
+    lost = await lost_runs(db, set().union(*work.runs.values()))
     if work.flows:
         found = await db.scalars(select(m.FlowRun).where(m.FlowRun.id.in_(work.flows.values())))
         work.flow_runs = {flow_run.id: flow_run for flow_run in found}
+    work.lost = frozenset(
+        {card_id for card_id, of_card in work.runs.items() if of_card & lost}
+        | {card_id for card_id, flow in work.flows.items() if flow not in work.flow_runs}
+    )
     if of_task:
         rows = await db.execute(
             select(m.AgentRun.task_id, m.AgentRun.id).where(
@@ -66,7 +81,10 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
 async def mark_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> Mark:
     """What the work that raised these cards read: whoever is told their words
     holds it too."""
-    work = await _work_behind(db, cards)
+    return await _mark_of(db, await _work_behind(db, cards))
+
+
+async def _mark_of(db: AsyncSession, work: _Work) -> Mark:
     mark = await runs_mark(db, set().union(*work.runs.values())) if work.runs else NO_MARK
     for flow_run in work.flow_runs.values():
         mark |= await flow_mark(db, flow_run)
@@ -75,11 +93,9 @@ async def mark_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> M
 
 async def read_data(db: AsyncSession, card: m.ApprovalRequest) -> bool:
     """Whether the work that raised the card read anything released area by
-    area. A flow run that is gone may have."""
-    named = uuid_or_none((card.payload or {}).get("flow_run_id"))
-    if named is not None and await db.get(m.FlowRun, named) is None:
-        return True
-    return bool((await mark_behind(db, [card])).entries)
+    area. Work that is gone may have."""
+    work = await _work_behind(db, [card])
+    return bool(work.lost) or bool((await _mark_of(db, work)).entries)
 
 
 async def withheld_from(
@@ -93,11 +109,8 @@ async def withheld_from(
     flows = await flows_hidden(db, list(work.flow_runs.values()), member_id=member_id)
     return frozenset(
         {card_id for card_id, of_card in work.runs.items() if of_card & runs}
-        | {
-            card_id
-            for card_id, flow_run_id in work.flows.items()
-            if flow_run_id in flows or flow_run_id not in work.flow_runs
-        }
+        | {card_id for card_id, flow_run_id in work.flows.items() if flow_run_id in flows}
+        | work.lost
     )
 
 

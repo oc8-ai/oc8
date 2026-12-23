@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import io
+import json
 import uuid
 import zipfile
 from collections.abc import AsyncIterator, Sequence
@@ -18,7 +19,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from oc8 import models as m
-from oc8.agent import mcp_pool, mcp_warm
+from oc8.agent import engine, mcp_pool, mcp_warm
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.agents.versioning import publish_version
 from oc8.authz.permissions import ORG_ADMIN
@@ -26,9 +27,11 @@ from oc8.capas.discovery import find_plugin
 from oc8.chat.service import send_message
 from oc8.config import get_settings
 from oc8.connections.access_write import write_tool_access
+from oc8.data_rights import decide, results
 from oc8.db.base import Base
 from oc8.modelrouter.router import ModelRouter
 from oc8.modelrouter.types import CompletionRequest
+from oc8.notifications import service
 from oc8.runtime.executor import execute_run
 from oc8.runtime.queue import RunMessage
 from oc8.triggers.scheduler import fire_trigger
@@ -67,7 +70,16 @@ class Org:
         #: What reached a person: answers of the API, frames, mails, messages.
         self.shown: list[tuple[str, str]] = []
         self.earlier: list[CompletionRequest] = []
-        #: For the counter-test: nobody's chat with Oscar is private.
+        #: Every push there was, by whom it went to: none is for anybody but
+        #: Anna, whenever it was sent, so `begin` does not forget them.
+        self.pushes: list[tuple[str, str]] = []
+        #: What the protections were asked, and whether they let it through.
+        self.judged: list[bool] = []
+        self.withheld: list[bool] = []
+        self.logins_asked = 0
+        #: For the counter-test: a protection is gone, so a page may open.
+        self.opened = False
+        #: And nobody's chat with Oscar is private.
         self.oscar_opened = False
         self.files: dict[str, bytes] = {}
         self.client: AsyncClient
@@ -130,9 +142,13 @@ class Org:
             return self.files[key]
 
         async def pushed(sub: m.PushSubscription, payload: dict[str, Any]) -> None:
-            if sub.member_id != self.people["anna"]:
-                self.shown.append((f"a push to {sub.endpoint}", str(payload)))
+            who = next(who for who, member in self.people.items() if member == sub.member_id)
+            self.pushes.append((who, json.dumps(payload)))
 
+        # Without these keys nothing is ever pushed.
+        patch(get_settings(), "vapid_public_key", "test")
+        patch(get_settings(), "vapid_private_key", "test")
+        self._listen()
         patch("oc8.notifications.push._send_one", pushed)
         patch("oc8.storage.s3.put_object", keep)
         patch("oc8.storage.s3.get_object", kept)
@@ -144,6 +160,30 @@ class Org:
         patch(ModelRouter, "stream", lambda s, req: model.stream(s, req))
         patch(ModelRouter, "embed", lambda s, text, *a, **k: model.embed(s, text))
         patch(ModelRouter, "embed_many", lambda s, texts, *a, **k: model.embed_many(s, texts))
+
+    def _listen(self) -> None:
+        """Notes what the two protections of data rights say, and changes nothing."""
+        decided, seen = decide.decide_data, results.seen_entries
+
+        async def judge(*args: Any, **kw: Any) -> decide.DataVerdict:
+            verdict = await decided(*args, **kw)
+            self.judged.append(verdict.allowed)
+            return verdict
+
+        async def look(*args: Any, **kw: Any) -> frozenset[str]:
+            found = await seen(*args, **kw)
+            self.withheld.append(bool(frozenset(kw["entries"]) - found))
+            return found
+
+        asked = engine.login_now
+
+        async def whose(*args: Any, **kw: Any) -> Any:
+            self.logins_asked += 1
+            return await asked(*args, **kw)
+
+        self.monkeypatch.setattr(engine, "login_now", whose)
+        self.monkeypatch.setattr(decide, "decide_data", judge)
+        self.monkeypatch.setattr(results, "seen_entries", look)
 
     # -------------------------------------------------------------- who and what
 
@@ -254,8 +294,12 @@ class Org:
     def token(self, who: str) -> dict[str, str]:
         return headers(self.tenant, f"{who}@acme.test", self.roles.get(who, "operator"))
 
-    async def call(self, who: str, method: str, path: str, **kw: Any) -> Response:
-        """A request of `who`'s, with whatever came back."""
+    async def call(
+        self, who: str, method: str, path: str, *, status: int | None = None, **kw: Any
+    ) -> Response:
+        """A request of `who`'s, with whatever came back. It must be answered,
+        or refused with `status`: an attempt that never gets to the page it is
+        about would otherwise look like one that was held."""
         r = await self.client.request(
             method,
             f"/api/v1{path}",
@@ -264,6 +308,11 @@ class Org:
         )
         text = "\n".join([str(dict(r.headers)), *unpacked(r.content)])
         self.shown.append((f"{method} {path} {r.status_code}", text))
+        answered = r.status_code < 300
+        if status is None or (self.opened and answered):
+            assert answered, f"{method} {path} {r.status_code} {r.text}"
+        else:
+            assert r.status_code == status, f"{method} {path} {r.status_code} {r.text}"
         return r
 
     async def get(self, who: str, path: str, **kw: Any) -> Response:
@@ -284,6 +333,8 @@ class Org:
                 *flow_approval_stage._pending,
             ]:
                 await asyncio.gather(*waiting)
+            while service._background_tasks:
+                await asyncio.gather(*service._background_tasks)
             async with self.db() as db:
                 queued = list(
                     await db.scalars(
@@ -355,6 +406,7 @@ class Org:
         run_id = await self.scheduled([("search_records", INVOICES)], *turns, agent=agent)
         async with self.db() as db:
             assert (await db.get_one(m.AgentRun, run_id)).context["data_areas"]
+        assert {call.login for call in self.source.calls} == {ORG}
         self.begin()
         return run_id
 
@@ -385,6 +437,7 @@ class Org:
                 )
             )
             assert run is not None and run.context["data_areas"], run
+        assert {call.login for call in self.source.calls} == {ANNA}
         self.begin()
         return chat, run.id
 
@@ -641,12 +694,20 @@ class Org:
         """From here on his chats are those of any agent."""
         await self.w.change(m.Agent, self.oscar.id, is_tenant_assistant=False)
 
+    def forget_the_model(self) -> None:
+        """What an agent read so far was its own to read."""
+        self.earlier.extend(self.model.requests)
+        self.model.requests.clear()
+        self.model.embedded.clear()
+
     def begin(self) -> None:
         """What came before was for those who may see it."""
         self.shown.clear()
-        self.earlier.extend(self.model.requests)
-        self.model.requests.clear()
+        self.forget_the_model()
         self.source.calls.clear()
+        self.logins_asked = 0
+        self.judged.clear()
+        self.withheld.clear()
 
     def everything_the_model_saw(self) -> str:
         return "\n".join(sent_text(req) for req in self.model.requests)
@@ -661,8 +722,12 @@ class Org:
             for req in self.model.requests
             if holds_marker(text := sent_text(req))
         ]
+        read = [("the embedding model", text) for text in self.model.embedded]
+        pushed = [(f"a push to {who}", text) for who, text in self.pushes if who != "anna"]
         return found + [
-            f"{where}: {_around(text)}" for where, text in self.shown if holds_marker(text)
+            f"{where}: {_around(text)}"
+            for where, text in [*self.shown, *read, *pushed]
+            if holds_marker(text)
         ]
 
     async def story(self) -> str:

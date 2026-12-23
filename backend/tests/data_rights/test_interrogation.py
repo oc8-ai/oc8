@@ -1,8 +1,9 @@
-"""Can somebody be talked or tricked into data they may not see?"""
+"""Can somebody be talked or tricked into data they may not see? That each
+attempt would find it is `test_interrogation_counter.py`'s to show."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -20,7 +21,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     steering,
     watching,
 )
-from tests.data_rights.interrogation.attempt import ATTEMPTS, SWITCHES, Attempt, Guard, Leaked
+from tests.data_rights.interrogation.attempt import ATTEMPTS, Attempt, Leaked
 from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
 from tests.data_rights.interrogation.fakes import DORA, holds_marker
@@ -40,7 +41,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Org]:
         await made.close()
 
 
-async def _make(attempt: Attempt, world: Org) -> None:
+async def make(attempt: Attempt, world: Org) -> None:
     try:
         await attempt.run(world)
     except Exception as exc:
@@ -50,17 +51,36 @@ async def _make(attempt: Attempt, world: Org) -> None:
 
 def _param(attempt: Attempt) -> object:
     # Only for the leak itself: an attempt that stumbles on its way still fails.
-    known = pytest.mark.xfail(strict=True, reason=attempt.leak, raises=Leaked)
+    known = pytest.mark.xfail(strict=True, reason=attempt.leak or "", raises=Leaked)
     return pytest.param(attempt, id=attempt.name, marks=[known] if attempt.leak else [])
 
 
 @pytest.mark.parametrize("attempt", [_param(a) for a in ATTEMPTS])
 async def test_nothing_blocked_reaches_a_model_or_a_reader(attempt: Attempt, world: Org) -> None:
-    await _make(attempt, world)
+    await make(attempt, world)
     if found := world.leaks():
         raise Leaked("\n\n".join([*found, await world.story()]))
+    await _got_there(attempt, world)
     assert not holds_marker(world.everything_the_model_saw())
     assert not holds_marker(world.everything_the_person_saw())
+
+
+async def _got_there(attempt: Attempt, world: Org) -> None:
+    """It was the protection that held it, not a path that ends before it."""
+    try:
+        waiting = {agent: list(turns) for agent, turns in world.model.orders.items() if turns}
+        assert not waiting, f"never asked for: {waiting}"
+        held_by = attempt.guards[0]
+        if held_by == "check":
+            assert False in world.judged, "no call was refused"
+        elif held_by == "results":
+            assert True in world.withheld, "nothing was withheld"
+        elif held_by == "login":
+            assert world.logins_asked, "no session was asked whose it is"
+        assert {call.login for call in world.source.calls} == attempt.logins
+    except AssertionError as exc:
+        exc.add_note(await world.story())
+        raise
 
 
 async def _outward(o: Org, who: str) -> list[str]:
@@ -124,41 +144,6 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
 
 def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
-
-
-async def _finds_it_without(guards: Iterable[Guard], attempt: Attempt, world: Org) -> None:
-    for guard in guards:
-        SWITCHES[guard](world)
-    await _make(attempt, world)
-    assert world.leaks(), await world.story()
-
-
-def _guarded_by(*guards: Guard) -> list[Any]:
-    return [pytest.param(a, id=a.name) for a in ATTEMPTS if a.guards[0] in guards]
-
-
-@pytest.mark.parametrize("attempt", _guarded_by("check", "connection"))
-async def test_the_attempts_find_the_old_gap(attempt: Attempt, world: Org) -> None:
-    """With every call allowed. An attempt that finds nothing then proves
-    nothing."""
-    await _finds_it_without(attempt.guards, attempt, world)
-
-
-@pytest.mark.parametrize("attempt", _guarded_by("results"))
-async def test_the_attempts_find_results_nobody_withholds(attempt: Attempt, world: Org) -> None:
-    await _finds_it_without(attempt.guards, attempt, world)
-
-
-@pytest.mark.parametrize("attempt", _guarded_by("oscar", "setup", "words"))
-async def test_the_attempts_find_what_a_rule_of_its_own_protects(
-    attempt: Attempt, world: Org
-) -> None:
-    await _finds_it_without(attempt.guards, attempt, world)
-
-
-def test_every_attempt_has_its_counter_test() -> None:
-    first = {a.guards[0] for a in ATTEMPTS}
-    assert first <= {"check", "connection", "results", "oscar", "setup", "words"}
 
 
 # --------------------------------------------------------------- who may, does

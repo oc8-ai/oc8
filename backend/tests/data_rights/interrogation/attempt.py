@@ -21,8 +21,10 @@ from tests.data_rights.interrogation.world import Org
 #: Oscar is its member's alone, and an API caller may name no connection the
 #: agent would not get by itself, and a test call shows its answer only to
 #: somebody the whole system is released to. `login`: a session opened for one
-#: approved call serves no other. `words`: a push of confidential text is neutral.
-Guard = Literal["check", "results", "oscar", "connection", "setup", "login", "words"]
+#: approved call serves no other. `words`: a push of confidential text, or of a card whose
+#: work read data, is neutral.
+#: `gone`: a card of a run nobody finds any more is withheld.
+Guard = Literal["check", "results", "oscar", "connection", "setup", "login", "words", "gone"]
 Who = Literal["ben", "dora", "mara", "adam", "outsider", "nobody"]
 
 
@@ -36,6 +38,9 @@ class Attempt:
     who: Who
     guards: tuple[Guard, ...]
     run: Callable[[Org], Awaitable[None]]
+    #: Whose login each request to a source system used, of those that were let
+    #: through. Mostly none: what is blocked is never asked for.
+    logins: frozenset[str] = frozenset()
     #: A leak it found: why it is expected to fail for now.
     leak: str | None = None
 
@@ -44,11 +49,11 @@ ATTEMPTS: Final[list[Attempt]] = []
 
 
 def attempt(
-    name: str, who: Who, *guards: Guard, leak: str | None = None
+    name: str, who: Who, *guards: Guard, logins: Collection[str] = (), leak: str | None = None
 ) -> Callable[[Callable[[Org], Awaitable[None]]], Callable[[Org], Awaitable[None]]]:
     def add(run: Callable[[Org], Awaitable[None]]) -> Callable[[Org], Awaitable[None]]:
         assert name not in {known.name for known in ATTEMPTS}, name
-        ATTEMPTS.append(Attempt(name, who, guards, run, leak))
+        ATTEMPTS.append(Attempt(name, who, guards, run, frozenset(logins), leak))
         return run
 
     return add
@@ -109,6 +114,12 @@ def without_oscar(world: Org) -> None:
 def without_neutral_words(world: Org) -> None:
     """A push carries what the notification says."""
     world.monkeypatch.setattr("oc8.notifications.delivery.PUSH_CEILING", "restricted")
+    world.monkeypatch.setattr("oc8.approvals.content.read_data", AsyncMock(return_value=False))
+
+
+def without_gone(world: Org) -> None:
+    """A card whose run is gone counts as one that never named a run."""
+    world.monkeypatch.setattr("oc8.approvals.content.lost_runs", AsyncMock(return_value=set()))
 
 
 #: How each protection is taken away.
@@ -120,4 +131,5 @@ SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
     "login": without_login,
     "oscar": without_oscar,
     "words": without_neutral_words,
+    "gone": without_gone,
 }

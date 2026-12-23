@@ -43,6 +43,7 @@ async def deliver(
     neutral_text: str | None = None,
     push_body: str | None = None,
     messenger: bool = True,
+    quiet_push: bool = False,
 ) -> None:
     members = list(member_ids)
     title_de, body_de = title[1], body[1]
@@ -97,6 +98,7 @@ async def deliver(
                         link,
                         classification,
                         neutral_text,
+                        quiet=quiet_push,
                     ),
                 )
         except Exception:
@@ -117,11 +119,17 @@ async def deliver(
 
 
 def _push_payload(
-    title: str, body: str, link: str, classification: str, neutral_text: str | None
+    title: str,
+    body: str,
+    link: str,
+    classification: str,
+    neutral_text: str | None,
+    *,
+    quiet: bool = False,
 ) -> dict[str, str]:
     from oc8.channels.notice import outranks
 
-    if outranks(classification, PUSH_CEILING):
+    if quiet or outranks(classification, PUSH_CEILING):
         neutral = (neutral_text or _NEUTRAL_PUSH).split("\n", 1)[0]
         return {"title": neutral, "body": "", "url": link}
     return {"title": title, "body": body, "url": link}

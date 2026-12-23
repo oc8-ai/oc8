@@ -93,6 +93,9 @@ class TaskDTO(CamelModel):
     record_url: str | None = None
     title_translations: dict[str, str] = {}
     meta_translations: dict[str, str] = {}
+    #: The reader may not see what the task's run read: `title`, `meta` and
+    #: `record_url` quote it and are left out.
+    content_hidden: bool = False
 
 
 class ActivityDTO(CamelModel):
@@ -522,6 +525,8 @@ class TaskBoardRowDTO(CamelModel):
     parent_task_id: str | None = None
     delegation_depth: int = 0
     created_at: str = ""
+    #: The title is not for the reader, and left out (as in `TaskDTO`).
+    content_hidden: bool = False
 
 
 class ClarificationAnswerDTO(CamelModel):

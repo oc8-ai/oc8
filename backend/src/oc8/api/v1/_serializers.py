@@ -17,6 +17,7 @@ from oc8.approvals.content import hidden_cards
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
 from oc8.copilot.privacy import cards_of_others_chats
+from oc8.data_rights.results import hidden_among, tasks_hidden
 from oc8.knowledge.access_report import AccessReport
 from oc8.knowledge.browse import BrowseListing
 from oc8.knowledge.chunks import ChunkRow, DocumentSummary
@@ -218,6 +219,22 @@ def task_to_dto(t: m.Task) -> TaskDTO:
     )
 
 
+def task_withheld(task: TaskDTO) -> TaskDTO:
+    """A task whose content is not the reader's (`data_rights.results.
+    tasks_hidden`): its title is what was asked, often with what was found, and
+    `meta` the record by name. Who works on it, and how far they got, stays."""
+    return task.model_copy(
+        update={
+            "title": "",
+            "title_translations": {},
+            "meta": None,
+            "meta_translations": {},
+            "record_url": None,
+            "content_hidden": True,
+        }
+    )
+
+
 def activity_to_dto(e: m.ActivityEvent) -> ActivityDTO:
     i18n = e.i18n or {}
     return ActivityDTO(
@@ -290,6 +307,9 @@ async def resolve_approval_names(
     agent_ids = {a.agent_id for a in rows if a.agent_id is not None}
     task_ids = {a.task_id for a in rows if a.task_id is not None}
     member_ids = {a.decided_by for a in rows if a.decided_by is not None}
+    member_id = reader.member.id if reader is not None else None
+    # Whoever may read a card to decide it may still not read the task.
+    withheld = await tasks_hidden(db, m.Task.id.in_(task_ids), member_id=member_id)
 
     async def _names(column: Any, label: Any, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
         if not ids:
@@ -315,6 +335,7 @@ async def resolve_approval_names(
                     # The raising agent's own run only: the card was admitted,
                     # so its agent is one the caller may see the content of.
                     m.AgentRun.agent_id.in_(agent_ids),
+                    m.AgentRun.id.not_in(await hidden_among(db, run_ids, member_id=member_id)),
                 )
             )
         ).all()
@@ -354,7 +375,7 @@ async def resolve_approval_names(
     return ApprovalNames(
         departments=await _names(m.Department.id, m.Department.name, department_ids),
         agents=await _names(m.Agent.id, m.Agent.name, agent_ids),
-        tasks=await _names(m.Task.id, m.Task.title, task_ids),
+        tasks=await _names(m.Task.id, m.Task.title, task_ids - withheld),
         # The person who decided it, by the name an administrator gave them --
         # falling back to nothing rather than to the raw subject, because a
         # raw uuid printed under "entschieden von" is worse than a blank.
@@ -642,6 +663,7 @@ def task_row_to_dto(row: TaskRow) -> TaskBoardRowDTO:
         parent_task_id=str(row.parent_task_id) if row.parent_task_id else None,
         delegation_depth=row.delegation_depth,
         created_at=row.created_at.isoformat() if row.created_at else "",
+        content_hidden=row.content_hidden,
     )
 
 

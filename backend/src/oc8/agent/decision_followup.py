@@ -47,6 +47,18 @@ def option_labels(approval: m.ApprovalRequest) -> dict[str, dict[str, Any]]:
     return {str(o["key"]): o for o in raw if isinstance(o, dict) and o.get("key")}
 
 
+_CARRY_IT_OUT = "A person has made a decision you asked for. Carry it out now."
+
+
+def board_title(task_text: str) -> str:
+    """What the boards call a task with this text: its beginning. Not of one
+    `instruction_for` wrote, which quotes the card: that is not for everybody
+    who sees the board."""
+    if task_text.startswith(_CARRY_IT_OUT):
+        return "Carry out a decision"
+    return task_text[:200]
+
+
 def instruction_for(approval: m.ApprovalRequest, *, decision: str, reason: str) -> str:
     """What the agent is told to do now.
 
@@ -54,7 +66,7 @@ def instruction_for(approval: m.ApprovalRequest, *, decision: str, reason: str) 
     no memory of having asked.
     """
     lines = [
-        "A person has made a decision you asked for. Carry it out now.",
+        _CARRY_IT_OUT,
         "",
         f"YOUR QUESTION WAS: {approval.title}",
     ]

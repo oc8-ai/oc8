@@ -333,3 +333,24 @@ async def test_a_stored_malformed_limit_denies_its_tool_and_the_run_goes_on(
 
     assert result.status == "done"
     assert server.calls == []
+
+
+async def test_the_refusal_names_its_run(app_session: AppSessionFactory) -> None:
+    """Whoever may not see what the run read is not shown the arguments."""
+    from oc8.agent.harness.stages.b_usage_limit import record_limit_refusal
+
+    tenant, run_id = uuid.uuid4(), str(uuid.uuid4())
+    async with app_session(tenant) as db:
+        agent, _conn = await _agent(db, tenant, limits=SEND_ONCE, scopes=SCOPES)
+        await record_limit_refusal(
+            db,
+            tenant_id=tenant,
+            agent_id=agent.id,
+            tool="mail_send",
+            arguments={"to": "a@example.org"},
+            refusal="ERROR: Daily limit of 1 reached.",
+            link={"run_id": run_id},
+        )
+    async with app_session(tenant) as db:
+        denied = await db.scalar(select(m.AuditEvent).where(m.AuditEvent.decision == "deny"))
+        assert denied is not None and denied.resource["run_id"] == run_id

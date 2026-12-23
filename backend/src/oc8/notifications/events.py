@@ -285,7 +285,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
     """Tell the person behind the run that raised it, unless they decided it."""
 
     async def _hook() -> None:
-        from oc8.approvals.content import withheld_from
+        from oc8.approvals.content import read_data, withheld_from
         from oc8.channels.dispatch import _classification_of
 
         if approval.task_id is None:
@@ -335,6 +335,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             link=link,
             classification=_classification_of(approval),
             neutral_text=neutral,
+            quiet_push=await read_data(db, approval),
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)
@@ -473,9 +474,11 @@ async def approval_deciders(db: AsyncSession, approval: m.ApprovalRequest) -> li
 async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Tell the members who may decide a new approval -- nobody else. Their
     `approval.created` settings decide push and messenger; the bell row is
-    always written. This is the only push a new approval produces."""
+    always written. This is the only push a new approval produces, and it says
+    what for only when the work that asks read no data."""
 
     async def _hook() -> None:
+        from oc8.approvals.content import read_data
         from oc8.channels.dispatch import _classification_of
 
         if approval.status != "pending":
@@ -494,6 +497,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
             link=f"/approvals?approval={quote(str(approval.id), safe='')}",
             classification=_classification_of(approval),
             neutral_text=_NEUTRAL_APPROVAL,
+            quiet_push=await read_data(db, approval),
             # `channels.dispatch.announce` already tells each decider's
             # messenger, with buttons, and reads this kind's messenger setting.
             messenger=False,

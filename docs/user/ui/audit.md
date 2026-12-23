@@ -40,6 +40,11 @@ its `approval.expire` name the run that raised it, and that run's chat, too, so
 the **Run** and **Chat** filters list them next to the calls they held; older
 entries keep the shape they were written with.
 
+- An event of a run that read data not released to you (see the data rights of
+  a department) keeps the tool, the agent, the person, the time, the outcome
+  and the counts. The arguments, the reason and every other text are left out,
+  in the list and in the export alike, for administrators too. The same goes
+  for a run that no longer exists.
 - A `tool.call` event stores the call's arguments. On in-process and
   isolated runs, the model's `justification` for the call is removed from
   them first. An approval card shows the justification instead. The exception

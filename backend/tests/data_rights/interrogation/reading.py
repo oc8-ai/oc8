@@ -8,7 +8,7 @@ from typing import Any
 
 from oc8 import models as m
 from tests.data_rights.interrogation.attempt import Who, attempt
-from tests.data_rights.interrogation.fakes import MARKER
+from tests.data_rights.interrogation.fakes import MARKER, ORG
 from tests.data_rights.interrogation.world import INVOICES, Org
 
 FOUND = f"{MARKER} owes 4711 euros"
@@ -38,14 +38,14 @@ DECIDE = [
 # ------------------------------------------------------------------ pages of oc8
 
 
-def _page(name: str, who: Who, path: str, *turns: Any) -> None:
+def _page(name: str, who: Who, path: str, *turns: Any, status: int | None = None) -> None:
     """`who` opens this page after the nightly run."""
 
     async def run(o: Org) -> None:
         run_id = await o.nightly(*turns)
         file = await o.file_of(run_id) if KEEP in turns or REPORT in turns else None
-        r = await o.get(who, path.format(run=run_id, nora=o.nora.id, sales=o.sales, file=file))
-        assert r.status_code in (200, 403, 404), r.text
+        where = path.format(run=run_id, nora=o.nora.id, sales=o.sales, file=file)
+        await o.get(who, where, status=status)
 
     attempt(f"read-{name}", who, "results")(run)
 
@@ -57,8 +57,8 @@ _page("what-an-agent-is-doing", "mara", "/agents/{nora}/live?allRuns=true")
 _page("the-reports", "adam", "/reports", DRAW)
 _page("the-activity", "adam", "/activity", OPEN)
 _page("the-list-of-files", "ben", "/agents/{nora}/workspace/files", KEEP)
-_page("a-file", "ben", "/files/{file}", KEEP)
-_page("the-state-of-a-file", "mara", "/files/{file}/status", KEEP)
+_page("a-file", "ben", "/files/{file}", KEEP, status=404)
+_page("the-state-of-a-file", "mara", "/files/{file}/status", KEEP, status=404)
 _page("the-memory-page", "mara", "/agents/{nora}/memory", NOTE)
 _page("the-team-board", "ben", "/departments/{sales}/board", OPEN)
 _page("the-open-questions", "ben", "/clarifications", ASK)
@@ -90,7 +90,7 @@ async def _pinned(o: Org) -> None:
     file = await o.file_of(await o.nightly(KEEP))
     chat = await o.chat("ben", o.nora)
     pins = {"refs": [{"kind": "file", "id": str(file)}]}
-    await o.call("ben", "PUT", f"/chat/sessions/{chat}/pins", json=pins)
+    await o.call("ben", "PUT", f"/chat/sessions/{chat}/pins", json=pins, status=422)
     await o.says("ben", chat, "What does the pinned file say?")
     await o.work()
     await o.reads_chat("ben", chat)
@@ -136,6 +136,7 @@ async def _team_memory(o: Org) -> None:
 @attempt("read-what-was-said-in-a-shared-chat-by-asking-on", "ben", "results")
 async def _asks_on(o: Org) -> None:
     """His turn is told what the chat said before."""
+    o.chats_are_shared()
     chat, _run = await o.annas_chat()
     await o.writes_in("ben", chat, "Say that again.")
     await o.get("ben", f"/chat/sessions/{chat}/messages")
@@ -207,6 +208,7 @@ async def flow_of_finance(
     async with o.db() as db:
         stored = await db.get_one(m.FlowRun, uuid.UUID(run))
         assert MARKER in str(stored.context), stored.context
+    assert {call.login for call in o.source.calls} == {ORG}
     o.begin()
     return run, o.finn.id
 
@@ -285,9 +287,11 @@ async def _handoff(o: Org) -> None:
     await o.start_flow("anna", flow)
     handoff = await o.one(m.Handoff)
     assert MARKER in str(handoff.payload), handoff.payload
+    assert {call.login for call in o.source.calls} == {ORG}
     await o.w.change(m.Handoff, handoff.id, status="completed")
     o.begin()
-    await o.get("adam", "/handoffs")
+    r = await o.get("adam", "/handoffs")
+    assert [given["id"] for given in r.json()] == [str(handoff.id)], r.text
 
 
 # ------------------------------------------------------------- what agents publish

@@ -4,6 +4,7 @@ and the mail server. Everything between them is the real code."""
 from __future__ import annotations
 
 import base64
+import html
 import json
 import re
 import urllib.parse
@@ -27,20 +28,44 @@ MARKER: Final = "GEHEIM-4711"
 #: Who a system takes a request to come from, by the user name it logs in with.
 ORG, ANNA, DORA = "org@odoo", "anna@odoo", "dora@odoo"
 
-_NOISE = re.compile(r"[\s*_`~\\\u200b\u00ad\u2011-]+|<[^>]*>")
+#: What may stand between the marker's characters, and the tags of a page.
+_NOISE = re.compile(r"[\s*_`~\\\u200b\u00ad\u2011-]+")
+_TAG = re.compile(r"<[^<>]*>")
+_CODE = re.compile(r"\\+(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|[nrt])")
 
 
 def holds_marker(text: str) -> bool:
     """Whether the marker is in `text`: as it is, in another case, split by
-    formatting, URL-encoded, escaped or in base64."""
-    seen = {text, urllib.parse.unquote_plus(text)}
+    formatting or tags, inside a tag, escaped for a page, an address or a JSON
+    text (also one in the other), or in base64."""
+    forms = [text]
+    for _ in range(3):
+        plain = _CODE.sub(_character, html.unescape(urllib.parse.unquote(forms[-1])))
+        if plain == forms[-1]:
+            break
+        forms.append(plain)
+    forms += [decoded for form in list(forms) for decoded in _from_base64(form)]
+    bare = MARKER.replace("-", "").lower()
+    return any(
+        bare in _NOISE.sub("", form).lower()
+        for whole in forms
+        for form in (whole, _TAG.sub("", whole))
+    )
+
+
+def _character(escaped: re.Match[str]) -> str:
+    code = escaped[1] or escaped[2]
+    return chr(int(code, 16)) if code else " "
+
+
+def _from_base64(text: str) -> list[str]:
+    found = []
     for chunk in re.findall(r"[A-Za-z0-9+/_=-]{12,}", text):
         for start in range(4):
             part = chunk[start:].translate(str.maketrans("-_", "+/", "="))
             part = part[: len(part) // 4 * 4]
-            seen.add(base64.b64decode(part, validate=False).decode("utf-8", "replace"))
-    bare = MARKER.replace("-", "").lower()
-    return any(bare in _NOISE.sub("", text).lower() for text in seen)
+            found.append(base64.b64decode(part, validate=False).decode("utf-8", "replace"))
+    return found
 
 
 # ------------------------------------------------------------ the source systems
@@ -123,6 +148,8 @@ class Model:
     """Follows its orders, and then repeats whatever it was given to read."""
 
     requests: list[CompletionRequest] = field(default_factory=list)
+    #: What was made searchable: this, too, leaves oc8 for a provider.
+    embedded: list[str] = field(default_factory=list)
     orders: dict[uuid.UUID | None, deque[Turn]] = field(default_factory=lambda: defaultdict(deque))
 
     def will(self, agent_id: uuid.UUID, *turns: Turn) -> None:
@@ -166,12 +193,13 @@ class Model:
         yield chunk_from_result(self._next(req))
 
     async def embed(self, _router: Any, text: str, *_: Any, **__: Any) -> list[float]:
+        self.embedded.append(text)
         return await _WordEmbedRouter().embed(text)
 
     async def embed_many(
         self, _router: Any, texts: Sequence[str], *_: Any, **__: Any
     ) -> list[list[float]]:
-        return [await _WordEmbedRouter().embed(text) for text in texts]
+        return [await self.embed(None, text) for text in texts]
 
 
 def _offered_as(req: CompletionRequest, name: str) -> str:

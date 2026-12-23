@@ -34,7 +34,7 @@ from oc8.api.v1._export_utils import (
 from oc8.api.v1._export_utils import (
     parse_date_bound as _parse_bound,
 )
-from oc8.approvals.content import hidden_of_told
+from oc8.approvals.content import hidden_of_told, lost_runs
 from oc8.approvals.repo import ADMIN_KEPT_ACTIONS, admin_kept_approval_ids
 from oc8.audit.integrity import (
     BATCH as BATCH,  # re-exported: tests monkeypatch this name
@@ -49,6 +49,7 @@ from oc8.copilot.privacy import (
     oscar_session_members,
     oscar_task_members,
 )
+from oc8.data_rights.results import hidden_among, tasks_hidden
 from oc8.departments.repo import personal_content_hidden
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.dto import AuditEventDTO, AuditIntegrityDTO, AuditPageDTO
@@ -144,6 +145,19 @@ _CHAT_SHOWN_KEYS: frozenset[str] = frozenset(
         "managers",
     }
 )
+#: What an event of a run whose content is hidden shows beside those: with
+#: which system, whichever way, how long and how many.
+_RUN_SHOWN_KEYS: frozenset[str] = _CHAT_SHOWN_KEYS | {
+    "connection",
+    "provider",
+    "source",
+    "basis",
+    "via",
+    "duration_ms",
+    "count",
+    "images",
+    "refused",
+}
 #: A state or a name of oc8's own: one word, no sentence.
 _ONE_WORD = re.compile(r"[A-Za-z0-9_.:/-]{1,120}")
 
@@ -156,15 +170,17 @@ def _is_id_entry(key: str, value: object) -> bool:
     return False
 
 
-def _shown_of_a_chat(resource: dict[str, Any]) -> dict[str, Any]:
-    """The ids, states and counts of an event of a colleague's Oscar chat. The
-    value is checked too: a known key that holds words is left out."""
+def _without_words(resource: dict[str, Any], shown: frozenset[str]) -> dict[str, Any]:
+    """The ids, states and counts of an event: of a colleague's chat with Oscar
+    (`_CHAT_SHOWN_KEYS`), or of a run that read what the reader may not see
+    (`_RUN_SHOWN_KEYS`). The value is checked too: a known key that holds words
+    is left out."""
     return {
         k: v
         for k, v in resource.items()
         if _is_id_entry(k, v)
         or (
-            k in _CHAT_SHOWN_KEYS
+            k in shown
             and (
                 v is None
                 or isinstance(v, bool | int | float)
@@ -289,6 +305,7 @@ async def _events_to_dtos(
     kept_reasons = await _admin_kept_reasons(db, events)
     others_chats = await _of_others_chats(db, events, reader)
     withheld = await _of_hidden_cards(db, events, reader)
+    of_hidden_runs = await _of_hidden_runs(db, events, reader)
     out: list[AuditEventDTO] = []
     for ev, (agents, departments) in zip(events, subjects, strict=True):
         owners = {personal_agents[a] for a in agents if a in personal_agents}
@@ -306,8 +323,14 @@ async def _events_to_dtos(
                 dto.reason = None
         elif ev.id in others_chats:
             if isinstance(dto.resource, dict):
-                dto.resource = _shown_of_a_chat(dto.resource)
+                dto.resource = _without_words(dto.resource, _CHAT_SHOWN_KEYS)
             dto.reason = None
+        if ev.id in of_hidden_runs:
+            if isinstance(dto.resource, dict):
+                dto.resource = _without_words(dto.resource, _RUN_SHOWN_KEYS)
+            # What oc8 itself wrote down (a stop, a pause) quotes nobody.
+            if ev.actor_type != "system" and ev.id not in kept_reasons:
+                dto.reason = None
         if ev.id in withheld:
             dto.reason = None
         out.append(dto)
@@ -406,6 +429,33 @@ async def _of_hidden_cards(
         else {}
     )
     return {ev_id for ev_id, approval_id in about.items() if approval_id in hidden}
+
+
+async def _of_hidden_runs(
+    db: DbSession, events: Sequence[m.AuditEvent], reader: _Reader
+) -> set[uuid.UUID]:
+    """The events of one page that come from a run whose content the reader may
+    not see (`data_rights.results`), or from one nobody finds any more: what a
+    tool was called with, what it answered and why it was refused quote what
+    the run read. An event that names no run is its task's."""
+    runs: dict[uuid.UUID, uuid.UUID] = {}
+    tasks: dict[uuid.UUID, uuid.UUID] = {}
+    for ev in events:
+        resource = ev.resource if isinstance(ev.resource, dict) else {}
+        if (run_id := _as_uuid(resource.get("run_id"))) is not None:
+            runs[ev.id] = run_id
+        elif (task_id := _as_uuid(resource.get("task_id"))) is not None:
+            tasks[ev.id] = task_id
+    named = set(runs.values())
+    hidden = await lost_runs(db, named) | await hidden_among(db, named, member_id=reader.member_id)
+    of_tasks = (
+        await tasks_hidden(db, m.Task.id.in_(set(tasks.values())), member_id=reader.member_id)
+        if tasks
+        else frozenset()
+    )
+    return {ev_id for ev_id, run_id in runs.items() if run_id in hidden} | {
+        ev_id for ev_id, task_id in tasks.items() if task_id in of_tasks
+    }
 
 
 async def _admin_kept_reasons(db: DbSession, events: Sequence[m.AuditEvent]) -> set[uuid.UUID]:

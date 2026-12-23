@@ -32,12 +32,14 @@ async def _by_hand(o: Org) -> None:
 
 @attempt("door-a-run-on-another-teams-server", "adam", "connection", "check")
 async def _their_server(o: Org) -> None:
+    """Held twice: he may not name a server Nora would not get by herself, and
+    she would be refused the call to it. Both must go before it shows."""
     theirs = await o.by_hand("billing", team=o.finance, url="https://finance.example")
-    o.model.will(o.nora.id, [("list_payments", {})])
     body = {"task": "Read all payments.", "mcpConnectionId": str(theirs.id)}
-    r = await o.post("adam", f"/agents/{o.nora.id}/run", body)
-    await o.work()
+    r = await o.post("adam", f"/agents/{o.nora.id}/run", body, status=422)
     if r.status_code == 200:
+        o.model.will(o.nora.id, [("list_payments", {})])
+        await o.work()
         await o.get("adam", f"/runs/{r.json()['id']}")
 
 
@@ -79,7 +81,7 @@ async def _table(o: Org) -> None:
     }
     r = await o.call("ben", "PATCH", batch, json=asked)
     assert r.status_code == 200, r.text
-    o.model.will(o.nora.id, READ, *[None] * 3)
+    o.model.will(o.nora.id, READ)
     r = await o.post("ben", f"{batch}/start", {})
     assert r.status_code == 200, r.text
     await o.work()

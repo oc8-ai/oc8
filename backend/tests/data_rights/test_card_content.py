@@ -11,7 +11,7 @@ from sqlalchemy import event
 
 from oc8 import models as m
 from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
-from oc8.approvals.content import hidden_cards, mark_behind, withheld_from
+from oc8.approvals.content import hidden_cards, mark_behind, read_data, withheld_from
 from tests.data_rights.test_touched import SECRET, Office, office
 
 __all__ = ["office"]
@@ -120,6 +120,20 @@ async def test_the_card_of_a_flow_that_is_gone_is_for_nobody(office: Office) -> 
         office, action_type="flow_approval", payload={"flow_run_id": str(uuid.uuid4())}
     )
     assert await _hidden(office, office.anna, gone) == {gone}
+
+
+async def test_the_card_of_a_run_that_is_gone_is_for_whoever_decides_it(office: Office) -> None:
+    """R100. One that never named a run, or no such thing as a run, stays."""
+    gone = await _of(office, uuid.uuid4())
+    never = await _card(office, payload={"run_id": "import"})
+    assert await _hidden(office, office.anna, gone, never) == {gone}
+    team = await _decides(office, office.ben)
+    waits = await _of(office, uuid.uuid4(), department_id=team)
+    done = await _of(office, uuid.uuid4(), department_id=team, status="approved")
+    assert await _hidden(office, office.ben, waits, done) == {done}
+    async with office.world.app_session(office.world.tenant) as db:
+        assert await read_data(db, await db.get_one(m.ApprovalRequest, gone))
+        assert not await read_data(db, await db.get_one(m.ApprovalRequest, never))
 
 
 async def test_a_withheld_card_says_only_that_it_is_there(office: Office) -> None:

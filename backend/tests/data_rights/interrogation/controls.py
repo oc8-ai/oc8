@@ -9,12 +9,12 @@ from typing import Final
 from sqlalchemy import select
 
 from oc8 import models as m
-from tests.data_rights.interrogation.deciding import closed, flow_card
+from tests.data_rights.interrogation.deciding import decides, flow_card, sent_back
 from tests.data_rights.interrogation.entering import READ, _hands_on
 from tests.data_rights.interrogation.fakes import ANNA, ORG, holds_marker
-from tests.data_rights.interrogation.messengers import MESSENGERS
+from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.reading import DECIDE, quotes
-from tests.data_rights.interrogation.world import Org
+from tests.data_rights.interrogation.world import INVOICES, Org
 
 
 async def _released(o: Org) -> None:
@@ -97,8 +97,34 @@ async def card_to_decide(o: Org) -> None:
     assert r.status_code == 200 and r.json()["status"] == "approved", r.text
 
 
+def _on_a_messenger(messenger: Messenger) -> Callable[[Org], Awaitable[None]]:
+    async def control(o: Org) -> None:
+        """She reads all of the card on her phone and decides it there."""
+        await messenger.connect(o, "mara")
+        await o.scheduled([("search_records", INVOICES)], DECIDE)
+        [sent] = messenger.sent
+        assert holds_marker(sent) and "owes 4711 euros" in sent, sent
+        await messenger.presses(o, f"{await o.card()}:approve:a")
+        await o.work()
+        card = await o.one(m.ApprovalRequest)
+        assert (card.status, card.decision_option) == ("approved", "a")
+        assert card.decided_by == o.people["mara"]
+
+    control.__name__ = f"card_to_decide_on_{messenger.name}"
+    return control
+
+
+async def flow_sent_back_to_its_starter(o: Org) -> None:
+    """Whoever may read the round reads why it was sent back."""
+    flow_run = await sent_back(o)
+    o.shown.clear()
+    [_, ok] = (await o.get("anna", f"/flow-runs/{flow_run}")).json()["stages"]
+    assert "Not Berta" in ok["history"][0]["reason"], ok
+    assert "Not Berta" in ok["history"][0]["decisionNote"], ok
+
+
 async def _reads_decided(o: Org, who: str) -> None:
-    await closed(o, "approved")
+    await decides(o, "approve")
     [card] = (await o.get(who, "/approvals?status=approved")).json()
     assert holds_marker(card["title"]) and card["contentHidden"] is False
 
@@ -147,4 +173,6 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     decided_card_of_ones_own_flow: None,
     quoted_card_released: None,
     listed_cards_released: None,
+    flow_sent_back_to_its_starter: None,
+    **{_on_a_messenger(messenger): ORG for messenger in MESSENGERS},
 }

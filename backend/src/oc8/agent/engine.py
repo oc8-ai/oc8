@@ -524,10 +524,12 @@ async def open_run_task(
             await db.flush()
             return resumed
 
+    from oc8.agent.decision_followup import board_title
+
     task_fields: dict[str, Any] = {
         "department_id": agent.department_id,
         "assigned_agent_id": agent.id,
-        "title": task_text[:200],
+        "title": board_title(task_text),
         "state": "in_progress",
         "created_by": agent.id,
     }
@@ -2547,6 +2549,7 @@ async def run_agent(
                                 tool=tool_name,
                                 arguments=arguments,
                                 refusal=held_hold.refusal,
+                                link=audit_link,
                                 originating_operator=originating_operator,
                             )
                             finished = held_hold.refusal
@@ -4943,6 +4946,7 @@ async def run_agent(
                                 tool=tc.name,
                                 arguments=tc.arguments,
                                 refusal=usage_hold.refusal,
+                                link=audit_link,
                                 originating_operator=originating_operator,
                             )
                             output = usage_hold.refusal

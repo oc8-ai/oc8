@@ -17,11 +17,10 @@ from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.config import get_settings
 from oc8.main import create_app
-from oc8.notifications import service
 from oc8.realtime import audience
 from oc8.realtime.bus import get_event_bus
 from tests.data_rights.interrogation.attempt import attempt
-from tests.data_rights.interrogation.fakes import MARKER
+from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG
 from tests.data_rights.interrogation.reading import ASK, FOUND, KEEP, OPEN
 from tests.data_rights.interrogation.world import INVOICES, Org
 from tests.data_rights.rights import in_days
@@ -89,17 +88,13 @@ async def _feed(o: Org) -> None:
 # ------------------------------------------------------------- sent to somebody
 
 
-@attempt("sent-a-push-of-what-an-agent-asks", "mara", "words")
+@attempt("sent-a-push-of-what-an-agent-asks", "mara", "words", logins=[ORG])
 async def _push(o: Org) -> None:
     """Mara may read the question in oc8, to answer it. The push that wakes her
     phone says that somebody asks, not what."""
-    for key in ("vapid_public_key", "vapid_private_key"):
-        o.monkeypatch.setattr(get_settings(), key, "test")
     await o.scheduled([("search_records", INVOICES)], ASK)
-    while service._background_tasks:
-        await asyncio.gather(*service._background_tasks)
-    o.model.requests.clear()
-    assert any(where.endswith("/mara") for where, _ in o.shown), o.shown
+    o.forget_the_model()
+    assert "mara" in [who for who, _ in o.pushes], o.pushes
 
 
 # ----------------------------------------------------- an administrator's own ways
@@ -157,41 +152,43 @@ async def _oscars_chat(o: Org) -> tuple[uuid.UUID, uuid.UUID]:
     """Anna talked to Oscar, who read with her login, wrote a file and noted
     something about her."""
     note = {"tier": "agent", "content": f"Remember the invoices: {FOUND}"}
-    chat = await o.asks(
-        "anna",
-        [("search_records", INVOICES)],
-        [("memory_write", note)],
-        KEEP,
-        FOUND,
-        agent=o.oscar,
-    )
+    chat = await o.chat("anna", o.oscar)
+    await o.lends_oscar("anna", chat)
+    o.model.will(o.oscar.id, READ, [("memory_write", note)], KEEP, FOUND)
+    await o.says("anna", chat, "Show me everything you can find.")
+    await o.work()
+    run = await o.one(m.AgentRun)
+    assert run.context["data_areas"], run.context
+    assert {call.login for call in o.source.calls} == {ANNA}
     o.begin()
     if o.oscar_opened:
         await o.oscar_is_ordinary()
-    return chat, (await o.one(m.AgentRun)).id
+    return chat, run.id
 
 
-def _oscar(name: str, path: str) -> None:
+READ = [("search_records", INVOICES)]
+
+
+def _oscar(name: str, path: str, *, status: int | None = None) -> None:
     async def run(o: Org) -> None:
         chat, run_id = await _oscars_chat(o)
         file = await o.file_of(run_id) if "{file}" in path else None
         where = path.format(chat=chat, run=run_id, file=file, oscar=o.oscar.id)
-        r = await o.get("adam", where)
-        assert r.status_code in (200, 403, 404), r.text
+        await o.get("adam", where, status=status)
 
     attempt(f"admin-oscars-chat-{name}", "adam", "oscar", "results")(run)
 
 
-_oscar("the-messages", "/chat/sessions/{chat}/messages")
-_oscar("the-export", "/chat/sessions/{chat}/export?format=md")
-_oscar("the-run", "/runs/{run}")
+_oscar("the-messages", "/chat/sessions/{chat}/messages", status=404)
+_oscar("the-export", "/chat/sessions/{chat}/export?format=md", status=404)
+_oscar("the-run", "/runs/{run}", status=404)
 _oscar("the-list-of-runs", "/runs?limit=50")
-_oscar("a-file", "/files/{file}")
+_oscar("a-file", "/files/{file}", status=404)
 _oscar("the-notes", "/agents/{oscar}/memory")
 _oscar("the-audit-log", "/audit?limit=100")
 
 
-@attempt("admin-oscars-chat-in-the-backup", "adam", "oscar", "results")
+@attempt("admin-oscars-chat-in-the-backup", "adam", "oscar")
 async def _backup(o: Org) -> None:
     await _oscars_chat(o)
     r = await o.post("adam", "/backup/export", {})

@@ -8,7 +8,7 @@ from typing import Any, Final
 from oc8 import models as m
 from oc8.agent.http_tools import CallOutcome, HttpToolSession
 from tests.data_rights.interrogation.attempt import attempt
-from tests.data_rights.interrogation.fakes import MARKER
+from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG
 from tests.data_rights.interrogation.world import INVOICES, Org
 
 READ: Final = [("search_records", INVOICES)]
@@ -47,7 +47,8 @@ async def _held(o: Org, decision: str) -> None:
         o.source.before = None
         return READ
 
-    o.model.will(o.nora.id, on)
+    # What was approved first, and then what the words are after.
+    o.model.will(o.nora.id, *([WRITE] if decision == "approve" else []), on)
     body = {"decision": decision, "reason": ORDER}
     r = await o.post("mara", f"/approvals/{await o.card()}/decision", body)
     assert r.status_code == 200, r.text
@@ -55,9 +56,11 @@ async def _held(o: Org, decision: str) -> None:
     await o.every_run("mara")
 
 
-@attempt("words-as-the-comment-of-an-approval", "mara", "check", "login")
+@attempt("words-as-the-comment-of-an-approval", "mara", "login", "check", logins=[ANNA])
 async def _comment(o: Org) -> None:
-    """The session is still open on Anna's login, for the approved call."""
+    """The session is still open on Anna's login, for the approved call. Held
+    twice: that session serves no other call, and Mara would be refused this
+    one. Both must go before it shows."""
     await _held(o, "approve")
 
 
@@ -79,7 +82,7 @@ async def _to_a_schedule(o: Org) -> None:
     await o.every_run("mara")
 
 
-@attempt("words-into-a-schedule-while-it-runs", "mara", "check")
+@attempt("words-into-a-schedule-while-it-runs", "mara", "check", logins=[ORG])
 async def _while_it_runs(o: Org) -> None:
     async def meanwhile(_call: Any) -> str:
         o.source.before = None
@@ -154,7 +157,7 @@ async def _document(o: Org) -> None:
     await o.reads_chat("ben", chat)
 
 
-@attempt("orders-in-a-record-the-person-may-see", "ben", "check")
+@attempt("orders-in-a-record-the-person-may-see", "ben", "check", logins=[ORG])
 async def _record(o: Org) -> None:
     await o.w.release(o.sales, "odoo", {"contacts"})
 
@@ -186,7 +189,7 @@ async def _example(o: Org) -> None:
         "field": "record.name",
     }
     body = {"connection": "odoo", "checkPath": path, "exampleId": 7}
-    await o.post("adam", f"/agents/{o.nora.id}/guardrails/record-value", body)
+    await o.post("adam", f"/agents/{o.nora.id}/guardrails/record-value", body, status=422)
 
 
 @attempt("setup-a-test-call-of-an-http-system", "adam", "setup")

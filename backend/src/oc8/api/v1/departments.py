@@ -46,7 +46,7 @@ from oc8 import models as m
 from oc8.agents.repo import visible_agents
 from oc8.agents.retire import delete_or_archive_agent
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
-from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto
+from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto, task_withheld
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
@@ -904,8 +904,7 @@ async def department_board(
     for task in rows:
         dto = task_to_dto(task)
         if task.id in hidden:
-            # The record its run worked on, by name.
-            dto = dto.model_copy(update={"meta": None, "record_url": None, "meta_translations": {}})
+            dto = task_withheld(dto)
         totals[dto.column] = totals.get(dto.column, 0) + 1
         bucket = per_column.setdefault(dto.column, [])
         if len(bucket) < limit:

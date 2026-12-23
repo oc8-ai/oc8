@@ -80,7 +80,15 @@ class Messenger:
             )
 
     async def writes(self, o: Org, text: str) -> None:
-        raw = json.dumps(self._update(text)).encode()
+        await self._receives(o, self._update(text))
+
+    async def presses(self, o: Org, button: str) -> None:
+        """The button of a card, by what the messenger was given for it."""
+        assert button in "".join(self.sent), f"no such button: {self.sent}"
+        await self._receives(o, self._pressed(button))
+
+    async def _receives(self, o: Org, update: dict[str, Any]) -> None:
+        raw = json.dumps(update).encode()
         signed = "sha256=" + hmac.new(SECRET.encode(), raw, hashlib.sha256).hexdigest()
         r = await o.client.post(
             f"/api/v1/channels/{self.name}/webhook/{o.tenant}",
@@ -103,6 +111,17 @@ class Messenger:
             value = {"metadata": {"phone_number_id": "42"}, "messages": [message]}
             return {"entry": [{"changes": [{"value": value}]}]}
         return {**ACTIVITY, "text": text}
+
+    def _pressed(self, button: str) -> dict[str, Any]:
+        if self.name == "telegram":
+            who = {"id": int(self.account)}
+            return {"update_id": 2, "callback_query": {"id": "1", "from": who, "data": button}}
+        if self.name == "whatsapp":
+            reply = {"type": "button_reply", "button_reply": {"id": button}}
+            message = {"from": self.account, "id": "wamid.2", "interactive": reply}
+            value = {"metadata": {"phone_number_id": "42"}, "messages": [message]}
+            return {"entry": [{"changes": [{"value": value}]}]}
+        return {**ACTIVITY, "value": {"payload": button}}
 
 
 def _shipped(capa: str) -> Any:

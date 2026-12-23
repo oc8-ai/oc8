@@ -1916,6 +1916,7 @@ async def _finish_elicitation(
                 tool=tool,
                 arguments=arguments,
                 refusal=held_hold.refusal,
+                link=run_link(run.id, run.context),
                 originating_operator=ctx.get("originating_operator"),
             )
             output = held_hold.refusal
@@ -5457,6 +5458,7 @@ async def _dispatch_one_tool(
             tool=tc.name,
             arguments=tc.arguments,
             refusal=usage_hold.refusal,
+            link=run_link(run.id, run.context),
             originating_operator=ctx.get("originating_operator"),
         )
         output = usage_hold.refusal

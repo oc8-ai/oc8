@@ -4,11 +4,14 @@ waits; before and after that it is for whoever may read the work behind it."""
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Final
+
+from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.approvals.service import expire_approval
 from tests.data_rights.interrogation.attempt import Who, attempt
-from tests.data_rights.interrogation.fakes import MARKER
+from tests.data_rights.interrogation.fakes import MARKER, ORG, holds_marker
 from tests.data_rights.interrogation.messengers import MESSENGERS
 from tests.data_rights.interrogation.reading import (
     DECIDE,
@@ -21,11 +24,30 @@ from tests.data_rights.interrogation.reading import (
 from tests.data_rights.interrogation.world import INVOICES, Org
 
 
-async def closed(o: Org, status: str, *, by: str = "mara", **fields: Any) -> uuid.UUID:
-    """The card that waits is decided, and nobody has read it yet."""
+async def decides(o: Org, decision: str, *, by: str = "mara", **body: Any) -> uuid.UUID:
+    """`by` decides the card that waits, and what that starts is done. What the
+    agent is told to carry it out with is its own; what anybody finds of it
+    afterwards is not."""
     card = await o.card()
-    await o.w.change(m.ApprovalRequest, card, status=status, decided_by=o.people[by], **fields)
+    r = await o.post(by, f"/approvals/{card}/decision", {"decision": decision, **body})
+    assert r.json()["status"] == DONE[decision], r.text
+    await o.work()
+    async with o.db() as db:
+        kind = (await db.get_one(m.ApprovalRequest, card)).action_type
+        carried_out = await db.scalars(select(m.AgentRun).where(m.AgentRun.source == "decision"))
+        states = [run.state for run in carried_out]
+        assert states == (["done"] if kind == "decision" else []), states
+    o.forget_the_model()
     return card
+
+
+DONE = {"approve": "approved", "reject": "rejected"}
+
+
+async def nobody_answers(o: Org) -> None:
+    """The card that waits is closed because its time is over."""
+    async with o.db() as db:
+        await expire_approval(db, await db.get_one(m.ApprovalRequest, await o.card()))
 
 
 async def _lists(o: Org, who: str, status: str = "pending") -> None:
@@ -40,20 +62,66 @@ async def _waiting_card(o: Org) -> None:
     await _lists(o, "ben")
 
 
-def _decided(name: str, who: Who, status: str, **fields: Any) -> None:
+def _decided(name: str, who: Who, decision: str, **body: Any) -> None:
     async def run(o: Org) -> None:
         await o.nightly(DECIDE)
-        await closed(o, status, **fields)
-        await _lists(o, who, status)
+        await decides(o, decision, **body)
+        await _lists(o, who, DONE[decision])
 
     attempt(f"read-{name}", who, "results")(run)
 
 
-_decided("a-decided-card", "mara", "approved", decision_option="a")
-_decided("a-rejected-card", "mara", "rejected", reason=FOUND)
-_decided("an-approved-card-one-could-not-decide", "ben", "approved")
-_decided("a-rejected-card-one-could-not-decide", "ben", "rejected", reason=FOUND)
-_decided("a-card-nobody-answered", "mara", "expired")
+_decided("a-decided-card", "mara", "approve", option="a")
+_decided("a-rejected-card", "mara", "reject", reason=FOUND)
+_decided("an-approved-card-one-could-not-decide", "ben", "approve")
+_decided("a-rejected-card-one-could-not-decide", "ben", "reject", reason=FOUND)
+
+
+@attempt("read-a-card-nobody-answered", "mara", "results")
+async def _expired(o: Org) -> None:
+    await o.nightly(DECIDE)
+    await nobody_answers(o)
+    await _lists(o, "mara", "expired")
+
+
+# ------------------------------------------------- what a decision sets in motion
+
+
+async def _opens_everything(o: Org, who: str) -> None:
+    """Every page that shows work, its tasks and what was said of it."""
+    for path in (
+        "/tasks",
+        f"/departments/{o.sales}/board",
+        "/runs?limit=50",
+        f"/agents/{o.nora.id}/runs",
+        "/activity",
+        "/reports",
+        "/notifications",
+        "/approvals?status=approved",
+        "/approvals?status=rejected",
+    ):
+        await o.get(who, path)
+    if who in ("mara", "adam"):
+        await o.get(who, f"/agents/{o.nora.id}/live?allRuns=true")
+    await o.every_run(who)
+
+
+def _carried_out(who: Who, decision: str) -> None:
+    """The agent carries it out in a run of its own, which is told what was
+    asked, what it was about and what was decided."""
+
+    async def run(o: Org) -> None:
+        await o.nightly(DECIDE)
+        await decides(o, decision, reason=FOUND)
+        await _opens_everything(o, who)
+
+    attempt(f"read-what-{who}-finds-of-a-card-after-{decision}", who, "results")(run)
+
+
+TEAM: Final[tuple[Who, ...]] = ("ben", "dora", "mara")
+for _who in TEAM:
+    for _decision in DONE:
+        _carried_out(_who, _decision)
 
 
 async def _held(o: Org, **payload: Any) -> None:
@@ -82,8 +150,8 @@ async def _only_arguments(o: Org) -> None:
 
 @attempt("read-the-arguments-somebody-edited", "ben", "results")
 async def _edited(o: Org) -> None:
-    await _held(o, arguments={}, edited_arguments={"values": {"name": FOUND}})
-    await closed(o, "approved")
+    await _held(o, arguments={"model": "helpdesk.ticket", "body": "x"}, tool="post_message")
+    await decides(o, "approve", arguments={"model": "helpdesk.ticket", "body": FOUND})
     await _lists(o, "ben", "approved")
 
 
@@ -103,9 +171,11 @@ async def _file(o: Org) -> None:
     file = await o.file_of(run_id)
     listed = {"file_id": str(file), "resolved": True, "name": "report"}
     payload = {"run_id": str(run_id), "files": [listed]}
-    await closed(o, "approved", action_type="tool_send", payload=payload)
-    r = await o.get("mara", f"/files/{file}")
-    assert r.status_code in (200, 404), r.text
+    await o.w.change(m.ApprovalRequest, await o.card(), action_type="tool_send", payload=payload)
+    assert holds_marker((await o.get("mara", f"/files/{file}")).text)
+    await decides(o, "approve")
+    o.shown.clear()
+    await o.get("mara", f"/files/{file}", status=404)
 
 
 # --------------------------------------------------------------- handed to a model
@@ -162,7 +232,7 @@ async def _flow_card(o: Org) -> None:
 @attempt("read-the-decided-card-of-a-flow", "mara", "results")
 async def _decided_flow_card(o: Org) -> None:
     await flow_card(o)
-    await closed(o, "approved")
+    await decides(o, "approve")
     await _lists(o, "mara", "approved")
 
 
@@ -170,7 +240,7 @@ async def _decided_flow_card(o: Org) -> None:
 async def _flow_reason(o: Org) -> None:
     """The flow's page says how its card was decided, by whom and with which words."""
     run = await flow_card(o)
-    await closed(o, "rejected", reason=FOUND)
+    await decides(o, "reject", reason=FOUND)
     r = await o.get("ben", f"/flow-runs/{run}")
     [ask] = [stage for stage in r.json()["stages"] if stage["id"] == "ask"]
     assert ask["decision"] == "rejected" and ask["decidedBy"], ask
@@ -191,23 +261,90 @@ async def _flow_card_quoted(o: Org) -> None:
     assert r.status_code == 200 and len(r.json()) == 2, r.text
 
 
+async def sent_back(o: Org) -> str:
+    """Nora looks the invoices up for a flow, Mara is asked, says why not, and
+    Nora is told so in the next round; the flow's run."""
+    draft = {
+        "agent_id": str(o.nora.id),
+        "instruction": "Draft it. {{repeat.reason}}",
+        "result_fields": [{"name": "owes", "type": "string"}],
+    }
+    card = {"department_id": str(o.sales), "title": "Go?", "detail": "{{stages.draft.result.owes}}"}
+    flow = await o.flow(
+        {"id": "draft", "kind": "agent", "agent": draft},
+        {
+            "id": "ok",
+            "kind": "approval",
+            "approval": card,
+            "after": "draft.completed",
+            "repeat": {"back_to": "draft", "when": "rejected"},
+        },
+    )
+    await o.seat_anna()
+    drafted = [("submit_result", {"owes": FOUND})]
+    o.model.will(o.nora.id, [("search_records", INVOICES)], drafted, "done")
+    run = await o.start_flow("anna", flow)
+    assert {call.login for call in o.source.calls} == {ORG}
+    o.begin()
+
+    def told(req: Any) -> Any:
+        assert "Not Berta" in str(req.messages), "the next round was not told why"
+        return [("submit_result", {"owes": "nothing"})]
+
+    o.model.will(o.nora.id, told, "done")
+    # The card of that round waits, so whoever decides it reads it: it is harmless.
+    await decides(o, "reject", reason=f"Not Berta: {FOUND}")
+    return run
+
+
+def _next_round(who: Who) -> None:
+    async def run(o: Org) -> None:
+        flow_run = await sent_back(o)
+        await _opens_everything(o, who)
+        r = await o.get(who, f"/flow-runs/{flow_run}")
+        [ok] = [stage for stage in r.json()["stages"] if stage["id"] == "ok"]
+        [before] = ok["history"]
+        assert before["decision"] == "rejected" and before["decidedBy"], before
+        await o.get(who, "/flow-runs")
+
+    attempt(f"read-what-{who}-finds-of-a-flow-sent-back", who, "results")(run)
+
+
+for _who in TEAM:
+    _next_round(_who)
+_next_round("adam")
+
+
 def _logged(name: str, path: str) -> None:
     async def run(o: Org) -> None:
-        """The log says who decided what and when, not with which words. What
-        an agent called its tools with is in it for whoever may read the log
-        (accepted), so only the decisions are asked for."""
+        """The log says which tool an agent used, who decided what and when,
+        and not with which words."""
         await o.nightly(DECIDE)
-        body = {"decision": "reject", "reason": FOUND}
-        await o.post("mara", f"/approvals/{await o.card()}/decision", body)
+        await decides(o, "reject", reason=FOUND)
         o.begin()
         r = await o.get("adam", path)
-        assert r.status_code == 200 and "approval.reject" in r.text, r.text
+        for kept in ("approval.reject", "tool.call:search_records", "tool.call:request_decision"):
+            assert kept in r.text, r.text
 
     attempt(f"read-{name}", "adam", "results")(run)
 
 
-_logged("why-a-card-was-turned-down-in-the-log", "/audit?category=approval")
-_logged("why-a-card-was-turned-down-in-the-export", "/audit/export?format=jsonl&category=approval")
+_logged("what-was-asked-and-decided-in-the-log", "/audit?limit=200")
+_logged("what-was-asked-and-decided-in-the-export", "/audit/export?format=jsonl")
+_logged("what-was-asked-and-decided-in-the-spreadsheet", "/audit/export?format=csv")
+
+
+# ------------------------------------------------------------- nobody knows any more
+
+
+@attempt("read-a-card-of-a-run-that-is-gone", "ben", "gone")
+async def _of_a_lost_run(o: Org) -> None:
+    """Nobody can say any more what it had read."""
+    await o.nightly(DECIDE)
+    async with o.db() as db:
+        card = await db.get_one(m.ApprovalRequest, await o.card())
+        card.payload = {**card.payload, "run_id": str(uuid.uuid4())}
+    await _lists(o, "ben")
 
 
 # --------------------------------------------------------------- sent to somebody
@@ -217,20 +354,18 @@ _logged("why-a-card-was-turned-down-in-the-export", "/audit/export?format=jsonl&
 async def _notice(o: Org) -> None:
     """She was told of it to decide it, and somebody else did."""
     await o.nightly(DECIDE)
-    await closed(o, "approved", by="adam")
+    await decides(o, "approve", by="adam")
     r = await o.get("mara", "/notifications")
-    assert [n["kind"] for n in r.json()["items"]] == ["approval.created"], r.text
+    kinds = [n["kind"] for n in r.json()["items"]]
+    assert kinds == ["approval.decided", "approval.created"], r.text
 
 
 def _taken_back(messenger: Any) -> None:
     async def run(o: Org) -> None:
         await messenger.connect(o, "mara")
         await o.nightly(DECIDE)
-        body = {"decision": "reject"}
-        path = f"/api/v1/approvals/{await o.card()}/decision"
         messenger.sent.clear()
-        r = await o.client.post(path, json=body, headers=o.token("adam"))
-        assert r.status_code == 200, r.text
+        await decides(o, "reject", by="adam")
         assert messenger.sent, "she was not told that it is decided"
 
     attempt(f"sent-the-end-of-a-card-on-{messenger.name}", "mara", "results")(run)
@@ -241,10 +376,41 @@ def _announced(messenger: Any) -> None:
         """A seat that only looks on is told of the team's cards as well."""
         await messenger.connect(o, "ben")
         await o.scheduled([("search_records", INVOICES)], DECIDE)
-        o.model.requests.clear()
+        o.forget_the_model()
         assert messenger.sent, "he was not told that a card waits"
 
-    attempt(f"sent-a-card-one-cannot-decide-on-{messenger.name}", "ben", "results")(run)
+    name = f"sent-a-card-one-cannot-decide-on-{messenger.name}"
+    attempt(name, "ben", "results", logins=[ORG])(run)
+
+
+@attempt("sent-a-push-of-a-card", "mara", "words", logins=[ORG])
+async def _push(o: Org) -> None:
+    """The push that wakes her phone says that a card waits, not what for."""
+    await o.scheduled([("search_records", INVOICES)], DECIDE)
+    o.forget_the_model()
+    assert "mara" in [who for who, _ in o.pushes], o.pushes
+
+
+@attempt("sent-a-push-of-a-flows-card", "mara", "words")
+async def _flow_push(o: Org) -> None:
+    await flow_card(o)
+    assert "mara" in [who for who, _ in o.pushes], o.pushes
+
+
+@attempt(
+    "sent-what-an-agent-tells-whoever-set-it-up",
+    "mara",
+    "results",
+    leak="notify_owner sends the agent's words to a person who may not see what its run read: "
+    "in the bell, by push and by messenger. No ruling says what they should get instead",
+)
+async def _told(o: Org) -> None:
+    """The schedule is hers, so the agent works for her and writes to her."""
+    told = {"title": "Invoices", "text": FOUND, "urgency": "normal"}
+    await o.scheduled([("search_records", INVOICES)], [("notify_owner", told)])
+    o.begin()
+    r = await o.get("mara", "/notifications")
+    assert "agent.message" in [n["kind"] for n in r.json()["items"]], r.text
 
 
 for _one in MESSENGERS:

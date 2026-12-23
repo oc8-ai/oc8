@@ -104,6 +104,7 @@ from oc8.credentials.service import (
     resolve_credential_field,
 )
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.data_rights.results import tasks_hidden
 from oc8.data_rights.systems import (
     claim_capa_names,
     known_targets,
@@ -410,6 +411,7 @@ class InternalTaskDTO(CamelModel):
     id: str
     title: str
     status: str
+    content_hidden: bool = False
 
 
 @router.post(
@@ -2200,7 +2202,14 @@ async def internal_task(
     ).scalar_one_or_none()
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "task not found")
-    return InternalTaskDTO(id=str(task.id), title=task.title, status=task.state)
+    # A plugin is nobody a department releases data to.
+    hidden = bool(await tasks_hidden(db, m.Task.id == task.id, member_id=None))
+    return InternalTaskDTO(
+        id=str(task.id),
+        title="" if hidden else task.title,
+        status=task.state,
+        content_hidden=hidden,
+    )
 
 
 @router.post(

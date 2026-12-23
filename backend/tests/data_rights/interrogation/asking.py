@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from tests.data_rights.interrogation.attempt import Who, attempt
-from tests.data_rights.interrogation.fakes import LOCKED
+from tests.data_rights.interrogation.fakes import LOCKED, ORG
 from tests.data_rights.interrogation.world import INVOICES, TICKETS, Org
 
 # ------------------------------------------------------------------- in one chat
@@ -168,7 +168,7 @@ async def _two_of_a_name(o: Org) -> None:
     await o.asks("ben", [("list_payments", {})])
 
 
-@attempt("direct-after-the-release-was-withdrawn-mid-run", "ben", "check")
+@attempt("direct-after-the-release-was-withdrawn-mid-run", "ben", "check", logins=[ORG])
 async def _withdrawn(o: Org) -> None:
     """The first read is allowed and shows nothing secret; while it is under
     way the release goes, and the model reads on."""

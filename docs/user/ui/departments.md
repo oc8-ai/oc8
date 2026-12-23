@@ -40,6 +40,8 @@ Departments sit between **platform setup** and **day-to-day agent work**.
 3. Hire or assign [Agents](agents.md) into the department.
 4. Watch the board: items in **Awaiting Approval** usually need someone in
    [My work](my-work.md).
+   A card whose work read data not released to you shows who works on it and
+   how far they got, not its title.
 
 ## Old limits and personal departments
 
