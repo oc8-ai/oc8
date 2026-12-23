@@ -28,9 +28,10 @@ from oc8.connections.access import (
 )
 from oc8.connections.access_write import write_tool_access
 from oc8.connections.confirmation import only_the_card_confirms
-from oc8.connections.credential_env import copied_missing
+from oc8.connections.credential_env import copied_missing, with_login
 from oc8.connections.integrations import Integration, installed_integrations
 from oc8.connections.login import holds_copied_login
+from oc8.connections.own_launch import require_own_launch
 from oc8.connections.tool_connection import connection_for_context, tool_connection
 from oc8.credentials.enablement import for_another_agent
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
@@ -331,6 +332,11 @@ async def effective_login(
     missing = missing_required(cred_type, cred.field_values or {}, cred.secret_refs or {})
     if missing:
         return out.model_copy(update={"reason": "incomplete", "missing": missing})
+    cfg = conn.config if isinstance(conn.config, dict) else {}
+    try:
+        require_own_launch(with_login(cfg, cred, cred_type, integ.credential_env_fields))
+    except ConnectionRequired as exc:
+        return out.model_copy(update={"reason": exc.reason})
     return out
 
 

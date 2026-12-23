@@ -283,6 +283,15 @@ export function effectiveLoginText(
   if (login.reason === "incomplete") {
     return incompleteText(t, name, login.missing.map(label));
   }
+  if (login.reason === "update_required") {
+    return fill(
+      t(
+        "{name} needs the new version of this capa — update it under Capas",
+        "{name} braucht die neue Version dieser Capa – bitte unter Capas aktualisieren",
+      ),
+      { name },
+    );
+  }
   if (login.reason === "ambiguous") {
     return t(
       "Several logins are enabled — choose one for this agent",

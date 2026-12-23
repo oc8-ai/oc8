@@ -32,6 +32,12 @@ credential_type = "odoo_login"
 # ODOO_ACCESS and ODOO_MODELS are left out while the login has no value for
 # them; the bridge then uses the add-on. Runs read this table from the capa on
 # disk, so it holds for connections that already exist without an update.
+# One that still starts another bridge than `config` below cannot take the
+# direct way: that bridge would go through the add-on and ignore the areas, so
+# oc8 refuses such a login there until the capa is updated.
+[connections.credential_launch_values]
+access = ["direct"]
+
 [connections.credential_env_fields]
 ODOO_URL = "url"
 ODOO_DB = "database"

@@ -185,6 +185,9 @@ msgstr ""
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
 msgstr ""
 
+msgid "{name} needs the new version of this capa — update it under Capas"
+msgstr ""
+
 msgid "{rules} rules not carried over — they do not fit this department."
 msgstr ""
 
@@ -9096,6 +9099,9 @@ msgid "The chosen account must be connected again"
 msgstr ""
 
 msgid "The chosen login is incomplete. Complete it first."
+msgstr ""
+
+msgid "the chosen login needs the new version of this capa. Ask an admin to update it under Capas."
 msgstr ""
 
 msgid "The code expired before it was confirmed. Start again to get a new one."

@@ -1162,10 +1162,13 @@ connections themselves.
     with Docker Compose does both), then click **Update** on Odoo under Capas
     (1.14.0), in every organisation. A connection that still starts
     `mcp-server-odoo`, because nobody clicked **Update** since 0.83.0 or
-    because its launch was set by hand, does not know the switch: it goes on
-    through the add-on **and the areas have no effect there**. The query under
-    *Upgrading to 0.84.0* lists these connections. Move them before you switch
-    a login.
+    because its launch was set by hand, does not know the switch. Logins that
+    use the add-on keep working there. **A login set to "Directly" is refused**,
+    in runs and in the connection test, with a message that asks for the
+    update; it never goes through the add-on without its areas. The same holds
+    for a launch set by hand that is spelled differently, such as `python` by
+    its full path. The query under *Upgrading to 0.84.0* lists the connections
+    that start `mcp-server-odoo` and says how to move them.
   - **How to switch:** open the Odoo login under Connections, set **Access to
     Odoo** to **Directly**, choose the **Areas** and check the connection. The
     password is not asked for again. It holds from the next call on. To switch

@@ -137,7 +137,8 @@ export interface ConnectionRequiredInfo {
     | "personal_account_withheld"
     | "not_configured"
     | "ambiguous"
-    | "incomplete";
+    | "incomplete"
+    | "update_required";
   /** `incomplete`: the required field keys the login leaves empty. */
   missing?: string[];
 }
@@ -148,7 +149,7 @@ export interface ToolNoticeInfo {
   tool: string;
   integration: string;
   label: string;
-  reason: "incomplete" | "ambiguous";
+  reason: "incomplete" | "ambiguous" | "update_required";
   missing: string[];
 }
 

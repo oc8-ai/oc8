@@ -797,6 +797,12 @@ class ToolPackConnection(BaseModel):
     # env var name -> the credential_type's own field key, mirroring
     # PluginSetupSpec.mcp.secret_env_fields' existing convention exactly.
     credential_env_fields: dict[str, str] = {}
+    #: Login field key -> the values only this connection's own launch (the
+    #: `command` and `args` in `config`) understands. A row that starts
+    #: anything else -- what an earlier version shipped, or a launch set by
+    #: hand -- is refused with such a login until the capa is updated, instead
+    #: of running a server that ignores the value (connections/own_launch.py).
+    credential_launch_values: dict[str, list[str]] = {}
     #: How many calls one session of this connection's server may run at
     #: once. MCP matches answers to requests by id and the SDK's server runs
     #: each request in a task of its own, so a server that shares no unsafe
@@ -872,6 +878,36 @@ class ToolPackConnection(BaseModel):
             raise ValueError(
                 f"connection '{self.key}' declares {BULK_TOOLS} or {LINKED_DELETES} for "
                 f"tool(s) it does not serve: {', '.join(unknown)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _launch_values_can_be_checked(self) -> ToolPackConnection:
+        """A field nobody maps, or a connection without a launch, would turn
+        the refusal off without a word."""
+        if not self.credential_launch_values:
+            return self
+        unknown = sorted(
+            set(self.credential_launch_values) - set(self.credential_env_fields.values())
+        )
+        if unknown:
+            raise ValueError(
+                f"connection '{self.key}' credential_launch_values names field(s) that "
+                f"credential_env_fields does not map: {', '.join(unknown)}"
+            )
+        if not all(values and all(values) for values in self.credential_launch_values.values()):
+            raise ValueError(
+                f"connection '{self.key}' credential_launch_values needs at least one "
+                "value, none of them empty, for each field"
+            )
+        if (
+            self.transport != "stdio"
+            or not isinstance(self.config.get("command"), str)
+            or not isinstance(self.config.get("args"), list)
+        ):
+            raise ValueError(
+                f"connection '{self.key}' credential_launch_values needs a stdio connection "
+                "with command and args in config"
             )
         return self
 

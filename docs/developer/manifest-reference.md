@@ -396,6 +396,30 @@ preselect = '{"contacts":"read"}'
 - `label` and `help` of levels and entries, and every `option_labels` text, are
   looked up in the capa's `i18n/<locale>.po`.
 
+### A login only the capa's newest server understands: `credential_launch_values`
+
+`credential_env_fields` of a `tool_pack.toml` connection is read from the capa
+on disk, so a new login field reaches every connection at once. The server a
+connection starts changes only when the capa is updated, and never where the
+launch was set by hand. If an older server would ignore the new value, say so:
+
+```toml
+[connections.credential_env_fields]
+EXAMPLE_ACCESS = "access"
+
+[connections.credential_launch_values]
+access = ["direct"]
+```
+
+- A connection whose `command` or `args` differ from the declared `config` is
+  refused with a login that has one of these values: in runs, tool listings,
+  lookups and the connection test. The message asks for the update of the capa.
+  Logins with other values keep working there.
+- The comparison is exact. The same command by its full path counts as another
+  launch.
+- Each field must be mapped in `credential_env_fields`, and the connection must
+  be `stdio` with `command` and `args` in `config`.
+
 ## Next
 
 - [Guardrails & Permissions](guardrails-and-permissions.md) for `guardrails/*.toml`.

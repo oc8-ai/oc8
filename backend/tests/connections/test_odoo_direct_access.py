@@ -10,17 +10,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent import mcp_pool
+from oc8.agent import engine, mcp_pool
+from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
 from oc8.capas.manifest import parse_manifest
-from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
+from oc8.connections.access import ConnectionRequired
+from oc8.connections.runtime_env import McpLaunchEnv, listing_notice, pool_launch, run_mcp_env
 from oc8.credentials.enablement import set_departments
 from oc8.credentials.service import create_credential, update_credential
+from oc8.guardrails import setup_read
 from tests.agents.test_mcp_pool import _FakeSession
 from tests.conftest import AppSessionFactory
-from tests.connections.helpers import enable_plugin_row
+from tests.connections.helpers import api, enable_plugin_row, headers
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,14 +65,20 @@ def _shipped_config() -> dict[str, Any]:
 
 
 async def _tool(
-    app_session: AppSessionFactory, tenant: uuid.UUID, *, env: dict[str, str] | None = None
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    *,
+    env: dict[str, str] | None = None,
+    launch: dict[str, Any] | None = None,
+    name: str = "odoo",
 ) -> uuid.UUID:
-    """The tool's one row. `env`: what an earlier setup may have left on it."""
-    config = _shipped_config()
+    """The tool's one row. `env`: what an earlier setup may have left on it.
+    `launch`: what it starts instead of the capa's own."""
+    config = {**_shipped_config(), **(launch or {})}
     config["env"] = {**config["env"], **(env or {})}
     async with app_session(tenant) as db:
         row = m.McpConnection(
-            tenant_id=tenant, name="odoo", server_url="", transport="stdio", config=config
+            tenant_id=tenant, name=name, server_url="", transport="stdio", config=config
         )
         db.add(row)
         await db.flush()
@@ -241,3 +251,159 @@ async def test_two_departments_use_one_tool_each_its_own_way(
     assert ways == ["", "direct", "", "direct"]
     # Neither takes the other's session, nor closes it.
     assert (_FakeSession.opened, _FakeSession.closed) == (2, 0)
+
+
+#: What the capa shipped before its own bridge: it knows no switch.
+OLD_LAUNCH = {"command": "uv", "args": ["tool", "run", "mcp-server-odoo==0.9.0"]}
+
+
+async def test_an_old_launch_refuses_a_direct_login(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch=OLD_LAUNCH)
+    login = await _new_login(app_session, tenant, access="direct", models=AREAS)
+    run = await _department_run(app_session, tenant, login)
+    async with app_session(tenant) as db:
+        conn, run_row = await db.get(m.McpConnection, row), await db.get(m.AgentRun, run)
+        assert conn is not None and run_row is not None
+        with pytest.raises(ConnectionRequired) as refused:
+            await run_mcp_env(db, run=run_row, conn=conn, tool="search_records")
+        assert refused.value.reason == "update_required"
+        assert "update" in str(refused.value).lower()
+        assert run_row.context["connection_required"]["reason"] == "update_required"
+
+    # Once the row starts what the capa declares, the same login works.
+    async with app_session(tenant) as db:
+        conn = await db.get(m.McpConnection, row)
+        assert conn is not None
+        conn.config = _shipped_config()
+    launch, _ = await _launch(app_session, tenant, row, run)
+    assert launch.env["ODOO_ACCESS"] == "direct"
+
+
+async def test_an_old_launch_keeps_serving_logins_through_the_add_on(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch=OLD_LAUNCH, env={"ODOO_ACCESS": "direct"})
+    before = await _login_from_before(app_session, tenant)
+    chosen = await _new_login(app_session, tenant, "Module", access="module", models=AREAS)
+    for login, name in ((before, "Service"), (chosen, "Sales")):
+        run = await _department_run(app_session, tenant, login, name)
+        launch, pooled = await _launch(app_session, tenant, row, run)
+        assert launch.env["ODOO_API_KEY"] == "pw" and pooled["command"] == "uv"
+
+
+async def test_a_listing_says_why_it_leaves_the_tool_out(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch=OLD_LAUNCH)
+    login = await _new_login(app_session, tenant, access="direct", models=AREAS)
+    run = await _department_run(app_session, tenant, login)
+    async with app_session(tenant) as db:
+        conn, run_row = await db.get(m.McpConnection, row), await db.get(m.AgentRun, run)
+        assert conn is not None and run_row is not None
+        with pytest.raises(ConnectionRequired):
+            await run_mcp_env(db, run=run_row, conn=conn, listing=True)
+        assert "connection_required" not in run_row.context
+        assert [n["reason"] for n in run_row.context["tool_notices"]] == ["update_required"]
+        run_row.context = {}
+        notice = await listing_notice(db, run=run_row, conn=conn)
+        assert notice is not None and notice.reason == "update_required"
+
+
+async def test_no_other_way_of_starting_the_server_gets_past_it(
+    app_session: AppSessionFactory,
+) -> None:
+    """The record lookup, an engine session with a run, and every start
+    without one: the row's own values, wherever they came from."""
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch=OLD_LAUNCH)
+    held = await _tool(
+        app_session, tenant, launch=OLD_LAUNCH, env={"ODOO_ACCESS": "direct"}, name="odoo_old"
+    )
+    login = await _new_login(app_session, tenant, access="direct", models=AREAS)
+    run = await _department_run(app_session, tenant, login)
+    async with app_session(tenant) as db:
+        conn, run_row = await db.get(m.McpConnection, row), await db.get(m.AgentRun, run)
+        old = await db.get(m.McpConnection, held)
+        assert conn is not None and run_row is not None and old is not None
+        agent = await db.get(m.Agent, run_row.agent_id)
+        assert agent is not None
+        starts = [
+            setup_read._pool_launch(db, agent, conn),
+            engine._open_mcp_session(db, tenant_id=tenant, mcp_conn=conn, run=run_row),
+            engine._open_mcp_session(db, tenant_id=tenant, mcp_conn=old),
+            resolve_mcp_env(db, tenant_id=tenant, cfg=old.config, connection_name=old.name),
+        ]
+        for start in starts:
+            with pytest.raises(ConnectionRequired) as refused:
+                await start
+            assert refused.value.reason == "update_required"
+    assert _FakeSession.opened == 0
+
+
+async def test_the_connection_test_refuses_it_before_it_asks_the_system(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch=OLD_LAUNCH)
+    login = await _new_login(app_session, tenant, access="direct", models=AREAS)
+
+    async def never(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("nothing may be asked or started")
+
+    monkeypatch.setattr("oc8.api.v1.mcp._login_check_failure", never)
+    monkeypatch.setattr("oc8.api.v1.mcp.open_tool_session", never)
+    async with api() as client:
+        answer = await client.post(
+            f"/api/v1/mcp/connections/{row}/test?credentialId={login}",
+            headers=headers(tenant, "op", "org_admin"),
+        )
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["connected"] is False and body["health"]["status"] == "error"
+    assert "update" in body["health"]["error"].lower()
+    assert "connection_required" not in body["health"]["error"]
+
+
+async def test_the_agents_page_says_the_update_is_missing(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch=OLD_LAUNCH)
+    login = await _new_login(app_session, tenant, access="direct", models=AREAS)
+    run = await _department_run(app_session, tenant, login)
+    found = find_plugin("odoo_mcp", [str(CAPAS)])
+    assert found is not None and found.manifest is not None
+    async with app_session(tenant) as db:
+        run_row = await db.get(m.AgentRun, run)
+        capa = await db.scalar(select(m.Capa).where(m.Capa.name == "odoo_mcp"))
+        assert run_row is not None and capa is not None
+        agent_id = run_row.agent_id
+        version = m.CapaVersion(
+            tenant_id=tenant,
+            capa_id=capa.id,
+            semver="1.0.0",
+            manifest=dict(found.manifest),
+            artifact_hash=b"",
+            permissions=[],
+            capabilities=[],
+            entry_points={},
+        )
+        db.add(version)
+        await db.flush()
+        capa.current_version_id = version.id
+
+    async def shown() -> Any:
+        async with api() as client:
+            answer = await client.get(
+                f"/api/v1/agents/{agent_id}/tool-access/odoo/effective",
+                headers=headers(tenant, "root@acme.test", "org_admin"),
+            )
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["credentialId"] == str(login)
+        return answer.json()["reason"]
+
+    assert await shown() == "update_required"
+    async with app_session(tenant) as db:
+        conn = await db.get(m.McpConnection, row)
+        assert conn is not None
+        conn.config = _shipped_config()
+    assert await shown() is None

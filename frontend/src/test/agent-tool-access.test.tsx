@@ -404,6 +404,23 @@ describe("AgentToolAccessPanel", () => {
     );
   });
 
+  it("says that the capa must be updated for the login", async () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    effective.mockImplementation(() => ({
+      data: {
+        credentialId: "c1",
+        credentialName: "Vertrieb",
+        source: "department",
+        reason: "update_required",
+        missing: [],
+      },
+    }));
+    renderPanel(true, ["odoo"]);
+    expect(await screen.findByTestId("effective-login-odoo")).toHaveTextContent(
+      "Vertrieb braucht die neue Version dieser Capa – bitte unter Capas aktualisieren",
+    );
+  });
+
   it("says in English which login is chosen and when none is set up", async () => {
     window.localStorage.setItem("oc8-lang", "en");
     effective.mockImplementation((_agent: string, toolKey: string) => ({
