@@ -4,49 +4,33 @@ The module offers two things: REST answers under `/mcp/` (who am I, which
 models are enabled, what may be done with one) and Odoo's `execute_kw` over
 XML-RPC under `/mcp/xmlrpc/`. It checks its own allow-list on both.
 
-What this layer promises to the tools above it:
-
-* A write is sent once. If no clear answer comes back it raises
-  `WriteOutcomeUnknown`; every other error means nothing was written.
-* A read is sent a second time only when the connection it reused turned out
-  to be dead, and then on a new connection.
-* At most `MAX_REQUESTS` requests run at once, each on a connection of its
-  own; more of them wait. httpx itself repeats nothing here: its transport
-  has no connect retries, redirects are off, and its pool picks another
-  connection only before a byte was sent.
-* No address, database, login or key in an error or a log line.
+How a request travels, and what a lost answer means, is `transport`'s part.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import datetime as dt
 import json
-import logging
 import re
 import time
 import xmlrpc.client
-import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
-from http.cookiejar import CookieJar, DefaultCookiePolicy
-from typing import Any, Literal, Protocol, TypeGuard, get_args
+from dataclasses import dataclass
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
-import httpx
 from defusedxml.xmlrpc import DefusedExpatParser
 
+from mcp_bridge.backend import OPERATIONS, Operation
 from mcp_bridge.config import BridgeConfig
 from mcp_bridge.errors import (
     OdooAccessDenied,
-    OdooAnswerTooLarge,
     OdooError,
     OdooLoginRefused,
     OdooMethodDenied,
     OdooMethodMissing,
-    OdooNotStarted,
     OdooRateLimited,
     OdooRefused,
     OdooUnreachable,
@@ -54,19 +38,8 @@ from mcp_bridge.errors import (
     readable,
     stated_reason,
 )
+from mcp_bridge.transport import Answer, Transport, Unusable, json_of
 
-Operation = Literal["read", "write", "create", "unlink"]
-OPERATIONS: tuple[Operation, ...] = get_args(Operation)
-
-MAX_REQUESTS = 8
-#: Firewalls and proxies drop idle connections silently. A write on such a
-#: connection would end in "outcome unknown" although it never arrived.
-MAX_IDLE_SECONDS = 30.0
-CONNECT_SECONDS = 10.0
-#: For one request, a repeated read included. Below the 180 s after which the
-#: core gives up on a tool call, so the agent gets our answer and not a timeout.
-REQUEST_SECONDS = 120.0
-MAX_ANSWER_BYTES = 16 * 1024 * 1024
 ACCESS_SECONDS = 300.0
 #: Odoo locks a login after a few wrong attempts, so a refused one is not
 #: tried again right away.
@@ -103,104 +76,12 @@ _REDIRECTED = (
     "Odoo redirects to another address, which is not followed. Enter the address Odoo "
     "really runs at in the Odoo login in oc8."
 )
-_TOO_LARGE = (
-    f"The answer from Odoo is larger than {MAX_ANSWER_BYTES // (1024 * 1024)} MiB. "
-    "Ask for fewer records or fewer fields."
-)
-
-logger = logging.getLogger(__name__)
-_now = time.monotonic
-
-
-class Backend(Protocol):
-    """One way to reach Odoo. The tools know nothing else about it.
-
-    `call` returns what the method returned, as Python values: Odoo's `false`
-    stays `False`. With `start_by`, a time of `time.monotonic`, it raises
-    `OdooNotStarted` instead of sending the request any later. It leaves the
-    allow-list to the other side; tools ask `check_access` first, which
-    returns when the operation is allowed and raises in every other case, also
-    when it could not find out. `operations` answers the same question for all
-    four at once, without raising for a "no". `user_id` is the login's own
-    record in `res.users`. `record_url` is where a person opens a record,
-    `download_url` where they get a file: `path` is the id of an attachment or
-    `model/id/field`.
-    `check_sendable` raises for values `call` would refuse to send, so a
-    series of writes can be checked beforehand.
-    """
-
-    async def call(
-        self,
-        model: str,
-        method: str,
-        args: list[Any],
-        kwargs: dict[str, Any],
-        *,
-        write: bool,
-        start_by: float | None = None,
-    ) -> Any: ...
-
-    async def check_access(self, model: str, operation: Operation) -> None: ...
-
-    async def operations(self, model: str) -> dict[Operation, bool]: ...
-
-    async def models(self) -> list[dict[str, Any]]: ...
-
-    async def user_id(self) -> int: ...
-
-    def record_url(self, model: str, record_id: int) -> str: ...
-
-    def download_url(self, path: str) -> str: ...
-
-    async def check_sendable(self, values: Any) -> None: ...
-
-    async def aclose(self) -> None: ...
-
-
-# httpx logs every request's URL, httpcore every connection's host. Those
-# lines are dropped while this client sends; a filter does not reach child
-# loggers, hence the list.
-_SENDING: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "oc8_odoo_bridge_sending", default=False
-)
-
-
-class _DropWhileSending(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        return not _SENDING.get()
-
-
-for _name in (
-    "httpx",
-    "httpcore.connection",
-    "httpcore.http11",
-    "httpcore.http2",
-    "httpcore.proxy",
-    "httpcore.socks",
-):
-    logging.getLogger(_name).addFilter(_DropWhileSending())
-
-
-class _Unusable(Exception):
-    """An answer arrived but cannot be used. Carries our own wording only."""
-
-
-class _TooLarge(_Unusable):
-    """Not Odoo's fault: the caller asked for too much."""
-
 
 #: What Odoo's AI was given to read: a source can take its text from a file, a
 #: document or an article, and its pieces do not say from which.
 _AI_TEXTS = frozenset({"ai.agent.source", "ai.embedding"})
 
-
-@dataclass(frozen=True, slots=True)
-class _Answer:
-    status: int
-    body: bytes = field(repr=False)
-    location: str = field(repr=False)
-    retry_after: str
-    cookies: dict[str, str] = field(repr=False)
+_now = time.monotonic
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -225,57 +106,18 @@ class _Shared:
     waiting: int = 0
 
 
-class _Progress:
-    """How far a request got, from httpcore's own trace events."""
-
-    def __init__(self) -> None:
-        self.new_connection = False
-        self.sent = False
-
-    async def __call__(self, event: str, info: Mapping[str, Any]) -> None:
-        if event == "connection.connect_tcp.started":
-            self.new_connection = True
-        elif event == "http11.send_request_headers.started":
-            self.sent = True
-
-
 class ModuleBackend:
     """`Backend` over the "MCP Server" module. One per process."""
 
     def __init__(self, config: BridgeConfig) -> None:
         self._config = config
-        self._slots = asyncio.Semaphore(MAX_REQUESTS)
-        tls = httpx.create_ssl_context()
-        self._http = self._client(tls, keep=MAX_REQUESTS)
-        #: For the one repeat of a read: when Odoo restarts, every kept
-        #: connection is dead, not only the one that was tried.
-        self._http_new = self._client(tls, keep=0)
+        self._transport = Transport(config)
         self._login: _Login | None = None
         self._password_only = False
         self._login_refused_until = 0.0
         self._login_refusal = ""
         self._access: dict[str, _Access] = {}
         self._shared: dict[str, _Shared] = {}
-
-    def _client(self, tls: Any, *, keep: int) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            verify=tls,
-            follow_redirects=False,
-            timeout=httpx.Timeout(REQUEST_SECONDS, connect=CONNECT_SECONDS),
-            limits=httpx.Limits(
-                max_connections=None,  # `_slots` is the limit
-                max_keepalive_connections=keep,
-                keepalive_expiry=MAX_IDLE_SECONDS,
-            ),
-            # Odoo hands out cookies on many answers; only the session made for
-            # a password login is ever sent back, and that explicitly.
-            cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
-            headers={
-                "User-Agent": "oc8",
-                "Accept-Encoding": "gzip",
-                "X-Odoo-Database": self._config.database,
-            },
-        )
 
     # ---- what the tools use --------------------------------------------------
 
@@ -342,8 +184,7 @@ class ModuleBackend:
     async def aclose(self) -> None:
         for shared in list(self._shared.values()):
             shared.task.cancel()
-        await self._http.aclose()
-        await self._http_new.aclose()
+        await self._transport.aclose()
 
     # ---- access --------------------------------------------------------------
 
@@ -435,7 +276,7 @@ class ModuleBackend:
             return None
         headers = {"X-API-Key": key}
         async with self._slot():
-            answer = await self._send("GET", _VALIDATE, headers=headers)
+            answer = await self._transport.send("GET", _VALIDATE, headers=headers)
         if answer.status == 401:
             return None
         data = await self._rest_data(answer)
@@ -458,14 +299,14 @@ class ModuleBackend:
             raise OdooLoginRefused(_LOGIN_REFUSED)
         params = {"db": config.database, "login": config.login, "password": password}
         async with self._slot():
-            answer = await self._send(
+            answer = await self._transport.send(
                 "POST",
                 _SESSION,
                 headers={"Content-Type": "application/json"},
                 content=json.dumps({"jsonrpc": "2.0", "method": "call", "params": params}).encode(),
             )
         self._check_status(answer, write=False)
-        body = await _json(answer)
+        body = await json_of(answer)
         result = body.get("result") if isinstance(body, dict) else None
         session_uid = result.get("uid") if isinstance(result, dict) else None
         if session_uid != uid or "session_id" not in answer.cookies:
@@ -483,19 +324,19 @@ class ModuleBackend:
     async def _rest(self, path: str) -> dict[str, Any]:
         login = await self._logged_in()
         async with self._slot(login):
-            answer = await self._send("GET", path, headers=login.headers)
+            answer = await self._transport.send("GET", path, headers=login.headers)
             if answer.status != 401 or not login.is_session:
                 return await self._rest_data(answer, login)
         if self._login is login:  # else someone has already renewed it
             self._login = None
         login = await self._logged_in()
         async with self._slot(login):
-            answer = await self._send("GET", path, headers=login.headers)
+            answer = await self._transport.send("GET", path, headers=login.headers)
             return await self._rest_data(answer, login)
 
-    async def _rest_data(self, answer: _Answer, login: _Login | None = None) -> dict[str, Any]:
+    async def _rest_data(self, answer: Answer, login: _Login | None = None) -> dict[str, Any]:
         """The `data` of a module answer; its errors carry a `code` like E403."""
-        body = await _json(answer) if answer.status not in range(300, 400) else None
+        body = await json_of(answer) if answer.status not in range(300, 400) else None
         error = body.get("error") if isinstance(body, dict) else None
         if answer.status != 429 and isinstance(error, dict) and error.get("code"):
             if answer.status == 401:
@@ -531,7 +372,7 @@ class ModuleBackend:
     ) -> Any:
         content = await asyncio.to_thread(_encode, method, params)
         async with self._slot(login, start_by):
-            answer = await self._send(
+            answer = await self._transport.send(
                 "POST", path, headers={"Content-Type": "text/xml"}, content=content, write=write
             )
             self._check_status(answer, write=write)
@@ -539,7 +380,7 @@ class ModuleBackend:
                 return await asyncio.to_thread(_decode, answer.body)
             except xmlrpc.client.Fault as fault:
                 refusal = self._refusal(fault, write=write, login=login, target=target)
-            except _Unusable as exc:
+            except Unusable as exc:
                 refusal = WriteOutcomeUnknown() if write else OdooUnreachable(str(exc))
         raise refusal
 
@@ -577,7 +418,7 @@ class ModuleBackend:
 
     # ---- HTTP ----------------------------------------------------------------
 
-    def _check_status(self, answer: _Answer, *, write: bool) -> None:
+    def _check_status(self, answer: Answer, *, write: bool) -> None:
         """Return for a 200; otherwise raise what the status means."""
         status = answer.status
         if status == 200:
@@ -609,15 +450,7 @@ class ModuleBackend:
     ) -> AsyncIterator[None]:
         """Held for one request until its answer is evaluated, so a refused
         `login` is known before the next one starts and is not sent again."""
-        try:
-            async with asyncio.timeout(None if start_by is None else start_by - _now()):
-                await self._slots.acquire()
-        except TimeoutError:
-            raise OdooNotStarted from None
-        try:
-            # A free slot is taken without waiting, so also when time is up.
-            if start_by is not None and _now() > start_by:
-                raise OdooNotStarted
+        async with self._transport.slot(start_by):
             if (
                 login is not None
                 and login is not self._login
@@ -625,112 +458,6 @@ class ModuleBackend:
             ):
                 raise OdooLoginRefused(self._login_refusal)
             yield
-        finally:
-            self._slots.release()
-
-    async def _send(
-        self,
-        method: str,
-        path: str,
-        *,
-        headers: dict[str, str],
-        content: bytes | None = None,
-        write: bool = False,
-    ) -> _Answer:
-        """One request, answer read to its end. The caller holds a slot."""
-        progress = _Progress()
-        quiet = _SENDING.set(True)
-        try:
-            async with asyncio.timeout(REQUEST_SECONDS):
-                try:
-                    return await self._exchange(
-                        self._http, method, path, headers, content, progress
-                    )
-                except (httpx.NetworkError, httpx.RemoteProtocolError):
-                    if write or progress.new_connection:
-                        raise
-                return await self._exchange(
-                    self._http_new, method, path, headers, content, _Progress()
-                )
-        except _Unusable as exc:
-            failure: OdooError = OdooUnreachable(str(exc))
-            if write:
-                failure = WriteOutcomeUnknown()
-            elif isinstance(exc, _TooLarge):
-                failure = OdooAnswerTooLarge(str(exc))
-        except Exception as exc:
-            # Not only httpx's own: a damaged TLS record, for one, comes
-            # through as a bare ssl.SSLError.
-            logger.info("request to Odoo failed: %s", type(exc).__name__)
-            failure = _failure(exc, unknown=write and progress.sent)
-        finally:
-            _SENDING.reset(quiet)
-        # Raised outside the except blocks, so no exception whose text can
-        # name the address is chained to it.
-        raise failure
-
-    async def _exchange(
-        self,
-        http: httpx.AsyncClient,
-        method: str,
-        path: str,
-        headers: dict[str, str],
-        content: bytes | None,
-        progress: _Progress,
-    ) -> _Answer:
-        url = f"{self._config.url}{path}"
-        async with http.stream(
-            method, url, headers=headers, content=content, extensions={"trace": progress}
-        ) as response:
-            body = await _read_capped(response)
-            return _Answer(
-                status=response.status_code,
-                body=body,
-                location=response.headers.get("location", ""),
-                retry_after=response.headers.get("retry-after", "").strip(),
-                cookies={c.name: c.value or "" for c in response.cookies.jar},
-            )
-
-
-def _failure(exc: Exception, *, unknown: bool) -> OdooError:
-    if unknown:
-        return WriteOutcomeUnknown()
-    if isinstance(exc, httpx.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(exc):
-        return OdooUnreachable("Odoo's TLS certificate is not trusted.")
-    if isinstance(exc, TimeoutError | httpx.TimeoutException):
-        return OdooUnreachable("Odoo did not answer in time.")
-    return OdooUnreachable()
-
-
-async def _read_capped(response: httpx.Response) -> bytes:
-    """The decompressed body, never holding more than the cap: a few KiB of
-    gzip can unpack to gigabytes, so the limit applies while unpacking."""
-    encoding = response.headers.get("content-encoding", "").strip().lower()
-    if encoding not in ("", "identity", "gzip"):
-        raise _Unusable("Odoo answered in an unsupported encoding.")
-    unzip = zlib.decompressobj(wbits=31) if encoding == "gzip" else None
-    body = bytearray()
-    received = False
-    try:
-        async for chunk in response.aiter_raw():
-            received = True
-            room = MAX_ANSWER_BYTES + 1 - len(body)
-            body += unzip.decompress(chunk, room) if unzip else chunk
-            if len(body) > MAX_ANSWER_BYTES:
-                raise _TooLarge(_TOO_LARGE)
-    except zlib.error:
-        raise _Unusable("Odoo's answer is damaged.") from None
-    if unzip and received and not unzip.eof:
-        raise _Unusable("Odoo's answer is incomplete.")
-    return bytes(body)
-
-
-async def _json(answer: _Answer) -> Any:
-    """The decoded body, None when it is not JSON."""
-    try:
-        return await asyncio.to_thread(json.loads, answer.body)
-    except (ValueError, RecursionError):
-        return None
 
 
 def _encode(method: str, params: tuple[Any, ...]) -> bytes:
@@ -738,7 +465,7 @@ def _encode(method: str, params: tuple[Any, ...]) -> bytes:
     try:
         plain = tuple(_sendable(value) for value in params)
         return xmlrpc.client.dumps(plain, method, encoding="utf-8", allow_none=True).encode()
-    except _Unusable as exc:
+    except Unusable as exc:
         problem = str(exc)
     except (TypeError, ValueError, OverflowError, RecursionError):
         pass
@@ -749,7 +476,7 @@ def _sendable(value: Any) -> Any:
     """What XML-RPC would drop or refuse, in the form Odoo reads it."""
     if isinstance(value, str):
         if _NOT_XML.search(value):
-            raise _Unusable("A text contains control characters, which Odoo cannot store.")
+            raise Unusable("A text contains control characters, which Odoo cannot store.")
         return value
     if isinstance(value, Mapping):
         return {_sendable(key): _sendable(item) for key, item in value.items()}
@@ -763,7 +490,7 @@ def _sendable(value: Any) -> Any:
     if isinstance(value, int) and not -(2**31) <= value < 2**31:
         # Amounts pass as a decimal number; that is exact up to 2**53.
         if abs(value) > 2**53:
-            raise _Unusable("A number is too large for Odoo.")
+            raise Unusable("A number is too large for Odoo.")
         return float(value)
     return value
 
@@ -771,7 +498,7 @@ def _sendable(value: Any) -> Any:
 def _decode(body: bytes) -> Any:
     """Parse an XML-RPC answer. `<nil/>` becomes None, base64 bytes, and a
     date-time element a datetime (Odoo itself sends dates as text). Raises
-    Fault for a refusal and `_Unusable` for anything malformed; XML with a
+    Fault for a refusal and `Unusable` for anything malformed; XML with a
     DTD, the only place entities can be declared, is malformed here."""
     try:
         target = xmlrpc.client.Unmarshaller(use_builtin_types=True)
@@ -783,7 +510,7 @@ def _decode(body: bytes) -> Any:
         raise
     except Exception:
         # Whatever the parser trips over, the text may quote the answer.
-        raise _Unusable("Odoo's answer is not readable.") from None
+        raise Unusable("Odoo's answer is not readable.") from None
     return value
 
 

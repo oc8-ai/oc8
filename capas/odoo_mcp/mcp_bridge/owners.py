@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mcp_bridge.arguments import is_record_id
+from mcp_bridge.backend import Backend, Operation
 from mcp_bridge.errors import OdooAccessDenied, OdooError, OdooLoginRefused, OdooRefused
 from mcp_bridge.fields import (
     Definitions,
@@ -24,7 +25,6 @@ from mcp_bridge.fields import (
     unexpected_answer,
 )
 from mcp_bridge.groups import COUNT, read_groups
-from mcp_bridge.module_backend import Backend, Operation
 from mcp_bridge.owned import ATTACHMENT, ONLY_POINTS, OWNED, OWNER_NAMES, UNTOLD, Owned, looks_owned
 from mcp_bridge.properties import is_known_form, is_link, linked_model
 from mcp_bridge.tasks import together

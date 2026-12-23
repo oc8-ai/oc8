@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from mcp_bridge.backend import Backend
 from mcp_bridge.errors import OdooRefused, OdooUnreachable
-from mcp_bridge.module_backend import Backend
 from mcp_bridge.properties import PROPERTY_TYPES, is_link, linked_model, without_names
 
 #: One model's fields as `fields_get` describes them. Shared: do not change it.

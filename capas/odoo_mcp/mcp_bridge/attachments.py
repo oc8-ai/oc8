@@ -18,13 +18,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from mcp_bridge.arguments import check_record_id
+from mcp_bridge.backend import Backend
 from mcp_bridge.errors import (
     OdooAnswerTooLarge,
     OdooRecordMissing,
     OdooRefused,
 )
 from mcp_bridge.fields import binary_uri, readable_fields, rows_by_id, unexpected_answer
-from mcp_bridge.module_backend import Backend
 from mcp_bridge.owned import ATTACHMENT
 from mcp_bridge.owners import check_rows
 from mcp_bridge.pdf import read_pdf

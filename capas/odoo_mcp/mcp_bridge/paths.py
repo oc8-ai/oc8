@@ -15,6 +15,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from mcp_bridge.backend import Backend
 from mcp_bridge.errors import OdooRefused
 from mcp_bridge.fields import (
     RELATIONAL,
@@ -25,7 +26,6 @@ from mcp_bridge.fields import (
     readable_fields,
 )
 from mcp_bridge.groups import COUNT
-from mcp_bridge.module_backend import Backend
 from mcp_bridge.owned import holds_only_own_rows
 from mcp_bridge.owners import is_open, owned_by
 from mcp_bridge.tasks import together

@@ -24,9 +24,10 @@ from mcp.shared.exceptions import MCPError
 from mcp_bridge import resources
 from mcp_bridge.arguments import holds_half_characters
 from mcp_bridge.attachments import FileAnswer
+from mcp_bridge.backend import Backend
 from mcp_bridge.config import from_env
 from mcp_bridge.errors import OdooError, OdooRecordMissing, WriteOutcomeUnknown
-from mcp_bridge.module_backend import Backend, ModuleBackend
+from mcp_bridge.module_backend import ModuleBackend
 from mcp_bridge.tools import BY_NAME, TOOLS, checked_arguments
 
 INVALID_PARAMS = -32602

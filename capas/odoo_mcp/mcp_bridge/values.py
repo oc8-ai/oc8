@@ -43,6 +43,7 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import Any, NamedTuple
 
 from mcp_bridge.arguments import is_record_id
+from mcp_bridge.backend import Backend, Operation
 from mcp_bridge.errors import OdooAccessDenied, OdooLoginRefused, OdooRefused
 from mcp_bridge.fields import (
     BOOKKEEPING,
@@ -57,7 +58,6 @@ from mcp_bridge.fields import (
     unexpected_answer,
     writable_time,
 )
-from mcp_bridge.module_backend import Backend, Operation
 from mcp_bridge.owned import ATTACHMENT, holds_only_own_rows
 from mcp_bridge.owners import (
     check_changes,

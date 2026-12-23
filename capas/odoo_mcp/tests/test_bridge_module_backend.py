@@ -45,7 +45,7 @@ _evict()
 TESTS = str(Path(__file__).resolve().parent)
 sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
 
-from mcp_bridge import config, module_backend  # noqa: E402
+from mcp_bridge import config, module_backend, transport  # noqa: E402
 from mcp_bridge.errors import (  # noqa: E402
     OdooAccessDenied,
     OdooAnswerTooLarge,
@@ -387,7 +387,7 @@ async def test_a_silent_odoo_ends_the_call(
     odoo: FakeOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _read(backend)
-    monkeypatch.setattr(module_backend, "REQUEST_SECONDS", 0.2)
+    monkeypatch.setattr(transport, "REQUEST_SECONDS", 0.2)
     odoo.execute = _hang()
     with pytest.raises(OdooUnreachable, match="in time"):
         await _read(backend)
@@ -461,14 +461,14 @@ async def test_nothing_unexpected_escapes_raw(
     odoo: FakeOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch, sent: bool
 ) -> None:
     await _read(backend)
-    exchange = backend._exchange
+    exchange = backend._transport._exchange
 
     async def broken(*args: Any) -> Any:
         if sent:
             await exchange(*args)
         raise RuntimeError(odoo.url)
 
-    monkeypatch.setattr(backend, "_exchange", broken)
+    monkeypatch.setattr(backend._transport, "_exchange", broken)
     with pytest.raises(WriteOutcomeUnknown if sent else OdooUnreachable) as caught:
         await _write(backend)
     assert caught.value.__context__ is None
@@ -587,8 +587,8 @@ async def test_unreadable_xml_is_no_answer(odoo: FakeOdoo, backend: Any, body: b
 async def test_an_oversized_reply_is_refused(
     odoo: FakeOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch, zipped: bool
 ) -> None:
-    assert module_backend.MAX_ANSWER_BYTES == 16 * 1024 * 1024
-    monkeypatch.setattr(module_backend, "MAX_ANSWER_BYTES", 200_000)
+    assert transport.MAX_ANSWER_BYTES == 16 * 1024 * 1024
+    monkeypatch.setattr(transport, "MAX_ANSWER_BYTES", 200_000)
     body = rpc("x" * 5_000_000).body
     odoo.execute = lambda r: (
         Reply(body=gzip.compress(body), headers={"Content-Encoding": "gzip"})
@@ -870,7 +870,7 @@ async def test_a_huge_refusal_does_not_stall_the_other_calls(
 
 
 def test_an_answer_shows_neither_cookie_nor_body() -> None:
-    answer = module_backend._Answer(
+    answer = transport.Answer(
         status=200,
         body=b"private",
         location="https://odoo.acme.test/web",
@@ -1040,7 +1040,7 @@ async def test_a_check_nobody_waits_for_is_stopped(odoo: FakeOdoo, backend: Any)
     await asyncio.gather(check, return_exceptions=True)
     odoo.access = allowed
     await asyncio.wait_for(backend.check_access("res.partner", "read"), 5)
-    assert backend._slots._value == module_backend.MAX_REQUESTS
+    assert backend._transport._slots._value == transport.MAX_REQUESTS
 
 
 @pytest.mark.asyncio
@@ -1207,7 +1207,7 @@ async def test_calls_waiting_for_a_slot_do_not_send_a_refused_login(
     before = odoo.executed
     results = await asyncio.gather(*(_read(backend) for _ in range(40)), return_exceptions=True)
     assert all(isinstance(r, OdooAccessDenied) for r in results)
-    assert odoo.executed - before <= module_backend.MAX_REQUESTS
+    assert odoo.executed - before <= transport.MAX_REQUESTS
 
 
 @pytest.mark.asyncio

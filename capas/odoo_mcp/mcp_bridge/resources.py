@@ -23,6 +23,7 @@ from mcp_bridge.attachments import (
     read_field,
     read_file,
 )
+from mcp_bridge.backend import Backend
 from mcp_bridge.errors import OdooRefused
 from mcp_bridge.fields import (
     BOOKKEEPING,
@@ -36,7 +37,6 @@ from mcp_bridge.fields import (
     readable_fields,
     unexpected_answer,
 )
-from mcp_bridge.module_backend import Backend
 from mcp_bridge.owners import LEFT_OUT, owner_limits
 from mcp_bridge.reads import DEFAULT_RECORDS, MAX_SELECTION, read_record, search_records
 

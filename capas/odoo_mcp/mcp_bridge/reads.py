@@ -14,6 +14,7 @@ from typing import Any
 
 from mcp_bridge.arguments import check_record_id
 from mcp_bridge.arguments import with_context as context_argument
+from mcp_bridge.backend import Backend, Operation
 from mcp_bridge.errors import (
     OdooAnswerTooLarge,
     OdooError,
@@ -40,7 +41,6 @@ from mcp_bridge.fields import (
     unexpected_answer,
 )
 from mcp_bridge.groups import COUNT, read_groups
-from mcp_bridge.module_backend import Backend, Operation
 from mcp_bridge.owners import LEFT_OUT, check_rows, is_open, open_models, open_rows, owner_limits
 from mcp_bridge.paths import check_query, closed_groupings, parse_domain
 from mcp_bridge.properties import (

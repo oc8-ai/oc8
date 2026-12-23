@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 from mcp_bridge.arguments import check_record_id, is_record_id, with_context
+from mcp_bridge.backend import Backend
 from mcp_bridge.errors import (
     OdooError,
     OdooMethodDenied,
@@ -28,7 +29,6 @@ from mcp_bridge.errors import (
     WriteOutcomeUnknown,
 )
 from mcp_bridge.fields import Rows, definitions, rows_by_id, unexpected_answer
-from mcp_bridge.module_backend import Backend
 from mcp_bridge.owners import check_rows
 from mcp_bridge.values import Change, check_files, checked_values
 

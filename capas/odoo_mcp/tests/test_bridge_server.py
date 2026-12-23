@@ -46,11 +46,11 @@ from mcp_bridge import __main__ as entrypoint  # noqa: E402
 from mcp_bridge import (  # noqa: E402
     attachments,
     errors,
-    module_backend,
     pdf,
     resources,
     server,
     tools,
+    transport,
 )
 from mcp_bridge.errors import OdooRefused  # noqa: E402
 from odoo_module_server import (  # noqa: E402
@@ -872,7 +872,7 @@ async def test_a_large_file_is_not_fetched(bridge: Any, odoo: Odoo) -> None:
 async def test_a_file_larger_than_it_says_gets_the_same_words(
     bridge: Any, odoo: Odoo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(module_backend, "MAX_ANSWER_BYTES", 50_000)
+    monkeypatch.setattr(transport, "MAX_ANSWER_BYTES", 50_000)
     file_id = _add(odoo, "text/plain", b"x" * 60_000, file_size=10)
     odoo.rows[PARTNER][900001]["image_1920"] = base64.b64encode(b"x" * 60_000).decode()
     uri = "odoo://res.partner/record/900001/image_1920"
@@ -884,7 +884,7 @@ async def test_a_file_larger_than_it_says_gets_the_same_words(
 
 @pytest.mark.asyncio
 async def test_the_largest_file_allowed_fits_into_an_answer() -> None:
-    assert (attachments.MAX_FILE_BYTES + 2) // 3 * 4 < module_backend.MAX_ANSWER_BYTES - 100_000
+    assert (attachments.MAX_FILE_BYTES + 2) // 3 * 4 < transport.MAX_ANSWER_BYTES - 100_000
 
 
 @pytest.mark.parametrize(
@@ -1394,7 +1394,7 @@ async def test_the_backend_is_closed_when_the_server_ends(
     backend = made.backend()
     with pytest.raises(OSError):
         await entrypoint._run(made)
-    assert backend._http.is_closed
+    assert backend._transport._http.is_closed
 
 
 @pytest.mark.asyncio
@@ -1495,9 +1495,9 @@ async def test_a_cancelled_call_ends_and_frees_its_slot(odoo: Odoo) -> None:
         arguments = {"model": PARTNER, "record_id": 900001, "fields": ["name"]}
         started = [
             bridge.start("tools/call", name="get_record", arguments=arguments)
-            for _ in range(module_backend.MAX_REQUESTS)
+            for _ in range(transport.MAX_REQUESTS)
         ]
-        await _until(lambda: stuck == module_backend.MAX_REQUESTS)
+        await _until(lambda: stuck == transport.MAX_REQUESTS)
         odoo.execute = odoo._execute
         number, waiting = bridge.start("tools/call", name="get_record", arguments=arguments)
         await asyncio.sleep(0.1)

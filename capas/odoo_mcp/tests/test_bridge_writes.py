@@ -33,7 +33,7 @@ def _evict() -> None:
 _evict()
 sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
 
-from mcp_bridge import config, module_backend, writes  # noqa: E402
+from mcp_bridge import config, module_backend, transport, writes  # noqa: E402
 from mcp_bridge.errors import (  # noqa: E402
     OdooAccessDenied,
     OdooError,
@@ -2261,7 +2261,7 @@ async def test_waiting_for_a_free_slot_counts(
 
     async def call(model: str, method: str, *args: Any, **kwargs: Any) -> Any:
         if method == "write" and not others:
-            for _ in range(module_backend.MAX_REQUESTS):
+            for _ in range(transport.MAX_REQUESTS):
                 work = real(PARTNER, "search_count", [[]], {}, write=False)
                 others.append(asyncio.create_task(work))
             await asyncio.sleep(0.1)
