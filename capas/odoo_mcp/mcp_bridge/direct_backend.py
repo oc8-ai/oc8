@@ -23,8 +23,8 @@ When a write failed, the name of the error decides whether that is certain:
 
 What a database driver says is never passed on: it names servers and users. A
 read that failed because the database is gone is an outage and no refusal. Of
-Python's own exceptions, only those about wrong values are quoted; another one
-can name a server Odoo talks to.
+all other errors, only those in `_QUOTED` are passed on in their own words; any
+other can name a server Odoo talks to, such as its mail server.
 """
 
 from __future__ import annotations
@@ -140,8 +140,12 @@ _KEY_NEEDED = "This Odoo does not take a password here. Enter an API key in the 
 
 #: Raised by the method itself, or by Odoo about it.
 _FROM_THE_METHOD = ("odoo.exceptions.", "builtins.")
-#: Python's exceptions that are about what was asked for.
-_ABOUT_THE_REQUEST = frozenset({"ValueError", "TypeError", "KeyError"})
+#: The errors whose words are passed on: they are about what was asked for.
+#: `NotFound` is what JSON-2 says about a missing model or method.
+_QUOTED = re.compile(
+    r"odoo\.exceptions\.\w+|builtins\.(?:ValueError|TypeError|KeyError)"
+    r"|werkzeug\.exceptions\.NotFound"
+)
 #: Odoo's database driver, the first part of an error's name.
 _DRIVERS = frozenset({"psycopg2", "psycopg"})
 _OTHER_DRIVERS = frozenset(
@@ -452,6 +456,8 @@ class DirectBackend(BaseBackend[_Login]):
                 self._refuse(login)
             raise OdooLoginRefused(LOGIN_REFUSED)
         raised = _raised(body)
+        if raised is None and isinstance(body, dict) and status == 500 and not write:
+            raise OdooUnreachable(_FAILED_INSIDE)
         if raised is None or status < 400 or status in (408, 429):
             self._check_status(answer, write=write)
             raise WriteOutcomeUnknown if write else OdooUnreachable(_NOT_READABLE)
@@ -484,7 +490,8 @@ class DirectBackend(BaseBackend[_Login]):
                 return body.get("result")  # left out when the method returned none
             raised = _raised(error.get("data")) if isinstance(error, dict) else None
             if raised is None:
-                raise WriteOutcomeUnknown if write else OdooUnreachable(_NOT_READABLE)
+                unclear = _NOT_READABLE if error is None else _FAILED_INSIDE
+                raise WriteOutcomeUnknown if write else OdooUnreachable(unclear)
             raise self._refusal(raised, write=write, login=login, target=target)
 
     def _refusal(
@@ -508,9 +515,8 @@ class DirectBackend(BaseBackend[_Login]):
             return OdooLoginRefused(LOGIN_REFUSED)
         if write and _ANSWER_NOT_SENDABLE.search(raised.message):
             return WriteOutcomeUnknown()
-        if source == "builtins" and kind not in _ABOUT_THE_REQUEST:
-            message = _FAILED_INSIDE
-        else:
+        message = _FAILED_INSIDE
+        if _QUOTED.fullmatch(raised.name):
             uid = login.uid if login is not None else None
             message = readable(raised.message, self._config, uid)
         if kind == "AccessError" or status == 403:

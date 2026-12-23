@@ -1015,12 +1015,56 @@ async def test_words_of_a_failure_inside_odoo_are_not_passed_on(
         raise Raised(name, DATABASE_WORDS, 500)
 
     odoo.run = run
-    for call in (_read(backend), _write(backend)):
+    for request in (_read, _write):
         with pytest.raises(OdooError) as caught:
-            await call
+            await request(backend)
         assert type(caught.value) is OdooRefused
         assert str(caught.value).startswith("Odoo error: Something failed inside Odoo")
         _without_database_words(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 422, 403])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "requests.exceptions.ConnectionError",
+        "socket.gaierror",
+        "smtplib.SMTPAuthenticationError",
+        "werkzeug.exceptions.BadGateway",
+        "odoo.addons.mail.MailDeliveryException",
+        "odoo.exceptionsX.UserError",
+        "ValueError",
+        "",
+    ],
+)
+async def test_only_known_errors_are_quoted(
+    odoo: DirectOdoo, backend: Any, name: str, status: int
+) -> None:
+    """How each counts is as for any name that is not known."""
+
+    def run(call: Call) -> Any:
+        raise Raised(name, DATABASE_WORDS, status)
+
+    odoo.run = run
+    on_json2 = odoo.version == 19
+    if name:
+        kind: type[OdooError] = OdooAccessDenied if on_json2 and status == 403 else OdooRefused
+        on_write = WriteOutcomeUnknown if on_json2 and status == 500 else kind
+    else:
+        kind = OdooUnreachable
+        if not on_json2 or status == 500:
+            on_write = WriteOutcomeUnknown
+        else:
+            on_write = OdooUnreachable
+    for request, expected in ((_read, kind), (_write, on_write)):
+        with pytest.raises(OdooError) as caught:
+            await request(backend)
+        assert type(caught.value) is expected
+        _without_database_words(caught.value)
+        # A bare 4xx is not taken for Odoo's own answer on JSON-2.
+        if expected is not WriteOutcomeUnknown and (name or not on_json2 or status == 500):
+            assert "Something failed inside Odoo" in str(caught.value)
 
 
 @pytest.mark.asyncio
