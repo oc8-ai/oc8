@@ -2143,6 +2143,10 @@ export function NewAgentDialog({
                       {t(
                         "A unique webhook URL is generated once the agent is hired. You'll land on the agent's page to copy it — Odoo's Automation Rules or any other tool that can send a POST request works.",
                         "Sobald der Agent eingestellt ist, wird eine eigene Webhook-URL erzeugt. Du landest auf der Seite des Agenten, um sie zu kopieren — Odoos Automatisierungsregeln oder jedes andere Tool, das einen POST-Request senden kann, funktioniert.",
+                      )}{" "}
+                      {t(
+                        "With a switch there you decide how messages from people outside are treated.",
+                        "Mit einem Schalter dort legst du fest, wie Nachrichten fremder Personen behandelt werden.",
                       )}
                     </p>
                   )}

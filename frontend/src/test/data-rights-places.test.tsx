@@ -19,6 +19,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import { CapaSetupDialog } from "@/components/capa-setup-dialog";
+import { DepartmentAreasPanel } from "@/components/data-rights/department-areas-panel";
 import { McpConnectionBody } from "@/components/mcp-connections";
 import { ApiError } from "@/lib/api";
 import type { SystemReleases } from "@/lib/data-rights-api";
@@ -117,7 +118,7 @@ describe("deleting a connection with releases", () => {
   it("names who loses them before anything is deleted", async () => {
     answers[PATH] = RELEASES;
     const dialog = await ask();
-    expect(dialog).toHaveTextContent("Damit gehen diese Freigaben verloren");
+    expect(dialog).toHaveAccessibleDescription(/Damit gehen diese Freigaben verloren/);
     expect(dialog).toHaveTextContent("Abteilung Einkauf: Alles");
     expect(dialog).toHaveTextContent("Agent Nora: Alles, für Lager, Personen von außen");
     expect(del).not.toHaveBeenCalled();
@@ -199,6 +200,47 @@ describe("setting a system with releases up again", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/heißt danach wieder billing/);
   });
 
+  const save = () => screen.getByRole("button", { name: "Save" });
+
+  it.each(["/governance", "/mcp/connections", PATH])(
+    "saves nothing before %s has answered",
+    async (path) => {
+      answers["/mcp/connections"] = [CONNECTION];
+      answers[PATH] = RELEASES;
+      let answer: () => void = () => {};
+      const usual = get.getMockImplementation()!;
+      get.mockImplementation((asks: string) =>
+        asks === path
+          ? new Promise((resolve) => (answer = () => resolve(usual(asks))))
+          : usual(asks),
+      );
+      open();
+      await waitFor(() => expect(asked()).toContain(path));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(save()).toBeDisabled();
+      fireEvent.click(save());
+      expect(post).not.toHaveBeenCalled();
+      answer();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Abteilung Einkauf: Alles");
+      expect(save()).toBeEnabled();
+    },
+  );
+
+  it.each(["/governance", "/mcp/connections"])(
+    "says that it could not find out when %s failed",
+    async (path) => {
+      answers["/mcp/connections"] = [CONNECTION];
+      answers[PATH] = RELEASES;
+      const usual = get.getMockImplementation()!;
+      get.mockImplementation((asks: string) =>
+        asks === path ? Promise.reject(new Error("down")) : usual(asks),
+      );
+      open();
+      expect(await screen.findByRole("alert")).toHaveTextContent(/ließ sich nicht prüfen/);
+      expect(save()).toBeEnabled();
+    },
+  );
+
   it("says when it could not find out", async () => {
     answers["/mcp/connections"] = [CONNECTION];
     answers[PATH] = new ApiError("x", 400, null);
@@ -271,6 +313,22 @@ describe("the pages", () => {
     expect(askedForRights()).toEqual([]);
   });
 
+  it("reads the releases again after a connection was deleted", async () => {
+    const PAGE = `/data-rights/departments/${DEPT}`;
+    answers[PAGE] = { id: DEPT, name: "Einkauf", systems: [] };
+    show(
+      <>
+        <DepartmentAreasPanel departmentId={DEPT} />
+        <McpConnectionBody connection={CONNECTION} />
+      </>,
+    );
+    await screen.findByRole("heading", { name: TITLE });
+    await waitFor(() => expect(askedForRights()).toEqual([PAGE]));
+    fireEvent.click(screen.getByTitle("Verbindung löschen"));
+    fireEvent.click(await screen.findByRole("button", { name: "Löschen" }));
+    await waitFor(() => expect(askedForRights().filter((path) => path === PAGE)).toHaveLength(2));
+  });
+
   it("lists the agents that wait on the governance page", async () => {
     answers["/data-rights/review"] = [
       {
@@ -280,6 +338,9 @@ describe("the pages", () => {
         reviewUntil: "2027-01-05T10:00:00Z",
         systems: [],
         departments: [],
+        withoutDepartment: 0,
+        outside: false,
+        webhooks: [],
       },
     ];
     show(page(GovernanceRoute));

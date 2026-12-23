@@ -15,18 +15,35 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
   return {
     ...actual,
-    Link: ({ children, params }: { children?: ReactNode; params?: { id?: string } }) => (
-      <a href={`/agents/${params?.id}`}>{children}</a>
-    ),
+    Link: ({
+      children,
+      to,
+      params = {},
+      search = {},
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+      search?: Record<string, string>;
+    }) => {
+      const path = to.replace(/\$(\w+)/g, (_, key: string) => params[key]);
+      const query = new URLSearchParams(search).toString();
+      return <a href={query ? `${path}?${query}` : path}>{children}</a>;
+    },
   };
 });
 
+import { AgentReleasesPanel } from "@/components/data-rights/agent-releases-panel";
 import { AgentReviewList } from "@/components/data-rights/agent-review-list";
 import { DepartmentAreasPanel } from "@/components/data-rights/department-areas-panel";
 import { MemberReachPanel } from "@/components/data-rights/member-reach-panel";
 import { ApiError } from "@/lib/api";
 import { LanguageProvider } from "@/lib/i18n";
-import type { DepartmentDataRights, MemberDataRights, ReviewedAgent } from "@/lib/data-rights-api";
+import type {
+  DepartmentDataRights,
+  MemberDataRights,
+  AgentDataRights,
+} from "@/lib/data-rights-api";
 
 const AREAS = ["contacts", "sales", "accounting", "support", "projects"];
 const SALES = { id: "d-sales", name: "Einkauf" };
@@ -52,7 +69,7 @@ function department(released: string[] = [], nameShared = false): DepartmentData
   };
 }
 
-const NORA: ReviewedAgent = {
+const NORA: AgentDataRights = {
   id: "a-nora",
   name: "Nora",
   department: SALES,
@@ -74,7 +91,17 @@ const NORA: ReviewedAgent = {
     },
   ],
   departments: [{ ...SALES, canAsk: 3, members: 5 }],
+  withoutDepartment: 0,
+  outside: false,
+  webhooks: [],
 };
+const AGENT = "/data-rights/agents/a-nora";
+const NONE = { areas: [], departmentIds: [], conversations: false };
+const seen = (release: object = NONE, inReview = true) => ({ ...NONE, ...release, inReview });
+const HOOKS = [
+  { id: "w-1", name: null, flow: null },
+  { id: "w-2", name: "Formular", flow: { id: "f-1", name: "eingang" } },
+];
 
 let answers: Record<string, unknown>;
 let permissions: string[];
@@ -113,7 +140,9 @@ beforeEach(() => {
           { id: "d-old", name: "Archiv", deletedAt: "2026-01-01T00:00:00Z" },
         ],
       });
-    const answer = answers[path];
+    // One agent is what the list says of it, unless a test says otherwise.
+    const answer =
+      answers[path] ?? (path === AGENT ? (answers["/data-rights/review"] as [])?.[0] : undefined);
     if (answer instanceof Error) return Promise.reject(answer);
     if (answer instanceof Promise) return answer;
     return answer === undefined
@@ -164,18 +193,38 @@ describe("what a department sees without a login of its own", () => {
     expect(one).not.toBeChecked();
   });
 
-  it("keeps the other areas as they are stored now, not as the page last saw them", async () => {
+  it("saves against what the page showed, and stops when that is out of date", async () => {
     answers[PATH] = department(["contacts", "support"]);
     open();
     const odoo = await system("Odoo");
-    expect(odoo.getByRole("switch", { name: "Kontakte" })).toBeChecked();
     // Somebody else withdrew the contacts since.
     answers[PATH] = department(["support"]);
+    put.mockRejectedValue(refused(409, "changed"));
     fireEvent.click(odoo.getByRole("switch", { name: "Vertrieb" }));
     fireEvent.click(await screen.findByRole("button", { name: "Freigeben" }));
-    await waitFor(() =>
-      expect(put).toHaveBeenCalledWith(`${PATH}/odoo`, { areas: ["support", "sales"] }),
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Jemand hat die Freigaben inzwischen geändert.",
     );
+    expect(put.mock.calls).toEqual([
+      [`${PATH}/odoo`, { areas: ["contacts", "support", "sales"], seen: ["contacts", "support"] }],
+    ]);
+    expect(odoo.getByRole("switch", { name: "Kontakte" })).not.toBeChecked();
+    expect(odoo.getByRole("switch", { name: "Vertrieb" })).not.toBeChecked();
+  });
+
+  it("says that the switches may be out of date when reading them again failed", async () => {
+    answers[PATH] = department(["contacts"]);
+    open();
+    const odoo = await system("Odoo");
+    answers[PATH] = refused(403, "forbidden");
+    fireEvent.click(odoo.getByRole("switch", { name: "Kontakte" }));
+    expect(
+      await screen.findByText("Das ließ sich nicht neu laden und ist vielleicht veraltet."),
+    ).toBeInTheDocument();
+    answers[PATH] = department();
+    fireEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await waitFor(() => expect(screen.queryByText(/vielleicht veraltet/)).toBeNull());
+    expect(odoo.getByRole("switch", { name: "Kontakte" })).not.toBeChecked();
   });
 
   it("switches off without a question, and encodes the system's name", async () => {
@@ -184,7 +233,9 @@ describe("what a department sees without a login of its own", () => {
     answers[PATH] = all;
     open();
     fireEvent.click((await system("Billing")).getByRole("switch", { name: "Alles" }));
-    await waitFor(() => expect(put).toHaveBeenCalledWith(`${PATH}/erp%2Flive`, { areas: [] }));
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(`${PATH}/erp%2Flive`, { areas: [], seen: ["all"] }),
+    );
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
@@ -193,7 +244,8 @@ describe("what a department sees without a login of its own", () => {
     open();
     const odoo = await system("Odoo");
     for (const one of odoo.getAllByRole("switch")) expect(one).toBeDisabled();
-    expect(odoo.getByText(/Benenne zuerst eines davon um/)).toBeInTheDocument();
+    expect(odoo.getByText(/Entferne die Verbindungen von einem davon/)).toBeInTheDocument();
+    expect(screen.queryByText(/[Bb]enenne/)).toBeNull();
     expect((await system("Billing")).getByRole("switch")).toBeEnabled();
   });
 
@@ -407,8 +459,12 @@ describe("agents that wait for a decision", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sperren" }));
     let dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(
-      "Personen von außen bekommen dann keine Daten aus Billing, Odoo.",
+      "Personen von außen, die oc8 als solche erkennt, bekommen dann keine Daten aus Billing, Odoo.",
     );
+    expect(dialog).toHaveTextContent(
+      "Zeitpläne und andere automatische Läufe gehen weiter wie bisher.",
+    );
+    expect(dialog).not.toHaveTextContent("Webhook");
     fireEvent.click(within(dialog).getByRole("button", { name: "Abbrechen" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(post).not.toHaveBeenCalled();
@@ -432,7 +488,48 @@ describe("agents that wait for a decision", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("Schon freigegeben und weiter gültig");
     expect(dialog).toHaveTextContent("Odoo: Vertrieb für Einkauf, Personen von außen");
-    expect(dialog).toHaveTextContent("Personen von außen bekommen dann keine Daten aus Billing.");
+    expect(dialog).toHaveTextContent("erkennt, bekommen dann keine Daten aus Billing.");
+    // Read out with the question, not only shown.
+    expect(dialog).toHaveAccessibleDescription(/Odoo: Vertrieb für Einkauf, Personen von außen/);
+  });
+
+  it("names the webhooks a decision does not reach, with the way to their switch", async () => {
+    answers[PATH] = [{ ...NORA, webhooks: HOOKS }];
+    show(<AgentReviewList />);
+    const row = await screen.findByRole("listitem", { name: "Nora" });
+    const linked = (inside: HTMLElement) =>
+      within(inside)
+        .getAllByRole("link", { name: /Webhook/ })
+        .map((one) => [one.textContent, one.getAttribute("href")]);
+    const ways = [
+      ["Webhook des Agenten", "/agents/a-nora?tab=config"],
+      ["Webhook „Formular“ des Flows eingang", "/flows/f-1/edit"],
+    ];
+    expect(linked(row)).toEqual(ways);
+    fireEvent.click(screen.getByRole("button", { name: "Sperren" }));
+    const question = await screen.findByRole("alertdialog");
+    expect(linked(question)).toEqual(ways);
+    expect(question).toHaveAccessibleDescription(
+      /Über diese Webhooks antwortet Nora auch nach der Entscheidung mit allem/,
+    );
+    fireEvent.click(within(question).getByRole("button", { name: "Abbrechen" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Bewusst freigeben" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(linked(dialog)).toEqual(ways);
+    expect(dialog).toHaveTextContent("Zeitpläne und andere automatische Läufe gehen weiter");
+  });
+
+  it.each([
+    [{ withoutDepartment: 2, outside: true }, "Personen ohne Abteilung (2), Personen von außen"],
+    [{ outside: true }, "Personen von außen"],
+    [{}, "Niemand in oc8"],
+  ])("says who else can ask: %o", async (who, text) => {
+    answers[PATH] = [{ ...NORA, departments: [], ...who }];
+    show(<AgentReviewList />);
+    expect(await screen.findByRole("listitem", { name: "Nora" })).toHaveTextContent(
+      `Wer fragen kann: ${text}Ohne`,
+    );
   });
 
   it("releases only with an area and somebody who gets it", async () => {
@@ -456,7 +553,7 @@ describe("agents that wait for a decision", () => {
     expect(put.mock.calls).toEqual([
       [
         "/data-rights/agents/a-nora/odoo",
-        { areas: ["sales"], departmentIds: ["d-sales"], conversations: false },
+        { areas: ["sales"], departmentIds: ["d-sales"], conversations: false, seen: seen() },
       ],
     ]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -486,6 +583,7 @@ describe("agents that wait for a decision", () => {
         areas: ["all"],
         departmentIds: [],
         conversations: true,
+        seen: seen(),
       }),
     );
   });
@@ -514,16 +612,112 @@ describe("agents that wait for a decision", () => {
     fireEvent.click(billing.getByRole("checkbox", { name: /Einkauf/ }));
     fireEvent.click(submit(dialog));
     await waitFor(() => expect(post).toHaveBeenCalledWith(ENFORCE));
+    // Odoo was not touched, so it is not sent.
     expect(put.mock.calls).toEqual([
       [
         "/data-rights/agents/a-nora/erp%2Flive",
-        { areas: [], departmentIds: [], conversations: false },
-      ],
-      [
-        "/data-rights/agents/a-nora/odoo",
-        { areas: ["sales"], departmentIds: ["d-gone"], conversations: false },
+        { ...NONE, seen: seen({ areas: ["all"], departmentIds: ["d-sales"] }) },
       ],
     ]);
+  });
+
+  const withOdoo = (release: object) => {
+    const found = structuredClone(NORA);
+    found.systems[1].release = { ...NONE, ...release };
+    return found;
+  };
+  const chooseBilling = (dialog: HTMLElement) => {
+    const billing = block(dialog, "Billing");
+    fireEvent.click(billing.getByRole("checkbox", { name: /^Alles/ }));
+    fireEvent.click(billing.getByRole("checkbox", { name: /Einkauf/ }));
+  };
+
+  it.each([
+    ["withdrew a release", { areas: ["sales"], departmentIds: ["d-sales"] }, {}],
+    [
+      "added an area",
+      { areas: ["sales"], departmentIds: ["d-sales"] },
+      { areas: ["sales", "contacts"], departmentIds: ["d-sales"] },
+    ],
+  ])("stops when somebody %s since, and shows how it is now", async (_what, before, now) => {
+    answers[PATH] = [withOdoo(before)];
+    const dialog = await openDialog();
+    chooseBilling(dialog);
+    answers[AGENT] = withOdoo(now);
+    fireEvent.click(submit(dialog));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Jemand hat die Freigaben inzwischen geändert. Hier steht der jetzige Stand. Gespeichert wurde nichts.",
+    );
+    expect(put).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    const areas = "areas" in now ? now.areas : [];
+    const odoo = block(dialog, "Odoo");
+    const box = (name: string) => odoo.getByRole<HTMLInputElement>("checkbox", { name });
+    expect(box("Vertrieb").checked).toBe(areas.includes("sales"));
+    expect(box("Kontakte").checked).toBe(areas.includes("contacts"));
+    expect(block(dialog, "Billing").getByRole("checkbox", { name: /^Alles/ })).not.toBeChecked();
+    // From here it works again, against the new state.
+    chooseBilling(dialog);
+    fireEvent.click(submit(dialog));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(ENFORCE));
+    expect(put.mock.calls.map(([path]) => path)).toEqual([`${AGENT}/erp%2Flive`]);
+  });
+
+  it("stops at the system the server says has changed", async () => {
+    answers[PATH] = [NORA];
+    const dialog = await openDialog();
+    chooseBilling(dialog);
+    fireEvent.click(block(dialog, "Odoo").getByRole("checkbox", { name: "Vertrieb" }));
+    fireEvent.click(block(dialog, "Odoo").getByRole("checkbox", { name: /Einkauf/ }));
+    put.mockImplementation(() => {
+      answers[AGENT] = withOdoo({ areas: ["contacts"], departmentIds: ["d-stock"] });
+      return Promise.reject(refused(409, "changed"));
+    });
+    fireEvent.click(submit(dialog));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/inzwischen geändert/);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+    expect(block(dialog, "Odoo").getByRole("checkbox", { name: "Kontakte" })).toBeChecked();
+  });
+
+  it.each([
+    ["before anything was sent", true],
+    ["as the server says", false],
+  ])("stops when the review has ended meanwhile, %s", async (_when, early) => {
+    answers[PATH] = [NORA];
+    const dialog = await openDialog();
+    chooseBilling(dialog);
+    const ended = { ...NORA, reviewUntil: null };
+    if (early) answers[AGENT] = ended;
+    put.mockImplementation(() => {
+      answers[AGENT] = ended;
+      return Promise.reject(refused(409, "review_ended"));
+    });
+    fireEvent.click(submit(dialog));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Die Prüfung von Nora ist inzwischen beendet. Hier steht der jetzige Stand. Gespeichert wurde nichts.",
+    );
+    expect(put).toHaveBeenCalledTimes(early ? 0 : 1);
+    expect(post).not.toHaveBeenCalled();
+    // What is left to do is to save, not to end a review.
+    expect(within(dialog).getByRole("button", { name: "Speichern" })).toBeDisabled();
+    put.mockReset().mockResolvedValue(undefined);
+    chooseBilling(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(put.mock.calls[0][1].seen).toEqual(seen(NONE, false));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing when the present state cannot be read", async () => {
+    answers[PATH] = [NORA];
+    const dialog = await openDialog();
+    chooseBilling(dialog);
+    answers[AGENT] = refused(403, "forbidden");
+    fireEvent.click(submit(dialog));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Gespeichert wurde nichts/);
+    expect(put).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
   });
 
   it("does not end the review when a system was not saved, and names it", async () => {
@@ -548,6 +742,9 @@ describe("agents that wait for a decision", () => {
     expect(post).not.toHaveBeenCalled();
     // Billing was saved. Taking it back out before the next try withdraws it.
     put.mockReset().mockResolvedValue(undefined);
+    const saved = structuredClone(NORA);
+    saved.systems[0].release = { ...NONE, areas: ["all"], departmentIds: ["d-sales"] };
+    answers[AGENT] = saved;
     fireEvent.click(block(dialog, "Billing").getByRole("checkbox", { name: /^Alles/ }));
     fireEvent.click(block(dialog, "Billing").getByRole("checkbox", { name: /Einkauf/ }));
     fireEvent.click(submit(dialog));
@@ -577,7 +774,98 @@ describe("agents that wait for a decision", () => {
     const dialog = await openDialog();
     const odoo = block(dialog, "Odoo");
     expect(odoo.queryByRole("checkbox")).toBeNull();
-    expect(odoo.getByText(/Benenne zuerst eines davon um/)).toBeVisible();
+    expect(odoo.getByText(/Entferne die Verbindungen von einem davon/)).toBeVisible();
+    expect(odoo.getByText(/nur noch über den eigenen Login der fragenden Person/)).toBeVisible();
+  });
+});
+
+describe("an agent's releases on its own page", () => {
+  const open = () => show(<AgentReleasesPanel agentId="a-nora" />);
+  const heading = "Freigaben dieses Agenten";
+  const over = () => {
+    const found = structuredClone({ ...NORA, reviewUntil: null });
+    found.systems[1].release = {
+      areas: ["sales"],
+      departmentIds: ["d-sales", "d-stock"],
+      conversations: true,
+    };
+    return found;
+  };
+
+  it("shows which areas of which system it gives to whom", async () => {
+    answers[AGENT] = over();
+    open();
+    expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
+    expect(await screen.findByText("Einkauf, Lager, Personen von außen")).toBeInTheDocument();
+    const odoo = screen.getByRole("listitem", { name: "Odoo" });
+    expect(odoo).toHaveTextContent("Vertrieb für Einkauf, Lager, Personen von außen");
+    expect(screen.getByRole("listitem", { name: "Billing" })).toHaveTextContent(
+      "Nichts freigegeben",
+    );
+    expect(screen.queryByText(/Prüfung/)).toBeNull();
+  });
+
+  it("changes and withdraws them without a review", async () => {
+    answers[AGENT] = over();
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Freigaben ändern" }));
+    const dialog = await screen.findByRole("dialog");
+    const save = within(dialog).getByRole("button", { name: "Speichern" });
+    expect(save).toBeDisabled();
+    const odoo = within(within(dialog).getByRole("group", { name: "Odoo" }));
+    fireEvent.click(odoo.getByRole("button", { name: "Zurücknehmen" }));
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(put.mock.calls).toEqual([
+      [`${AGENT}/odoo`, { ...NONE, seen: seen(over().systems[1].release, false) }],
+    ]);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("speaks of no decision about a webhook when none is open", async () => {
+    answers[AGENT] = { ...over(), webhooks: HOOKS };
+    open();
+    const line = await screen.findByText(/Über diese Webhooks antwortet Nora/);
+    expect(line).toHaveTextContent(
+      "antwortet Nora mit allem, was er erreicht, egal was freigegeben ist.",
+    );
+    expect(line).not.toHaveTextContent("Entscheidung");
+  });
+
+  it("leaves a running review running, and says what that means", async () => {
+    answers[AGENT] = NORA;
+    open();
+    expect(await screen.findByText(/Die Prüfung läuft noch bis/)).toHaveTextContent(
+      /bekommt jeder, der Nora fragen darf, alles/,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Freigaben ändern" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Die Prüfung läuft danach weiter.");
+    const billing = within(within(dialog).getByRole("group", { name: "Billing" }));
+    fireEvent.click(billing.getByRole("checkbox", { name: /^Alles/ }));
+    fireEvent.click(billing.getByRole("checkbox", { name: /Einkauf/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["it reaches no data system", { ...NORA, systems: [] }],
+    ["it is somebody's own", refused(404, "unknown_agent")],
+  ])("is not there when %s", async (_why, answer) => {
+    answers[AGENT] = answer;
+    open();
+    await waitFor(() => expect(askedForRights()).toEqual([AGENT]));
+    await waitFor(() => expect(screen.queryByText("Wird geladen…")).toBeNull());
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says when it could not be loaded", async () => {
+    answers[AGENT] = refused(403, "forbidden");
+    open();
+    expect(await screen.findByRole("button", { name: "Erneut versuchen" })).toBeInTheDocument();
   });
 });
 
@@ -589,6 +877,7 @@ describe("without the permission", () => {
         <DepartmentAreasPanel departmentId="d-sales" />
         <MemberReachPanel memberId="m-1" name="Bea" />
         <AgentReviewList />
+        <AgentReleasesPanel agentId="a-nora" />
         <p>page</p>
       </>,
     );

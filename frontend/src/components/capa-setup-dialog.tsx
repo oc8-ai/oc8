@@ -205,7 +205,7 @@ export function CapaSetupDialog({
               <CertificatePanel
                 login={pendingLogin}
                 onVerify={submit}
-                verifying={configure.isPending || test.isPending}
+                verifying={configure.isPending || test.isPending || releases.checking}
               />
             </div>
           )}

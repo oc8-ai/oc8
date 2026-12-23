@@ -9,6 +9,7 @@ import { useConfirm } from "@/hooks/use-confirm";
 import {
   areaLabel,
   isKnownArea,
+  nameSharedText,
   refusalText,
   useDepartmentDataRights,
   useMayManageDataRights,
@@ -48,7 +49,7 @@ export function DepartmentAreasPanel({ departmentId }: { departmentId: string })
       });
       if (!ok) return;
     }
-    change.mutate({ toolKey: system.toolKey, area, released });
+    change.mutate({ system, area, released });
   }
 
   return (
@@ -66,7 +67,8 @@ export function DepartmentAreasPanel({ departmentId }: { departmentId: string })
           "Wer in einem System einen eigenen Login hat, sieht dort, was das System ihm erlaubt.",
         )}
       </p>
-      <div className="mt-3">
+      <div className="mt-3 space-y-3">
+        {isError && data && <LoadFailed outdated onRetry={() => void refetch()} />}
         {isError && !data ? (
           <LoadFailed onRetry={() => void refetch()} />
         ) : !data ? (
@@ -85,14 +87,7 @@ export function DepartmentAreasPanel({ departmentId }: { departmentId: string })
                 className="space-y-2 px-3 py-3"
               >
                 <div className="text-sm font-medium">{system.label}</div>
-                {system.nameShared && (
-                  <Warning>
-                    {t(
-                      "Several systems have this name, so nothing can be released. Rename one of them first.",
-                      "Mehrere Systeme haben diesen Namen, deshalb lässt sich nichts freigeben. Benenne zuerst eines davon um.",
-                    )}
-                  </Warning>
-                )}
+                {system.nameShared && <Warning>{nameSharedText(t)}</Warning>}
                 {system.areas.length === 0 && (
                   <p className="text-xs text-muted-foreground">
                     {t(

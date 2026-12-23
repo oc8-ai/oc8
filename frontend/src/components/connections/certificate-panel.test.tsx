@@ -34,6 +34,11 @@ vi.mock("@/lib/knowledge-connector-hooks", async (importOriginal) => {
   return { ...actual, useOAuthConnections: () => ({ data: oauthConnections }) };
 });
 
+const releases = { checking: false, warning: null };
+vi.mock("@/components/data-rights/use-setup-releases", () => ({
+  useSetupReleases: () => releases,
+}));
+
 import { CapaSetupDialog } from "@/components/capa-setup-dialog";
 import { CertificatePanel } from "@/components/connections/certificate-panel";
 
@@ -149,6 +154,15 @@ describe("CertificatePanel", () => {
   });
 });
 
+const client = new QueryClient();
+const Dialog = () => (
+  <QueryClientProvider client={client}>
+    <LanguageProvider>
+      <CapaSetupDialog plugin={PLUGIN} onClose={() => {}} />
+    </LanguageProvider>
+  </QueryClientProvider>
+);
+
 describe("CapaSetupDialog with a certificate app login", () => {
   beforeEach(() => {
     window.localStorage.setItem("oc8-lang", "en");
@@ -156,6 +170,23 @@ describe("CapaSetupDialog with a certificate app login", () => {
     testMock.mockReset();
     toastError.mockReset();
     oauthConnections = [];
+  });
+
+  it("does not verify while it is still being checked what saving would withdraw", async () => {
+    configureMock.mockResolvedValueOnce({ connectionId: "c1", appLogin: PENDING });
+    const { rerender } = render(<Dialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Save & test" }));
+    expect(await screen.findByRole("button", { name: "Verify" })).toBeEnabled();
+    releases.checking = true;
+    try {
+      rerender(<Dialog />);
+      const verify = screen.getByRole("button", { name: /^Verify/ });
+      expect(verify).toBeDisabled();
+      fireEvent.click(verify);
+      expect(configureMock).toHaveBeenCalledTimes(1);
+    } finally {
+      releases.checking = false;
+    }
   });
 
   it("sends the sign-in method it shows, then generates, shows and verifies", async () => {

@@ -360,6 +360,7 @@ export function McpConnectionBody({ connection }: { connection: McpConnection })
         `„${connection.name}" löschen? Ein Agent, dessen Tools noch darauf verweisen, findet dann schlicht keine Verbindung mehr.`,
       ),
       body: lost && <LostOnDelete lost={lost} />,
+      bodyDescribes: lost !== null,
       confirmLabel: t("Delete", "Löschen"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });

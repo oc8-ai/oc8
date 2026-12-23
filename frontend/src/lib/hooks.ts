@@ -11,6 +11,7 @@ import {
   useQueries,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { syncInFlight } from "@/lib/sync-status";
@@ -2311,12 +2312,19 @@ export function useDeleteDepartmentMemory(departmentId: string) {
   });
 }
 
+/** Releases go with a system's name and target, and its connections say which
+ *  systems there are (`data-rights-api.ts`). */
+function connectionsChanged(qc: QueryClient) {
+  void qc.invalidateQueries({ queryKey: ["data-rights"] });
+  return qc.invalidateQueries({ queryKey: keys.mcp });
+}
+
 export function useCreateMcpConnection() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       api.post<McpConnection>("/mcp/connections", body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
+    onSuccess: () => connectionsChanged(qc),
   });
 }
 
@@ -2375,7 +2383,7 @@ export function useDeleteMcpConnectionById() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.delete<void>(`/mcp/connections/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
+    onSuccess: () => connectionsChanged(qc),
   });
 }
 
@@ -3976,7 +3984,7 @@ export function useConfigurePlugin(pluginId: string) {
         credentialId?: string | null;
         appLogin?: AppLogin | null;
       }>(`/capas/${pluginId}/setup`, { values }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
+    onSuccess: () => connectionsChanged(qc),
   });
 }
 

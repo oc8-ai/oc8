@@ -89,11 +89,34 @@ const RULES: AgentGuardrails = {
   internalDomains: ["acme.de"],
 };
 
+// What the agent gives whom (`AgentReleasesPanel`).
+const RIGHTS = `/data-rights/agents/${AGENT_ID}`;
+const DATA_RIGHTS = {
+  id: AGENT_ID,
+  name: "Pia",
+  department: { id: "dept-1", name: "Sales" },
+  reviewUntil: null,
+  systems: [
+    {
+      toolKey: "odoo",
+      label: "Odoo",
+      nameShared: false,
+      areas: ["sales", "all"],
+      release: { areas: ["sales"], departmentIds: ["dept-1"], conversations: false },
+    },
+  ],
+  departments: [{ id: "dept-1", name: "Sales", canAsk: 1, members: 1 }],
+  withoutDepartment: 0,
+  outside: false,
+  webhooks: [],
+};
+
 function serve(guardrails: AgentGuardrails = RULES, agent: object = AGENT) {
   api.get.mockImplementation((path: string) => {
     if (path === `/agents/${AGENT_ID}`) return Promise.resolve(agent);
     if (path === "/governance") return Promise.resolve(GOVERNANCE);
     if (path === `/agents/${AGENT_ID}/guardrails`) return Promise.resolve(guardrails);
+    if (path === RIGHTS) return Promise.resolve(DATA_RIGHTS);
     return Promise.resolve([]);
   });
 }
@@ -133,6 +156,23 @@ describe("the agent page's 'Tools & Zugriff' tab", () => {
     expect(screen.getByRole("radio", { name: /Balanced/ })).toHaveAttribute("aria-checked", "true");
     // The old per-tool guardrail table is gone.
     expect(screen.queryByText("Approval needed for")).toBeNull();
+  });
+
+  it("shows what the agent gives whom", async () => {
+    serve();
+    await openTab("guardrails");
+    expect(await screen.findByRole("heading", { name: "Releases of this agent" })).toBeVisible();
+    expect(await screen.findByRole("listitem", { name: "Odoo" })).toHaveTextContent(
+      "Sales for Sales",
+    );
+  });
+
+  it("does not ask about somebody else's personal agent", async () => {
+    serve(RULES, { ...AGENT, contentHidden: true });
+    await openTab("guardrails");
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/governance"));
+    expect(api.get).not.toHaveBeenCalledWith(RIGHTS);
+    expect(screen.queryByRole("heading", { name: "Releases of this agent" })).toBeNull();
   });
 
   it("saves the rules via PUT /guardrails, never through the narrowing", async () => {

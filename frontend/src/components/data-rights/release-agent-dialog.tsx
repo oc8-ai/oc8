@@ -1,11 +1,13 @@
-// "Bewusst freigeben": for each system of the agent, what it answers whom with
-// whatever they may see otherwise. Saves the systems one by one and only then
-// ends the review.
-import { useRef, useState } from "react";
+// For each system of the agent, what it answers whom with whatever they may see
+// otherwise. "Bewusst freigeben" saves the systems one by one and only then ends
+// the review; from the agent's page the same dialog only saves. Only what the
+// person changed is sent, held against what they saw.
+import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { fill } from "@/components/connections/texts";
+import { SchedulesGoOn, UnmarkedWebhooks } from "@/components/data-rights/automatic-work";
 import { Warning } from "@/components/data-rights/states";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,12 +23,15 @@ import {
   areaLabel,
   areaList,
   isKnownArea,
+  nameSharedText,
   refusalText,
   ReleaseFailed,
+  ReleaseStale,
+  sameRelease,
   useReleaseAgent,
+  type AgentDataRights,
   type AgentRelease,
   type Named,
-  type ReviewedAgent,
   type ReviewedSystem,
 } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
@@ -40,37 +45,42 @@ function toggled(list: string[], entry: string, on: boolean): string[] {
   return on ? [...others, entry] : others;
 }
 
+const stored = (agent: AgentDataRights) =>
+  Object.fromEntries(agent.systems.map((one) => [one.toolKey, one.release]));
+
 export function ReleaseAgentDialog({
   agent,
   teams,
+  endReview,
   onClose,
 }: {
-  agent: ReviewedAgent;
+  agent: AgentDataRights;
   /** The organisation's live departments, as far as they have arrived. */
   teams: Named[];
+  /** Whether saving ends the agent's review; not without a running one. */
+  endReview: boolean;
   onClose: () => void;
 }) {
   const t = useT();
   const release = useReleaseAgent();
-  const [chosen, setChosen] = useState<Record<string, AgentRelease>>(() =>
-    Object.fromEntries(agent.systems.map((one) => [one.toolKey, one.release])),
-  );
-  // Systems something may be saved for: stored before, or sent by an earlier
-  // try. Emptied, they are sent once more to withdraw it.
-  const saved = useRef(
-    new Set(agent.systems.filter((one) => !isEmpty(one.release)).map((one) => one.toolKey)),
-  );
-  const open = agent.systems.filter((one) => !one.nameShared);
+  // The agent as this person sees it stored: when they opened the dialog, and
+  // after a try that saved something or found it changed, how it was then.
+  const [saw, setSaw] = useState(agent);
+  const [chosen, setChosen] = useState(() => stored(agent));
+  const reviewed = saw.reviewUntil !== null;
+  const ends = endReview && reviewed;
+  const open = saw.systems.filter((one) => !one.nameShared);
   const states = open.map((one) => chosen[one.toolKey]);
-  const ready = states.some(isComplete) && states.every((one) => isComplete(one) || isEmpty(one));
+  const changed = open
+    .filter((one) => !sameRelease(one.release, chosen[one.toolKey]))
+    .map((system) => ({ system, release: chosen[system.toolKey] }));
+  const ready =
+    (ends ? states.some(isComplete) : changed.length > 0) &&
+    states.every((one) => isComplete(one) || isEmpty(one));
 
   function save() {
-    const releases = open
-      .filter(({ toolKey }) => isComplete(chosen[toolKey]) || saved.current.has(toolKey))
-      .map(({ toolKey, label }) => ({ toolKey, label, release: chosen[toolKey] }));
-    for (const { toolKey } of releases) saved.current.add(toolKey);
     release.mutate(
-      { agentId: agent.id, releases },
+      { saw, changed, endReview: ends },
       {
         onSuccess: () => {
           toast.success(
@@ -79,6 +89,19 @@ export function ReleaseAgentDialog({
             }),
           );
           onClose();
+        },
+        onError: (error) => {
+          if (error instanceof ReleaseStale && error.now) {
+            setSaw(error.now);
+            setChosen(stored(error.now));
+          } else if (error instanceof ReleaseFailed) {
+            setSaw((before) => ({
+              ...before,
+              systems: before.systems.map((one) =>
+                error.saved.includes(one.toolKey) ? { ...one, release: chosen[one.toolKey] } : one,
+              ),
+            }));
+          }
         },
       },
     );
@@ -89,9 +112,12 @@ export function ReleaseAgentDialog({
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>
-            {fill(t("Release {agent} on purpose", "{agent} bewusst freigeben"), {
-              agent: agent.name,
-            })}
+            {fill(
+              ends
+                ? t("Release {agent} on purpose", "{agent} bewusst freigeben")
+                : t("Releases of {agent}", "Freigaben von {agent}"),
+              { agent: agent.name },
+            )}
           </DialogTitle>
           <DialogDescription>
             {fill(
@@ -100,14 +126,23 @@ export function ReleaseAgentDialog({
                 "Wen du hier auswählst, der bekommt diese Daten über {agent}, auch ohne eigenen Login.",
               ),
               { agent: agent.name },
-            )}
+            )}{" "}
+            {reviewed &&
+              !ends &&
+              fill(
+                t(
+                  "The review goes on afterwards. Until it ends, everyone who may ask {agent} still gets everything.",
+                  "Die Prüfung läuft danach weiter. Bis sie endet, bekommt jeder, der {agent} fragen darf, noch alles.",
+                ),
+                { agent: agent.name },
+              )}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          {agent.systems.map((system) => (
+          {saw.systems.map((system) => (
             <SystemBlock
               key={system.toolKey}
-              agent={agent}
+              agent={saw}
               system={system}
               teams={teams}
               value={chosen[system.toolKey]}
@@ -116,14 +151,20 @@ export function ReleaseAgentDialog({
             />
           ))}
         </div>
-        {release.isError && <Failure error={release.error} />}
+        <UnmarkedWebhooks agent={saw} newTab />
+        <div className="text-xs text-muted-foreground">
+          <SchedulesGoOn />
+        </div>
+        {release.isError && <Failure agent={agent.name} error={release.error} />}
         <DialogFooter className="gap-2">
           <Button variant="outline" disabled={release.isPending} onClick={onClose}>
             {t("Cancel", "Abbrechen")}
           </Button>
           <Button disabled={!ready || release.isPending} onClick={save}>
             {release.isPending && <Loader2 className="size-4 animate-spin" aria-hidden />}
-            {t("Release and end the review", "Freigeben und Prüfung beenden")}
+            {ends
+              ? t("Release and end the review", "Freigeben und Prüfung beenden")
+              : t("Save", "Speichern")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -131,37 +172,84 @@ export function ReleaseAgentDialog({
   );
 }
 
-function Failure({ error }: { error: unknown }) {
+function Failure({ agent, error }: { agent: string; error: unknown }) {
   const t = useT();
-  const failed = error instanceof ReleaseFailed ? error.failed : [];
   return (
     <div role="alert" className="text-sm text-destructive">
-      {failed.length > 0 ? (
-        <>
-          <p>
-            {t(
-              "Not everything was saved, so the review goes on. Not saved:",
-              "Nicht alles wurde gespeichert, deshalb läuft die Prüfung weiter. Nicht gespeichert:",
-            )}
-          </p>
-          <ul className="list-inside list-disc">
-            {failed.map((one) => (
-              <li key={one.label}>
-                {one.label}: {refusalText(one.error, t)}
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        <p>
-          {t(
-            "The releases are saved, but the review still runs.",
-            "Die Freigaben sind gespeichert, aber die Prüfung läuft noch.",
-          )}{" "}
-          {refusalText(error instanceof ReleaseFailed ? error.ending : error, t)}
-        </p>
-      )}
+      <FailureText agent={agent} error={error} t={t} />
     </div>
+  );
+}
+
+function FailureText({
+  agent,
+  error,
+  t,
+}: {
+  agent: string;
+  error: unknown;
+  t: ReturnType<typeof useT>;
+}) {
+  const nothing = t("Nothing was saved.", "Gespeichert wurde nichts.");
+  if (error instanceof ReleaseStale) {
+    const what =
+      error.why === "changed"
+        ? t(
+            "Somebody changed the releases meanwhile.",
+            "Jemand hat die Freigaben inzwischen geändert.",
+          )
+        : fill(
+            t(
+              "The review of {agent} has ended meanwhile.",
+              "Die Prüfung von {agent} ist inzwischen beendet.",
+            ),
+            { agent },
+          );
+    const shown = error.now
+      ? t("This is how it is now.", "Hier steht der jetzige Stand.")
+      : t(
+          "How it is now could not be loaded. Close this and open it again.",
+          "Der jetzige Stand ließ sich nicht laden. Schließe das Fenster und öffne es neu.",
+        );
+    const saved =
+      error.saved.length > 0
+        ? fill(t("Saved already: {systems}.", "Schon gespeichert: {systems}."), {
+            systems: error.saved.join(", "),
+          })
+        : nothing;
+    return (
+      <p>
+        {what} {shown} {saved}
+      </p>
+    );
+  }
+  if (!(error instanceof ReleaseFailed))
+    return (
+      <p>
+        {nothing} {refusalText(error, t)}
+      </p>
+    );
+  if (error.failed.length === 0)
+    return (
+      <p>
+        {t(
+          "The releases are saved, but the review still runs.",
+          "Die Freigaben sind gespeichert, aber die Prüfung läuft noch.",
+        )}{" "}
+        {refusalText(error.ending, t)}
+      </p>
+    );
+  return (
+    <>
+      <p>{t("Not everything was saved. Missing:", "Nicht alles wurde gespeichert. Es fehlt:")}</p>
+      <ul className="list-inside list-disc">
+        {error.failed.map((one) => (
+          <li key={one.label}>
+            {one.label}: {refusalText(one.error, t)}
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -198,7 +286,7 @@ function SystemBlock({
   disabled,
   onChange,
 }: {
-  agent: ReviewedAgent;
+  agent: AgentDataRights;
   system: ReviewedSystem;
   teams: Named[];
   value: AgentRelease;
@@ -227,10 +315,16 @@ function SystemBlock({
       <legend className="px-1 text-sm font-medium">{system.label}</legend>
       {system.nameShared ? (
         <Warning>
-          {t(
-            "Several systems have this name, so nothing can be released. Rename one of them first.",
-            "Mehrere Systeme haben diesen Namen, deshalb lässt sich nichts freigeben. Benenne zuerst eines davon um.",
-          )}
+          <p>{nameSharedText(t)}</p>
+          <p>
+            {fill(
+              t(
+                "After the review {agent} answers from this system only through the own login of the person asking.",
+                "Nach der Prüfung antwortet {agent} aus diesem System nur noch über den eigenen Login der fragenden Person.",
+              ),
+              { agent: agent.name },
+            )}
+          </p>
         </Warning>
       ) : (
         <>
@@ -318,6 +412,16 @@ function SystemBlock({
             value={value}
             departments={chosenNames}
           />
+          {!isEmpty(value) && !isEmpty(system.release) && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onChange({ areas: [], departmentIds: [], conversations: false })}
+            >
+              {t("Withdraw", "Zurücknehmen")}
+            </Button>
+          )}
         </>
       )}
     </fieldset>

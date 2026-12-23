@@ -8,21 +8,20 @@ import { toast } from "sonner";
 
 import { Panel } from "@/components/app-shell";
 import { fill } from "@/components/connections/texts";
+import { SchedulesGoOn, UnmarkedWebhooks } from "@/components/data-rights/automatic-work";
 import { ReleaseAgentDialog } from "@/components/data-rights/release-agent-dialog";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { useReleaseTexts, useTeams } from "@/components/data-rights/use-release-texts";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
-  areaList,
   refusalText,
   useAgentsUnderReview,
   useEnforceAgent,
   useMayManageDataRights,
-  type ReviewedAgent,
+  type AgentDataRights,
 } from "@/lib/data-rights-api";
-import { useDepartments } from "@/lib/hooks";
-import { useLang, useT } from "@/lib/i18n";
-import { useOrgTimezone } from "@/lib/timezones";
+import { useT } from "@/lib/i18n";
 
 export function AgentReviewList() {
   const t = useT();
@@ -45,52 +44,55 @@ export function AgentReviewList() {
       </Panel>
     );
   }
-  return data.length > 0 ? <Reviews agents={data} /> : null;
+  return data.length > 0 ? (
+    <Reviews agents={data} onRetry={isError ? () => void refetch() : null} />
+  ) : null;
 }
 
-function Reviews({ agents }: { agents: ReviewedAgent[] }) {
+function Reviews({ agents, onRetry }: { agents: AgentDataRights[]; onRetry: (() => void) | null }) {
   const t = useT();
-  const { lang } = useLang();
-  const timeZone = useOrgTimezone();
-  const { data: page } = useDepartments({ pageSize: 200 });
+  const teams = useTeams();
+  const { until, released } = useReleaseTexts(teams);
   const enforce = useEnforceAgent();
   const { confirm, ConfirmDialog } = useConfirm();
   // The agent as it was when its dialog opened: a save reloads the list, and
   // the dialog must not change under the person's hands.
-  const [releasing, setReleasing] = useState<ReviewedAgent | null>(null);
-  const teams = (page?.items ?? []).filter(
-    (one) => (one.kind ?? "standard") === "standard" && !one.deletedAt,
-  );
-
-  const until = (iso: string) =>
-    new Date(iso).toLocaleDateString(lang === "de" ? "de-DE" : "en-GB", {
-      day: "2-digit",
-      month: lang === "de" ? "2-digit" : "short",
-      year: "numeric",
-      timeZone,
-    });
+  const [releasing, setReleasing] = useState<AgentDataRights | null>(null);
 
   /** What is saved for the agent already, one line per system. */
-  function stored(agent: ReviewedAgent): string[] {
-    const named = [...agent.departments, ...teams];
-    return agent.systems
-      .filter(({ release }) => release.areas.length > 0)
-      .map(({ label, release }) => {
-        const who = release.departmentIds.map(
-          (id) =>
-            named.find((one) => one.id === id)?.name ??
-            t("another department", "eine andere Abteilung"),
-        );
-        if (release.conversations) who.push(t("people from outside", "Personen von außen"));
-        return fill(t("{system}: {areas} for {who}", "{system}: {areas} für {who}"), {
-          system: label,
-          areas: areaList(release.areas, t),
-          who: who.join(", "),
-        });
-      });
+  function stored(agent: AgentDataRights): string[] {
+    return agent.systems.flatMap(({ label, release }) => {
+      const found = released(agent, release);
+      return found
+        ? [
+            fill(t("{system}: {areas} for {who}", "{system}: {areas} für {who}"), {
+              system: label,
+              ...found,
+            }),
+          ]
+        : [];
+    });
   }
 
-  async function block(agent: ReviewedAgent) {
+  function whoCanAsk(agent: AgentDataRights): string {
+    const who = agent.departments.map((one) =>
+      fill(t("{name} ({n} of {all})", "{name} ({n} von {all})"), {
+        name: one.name,
+        n: String(one.canAsk),
+        all: String(one.members),
+      }),
+    );
+    if (agent.withoutDepartment > 0)
+      who.push(
+        fill(t("people without a department ({n})", "Personen ohne Abteilung ({n})"), {
+          n: String(agent.withoutDepartment),
+        }),
+      );
+    if (agent.outside) who.push(t("people from outside", "Personen von außen"));
+    return who.join(", ") || t("Nobody in oc8", "Niemand in oc8");
+  }
+
+  async function block(agent: AgentDataRights) {
     const kept = stored(agent);
     const closed = agent.systems.filter(
       ({ release }) => release.areas.length === 0 || !release.conversations,
@@ -99,19 +101,19 @@ function Reviews({ agents }: { agents: ReviewedAgent[] }) {
       title: fill(t("Block {agent}?", "{agent} sperren?"), { agent: agent.name }),
       description: fill(
         t(
-          "{agent} then only answers with what the person asking may see through their own login or a release.",
-          "{agent} antwortet dann nur noch mit dem, was die fragende Person mit eigenem Login oder über eine Freigabe sehen darf.",
+          "Whoever asks {agent} then only gets what they may see through their own login or a release.",
+          "Wer {agent} fragt, bekommt dann nur noch, was er mit eigenem Login oder über eine Freigabe sehen darf.",
         ),
         { agent: agent.name },
       ),
       body: (
-        <div className="space-y-2 text-sm text-muted-foreground">
+        <div className="space-y-2">
           {closed.length > 0 && (
             <p>
               {fill(
                 t(
-                  "People from outside then get no data from {systems}.",
-                  "Personen von außen bekommen dann keine Daten aus {systems}.",
+                  "People from outside whom oc8 recognises as such then get no data from {systems}.",
+                  "Personen von außen, die oc8 als solche erkennt, bekommen dann keine Daten aus {systems}.",
                 ),
                 { systems: closed.map((one) => one.label).join(", ") },
               )}
@@ -129,8 +131,11 @@ function Reviews({ agents }: { agents: ReviewedAgent[] }) {
               </ul>
             </div>
           )}
+          <SchedulesGoOn />
+          <UnmarkedWebhooks agent={agent} newTab />
         </div>
       ),
+      bodyDescribes: true,
       confirmLabel: t("Block", "Sperren"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });
@@ -154,7 +159,8 @@ function Reviews({ agents }: { agents: ReviewedAgent[] }) {
       {releasing && (
         <ReleaseAgentDialog
           agent={releasing}
-          teams={teams.map(({ id, name }) => ({ id, name }))}
+          teams={teams}
+          endReview
           onClose={() => setReleasing(null)}
         />
       )}
@@ -167,6 +173,11 @@ function Reviews({ agents }: { agents: ReviewedAgent[] }) {
           "Wer diese Agenten fragen darf, bekommt noch alles, was der Agent in diesen Systemen erreicht. Sperre einen Agenten oder gib bewusst frei, wer was bekommt. Ohne Entscheidung wird er am genannten Datum gesperrt.",
         )}
       </p>
+      {onRetry && (
+        <div className="mt-3">
+          <LoadFailed outdated onRetry={onRetry} />
+        </div>
+      )}
       <ul className="mt-4 divide-y divide-border/60 rounded-md border border-border">
         {agents.map((agent) => (
           <li
@@ -190,21 +201,9 @@ function Reviews({ agents }: { agents: ReviewedAgent[] }) {
               <Fact label={t("Systems", "Systeme")}>
                 {agent.systems.map((one) => one.label).join(", ")}
               </Fact>
-              <Fact label={t("Who can ask", "Wer fragen kann")}>
-                {agent.departments.length > 0
-                  ? agent.departments
-                      .map((one) =>
-                        fill(t("{name} ({n} of {all})", "{name} ({n} von {all})"), {
-                          name: one.name,
-                          n: String(one.canAsk),
-                          all: String(one.members),
-                        }),
-                      )
-                      .join(", ")
-                  : t("Nobody from a department", "Niemand aus einer Abteilung")}
-              </Fact>
+              <Fact label={t("Who can ask", "Wer fragen kann")}>{whoCanAsk(agent)}</Fact>
               <Fact label={t("Blocked without a decision on", "Ohne Entscheidung gesperrt am")}>
-                {until(agent.reviewUntil)}
+                {agent.reviewUntil ? until(agent.reviewUntil) : ""}
               </Fact>
             </div>
             <div className="flex shrink-0 gap-2">
@@ -220,6 +219,11 @@ function Reviews({ agents }: { agents: ReviewedAgent[] }) {
                 {t("Release on purpose", "Bewusst freigeben")}
               </Button>
             </div>
+            {agent.webhooks.length > 0 && (
+              <div className="basis-full">
+                <UnmarkedWebhooks agent={agent} />
+              </div>
+            )}
           </li>
         ))}
       </ul>

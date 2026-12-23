@@ -61,11 +61,26 @@ export interface ReviewedSystem extends DataSystem {
   release: AgentRelease;
 }
 
-export interface ReviewedAgent extends Named {
+/** An enabled webhook that does not say people write through it: what comes in
+ *  there is automatic work, which no decision about the agent limits. */
+export interface UnmarkedWebhook {
+  id: string;
+  name: string | null;
+  /** The flow it starts, which runs the agent; null: the agent's own. */
+  flow: Named | null;
+}
+
+export interface AgentDataRights extends Named {
   department: Named | null;
-  reviewUntil: string;
+  /** null: no review runs. */
+  reviewUntil: string | null;
   systems: ReviewedSystem[];
   departments: (Named & { canAsk: number; members: number })[];
+  /** How many people in no department can ask it. */
+  withoutDepartment: number;
+  /** It answers people outside the organisation. */
+  outside: boolean;
+  webhooks: UnmarkedWebhook[];
 }
 
 export interface SystemReleases extends DataSystem {
@@ -119,13 +134,24 @@ export function refusalCode(error: unknown): string | null {
   return typeof code === "string" ? code : null;
 }
 
+/** What a person can do about a name several systems have. No page renames a
+ *  connection. An enabled capa makes a removed one again on its next use. */
+export function nameSharedText(t: T): string {
+  return t(
+    "Several systems have this name, so nothing can be released. Remove the connections of one of them. If it comes from a capa, switch the capa off first. You can set a server of your own up again under another name.",
+    "Mehrere Systeme haben diesen Namen, deshalb lässt sich nichts freigeben. Entferne die Verbindungen von einem davon. Kommt es aus einer Capa, schalte die Capa vorher aus. Einen eigenen Server kannst du danach unter einem anderen Namen neu einrichten.",
+  );
+}
+
 /** Why something was not saved, for a person; never the raw code. */
 export function refusalText(error: unknown, t: T): string {
   switch (refusalCode(error)) {
     case "name_shared":
+      return nameSharedText(t);
+    case "changed":
       return t(
-        "Several systems have this name. Rename one of them first.",
-        "Mehrere Systeme haben diesen Namen. Benenne zuerst eines davon um.",
+        "Somebody changed the releases meanwhile. This is how they are now.",
+        "Jemand hat die Freigaben inzwischen geändert. Hier steht der jetzige Stand.",
       );
     case "unknown_system":
       return t("This system no longer exists.", "Dieses System gibt es nicht mehr.");
@@ -153,6 +179,7 @@ const keys = {
   department: (id: string) => [...ROOT, "department", id] as const,
   member: (id: string) => [...ROOT, "member", id] as const,
   review: () => [...ROOT, "review"] as const,
+  agent: (id: string) => [...ROOT, "agent", id] as const,
 };
 
 const systemPath = (toolKey: string) => encodeURIComponent(toolKey);
@@ -172,21 +199,26 @@ export function useDepartmentDataRights(departmentId: string) {
   });
 }
 
-/** Switches ONE area. A save replaces all of the system's areas, so the others
- *  are taken as stored now, not as this page last saw them: an area somebody
- *  withdrew meanwhile must not come back without anybody asking for it. */
+/** Switches ONE area of a system as the page shows it. A save replaces all of
+ *  its areas, so it names those the person saw switched on (`seen`): the
+ *  server refuses it (`changed`) when others are by now. */
 export function useSwitchArea(departmentId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (change: { toolKey: string; area: string; released: boolean }) => {
-      const now = await api.get<DepartmentDataRights>(departmentPath(departmentId));
-      const stored = now.systems.find((system) => system.toolKey === change.toolKey);
-      const areas = (stored?.areas ?? [])
-        .filter((one) => one.released && one.area !== change.area)
-        .map((one) => one.area);
-      if (change.released) areas.push(change.area);
-      await api.put<void>(`${departmentPath(departmentId)}/${systemPath(change.toolKey)}`, {
-        areas,
+    mutationFn: ({
+      system,
+      area,
+      released,
+    }: {
+      system: DepartmentSystem;
+      area: string;
+      released: boolean;
+    }) => {
+      const seen = system.areas.filter((one) => one.released).map((one) => one.area);
+      const others = seen.filter((one) => one !== area);
+      return api.put<void>(`${departmentPath(departmentId)}/${systemPath(system.toolKey)}`, {
+        areas: released ? [...others, area] : others,
+        seen,
       });
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ROOT }),
@@ -209,7 +241,7 @@ export function useMemberDataRights(memberId: string, open: boolean) {
 export function useAgentsUnderReview() {
   return useQuery({
     queryKey: keys.review(),
-    queryFn: () => api.get<ReviewedAgent[]>("/data-rights/review"),
+    queryFn: () => api.get<AgentDataRights[]>("/data-rights/review"),
     enabled: useMayManageDataRights(),
     retry: retryUnlessRefused,
   });
@@ -226,9 +258,29 @@ export function useEnforceAgent() {
   });
 }
 
-/** One system's save was refused, or ending the review was (`failed` empty). */
+/** What one agent gives whom, at any time. null: not for an administrator to
+ *  decide (an agent of somebody's personal department). */
+export function useAgentDataRights(agentId: string) {
+  return useQuery({
+    queryKey: keys.agent(agentId),
+    queryFn: async () => {
+      try {
+        return await api.get<AgentDataRights>(agentPath(agentId));
+      } catch (error) {
+        if (refusalCode(error) === "unknown_agent") return null;
+        throw error;
+      }
+    },
+    enabled: useMayManageDataRights(),
+    retry: retryUnlessRefused,
+  });
+}
+
+/** What was not saved (`failed`), or, `failed` empty, why ending the review
+ *  failed. `saved`: the systems that were. */
 export class ReleaseFailed extends Error {
   constructor(
+    readonly saved: string[],
     readonly failed: { label: string; error: unknown }[],
     readonly ending?: unknown,
   ) {
@@ -237,29 +289,84 @@ export class ReleaseFailed extends Error {
   }
 }
 
-/** Saves the agent's releases, each system for itself, and then ends its
- *  review. Fails with `ReleaseFailed`; with a system that was not saved the
- *  review goes on, or the agent would stop answering there. */
+/** The agent is not as the person saw it, so the rest was not saved. */
+export class ReleaseStale extends Error {
+  constructor(
+    readonly why: "changed" | "review_ended",
+    /** The labels of the systems saved before that showed. */
+    readonly saved: string[],
+    /** How it is now; null: that could not be read. */
+    readonly now: AgentDataRights | null,
+  ) {
+    super("release stale");
+    this.name = "ReleaseStale";
+  }
+}
+
+const releaseKey = ({ areas, departmentIds, conversations }: AgentRelease) =>
+  JSON.stringify([[...areas].sort(), [...departmentIds].sort(), conversations]);
+
+export const sameRelease = (a: AgentRelease, b: AgentRelease) => releaseKey(a) === releaseKey(b);
+
+/** Whether `now` is what the person saw, for every system. */
+function staleSince(saw: AgentDataRights, now: AgentDataRights): ReleaseStale["why"] | null {
+  if (saw.reviewUntil !== null && now.reviewUntil === null) return "review_ended";
+  const keys = (agent: AgentDataRights) =>
+    agent.systems
+      .map((one) => `${one.toolKey} ${one.nameShared} ${releaseKey(one.release)}`)
+      .sort()
+      .join("\n");
+  return keys(saw) === keys(now) ? null : "changed";
+}
+
+/** Saves the systems of `saw` the person changed, each for itself, and with
+ *  `endReview` then ends the agent's review. Nothing is sent when the agent is
+ *  no longer as they saw it, and the server holds each save against it too
+ *  (`ReleaseStale`). With a system that was not saved the review goes on, or
+ *  the agent would stop answering there (`ReleaseFailed`). */
 export function useReleaseAgent() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (change: {
-      agentId: string;
-      releases: { toolKey: string; label: string; release: AgentRelease }[];
+    mutationFn: async ({
+      saw,
+      changed,
+      endReview,
+    }: {
+      saw: AgentDataRights;
+      changed: { system: ReviewedSystem; release: AgentRelease }[];
+      endReview: boolean;
     }) => {
+      const path = agentPath(saw.id);
+      const now = await api.get<AgentDataRights>(path);
+      const stale = staleSince(saw, now);
+      if (stale) throw new ReleaseStale(stale, [], now);
+      const inReview = saw.reviewUntil !== null;
+      const saved: ReviewedSystem[] = [];
       const failed: { label: string; error: unknown }[] = [];
-      for (const { toolKey, label, release } of change.releases) {
+      for (const { system, release } of changed) {
         try {
-          await api.put<void>(`${agentPath(change.agentId)}/${systemPath(toolKey)}`, release);
+          await api.put<void>(`${path}/${systemPath(system.toolKey)}`, {
+            ...release,
+            seen: { ...system.release, inReview },
+          });
+          saved.push(system);
         } catch (error) {
-          failed.push({ label, error });
+          const code = refusalCode(error);
+          if (code === "changed" || code === "review_ended") {
+            const labels = saved.map((one) => one.label);
+            const present = await api.get<AgentDataRights>(path).catch(() => null);
+            throw new ReleaseStale(code, labels, present);
+          }
+          failed.push({ label: system.label, error });
         }
       }
-      if (failed.length > 0) throw new ReleaseFailed(failed);
+      const keys = saved.map((one) => one.toolKey);
+      if (failed.length > 0) throw new ReleaseFailed(keys, failed);
+      if (!endReview) return;
       try {
-        await api.post<void>(`${agentPath(change.agentId)}/enforce`);
+        await api.post<void>(`${path}/enforce`);
       } catch (error) {
-        throw new ReleaseFailed([], error);
+        throw new ReleaseFailed(keys, [], error);
       }
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ROOT }),

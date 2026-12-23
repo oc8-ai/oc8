@@ -86,6 +86,7 @@ export function MemberReachPanel({ memberId, name }: { memberId: string; name: s
       </h3>
       {open && (
         <div className="mt-4 space-y-3">
+          {isError && data && <LoadFailed outdated onRetry={() => void refetch()} />}
           {isError && !data ? (
             <LoadFailed onRetry={() => void refetch()} />
           ) : !data ? (

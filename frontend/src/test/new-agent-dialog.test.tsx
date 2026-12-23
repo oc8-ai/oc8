@@ -604,7 +604,9 @@ describe("NewAgentDialog: real schedule + webhook triggers", () => {
     const webhookButton = screen.getByRole("button", { name: /^Webhook/i });
     expect(webhookButton).not.toBeDisabled();
     fireEvent.click(webhookButton);
-    expect(screen.getByText(/unique webhook URL is generated/i)).toBeInTheDocument();
+    expect(screen.getByText(/unique webhook URL is generated/i)).toHaveTextContent(
+      "With a switch there you decide how messages from people outside are treated.",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createTriggerMock).toHaveBeenCalled());

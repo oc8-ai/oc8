@@ -22,6 +22,9 @@ export interface ConfirmOptions {
   destructive?: boolean;
   /** Extra content under the description, e.g. an opt-in checkbox. */
   body?: ReactNode;
+  /** `body` belongs to the question: read out with it, and scrolled when it is
+   *  long. For text only, not for a control. */
+  bodyDescribes?: boolean;
 }
 
 // Replaces window.confirm() with an oc8-styled AlertDialog while keeping each
@@ -50,9 +53,18 @@ export function useConfirm() {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{options?.title}</AlertDialogTitle>
-          <AlertDialogDescription>{options?.description}</AlertDialogDescription>
+          {options?.bodyDescribes ? (
+            <AlertDialogDescription asChild>
+              <div className="max-h-[55dvh] space-y-3 overflow-y-auto text-left">
+                <p>{options.description}</p>
+                {options.body}
+              </div>
+            </AlertDialogDescription>
+          ) : (
+            <AlertDialogDescription>{options?.description}</AlertDialogDescription>
+          )}
         </AlertDialogHeader>
-        {options?.body}
+        {!options?.bodyDescribes && options?.body}
         <AlertDialogFooter>
           <AlertDialogCancel onClick={() => settle(false)}>
             {options?.cancelLabel}

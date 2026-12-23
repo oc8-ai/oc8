@@ -367,6 +367,7 @@ function TriggerRow({
       {trigger.kind === "webhook" && (
         <WebhookMessagesSwitch
           checked={!!trigger.carriesMessages}
+          trigger={trigger}
           disabled={!canWrite || update.isPending}
           onChange={(carriesMessages) =>
             update.mutate(

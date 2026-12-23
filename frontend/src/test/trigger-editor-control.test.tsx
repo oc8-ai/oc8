@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   /** Fail only the PATCH of this trigger (the second of a pair). */
   failTrigger: null as string | null,
   toastError: vi.fn(),
+  me: "me",
 }));
 
 vi.mock("sonner", () => ({
@@ -44,6 +45,7 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/hooks")>();
   return {
     ...actual,
+    useAuth: () => ({ data: { memberId: m.me } }),
     useTriggerEvents: () => ({ data: [] }),
     useAgentTriggers: () => ({ data: m.triggers }),
     useCreateAgentTrigger: () => ({ mutate: settle(m.create), isPending: false }),
@@ -228,7 +230,7 @@ describe("a webhook that brings in messages", () => {
     const one = screen.getByRole("switch", { name: MESSAGES });
     expect(one).not.toBeChecked();
     expect(screen.getByText(/nicht als Person von außen erkannt/)).toHaveTextContent(
-      "der Agent antwortet mit allem, was er erreicht.",
+      "antwortet mit allem, was er erreicht.",
     );
     fireEvent.click(one);
     expect(m.update).toHaveBeenCalledWith({
@@ -250,6 +252,31 @@ describe("a webhook that brings in messages", () => {
       carriesMessages: false,
     });
     expect(m.toastError).toHaveBeenCalled();
+  });
+
+  it("says what outside people get while it is on", () => {
+    m.triggers = [hook({ carriesMessages: true })];
+    editor();
+    expect(
+      screen.getByText(/bekommt nur, was für Personen von außen freigegeben ist/),
+    ).toBeInTheDocument();
+  });
+
+  it("says that the webhook changes hands, to whoever is not its owner", () => {
+    m.me = "me";
+    m.triggers = [hook({ createdByMemberId: "me", actsForCreator: true })];
+    const { unmount } = editor();
+    expect(screen.queryByText(/gehört der Webhook danach dir/)).toBeNull();
+    unmount();
+    m.triggers = [hook({ createdByMemberId: "anna", createdByName: "Anna", actsForCreator: true })];
+    const second = editor();
+    expect(screen.getByText(/gehört der Webhook danach dir/)).toHaveTextContent(
+      "Er nutzt dann nicht mehr die persönlichen Konten von Anna.",
+    );
+    second.unmount();
+    m.triggers = [hook({ createdByMemberId: "anna", createdByName: "Anna" })];
+    editor();
+    expect(screen.getByText(/gehört der Webhook danach dir/)).not.toHaveTextContent("Konten");
   });
 
   it("is not offered for a schedule", () => {

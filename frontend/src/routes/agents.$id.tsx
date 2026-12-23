@@ -163,6 +163,7 @@ import {
 } from "@/components/polled-event-trigger";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
+import { AgentReleasesPanel } from "@/components/data-rights/agent-releases-panel";
 import { WebhookMessagesSwitch } from "@/components/webhook-messages-switch";
 import { cronWords } from "@/components/conversation/cron-words";
 import { RunStateBadge } from "@/components/run-state-badge";
@@ -684,6 +685,8 @@ function AgentDetail() {
               .map(([key]) => key)}
             mayManage={mayManage}
           />
+          {/* Nobody decides about somebody else's personal agent. */}
+          {!agent.contentHidden && <AgentReleasesPanel agentId={agent.id} />}
         </>
       )}
       {tab === "guardrails" && !agent.departmentId && (
@@ -2778,6 +2781,7 @@ function WebhookTriggerPanel({
       </div>
       <WebhookMessagesSwitch
         checked={!!trigger.carriesMessages}
+        trigger={trigger}
         disabled={updateTrigger.isPending || !mayManage}
         onChange={switchMessages}
       />

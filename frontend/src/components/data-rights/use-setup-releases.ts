@@ -1,5 +1,10 @@
 // What saving a capa's setup may take away, for the setup dialog's warning.
-import { useSystemReleases, type LostReleases } from "@/lib/data-rights-api";
+import {
+  useMayManageDataRights,
+  useSystemReleases,
+  type LostReleases,
+} from "@/lib/data-rights-api";
+import { useGovernance } from "@/lib/governance-hooks";
 import { useMcpConnections, type DiscoveredCapa } from "@/lib/hooks";
 
 export interface SetupReleases {
@@ -15,10 +20,12 @@ export interface SetupReleases {
 export function useSetupReleases(plugin: DiscoveredCapa): SetupReleases {
   const mcp = plugin.setup?.mcp;
   const declared = typeof mcp?.name === "string" ? mcp.name : null;
-  const { data: connections, isPending, isError } = useMcpConnections();
+  const governance = useGovernance();
+  const may = useMayManageDataRights();
+  const connections = useMcpConnections();
   const names = [
     ...new Set(
-      (Array.isArray(connections) ? connections : [])
+      (Array.isArray(connections.data) ? connections.data : [])
         .filter((one) => one.pluginName === plugin.name)
         .map((one) => one.name),
     ),
@@ -27,18 +34,20 @@ export function useSetupReleases(plugin: DiscoveredCapa): SetupReleases {
   // With several, no answer of the API tells which one the setup is about.
   const renamed =
     declared !== null && names.length === 1 && names[0] !== declared ? names[0] : null;
-  const {
-    isFetching,
-    data,
-    isError: failed,
-  } = useSystemReleases(
-    declared === null || (isPending && !isError) ? null : (renamed ?? declared),
-  );
+  const found = useSystemReleases(connections.data ? (renamed ?? declared) : null);
+
+  if (declared === null || (governance.data && !may)) return { checking: false, warning: null };
+  const unknown = { checking: false, warning: { releases: null, renamedTo: null } };
+  // Whether there is anything to warn of takes all three, one after the other.
+  for (const { data, isError } of [governance, connections]) {
+    if (data === undefined) return isError ? unknown : { checking: true, warning: null };
+  }
+  if (found.isError) return unknown;
   // An answer from an earlier opening may be out of date.
-  const checking = isFetching && !failed;
-  if (failed) return { checking, warning: { releases: null, renamedTo: null } };
-  if (!data || (data.departments.length === 0 && data.agents.length === 0))
+  const checking = found.isFetching || found.data === undefined;
+  const releases = found.data;
+  if (!releases || (releases.departments.length === 0 && releases.agents.length === 0))
     return { checking, warning: null };
-  if (renamed === null && !data.targetMayChange) return { checking, warning: null };
-  return { checking, warning: { releases: data, renamedTo: renamed === null ? null : declared } };
+  if (renamed === null && !releases.targetMayChange) return { checking, warning: null };
+  return { checking, warning: { releases, renamedTo: renamed === null ? null : declared } };
 }

@@ -86,9 +86,6 @@ msgstr ""
 msgid "{agent} is blocked"
 msgstr ""
 
-msgid "{agent} then only answers with what the person asking may see through their own login or a release."
-msgstr ""
-
 msgid "{app} login"
 msgstr ""
 
@@ -762,6 +759,9 @@ msgid "after any"
 msgstr ""
 
 msgid "After publishing"
+msgstr ""
+
+msgid "After the review {agent} answers from this system only through the own login of the person asking."
 msgstr ""
 
 msgid "After you confirm"
@@ -1800,6 +1800,9 @@ msgid "Change of a flow"
 msgstr ""
 
 msgid "Change password"
+msgstr ""
+
+msgid "Change releases"
 msgstr ""
 
 msgid "Change runtime"
@@ -4163,6 +4166,9 @@ msgstr ""
 msgid "Follows the title until you change it here"
 msgstr ""
 
+msgid "for"
+msgstr ""
+
 msgid "For another reason"
 msgstr ""
 
@@ -4490,6 +4496,9 @@ msgstr ""
 msgid "How hard this model thinks when neither the chat nor the agent sets a level. A custom value is forwarded to the provider as typed."
 msgstr ""
 
+msgid "How it is now could not be loaded. Close this and open it again."
+msgstr ""
+
 msgid "How many tool-using steps this agent may take in one run before it stops. Blank inherits the framework default (currently high, not unlimited)."
 msgstr ""
 
@@ -4544,6 +4553,9 @@ msgstr ""
 msgid "If nobody decides in time, the approval counts as rejected."
 msgstr ""
 
+msgid "If people write there, switch on “Messages from people arrive through this webhook”:"
+msgstr ""
+
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr ""
 
@@ -4551,6 +4563,9 @@ msgid "If this archive was taken on a different oc8 instance, restoring it also 
 msgstr ""
 
 msgid "If you change the server's address or settings here, these releases are lost:"
+msgstr ""
+
+msgid "If you change this switch, the webhook is yours afterwards."
 msgstr ""
 
 msgid "Image"
@@ -4731,6 +4746,9 @@ msgid "it names a system or action this agent does not have."
 msgstr ""
 
 msgid "It takes effect when you publish this version."
+msgstr ""
+
+msgid "It then no longer uses the personal accounts of {name}."
 msgstr ""
 
 msgid "Item"
@@ -6044,13 +6062,13 @@ msgstr ""
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
-msgid "Nobody from a department"
-msgstr ""
-
 msgid "Nobody has signed in to this company yet — use quick access below."
 msgstr ""
 
 msgid "Nobody holds this role yet."
+msgstr ""
+
+msgid "Nobody in oc8"
 msgstr ""
 
 msgid "Nobody is asked for a second factor. Set-ups are kept."
@@ -6119,7 +6137,7 @@ msgstr ""
 msgid "Not every test passes. You can still publish."
 msgstr ""
 
-msgid "Not everything was saved, so the review goes on. Not saved:"
+msgid "Not everything was saved. Missing:"
 msgstr ""
 
 msgid "not for people"
@@ -6227,6 +6245,9 @@ msgstr ""
 msgid "Nothing on either side."
 msgstr ""
 
+msgid "Nothing released"
+msgstr ""
+
 msgid "Nothing starts it automatically now. You can still chat with it."
 msgstr ""
 
@@ -6237,6 +6258,9 @@ msgid "Nothing to fix"
 msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
+msgstr ""
+
+msgid "Nothing was saved."
 msgstr ""
 
 msgid "Nothing yet. Write down how you want a recurring task done."
@@ -6833,10 +6857,13 @@ msgstr ""
 msgid "People from outside"
 msgstr ""
 
-msgid "People from outside then get no data from {systems}."
+msgid "People from outside whom oc8 recognises as such then get no data from {systems}."
 msgstr ""
 
 msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "people without a department ({n})"
 msgstr ""
 
 msgid "People write these for their own Oscar. You see the name and whose it is; the text stays with the person."
@@ -7454,6 +7481,12 @@ msgstr ""
 msgid "Releases for {agent} saved"
 msgstr ""
 
+msgid "Releases of {agent}"
+msgstr ""
+
+msgid "Releases of this agent"
+msgstr ""
+
 msgid "Reload"
 msgstr ""
 
@@ -7883,6 +7916,9 @@ msgstr ""
 msgid "Saved"
 msgstr ""
 
+msgid "Saved already: {systems}."
+msgstr ""
+
 msgid "Saved as a draft: needs someone who may publish it"
 msgstr ""
 
@@ -7950,6 +7986,9 @@ msgid "Scheduled"
 msgstr ""
 
 msgid "Scheduled run for {name}"
+msgstr ""
+
+msgid "Schedules and other automatic runs go on as before."
 msgstr ""
 
 msgid "Scope"
@@ -8252,10 +8291,7 @@ msgstr ""
 msgid "Several systems have this name, so no release applies here."
 msgstr ""
 
-msgid "Several systems have this name, so nothing can be released. Rename one of them first."
-msgstr ""
-
-msgid "Several systems have this name. Rename one of them first."
+msgid "Several systems have this name, so nothing can be released. Remove the connections of one of them. If it comes from a capa, switch the capa off first. You can set a server of your own up again under another name."
 msgstr ""
 
 msgid "Shadow only"
@@ -8547,6 +8583,12 @@ msgid "Some triggers are switched off until their settings are complete"
 msgstr ""
 
 msgid "Somebody already decided this."
+msgstr ""
+
+msgid "Somebody changed the releases meanwhile."
+msgstr ""
+
+msgid "Somebody changed the releases meanwhile. This is how they are now."
 msgstr ""
 
 msgid "Somebody holds this role. Choose where they go first."
@@ -9524,6 +9566,15 @@ msgstr ""
 msgid "The result columns are not valid."
 msgstr ""
 
+msgid "The review goes on afterwards. Until it ends, everyone who may ask {agent} still gets everything."
+msgstr ""
+
+msgid "The review of {agent} has ended meanwhile."
+msgstr ""
+
+msgid "The review runs until {date}. Until it ends, everyone who may ask {agent} gets everything it reaches in these systems."
+msgstr ""
+
 msgid "The role list could not be loaded."
 msgstr ""
 
@@ -9914,6 +9965,9 @@ msgstr ""
 msgid "This could not be loaded."
 msgstr ""
 
+msgid "This could not be read again and may be out of date."
+msgstr ""
+
 msgid "This dashboard can't be shown."
 msgstr ""
 
@@ -9990,6 +10044,9 @@ msgid "This is a member's personal department. Only that member can see and hire
 msgstr ""
 
 msgid "This is a member's personal department. Only that member can see its tasks."
+msgstr ""
+
+msgid "This is how it is now."
 msgstr ""
 
 msgid "This is no longer a personal department, or its owner has left."
@@ -10205,6 +10262,12 @@ msgstr ""
 msgid "throttled"
 msgstr ""
 
+msgid "Through these webhooks {agent} answers with everything it can reach, also after the decision."
+msgstr ""
+
+msgid "Through these webhooks {agent} answers with everything it can reach, whatever is released."
+msgstr ""
+
 msgid "Thumbprint (SHA-1)"
 msgstr ""
 
@@ -10260,6 +10323,9 @@ msgid "To department"
 msgstr ""
 
 msgid "to hire an assistant, like any agent."
+msgstr ""
+
+msgid "To the decision"
 msgstr ""
 
 msgid "To the running run · taken into account at the next step"
@@ -10940,6 +11006,12 @@ msgstr ""
 msgid "Webhook"
 msgstr ""
 
+msgid "Webhook “{name}” of the agent"
+msgstr ""
+
+msgid "Webhook “{name}” of the flow {flow}"
+msgstr ""
+
 msgid "Webhook active"
 msgstr ""
 
@@ -10950,6 +11022,12 @@ msgid "Webhook is off"
 msgstr ""
 
 msgid "Webhook is on"
+msgstr ""
+
+msgid "Webhook of the agent"
+msgstr ""
+
+msgid "Webhook of the flow {flow}"
 msgstr ""
 
 msgid "Webhook removed"
@@ -11159,13 +11237,22 @@ msgstr ""
 msgid "Who watches the thinking of"
 msgstr ""
 
+msgid "Whoever asks {agent} then only gets what they may see through their own login or a release."
+msgstr ""
+
 msgid "Whoever has their own login in a system sees there what the system allows them."
 msgstr ""
 
 msgid "Whoever in {departments} can ask {agent} then gets: {areas} in {system}."
 msgstr ""
 
+msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
+msgstr ""
+
 msgid "whoever started the test may not see this data in the system"
+msgstr ""
+
+msgid "Whoever writes there only gets what is released to people from outside. While a decision about the agent is still open, that applies only afterwards."
 msgstr ""
 
 msgid "Whoever you choose here gets these data through {agent}, even without a login of their own."
@@ -11192,6 +11279,9 @@ msgstr ""
 msgid "With a provider, a person can switch on “Web” for a message to Oscar, and every agent whose own web search is on can search on its runs."
 msgstr ""
 
+msgid "With a switch there you decide how messages from people outside are treated."
+msgstr ""
+
 msgid "With approval"
 msgstr ""
 
@@ -11202,6 +11292,9 @@ msgid "With the person's own login"
 msgstr ""
 
 msgid "With triggers"
+msgstr ""
+
+msgid "Withdraw"
 msgstr ""
 
 msgid "within … days"
