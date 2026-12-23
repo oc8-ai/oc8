@@ -12,6 +12,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from oc8.authz.pdp import UsageLimit
+from oc8.credentials.access_list import parse_access_list
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
 
 logger = logging.getLogger(__name__)
@@ -1067,13 +1068,32 @@ class ShownWhen(BaseModel):
     any_of: list[str] = Field(min_length=1)
 
 
+class FieldChoice(BaseModel):
+    """A level of an `access_list` field: the value stored, the text shown."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1)
+    label: str
+
+
+class AccessEntry(BaseModel):
+    """An entry of an `access_list` field a person gives a level to."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1)
+    label: str
+    help: str = ""
+
+
 class SetupFieldSpec(BaseModel):
     """One input rendered by the generic plugin setup surface."""
 
     model_config = ConfigDict(extra="forbid")
     key: str
     label: str
-    kind: Literal["text", "url", "password", "department", "credential", "select"] = "text"
+    kind: Literal[
+        "text", "url", "password", "department", "credential", "select", "access_list"
+    ] = "text"
     required: bool = True
     default: str = ""
     placeholder: str = ""
@@ -1095,10 +1115,24 @@ class SetupFieldSpec(BaseModel):
     # not a plaintext value (unified credentials framework design, §7).
     credential_type: str = ""
     # Only meaningful when kind == "select": the fixed choices rendered as a
-    # <select>, in order. The submitted value is one of these verbatim --
-    # there is no separate value/label pair, so a plugin that wants a
-    # human-friendly label puts it in `help` rather than here.
+    # <select>, in order. The submitted value is one of these verbatim;
+    # `option_labels` may give an option a text to show instead.
     options: list[str] = []
+    option_labels: dict[str, str] = {}
+    # Only for kind == "access_list" (credential types only): the entries a
+    # person may give one of the `levels` each. The value is stored as
+    # `oc8.credentials.access_list` reads it. Never required: an empty list is
+    # an answer, it allows nothing.
+    levels: list[FieldChoice] = []
+    entries: list[AccessEntry] = []
+    # What a form for a NEW login starts with. Never applied by the server and
+    # never by an edit: `default` stays the meaning of a missing value, so a
+    # select with both is complete without a stored value.
+    preselect: str = ""
+    # False for a field that does not say which account the login reaches: a
+    # changed value neither asks for the stored secret again nor makes what
+    # listens on the login start afresh.
+    names_account: bool = True
     # Hide this field unless a select field declared before it has one of the
     # listed values. A hidden field counts as not required, is not handed to a
     # validator and is not guarded; a value stored for it is kept.
@@ -1134,6 +1168,57 @@ class SetupFieldSpec(BaseModel):
             raise ValueError(
                 f"field {self.key!r} defaults to {self.default!r}, which is not one of "
                 f"its own options {self.options!r}"
+            )
+        if self.kind == "select" and self.preselect and self.preselect not in self.options:
+            raise ValueError(
+                f"field {self.key!r} preselects {self.preselect!r}, which is not one of "
+                f"its own options {self.options!r}"
+            )
+        unknown = sorted(set(self.option_labels) - set(self.options))
+        if unknown:
+            raise ValueError(f"field {self.key!r} has option_labels for no option: {unknown}")
+        return self
+
+    @model_validator(mode="after")
+    def _access_list_has_entries_and_levels(self) -> SetupFieldSpec:
+        if self.kind != "access_list":
+            if self.levels or self.entries:
+                raise ValueError(
+                    f"field {self.key!r} sets levels or entries but kind is {self.kind!r}, "
+                    "not 'access_list'"
+                )
+            return self
+        for name, keys in (
+            ("levels", [level.key for level in self.levels]),
+            ("entries", [entry.key for entry in self.entries]),
+        ):
+            if not keys:
+                raise ValueError(f"field {self.key!r} has kind='access_list' but no {name}")
+            if len(set(keys)) != len(keys):
+                raise ValueError(f"field {self.key!r} names a key twice in {name}")
+        if self.default:
+            raise ValueError(
+                f"field {self.key!r}: an access_list takes no default, a missing list "
+                "allows nothing -- use preselect for what a new login starts with"
+            )
+        if self.required and "required" in self.model_fields_set:
+            raise ValueError(
+                f"field {self.key!r}: an access_list cannot be required, an empty list "
+                "is a complete answer"
+            )
+        self.required = False
+        parse_access_list(self, self.preselect)
+        return self
+
+    @model_validator(mode="after")
+    def _secrets_and_addresses_name_the_account(self) -> SetupFieldSpec:
+        # Otherwise a stored secret could be sent to a new address without
+        # being typed again. A field keyed `host` is an address too
+        # (`oc8.credentials.service._guard_url_fields`).
+        if not self.names_account and (self.kind in ("password", "url") or self.key == "host"):
+            raise ValueError(
+                f"field {self.key!r} sets names_account = false, which a password or an "
+                "address may not"
             )
         return self
 
@@ -1391,6 +1476,17 @@ class PluginSetupSpec(BaseModel):
     @classmethod
     def _shown_when_names_a_select(cls, v: list[SetupFieldSpec]) -> list[SetupFieldSpec]:
         _check_shown_when(v)
+        return v
+
+    @field_validator("fields")
+    @classmethod
+    def _no_access_list(cls, v: list[SetupFieldSpec]) -> list[SetupFieldSpec]:
+        lists = [f.key for f in v if f.kind == "access_list"]
+        if lists:
+            raise ValueError(
+                f"setup field(s) {lists} have kind='access_list' -- only a credential "
+                "type's own fields may"
+            )
         return v
 
     validation: SetupValidationSpec = SetupValidationSpec()

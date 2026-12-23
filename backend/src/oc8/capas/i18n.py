@@ -25,3 +25,12 @@ def translations_for(i18n: Mapping[str, Mapping[str, str]], source_text: str) ->
     return {
         locale: catalog[source_text] for locale, catalog in i18n.items() if source_text in catalog
     }
+
+
+def option_label_translations(
+    labels: Mapping[str, str], i18n: Mapping[str, Mapping[str, str]]
+) -> dict[str, dict[str, str]]:
+    """`{option: {locale: text}}` for a select field's `option_labels`; an
+    option no catalog translates is omitted."""
+    found = {option: translations_for(i18n, label) for option, label in labels.items()}
+    return {option: texts for option, texts in found.items() if texts}

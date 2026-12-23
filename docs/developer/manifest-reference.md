@@ -344,6 +344,50 @@ shown_when = { field = "mode", any_of = ["token"] }
 - A value stored for a hidden field is kept, so switching back restores it.
 - The forms render only the shown fields; hidden ones are not sent as empty.
 
+### A list of entries with a level each: `access_list`
+
+A credential type (not a setup form) can let a person choose what a login may
+use, and how far:
+
+```toml
+[[fields]]
+key = "access"
+label = "Access"
+kind = "select"
+options = ["direct", "gateway"]
+option_labels = { direct = "Directly", gateway = "Through the gateway" }
+default = "gateway"
+preselect = "direct"
+names_account = false
+
+[[fields]]
+key = "areas"
+label = "Allowed areas"
+kind = "access_list"
+required = false
+names_account = false
+shown_when = { field = "access", any_of = ["direct"] }
+levels = [{ key = "read", label = "Read" }, { key = "write", label = "Read and change" }]
+entries = [{ key = "contacts", label = "Contacts", help = "People and companies" }]
+preselect = '{"contacts":"read"}'
+```
+
+- The value is a JSON object as text, `{"<entry>":"<level>"}`, stored with its
+  keys sorted; empty means no entry. Besides the declared entries a person may
+  add others by technical name (`a.b_c`), 200 in all. Anything else is refused
+  with 422 `credential_access_list`.
+- An `access_list` is never required and takes no `default`: an empty list
+  allows nothing.
+- `preselect` is what a form for a **new** login starts with. `default` stays
+  the meaning of a missing value: a select with both is complete without a
+  stored value, so a login saved before the field existed keeps working.
+- `names_account = false` says the field does not decide which account the
+  login reaches. Changing it neither asks for the stored password again nor
+  restarts the triggers that listen on the login. Not allowed for a password or
+  an address.
+- `label` and `help` of levels and entries, and every `option_labels` text, are
+  looked up in the capa's `i18n/<locale>.po`.
+
 ## Next
 
 - [Guardrails & Permissions](guardrails-and-permissions.md) for `guardrails/*.toml`.

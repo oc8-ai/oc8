@@ -15,13 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.audit import append_event
+from oc8.auth.principal import Principal
 from oc8.authz.permissions import MANAGE, SECRET, VIEW, perm
-from oc8.capas.i18n import translations_for
+from oc8.capas.i18n import option_label_translations, translations_for
 from oc8.capas.manifest import SetupFieldSpec
 from oc8.credentials.enablement import agent_ids_by_credential, department_ids_by_credential
 from oc8.credentials.registry import (
     CredentialTypeI18n,
     CredentialTypeNotFound,
+    get_credential_type,
     list_credential_types,
     list_credential_types_with_i18n,
 )
@@ -31,6 +34,8 @@ from oc8.credentials.service import (
     CredentialNotFound,
     create_credential,
     delete_credential,
+    edit_changes,
+    get_credential,
     list_credentials,
     missing_required,
     test_credential,
@@ -133,6 +138,40 @@ def _to_dto(cred: m.Credential, facts: CredentialFacts | None = None) -> Credent
     )
 
 
+async def audit_credential_update(
+    db: AsyncSession,
+    principal: Principal,
+    cred: m.Credential,
+    *,
+    before: dict[str, Any],
+    sent: dict[str, Any] | None,
+) -> None:
+    """The audit event of an edited login. `before`: its plain values before
+    the edit; `sent`: the submitted values, None for a rename alone (which
+    works even when the login's type is gone)."""
+    changes: list[dict[str, str]] = []
+    if sent is not None:
+        cred_type = await get_credential_type(
+            db, tenant_id=principal.tenant_id, name=cred.credential_type
+        )
+        changes = edit_changes(cred_type, before, cred.field_values, sent)
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="connection",
+        action="connection.updated",
+        resource={
+            "kind": "credential",
+            "id": str(cred.id),
+            "owner_member_id": str(cred.owner_member_id) if cred.owner_member_id else None,
+            "changes": changes,
+        },
+        principal=principal,
+    )
+
+
 @router.post(
     "/credentials",
     response_model=CredentialDTO,
@@ -193,6 +232,13 @@ async def update_credential_endpoint(
     principal: CurrentPrincipal,
 ) -> CredentialDTO:
     try:
+        stored = await get_credential(
+            db,
+            tenant_id=principal.tenant_id,
+            credential_id=credential_id,
+            owner="organisation",
+        )
+        before = dict(stored.field_values or {})
         cred = await update_credential(
             db,
             tenant_id=principal.tenant_id,
@@ -210,6 +256,7 @@ async def update_credential_endpoint(
     # syncing it back onto this instance.
     await db.refresh(cred)
     dto = _to_dto(cred)
+    await audit_credential_update(db, principal, cred, before=before, sent=body.field_values)
     await db.commit()
     return dto
 
@@ -287,12 +334,27 @@ async def list_credential_types_endpoint(
     ]
 
 
-def translate_field(field: SetupFieldSpec, i18n: CredentialTypeI18n) -> dict[str, Any]:
-    out = field.model_dump(mode="json")
-    for prop in ("label", "help", "placeholder"):
+def _add_translations(
+    out: dict[str, Any], props: tuple[str, ...], i18n: CredentialTypeI18n
+) -> None:
+    """`<prop>_translations` next to each text of `out` a catalog translates."""
+    for prop in props:
         value = out.get(prop)
         if isinstance(value, str) and value:
             resolved = translations_for(i18n, value)
             if resolved:
                 out[f"{prop}_translations"] = resolved
+
+
+def translate_field(field: SetupFieldSpec, i18n: CredentialTypeI18n) -> dict[str, Any]:
+    """The field as a form reads it. A level and an entry carry their own
+    `label_translations`/`help_translations`; `option_labels_translations` is
+    keyed by option, then by locale."""
+    out = field.model_dump(mode="json")
+    _add_translations(out, ("label", "help", "placeholder"), i18n)
+    for choice in (*out["levels"], *out["entries"]):
+        _add_translations(choice, ("label", "help"), i18n)
+    options = option_label_translations(field.option_labels, i18n)
+    if options:
+        out["option_labels_translations"] = options
     return out

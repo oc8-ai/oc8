@@ -36,7 +36,7 @@ from oc8.auth import Principal
 from oc8.authz.permissions import MANAGE, PLUGIN, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.capas.discovery import discover_plugins, find_plugin
-from oc8.capas.i18n import translations_for
+from oc8.capas.i18n import option_label_translations, translations_for
 from oc8.capas.lifecycle import (
     ConsentError,
     NotDeferredError,
@@ -302,8 +302,8 @@ def _resolve_setup_translations(
     setup: dict[str, Any] | None, i18n: dict[str, dict[str, str]]
 ) -> dict[str, Any] | None:
     """Attach every locale's translation of `setup`'s own translatable text
-    (`title`, `description`, `submit_label`, each field's `label`/`help`)
-    under a `translations` key, alongside the raw manifest dict `setup`
+    (`title`, `description`, `submit_label`, each field's `label`, `help` and
+    `option_labels`) under a `translations` key, alongside the raw manifest dict `setup`
     already is -- the setup form is rendered from this dict directly, never
     parsed through `PluginSetupSpec` here, so translations ride the same
     untyped shape rather than a second, structured representation."""
@@ -316,7 +316,7 @@ def _resolve_setup_translations(
             resolved = translations_for(i18n, value)
             if resolved:
                 top_level[key] = resolved
-    fields_by_key: dict[str, dict[str, dict[str, str]]] = {}
+    fields_by_key: dict[str, dict[str, dict[str, Any]]] = {}
     for f in setup.get("fields", []):
         if not isinstance(f, dict):
             continue
@@ -329,6 +329,9 @@ def _resolve_setup_translations(
                 resolved = translations_for(i18n, value)
                 if resolved:
                     fields_by_key.setdefault(field_key, {})[prop] = resolved
+        options = option_label_translations(f.get("option_labels") or {}, i18n)
+        if options:
+            fields_by_key.setdefault(field_key, {})["option_labels"] = options
     if not top_level and not fields_by_key:
         return setup
     translations: dict[str, Any] = dict(top_level)

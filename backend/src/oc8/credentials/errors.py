@@ -22,3 +22,12 @@ class CredentialCheckFailed(ValueError):
         self.detail = detail
         self.reason = reason
         self.internal = internal or detail or ""
+
+
+class InvalidAccessList(ValueError):
+    """The value given for an `access_list` field is not a list of its entries
+    with one of its levels each. `field` names the field key."""
+
+    def __init__(self, field: str) -> None:
+        self.field = field
+        super().__init__(f"not a valid list of entries and levels: {field}")

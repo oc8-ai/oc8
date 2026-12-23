@@ -8,7 +8,7 @@ from typing import Any
 
 from oc8 import models as m
 from oc8.capas.manifest import CredentialTypeSpec, field_shown
-from oc8.credentials.service import keep_origins
+from oc8.credentials.service import keep_origins, means_default
 
 
 def credential_mcp_env(
@@ -95,7 +95,11 @@ def copied_missing(
     }
     missing: list[str] = []
     for field in cred_type.fields:
-        if not field.required or not field_shown(field, plain, cred_type.fields):
+        if (
+            not field.required
+            or means_default(field)
+            or not field_shown(field, plain, cred_type.fields)
+        ):
             continue
         targets = by_field.get(field.key, [field.key])
         if not any(
