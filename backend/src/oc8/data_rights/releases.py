@@ -46,11 +46,26 @@ class ReleaseRefused(ValueError):
             "unknown_system",
             "no_audience",
             "name_shared",
+            "changed",
+            "review_ended",
         ],
         text: str,
     ) -> None:
         super().__init__(text)
         self.code = code
+
+
+def _changed(tool_key: str) -> ReleaseRefused:
+    return ReleaseRefused("changed", f"the releases for {tool_key} changed meanwhile")
+
+
+@dataclass(frozen=True)
+class SeenRelease:
+    """What somebody saw of an agent and a system before they change it."""
+
+    #: As `agent_set` gives it.
+    release: dict[str, Any]
+    in_review: bool
 
 
 async def lock_systems(db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]) -> None:
@@ -119,11 +134,13 @@ async def set_department_areas(
     department_id: uuid.UUID,
     tool_key: str,
     areas: set[str],
+    seen: Collection[str] | None = None,
 ) -> None:
     """Replace what the department's people see of the system without a login
-    of their own; empty withdraws it. Raises `ValueError` for a department or
-    system that is not the organisation's, an undeclared area, and a name
-    more than one system has."""
+    of their own; empty withdraws it. Raises `ReleaseRefused` for a department
+    or system that is not the organisation's, an undeclared area, a name more
+    than one system has, and when something else is stored than the areas the
+    person saw (`seen`; None: nobody looked)."""
     tenant_id = actor.principal.tenant_id
     await lock_systems(db, tenant_id, {tool_key})
     # Locked: of two saves at once the second replaces the first one's set.
@@ -136,6 +153,11 @@ async def set_department_areas(
     before = set(await db.scalars(select(m.DataAreaRelease.area).where(*mine)))
     if areas or not before:
         _refuse_undeclared(tool_key, areas, await _system_areas(db, tenant_id, tool_key, areas))
+    if seen is not None and (unlike := before ^ set(seen)):
+        # An area the system declares no longer is on no page, and no change.
+        shown = await _system_areas(db, tenant_id, tool_key, set())
+        if unlike - before or unlike & shown:
+            raise _changed(tool_key)
     await db.execute(delete(m.DataAreaRelease).where(*mine))
     for area in sorted(areas):
         db.add(
@@ -171,13 +193,15 @@ async def set_agent_release(
     areas: set[str],
     department_ids: set[uuid.UUID],
     conversations: bool,
+    seen: SeenRelease | None = None,
 ) -> None:
     """Replace whom the agent answers with which areas of the system, whatever
     they may see otherwise: the people of `department_ids` and, with
     `conversations`, the outside people it talks to. No areas withdraws it.
     `ALL_AREAS` is taken for every system. Raises `ValueError` as
-    `set_department_areas`, and for areas without an audience. A department
-    archived since is left out, so that a stored set can be saved again."""
+    `set_department_areas`, for areas without an audience, and when the agent's
+    review ended since the person looked. A department archived since is left
+    out, so that a stored set can be saved again."""
     tenant_id = actor.principal.tenant_id
     await lock_systems(db, tenant_id, {tool_key})
     agent = await db.scalar(
@@ -187,6 +211,8 @@ async def set_agent_release(
     )
     if agent is None:
         raise ReleaseRefused("unknown_agent", "no such agent")
+    if seen is not None and seen.in_review and not await agents_in_review(db, [agent_id]):
+        raise ReleaseRefused("review_ended", "the agent's review ended meanwhile")
     if areas and not department_ids and not conversations:
         raise ReleaseRefused("no_audience", "name who the agent may answer")
     department_ids = await _live_teams(db, tenant_id, department_ids)
@@ -204,6 +230,11 @@ async def set_agent_release(
     if areas or not before:
         known = await _system_areas(db, tenant_id, tool_key, areas)
         _refuse_undeclared(tool_key, areas, known | {ALL_AREAS})
+    if seen is not None:
+        teams = {team for _, team in before if team is not None}
+        live: set[uuid.UUID | None] = {None, *await _live_teams(db, tenant_id, teams)}
+        if agent_set({row for row in before if row[1] in live}) != seen.release:
+            raise _changed(tool_key)
     audiences: set[uuid.UUID | None] = {*department_ids, *([None] if conversations else [])}
     after = {(area, audience) for area in areas for audience in audiences}
     await db.execute(delete(m.AgentDataRelease).where(*mine))
@@ -485,7 +516,7 @@ async def _system_areas(
     rows = await live_connections(db, tenant_id, tool_key)
     if wanted and len({system_of(row) for row in rows}) > 1:
         raise ReleaseRefused(
-            "name_shared", f"more than one system is called {tool_key}: rename the others first"
+            "name_shared", f"more than one system is called {tool_key}: remove the others first"
         )
     if not rows:
         template = await enabled_tool_pack_connection(db, tool_key)

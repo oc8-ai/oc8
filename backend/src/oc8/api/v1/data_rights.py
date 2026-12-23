@@ -20,12 +20,15 @@ from oc8.authz.scope import HumanActor
 from oc8.data_rights.reach import System, data_systems, member_reach
 from oc8.data_rights.releases import (
     ReleaseRefused,
+    SeenRelease,
     areas_by_department,
     live_member,
     set_agent_release,
     set_department_areas,
 )
 from oc8.data_rights.review import (
+    Reviewed,
+    agent_rights,
     end_review,
     open_reviews,
     release_holders,
@@ -35,6 +38,7 @@ from oc8.data_rights.systems import is_shipped, lost_on_delete
 from oc8.departments.repo import live_department
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 from oc8.schemas.dto import (
+    AgentDataRightsDTO,
     AgentReleaseDTO,
     AskingDepartmentDTO,
     DepartmentDataRightsDTO,
@@ -48,9 +52,9 @@ from oc8.schemas.dto import (
     ReleasedAgentDTO,
     ReleasedAreaDTO,
     ReleasedDepartmentDTO,
-    ReviewedAgentDTO,
     ReviewedSystemDTO,
     SystemReleasesDTO,
+    UnmarkedWebhookDTO,
 )
 from oc8.schemas.requests import SetAgentReleaseRequest, SetDepartmentAreasRequest
 
@@ -63,6 +67,8 @@ _STATUS = {
     "unknown_area": status.HTTP_422_UNPROCESSABLE_ENTITY,
     "no_audience": status.HTTP_422_UNPROCESSABLE_ENTITY,
     "name_shared": status.HTTP_409_CONFLICT,
+    "changed": status.HTTP_409_CONFLICT,
+    "review_ended": status.HTTP_409_CONFLICT,
 }
 
 
@@ -130,6 +136,7 @@ async def release_to_department(
             department_id=department_id,
             tool_key=tool_key,
             areas=set(body.areas),
+            seen=body.seen,
         )
     await db.commit()
 
@@ -172,34 +179,54 @@ async def member_data_rights(
     )
 
 
-@router.get("/review", response_model=list[ReviewedAgentDTO])
-async def agents_under_review(db: DbSession, actor: Admin) -> list[ReviewedAgentDTO]:
-    return [
-        ReviewedAgentDTO(
-            id=one.agent.id,
-            name=one.agent.name,
-            department=_named(one.department) if one.department is not None else None,
-            review_until=one.until,
-            systems=[
-                ReviewedSystemDTO(
-                    **_system(system),
-                    areas=system.areas,
-                    release=AgentReleaseDTO(**one.releases[system.key]),
-                )
-                for system in one.systems
-            ],
-            departments=[
-                AskingDepartmentDTO(
-                    id=found.department.id,
-                    name=found.department.name,
-                    can_ask=found.can_ask,
-                    members=found.members,
-                )
-                for found in one.audiences
-            ],
-        )
-        for one in await open_reviews(db, actor.principal.tenant_id)
-    ]
+def _agent_dto(found: Reviewed) -> AgentDataRightsDTO:
+    return AgentDataRightsDTO(
+        id=found.agent.id,
+        name=found.agent.name,
+        department=_named(found.department) if found.department is not None else None,
+        review_until=found.until,
+        systems=[
+            ReviewedSystemDTO(
+                **_system(system),
+                areas=system.areas,
+                release=AgentReleaseDTO(**found.releases[system.key]),
+            )
+            for system in found.systems
+        ],
+        departments=[
+            AskingDepartmentDTO(
+                id=one.department.id,
+                name=one.department.name,
+                can_ask=one.can_ask,
+                members=one.members,
+            )
+            for one in found.audiences
+        ],
+        without_department=found.without_department,
+        outside=found.outside,
+        webhooks=[
+            UnmarkedWebhookDTO(
+                id=one.trigger.id,
+                name=one.trigger.name,
+                flow=NamedDTO(id=one.flow.id, name=one.flow.name) if one.flow else None,
+            )
+            for one in found.webhooks
+        ],
+    )
+
+
+@router.get("/review", response_model=list[AgentDataRightsDTO])
+async def agents_under_review(db: DbSession, actor: Admin) -> list[AgentDataRightsDTO]:
+    return [_agent_dto(one) for one in await open_reviews(db, actor.principal.tenant_id)]
+
+
+@router.get("/agents/{agent_id}", response_model=AgentDataRightsDTO)
+async def agent_data_rights(agent_id: uuid.UUID, db: DbSession, actor: Admin) -> AgentDataRightsDTO:
+    """Whom the agent answers with what beyond their own rights, whether or
+    not its review runs. 404 for an agent of a personal department."""
+    with _refusals():
+        found = await agent_rights(db, tenant_id=actor.principal.tenant_id, agent_id=agent_id)
+    return _agent_dto(found)
 
 
 @router.put("/agents/{agent_id}/{tool_key:path}", status_code=status.HTTP_204_NO_CONTENT)
@@ -222,6 +249,14 @@ async def release_agent(
             areas=set(body.areas),
             department_ids=set(body.department_ids),
             conversations=body.conversations,
+            seen=SeenRelease(
+                {
+                    "areas": sorted(set(body.seen.areas)),
+                    "department_ids": sorted({str(one) for one in body.seen.department_ids}),
+                    "conversations": body.seen.conversations,
+                },
+                in_review=body.seen.in_review,
+            ),
         )
     await db.commit()
 

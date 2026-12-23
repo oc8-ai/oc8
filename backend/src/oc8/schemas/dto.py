@@ -3810,11 +3810,27 @@ class AskingDepartmentDTO(NamedDTO):
     members: int
 
 
-class ReviewedAgentDTO(NamedDTO):
+class UnmarkedWebhookDTO(CamelModel):
+    """An enabled webhook without `carriesMessages`: what comes in there is
+    automatic work, which neither a release nor the end of the review limits."""
+
+    id: uuid.UUID
+    name: str | None
+    #: The flow it starts, which runs the agent. None: the agent's own.
+    flow: NamedDTO | None
+
+
+class AgentDataRightsDTO(NamedDTO):
     department: NamedDTO | None
-    review_until: datetime
+    #: None: no review runs.
+    review_until: datetime | None
     systems: list[ReviewedSystemDTO]
     departments: list[AskingDepartmentDTO]
+    #: How many people in no department can ask it.
+    without_department: int
+    #: It answers people outside the organisation.
+    outside: bool
+    webhooks: list[UnmarkedWebhookDTO]
 
 
 class ReleasedDepartmentDTO(NamedDTO):

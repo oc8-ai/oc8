@@ -63,6 +63,11 @@ CALLS: dict[str, dict[str, Any]] = {
     "support": {"model": "helpdesk.ticket", "fields": ["name"]},
     "projects": {"model": "project.task", "fields": ["name"]},
 }
+#: The state of a system for which nothing is released through an agent, as the
+#: person saw it who saves another.
+NOTHING: dict[str, Any] = {"areas": [], "departmentIds": [], "conversations": False}
+UNSEEN = {**NOTHING, "inReview": False}
+IN_REVIEW = {**NOTHING, "inReview": True}
 UNLISTED = {"model": "x_maintenance.contract", "fields": ["name"]}
 
 
@@ -226,7 +231,9 @@ async def test_an_administrator_releases_to_their_own_department_and_it_is_audit
 ) -> None:
     admin = await office.world.person(ADMIN, office.sales)
     path = f"/departments/{office.sales}/odoo"
-    assert (await office.call("PUT", path, json={"areas": ["accounting"]})).status_code == 204
+    assert (
+        await office.call("PUT", path, json={"areas": ["accounting"], "seen": []})
+    ).status_code == 204
     found = await office.get(f"/departments/{office.sales}")
     assert [a["area"] for a in found["systems"][1]["areas"] if a["released"]] == ["accounting"]
     assert await office.events() == [
@@ -279,13 +286,16 @@ async def test_what_cannot_be_saved_says_so_with_a_code(office: Office) -> None:
     ]
     async with api() as client:
         for path, body, status, code in cases:
-            r = await office.ask(client, "PUT", path, json=body)
+            seen = [] if path.startswith("/departments") else UNSEEN
+            r = await office.ask(client, "PUT", path, json={**body, "seen": seen})
             assert (path, r.status_code, r.json()["detail"]) == (path, status, {"code": code})
         for path in (f"/departments/{foreign}", f"/departments/{mine}", f"/members/{unknown}"):
             assert (await office.ask(client, "GET", path)).status_code == 404
         assert (await office.ask(client, "GET", "/systems/sap/releases")).status_code == 404
         for agent in (unknown, private.id, foreign_agent.id, gone.id):
             assert (await office.ask(client, "POST", f"/agents/{agent}/enforce")).status_code == 404
+            r = await office.ask(client, "GET", f"/agents/{agent}")
+            assert (r.status_code, r.json()["detail"]) == (404, {"code": "unknown_agent"})
     assert await office.events() == []
 
 
@@ -294,7 +304,7 @@ async def test_a_name_two_systems_share_counts_no_release_and_takes_none(office:
     nora = await office.agent("Nora", data_rights_review_until=in_days(5))
     await office.world.release(office.sales, "odoo", ALL_ODOO)
     await office.world.release_agent(nora, "odoo", {"all"}, office.sales)
-    await office.world.system(custom(office.tenant, "odoo"))
+    second = await office.world.system(custom(office.tenant, "odoo"))
     [_, system] = (await office.get(f"/departments/{office.sales}"))["systems"]
     assert system["nameShared"] is True
     assert not any(area["released"] for area in system["areas"])
@@ -309,8 +319,17 @@ async def test_a_name_two_systems_share_counts_no_release_and_takes_none(office:
     body = {"areas": ["sales"], "departmentIds": [str(office.sales)], "conversations": False}
     async with api() as client:
         for path in (f"/departments/{office.sales}/odoo", f"/agents/{nora.id}/odoo"):
-            r = await office.ask(client, "PUT", path, json=body)
+            seen_then = [] if path.startswith("/departments") else UNSEEN
+            r = await office.ask(client, "PUT", path, json={**body, "seen": seen_then})
             assert (r.status_code, r.json()["detail"]) == (409, {"code": "name_shared"})
+        # What the pages tell a person to do about it.
+        r = await client.delete(
+            f"/api/v1/mcp/connections/{second.id}",
+            headers=headers(office.tenant, ADMIN, "org_admin"),
+        )
+        assert r.status_code == 204, r.text
+    [_, system] = (await office.get(f"/departments/{office.sales}"))["systems"]
+    assert system["nameShared"] is False
 
 
 # ----------------------------------------------------------------- permission
@@ -321,16 +340,17 @@ async def test_without_the_permission_everything_is_refused_before_anything_is_l
 ) -> None:
     anna = await office.world.person("anna@acme.test", office.sales)
     nora = await office.agent("Nora", data_rights_review_until=in_days(5))
-    release = {"areas": [], "departmentIds": [], "conversations": False}
+    release = {"areas": [], "departmentIds": [], "conversations": False, "seen": UNSEEN}
     async with api() as client:
         for some in (office.sales, uuid.uuid4()):
             agent = nora.id if some == office.sales else some
             member = anna if some == office.sales else some
             for method, path, body in (
                 ("GET", f"/departments/{some}", None),
-                ("PUT", f"/departments/{some}/odoo", {"areas": []}),
+                ("PUT", f"/departments/{some}/odoo", {"areas": [], "seen": []}),
                 ("GET", f"/members/{member}", None),
                 ("GET", "/review", None),
+                ("GET", f"/agents/{agent}", None),
                 ("PUT", f"/agents/{agent}/odoo", release),
                 ("POST", f"/agents/{agent}/enforce", None),
                 ("GET", "/systems/odoo/releases", None),
@@ -802,7 +822,9 @@ async def test_a_release_leaves_the_review_running_and_enforcing_ends_it_once(
     nora = await office.agent("Nora", data_rights_review_until=until)
     body = {"areas": ["sales"], "departmentIds": [str(office.sales)], "conversations": True}
     async with api() as client:
-        r = await office.ask(client, "PUT", f"/agents/{nora.id}/odoo", json=body)
+        r = await office.ask(
+            client, "PUT", f"/agents/{nora.id}/odoo", json={**body, "seen": IN_REVIEW}
+        )
         assert r.status_code == 204
         assert len((await office.ask(client, "GET", "/review")).json()) == 1
         assert len(_agents((await office.reach(ben))["odoo"])["Nora"]) == 5
@@ -817,6 +839,125 @@ async def test_a_release_leaves_the_review_running_and_enforcing_ends_it_once(
         ("data_rights.review_ended", admin),
     ]
     assert events[1][2] == {"agent_id": str(nora.id), "review_until": until.isoformat()}
+
+
+async def _stored(office: Office) -> tuple[set[Any], set[Any]]:
+    async with office.world.app_session(office.tenant) as db:
+        areas = await db.execute(select(m.DataAreaRelease.area))
+        agents = await db.execute(select(m.AgentDataRelease.area, m.AgentDataRelease.department_id))
+        return set(areas.scalars()), {tuple(row) for row in agents}
+
+
+@pytest.mark.parametrize("stored", [set(), {"sales"}, {"sales", "contacts"}])
+async def test_a_department_is_not_saved_over_what_the_person_did_not_see(
+    office: Office, stored: set[str]
+) -> None:
+    """Somebody withdrew an area, or added one, since the page was read."""
+    if stored:
+        await office.world.release(office.sales, "odoo", stored)
+    body = {"areas": ["contacts", "support"], "seen": ["contacts"]}
+    r = await office.call("PUT", f"/departments/{office.sales}/odoo", json=body)
+    assert (r.status_code, r.json()["detail"]) == (409, {"code": "changed"})
+    assert (await _stored(office))[0] == stored
+    assert await office.events() == []
+
+
+async def test_an_area_no_page_shows_blocks_no_save(office: Office) -> None:
+    """The system declared it once. The person could not see it."""
+    await office.world.release(office.sales, "odoo", {"sales", "gone"})
+    body = {"areas": ["contacts"], "seen": ["sales"]}
+    r = await office.call("PUT", f"/departments/{office.sales}/odoo", json=body)
+    assert r.status_code == 204, r.text
+    assert (await _stored(office))[0] == {"contacts"}
+
+
+async def test_an_agent_is_not_saved_over_what_the_person_did_not_see(office: Office) -> None:
+    w = office.world
+    archived = await w.team("Old", deleted_at=in_days(-1))
+    nora = await office.agent("Nora", data_rights_review_until=in_days(5))
+    for team in (office.sales, archived):
+        await w.release_agent(nora, "odoo", {"sales"}, team)
+    path = f"/agents/{nora.id}/odoo"
+    shown = {"areas": ["sales"], "departmentIds": [str(office.sales)], "conversations": False}
+    wider = {**shown, "areas": ["contacts", "sales"]}
+    before = await _stored(office)
+    async with api() as client:
+        for seen in (
+            NOTHING,
+            wider,
+            {**shown, "departmentIds": [str(office.support)]},
+            {**shown, "conversations": True},
+        ):
+            r = await office.ask(
+                client, "PUT", path, json={**wider, "seen": {**seen, "inReview": True}}
+            )
+            assert (r.status_code, r.json()["detail"]) == (409, {"code": "changed"}), seen
+        assert await _stored(office) == before
+        # The archived department is on no page, so it is no difference.
+        r = await office.ask(
+            client, "PUT", path, json={**wider, "seen": {**shown, "inReview": True}}
+        )
+        assert r.status_code == 204, r.text
+        # Another administrator blocks the agent while the dialog is open.
+        assert (await office.ask(client, "POST", f"/agents/{nora.id}/enforce")).status_code == 204
+        after = await _stored(office)
+        r = await office.ask(
+            client, "PUT", path, json={**NOTHING, "seen": {**wider, "inReview": True}}
+        )
+        assert (r.status_code, r.json()["detail"]) == (409, {"code": "review_ended"})
+        assert await _stored(office) == after
+        r = await office.ask(
+            client, "PUT", path, json={**NOTHING, "seen": {**wider, "inReview": False}}
+        )
+        assert r.status_code == 204, r.text
+
+
+async def test_of_two_saves_at_once_one_is_refused(office: Office) -> None:
+    nora = await office.agent("Nora")
+    team = {"departmentIds": [str(office.sales)], "conversations": False, "seen": UNSEEN}
+    async with api() as client:
+        for path, bodies in (
+            (f"/departments/{office.sales}/odoo", [{"areas": [a], "seen": []} for a in CALLS]),
+            (f"/agents/{nora.id}/odoo", [{"areas": [a], **team} for a in CALLS]),
+        ):
+            answers = await asyncio.gather(
+                *(office.ask(client, "PUT", path, json=body) for body in bodies)
+            )
+            assert sorted(r.status_code for r in answers) == [204, 409, 409, 409, 409]
+
+
+async def test_one_agents_releases_are_shown_at_any_time(office: Office) -> None:
+    w = office.world
+    until = in_days(5)
+    narrowed = {"narrowing": ONLY_ODOO}
+    waiting = await office.agent("waiting", data_rights_review_until=until, **narrowed)
+    over = await office.agent("over", data_rights_review_until=in_days(-1), **narrowed)
+    for agent in (waiting, over):
+        await w.release_agent(agent, "odoo", {"sales"}, office.support)
+        await w.release_agent(agent, "odoo", {"sales"}, None)
+    found = await office.get(f"/agents/{over.id}")
+    assert (found["name"], found["reviewUntil"]) == ("over", None)
+    [system] = found["systems"]
+    assert system == {
+        "toolKey": "odoo",
+        "label": "Odoo",
+        "nameShared": False,
+        "areas": ["contacts", "sales", "accounting", "support", "projects"],
+        "release": {
+            "areas": ["sales"],
+            "departmentIds": [str(office.support)],
+            "conversations": True,
+        },
+    }
+    # In the review it is what the list says.
+    [listed] = await office.get("/review")
+    assert await office.get(f"/agents/{waiting.id}") == listed
+    # A system it no longer reaches is shown while something is released.
+    nothing = {"tools": {"billing": {"enabled": False}, "odoo": {"enabled": False}}}
+    await w.change(m.Agent, over.id, narrowing=nothing)
+    assert (await office.get(f"/agents/{over.id}"))["systems"] == [system]
+    none = await office.agent("none", narrowing=nothing)
+    assert (await office.get(f"/agents/{none.id}"))["systems"] == []
 
 
 async def test_enforcing_an_agent_without_a_running_review_changes_nothing(
@@ -872,7 +1013,7 @@ async def test_who_holds_a_release_for_a_system(office: Office) -> None:
 async def test_a_name_with_a_slash_can_be_saved(office: Office) -> None:
     await office.world.system(custom(office.tenant, "erp/live"))
     path = f"/departments/{office.sales}/erp%2Flive"
-    assert (await office.call("PUT", path, json={"areas": ["all"]})).status_code == 204
+    assert (await office.call("PUT", path, json={"areas": ["all"], "seen": []})).status_code == 204
     found = await office.get("/systems/erp%2Flive/releases")
     assert [d["name"] for d in found["departments"]] == ["Sales"]
 
@@ -1040,6 +1181,111 @@ async def test_the_review_lists_whoever_stops_answering_when_it_ends(office: Off
 
 
 @pytest.mark.usefixtures("_queue")
+async def _flow(office: Office, name: str, *agents: m.Agent, **fields: Any) -> m.Flow:
+    kinds = ("agent", "for_each")
+    stages = [
+        {"id": f"s{n}", kinds[n % 2]: {"agent_id": str(agent.id)}} for n, agent in enumerate(agents)
+    ]
+    async with office.world.app_session(office.tenant) as db:
+        flow = m.Flow(tenant_id=office.tenant, name=name, **fields)
+        db.add(flow)
+        await db.flush()
+        version = m.FlowVersion(
+            tenant_id=office.tenant,
+            flow_id=flow.id,
+            semver="1.0.0",
+            spec={"id": name, "stages": stages},
+            artifact_hash=b"",
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+        return flow
+
+
+async def _flow_webhook(office: Office, flow: m.Flow, creator: uuid.UUID, **fields: Any) -> Any:
+    async with office.world.app_session(office.tenant) as db:
+        row = m.Trigger(
+            tenant_id=office.tenant,
+            flow_id=flow.id,
+            kind="webhook",
+            webhook_token=uuid.uuid4().hex,
+            created_by_member_id=creator,
+            **fields,
+        )
+        db.add(row)
+        await db.flush()
+        return row.id
+
+
+async def test_the_review_names_the_webhooks_no_decision_reaches(office: Office) -> None:
+    """What comes in there is automatic work: `judge` lets it have everything,
+    whatever is released and whether or not the review runs."""
+    w = office.world
+    anna = await w.person("anna@acme.test", office.sales)
+    nora = await office.agent("Nora", data_rights_review_until=in_days(5))
+    mia = await office.agent("Mia", data_rights_review_until=in_days(6))
+    form = await _trigger(office, nora, anna, kind="webhook", name="Form")
+    marked = await _trigger(office, nora, anna, kind="webhook", carries_messages=True)
+    await _trigger(office, nora, anna, kind="webhook", enabled=False)
+    await _trigger(office, nora, anna, kind="cron", cron_expression="0 9 * * *")
+    intake = await _flow(office, "intake", nora, mia)
+    through_flow = await _flow_webhook(office, intake, anna)
+    await _flow_webhook(office, intake, anna, carries_messages=True)
+    await _flow_webhook(office, intake, anna, enabled=False)
+    await _flow_webhook(office, await _flow(office, "other"), anna)
+    old = await _flow(office, "old", nora, archived_at=in_days(-1))
+    await _flow_webhook(office, old, anna)
+
+    found = {agent["name"]: agent for agent in await office.get("/review")}
+    flow = {"id": str(through_flow), "name": None, "flow": {"id": str(intake.id), "name": "intake"}}
+    assert found["Nora"]["webhooks"] == [{"id": str(form), "name": "Form", "flow": None}, flow]
+    assert found["Mia"]["webhooks"] == [flow]
+    assert (await office.get(f"/agents/{nora.id}"))["webhooks"] == found["Nora"]["webhooks"]
+    await w.change(m.Trigger, form, carries_messages=True)
+    await w.change(m.Trigger, through_flow, carries_messages=True)
+    assert [a["webhooks"] for a in await office.get("/review")] == [[], []]
+    assert marked
+
+
+@pytest.mark.usefixtures("_queue")
+async def test_a_webhook_without_the_mark_goes_on_after_the_review(office: Office) -> None:
+    """Why it has to be named: ending the review changes nothing for it."""
+    anna = await office.world.person("anna@acme.test", office.sales)
+    nora = await office.agent("Nora", narrowing=ONLY_ODOO, data_rights_review_until=in_days(5))
+    plain = await _trigger(office, nora, anna, kind="webhook", acts_for_creator=False)
+    marked = await _trigger(
+        office, nora, anna, kind="webhook", acts_for_creator=False, carries_messages=True
+    )
+    r = await office.call("POST", f"/agents/{nora.id}/enforce")
+    assert r.status_code == 204
+    assert await _fired_gate_says(office, plain, office.odoo, CALLS["sales"])
+    assert not await _fired_gate_says(office, marked, office.odoo, CALLS["sales"])
+
+
+async def test_the_review_says_who_else_can_ask(office: Office) -> None:
+    w = office.world
+    anna = await w.person("anna@acme.test")
+    nobody = await office.agent("nobody", office.support, data_rights_review_until=in_days(5))
+    outside = await office.agent("outside", office.support, data_rights_review_until=in_days(6))
+    flow = await office.agent("flow", office.support, data_rights_review_until=in_days(7))
+    await _trigger(office, outside, anna, kind="webhook", carries_messages=True)
+    await _flow_webhook(office, await _flow(office, "intake", flow), anna, carries_messages=True)
+
+    def said(found: list[dict[str, Any]]) -> dict[str, Any]:
+        return {a["name"]: (a["departments"], a["outside"], a["withoutDepartment"]) for a in found}
+
+    # The administrator who looks is in no department and may open every agent.
+    assert said(await office.get("/review")) == {
+        "nobody": ([], False, 1),
+        "outside": ([], True, 1),
+        "flow": ([], True, 1),
+    }
+    await w.person("ben@acme.test", last_token_role="operator")
+    assert {who[2] for who in said(await office.get("/review")).values()} == {2}
+    assert nobody
+
+
 async def test_a_switched_off_trigger_makes_no_agent_wait(office: Office) -> None:
     w = office.world
     anna = await w.person("anna@acme.test", office.sales)

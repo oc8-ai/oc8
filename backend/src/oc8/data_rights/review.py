@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -31,6 +31,7 @@ from oc8.data_rights.releases import (
     in_review_sql,
 )
 from oc8.departments.repo import teams_of_members
+from oc8.modelrouter.subscription_guard import spec_agent_ids
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 
 logger = logging.getLogger(__name__)
@@ -50,15 +51,31 @@ class Audience:
 
 
 @dataclass(frozen=True)
+class Webhook:
+    """One that starts an agent's automatic work."""
+
+    trigger: m.Trigger
+    #: None: the agent's own.
+    flow: m.Flow | None
+
+
+@dataclass(frozen=True)
 class Reviewed:
     agent: m.Agent
-    until: dt.datetime
+    #: None: no review runs.
+    until: dt.datetime | None
     #: None: archived.
     department: m.Department | None
     systems: list[System]
     audiences: list[Audience]
     #: Per system what is saved for the agent already (`releases.agent_set`).
     releases: dict[str, dict[str, Any]]
+    #: People in no department who can ask it.
+    without_department: int
+    #: Something that starts it brings in what outside people write.
+    outside: bool
+    #: What comes in through these no decision about the agent reaches.
+    webhooks: list[Webhook]
 
 
 def _administered() -> Any:
@@ -180,7 +197,38 @@ async def waiting_personal_agents(
 
 async def open_reviews(db: AsyncSession, tenant_id: uuid.UUID) -> list[Reviewed]:
     waiting = await waiting_agents(db, tenant_id, await data_systems(db, tenant_id))
-    if not waiting:
+    return await _described(db, tenant_id, waiting)
+
+
+async def agent_rights(db: AsyncSession, *, tenant_id: uuid.UUID, agent_id: uuid.UUID) -> Reviewed:
+    """`open_reviews`' entry for any agent an administrator decides about, at
+    any time: the systems it reaches with a login that is not the asker's own,
+    and those something is saved for. Raises `ReleaseRefused` for another."""
+    await require_administered(db, tenant_id=tenant_id, agent_id=agent_id)
+    agent = await db.get_one(m.Agent, agent_id)
+    systems = await data_systems(db, tenant_id)
+    keys = {conn.name for conn in await shared_logins(db, agent, systems)}
+    release = m.AgentDataRelease
+    keys |= set(
+        await db.scalars(
+            select(release.tool_key).where(
+                release.tenant_id == tenant_id, release.agent_id == agent_id
+            )
+        )
+    )
+    runs = agent_id in await agents_in_review(db, [agent_id])
+    until = agent.data_rights_review_until if runs else None
+    using = [system for key, system in systems.items() if key in keys]
+    [found] = await _described(db, tenant_id, [(agent, until, using)])
+    return found
+
+
+async def _described(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    agents: Sequence[tuple[m.Agent, dt.datetime | None, list[System]]],
+) -> list[Reviewed]:
+    if not agents:
         return []
     departments = {
         department.id: department
@@ -194,9 +242,10 @@ async def open_reviews(db: AsyncSession, tenant_id: uuid.UUID) -> list[Reviewed]
             .order_by(m.Department.name, m.Department.id)
         )
     }
-    ids = [agent.id for agent, _, _ in waiting]
+    ids = [agent.id for agent, _, _ in agents]
     releases = await _releases_of(db, tenant_id, ids, departments.keys())
     members, asking = await _who_can_ask(db, tenant_id, ids)
+    outside, webhooks = await _brought_in(db, tenant_id, ids)
     return [
         Reviewed(
             agent,
@@ -213,9 +262,50 @@ async def open_reviews(db: AsyncSession, tenant_id: uuid.UUID) -> list[Reviewed]
                 s.key: agent_set(set() if s.shared else releases.get((agent.id, s.key), set()))
                 for s in systems
             },
+            asking.get((agent.id, None), 0),
+            agent.id in outside,
+            webhooks.get(agent.id, []),
         )
-        for agent, until, systems in waiting
+        for agent, until, systems in agents
     ]
+
+
+async def _brought_in(
+    db: AsyncSession, tenant_id: uuid.UUID, agent_ids: Collection[uuid.UUID]
+) -> tuple[set[uuid.UUID], dict[uuid.UUID, list[Webhook]]]:
+    """The agents something enabled brings outside people's messages to, and
+    per agent the enabled webhooks that do not say so: its own, and those of a
+    flow with a stage of it. A schedule brings in nothing, and what a flow
+    started by another one was sent is not followed."""
+    # Deferred: the event sources load the capas.
+    from oc8.events.sources import trigger_asker
+
+    rows = await db.execute(
+        select(m.Trigger, m.Flow, m.FlowVersion.spec)
+        .outerjoin(m.Flow, m.Flow.id == m.Trigger.flow_id)
+        .outerjoin(m.FlowVersion, m.FlowVersion.id == m.Flow.current_version_id)
+        .where(
+            m.Trigger.tenant_id == tenant_id,
+            m.Trigger.enabled.is_(True),
+            m.Trigger.kind.in_(("event", "webhook")),
+            m.Flow.archived_at.is_(None),
+        )
+        .order_by(m.Flow.name.nulls_first(), m.Trigger.created_at, m.Trigger.id)
+    )
+    wanted = set(agent_ids)
+    outside: set[uuid.UUID] = set()
+    webhooks: dict[uuid.UUID, list[Webhook]] = {}
+    for trigger, flow, spec in rows.tuples():
+        started = {trigger.agent_id} if trigger.flow_id is None else spec_agent_ids(spec)
+        starts = wanted & started
+        if not starts:
+            continue
+        if (await trigger_asker(db, trigger)).outside:
+            outside |= starts
+        elif trigger.kind == "webhook":
+            for agent_id in starts:
+                webhooks.setdefault(agent_id, []).append(Webhook(trigger, flow))
+    return outside, webhooks
 
 
 async def _releases_of(
@@ -240,10 +330,10 @@ async def _releases_of(
 
 async def _who_can_ask(
     db: AsyncSession, tenant_id: uuid.UUID, agent_ids: Collection[uuid.UUID]
-) -> tuple[dict[uuid.UUID, int], dict[tuple[uuid.UUID, uuid.UUID], int]]:
+) -> tuple[dict[uuid.UUID, int], dict[tuple[uuid.UUID, uuid.UUID | None], int]]:
     """How many people each department has, and how many of them can open a
-    chat with each agent. The scoped repository says who can, asked once for
-    all people with the same standing."""
+    chat with each agent; under None the people in no department. The scoped
+    repository says who can, asked once for all people with the same standing."""
     people = list(
         await db.scalars(
             select(m.OrgMember).where(
@@ -254,10 +344,8 @@ async def _who_can_ask(
     teams = await teams_of_members(db, tenant_id=tenant_id, members=people)
     visible: dict[tuple[bool, frozenset[uuid.UUID]], frozenset[uuid.UUID]] = {}
     members: dict[uuid.UUID, int] = {}
-    asking: dict[tuple[uuid.UUID, uuid.UUID], int] = {}
+    asking: dict[tuple[uuid.UUID, uuid.UUID | None], int] = {}
     for person in people:
-        if not teams[person.id]:
-            continue
         role = person.last_token_role
         authority = await authority_for_member(db, person, token_role=role)
         scope = await scope_for_member(db, person, token_role=role)
@@ -268,9 +356,9 @@ async def _who_can_ask(
             visible[standing] = frozenset(row.id for row in rows).intersection(agent_ids)
         for department_id in teams[person.id]:
             members[department_id] = members.get(department_id, 0) + 1
+        for team in teams[person.id] or [None]:
             for agent_id in visible[standing]:
-                key = (agent_id, department_id)
-                asking[key] = asking.get(key, 0) + 1
+                asking[agent_id, team] = asking.get((agent_id, team), 0) + 1
     return members, asking
 
 
