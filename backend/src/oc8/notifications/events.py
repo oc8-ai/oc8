@@ -766,9 +766,11 @@ async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.dateti
             )
             if mine is None:
                 return
-            for agent, until, systems in waiting:
+            for agent, until, missing in waiting:
                 day = until.astimezone(resolve_timezone(zone or "UTC")[1])
-                named = ", ".join(system.label for system in systems)
+                named = ", ".join(system.label for system in missing)
+                en_connect = f" Connect your login for {named} so that it can." if named else ""
+                de_connect = f" Verbinde dafür deinen Zugang für {named}." if named else ""
                 await notify(
                     db,
                     tenant_id=tenant_id,
@@ -777,22 +779,22 @@ async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.dateti
                     subject_id=agent.id,
                     title=(
                         (
-                            "Reminder: your agent needs your own login",
-                            "Erinnerung: Dein Agent braucht deinen eigenen Zugang",
+                            "Reminder: your agent's access to data will change",
+                            "Erinnerung: Der Datenzugriff deines Agents ändert sich",
                         )
                         if remind
                         else (
-                            "Your agent needs your own login",
-                            "Dein Agent braucht deinen eigenen Zugang",
+                            "Your agent's access to data will change",
+                            "Der Datenzugriff deines Agents ändert sich",
                         )
                     ),
                     body=(
-                        f"{agent.name} uses a login for {named} that is not your own. From "
-                        f"{day.day} {day:%B %Y} it answers only with your own login. Connect it "
-                        "to keep the agent working.",
-                        f"{agent.name} nutzt für {named} einen Zugang, der nicht dein eigener "
-                        f"ist. Ab {day:%d.%m.%Y} antwortet der Agent nur noch mit deinem eigenen "
-                        "Zugang. Verbinde ihn, damit der Agent weiter funktioniert.",
+                        f"From {day.day} {day:%B %Y} your agent {agent.name} no longer answers "
+                        "other people with data from connected systems. In your own chats it "
+                        f"uses your own login.{en_connect}",
+                        f"Ab {day:%d.%m.%Y} antwortet dein Agent {agent.name} anderen Personen "
+                        "nicht mehr mit Daten aus verbundenen Systemen. In deinen eigenen Chats "
+                        f"nutzt er deinen eigenen Zugang.{de_connect}",
                     ),
                     link=f"/agents/{agent.id}",
                     classification="internal",

@@ -350,15 +350,31 @@ async def shared_logins(
     return [conn for conn, _ in found + await _trigger_logins(db, agent, conns)]
 
 
-async def logins_not_the_owners(
+async def ends_for_owner(
     db: AsyncSession, agent: m.Agent, systems: dict[str, System], owner: m.OrgMember
-) -> list[m.McpConnection]:
-    """The data systems an agent of `owner`'s personal department reaches with
-    a login that is not theirs, in their chats or through its triggers."""
+) -> list[System] | None:
+    """What the end of the review changes for an agent of `owner`'s personal
+    department, which nothing is released for. None: nothing, as their chats
+    run on their own login and no trigger answers anybody else. Else the
+    systems it is felt in that they could connect a login of their own to, and
+    have not."""
+    from oc8.connections.integrations import integration_for_connection
+    from oc8.connections.login import own_login
+
+    chats = await _logins(db, agent, systems, owner)
+    ending = [conn for conn, login_owner in chats if login_owner != owner.id]
     conns = await _connections(db, agent, systems)
-    chat = await _logins(db, agent, systems, owner)
-    found = chat + await _trigger_logins(db, agent, conns)
-    return [conn for conn, login_owner in found if login_owner != owner.id]
+    # Whoever a trigger answers, it is not the owner: whose login it uses does
+    # not matter.
+    ending += [conn for conn, _ in await _trigger_logins(db, agent, conns)]
+    if not ending:
+        return None
+    missing: set[str] = set()
+    for conn in {conn.name: conn for conn in ending}.values():
+        integration = integration_for_connection(conn)
+        if integration is not None and await own_login(db, integration, owner.id) is None:
+            missing.add(conn.name)
+    return [system for key, system in systems.items() if key in missing]
 
 
 async def _trigger_logins(

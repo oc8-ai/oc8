@@ -22,7 +22,7 @@ from oc8.agents.repo import visible_agents
 from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.permissions import AGENT, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member
-from oc8.data_rights.reach import System, data_systems, logins_not_the_owners, shared_logins
+from oc8.data_rights.reach import System, data_systems, ends_for_owner, shared_logins
 from oc8.data_rights.releases import (
     ReleaseRefused,
     agent_set,
@@ -147,8 +147,9 @@ async def waiting_personal_agents(
     db: AsyncSession, tenant_id: uuid.UUID, now: dt.datetime | None = None
 ) -> list[tuple[m.OrgMember, list[tuple[m.Agent, dt.datetime, list[System]]]]]:
     """Per person who was not reminded yet, the agents of their personal
-    department whose review runs and that reach a data system with a login
-    that is not theirs, the first to end first. For their eyes only."""
+    department that the end of the review changes something for, the first to
+    end first, each with the systems they miss a login for (`ends_for_owner`).
+    For their eyes only."""
     rows = await db.execute(
         select(m.Agent, m.OrgMember)
         .join(m.Department, m.Department.id == m.Agent.department_id)
@@ -169,11 +170,10 @@ async def waiting_personal_agents(
     for agent, owner in rows.tuples().all():
         if systems is None:
             systems = await data_systems(db, tenant_id)
-        reached = {conn.name for conn in await logins_not_the_owners(db, agent, systems, owner)}
-        if reached and agent.data_rights_review_until is not None:
-            using = [system for key, system in systems.items() if key in reached]
+        missing = await ends_for_owner(db, agent, systems, owner)
+        if missing is not None and agent.data_rights_review_until is not None:
             found.setdefault(owner.id, (owner, []))[1].append(
-                (agent, agent.data_rights_review_until, using)
+                (agent, agent.data_rights_review_until, missing)
             )
     return list(found.values())
 

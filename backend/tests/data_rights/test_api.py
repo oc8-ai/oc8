@@ -1293,6 +1293,16 @@ async def private(
     return office, bea, agent.id, until
 
 
+ENDS_EN = (
+    f"From 15 January 2099 your agent {SECRET} no longer answers other people with data from "
+    "connected systems. In your own chats it uses your own login."
+)
+ENDS_DE = (
+    f"Ab 15.01.2099 antwortet dein Agent {SECRET} anderen Personen nicht mehr mit Daten aus "
+    "verbundenen Systemen. In deinen eigenen Chats nutzt er deinen eigenen Zugang."
+)
+
+
 async def test_the_owner_alone_is_told_about_their_own_agent_once_and_reminded_once(
     private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
 ) -> None:
@@ -1306,11 +1316,8 @@ async def test_the_owner_alone_is_told_about_their_own_agent_once_and_reminded_o
         f"/agents/{agent}",
     )
     assert told.body == {
-        "en": f"{SECRET} uses a login for Odoo that is not your own. From 15 January 2099 it "
-        "answers only with your own login. Connect it to keep the agent working.",
-        "de": f"{SECRET} nutzt für Odoo einen Zugang, der nicht dein eigener ist. Ab "
-        "15.01.2099 antwortet der Agent nur noch mit deinem eigenen Zugang. Verbinde ihn, "
-        "damit der Agent weiter funktioniert.",
+        "en": f"{ENDS_EN} Connect your login for Odoo so that it can.",
+        "de": f"{ENDS_DE} Verbinde dafür deinen Zugang für Odoo.",
     }
     for days in (3, 2, 1):
         await _upkeep(office, until - dt.timedelta(days=days))
@@ -1360,6 +1367,68 @@ async def test_an_owner_whose_agent_uses_their_own_login_is_told_nothing(
         person = await db.get_one(m.OrgMember, bea)
         assert person.data_rights_review_told_at is None
         assert person.data_rights_review_reminded_at is None
+
+
+@pytest.mark.usefixtures("_queue")
+@pytest.mark.parametrize("login", ["own", "organisation"])
+@pytest.mark.parametrize(
+    ("fields", "ends"),
+    [
+        ({"kind": "webhook", "carries_messages": True}, True),
+        (_event("github", "github.issues.opened"), True),
+        ({"kind": "webhook"}, False),
+        (_event("github", "github.push"), False),
+        ({"kind": "cron", "cron_expression": "0 8 * * *"}, False),
+    ],
+    ids=["messages", "issue", "webhook", "push", "schedule"],
+)
+async def test_the_owner_is_told_when_their_agent_stops_answering_outside_people(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    login: str,
+    fields: dict[str, Any],
+    ends: bool,
+) -> None:
+    """The owner has their own login, so only what the trigger's runs lose is
+    at stake, and connecting one would not help."""
+    office, bea, agent_id, until = private
+    w = office.world
+    await credential_row(w.app_session, office.tenant, owner=bea, name="Bea")
+    async with w.app_session(office.tenant) as db:
+        agent = await db.get_one(m.Agent, agent_id)
+    if login == "own":
+        await office.access(agent, mode="user")
+    trigger = await _trigger(office, agent, bea, **fields)
+    now = await _fired_gate_says(office, trigger, office.odoo, CALLS["sales"])
+    await w.change(m.Agent, agent_id, data_rights_review_until=None)
+    later = await _fired_gate_says(office, trigger, office.odoo, CALLS["sales"])
+    await w.change(m.Agent, agent_id, data_rights_review_until=until)
+    assert (now, later) == (True, not ends)
+    for days in (9, 8, 2, 1):
+        await _upkeep(office, until - dt.timedelta(days=days))
+    assert [call["member_ids"] for call in delivered] == [[bea]] * (2 if ends else 0)
+    assert all(call["body"] == (ENDS_EN, ENDS_DE) for call in delivered)
+    assert [call["title"][0].startswith("Reminder") for call in delivered] == (
+        [False, True] if ends else []
+    )
+    # An administrator learns nothing of it.
+    assert await office.get("/review") == []
+
+
+async def test_a_login_nobody_can_connect_is_not_asked_for(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    """A server added by hand has the one login it was set up with."""
+    office, bea, agent_id, until = private
+    w = office.world
+    async with w.app_session(office.tenant) as db:
+        mine = (await db.get_one(m.Agent, agent_id)).department_id
+    await w.change(m.Department, mine, frame={"closed": True, "tools": {"billing": OPEN}})
+    await w.change(m.McpConnection, office.billing.id, department_id=mine)
+    await _upkeep(office, until - dt.timedelta(days=9))
+    assert [(call["member_ids"], call["body"]) for call in delivered] == [
+        ([bea], (ENDS_EN, ENDS_DE))
+    ]
 
 
 async def test_a_notice_to_an_owner_that_failed_is_sent_the_next_time(

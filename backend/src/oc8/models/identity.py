@@ -146,9 +146,9 @@ class OrgMember(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     last_token_role: Mapped[str | None] = mapped_column(Text)
     last_token_role_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
-    #: When this person was told that agents of their own personal department
-    #: use a login that is not theirs and stop answering with it when their
-    #: review ends, and when they were reminded: each happens once. As on the
+    #: When this person was told what the end of the review changes for agents
+    #: of their own personal department (`reach.ends_for_owner`), and when they
+    #: were reminded: each happens once. As on the
     #: organisation for the administrators, who learn nothing of these.
     data_rights_review_told_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     data_rights_review_reminded_at: Mapped[dt.datetime | None] = mapped_column(
