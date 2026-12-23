@@ -63,7 +63,7 @@ from oc8.chat.tree import MessageGone, switch_leaf, visible_path
 from oc8.learning.outcomes import record_feedback
 from oc8.runtime.clarification import AnswerRefused
 from oc8.runtime.intake import publish_run
-from oc8.runtime.person import wrote_the_turn
+from oc8.runtime.person import may_answer_its_question
 from oc8.runtime.run_inputs import InputRefused, add_run_input, may_steer_run
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
@@ -427,7 +427,7 @@ async def answer_chat_question(
     """The chat's own door to a question its run parked on (spec §4.1).
 
     Only the person the run acts for answers here: the session's owner, when
-    they wrote the turn themselves (`person.wrote_the_turn`). No department seat
+    they wrote the turn themselves (`person.may_answer_its_question`). No department seat
     is needed, unlike the inbox's /clarifications door, because the run is
     acting for this person. 404 for anything that is not theirs, 409 once
     answered, 422 for an answer that does not fit the questions.
@@ -461,7 +461,7 @@ async def answer_chat_question(
         or run.source != "chat"
         or context.get("chat_session_id") != str(session.id)
         or session.member_id != actor.member.id
-        or not wrote_the_turn(context, actor.member)
+        or not may_answer_its_question(context, actor.member)
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "question not found")
     # An empty body is refused by `answer_parked_question` AFTER it has checked

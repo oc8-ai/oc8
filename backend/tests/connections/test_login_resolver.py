@@ -178,6 +178,7 @@ async def _world(
 
 LIVE_CHAT = {
     "originating_operator": "anna@acme.test",
+    "for_member": "<anna>",
     "chat_session_id": "<session>",
     "door": "web",
 }
@@ -901,6 +902,7 @@ async def test_a_delegation_from_another_persons_web_turn_uses_no_own_login(
         session = await db.get(m.ChatSession, uuid.UUID(root.context["chat_session_id"]))
         assert session is not None
         session.member_id = ben
+        root.context = {**root.context, "for_member": str(ben)}
     dept = await _login(
         app_session, agent.tenant_id, name="Dept", departments={agent.department_id}
     )
@@ -940,6 +942,8 @@ async def test_a_delegation_after_a_wake_up_of_a_live_turn_uses_the_persons_own_
                 "chat_session_id": root.context["chat_session_id"],
                 "door": "web",
                 "on_behalf_of": str(anna),
+                "for_person": "anna@acme.test",
+                "for_member": str(anna),
             },
         )
         db.add(wake)

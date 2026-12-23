@@ -493,6 +493,7 @@ async def _send(app_session: AppSessionFactory, tenant: uuid.UUID, seat: Any, te
                 tenant_id=tenant,
                 message=text,
                 originating_operator=seat.subject,
+                sender_id=seat.member_id,
                 author_member_id=seat.member_id,
             )
             assert run is not None

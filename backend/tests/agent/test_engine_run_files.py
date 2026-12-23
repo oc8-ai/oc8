@@ -54,7 +54,11 @@ async def test_a_tool_call_of_a_run_is_bound_to_that_run(
             tenant_id=tenant,
             agent_id=agent.id,
             state="running",
-            context={"chat_session_id": str(session.id)},
+            context={
+                "chat_session_id": str(session.id),
+                "originating_operator": "op",
+                "for_member": str(session.member_id),
+            },
         )
         db.add(run)
         await db.flush()

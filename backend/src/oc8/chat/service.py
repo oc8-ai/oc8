@@ -82,7 +82,7 @@ from oc8.realtime.emit import publish_chat_message_created, publish_chat_session
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_MEMBER, FOR_PERSON
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, claimed_role
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.storage.attachments import (
     attachment_text,
@@ -1698,8 +1698,9 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
         session=session,
         message=reply,
         run_id=run.id,
-        acting_member_id=uuid_or_none((run.context or {}).get(FOR_MEMBER)),
-        acting_role=(run.context or {}).get("operator_role"),
+        acting_member_id=session.member_id,
+        # Theirs alone: nobody else's claim is lent (`person.claimed_role`).
+        acting_role=claimed_role(run, session.member_id),
     )
     await _checkpoint_when_long(db, session=session, run=run, reply=reply)
 

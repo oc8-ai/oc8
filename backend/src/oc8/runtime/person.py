@@ -90,45 +90,61 @@ def written_by_its_member(context: Mapping[str, Any] | None) -> bool:
 
     Read off the context only: whether the sender is the conversation's
     member is `connections.direct_access.own_chat_turn`'s to confirm."""
-    from oc8.connections.acting import ACTING_PERSON_WITHHELD
-
     ctx = context or {}
     return (
         ctx.get("turn_role") == "user"
         and not isinstance(ctx.get("followup"), dict)
         and present(ctx.get("originating_operator"))
-        and not ctx.get(ACTING_PERSON_WITHHELD)
+        and not is_withheld(ctx)
         and not present(ctx.get("chat_channel"))
     )
 
 
-def wrote_the_turn(context: Mapping[str, Any], member: Any) -> bool:
-    """Whether a question the chat's run asks is `member`'s to answer in their
-    own chat, and the run theirs to act through: not one of a turn somebody
-    else wrote, told by the writer's id. A turn from before it carried one is
-    told by the sign-in name, unless it says the words were somebody else's:
-    parked, it could else be neither answered nor stopped. It lends no role
-    claim (`claimed_role`)."""
-    from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
+def is_withheld(context: Mapping[str, Any] | None) -> bool:
+    """Whether the run was told to act for nobody, for whatever reason
+    (`connections.acting.ACTING_PERSON_WITHHELD`). Asked BEFORE any id is
+    compared: a colleague's turn that the chat's member had answered again
+    carries her id beside their words, and a wake-up carries the mark with
+    another reason."""
+    return present((context or {}).get("acting_person_withheld"))
 
-    writer = context.get(FOR_MEMBER)
-    if present(writer):
-        return bool(uuid_or_none(writer) == member.id)
-    if context.get(ACTING_PERSON_WITHHELD) == SOMEONE_ELSES_WORDS:
+
+def wrote_the_turn(context: Mapping[str, Any] | None, member_id: uuid.UUID) -> bool:
+    """Whether a chat's run answers a turn `member_id` wrote: the one question
+    before it acts as that member, or reaches their chat, notes, files or role
+    claim. By the writer's id alone; a turn without one is nobody's."""
+    if is_withheld(context):
         return False
-    operator = context.get("originating_operator")
-    return not present(operator) or operator == member.subject
+    return bool(uuid_or_none((context or {}).get(FOR_MEMBER)) == member_id)
+
+
+def may_answer_its_question(context: Mapping[str, Any], member: Any) -> bool:
+    """Whether a question the chat's run asks is `member`'s to answer in their
+    own chat -- whose chat it is, is the caller's to check, by id. For the two
+    answer doors only: the web chat and the messenger.
+
+    A turn they wrote, by id. Else one from before turns carried the id, by its
+    sign-in name (Rulings R57, R60): parked, it could be neither answered nor
+    stopped, and would block the chat. Never one that names nobody or somebody
+    else, nor work that goes on from another run. The answer makes nobody the
+    turn's writer: the run goes on without what needs one."""
+    if wrote_the_turn(context, member.id):
+        return True
+    if is_withheld(context) or present(context.get(FOR_MEMBER)):
+        return False
+    if present(context.get("wake_of_run_id")) or present(context.get("parent_run_id")):
+        return False
+    return bool(person_behind(context) == member.subject)
 
 
 def claimed_role(run: Any, member_id: uuid.UUID) -> str | None:
     """The role claim of the token a chat turn was sent with, for the member who
-    sent it, told by id -- None for anybody else, and for a turn that does not
-    say by an id who wrote it: a claim is never lent."""
+    sent it (`wrote_the_turn`) -- None for anybody else: a claim is never lent."""
     ctx = run.context if isinstance(run.context, Mapping) else {}
     role = ctx.get("operator_role")
     if run.source != "chat" or not isinstance(role, str) or not role:
         return None
-    return role if uuid_or_none(ctx.get(FOR_MEMBER)) == member_id else None
+    return role if wrote_the_turn(ctx, member_id) else None
 
 
 # -- Whose run ----------------------------------------------------------------

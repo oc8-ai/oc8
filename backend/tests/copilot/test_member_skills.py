@@ -96,7 +96,11 @@ async def _offered(db: Any, tenant: uuid.UUID, seat: Any) -> list[tuple[str, str
         source="chat",
         state="running",
         task_id=seat.task_id,
-        context={"chat_session_id": str(seat.session_id), "door": "web"},
+        context={
+            "chat_session_id": str(seat.session_id),
+            "for_member": str(seat.member_id),
+            "door": "web",
+        },
     )
     db.add(run)
     await db.flush()

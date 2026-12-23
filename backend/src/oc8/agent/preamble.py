@@ -31,6 +31,7 @@ from oc8.agent.control_tools import (
     _resolve_agent_actor,
     copilot_person,
     person_token_role,
+    turn_is_members,
 )
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.harness.prompts import (
@@ -378,6 +379,13 @@ async def roster_block(
         rows: list[tuple[m.Agent, m.Department]] = [(a, dept) for a, dept in result]
         person = await copilot_person(db, tenant_id=agent.tenant_id, task=task)
         if person is not None:
+            if not await turn_is_members(
+                db,
+                tenant_id=agent.tenant_id,
+                run_id=run.id if run is not None else None,
+                member=person,
+            ):
+                return None  # somebody else's words: `_delegate` lets none through
             reach = await member_run_reach(
                 db,
                 member_id=person.id,

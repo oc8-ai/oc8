@@ -18,13 +18,17 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.control_tools import (
+    _chat_of_owner_run,
+    _chat_owner_of_run,
     _delegate,
     _member_may_reach_department,
+    _resolve_agent_actor,
     owner_token_role,
     person_token_role,
 )
 from oc8.agent.decision_followup import carry_out_decision
 from oc8.agent.run_files import RunFiles
+from oc8.authz.permissions import RUN_START
 from oc8.channels.dispatch import continue_free_text
 from oc8.channels.notice import ChannelFreeText
 from oc8.chat import carry_over
@@ -32,6 +36,8 @@ from oc8.chat.live import is_autonomous_run, is_colleague_run, trigger_names
 from oc8.chat.service import send_message
 from oc8.chat.watch import may_watch_run
 from oc8.connections.acting import resolve_acting_person
+from oc8.connections.direct_access import own_chat_turn
+from oc8.copilot.notes import member_behind_run_task
 from oc8.data_rights.asker import resolve_asker
 from oc8.modelrouter import ToolCall
 from oc8.runtime.executor import _maybe_wake_parent
@@ -353,7 +359,7 @@ async def _go_on(
         assert sub_id is not None, out
         sub = await db.get_one(m.AgentRun, sub_id)
         ctx = sub.context
-        keys = ("originating_operator", "for_person", "for_member")
+        keys = ("originating_operator", "for_person", "for_member", "chat_session_id", "door")
         wake_id = await _maybe_wake_parent(
             db,
             repo=RunRepository(db),
@@ -742,3 +748,355 @@ async def test_her_own_messenger_turn_stays_hers_to_steer(
             run_id, agent_id = run.id, run.agent_id
         oscar = _World(w.tenant, agent_id, w.department)
         assert {"steering", "inputs", "stop"} <= await _doors(app_session, c, oscar, run_id, "mona")
+
+
+# -- Who the run may act as (fix round 1) ------------------------------------------
+
+
+async def _acts_as(
+    app_session: AppSessionFactory, w: _World, run_id: uuid.UUID, subject: str
+) -> set[str]:
+    """Every way the run works as `subject`, the chat's member."""
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        her = await _member(db, w.tenant, subject)
+        session = await db.get_one(m.ChatSession, uuid.UUID(run.context["chat_session_id"]))
+        task = await db.get_one(m.Task, session.task_id)
+        agent = await db.get_one(m.Agent, run.agent_id)
+        on = {"tenant_id": w.tenant, "run_id": run_id}
+        turn = await own_chat_turn(db, run)
+        ways = {
+            "actor": await _resolve_agent_actor(db, task=task, **on) is not None,
+            "department": await _member_may_reach_department(
+                db, task=task, department_id=w.department, **on
+            ),
+            "claim": await person_token_role(db, person=her, **on) is not None,
+            "owner claim": await owner_token_role(db, owner=her, **on) is not None,
+            "context": await _chat_owner_of_run(db, tenant_id=w.tenant, run=run) is not None,
+            "files": await _chat_of_owner_run(db, agent=agent, **on) is not None,
+            "notes": await member_behind_run_task(db, task=task, **on) == her.id,
+            "account": (await resolve_acting_person(db, run)).member_id == her.id,
+            "data rights": (await resolve_asker(db, run)).member_id == her.id,
+            "own turn": turn is not None and turn.member_id == her.id,
+        }
+        return {way for way, open_ in ways.items() if open_}
+
+
+_EVERY_WAY = {
+    "actor",
+    "department",
+    "claim",
+    "owner claim",
+    "context",
+    "files",
+    "notes",
+    "account",
+    "data rights",
+    "own turn",
+}
+
+
+async def _ask(app_session: AppSessionFactory, w: _World, run_id: uuid.UUID) -> str:
+    """The run parks on a question; the path of the chat's answer door."""
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.state = "waiting_for_input"
+        question = m.Clarification(
+            tenant_id=w.tenant, run_id=run_id, agent_id=run.agent_id, question="Which?"
+        )
+        db.add(question)
+        await db.flush()
+        chat = run.context["chat_session_id"]
+        return f"/api/v1/chat/sessions/{chat}/questions/{question.id}/answer"
+
+
+async def _answers(
+    app_session: AppSessionFactory, c: AsyncClient, w: _World, run_id: uuid.UUID, subject: str
+) -> int:
+    path = await _ask(app_session, w, run_id)
+    return (await c.post(path, json={"text": "all"}, headers=_as(w.tenant, subject))).status_code
+
+
+async def _regenerate(
+    app_session: AppSessionFactory, c: AsyncClient, w: _World, run_id: uuid.UUID, subject: str
+) -> uuid.UUID:
+    """`subject` has the turn `run_id` answers answered again, at the door."""
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.state = "done"
+        chat, turn = run.context["chat_session_id"], run.context["reply_to_message_id"]
+    r = await c.post(
+        f"/api/v1/chat/sessions/{chat}/messages/{turn}/regenerate", headers=_as(w.tenant, subject)
+    )
+    assert r.status_code in (200, 201, 202), r.text
+    again = uuid.UUID(r.json()["runId"])
+    async with app_session(w.tenant) as db:
+        (await db.get_one(m.AgentRun, again)).state = "running"
+    return again
+
+
+async def test_a_colleagues_turn_answered_again_does_not_act_as_her(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        again = await _regenerate(app_session, c, w, theirs, "mona")
+        async with app_session(w.tenant) as db:
+            ctx = (await db.get_one(m.AgentRun, again)).context
+            assert ctx["acting_person_withheld"] == "someone_elses_words"
+            assert ctx["operator_role"] == "org_admin"
+        _sub, wake, _follow = await _go_on(app_session, w, again)
+        for run_id in (again, wake):
+            assert await _acts_as(app_session, w, run_id, "mona") == set()
+            assert not await _doors(app_session, c, w, run_id, "mona") & {
+                "steering",
+                "inputs",
+                "stop",
+            }
+            assert await _answers(app_session, c, w, run_id, "mona") == 404
+
+        mine = await _regenerate(app_session, c, w, own, "mona")
+        assert await _acts_as(app_session, w, mine, "mona") == _EVERY_WAY
+        _sub, wake, _follow = await _go_on(app_session, w, mine)
+        # A wake-up works for her, but is no turn of hers: "department" asks
+        # the run's own claim, which a wake-up has none of.
+        assert {"actor", "claim", "notes", "account", "data rights"} <= await _acts_as(
+            app_session, w, wake, "mona"
+        )
+        assert await _answers(app_session, c, w, mine, "mona") == 200
+
+
+async def _as_before(
+    app_session: AppSessionFactory, w: _World, run_id: uuid.UUID, **changes: Any
+) -> None:
+    """The run as an earlier release left it: no writer's id."""
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        ctx = {k: v for k, v in run.context.items() if k != "for_member"} | changes
+        run.context = {k: v for k, v in ctx.items() if v is not None}
+
+
+@pytest.mark.parametrize("door", ["web", "messenger"])
+@pytest.mark.parametrize(
+    ("operator", "person", "more", "answered"),
+    [
+        ("mona", None, {}, True),
+        (None, "mona", {}, True),
+        (None, None, {}, False),
+        (None, "boss", {}, False),
+        (None, "oc8:several-people", {}, False),
+        ("mona", None, {"acting_person_withheld": "no_acting_person"}, False),
+        ("mona", None, {"wake_of_run_id": "x"}, False),
+        ("mona", None, {"parent_run_id": "x"}, False),
+    ],
+)
+async def test_only_her_own_old_turn_is_answered_by_name(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    door: str,
+    operator: str | None,
+    person: str | None,
+    more: dict[str, str],
+    answered: bool,
+) -> None:
+    """And the answer makes nobody the writer: it still acts as nobody."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", "chat")
+        changes = {"originating_operator": operator, "for_person": person, **more}
+        if door == "messenger":
+            question = {"id": "q", "prompt": "Which?"}
+            changes |= {"chat_channel": "telegram", "chat_channel_external_id": "1"}
+            changes["pending_questions"] = [question]
+        await _as_before(app_session, w, run_id, **changes)
+        if door == "web":
+            assert await _answers(app_session, c, w, run_id, "mona") == (200 if answered else 404)
+        else:
+            await _ask(app_session, w, run_id)
+            async with app_session(w.tenant) as db:
+                await continue_free_text(
+                    db,
+                    FakeChannel(),
+                    tenant_id=w.tenant,
+                    channel="telegram",
+                    member=await _member(db, w.tenant, "mona"),
+                    text=ChannelFreeText(external_id="1", text="all"),
+                )
+            async with app_session(w.tenant) as db:
+                state = (await db.get_one(m.AgentRun, run_id)).state
+                assert state == ("queued" if answered else "waiting_for_input")
+        assert await _acts_as(app_session, w, run_id, "mona") == set()
+
+
+async def test_what_goes_on_from_a_colleagues_old_turn_is_never_hers(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Not once she holds the writer's freed name either."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        _own, theirs = await _colleagues_turn(app_session, c, w)
+        await _as_before(app_session, w, theirs)
+        _sub, wake, _follow = await _go_on(app_session, w, theirs)
+        async with app_session(w.tenant) as db:
+            ctx = (await db.get_one(m.AgentRun, wake)).context
+            assert "for_member" not in ctx and ctx["originating_operator"] == "boss"
+        await _remove(c, app_session, w, "boss")
+        await _rename(c, app_session, w.tenant, "mona", "boss")
+        for run_id in (wake, theirs):
+            assert await _acts_as(app_session, w, run_id, "boss") == set()
+            assert await _answers(app_session, c, w, run_id, "boss") == 404
+
+
+@pytest.mark.parametrize("old", [False, True])
+async def test_the_writers_freed_name_opens_neither_her_notes_nor_her_files(
+    app_session: AppSessionFactory, redis_url: str, old: bool
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        if old:
+            await _as_before(app_session, w, theirs, acting_person_withheld=None)
+        assert await _acts_as(app_session, w, own, "mona") == _EVERY_WAY
+        await _remove(c, app_session, w, "boss")
+        await _rename(c, app_session, w.tenant, "mona", "boss")
+        assert await _acts_as(app_session, w, theirs, "boss") == set()
+        # Her own turn stays hers under her new name.
+        assert await _acts_as(app_session, w, own, "boss") == _EVERY_WAY
+
+
+async def test_oscar_delegates_nothing_for_a_colleagues_words(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Not even where her assigned role alone, without any claim, would do."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+    async with app_session(w.tenant) as db:
+        mona = await _member(db, w.tenant, "mona")
+        role = m.Role(tenant_id=w.tenant, name="Runner", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=w.tenant, role_id=role.id, permission=RUN_START))
+        mona.role_id = role.id
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=w.tenant,
+                member_id=mona.id,
+                department_id=w.department,
+                seat_role="dept_viewer",
+            )
+        )
+        run = await db.get_one(m.AgentRun, own)
+        session = await db.get_one(m.ChatSession, uuid.UUID(run.context["chat_session_id"]))
+        task = await db.get_one(m.Task, session.task_id)
+        oscar = (
+            await db.execute(select(m.Agent).where(m.Agent.is_tenant_assistant.is_(True)))
+        ).scalar_one()
+        started = []
+        for run_id in (own, theirs):
+            out, sub = await _delegate(
+                db,
+                tenant_id=w.tenant,
+                agent=oscar,
+                task=task,
+                mcp_conn=None,
+                run_id=run_id,
+                tc=ToolCall(
+                    id="d",
+                    name="delegate_task",
+                    arguments={"agent_id": str(w.agent), "task_text": "t"},
+                ),
+            )
+            started.append((sub is not None, out))
+    assert [ok for ok, _out in started] == [True, False], started
+
+
+async def test_a_decision_after_the_chat_is_gone_is_carried_out_for_nobody(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", "chat")
+        sub_id, _wake, _follow = await _go_on(app_session, w, run_id)
+        async with app_session(w.tenant) as db:
+            sub = await db.get_one(m.AgentRun, sub_id)
+            mona = await _member(db, w.tenant, "mona")
+            assert (await resolve_acting_person(db, sub)).member_id == mona.id
+            await db.delete(await db.get(m.ChatSession, uuid.UUID(sub.context["chat_session_id"])))
+            card = m.ApprovalRequest(
+                tenant_id=w.tenant,
+                agent_id=w.agent,
+                department_id=w.department,
+                action_type="decision",
+                title="t",
+                status="approved",
+                decided_by=(await _member(db, w.tenant, "root")).id,
+                payload={"run_id": str(sub_id), "for_person": "mona"},
+            )
+            db.add(card)
+            await db.flush()
+            follow_id = await carry_out_decision(
+                db, approval=card, decision="approve", reason="", option=None
+            )
+        assert follow_id is not None
+        async with app_session(w.tenant) as db:
+            follow = await db.get_one(m.AgentRun, follow_id)
+            follow.state = "running"
+            assert "on_behalf_of" not in follow.context
+            assert (await resolve_acting_person(db, follow)).member_id is None
+            assert (await resolve_asker(db, follow)).member_id is None
+        await _nobodys(app_session, c, w, follow_id)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_the_run_doors_take_words_from_its_person_alone(
+    app_session: AppSessionFactory, redis_url: str, kind: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", kind)
+
+        async def write(run: uuid.UUID, subject: str, door: str) -> tuple[int, str]:
+            body = {"body": "pay it"} if door == "message" else {"answer": "pay it"}
+            r = await c.post(
+                f"/api/v1/runs/{run}/{door}", json=body, headers=_as(w.tenant, subject)
+            )
+            return r.status_code, str(r.json().get("detail"))
+
+        for door in ("message", "answer"):
+            if door == "answer":
+                if kind == "chat":
+                    await _ask(app_session, w, run_id)
+                else:
+                    async with app_session(w.tenant) as db:
+                        (await db.get_one(m.AgentRun, run_id)).state = "waiting_for_input"
+                        db.add(
+                            m.Clarification(
+                                tenant_id=w.tenant, run_id=run_id, agent_id=w.agent, question="?"
+                            )
+                        )
+            none = await write(uuid.uuid4(), "boss", door)
+            assert none == (404, "run not found")
+            assert await write(run_id, "boss", door) == none
+            async with app_session(w.tenant) as db:
+                assert "pay it" not in str((await db.get_one(m.AgentRun, run_id)).context)
+            assert (await write(run_id, "mona", door))[0] < 300
+        async with app_session(w.tenant) as db:
+            (message,) = (await db.execute(select(m.RunMessage))).scalars()
+            assert message.author == str((await _member(db, w.tenant, "mona")).id)
+        # The emergency stop stays everybody's who controls runs (R40).
+        r = await c.post(f"/api/v1/runs/{run_id}/cancel", headers=_as(w.tenant, "boss"))
+        assert r.status_code == 200, r.text
+
+
+async def test_the_run_doors_still_take_words_for_the_agents_own_run(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _insert(app_session, w, "cron", {"task": "t"})
+        r = await c.post(
+            f"/api/v1/runs/{run_id}/message", json={"body": "hi"}, headers=_as(w.tenant, "boss")
+        )
+        assert r.status_code == 202, r.text

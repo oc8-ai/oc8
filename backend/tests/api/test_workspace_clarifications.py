@@ -116,6 +116,7 @@ async def _parked_run(
     run = m.AgentRun(
         tenant_id=tenant,
         agent_id=agent.id,
+        source="cron",
         state="waiting_for_input",
         context={"task": "t", "pending_question": question},
     )
@@ -279,11 +280,12 @@ async def test_answering_requeues_the_parked_run(
     assert again.json() == []
 
 
-async def test_the_admin_answer_door_is_untouched_and_still_refuses_a_seat_holder(
+async def test_the_admin_answer_door_still_refuses_a_seat_holder(
     app_session: AppSessionFactory, queue: _FakeQueue
 ) -> None:
     """Not in §8's list, and cheap insurance: §4 says `POST /runs/{id}/answer`
-    stays exactly as it is, gated on `run:control`. If this slice widened it to
+    stays gated on `run:control` (and, for a person's run, on being that
+    person: R59; these are the agents' own). If this slice widened it to
     admit a seat, the department term would have a hole beside it that nobody
     was looking at."""
     office = await _office(app_session)

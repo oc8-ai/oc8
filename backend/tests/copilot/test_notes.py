@@ -10,6 +10,7 @@ from oc8.agent.assistant import get_or_create_assistant
 from oc8.copilot.notes import delete_note, list_notes
 from oc8.memory.router import MemoryWriteError, retrieve_context, write_memory
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 from tests.guardrails.runtime_helpers import guardrails_for
 
 FRAME: dict[str, Any] = {"memory": {}}
@@ -240,7 +241,7 @@ async def _notes_run(db: Any, tenant: uuid.UUID, cop: m.Agent, seat: Any, **ctx:
         source="chat",
         state="running",
         task_id=seat.task_id,
-        context={"chat_session_id": str(seat.session_id), **ctx},
+        context=await with_person_id(db, tenant, {"chat_session_id": str(seat.session_id), **ctx}),
     )
     db.add(run)
     await db.flush()

@@ -73,6 +73,7 @@ async def _equip(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uu
             tenant_id=tenant,
             agent_id=agent_id,
             state=RunState.WAITING_FOR_INPUT.value,
+            source="cron",
             context={"task": "read the mail"},
         )
         running = m.AgentRun(

@@ -232,7 +232,8 @@ async def test_a_telegram_turn_is_its_owners(app_session: AppSessionFactory) -> 
 async def test_a_follow_up_in_a_chat_is_its_owners(app_session: AppSessionFactory) -> None:
     agent = await _make_agent(app_session)
     anna = await member(app_session, agent.tenant_id, "anna")
-    ctx = await _chat(app_session, agent, anna, followup={"trigger_id": str(uuid.uuid4())})
+    followup = {"trigger_id": str(uuid.uuid4())}
+    ctx = await _chat(app_session, agent, anna, followup=followup, for_member=str(anna))
     assert await _ask(app_session, await _run(app_session, agent, "chat", ctx)) == person(anna)
     named = {**ctx, "originating_operator": "anna"}
     assert await _ask(app_session, await _run(app_session, agent, "chat", named)) == person(anna)

@@ -70,11 +70,11 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
 
     The turn must be the member's own words at the composer
     (`runtime.person.written_by_its_member`), in a conversation of theirs:
-    the sender (`originating_operator`) is the session's live member. Never a
+    the writer, told by id, is the session's live member. Never a
     scheduled, triggered or delegated run, nor a follow-up or a messenger
     turn. A card such a turn raises for a decision only that person can make
     (a web host they reach, `web_hold`) is theirs alone."""
-    from oc8.runtime.person import written_by_its_member
+    from oc8.runtime.person import written_by_its_member, wrote_the_turn
 
     if run is None or run.source != "chat":
         return None
@@ -92,7 +92,7 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
         member is None
         or member.deleted_at is not None
         or member.tenant_id != run.tenant_id
-        or member.subject != ctx.get("originating_operator")
+        or not wrote_the_turn(ctx, member.id)
     ):
         return None
     return DirectAccessRun(member_id=member.id, session_id=session.id)

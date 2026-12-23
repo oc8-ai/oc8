@@ -932,7 +932,7 @@ async def execute_builder_tool(
     context: dict[str, Any] = (run.context or {}) if run is not None else {}
     if run is None or door_of(context) != "web":
         return ControlOutcome(
-            output=("ERROR: agents are set up in the web chat; tell the person to open Oscar there")
+            output="ERROR: agents are set up in the web chat; tell the person to open Oscar there"
         )
     session_id = uuid_or_none(context.get("chat_session_id"))
     session = await db.get(m.ChatSession, session_id) if session_id else None

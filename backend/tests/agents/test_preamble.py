@@ -245,9 +245,12 @@ async def _copilot_with_person(
     db.add(session)
     await db.flush()
     context: dict[str, Any] = (
-        {"chat_session_id": str(session.id), **door}
+        {"chat_session_id": str(session.id), "for_member": str(member.id), **door}
         if door is not None
-        else {"door": "web", "on_behalf_of": str(member.id), "chat_session_id": str(session.id)}
+        else {
+            "door": "web", "on_behalf_of": str(member.id),
+            "for_member": str(member.id), "chat_session_id": str(session.id),
+        }
     )
     run = m.AgentRun(
         tenant_id=tenant, agent_id=assistant.id, task_id=task.id, source="chat",

@@ -616,7 +616,7 @@ async def test_a_decision_on_a_chat_run_links_to_the_chat(
         run = (
             await db.execute(select(m.AgentRun).where(m.AgentRun.task_id == approval.task_id))
         ).scalar_one()
-        run.context = {"chat_session_id": str(session.id)}
+        run.context = {"chat_session_id": str(session.id), "for_member": str(person.id)}
         decider = await _member(db, tenant, seat_in=agent.department_id, seat_role=SEAT_APPROVER)
         await decide_approval(
             db, approval, decision="approve", tenant_id=tenant, actor=await _actor(db, decider)

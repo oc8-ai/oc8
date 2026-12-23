@@ -31,7 +31,7 @@ from oc8.connections.causal import DECISION_OF_KEY
 from oc8.copilot.privacy import oscar_run_members
 from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SEVERAL_PEOPLE, present, whose_run
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SEVERAL_PEOPLE, Whose, present, whose_run
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -90,9 +90,7 @@ def _person_of_decision(approval: m.ApprovalRequest) -> dict[str, Any]:
     return {FOR_PERSON: str(person)} if present(person) else {}
 
 
-async def _whose_work(
-    db: AsyncSession, approval: m.ApprovalRequest, asking: m.AgentRun
-) -> dict[str, Any]:
+def _whose_work(approval: m.ApprovalRequest, asking: m.AgentRun, whose: Whose) -> dict[str, Any]:
     """Whose the follow-up is by member id, told by the run that asked, when that
     run named somebody (`_person_of_decision`) or was a chat's: the follow-up
     names no chat. A chat's run that is nobody's by now says it is somebody's,
@@ -101,7 +99,6 @@ async def _whose_work(
     of_chat = present((asking.context or {}).get("chat_session_id"))
     if not named and not of_chat:
         return {}
-    whose = await whose_run(db, asking)
     if whose.member_id is not None:
         return {FOR_MEMBER: str(whose.member_id)}
     return {} if named else {FOR_PERSON: SEVERAL_PEOPLE}
@@ -131,16 +128,20 @@ async def _carried_from_asking_run(
     acting = await resolve_acting_person(db, asking)
     if acting.member_id is not None and reason.strip() and approval.decided_by != acting.member_id:
         acting = ActingPerson(None, NO_ACTING_PERSON)
+    whose = await whose_run(db, asking)
+    of_chat = present((asking.context or {}).get("chat_session_id"))
     conversation = await oscar_run_members(db, [asking.id])
-    if asking.id in conversation and conversation[asking.id] != acting.member_id:
-        # Whose the follow-up is hangs on the member id it carries
-        # (`copilot.privacy`). Once the chat is deleted only a sign-in name is
-        # left to look one up by, and that may be somebody else's by now.
+    if (of_chat and whose.member_id is None) or (
+        asking.id in conversation and conversation[asking.id] != acting.member_id
+    ):
+        # The chat is gone, so its run is nobody's, whichever agent's it is.
+        # The follow-up names no chat: with an account carried on it would be
+        # that member's again, acting through her login.
         acting = ActingPerson(None, NO_ACTING_PERSON)
     carried: dict[str, Any] = {
         DECISION_OF_KEY: str(asking.id),
         **carried_person(acting),
-        **await _whose_work(db, approval, asking),
+        **_whose_work(approval, asking, whose),
         **asker_stamp(
             await asker_after_words(
                 db,

@@ -53,7 +53,9 @@ async def test_the_chat_member_acts(app_session: AppSessionFactory) -> None:
         db.add(session)
         await db.flush()
         session_id = session.id
-    run = await _run(app_session, agent, {"chat_session_id": str(session_id)})
+    run = await _run(
+        app_session, agent, {"chat_session_id": str(session_id), "for_member": str(anna)}
+    )
     assert await _resolve(app_session, run) == ActingPerson(anna)
 
 
@@ -282,6 +284,7 @@ async def test_a_chat_caller_cannot_inject_the_person(
                 tenant_id=agent.tenant_id,
                 message="hi",
                 originating_operator="anna@acme.test",
+                sender_id=anna,
                 extra_context={"on_behalf_of": str(bob), "trigger_id": str(uuid.uuid4())},
             )
     finally:

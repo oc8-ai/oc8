@@ -1126,7 +1126,11 @@ async def _turn_for(
         task_id=task.id,
         source="chat",
         state="running",
-        context={"chat_session_id": str(session.id), **context},
+        context={
+            "chat_session_id": str(session.id),
+            "for_member": str(session.member_id),
+            **context,
+        },
     )
     db.add(run)
     await db.flush()

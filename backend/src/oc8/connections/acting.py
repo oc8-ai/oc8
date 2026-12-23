@@ -25,6 +25,7 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.runtime.person import wrote_the_turn
 
 NO_ACTING_PERSON: Final = "no_acting_person"
 SCHEDULE_WITHOUT_OWNER: Final = "schedule_without_owner"
@@ -100,14 +101,10 @@ async def resolve_acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPers
         session = await db.get(m.ChatSession, session_id)
         if session is not None and session.tenant_id == tenant_id:
             member_id = await _active(db, tenant_id, session.member_id)
-            operator = ctx.get("originating_operator")
-            if isinstance(operator, str) and operator and member_id is not None:
-                # Someone else posted into this member's session (an oversight
-                # reply): the run is theirs, not the session owner's. Same rule
-                # as control_tools._resolve_agent_actor.
-                owner = await db.get(m.OrgMember, member_id)
-                if owner is None or owner.subject != operator:
-                    return ActingPerson(None, NO_ACTING_PERSON)
+            if member_id is None or not wrote_the_turn(ctx, member_id):
+                # Someone else wrote into this member's session (an oversight
+                # reply), told by id: the run is not the session owner's.
+                return ActingPerson(None, NO_ACTING_PERSON)
             return _person(member_id)
     operator = ctx.get("originating_operator")
     if isinstance(operator, str) and operator:

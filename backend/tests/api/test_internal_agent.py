@@ -3524,7 +3524,11 @@ async def test_a_copilot_dot_card_reaches_the_run_s_rendered_components(
             task_id=seat.task_id,
             source="chat",
             state=RunState.RUNNING.value,
-            context={"chat_session_id": str(seat.session_id), "door": "web"},
+            context={
+                "chat_session_id": str(seat.session_id),
+                "for_member": str(seat.member_id),
+                "door": "web",
+            },
         )
         db.add(run)
         await db.flush()

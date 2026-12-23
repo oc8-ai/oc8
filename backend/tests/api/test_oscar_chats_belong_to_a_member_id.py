@@ -284,6 +284,7 @@ async def test_a_decision_after_the_chat_is_deleted_works_for_nobody(
             mona = await _member(db, chat.tenant, "mona")
         for deleted, whose in ((False, str(mona.id)), (True, None)):
             card_id = await _card(app_session, chat)
+            await _set_context(app_session, chat, for_member=str(mona.id))
             if deleted:
                 await _set_context(app_session, chat, originating_operator="boss")
                 await _delete_session(app_session, chat)

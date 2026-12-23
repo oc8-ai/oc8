@@ -121,7 +121,7 @@ async def _run(db: object, tenant: uuid.UUID, agent: uuid.UUID, task: str) -> uu
         tenant_id=tenant,
         agent_id=agent,
         state="waiting_for_input",
-        source="manual",
+        source="cron",
         context={"task": task, "pending_question": "Which customer?", "steps": 1},
         created_at=T0,
     )

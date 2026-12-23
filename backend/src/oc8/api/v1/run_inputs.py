@@ -1,10 +1,10 @@
 """Writing to and stopping a running run from the chat (spec §3.2).
 
 A member-facing door beside the admin `/runs/{id}/message` and `/cancel`
-(both `run:control`, unchanged): the gate here is the run's own authority --
-its person (`originating_operator` or `for_person`), or the agent's managers
-for an autonomous run
-(`may_steer_run`). Stop uses exactly the same rule as writing, so this door
+(both `run:control`): the gate here is the run's own authority -- the member
+who steers it, told by id (`person.Whose.steered_by`), or the agent's managers
+for an autonomous run (`may_steer_run`). `/message` asks whose run it is too.
+Stop uses exactly the same rule as writing, so this door
 never lets anyone stop a run they could not also steer. "Not yours" and "no
 such run" are the same 404.
 

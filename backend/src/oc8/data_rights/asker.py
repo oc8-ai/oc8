@@ -21,11 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.batches.context import BATCH_SOURCE
 from oc8.collab.flow_context import FLOW_ASKER_KEY, FLOW_SOURCE, TRIGGER_ID_KEY
-from oc8.connections.acting import ACTING_PERSON_WITHHELD, _active
+from oc8.connections.acting import _active
 from oc8.connections.causal import causal_ancestors, causal_root, has_causal_link
 from oc8.ids import uuid_or_none
 from oc8.runtime.busy import is_conversation_key
-from oc8.runtime.person import PERSON_KEYS, present
+from oc8.runtime.person import PERSON_KEYS, present, wrote_the_turn
 from oc8.runtime.run_context import append_text_author
 
 #: The context key a run carries its asker under when nothing else on it can
@@ -217,18 +217,20 @@ def _context(run: m.AgentRun) -> Mapping[str, Any]:
 
 
 async def _chat_asker(db: AsyncSession, run: m.AgentRun, ctx: Mapping[str, Any]) -> Asker:
-    """The chat's member, when everybody the turn names is them. The marker
-    covers what the names do not: the member had somebody else's words
-    answered again (`chat.service._acting_person`)."""
+    """The chat's member, when they wrote the turn themselves, told by id, and
+    nobody was withheld (`runtime.person.wrote_the_turn`). Two different names
+    on one turn are doubt."""
+    names = {ctx[key] for key in PERSON_KEYS if present(ctx.get(key))}
     session_id = uuid_or_none(ctx.get("chat_session_id"))
     session = await db.get(m.ChatSession, session_id) if session_id is not None else None
-    if session is None or session.tenant_id != run.tenant_id or ctx.get(ACTING_PERSON_WITHHELD):
+    if (
+        len(names) > 1
+        or session is None
+        or session.tenant_id != run.tenant_id
+        or not wrote_the_turn(ctx, session.member_id)
+    ):
         return UNIDENTIFIED
-    owner = await db.get(m.OrgMember, session.member_id)
-    named = [ctx[key] for key in PERSON_KEYS if present(ctx.get(key))]
-    if owner is None or any(name != owner.subject for name in named):
-        return UNIDENTIFIED
-    return await member_asker(db, run.tenant_id, owner.id)
+    return await member_asker(db, run.tenant_id, session.member_id)
 
 
 async def _stamped(db: AsyncSession, tenant_id: uuid.UUID, stamp: object) -> Asker:

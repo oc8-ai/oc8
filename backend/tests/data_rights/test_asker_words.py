@@ -189,8 +189,9 @@ async def test_words_leave_a_persons_run_theirs(app_session: AppSessionFactory, 
     anna = await member(app_session, agent.tenant_id, "anna")
     await member(app_session, agent.tenant_id, "bob")
     run = await _of_anna(app_session, agent)
-    # Only the run's own person may send it an input.
-    await _says_through(app_session, run, door, "anna" if door == "inputs" else "bob")
+    # Only the run's own person writes into it, but for the inbox (R59).
+    who = "bob" if door in ("inbox", "reject") else "anna"
+    await _says_through(app_session, run, door, who)
     assert await _ask(app_session, run) == person(anna)
 
 
@@ -549,7 +550,7 @@ async def test_words_in_one_stage_count_for_the_later_ones(
     want = person(bob if flow == "automatic" else run.started_by)
     if where == "stage":
         draft = await _stage_run(app_session, run, "draft")
-        await _says_through(app_session, draft, "answer", "bob")
+        await _says_through(app_session, draft, "inbox", "bob")
         assert await _ask(app_session, draft) == want
         run = await _finish(app_session, run, "draft", {"amount": 1})
         assert await _ask(app_session, await _batch_run(app_session, run)) == want
@@ -557,7 +558,7 @@ async def test_words_in_one_stage_count_for_the_later_ones(
     else:
         run = await _finish(app_session, run, "draft", {"amount": 1})
         item = await _batch_run(app_session, run)
-        await _says_through(app_session, item, "answer", "bob")
+        await _says_through(app_session, item, "inbox", "bob")
         run = await _finish_batch(app_session, run)
     run = await _decide_card(app_session, run, "approved", bob, None)
     assert await _ask(app_session, await _stage_run(app_session, run, "last")) == want

@@ -83,7 +83,6 @@ from oc8.edition.tools import (
     edition_tool_writes,
     registered_edition_tool,
 )
-from oc8.ids import uuid_or_none
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import OwnerClaim, retrieve_kb_context
 from oc8.kpis.aggregate import compute_kpis
@@ -96,6 +95,7 @@ from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
     claimed_role,
+    is_withheld,
     named_member_sql,
     person_behind,
     run_literals,
@@ -2623,6 +2623,20 @@ async def _member_behind_task(
     return await db.get(m.OrgMember, session.member_id)
 
 
+async def turn_is_members(
+    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID | None, member: m.OrgMember
+) -> bool:
+    """Whether a run on a chat's task may act as `member`, the chat's member
+    (`_member_behind_task`): for a chat's run, only when they wrote its turn
+    and nobody was withheld, told by id (`person.wrote_the_turn`). A colleague's
+    words in her chat never work with her rights. True without a run row (a
+    direct call)."""
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    if run is None or run.tenant_id != tenant_id or run.source != "chat":
+        return True
+    return wrote_the_turn(run.context, member.id)
+
+
 async def copilot_person(
     db: AsyncSession, *, tenant_id: uuid.UUID, task: m.Task | None
 ) -> m.OrgMember | None:
@@ -2659,7 +2673,9 @@ async def _member_may_reach_department(
     check" is not "anybody may".
     """
     member = await _member_behind_task(db, tenant_id=tenant_id, task=task)
-    if member is None:
+    if member is None or not await turn_is_members(
+        db, tenant_id=tenant_id, run_id=run_id, member=member
+    ):
         return False
     scope = await scope_for_member(
         db,
@@ -2683,13 +2699,10 @@ async def _resolve_agent_actor(
     actual human on the other end of the conversation.
     """
     member = await _member_behind_task(db, tenant_id=tenant_id, task=task)
-    if member is None:
+    if member is None or not await turn_is_members(
+        db, tenant_id=tenant_id, run_id=run_id, member=member
+    ):
         return None
-    if run_id is not None:
-        run = await db.get(m.AgentRun, run_id)
-        if run is not None and run.tenant_id == tenant_id and run.source == "chat":
-            if not wrote_the_turn(run.context or {}, member):
-                return None
     scope = await scope_for_member(
         db,
         member,
@@ -2770,7 +2783,7 @@ async def person_token_role(
     anything the model said.
     """
     start = await db.get(m.AgentRun, run_id) if run_id is not None else None
-    if start is None or start.tenant_id != tenant_id:
+    if start is None or start.tenant_id != tenant_id or is_withheld(start.context):
         return None
     if _carries_a_claim(start):
         return claimed_role(start, person.id)
@@ -2918,7 +2931,7 @@ async def _chat_owner_of_run(
         member is None
         or member.tenant_id != tenant_id
         or member.deleted_at is not None
-        or uuid_or_none(ctx.get(FOR_MEMBER)) != member.id
+        or not wrote_the_turn(ctx, member.id)
     ):
         return None
     return member
@@ -3107,9 +3120,9 @@ async def _chat_of_owner_run(
     """The chat whose files a run may use, with the run: the run's OWN chat
     (`chat_session_id`, never an id the model names), this agent's, and only
     on its owner's own turn -- the rule of `chat.service.fitting_agents_for_turn`:
-    on the web, the owner sent it (`originating_operator`); on a messenger
-    nobody acts and the turn is the owner's (`for_person`, Ruling 58). None
-    for anything else: someone else's words in the chat, a follow-up, a run
+    the owner wrote it, told by id (`person.wrote_the_turn`), on the web
+    (`originating_operator`) or on a messenger (Ruling 58). None for anything
+    else: someone else's words in the chat, a follow-up, a run
     of no chat."""
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     if run is None or run.tenant_id != tenant_id or run.source != "chat":
@@ -3127,14 +3140,9 @@ async def _chat_of_owner_run(
     owner = await db.get(m.OrgMember, session.member_id)
     if owner is None or owner.tenant_id != tenant_id or owner.deleted_at is not None:
         return None
-    operator = ctx.get("originating_operator")
-    if operator:
-        person = operator
-    elif ctx.get("chat_channel"):
-        person = ctx.get(FOR_PERSON)
-    else:
+    if not (ctx.get("originating_operator") or ctx.get("chat_channel")):
         return None
-    if not isinstance(person, str) or person != owner.subject:
+    if not wrote_the_turn(ctx, owner.id):
         return None
     return session, run
 
@@ -3429,13 +3437,16 @@ async def _delegate(
         from oc8.copilot.agent_match import member_may_run_agent
 
         person = await copilot_person(db, tenant_id=tenant_id, task=task)
-        if person is not None and not await member_may_run_agent(
-            db,
-            member_id=person.id,
-            agent=target,
-            token_role=await person_token_role(
-                db, tenant_id=tenant_id, run_id=run_id, person=person
-            ),
+        if person is not None and not (
+            await turn_is_members(db, tenant_id=tenant_id, run_id=run_id, member=person)
+            and await member_may_run_agent(
+                db,
+                member_id=person.id,
+                agent=target,
+                token_role=await person_token_role(
+                    db, tenant_id=tenant_id, run_id=run_id, person=person
+                ),
+            )
         ):
             return f"refused: the person may not run {target.name}", None
 

@@ -184,6 +184,7 @@ async def _member_chat_run(
         "turn_message": "Was steht da Neues?",
         "turn_role": "user",
         "originating_operator": "anna",
+        "for_member": str(member.id),
         "chat_session_id": str(session.id),
         "door": "web",
     }

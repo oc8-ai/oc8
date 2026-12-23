@@ -103,6 +103,7 @@ async def _parked_run(
         run = m.AgentRun(
             tenant_id=tenant,
             agent_id=agent,
+            source="cron",
             state=state.value,
             context={},
         )

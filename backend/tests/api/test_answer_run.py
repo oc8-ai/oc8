@@ -27,7 +27,10 @@ async def _make_run(db: AsyncSession, tenant: uuid.UUID, state: str) -> uuid.UUI
     context: dict[str, object] = (
         {"pending_question": "q?", "task": "t"} if state == "waiting_for_input" else {"task": "t"}
     )
-    run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state=state, context=context)
+    # The agent's own run: a person's is answered by that person alone (R59).
+    run = m.AgentRun(
+        tenant_id=tenant, agent_id=agent.id, source="cron", state=state, context=context
+    )
     db.add(run)
     # Flush now so run.id (a Python-side `default=uuid7`, only applied at
     # flush) is populated before it's read below -- constructing the

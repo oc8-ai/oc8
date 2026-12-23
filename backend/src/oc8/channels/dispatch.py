@@ -979,7 +979,8 @@ async def _answer_parked_question(
     the one the sender was handed numbered options for (`executor.py`). A plain
     question keeps its old door (the sender was told to answer in oc8), so free
     text then starts a new turn as before. Only runs in the sender's OWN chat
-    sessions qualify, and only for a turn they wrote (`person.wrote_the_turn`).
+    sessions qualify, and only for a turn they wrote
+    (`person.may_answer_its_question`).
 
     Returns True when the message was consumed (answered, or refused with the
     questions repeated), False to let it start a new turn.
@@ -997,7 +998,7 @@ async def _answer_parked_question(
         return False
     from oc8.chat.service import QuestionNotAnswerable, answer_parked_question
     from oc8.runtime.clarification import AnswerRefused
-    from oc8.runtime.person import wrote_the_turn
+    from oc8.runtime.person import may_answer_its_question
 
     own_sessions = [
         str(sid)
@@ -1026,7 +1027,7 @@ async def _answer_parked_question(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if run is None or not wrote_the_turn(run.context, member):
+    if run is None or not may_answer_its_question(run.context, member):
         return False
     session = await db.get(m.ChatSession, uuid.UUID(str(run.context["chat_session_id"])))
     clarification = (

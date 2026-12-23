@@ -34,6 +34,7 @@ from oc8.departments.repo import is_private_to
 from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
 from oc8.runtime.intake import enqueue_run, publish_run
+from oc8.runtime.person import whose_run
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import step_timing_dto
 from oc8.schemas.dto import (
@@ -83,6 +84,15 @@ async def _refuse_personal_run(db: DbSession, actor: HumanActor, run_row: m.Agen
     read reach already leaves such a run out (`RunReach.private`); this stays
     as the door's own answer, asked of the run it was handed."""
     if await _private_to_caller(db, actor, run_row):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+
+
+async def _refuse_anothers_run(db: DbSession, actor: HumanActor, run_row: m.AgentRun) -> None:
+    """Words go into a run only from whoever steers it, or into the agent's own
+    autonomous run (Ruling R59): a person's run goes on through that person's
+    account, whoever wrote to it. The same 404 as no run at all."""
+    whose = await whose_run(db, run_row)
+    if not (whose.autonomous or whose.is_steered_by(actor.member.id)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
 
 
@@ -497,6 +507,7 @@ async def answer_run(
     reach = await resolve_run_reach(request, db, actor, RUN_CONTROL)
     run_row = await _reachable_run(db, reach, actor, run_id)
     await _refuse_personal_run(db, actor, run_row)
+    await _refuse_anothers_run(db, actor, run_row)
     # The same lock the inbox and chat doors take, on the CLARIFICATION rows
     # (never the run, which a running executor holds): two answers to the same
     # question serialise, and the second finds it already answered.
@@ -570,6 +581,7 @@ async def message_run(
     reach = await resolve_run_reach(request, db, actor, RUN_CONTROL)
     run_row = await _reachable_run(db, reach, actor, run_id)
     await _refuse_personal_run(db, actor, run_row)
+    await _refuse_anothers_run(db, actor, run_row)
     if run_row.state in TERMINAL:
         raise HTTPException(status.HTTP_409_CONFLICT, "run has already finished")
     db.add(

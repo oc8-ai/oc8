@@ -228,6 +228,7 @@ class Gate:
                 "chat_session_id": str(session.id),
                 "door": door,
                 "originating_operator": person.subject,
+                "for_member": str(who),
                 "on_behalf_of": str(who),
             }
         return await self.new_run(source="chat", context=context)
