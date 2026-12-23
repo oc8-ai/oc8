@@ -34,6 +34,7 @@ from oc8.connections.integrations import (
     integration_for_connection,
 )
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.runtime.person import person_context
 
 if TYPE_CHECKING:
     from oc8.connections.login import LoginChoice
@@ -785,8 +786,7 @@ def _refuse_withheld_personal(
     binding must not hand it a member's own account through the back door.
     An organisation account stays usable. A run that acts for nobody for
     another reason (a schedule, a webhook) keeps the binding's consent rules."""
-    ctx = run.context if isinstance(run.context, dict) else {}
-    if owner is not None and ctx.get(ACTING_PERSON_WITHHELD):
+    if owner is not None and person_context(run).get(ACTING_PERSON_WITHHELD):
         raise ConnectionRequired(integration, "personal_account_withheld")
 
 

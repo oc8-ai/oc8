@@ -1451,7 +1451,8 @@ async def test_the_repeated_call_is_denied_with_the_reason(
         "ERROR from oc8 (update_record): rejected by Ada Admin: wrong customer. "
         "Adjust your approach instead of retrying the same call."
     ) in str(repeat["result"])
-    assert [n for n, _s, _e in recorder.windows] == ["get_record", "get_record"]
+    # Ada's words end the person's part (R62): not even the read runs again.
+    assert [n for n, _s, _e in recorder.windows] == ["get_record"]
 
 
 async def test_a_person_who_may_only_read_lets_the_copilot_load_a_skill(

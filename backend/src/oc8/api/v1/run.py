@@ -87,12 +87,16 @@ async def _refuse_personal_run(db: DbSession, actor: HumanActor, run_row: m.Agen
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
 
 
-async def _refuse_anothers_run(db: DbSession, actor: HumanActor, run_row: m.AgentRun) -> None:
+async def _refuse_anothers_run(
+    db: DbSession, actor: HumanActor, run_row: m.AgentRun, *, answer: bool = False
+) -> None:
     """Words go into a run only from whoever steers it, or into the agent's own
     autonomous run (Ruling R59): a person's run goes on through that person's
-    account, whoever wrote to it. The same 404 as no run at all."""
+    account, whoever wrote to it. An `answer` to its question from its person
+    also once somebody else wrote into it (R63). The same 404 as no run at all."""
     whose = await whose_run(db, run_row)
-    if not (whose.autonomous or whose.is_steered_by(actor.member.id)):
+    writer = whose.answered_by if answer else whose.steered_by
+    if not (whose.autonomous or (writer is not None and writer == actor.member.id)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
 
 
@@ -507,7 +511,7 @@ async def answer_run(
     reach = await resolve_run_reach(request, db, actor, RUN_CONTROL)
     run_row = await _reachable_run(db, reach, actor, run_id)
     await _refuse_personal_run(db, actor, run_row)
-    await _refuse_anothers_run(db, actor, run_row)
+    await _refuse_anothers_run(db, actor, run_row, answer=True)
     # The same lock the inbox and chat doors take, on the CLARIFICATION rows
     # (never the run, which a running executor holds): two answers to the same
     # question serialise, and the second finds it already answered.

@@ -108,9 +108,9 @@ async def asker_with_own_login(
     from oc8.connections.causal import LIVE_ORIGIN_MAX_AGE, causal_root, has_causal_link
     from oc8.copilot.agent_match import member_may_run_agent
     from oc8.data_rights.asker import ASKER_KEY, resolve_asker
-    from oc8.runtime.person import claimed_role
+    from oc8.runtime.person import claimed_role, person_context
 
-    ctx = run.context if isinstance(run.context, dict) else {}
+    ctx = person_context(run)
     if ctx.get(ACTING_PERSON_WITHHELD):
         return None
     asker = asker if asker is not None else await resolve_asker(db, run)

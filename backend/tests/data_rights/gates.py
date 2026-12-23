@@ -31,7 +31,7 @@ from oc8.modelrouter import (
     chunk_from_result,
 )
 from oc8.runtime.approval_resume import Decisions
-from tests.connections.helpers import credential_row, enable_plugin_row
+from tests.connections.helpers import api, credential_row, enable_plugin_row, headers
 from tests.data_rights.rights import World, custom, odoo
 
 GATES = ["engine", "gateway", "internal_agent"]
@@ -87,11 +87,13 @@ class Gate:
         self.also: list[m.McpConnection] = []
         #: The messages the engine's model was sent last.
         self.sent: list[str] = []
+        #: The login of each session the engine's leg opened, in order.
+        self.opened: list[uuid.UUID | None] = []
         self._patch(monkeypatch)
 
     def _patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
         bridge = self.bridge
-        opened: list[uuid.UUID | None] = []
+        opened = self.opened
         gate = self
 
         def session_login(login: uuid.UUID | None) -> SessionLogin:
@@ -291,6 +293,28 @@ class Gate:
             run.context = {**kept, "resolved_tool_approvals": [entry]}
             run.state = "running"
 
+    async def decided_by(self, who: str, decision: str, reason: str = "") -> None:
+        """`who` decides the card the run waits on, at the inbox door, and the
+        run goes on."""
+        async with self.world.app_session(self.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, self.run_id)
+            run.state = "waiting_for_approval"
+            card = await db.scalar(
+                select(m.ApprovalRequest.id).where(m.ApprovalRequest.status == "pending")
+            )
+        async with api() as c:
+            r = await c.post(
+                f"/api/v1/approvals/{card}/decision",
+                json={"decision": decision, "reason": reason},
+                headers=headers(self.world.tenant, who, "org_admin"),
+            )
+            assert r.status_code == 200, r.text
+        async with self.world.app_session(self.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, self.run_id)
+            assert run.state == "queued"
+            run.context = {k: v for k, v in run.context.items() if k != "isolated_result"}
+            run.state = "running"
+
     async def next_run(self, who: uuid.UUID | None) -> None:
         """The run is over; another of the same task: `who` asks (None: a schedule does)."""
         first = self.run_id
@@ -361,6 +385,7 @@ class Gate:
 
     async def run_engine(self, turns: list[list[ToolCall]]) -> tuple[list[str], str]:
         """The tool results the model was sent, and how the run ended."""
+        self.opened.clear()
         script = [*turns, []]
         sent: dict[str, str] = {}
 

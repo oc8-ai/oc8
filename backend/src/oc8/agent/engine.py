@@ -200,6 +200,7 @@ from oc8.connections.access import ConnectionRequired
 from oc8.connections.read_only import ReadOnlyBridge
 from oc8.connections.runtime_env import (
     integration_connections,
+    login_now,
     require_enabled,
     run_mcp_env,
 )
@@ -285,8 +286,17 @@ from oc8.records.links import (
 from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
-from oc8.runtime.approval_resume import Decisions, claim_approval, drop_used, rejection_text
+from oc8.runtime.approval_resume import (
+    Decisions,
+    claim_approval,
+    drop_used,
+    rejection_text,
+    runs_as_asked,
+    told_why,
+    waits_as_asked,
+)
 from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
+from oc8.runtime.person import as_asked
 from oc8.runtime.run_context import (
     append_tool_call,
     merge_context,
@@ -910,16 +920,21 @@ async def run_agent(
                         extra_conns.append(loaded)
         if not extra_conns and mcp_conn is not None:
             extra_conns = [mcp_conn]
+        #: The run's person's part ended with the words of whoever approved a
+        #: call of it that is still to run (R62): the leg opens its sessions
+        #: with that person's logins, and only that call may use them.
+        ready_as_asked = run_row is not None and waits_as_asked(run_row.context)
         if toolset is None:
             # A tool in the user's context needs no department setup
             # (connections design): add its unbound connection.
-            extra_conns += await integration_connections(
-                db,
-                agent=agent,
-                policies=tool_policies,
-                have={c.name for c in extra_conns},
-                run=run_row,
-            )
+            with as_asked(run_row, ready_as_asked):
+                extra_conns += await integration_connections(
+                    db,
+                    agent=agent,
+                    policies=tool_policies,
+                    have={c.name for c in extra_conns},
+                    run=run_row,
+                )
         # Lazily: oc8.connections.direct_access reaches the copilot package,
         # which imports this module back (R9).
         from oc8.connections import direct_access as _direct
@@ -928,9 +943,10 @@ async def run_agent(
         # conversation, resolved for the person it acts for -- never through
         # its own department (copilot direct access §6). A run nobody is
         # present in (follow-up, messenger, trigger, delegation) gets none.
-        direct_run = (
-            _direct.direct_access_run(run_row, agent) if agent.is_tenant_assistant else None
-        )
+        with as_asked(run_row, ready_as_asked):
+            direct_run = (
+                _direct.direct_access_run(run_row, agent) if agent.is_tenant_assistant else None
+            )
         # Whose budget line every completion of this call is booked to:
         # resolved once here, not per completion (Cost Center per member).
         usage_member = (
@@ -940,25 +956,27 @@ async def run_agent(
             # One row per key, of the department granting the strongest
             # right the person holds there (R23); every call is checked
             # against the right it needs on that row (R17).
-            extra_conns = (
-                await _direct.direct_connections(db, run=run_row, agent=agent, right=None)
-                if direct_run is not None
-                else []
-            )
+            with as_asked(run_row, ready_as_asked):
+                extra_conns = (
+                    await _direct.direct_connections(db, run=run_row, agent=agent, right=None)
+                    if direct_run is not None
+                    else []
+                )
 
         def _conn_named(key: str | None) -> m.McpConnection | None:
             """The run's connection under that key."""
             return next((c for c in extra_conns if c.name == key), None)
 
-        async def _direct_view() -> DirectAccessView:
+        async def _direct_view(asked: bool = False) -> DirectAccessView:
             """The Copilot's grants as they stand NOW. Loaded for every call,
             never cached for the run: a grant revoked or a seat lost since the
-            last call bites on the next one (§4)."""
+            last call bites on the next one (§4). `asked`: `runs_as_asked`."""
             if direct_run is None:
                 return NO_DIRECT_ACCESS
-            return await _direct.load_direct_access(db, run=run_row, agent=agent)
+            with as_asked(run_row, asked):
+                return await _direct.load_direct_access(db, run=run_row, agent=agent)
 
-        initial_direct = await _direct_view()
+        initial_direct = await _direct_view(ready_as_asked)
 
         # Writes a person approved that had PASSED the read-before-write gate
         # before they were parked (the raiser marks the approval, see
@@ -1261,14 +1279,15 @@ async def run_agent(
             prepared: list[tuple[Any, Any, BaseException | None]] = []
             for conn in extra_conns:
                 try:
-                    opened_cm = await _open_mcp_session(
-                        db,
-                        tenant_id=tenant_id,
-                        mcp_conn=conn,
-                        run=run_row,
-                        record=False,
-                        logins=session_logins,
-                    )
+                    with as_asked(run_row, ready_as_asked):
+                        opened_cm = await _open_mcp_session(
+                            db,
+                            tenant_id=tenant_id,
+                            mcp_conn=conn,
+                            run=run_row,
+                            record=False,
+                            logins=session_logins,
+                        )
                 except Exception as exc:
                     prepared.append((conn, None, exc))
                 else:
@@ -1538,7 +1557,7 @@ async def run_agent(
                         else None
                     ),
                     edition_tools=edition.neutral_tools(),
-                    offer_direct_access=direct_run is not None,
+                    offer_direct_access=direct_run is not None and not ready_as_asked,
                     submit_result=submit_result_tool(result_request),
                     offer_web_search=has_web_search,
                     temporary_chat=temporary_chat,
@@ -1764,24 +1783,35 @@ async def run_agent(
                 }
 
             async def _data_check(
-                real: str, arguments: dict[str, Any], call_key: str | None
+                real: str, arguments: dict[str, Any], call_key: str | None, asked: bool = False
             ) -> DataCheck:
                 """Whether a connection call's data may reach whoever asked
                 (`oc8.data_rights`), judged per call and on what would be
                 sent, with the login its open session runs on. Without a run
-                nobody can have asked: only a direct `run_agent` call."""
+                nobody can have asked: only a direct `run_agent` call.
+                `asked`: the call `runs_as_asked`; any other may not use a
+                session opened for that one on a login it would not get."""
                 conn = _conn_named(call_key)
                 if conn is None or run_row is None or toolset is not None:
                     return DataCheck()
-                return await check_data(
-                    db,
-                    run=run_row,
-                    agent=agent,
-                    conn=conn,
-                    tool=real,
-                    arguments=strip_justification(arguments)[0],
-                    session=session_logins.get(conn.id),
-                )
+                session = session_logins.get(conn.id)
+                if ready_as_asked and not asked and session is not None:
+                    try:
+                        login = await login_now(db, run=run_row, agent=agent, conn=conn, tool=real)
+                    except (ConnectionRequired, PermissionError):
+                        return DataCheck(refusal=no_access_text(conn))
+                    if login != session.login:
+                        return DataCheck(refusal=no_access_text(conn))
+                with as_asked(run_row, asked):
+                    return await check_data(
+                        db,
+                        run=run_row,
+                        agent=agent,
+                        conn=conn,
+                        tool=real,
+                        arguments=strip_justification(arguments)[0],
+                        session=session,
+                    )
 
             async def _stored_reader(check: DataCheck, real: str, call_key: str | None) -> Reader:
                 """Who would read an earlier result of the checked call.
@@ -2057,6 +2087,7 @@ async def run_agent(
                 verdict = decided.get(_call_sig(held)) if decided is not None else None
                 held_entry = decided.entry(_call_sig(held)) if decided is not None else {}
                 if decision.effect is Effect.DENY:
+                    decision = told_why(decision, decided, _call_sig(held))
                     return "refuse", decision.reason or "denied", decision, False
                 if verdict == "reject":
                     return "refuse", rejection_text(held_entry), decision, False
@@ -2085,7 +2116,10 @@ async def run_agent(
                 if gate.effect == "ask" and verdict != "approve":
                     return "park", gate.preview or "", decision, True
                 if (
-                    decision.effect is Effect.REQUIRE_APPROVAL or gate.effect == "ask" or waived
+                    decision.effect is Effect.REQUIRE_APPROVAL
+                    or gate.effect == "ask"
+                    or waived
+                    or runs_as_asked(decided, _call_sig(held))
                 ) and not await _reserve("held", _call_sig(held)):
                     # None left -- a racing request used it -- so a person is
                     # asked again. Claimed at dispatch, below.
@@ -2289,8 +2323,14 @@ async def run_agent(
                             )
                         )
                         parked_ctx = dict(parked.context or {})
-                        held_view = await _direct_view()
-                        held_check = await _data_check(held_route[6], arguments, held_route[0])
+                        held_asked = runs_as_asked(
+                            decided,
+                            _call_sig(ToolCall(id="held", name=tool_name, arguments=arguments)),
+                        )
+                        held_view = await _direct_view(held_asked)
+                        held_check = await _data_check(
+                            held_route[6], arguments, held_route[0], held_asked
+                        )
                         effect, why, held_decision, held_gate_ok = await _held_verdict(
                             tool_name, arguments, held_route, pending, held_view, held_check
                         )
@@ -3680,7 +3720,19 @@ async def run_agent(
                         call_value_spec = merged
                     # Reloaded for EVERY call: a grant revoked or a seat lost
                     # since the last call bites now (§4, Review Focus 4).
-                    direct_view = await _direct_view()
+                    # The call a decider approved with words of their own: it
+                    # alone still runs as the run's person asked for it (R62).
+                    asked = runs_as_asked(
+                        decided,
+                        _call_sig(
+                            ToolCall(
+                                id=tc.id,
+                                name=tc.name,
+                                arguments=strip_justification(tc.arguments)[0],
+                            )
+                        ),
+                    )
+                    direct_view = await _direct_view(asked)
                     # A skill load is no connection's call either: `authorize`
                     # decides it as a read (an early ALLOW, as here: unrouted,
                     # not an edition call). Its `call_key` is only the run's
@@ -3722,7 +3774,7 @@ async def run_agent(
                     # May the call's data reach whoever asked: checked before
                     # anything is read for it, applied to the decision below.
                     data_check = (
-                        await _data_check(auth_tc.name, auth_tc.arguments, call_key)
+                        await _data_check(auth_tc.name, auth_tc.arguments, call_key, asked)
                         if connection_call
                         else DataCheck()
                     )
@@ -3835,6 +3887,7 @@ async def run_agent(
                             decision = Decision(
                                 Effect.DENY, rejection_text(decided.entry(_call_sig(tc)))
                             )
+                    decision = told_why(decision, decided, _call_sig(tc))
                     # Reaching for a connection whose account is missing asks
                     # the person for it now (quiet until then, E2E N3).
                     await _ask_when_reached(db, run_row, startup_unavailable, tc)
@@ -4048,6 +4101,14 @@ async def run_agent(
                             if hold_probe.effect == "deny":
                                 decision = Decision(Effect.DENY, hold_probe.reason)
                                 tool_span.set_attribute("decision", decision.effect.value)
+                        if (
+                            asked
+                            and decision.effect is Effect.ALLOW
+                            and not await _reserve(tc.id, _call_sig(tc))
+                        ):
+                            # Held or not by now, it runs as asked on that
+                            # approval alone, so it uses it up.
+                            decision = Decision(Effect.DENY, _APPROVAL_USED)
                         if decision.effect is Effect.REQUIRE_APPROVAL and (
                             full := await usage_full(
                                 tenant_id=tenant_id,

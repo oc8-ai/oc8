@@ -15,13 +15,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.approvals.repo import department_after_person
-from oc8.data_rights.asker import record_text_author
+from oc8.authz.pdp import Decision, Effect
+from oc8.data_rights.asker import end_persons_part, record_text_author
 from oc8.models.identity import OrgMember
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
 from oc8.runtime.fencing import one_line
+from oc8.runtime.person import is_withheld
 from oc8.runtime.repository import RunRepository
-from oc8.runtime.run_context import append_consumed_approval, append_resolved_approval
+from oc8.runtime.run_context import (
+    append_consumed_approval,
+    append_resolved_approval,
+    merge_context,
+)
 from oc8.runtime.states import RunState
 
 #: How long a rejection reason may be when the model is told it.
@@ -167,6 +173,11 @@ async def resolve_tool_approval(
     the edited call through every path's own guards and claim, and nothing
     in any path has to swap arguments. A model that does not reproduce the
     edit exactly makes a new call, which is asked again: never sent unseen.
+
+    The decider's own words (the reason) end the part of the run's person when
+    that is somebody else (`end_persons_part`, R62): in this transaction, so
+    they never lie in the run without the mark. The call they approved still
+    runs as it was asked (`as_asked` on its entry, `runs_as_asked`).
     """
     if approval.task_id is None:
         return None
@@ -178,6 +189,12 @@ async def resolve_tool_approval(
     run = await run_of_approval(db, approval)
     if run is None:
         return None
+
+    words = bool((approval.reason or "").strip())
+    ended = await end_persons_part(db, run, approval.decided_by) if words else {}
+    as_it_was_asked = bool(ended) and not is_withheld(run.context)
+    if ended:
+        await merge_context(db, run, ended)
 
     tool = str(approval.payload.get("tool", ""))
     arguments = approval.payload.get("arguments") or {}
@@ -221,6 +238,7 @@ async def resolve_tool_approval(
             # Names the approval, so the call that uses it up can say which
             # one it used (`claim_approval`).
             "approval_id": str(approval.id),
+            **({"as_asked": True} if as_it_was_asked and decision == "approve" else {}),
             # Only a raiser that saw the call pass read-before-write sets it.
             **(
                 {
@@ -232,7 +250,7 @@ async def resolve_tool_approval(
             ),
         },
     )
-    if decision == "reject" and (approval.reason or "").strip():
+    if decision == "reject" and words:
         # The model is told the reason (`rejection_text`).
         await record_text_author(db, run, approval.decided_by)
     await db.flush()
@@ -439,6 +457,32 @@ class Decisions:
             if self.verdicts.get(sig) == "approve":
                 self.verdicts.pop(sig, None)
         return key
+
+
+def told_why(decision: Decision, decisions: Decisions | None, sig: str) -> Decision:
+    """A refused call somebody rejected in words says so: those words may be
+    what ended the run's access to the call at all (R62)."""
+    entry = decisions.entry(sig) if decisions is not None else {}
+    if decision.effect is not Effect.DENY or entry.get("decision") != "reject":
+        return decision
+    return Decision(Effect.DENY, rejection_text(entry)) if entry.get("reason") else decision
+
+
+def runs_as_asked(decisions: Decisions | None, sig: str) -> bool:
+    """Whether this call is the one a decider approved with words of their own
+    that ended the part of the run's person (R62): it alone still has that
+    person's account and data rights (`person.as_asked`). It must claim the
+    approval it stands on, needed or not, so that it does so once."""
+    if decisions is None or not decisions.available(sig):
+        return False
+    return decisions.entries[decisions.open[sig][0]].get("as_asked") is True
+
+
+def waits_as_asked(context: Mapping[str, Any] | None) -> bool:
+    """Whether the run still has such a call to make: its system must be
+    offered and ready for it. What any other call may do is judged per call."""
+    decisions = Decisions(context)
+    return any(runs_as_asked(decisions, sig) for sig in decisions.open)
 
 
 async def live_decisions(

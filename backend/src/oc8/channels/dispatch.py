@@ -893,8 +893,10 @@ async def _steer_running_turn(
 
     Only the sender's own run (Ruling 58: the same "whose run" rule as Live,
     watch and the web's steer, `whose_run`) in the chat this message would
-    otherwise go to. Returns True when the message was consumed; False lets it
-    start a new turn (nothing is running, or the run is somebody else's)."""
+    otherwise go to; one that somebody else wrote into takes the stop word
+    only, parked on a question too: it is their way out (R63). Returns True
+    when the message was consumed; False lets it start a new turn (nothing is
+    running, or the run is somebody else's)."""
     from sqlalchemy import select
 
     from oc8.runtime.person import whose_run
@@ -912,19 +914,25 @@ async def _steer_running_turn(
                 m.AgentRun.tenant_id == session.tenant_id,
                 m.AgentRun.source == "chat",
                 m.AgentRun.context["chat_session_id"].astext == str(session.id),
-                m.AgentRun.state.in_(_STEERABLE_STATES),
+                m.AgentRun.state.in_((*_STEERABLE_STATES, "waiting_for_input")),
             )
-            .order_by(m.AgentRun.created_at.desc())
+            # A parked one only when nothing is being answered.
+            .order_by(m.AgentRun.state == "waiting_for_input", m.AgentRun.created_at.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
-    if run is None or not (await whose_run(db, run)).is_steered_by(member.id):
+    whose = await whose_run(db, run) if run is not None else None
+    if run is None or whose is None or not whose.is_own(member.id):
         return False
+    if run.state not in _STEERABLE_STATES and whose.is_steered_by(member.id):
+        return False  # their own parked question: a new turn, as before
     if text.text.strip().lower() in _ESCAPE_WORDS:
         await request_stop(db, run=run, actor_member_id=member.id, principal=None, door=channel)
         await db.commit()
         await tell_sender_gated(impl, text.external_id, _STOPPED)
         return True
+    if not whose.is_steered_by(member.id):
+        return False
     if not await run_accepts_inputs(db, run):
         await tell_sender_gated(impl, text.external_id, _NOT_STEERABLE)
         return True

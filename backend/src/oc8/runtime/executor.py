@@ -42,6 +42,7 @@ from oc8.chat.replay import chat_replay_of
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, is_temporary_run
 from oc8.collab.flow_context import flow_tree_keys
 from oc8.connections.acting import (
+    ACTING_PERSON_WITHHELD,
     NO_ACTING_PERSON,
     ActingPerson,
     carried_person,
@@ -82,6 +83,8 @@ from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
     SEVERAL_PEOPLE,
+    SOMEONE_ELSES_WORDS,
+    WORDS_SINCE,
     is_withheld,
     named_member_sql,
     person_behind,
@@ -1219,6 +1222,11 @@ async def _delegating_context(
     return stored or {}
 
 
+async def _context_of(db: AsyncSession, run_id: uuid.UUID | None) -> Mapping[str, Any]:
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    return (run.context if run is not None else None) or {}
+
+
 async def _person_of_task_runs(
     db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID
 ) -> dict[str, str]:
@@ -1453,7 +1461,8 @@ async def _maybe_wake_parent(
     # failure paths the flag is still readable: the executor does not roll
     # its session back, so an engine's merge_context of it survives.
     delegating = await _delegating_context(db, finished_run_id=finished_run_id)
-    if restricted or delegating.get("contains_restricted"):
+    restricted = restricted or bool(delegating.get("contains_restricted"))
+    if restricted:
         context["contains_restricted"] = True
     if finished_run_id is not None:
         # The causal link back: wake-up -> the sub-run that finished -> its
@@ -1471,6 +1480,12 @@ async def _maybe_wake_parent(
         acting = ActingPerson(None, NO_ACTING_PERSON)
     if acting is not None:
         context.update(carried_person(acting))
+    if is_withheld(context):
+        # Whose words they were goes with it: a colleague's turn stays theirs
+        # to answer, a person's own request the person's (R63).
+        ended = delegating if is_withheld(delegating) else await _context_of(db, finished_run_id)
+        if (reason := ended.get(ACTING_PERSON_WITHHELD)) in (SOMEONE_ELSES_WORDS, WORDS_SINCE):
+            context[ACTING_PERSON_WITHHELD] = reason
     if trigger_id:
         context["trigger_id"] = trigger_id
     # The finished sub-run's flow tree (`flow_context.flow_tree_keys`): a

@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.runtime.person import SOMEONE_ELSES_WORDS as SOMEONE_ELSES_WORDS
-from oc8.runtime.person import wrote_the_turn
+from oc8.runtime.person import person_context, wrote_the_turn
 
 NO_ACTING_PERSON: Final = "no_acting_person"
 SCHEDULE_WITHOUT_OWNER: Final = "schedule_without_owner"
@@ -34,9 +34,9 @@ TRIGGER_WITHOUT_PERSON: Final = "trigger_without_person"
 _REASONS: Final = frozenset({NO_ACTING_PERSON, SCHEDULE_WITHOUT_OWNER, TRIGGER_WITHOUT_PERSON})
 
 #: Its value is the reason. `SOMEONE_ELSES_WORDS`: a chat turn someone other
-#: than the session's member wrote (an oversight reply), or a person's run
-#: somebody else answered in their own words (`data_rights.asker.
-#: end_persons_part`). Resolves like `no_acting_person`.
+#: than the session's member wrote (an oversight reply). Resolves like
+#: `no_acting_person`, as does a person's run somebody else wrote their own
+#: words into since (`data_rights.asker.end_persons_part`).
 ACTING_PERSON_WITHHELD: Final = "acting_person_withheld"
 
 
@@ -90,7 +90,7 @@ def needs_say_so(trigger: m.Trigger) -> bool:
 
 
 async def resolve_acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPerson:
-    ctx = run.context or {}
+    ctx = person_context(run)
     tenant_id = run.tenant_id
     withheld = ctx.get(ACTING_PERSON_WITHHELD)
     if withheld:

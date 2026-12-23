@@ -26,7 +26,7 @@ from oc8.collab.flow_context import (
     FLOW_WITHHELD_KEY,
     TRIGGER_ID_KEY,
 )
-from oc8.connections.acting import ACTING_PERSON_WITHHELD, _active, resolve_acting_person
+from oc8.connections.acting import ACTING_PERSON_WITHHELD, _active
 from oc8.connections.causal import causal_ancestors, causal_root, has_causal_link
 from oc8.ids import uuid_or_none
 from oc8.runtime.busy import is_conversation_key
@@ -36,6 +36,9 @@ from oc8.runtime.person import (
     SOMEONE_ELSES_WORDS,
     STILL_THEIRS_TO_SEE,
     WORDS_IN_AN_EARLIER_STAGE,
+    WORDS_SINCE,
+    is_withheld,
+    person_context,
     present,
     words_ended_its_persons_part,
     wrote_the_turn,
@@ -91,9 +94,9 @@ async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
 
     Work nobody asked for answers to whoever wrote into it, or into a run it
     comes from, since: one member, else nobody. A person's run stays theirs
-    until somebody else answers it, or a run it comes from, in their own words
-    (`end_persons_part`); then it answers to nobody. An outside one stays
-    outside, whoever writes."""
+    until somebody else answers it, or a run it comes from, in their own words,
+    or decides a held call of it with some (`end_persons_part`); then it answers
+    to nobody. An outside one stays outside, whoever writes."""
     asker = await _cause(db, run)
     if asker.kind == "unidentified":
         return asker
@@ -111,16 +114,44 @@ async def end_persons_part(
     """The context keys that end what `run` may do as its person, now that
     `author` (None: nobody can name them) wrote their own words into it: no
     personal account and no data rights from here on, for whatever it starts
-    too (R61). Empty when it is for nobody else than `author`: automatic work
-    answers to them (`resolve_asker`), and only an account it borrowed, a
-    schedule's creator's, is withheld."""
-    asked = await _cause(db, run)
-    persons = {asked.member_id, (await resolve_acting_person(db, run)).member_id}
-    if not persons - {None, author}:
+    too (R61, R62). Empty when it could be for nobody else than `author`, now
+    or later (`_possible_persons`). Automatic work answers to them
+    (`resolve_asker`); only the account it may borrow is withheld."""
+    persons = await _possible_persons(db, run)
+    if not persons or (author is not None and persons == {author}):
         return {}
     before = _context(run).get(ACTING_PERSON_WITHHELD)
+    if before == SOMEONE_ELSES_WORDS:
+        return {}  # it never was their request
     theirs = not present(before) or before in STILL_THEIRS_TO_SEE
-    return {ACTING_PERSON_WITHHELD: SOMEONE_ELSES_WORDS if theirs else NOBODYS_THEN_WORDS}
+    return {ACTING_PERSON_WITHHELD: WORDS_SINCE if theirs else NOBODYS_THEN_WORDS}
+
+
+async def _possible_persons(db: AsyncSession, run: m.AgentRun) -> set[uuid.UUID | None]:
+    """Whoever `run` asks for or may come to act through, whether or not it
+    does right now: a trigger's creator can agree, or somebody take it over,
+    while the run waits. None: somebody nobody can tell yet. In the order of
+    `connections.acting.resolve_acting_person`."""
+    persons: set[uuid.UUID | None] = set()
+    asked = await _cause(db, run)
+    if asked.member_id is not None:
+        persons.add(asked.member_id)
+    ctx = _context(run)
+    if is_withheld(ctx):
+        return persons
+    if present(ctx.get("on_behalf_of")):
+        persons.add(uuid_or_none(ctx["on_behalf_of"]))
+    elif present(ctx.get("chat_session_id")):
+        session_id = uuid_or_none(ctx["chat_session_id"])
+        session = await db.get(m.ChatSession, session_id) if session_id is not None else None
+        if session is not None and session.tenant_id == run.tenant_id:
+            persons.add(session.member_id)
+    elif present(ctx.get("trigger_id")):
+        trigger_id = uuid_or_none(ctx["trigger_id"])
+        trigger = await db.get(m.Trigger, trigger_id) if trigger_id is not None else None
+        if trigger is not None and trigger.tenant_id == run.tenant_id:
+            persons.add(trigger.created_by_member_id)
+    return persons
 
 
 async def _written_by(db: AsyncSession, tenant_id: uuid.UUID, marks: Iterable[object]) -> Asker:
@@ -267,7 +298,7 @@ async def narrow_flow(db: AsyncSession, run: m.FlowRun, work: Iterable[m.AgentRu
 
 
 def _context(run: m.AgentRun) -> Mapping[str, Any]:
-    return run.context if isinstance(run.context, dict) else {}
+    return person_context(run)
 
 
 async def _chat_asker(db: AsyncSession, run: m.AgentRun, ctx: Mapping[str, Any]) -> Asker:

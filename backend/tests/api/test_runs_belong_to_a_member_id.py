@@ -530,7 +530,7 @@ async def test_a_colleagues_turn_in_her_chat_is_seen_but_not_steered(
             await _rename(c, app_session, w.tenant, "mona", "boss")
             name = "boss"
         assert await _doors(app_session, c, w, own, name) == _seen_as_own("chat")
-        assert await _doors(app_session, c, w, theirs, name) == {"watch", "files"}
+        assert await _doors(app_session, c, w, theirs, name) == {"watch", "files", "stop"}
         assert await _doors(app_session, c, w, theirs, "root") == set()
 
 
@@ -546,7 +546,7 @@ async def test_her_turn_without_the_writers_id_or_withheld_is_not_steered(
         async with app_session(w.tenant) as db:
             run = await db.get_one(m.AgentRun, run_id)
             run.context = {**run.context, key: value}
-        assert await _doors(app_session, c, w, run_id, "mona") == {"watch", "files"}
+        assert await _doors(app_session, c, w, run_id, "mona") == {"watch", "files", "stop"}
 
 
 async def test_what_was_accepted_for_a_colleagues_turn_is_not_delivered(
@@ -725,7 +725,7 @@ async def test_what_goes_on_from_a_colleagues_turn_is_not_hers_to_steer(
         _own, theirs = await _colleagues_turn(app_session, c, w)
         sub, _wake, follow = await _go_on(app_session, w, theirs)
         doors = await _doors(app_session, c, w, sub, "mona")
-        assert "watch" in doors and not doors & {"steering", "inputs", "stop"}
+        assert {"watch", "stop"} <= doors and not doors & {"steering", "inputs"}
         await _nobodys(app_session, c, w, follow)
 
 
@@ -850,11 +850,8 @@ async def test_a_colleagues_turn_answered_again_does_not_act_as_her(
         _sub, wake, _follow = await _go_on(app_session, w, again)
         for run_id in (again, wake):
             assert await _acts_as(app_session, w, run_id, "mona") == set()
-            assert not await _doors(app_session, c, w, run_id, "mona") & {
-                "steering",
-                "inputs",
-                "stop",
-            }
+            doors = await _doors(app_session, c, w, run_id, "mona")
+            assert "stop" in doors and not doors & {"steering", "inputs"}
             assert await _answers(app_session, c, w, run_id, "mona") == 404
 
         mine = await _regenerate(app_session, c, w, own, "mona")
@@ -947,6 +944,8 @@ async def test_what_goes_on_from_a_colleagues_old_turn_is_never_hers(
         for run_id in (wake, theirs):
             assert await _acts_as(app_session, w, run_id, "boss") == set()
             assert await _answers(app_session, c, w, run_id, "boss") == 404
+            doors = await _doors(app_session, c, w, run_id, "boss")
+            assert "stop" in doors and not doors & {"steering", "inputs"}
 
 
 @pytest.mark.parametrize("old", [False, True])
@@ -1193,8 +1192,8 @@ async def test_a_colleagues_words_end_her_part_in_her_run(
         if kind == "chat":
             assert await _acts_as(app_session, w, run_id, "mona") == set()
 
-        # Still hers to see, and nobody's to steer, nor the agent's own.
-        seen = _seen_as_own(kind) - {"steering", "inputs", "stop"}
+        # Still hers to see and to stop, and nobody's to steer, nor the agent's own.
+        seen = _seen_as_own(kind) - {"steering", "inputs"}
         assert await _doors(app_session, c, w, run_id, "mona") == seen
         assert await _doors(app_session, c, w, run_id, "boss") == set()
         async with app_session(w.tenant) as db:
@@ -1283,7 +1282,7 @@ async def test_a_colleagues_words_end_the_use_of_the_schedules_creator(
             assert doors == _ALL
         else:
             assert await _uses(app_session, w, run_id) == (None, "boss")
-            assert doors == {"live", "watch", "files"}
+            assert doors == {"live", "watch", "files", "stop"}
         assert await _doors(app_session, c, w, run_id, "boss") == set()
 
 
@@ -1345,3 +1344,267 @@ async def test_a_sub_run_from_before_the_words_does_not_bring_her_back(
         )
     assert wake_id is not None
     assert await _uses(app_session, w, wake_id) == (None, "unidentified")
+
+
+# -- After a colleague's words: she stops her run and answers it (R63) --------------
+
+
+async def _as_a_viewer(app_session: AppSessionFactory, w: _World) -> None:
+    """Mona may start runs of her department's agents, and decide nothing."""
+    async with app_session(w.tenant) as db:
+        mona = await _member(db, w.tenant, "mona")
+        role = m.Role(tenant_id=w.tenant, name="Runner", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=w.tenant, role_id=role.id, permission=RUN_START))
+        mona.role_id = role.id
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=w.tenant,
+                member_id=mona.id,
+                department_id=w.department,
+                seat_role="dept_viewer",
+            )
+        )
+
+
+async def _asked_to_stop(app_session: AppSessionFactory, w: _World, run_id: uuid.UUID) -> bool:
+    async with app_session(w.tenant) as db:
+        asked = select(m.RunCancellation.id).where(m.RunCancellation.run_id == run_id)
+        return (await db.execute(asked)).first() is not None
+
+
+async def test_a_viewer_is_not_shut_out_of_her_chat_by_a_colleagues_words(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        await _as_a_viewer(app_session, w)
+        run_id = await _start(app_session, c, w, "mona", "chat")
+        await _in_the_inbox(app_session, c, w, run_id, "boss", "plain")
+        viewer = _as(w.tenant, "mona", "member")
+
+        r = await c.post(await _ask(app_session, w, run_id), json={"text": "all"}, headers=viewer)
+        assert r.status_code == 200, r.text
+        await _go(app_session, w, run_id)
+        # Her answer brings neither account, data rights nor claim back.
+        assert await _uses(app_session, w, run_id) == (None, "unidentified")
+        assert await _acts_as(app_session, w, run_id, "mona") == set()
+        for delivery in ("steer", "next_turn"):
+            body = {"text": "hi", "delivery": delivery}
+            r = await c.post(f"/api/v1/runs/{run_id}/inputs", json=body, headers=viewer)
+            assert r.status_code == 404, r.text
+
+        r = await c.post(f"/api/v1/runs/{run_id}/stop", headers=viewer)
+        assert r.status_code == 202, r.text
+        assert await _asked_to_stop(app_session, w, run_id)
+
+
+@pytest.mark.parametrize("kind", ["hand", "board"])
+async def test_she_answers_her_run_at_the_run_door_after_a_colleagues_words(
+    app_session: AppSessionFactory, redis_url: str, kind: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", kind)
+        await _in_the_inbox(app_session, c, w, run_id, "boss", "plain")
+
+        async def write(subject: str, door: str, body: dict[str, str]) -> int:
+            r = await c.post(
+                f"/api/v1/runs/{run_id}/{door}", json=body, headers=_as(w.tenant, subject)
+            )
+            return r.status_code
+
+        await _park(app_session, w, run_id)
+        for subject in ("mona", "boss"):
+            assert await write(subject, "message", {"body": "hi"}) == 404
+        assert await write("boss", "answer", {"answer": "all"}) == 404
+        assert await write("mona", "answer", {"answer": "all"}) == 200
+        assert await _uses(app_session, w, run_id) == (None, "unidentified")
+
+
+async def test_a_colleagues_turn_is_not_answered_at_the_run_door_either(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        _own, theirs = await _colleagues_turn(app_session, c, w)
+        # Not even once somebody answered it in their own words.
+        await _in_the_inbox(app_session, c, w, theirs, "root", "plain")
+        again = await _regenerate(app_session, c, w, theirs, "mona")
+        await _in_the_inbox(app_session, c, w, again, "root", "plain")
+        for run_id in (theirs, again):
+            await _park(app_session, w, run_id)
+            r = await c.post(
+                f"/api/v1/runs/{run_id}/answer",
+                json={"answer": "all"},
+                headers=_as(w.tenant, "mona"),
+            )
+            assert r.status_code == 404, r.text
+            assert await _answers(app_session, c, w, run_id, "mona") == 404
+
+
+@pytest.mark.parametrize("where", ["run", "sub-run"])
+async def test_she_answers_the_wake_up_of_her_run_after_a_colleagues_words(
+    app_session: AppSessionFactory, redis_url: str, where: str
+) -> None:
+    """Whether they went into her run or into the sub-run it handed work to,
+    and one wake-up further down as well."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", "chat")
+        if where == "run":
+            await _in_the_inbox(app_session, c, w, run_id, "boss", "plain")
+            _sub, wake, _follow = await _go_on(app_session, w, run_id)
+        else:
+            sub, _wake, _follow = await _go_on(app_session, w, run_id)
+            await _in_the_inbox(app_session, c, w, sub, "boss", "plain")
+            wake = await _wakes(app_session, w, sub)
+        _sub, further, _follow = await _go_on(app_session, w, wake)
+        for woken in (wake, further):
+            assert await _uses(app_session, w, woken) == (None, "unidentified")
+            doors = await _doors(app_session, c, w, woken, "mona")
+            assert "stop" in doors and not doors & {"steering", "inputs"}
+            assert await _answers(app_session, c, w, woken, "mona") == 200
+
+
+async def _wakes(app_session: AppSessionFactory, w: _World, sub_id: uuid.UUID) -> uuid.UUID:
+    """The wake-up of the lead whose sub-run `sub_id` ends now."""
+    async with app_session(w.tenant) as db:
+        sub = await db.get_one(m.AgentRun, sub_id)
+        helper = m.Agent(tenant_id=w.tenant, department_id=w.department, name="H")
+        db.add(helper)
+        await db.flush()
+        keys = ("originating_operator", "for_person", "for_member", "chat_session_id", "door")
+        wake_id = await _maybe_wake_parent(
+            db,
+            repo=RunRepository(db),
+            tenant_id=w.tenant,
+            parent_task_id=uuid.UUID(sub.context["parent_task_id"]),
+            delegation_depth=1,
+            finished_agent_id=helper.id,
+            sub_task_label="t",
+            output="done",
+            succeeded=True,
+            mcp_conn=None,
+            acting=await resolve_acting_person(db, sub),
+            finished_run_id=sub.id,
+            **{k: sub.context[k] for k in keys if k in sub.context},
+        )
+        assert wake_id is not None
+        (await db.get_one(m.AgentRun, wake_id)).state = "running"
+        return wake_id
+
+
+async def _writes_on_telegram(
+    app_session: AppSessionFactory, w: _World, subject: str, text: str
+) -> None:
+    async with app_session(w.tenant) as db:
+        await continue_free_text(
+            db,
+            FakeChannel(),
+            tenant_id=w.tenant,
+            channel="telegram",
+            member=await _member(db, w.tenant, subject),
+            text=ChannelFreeText(external_id="1", text=text),
+        )
+
+
+@pytest.mark.parametrize("turn", ["answered", "colleague's", "colleague's, parked"])
+async def test_she_stops_and_answers_her_chat_from_a_messenger(
+    app_session: AppSessionFactory, redis_url: str, turn: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        await _writes_on_telegram(app_session, w, "mona", "hello")
+        async with app_session(w.tenant) as db:
+            run = (await db.execute(select(m.AgentRun))).scalar_one()
+            run_id, run.state = run.id, "running"
+            if turn != "answered":
+                boss = await _member(db, w.tenant, "boss")
+                run.context = {
+                    **run.context,
+                    "for_person": "boss",
+                    "for_member": str(boss.id),
+                    "acting_person_withheld": "someone_elses_words",
+                }
+        question = {"id": "q", "prompt": "Which?"}
+        if turn == "answered":
+            await _park(app_session, w, run_id)
+            async with app_session(w.tenant) as db:
+                boss = await _member(db, w.tenant, "boss")
+                run = await db.get_one(m.AgentRun, run_id)
+                await resolve_clarification(db, run=run, answer="do it", answered_by=boss.id)
+            await _go(app_session, w, run_id)
+        if turn != "colleague's":
+            await _park(app_session, w, run_id, [question])
+            await _writes_on_telegram(app_session, w, "mona", "all")
+            async with app_session(w.tenant) as db:
+                state = (await db.get_one(m.AgentRun, run_id)).state
+            assert state == ("queued" if turn == "answered" else "waiting_for_input")
+        else:
+            # Her free text does not reach the colleague's running turn.
+            await _writes_on_telegram(app_session, w, "mona", "and pay it")
+            async with app_session(w.tenant) as db:
+                assert (await db.execute(select(m.RunInput))).first() is None
+        async with app_session(w.tenant) as db:
+            for other in (await db.execute(select(m.AgentRun))).scalars():
+                if other.id != run_id:
+                    other.state = "done"
+        assert not await _asked_to_stop(app_session, w, run_id)
+        await _writes_on_telegram(app_session, w, "mona", "stop")
+        assert await _asked_to_stop(app_session, w, run_id)
+
+
+# -- Who the run could act for later (R63, point 2) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("who", "said", "then"),
+    [
+        ("boss", "plain", (None, "boss")),
+        ("boss", "option", ("mona", "boss")),
+        ("mona", "plain", ("mona", "mona")),
+    ],
+)
+@pytest.mark.parametrize("owner", ["silent", "none yet"])
+async def test_consent_given_after_the_words_lends_no_account(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    owner: str,
+    who: str,
+    said: str,
+    then: tuple[str | None, str],
+) -> None:
+    """A webhook's creator who has not agreed yet, or a schedule nobody owns."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        async with app_session(w.tenant) as db:
+            mona = (await _member(db, w.tenant, "mona")).id
+            silent = owner == "silent"
+            trigger = m.Trigger(
+                tenant_id=w.tenant,
+                agent_id=w.agent,
+                kind="webhook" if silent else "cron",
+                cron_expression=None if silent else "0 9 * * *",
+                webhook_token=uuid.uuid4().hex if silent else None,
+                task_text="t",
+                created_by_member_id=mona if silent else None,
+                acts_for_creator=False,
+            )
+            db.add(trigger)
+            await db.flush()
+            trigger_id = trigger.id
+            context: dict[str, Any] = {"task": "t", "trigger_id": str(trigger_id)}
+            if silent:
+                context |= {"asker": {"kind": "automatic", "member_id": None, "outside": False}}
+        run_id = await _insert(app_session, w, "webhook" if silent else "cron", context)
+        await _in_the_inbox(app_session, c, w, run_id, who, said)
+        # Until then it is the agent's own: its managers steer it, as before.
+        assert {"steering", "inputs", "stop"} <= await _doors(app_session, c, w, run_id, "root")
+        async with app_session(w.tenant) as db:
+            trigger = await db.get_one(m.Trigger, trigger_id)
+            trigger.acts_for_creator, trigger.created_by_member_id = True, mona
+        if owner == "none yet" and who == "mona":
+            then = (None, "mona")  # nobody could tell yet that it would be hers
+        assert await _uses(app_session, w, run_id) == then

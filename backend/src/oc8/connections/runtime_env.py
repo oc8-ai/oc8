@@ -517,6 +517,16 @@ def _login_id(access: ToolAccess, cfg: dict[str, Any]) -> uuid.UUID | None:
         return None
 
 
+async def login_now(
+    db: AsyncSession, *, run: m.AgentRun, agent: m.Agent, conn: m.McpConnection, tool: str
+) -> uuid.UUID | None:
+    """The login a session for this call would be started with now
+    (`SessionIdentity.login`), without starting one or minting a token.
+    Raises `ConnectionRequired` when there is none."""
+    access = await resolve_tool_access(db, run=run, agent=agent, conn=conn, tool=tool)
+    return _login_id(access, _cfg(conn))
+
+
 async def listing_notice(
     db: AsyncSession, *, run: m.AgentRun, conn: m.McpConnection
 ) -> ConnectionRequired | None:

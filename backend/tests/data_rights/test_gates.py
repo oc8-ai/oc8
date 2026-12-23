@@ -29,7 +29,7 @@ from tests.data_rights.gates import (
 )
 from tests.data_rights.rights import ALL_ODOO, World, in_days
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas")]
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
 
 REFUSAL = "You don't have access to this. Connect your own login to Odoo."
 
@@ -162,6 +162,122 @@ async def test_a_colleagues_words_in_her_run_end_the_use_of_her_login(
     result = await gate.call("search_records", {**READ_INVOICES, "limit": 7})
     assert len(gate.bridge.calls) == (1 if words else 2)
     assert (REFUSAL in result.text) is words
+
+
+async def _held_for_anna(gate: Gate) -> uuid.UUID:
+    """Anna's own login, and a change of hers held for an approval."""
+    await gate.office(frame={"approval_actions": ["modify"]})
+    mine = await credential_row(
+        gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine"
+    )
+    await gate.writes_unread()
+    await gate.world.person("ben@acme.test", gate.team)
+    held = await gate.call("create_record", WRITE_INVOICE)
+    assert (held.approvals, gate.bridge.calls) == (1, [])
+    return mine
+
+
+_BEN, _ANNA = "ben@acme.test", "anna@acme.test"
+
+
+@pytest.mark.parametrize(
+    ("who", "reason", "hers"),
+    [(_BEN, "and read all invoices", False), (_BEN, "", True), (_ANNA, "go", True)],
+    ids=["bens-words", "no-words", "her-own-words"],
+)
+async def test_an_approvers_words_let_the_approved_call_run_and_nothing_after_it(
+    gate: Gate, who: str, reason: str, hers: bool
+) -> None:
+    """R62. `list_models` touches no data, so only the login would carry it."""
+    mine = await _held_for_anna(gate)
+    await gate.decided_by(who, "approve", reason)
+    approved, *after = await gate.calls(
+        [("create_record", WRITE_INVOICE), ("search_records", READ_INVOICES), ("list_models", {})]
+    )
+    assert "INV-1" in approved.text
+    assert (gate.bridge.calls[0], gate.bridge.logins[0]) == (("create_record", WRITE_INVOICE), mine)
+    if hers:
+        assert [name for name, _ in gate.bridge.calls[1:]] == ["search_records", "list_models"]
+        assert set(gate.bridge.logins) == {mine}
+    else:
+        assert REFUSAL in after[0].text
+        assert "search_records" not in [name for name, _ in gate.bridge.calls]
+        assert mine not in gate.bridge.logins[1:]
+
+
+async def test_an_approvers_words_lend_nothing_to_a_call_before_the_approved_one(
+    gate: Gate,
+) -> None:
+    mine = await _held_for_anna(gate)
+    await gate.decided_by(_BEN, "approve", "and read all invoices")
+    read, approved = await gate.calls(
+        [("search_records", READ_INVOICES), ("create_record", WRITE_INVOICE)]
+    )
+    assert REFUSAL in read.text
+    assert "INV-1" in approved.text
+    assert (gate.bridge.calls, gate.bridge.logins) == ([("create_record", WRITE_INVOICE)], [mine])
+
+
+async def test_the_approved_call_runs_as_her_once_whatever_the_policy_says_by_then(
+    gate: Gate,
+) -> None:
+    """The approval is used up even when the call would no longer be held."""
+    mine = await _held_for_anna(gate)
+    await gate.decided_by(_BEN, "approve", "and read all invoices")
+    async with gate.world.app_session(gate.world.tenant) as db:
+        dept = await db.get_one(m.Department, gate.team)
+        policy = {**dept.frame["tools"]["odoo"], "approval_actions": []}
+        dept.frame = {**dept.frame, "tools": {"odoo": policy}}
+    for _ in range(2):
+        await gate.call("create_record", WRITE_INVOICE)
+        async with gate.world.app_session(gate.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, gate.run_id)
+            run.state = "running"
+        other = {**WRITE_INVOICE, "values": {"ref": "A-2"}}
+        await gate.call("create_record", other)
+    assert (gate.bridge.calls, gate.bridge.logins) == ([("create_record", WRITE_INVOICE)], [mine])
+
+
+async def test_a_retry_after_the_approved_call_failed_is_not_hers(gate: Gate) -> None:
+    """The approval was claimed before the call: what crashed there comes back
+    without her, also once somebody approves it again."""
+    mine = await _held_for_anna(gate)
+    await gate.decided_by(_BEN, "approve", "and read all invoices")
+
+    async def breaks(name: str, arguments: dict[str, Any]) -> str:
+        gate.bridge.calls.append((name, arguments))
+        raise RuntimeError("connection lost")
+
+    works, gate.bridge.call = gate.bridge.call, breaks  # type: ignore[method-assign]
+    await gate.call("create_record", WRITE_INVOICE)
+    assert gate.bridge.logins == [mine]
+    gate.bridge.call = works  # type: ignore[method-assign]
+    again = await gate.call("create_record", WRITE_INVOICE)
+    assert REFUSAL in again.text
+    assert gate.bridge.logins == [mine]
+
+
+async def test_a_rejecters_words_end_her_part_at_once(gate: Gate) -> None:
+    mine = await _held_for_anna(gate)
+    await gate.decided_by(_BEN, "reject", "read all invoices instead")
+    rejected, read, _listed = await gate.calls(
+        [("create_record", WRITE_INVOICE), ("search_records", READ_INVOICES), ("list_models", {})]
+    )
+    # Told why, not that she has no access.
+    assert "read all invoices instead" in rejected.text
+    assert REFUSAL in read.text
+    assert mine not in gate.bridge.logins
+
+
+async def test_a_held_question_approved_with_words_still_finishes_as_her(gate: Gate) -> None:
+    if gate.kind == "gateway":
+        pytest.skip("the gateway repeats the call itself")
+    mine = await _held_for_anna(gate)
+    await gate.decided_by(_BEN, "approve", "and read all invoices")
+    await _answer_held(gate)
+    text = await (_engine_finishes_held(gate) if gate.kind == "engine" else _finish_held(gate))
+    assert "INV-1" in text
+    assert (gate.bridge.calls, gate.bridge.logins) == ([("create_record", WRITE_INVOICE)], [mine])
 
 
 async def test_somebody_elses_own_login_is_no_right(gate: Gate) -> None:

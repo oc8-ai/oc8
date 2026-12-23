@@ -25,6 +25,7 @@ from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
 from oc8.connections.usable import direct_connection, member_departments_for, tool_key_connected
 from oc8.copilot.tools import uuid_or_none
+from oc8.runtime.person import person_context
 
 #: Successful direct actions after which the Copilot suggests an agent (§11).
 SUGGEST_AGENT_AFTER: Final = 2
@@ -52,7 +53,7 @@ def direct_access_run(run: m.AgentRun | None, agent: m.Agent) -> DirectAccessRun
     (§2: only a live conversation with a present member holds a grant)."""
     if run is None or not agent.is_tenant_assistant or run.source != "chat":
         return None
-    ctx = run.context if isinstance(run.context, dict) else {}
+    ctx = person_context(run)
     if ctx.get(ACTING_PERSON_WITHHELD) or ctx.get("followup") or ctx.get("trigger_id"):
         return None
     if ctx.get("parent_task_id") or ctx.get("door") != "web":

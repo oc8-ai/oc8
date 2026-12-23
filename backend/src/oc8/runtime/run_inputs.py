@@ -98,6 +98,22 @@ async def may_manage_agent(
     )
 
 
+async def may_stop_run(
+    db: AsyncSession,
+    *,
+    run: m.AgentRun,
+    member: m.OrgMember,
+    authority: Authority,
+    scope: DepartmentScope,
+) -> bool:
+    """Stopping follows seeing (R63): whoever's run it is by id, whoever wrote
+    the turn and whatever was withheld from it -- a stop carries no words and
+    lends nothing. The agent's own run as `may_steer_run`."""
+    return await _may_control(
+        db, run=run, member=member, authority=authority, scope=scope, stop=True
+    )
+
+
 async def may_steer_run(
     db: AsyncSession,
     *,
@@ -105,6 +121,21 @@ async def may_steer_run(
     member: m.OrgMember,
     authority: Authority,
     scope: DepartmentScope,
+) -> bool:
+    """Whether `member` may write to `run`, as and when they like."""
+    return await _may_control(
+        db, run=run, member=member, authority=authority, scope=scope, stop=False
+    )
+
+
+async def _may_control(
+    db: AsyncSession,
+    *,
+    run: m.AgentRun,
+    member: m.OrgMember,
+    authority: Authority,
+    scope: DepartmentScope,
+    stop: bool,
 ) -> bool:
     if member.deleted_at is not None or member.tenant_id != run.tenant_id:
         return False
@@ -124,7 +155,7 @@ async def may_steer_run(
     # id (Ruling 54 of the rights work: an old one with a name only, or one of
     # a deleted chat) is steered by nobody.
     whose = await whose_run(db, run)
-    if whose.is_steered_by(member.id):
+    if whose.is_steered_by(member.id) or (stop and whose.is_own(member.id)):
         return True
     if whose.autonomous:
         # Steering, stopping or continuing the agent's own run controls a run
@@ -694,7 +725,7 @@ async def request_stop(
     """The composer's Stop: the same run_cancellation row the admin cancel
     writes, so the executor stops the run at its next step boundary -- or,
     with `force`, aborts the call in flight (`record_operator_cancel`). The
-    caller has checked `may_steer_run` (or, on a messenger, that the run is
+    caller has checked `may_stop_run` (or, on a messenger, that the run is
     the sender's own) and refused a terminal run. `principal` is None on a
     messenger, which carries no token; `door` names where the stop came from."""
     from oc8.runtime.cancellation import record_operator_cancel

@@ -22,7 +22,9 @@ own question.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -53,17 +55,24 @@ FOR_PERSON: Final = "for_person"
 #: writes one of those names. On a chat's run that is who WROTE the turn, which
 #: may be somebody else than the chat's member (`Whose.steered_by`).
 FOR_MEMBER: Final = "for_member"
-#: Three values of `acting_person_withheld`: the run was told to act for nobody
-#: because somebody else's OWN words went into it. Its person still sees it,
-#: unlike after any other reason (R61).
+#: Four values of `acting_person_withheld`: the run was told to act for nobody
+#: because of somebody else's OWN words. Its person still sees and stops it,
+#: unlike after any other reason (R61, R63). This one: somebody else wrote the
+#: chat turn it answers, or that turn was only answered again (R55).
 SOMEONE_ELSES_WORDS: Final = "someone_elses_words"
+#: ... it is the person's own request, and somebody else answered its question,
+#: or decided a held call of it, in their own words since (R61, R62). Its
+#: person may still answer it.
+WORDS_SINCE: Final = "someone_elses_words_since"
 #: ... they went into an earlier stage of its flow, before it started: whose data
 #: rights it has says its stamp (`data_rights.asker`). Its person sees it too.
 WORDS_IN_AN_EARLIER_STAGE: Final = "someone_elses_words_in_an_earlier_stage"
 #: ... and it was nobody's before that, for a reason of its own: it stays so.
 NOBODYS_THEN_WORDS: Final = "nobodys_then_someone_elses_words"
 #: The reasons that leave the run its person's to see.
-STILL_THEIRS_TO_SEE: Final = (SOMEONE_ELSES_WORDS, WORDS_IN_AN_EARLIER_STAGE)
+STILL_THEIRS_TO_SEE: Final = (SOMEONE_ELSES_WORDS, WORDS_SINCE, WORDS_IN_AN_EARLIER_STAGE)
+#: The ones that leave its questions theirs to answer: they asked for the work.
+STILL_THEIRS_TO_ANSWER: Final = (WORDS_SINCE, WORDS_IN_AN_EARLIER_STAGE)
 #: `for_person` for work that continues SEVERAL people's runs (a task whose
 #: runs name different people): somebody's, so never autonomous, but nobody's
 #: own -- a colleague's run for everyone. Not a subject anyone can hold: the
@@ -120,11 +129,40 @@ def is_withheld(context: Mapping[str, Any] | None) -> bool:
     return present((context or {}).get("acting_person_withheld"))
 
 
+#: The run whose approved call is being checked or sent (`as_asked`).
+_AS_ASKED: ContextVar[uuid.UUID | None] = ContextVar("run_as_asked", default=None)
+
+
+@contextmanager
+def as_asked(run: Any, applies: bool = True) -> Iterator[None]:
+    """Within it, `person_context` reads `run` as it was before a decider's own
+    words ended its person's part (R62). For the one call that decision
+    approved (`approval_resume.runs_as_asked`), and for making its tool ready:
+    only around resolving a login or checking data rights, never around
+    anything the run does with the result."""
+    if not applies:
+        yield
+        return
+    token = _AS_ASKED.set(run.id)
+    try:
+        yield
+    finally:
+        _AS_ASKED.reset(token)
+
+
+def person_context(run: Any) -> Mapping[str, Any]:
+    """`run`'s context for telling whose account and data rights it has."""
+    ctx: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
+    if _AS_ASKED.get() != run.id:
+        return ctx
+    return {key: value for key, value in ctx.items() if key != "acting_person_withheld"}
+
+
 def words_ended_its_persons_part(context: Mapping[str, Any] | None) -> bool:
     """Whether somebody else's own words went into the run itself: from then on
     it has neither the account nor the data rights of its person (R61)."""
     value = (context or {}).get("acting_person_withheld")
-    return value in (SOMEONE_ELSES_WORDS, NOBODYS_THEN_WORDS)
+    return value in (SOMEONE_ELSES_WORDS, WORDS_SINCE, NOBODYS_THEN_WORDS)
 
 
 def wrote_the_turn(context: Mapping[str, Any] | None, member_id: uuid.UUID) -> bool:
@@ -141,15 +179,16 @@ def may_answer_its_question(context: Mapping[str, Any], member: Any) -> bool:
     own chat -- whose chat it is, is the caller's to check, by id. For the two
     answer doors only: the web chat and the messenger.
 
-    A turn they wrote, by id. Else one from before turns carried the id, by its
-    sign-in name (Rulings R57, R60): parked, it could be neither answered nor
-    stopped, and would block the chat. Never one that names nobody or somebody
-    else, nor work that goes on from another run. The answer makes nobody the
-    turn's writer: the run goes on without what needs one."""
-    if wrote_the_turn(context, member.id):
-        return True
-    if is_withheld(context) or present(context.get(FOR_MEMBER)):
+    A turn they wrote, by id, also after somebody else's own words ended what
+    it may do as them (R63) -- never one somebody else wrote. Else one from
+    before turns carried the id, by its sign-in name (Rulings R57, R60):
+    parked, unanswerable, it would block the chat. Never one that names nobody
+    or somebody else, nor work that goes on from another run. The answer makes
+    nobody the turn's writer: the run goes on without what needs one."""
+    if is_withheld(context) and context["acting_person_withheld"] != WORDS_SINCE:
         return False
+    if present(context.get(FOR_MEMBER)):
+        return bool(uuid_or_none(context[FOR_MEMBER]) == member.id)
     if present(context.get("wake_of_run_id")) or present(context.get("parent_run_id")):
         return False
     return bool(person_behind(context) == member.subject)
@@ -388,11 +427,14 @@ def named_member_sql(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
     )
 
 
-def _own_words_sql(cols: RunColumns, member: ColumnElement[Any]) -> ColumnElement[bool]:
-    """Nobody's account was withheld from the run, and it is not a chat's, or
-    one of a turn `member` wrote themselves, told by the writer's id (R55)."""
+def _own_words_sql(
+    cols: RunColumns, member: ColumnElement[Any], *, reasons: tuple[str, ...] = ()
+) -> ColumnElement[bool]:
+    """Nobody's account was withheld from the run, or only for one of
+    `reasons`, and it is not a chat's, or one of a turn `member` wrote
+    themselves, told by the writer's id (R55)."""
     return and_(
-        ctx_text(cols, "acting_person_withheld") == "",
+        ctx_text(cols, "acting_person_withheld").in_(("", *reasons)),
         or_(
             ctx_text(cols, "chat_session_id") == "",
             func.coalesce(_as_uuid(ctx_text(cols, FOR_MEMBER)) == member, false()),
@@ -439,14 +481,18 @@ class Whose:
     """Whose run it is, for one check. Without a member it is the agent's own
     only when `autonomous`; else nobody's, a colleague's run for everyone.
 
-    Seeing and steering are two questions (R55): `member_id` SEES the run;
-    `steered_by`, the same member or nobody, may write to it and stop it. A
-    turn somebody else wrote in her chat carries their request, not hers; nor
-    does a run of hers go on as hers once somebody else wrote into it (R61)."""
+    Three questions (R55, R63): `member_id` SEES the run and may always stop
+    it: a stop carries no words and lends nothing. `steered_by`, the same
+    member or nobody, may write to it freely: a turn somebody else wrote in her
+    chat carries their request, not hers; nor does a run of hers go on as hers
+    once somebody else wrote into it (R61). `answered_by`, the same member or
+    nobody, may answer what it asks: still after that, never in a turn somebody
+    else wrote."""
 
     member_id: uuid.UUID | None
     autonomous: bool
     steered_by: uuid.UUID | None = None
+    answered_by: uuid.UUID | None = None
 
     def is_steered_by(self, member_id: uuid.UUID | None) -> bool:
         return self.steered_by is not None and self.steered_by == member_id
@@ -461,14 +507,19 @@ class Whose:
 
 def _whose_columns(cols: RunColumns) -> tuple[ColumnElement[Any], ...]:
     member = conversation_member_sql(cols)
-    return member, autonomous_sql(cols), case((_own_words_sql(cols, member), member))
+    return (
+        member,
+        autonomous_sql(cols),
+        case((_own_words_sql(cols, member), member)),
+        case((_own_words_sql(cols, member, reasons=STILL_THEIRS_TO_ANSWER), member)),
+    )
 
 
 async def whose_run(db: AsyncSession, run: Any) -> Whose:
-    """`conversation_member_sql`, `autonomous_sql` and who steers, for `run` as
+    """`conversation_member_sql`, `autonomous_sql`, who steers and who answers, for `run` as
     it is in memory, against the members and triggers as they are now."""
     row = (await db.execute(select(*_whose_columns(run_literals(run))))).one()
-    return Whose(member_id=row[0], autonomous=bool(row[1]), steered_by=row[2])
+    return Whose(member_id=row[0], autonomous=bool(row[1]), steered_by=row[2], answered_by=row[3])
 
 
 async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Whose]:
@@ -482,6 +533,6 @@ async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uui
         select(m.AgentRun.id, *_whose_columns(run_columns())).where(m.AgentRun.id.in_(ids))
     )
     return {
-        rid: Whose(member_id=member, autonomous=bool(own), steered_by=steerer)
-        for rid, member, own, steerer in rows
+        rid: Whose(member_id=member, autonomous=bool(own), steered_by=steerer, answered_by=answerer)
+        for rid, member, own, steerer, answerer in rows
     }

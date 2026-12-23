@@ -170,6 +170,13 @@ async def _reject(
         )
 
 
+async def _account(app_session: AppSessionFactory, run: m.AgentRun) -> uuid.UUID | None:
+    """The member whose personal account `run` acts through."""
+    async with app_session(run.tenant_id) as db:
+        row = await db.get_one(m.AgentRun, run.id)
+        return (await resolve_acting_person(db, row)).member_id
+
+
 DOORS = ["answer", "inbox", "message", "inputs", "reject"]
 
 
@@ -194,8 +201,9 @@ async def test_words_leave_a_persons_run_theirs(app_session: AppSessionFactory, 
     # Only the run's own person writes into it, but for the inbox (R59).
     who = "bob" if door in ("inbox", "reject") else "anna"
     await _says_through(app_session, run, door, who)
-    # Somebody else's own words at an answer door end the person's part (R61).
-    want = UNIDENTIFIED if door == "inbox" else person(anna)
+    # Somebody else's own words, as an answer (R61) or as the reason of a
+    # decision (R62), end the person's part.
+    want = UNIDENTIFIED if door in ("inbox", "reject") else person(anna)
     assert await _ask(app_session, run) == want
 
 
@@ -265,6 +273,63 @@ async def test_a_decision_without_words_changes_nothing(
     # Nor do edited arguments (R18): the touched areas are judged at the call.
     await _reject(app_session, run, "bob", "", decision="approve", edited={"body": "b"})
     assert await _ask(app_session, run) == AUTOMATIC
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+@pytest.mark.parametrize(
+    ("who", "reason", "ends"),
+    [
+        ("bob", WORDS, True),
+        ("nobody", WORDS, True),
+        ("anna", WORDS, False),
+        ("bob", " \n", False),
+    ],
+)
+async def test_a_deciders_words_end_the_part_of_somebody_else(
+    app_session: AppSessionFactory, decision: str, who: str, reason: str, ends: bool
+) -> None:
+    """R62. In the decision's own transaction: the words never lie in the run
+    without the mark, before the approved call ran either."""
+    agent = await _make_agent(app_session, status="idle")
+    anna = await member(app_session, agent.tenant_id, "anna")
+    await member(app_session, agent.tenant_id, "bob")
+    context = {"task": "t", "originating_operator": "anna", "on_behalf_of": str(anna)}
+    run = await _run(app_session, agent, "manual", context)
+    await _reject(app_session, run, who, reason, decision=decision)
+    assert await _account(app_session, run) == (None if ends else anna)
+    assert await _ask(app_session, run) == (UNIDENTIFIED if ends else person(anna))
+    async with app_session(run.tenant_id) as db:
+        whose = await whose_run(db, await db.get_one(m.AgentRun, run.id))
+        assert whose.member_id == anna
+        assert whose.is_steered_by(anna) is not ends
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_a_deciders_words_end_the_use_of_a_schedules_creator(
+    app_session: AppSessionFactory, decision: str
+) -> None:
+    """The model is told a rejection's reason, so the run answers to its author
+    then (R17); an approval's it never reads."""
+    agent = await _make_agent(app_session, status="idle")
+    anna = await member(app_session, agent.tenant_id, "anna")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    async with app_session(agent.tenant_id) as db:
+        trigger = m.Trigger(
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            kind="cron",
+            cron_expression="0 9 * * *",
+            task_text="t",
+            created_by_member_id=anna,
+        )
+        db.add(trigger)
+        await db.flush()
+        context = {"task": "t", "trigger_id": str(trigger.id)}
+    run = await _run(app_session, agent, "cron", context)
+    assert await _account(app_session, run) == anna
+    await _reject(app_session, run, "bob", WORDS, decision=decision)
+    assert await _account(app_session, run) is None
+    assert await _ask(app_session, run) == (AUTOMATIC if decision == "approve" else person(bob))
 
 
 async def test_words_count_for_the_runs_below(app_session: AppSessionFactory) -> None:
@@ -559,6 +624,8 @@ async def test_a_repeated_round_runs_a_deciders_words_under_their_rights_at_most
         gone.deleted_at = dt.datetime.now(dt.UTC)
     ids["anna"] = run.started_by
     want = _ASKERS[expected] if expected in _ASKERS else person(ids[expected])
+    # The stages use Anna's account, until somebody else's words send it back.
+    account = None if reason.strip() and decider != "anna" else ids["anna"]
     run = await _answers_to(app_session, run, _ASKERS.get(flow))
     run = await _to_the_card(app_session, run)
     run = await _decide_card(
@@ -567,16 +634,24 @@ async def test_a_repeated_round_runs_a_deciders_words_under_their_rights_at_most
     rule = run.context["__repeat"]["finance"]
     assert set(rule) == {"round", "reason", "from"}
 
-    assert await _ask(app_session, await _stage_run(app_session, run, "draft")) == want
+    draft = await _stage_run(app_session, run, "draft")
+    assert await _ask(app_session, draft) == want
+    assert await _account(app_session, draft) == account
     run = await _finish(app_session, run, "draft", {"amount": 2})
-    assert await _ask(app_session, await _batch_run(app_session, run)) == want
+    item = await _batch_run(app_session, run)
+    assert await _ask(app_session, item) == want
+    assert await _account(app_session, item) == account
     # A round nobody wrote anything for never widens it again.
     run = await _finish_batch(app_session, run)
     run = await _decide_card(app_session, run, "rejected", ids["boss"], None)
-    assert await _ask(app_session, await _stage_run(app_session, run, "draft")) == want
+    draft = await _stage_run(app_session, run, "draft")
+    assert await _ask(app_session, draft) == want
+    assert await _account(app_session, draft) == account
     run = await _to_the_card(app_session, run)
     run = await _decide_card(app_session, run, "approved", ids["boss"], None)
-    assert await _ask(app_session, await _stage_run(app_session, run, "last")) == want
+    last = await _stage_run(app_session, run, "last")
+    assert await _ask(app_session, last) == want
+    assert await _account(app_session, last) == account
     async with app_session(tenant) as db:
         handoff = (await db.execute(select(m.Handoff))).scalar_one()
         handoff.status = "accepted"
@@ -584,6 +659,7 @@ async def test_a_repeated_round_runs_a_deciders_words_under_their_rights_at_most
         await route_to_team_lead(db, handoff, tenant_id=tenant)
     (handed,) = await _runs(app_session, tenant, "handoff")
     assert await _ask(app_session, handed) == want
+    assert await _account(app_session, handed) is None
     async with app_session(tenant) as db:
         row = await db.get(m.FlowRun, run.id)
         assert row is not None

@@ -17,6 +17,7 @@ from oc8 import models as m
 from oc8.collab.contracts import apply_payload_map
 from oc8.collab.flow_context import (
     FLOW_ASKER_KEY,
+    FLOW_WITHHELD_KEY,
     HISTORY_KEY,
     REPEAT_KEY,
     STARTER_TOKEN_ROLE_KEY,
@@ -534,7 +535,9 @@ async def _go_back(
     that sent the run back and where it came from (`reason_source`:
     `approval` or `error`), so a reader can be shown it per round. When a
     person wrote the reason (`by_person`, the member `decided_by`), the flow
-    answers to them from here on (`asker_after_words`).
+    answers to them from here on (`asker_after_words`), and it uses nobody's
+    account any more unless they are the member whose account its stages use,
+    `started_by`.
 
     `back_to` may be skipped in the new round (its condition no longer
     holds), and with it every stage downstream. Then nothing re-ran: the
@@ -575,6 +578,8 @@ async def _go_back(
         )
         if after != before:
             context[FLOW_ASKER_KEY] = asker_stamp(after)[ASKER_KEY]
+        if decided_by is None or decided_by != run.started_by:
+            context[FLOW_WITHHELD_KEY] = True
     run.context = {**context, HISTORY_KEY: histories, REPEAT_KEY: rules}
     ended = stage_state(run, stage.id)
     for stage_id in members:

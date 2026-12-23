@@ -433,7 +433,9 @@ async def test_the_sql_mirror_agrees_with_resolve_acting_person(
         for raw in ("not-a-uuid", hers.id.hex, "{" + str(hers.id) + "}"):
             odd = await _person_run(db, tenant, agent, source="cron", context={"trigger_id": raw})
             assert await whose_run(db, odd) == Whose(None, autonomous=False), raw
-        assert await whose_run(db, in_chat) == Whose(bob.id, autonomous=False, steered_by=bob.id)
+        assert await whose_run(db, in_chat) == Whose(
+            bob.id, autonomous=False, steered_by=bob.id, answered_by=bob.id
+        )
         # Whose it is and whose account it uses differ on purpose here: a deleted
         # chat's run is nobody's, whatever schedule it also names.
         deleted = await _person_run(

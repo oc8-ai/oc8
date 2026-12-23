@@ -175,3 +175,32 @@ async def test_a_sub_run_that_read_restricted_and_raised_wakes_restricted(
         wake = await s.get(m.AgentRun, queue.enqueued[0])
     assert sub is not None and sub.context.get("contains_restricted") is True
     assert wake is not None and wake.context.get("contains_restricted") is True
+
+
+async def test_a_turn_restricted_after_it_delegated_wakes_without_web(
+    app_session: AppSessionFactory,
+) -> None:
+    """The sub-run still carries the turn's Web switch from before."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cop = await get_or_create_assistant(db, tenant_id=tenant)
+        lisa = await copilot_seat(db, tenant, "lisa@example.com")
+        run = await _notes_run(db, tenant, cop, lisa, door="web", web_search=True)
+        _lead, _task, sub_agent = await _lead_and_sub(db, tenant)
+        sub = await start_delegation(
+            db, parent_run=run, delegator=cop, target=sub_agent, task_text="look it up"
+        )
+        assert sub.context[CHAT_TURN_KEY]["web_search"] is True
+        run.context = {**run.context, "contains_restricted": True}
+        await db.flush()
+        wake_id = await _maybe_wake_parent(
+            db, repo=RunRepository(db), tenant_id=tenant, parent_task_id=lisa.task_id,
+            delegation_depth=1, finished_agent_id=sub_agent.id, sub_task_label="x",
+            output="done", succeeded=True, mcp_conn=None,
+            chat_session_id=str(lisa.session_id), door="web",
+            chat_turn=sub.context.get(CHAT_TURN_KEY), finished_run_id=sub.id,
+        )  # fmt: skip
+        assert wake_id is not None
+        woken = await db.get_one(m.AgentRun, wake_id)
+    assert woken.context.get("contains_restricted") is True
+    assert "web_search" not in woken.context
