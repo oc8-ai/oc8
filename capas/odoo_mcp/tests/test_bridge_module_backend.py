@@ -45,7 +45,7 @@ _evict()
 TESTS = str(Path(__file__).resolve().parent)
 sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
 
-from mcp_bridge import config, module_backend, transport  # noqa: E402
+from mcp_bridge import base_backend, config, module_backend, transport  # noqa: E402
 from mcp_bridge.errors import (  # noqa: E402
     OdooAccessDenied,
     OdooAnswerTooLarge,
@@ -677,7 +677,7 @@ async def test_a_missing_module_is_said_plainly(odoo: FakeOdoo, backend: Any) ->
             500,
             "Internal Server Error in MCPObjectController: Access Denied",
             OdooLoginRefused,
-            module_backend._LOGIN_REFUSED,
+            base_backend.LOGIN_REFUSED,
         ),
         (
             500,
@@ -1143,7 +1143,7 @@ async def test_a_wrong_secret_is_not_hammered(
     odoo: FakeOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = 1000.0
-    monkeypatch.setattr(module_backend, "_now", lambda: now)
+    monkeypatch.setattr(base_backend, "_now", lambda: now)
     odoo.key = "another"
     for _ in range(5):
         with pytest.raises(OdooLoginRefused, match="refused the login"):
@@ -1169,7 +1169,7 @@ async def test_a_revoked_key_is_not_hammered(
     odoo: FakeOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = 1000.0
-    monkeypatch.setattr(module_backend, "_now", lambda: now)
+    monkeypatch.setattr(base_backend, "_now", lambda: now)
     odoo.execute = _checks_the_secret(odoo, lambda: odoo.key)
     await _write(backend)
     odoo.key = "another"

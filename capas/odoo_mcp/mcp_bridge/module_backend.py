@@ -10,20 +10,25 @@ How a request travels, and what a lost answer means, is `transport`'s part.
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import json
 import re
 import time
 import xmlrpc.client
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, TypeGuard
-from urllib.parse import urlsplit
+from typing import Any
 
 from defusedxml.xmlrpc import DefusedExpatParser
 
 from mcp_bridge.backend import OPERATIONS, Operation
+from mcp_bridge.base_backend import (
+    HEADER_SAFE,
+    LOGIN_REFUSED,
+    BaseBackend,
+    check_model_name,
+    is_id,
+    is_method_missing,
+    sendable,
+)
 from mcp_bridge.config import BridgeConfig
 from mcp_bridge.errors import (
     OdooAccessDenied,
@@ -38,12 +43,9 @@ from mcp_bridge.errors import (
     readable,
     stated_reason,
 )
-from mcp_bridge.transport import Answer, Transport, Unusable, json_of
+from mcp_bridge.transport import Answer, Unusable, json_of
 
 ACCESS_SECONDS = 300.0
-#: Odoo locks a login after a few wrong attempts, so a refused one is not
-#: tried again right away.
-REFUSED_LOGIN_SECONDS = 60.0
 
 _VALIDATE = "/mcp/auth/validate"
 _MODELS = "/mcp/models"
@@ -51,11 +53,7 @@ _COMMON = "/mcp/xmlrpc/common"
 _OBJECT = "/mcp/xmlrpc/object"
 _SESSION = "/web/session/authenticate"
 
-_MODEL_NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 _METHOD_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
-_HEADER_SAFE = re.compile(r"[\x21-\x7e]+")
-#: Characters XML 1.0 cannot carry, not even escaped.
-_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 #: Python's XML-RPC encoder, which Odoo runs on the result: the method itself
 #: is done by then, so a write may well have been carried out.
 _ANSWER_NOT_SENDABLE = re.compile(
@@ -66,15 +64,6 @@ _ANSWER_NOT_SENDABLE = re.compile(
 _MODULE_MISSING = (
     'The "MCP Server" module does not answer in this Odoo. Install it in Odoo, or '
     "check the address and the database name of the Odoo login in oc8."
-)
-_LOGIN_REFUSED = "Odoo refused the login. Check the user name and the API key or password in oc8."
-_USE_HTTPS = (
-    "Odoo only answers over https. Change the address of the Odoo login in oc8 so that it "
-    "starts with https://."
-)
-_REDIRECTED = (
-    "Odoo redirects to another address, which is not followed. Enter the address Odoo "
-    "really runs at in the Odoo login in oc8."
 )
 
 #: What Odoo's AI was given to read: a source can take its text from a file, a
@@ -100,24 +89,16 @@ class _Access:
     operations: dict[str, Any]
 
 
-@dataclass(slots=True)
-class _Shared:
-    task: asyncio.Task[Any]
-    waiting: int = 0
-
-
-class ModuleBackend:
+class ModuleBackend(BaseBackend[_Login]):
     """`Backend` over the "MCP Server" module. One per process."""
 
+    not_found = _MODULE_MISSING
+    behind = "Odoo's MCP module"
+
     def __init__(self, config: BridgeConfig) -> None:
-        self._config = config
-        self._transport = Transport(config, guard=None)
-        self._login: _Login | None = None
+        super().__init__(config, guard=None)
         self._password_only = False
-        self._login_refused_until = 0.0
-        self._login_refusal = ""
         self._access: dict[str, _Access] = {}
-        self._shared: dict[str, _Shared] = {}
 
     # ---- what the tools use --------------------------------------------------
 
@@ -133,7 +114,7 @@ class ModuleBackend:
     ) -> Any:
         """Run `model.method` as the login. `write` says whether it can change
         anything; that alone decides if a dropped request may be repeated."""
-        _check_model_name(model)
+        check_model_name(model)
         if not _METHOD_NAME.fullmatch(method):
             raise OdooRefused("This is not a valid Odoo method name.")
         login = await self._logged_in()
@@ -181,15 +162,10 @@ class ModuleBackend:
             raise OdooUnreachable("Odoo's list of models is not readable.")
         return [m for m in models if m.get("model") not in _AI_TEXTS]
 
-    async def aclose(self) -> None:
-        for shared in list(self._shared.values()):
-            shared.task.cancel()
-        await self._transport.aclose()
-
     # ---- access --------------------------------------------------------------
 
     async def _access_to(self, model: str) -> _Access:
-        _check_model_name(model)
+        check_model_name(model)
         if model in _AI_TEXTS:
             raise OdooAccessDenied(
                 f"Access denied: '{model}' holds text taken from files and articles and does not "
@@ -216,63 +192,19 @@ class ModuleBackend:
         self._access[model] = access
         return access
 
-    async def _once(self, key: str, work: Callable[[], Awaitable[Any]]) -> Any:
-        """Let everyone who wants the same thing now wait for one request. A
-        cancelled caller leaves the others alone; the last one stops it."""
-        shared = self._shared.get(key)
-        if shared is None:
-            shared = _Shared(asyncio.ensure_future(work()))
-            self._shared[key] = shared
-
-            def forget(_: object, mine: _Shared = shared) -> None:
-                if self._shared.get(key) is mine:
-                    del self._shared[key]
-
-            shared.task.add_done_callback(forget)
-        shared.waiting += 1
-        try:
-            return await asyncio.shield(shared.task)
-        finally:
-            shared.waiting -= 1
-            if not shared.waiting and not shared.task.done():
-                del self._shared[key]
-                shared.task.cancel()
-
     # ---- login ---------------------------------------------------------------
 
-    async def _logged_in(self) -> _Login:
-        if self._login is not None:
-            return self._login
-        login: _Login = await self._once("login", self._log_in)
+    async def _new_login(self) -> _Login:
+        login = None if self._password_only else await self._key_login()
+        if login is None:
+            login = await self._password_login()
+            self._password_only = True
         return login
-
-    async def _log_in(self) -> _Login:
-        if self._login_refused_until > _now():
-            raise OdooLoginRefused(self._login_refusal)
-        try:
-            login = None if self._password_only else await self._key_login()
-            if login is None:
-                login = await self._password_login()
-                self._password_only = True
-        except OdooAccessDenied as exc:
-            self._login_refused_until = _now() + REFUSED_LOGIN_SECONDS
-            self._login_refusal = str(exc)
-            raise OdooLoginRefused(str(exc)) from None
-        self._login = login
-        return login
-
-    def _refuse(self, login: _Login) -> None:
-        """Odoo no longer takes this login: a revoked key, a changed password.
-        Forget it and hold back, unless someone has already logged in anew."""
-        if self._login is login:
-            self._login = None
-            self._login_refused_until = _now() + REFUSED_LOGIN_SECONDS
-            self._login_refusal = _LOGIN_REFUSED
 
     async def _key_login(self) -> _Login | None:
         """None when the secret is not an API key."""
         key = self._config.api_key
-        if not _HEADER_SAFE.fullmatch(key):
+        if not HEADER_SAFE.fullmatch(key):
             return None
         headers = {"X-API-Key": key}
         async with self._slot():
@@ -281,8 +213,8 @@ class ModuleBackend:
             return None
         data = await self._rest_data(answer)
         uid = data.get("user_id")
-        if data.get("valid") is not True or not _is_id(uid):
-            raise OdooLoginRefused(_LOGIN_REFUSED)
+        if data.get("valid") is not True or not is_id(uid):
+            raise OdooLoginRefused(LOGIN_REFUSED)
         return _Login(uid, key, headers, is_session=False)
 
     async def _password_login(self) -> _Login:
@@ -291,12 +223,12 @@ class ModuleBackend:
         config = self._config
         password = config.password or config.api_key
         if not config.login:
-            raise OdooLoginRefused(_LOGIN_REFUSED)
+            raise OdooLoginRefused(LOGIN_REFUSED)
         uid = await self._xmlrpc(
             _COMMON, "authenticate", (config.database, config.login, password, {}), write=False
         )
-        if not _is_id(uid):
-            raise OdooLoginRefused(_LOGIN_REFUSED)
+        if not is_id(uid):
+            raise OdooLoginRefused(LOGIN_REFUSED)
         params = {"db": config.database, "login": config.login, "password": password}
         async with self._slot():
             answer = await self._transport.send(
@@ -342,7 +274,7 @@ class ModuleBackend:
             if answer.status == 401:
                 if login is not None and not login.is_session:
                     self._refuse(login)
-                raise OdooLoginRefused(_LOGIN_REFUSED)
+                raise OdooLoginRefused(LOGIN_REFUSED)
             uid = login.uid if login is not None else None
             message = readable(str(error.get("message") or ""), self._config, uid)
             if answer.status == 403:
@@ -403,96 +335,30 @@ class ModuleBackend:
         if message == "Access Denied":
             if login is not None:
                 self._refuse(login)
-            return OdooLoginRefused(_LOGIN_REFUSED)
+            return OdooLoginRefused(LOGIN_REFUSED)
         # Compared before anything is hidden: a database called "sale" would
         # turn the model into "[hidden].order".
         reason = stated_reason(text)
         if fault.faultCode == 403:
             denied = target is not None and _is_method_denied(reason, *target)
             return (OdooMethodDenied if denied else OdooAccessDenied)(message)
-        missing = target is not None and _is_method_missing(reason, target[1])
+        missing = target is not None and is_method_missing(reason, target[1])
         # Says whose words follow: the rest of the bridge's refusals are its own.
         return (OdooMethodMissing if missing else OdooRefused)(
             f"Odoo error: {message}" if message else None
         )
 
-    # ---- HTTP ----------------------------------------------------------------
-
-    def _check_status(self, answer: Answer, *, write: bool) -> None:
-        """Return for a 200; otherwise raise what the status means."""
-        status = answer.status
-        if status == 200:
-            return
-        if 300 <= status < 400:
-            secure = answer.location.lower().startswith("https://")
-            plain = urlsplit(self._config.url).scheme.lower() == "http"
-            raise OdooUnreachable(_USE_HTTPS if secure and plain else _REDIRECTED)
-        if status == 429:
-            wait = answer.retry_after
-            raise OdooRateLimited(float(wait) if re.fullmatch(r"[0-9]{1,6}", wait) else None)
-        if write and (status < 400 or status >= 500 or status == 408):
-            # A gateway that gave up waiting says nothing about Odoo.
-            raise WriteOutcomeUnknown()
-        if status == 404:
-            raise OdooUnreachable(_MODULE_MISSING)
-        if status == 413:
-            raise OdooRefused("The request is too large for Odoo. Send less data at once.")
-        if status in (401, 403):
-            raise OdooUnreachable(
-                f"The request was refused before it reached Odoo's MCP module (HTTP {status}). "
-                "Check the firewall or proxy in front of Odoo."
-            )
-        raise OdooUnreachable(f"Odoo answered with an error (HTTP {status}).")
-
-    @asynccontextmanager
-    async def _slot(
-        self, login: _Login | None = None, start_by: float | None = None
-    ) -> AsyncIterator[None]:
-        """Held for one request until its answer is evaluated, so a refused
-        `login` is known before the next one starts and is not sent again."""
-        async with self._transport.slot(start_by):
-            if (
-                login is not None
-                and login is not self._login
-                and self._login_refused_until > _now()
-            ):
-                raise OdooLoginRefused(self._login_refusal)
-            yield
-
 
 def _encode(method: str, params: tuple[Any, ...]) -> bytes:
     problem = "The values cannot be sent to Odoo."
     try:
-        plain = tuple(_sendable(value) for value in params)
+        plain = tuple(sendable(value) for value in params)
         return xmlrpc.client.dumps(plain, method, encoding="utf-8", allow_none=True).encode()
     except Unusable as exc:
         problem = str(exc)
     except (TypeError, ValueError, OverflowError, RecursionError):
         pass
     raise OdooRefused(problem)
-
-
-def _sendable(value: Any) -> Any:
-    """What XML-RPC would drop or refuse, in the form Odoo reads it."""
-    if isinstance(value, str):
-        if _NOT_XML.search(value):
-            raise Unusable("A text contains control characters, which Odoo cannot store.")
-        return value
-    if isinstance(value, Mapping):
-        return {_sendable(key): _sendable(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [_sendable(item) for item in value]
-    if isinstance(value, dt.datetime):
-        # XML-RPC has no time zone, and Odoo reads every time as UTC.
-        return value.astimezone(dt.UTC).replace(tzinfo=None) if value.tzinfo else value
-    if isinstance(value, dt.date):
-        return value.isoformat()
-    if isinstance(value, int) and not -(2**31) <= value < 2**31:
-        # Amounts pass as a decimal number; that is exact up to 2**53.
-        if abs(value) > 2**53:
-            raise Unusable("A number is too large for Odoo.")
-        return float(value)
-    return value
 
 
 def _decode(body: bytes) -> Any:
@@ -514,32 +380,10 @@ def _decode(body: bytes) -> Any:
     return value
 
 
-def _check_model_name(model: str) -> None:
-    """Also keeps an invented name from becoming a different URL path."""
-    if not _MODEL_NAME.fullmatch(model):
-        raise OdooRefused("This is not a valid Odoo model name, e.g. 'res.partner'.")
-
-
 def _not_enabled(model: str) -> OdooAccessDenied:
     return OdooAccessDenied(f"Access denied: Model '{model}' is not enabled for MCP access.")
-
-
-def _is_method_missing(reason: str, method: str) -> bool:
-    """How Odoo says so, up to 17 and from 18 on. The whole text has to match:
-    a refusal may quote what the caller sent."""
-    return bool(
-        re.fullmatch(
-            rf"(?:(?:type object )?'[\w.]+'(?: object)? has no attribute '{method}'"
-            rf"|The method '[\w.]+\.{method}' does not exist)\.?",
-            reason,
-        )
-    )
 
 
 def _is_method_denied(reason: str, model: str, method: str) -> bool:
     denied = f"Access denied by MCP for model '{model}' method '{method}'"
     return reason.removesuffix(".") == denied
-
-
-def _is_id(value: Any) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
