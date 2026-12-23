@@ -1180,11 +1180,24 @@ connections themselves.
     for the next time.
   - **The areas** say what agents may do on the direct way: nothing, read,
     change or delete, for each area. "Other" takes the technical name of any
-    further model. Without an area nothing is open. Settings, rights and keys
-    of Odoo are never open. The rights of the Odoo user apply as well.
+    further model. Without an area nothing is open. The rights of the Odoo user
+    apply as well.
+    - **Never open, not even under "Other":** Odoo's system settings, access
+      rights, automations and the standard models made to hold keys,
+      certificates or logins to other services.
+    - **Passwords and keys in other models are never read.** Where the technical
+      name or the label of a text or file field says that it may hold a
+      password, key or token, agents cannot read it, filter, sort or group by
+      it. They can still set it where the area allows changes. oc8 goes by the
+      name and the label: a key in a field that does not say so can be read.
     - People set the areas of **their own** login themselves. An administrator
       sets those of the organisation's logins. What the department and the
       agent may do still limits both.
+    - **People can also switch their own login to "Directly".** The list of
+      models set in the add-on then no longer applies to that login. Only the
+      Odoo rights of that person and the guardrails in oc8 do, besides the
+      areas the person chose. If the add-on's list is what keeps people from a
+      model, limit it in their Odoo rights as well.
     - The areas do **not** limit the knowledge source (Odoo Documents and
       Knowledge): it reads what the Odoo user may read.
     - **A computed field can still show something from a closed area**, a
