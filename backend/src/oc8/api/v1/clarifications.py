@@ -32,6 +32,7 @@ from oc8.workspace.queue import (
     NotAnswerable,
     answer_clarification,
     open_clarifications,
+    runs_whose_account_ends,
 )
 
 router = APIRouter()
@@ -65,7 +66,8 @@ async def list_clarifications(
             "only status=open is served; there is no answered-questions queue",
         )
     rows = await open_clarifications(db, actor=actor, limit=limit)
-    return [clarification_to_dto(r) for r in rows]
+    ending = await runs_whose_account_ends(db, {r.run_id for r in rows}, member_id=actor.member.id)
+    return [clarification_to_dto(r, words_end_account=r.run_id in ending) for r in rows]
 
 
 @router.post("/clarifications/{clarification_id}/answer", response_model=ClarificationAnswerDTO)

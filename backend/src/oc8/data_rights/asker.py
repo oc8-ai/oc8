@@ -133,6 +133,13 @@ async def end_persons_part(
     return {ACTING_PERSON_WITHHELD: WORDS_SINCE if theirs else NOBODYS_THEN_WORDS}
 
 
+async def words_end_account(db: AsyncSession, run: m.AgentRun, author: uuid.UUID | None) -> bool:
+    """Whether `author`'s own words would take a person's account away from
+    `run` (`end_persons_part`): for the line that says so before they write.
+    Not when it has none any more, whatever took it."""
+    return not is_withheld(_context(run)) and bool(await end_persons_part(db, run, author))
+
+
 async def _possible_persons(db: AsyncSession, run: m.AgentRun) -> set[uuid.UUID | None]:
     """Whoever `run` asks for or may come to act through, whether or not it
     does right now: a trigger's creator can agree, or somebody take it over,

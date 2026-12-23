@@ -505,7 +505,13 @@ def _capped(value: Any) -> Any:
     return value
 
 
-def _repeats(stage: Stage, outcome: str, run: m.FlowRun) -> bool:
+def words_withhold_account(run: m.FlowRun, author: uuid.UUID | None) -> bool:
+    """Whether words `author` sends the run back with end its use of the
+    account of `started_by`, the member whose account its stages use."""
+    return author is None or author != run.started_by
+
+
+def repeats(stage: Stage, outcome: str, run: m.FlowRun) -> bool:
     """Whether `outcome` sends the run back by the stage's repeat rule: it is
     the rule's `when` and the rule has rounds left."""
     rule = stage.repeat
@@ -579,7 +585,7 @@ async def _go_back(
         )
         if after != before:
             context[FLOW_ASKER_KEY] = asker_stamp(after)[ASKER_KEY]
-        if decided_by is None or decided_by != run.started_by:
+        if words_withhold_account(run, decided_by):
             context[FLOW_WITHHELD_KEY] = True
     run.context = {**context, HISTORY_KEY: histories, REPEAT_KEY: rules}
     ended = stage_state(run, stage.id)
@@ -626,7 +632,7 @@ async def _apply_outcome(
         # an earlier one.
         fields["failure"] = failure
     set_stage(run, stage.id, **fields)
-    if repeatable and _repeats(stage, outcome, run):
+    if repeatable and repeats(stage, outcome, run):
         # Recorded first, so the round's history shows how it ended.
         source = reason_source or ("approval" if stage.kind == "approval" else "error")
         why = reason if reason is not None else (error or "")

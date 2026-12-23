@@ -24,13 +24,14 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, not_, select
 
 from oc8.copilot.privacy import is_others_oscar_run, others_oscar_run
+from oc8.data_rights.asker import words_end_account
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.core import Agent, Department
 from oc8.models.run import AgentRun, Clarification
@@ -219,6 +220,17 @@ async def may_answer_clarification(
     db: AsyncSession, *, agent_id: uuid.UUID, scope: DepartmentScope
 ) -> bool:
     return await answerable_department(db, agent_id=agent_id, scope=scope) is not None
+
+
+async def runs_whose_account_ends(
+    db: AsyncSession, run_ids: Collection[uuid.UUID], *, member_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """The runs that would lose their person's account if `member_id` answered
+    in their own words (`data_rights.asker.words_end_account`, R61)."""
+    if not run_ids:
+        return set()
+    runs = (await db.scalars(select(AgentRun).where(AgentRun.id.in_(run_ids)))).all()
+    return {run.id for run in runs if await words_end_account(db, run, member_id)}
 
 
 async def answer_clarification(

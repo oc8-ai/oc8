@@ -104,6 +104,32 @@ def _whose_work(approval: m.ApprovalRequest, asking: m.AgentRun, whose: Whose) -
     return {} if named else {FOR_PERSON: SEVERAL_PEOPLE}
 
 
+async def _asking_run(db: AsyncSession, approval: m.ApprovalRequest) -> m.AgentRun | None:
+    raw = (approval.payload or {}).get("run_id")
+    try:
+        asking = await db.get(m.AgentRun, uuid.UUID(str(raw))) if raw else None
+    except ValueError:
+        return None
+    return asking if asking is not None and asking.tenant_id == approval.tenant_id else None
+
+
+def _somebody_elses(acting: ActingPerson, author: uuid.UUID | None) -> bool:
+    """Whether an instruction `author` writes would run under the account of
+    somebody else."""
+    return acting.member_id is not None and author != acting.member_id
+
+
+async def instruction_withholds_person(
+    db: AsyncSession, approval: m.ApprovalRequest, author: uuid.UUID | None
+) -> bool:
+    """Whether the follow-up of `approval` would act for nobody because `author`
+    wrote an instruction (`_carried_from_asking_run`): told before they do."""
+    asking = await _asking_run(db, approval)
+    if asking is None:
+        return False
+    return _somebody_elses(await resolve_acting_person(db, asking), author)
+
+
 async def _carried_from_asking_run(
     db: AsyncSession, approval: m.ApprovalRequest, reason: str
 ) -> dict[str, Any]:
@@ -118,15 +144,11 @@ async def _carried_from_asking_run(
     so withholding the person is explicit: without the marker the trigger
     would resolve its creator, and a cron's follow-up would run the approver's
     words under the schedule owner's account."""
-    raw = (approval.payload or {}).get("run_id")
-    try:
-        asking = await db.get(m.AgentRun, uuid.UUID(str(raw))) if raw else None
-    except ValueError:
-        asking = None
-    if asking is None or asking.tenant_id != approval.tenant_id:
+    asking = await _asking_run(db, approval)
+    if asking is None:
         return {}
     acting = await resolve_acting_person(db, asking)
-    if acting.member_id is not None and reason.strip() and approval.decided_by != acting.member_id:
+    if reason.strip() and _somebody_elses(acting, approval.decided_by):
         acting = ActingPerson(None, NO_ACTING_PERSON)
     whose = await whose_run(db, asking)
     of_chat = present((asking.context or {}).get("chat_session_id"))

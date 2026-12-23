@@ -167,7 +167,10 @@ async def _doors(
         ("stop", "POST", None),
     ):
         r = await c.request(method, f"/api/v1/runs/{run_id}/{name}", json=body, headers=headers)
-        if r.status_code < 300:
+        if name == "steering" and r.status_code == 200 and not r.json()["mayWrite"]:
+            # Read by whoever may stop the run, writing or not.
+            assert r.json()["mayStop"] is True
+        elif r.status_code < 300:
             doors.add(name)
         else:
             # Answered like any stranger: as if there were no such run.

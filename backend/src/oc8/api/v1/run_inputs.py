@@ -111,7 +111,16 @@ def _name(member: m.OrgMember | None) -> str:
 async def get_steering(
     request: Request, run_id: uuid.UUID, db: DbSession, actor: _Actor
 ) -> RunSteeringDTO:
-    run = await _steerable(request, run_id, db, actor)
+    """For whoever may stop the run. One who may not write to it as well -- her
+    chat's run, but a colleague's words (R63) -- learns that alone: no inputs,
+    which are the colleague's."""
+    run = await _steerable(request, run_id, db, actor, may_stop_run)
+    running = not _is_terminal(run)
+    authority = await authority_for_principal(request, db, actor.principal)
+    if not await may_steer_run(
+        db, run=run, member=actor.member, authority=authority, scope=actor.scope
+    ):
+        return RunSteeringDTO(may_write=False, may_stop=running, accepts_inputs=False)
     rows = list(
         (
             await db.execute(
@@ -124,7 +133,8 @@ async def get_steering(
         if row.author_member_id not in names:
             names[row.author_member_id] = _name(await db.get(m.OrgMember, row.author_member_id))
     return RunSteeringDTO(
-        may_write=not _is_terminal(run),
+        may_write=running,
+        may_stop=running,
         accepts_inputs=await _accepts(db, run),
         inputs=[input_dto(row, names[row.author_member_id]) for row in rows],
     )

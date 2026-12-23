@@ -29,14 +29,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.collab.flow_context import (
+    FLOW_WITHHELD_KEY,
     render,
     repeat_overlay,
     set_stage,
     stage_state,
     uses_outside,
 )
-from oc8.collab.flow_engine import FlowError, end_run_without_spec, record_outcome
-from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage
+from oc8.collab.flow_engine import (
+    FlowError,
+    end_run_without_spec,
+    record_outcome,
+    repeats,
+    words_withhold_account,
+)
+from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +140,30 @@ def _stage_of(approval: m.ApprovalRequest) -> tuple[uuid.UUID, str] | None:
     if not isinstance(stage_id, str) or not stage_id:
         return None
     return flow_run_id, stage_id
+
+
+async def rejection_ends_account(
+    db: AsyncSession, approval: m.ApprovalRequest, member_id: uuid.UUID | None
+) -> bool:
+    """Whether `member_id` rejecting this card takes the account of the member
+    who started the flow away from it: a rejection has a reason, and one that
+    sends the run back carries it into the next round (`flow_engine._go_back`)."""
+    ref = _stage_of(approval)
+    if ref is None:
+        return False
+    flow_run_id, stage_id = ref
+    run = await db.get(m.FlowRun, flow_run_id)
+    if run is None or run.status != "running" or run.started_by is None:
+        return False
+    if (run.context or {}).get(FLOW_WITHHELD_KEY) or not words_withhold_account(run, member_id):
+        return False
+    version = await db.get(m.FlowVersion, run.flow_version_id)
+    try:
+        spec = parse_flow_spec(version.spec) if version is not None else None
+    except FlowSpecError:
+        return False
+    stage = next((s for s in spec.stages if s.id == stage_id), None) if spec else None
+    return stage is not None and repeats(stage, "rejected", run)
 
 
 async def _fail_unparseable(

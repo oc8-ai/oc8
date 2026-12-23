@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select, text
 
 from oc8 import models as m
@@ -17,7 +17,7 @@ from oc8.agent.assistant import OSCAR_NAME, get_or_create_assistant
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental, require_permission
 from oc8.api.v1.agent_memory import domain_errors
-from oc8.api.v1.run import run_to_dto
+from oc8.api.v1.run import reader_doors, run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.copilot import followups as fu
@@ -221,7 +221,7 @@ async def end_followup(trigger_id: uuid.UUID, db: DbSession, actor: Actor) -> Re
 
 @router.get("/copilot/delegations", response_model=list[RunDTO])
 async def list_delegations(
-    db: DbSession, actor: Actor, limit: Annotated[int, Query(ge=1, le=100)] = 20
+    request: Request, db: DbSession, actor: Actor, limit: Annotated[int, Query(ge=1, le=100)] = 20
 ) -> list[RunDTO]:
     """Runs of other agents that started from one of the caller's Oscar chats."""
     tenant = actor.principal.tenant_id
@@ -257,7 +257,9 @@ async def list_delegations(
     )
     hidden = await hidden_runs(db, rows, member_id=actor.member.id)
     return [
-        run_to_dto(run, agent_version_no=await pinned_version_no(db, run), hidden=run.id in hidden)
+        run_to_dto(
+            run, agent_version_no=await pinned_version_no(db, run), hidden=run.id in hidden
+        ).model_copy(update=await reader_doors(request, db, actor, run))
         for run in rows
     ]
 

@@ -335,6 +335,9 @@ class ApprovalDTO(CamelModel):
     #: archived department must not delete the approval from the queue.
     department_name: str = ""
     agent_name: str = ""
+    #: A comment of the reader's takes the account of the person the work is
+    #: for away from it (R62): with either decision, or only a rejection.
+    comment_ends_account: Literal["any", "reject"] | None = None
     task_id: str | None = None
     task_title: str = ""
     #: The run this approval is holding, when there is one -- resolved from
@@ -452,6 +455,14 @@ class PendingQuestionDTO(CamelModel):
     run_id: str
     text: str
     questions: list[QuestionDTO] = []
+    #: `text` and `questions` left out: the member may neither see what the run
+    #: read nor answer it. One they may answer is shown, or they could not.
+    content_hidden: bool = False
+    #: False: a colleague wrote the turn that asks. The chat's member can stop
+    #: it, not answer it here.
+    may_answer: bool
+    #: Whether whoever answers questions for the agent's department can.
+    answered_in_inbox: bool
 
 
 class ClarificationDTO(CamelModel):
@@ -480,6 +491,9 @@ class ClarificationDTO(CamelModel):
     #: Where the asking run comes from, when that is worth a line of its own:
     #: a batch row's label ("Batch 'Leads Q1', row 37"); None otherwise.
     context_label: str | None = None
+    #: An answer in the reader's own words takes the account of the person the
+    #: run is for away from it (R61). An offered option does not.
+    words_end_account: bool = False
 
 
 class TaskBoardRowDTO(CamelModel):
@@ -1836,6 +1850,16 @@ class RunDTO(CamelModel):
     # never recorded one: the timeline renders a missing duration as nothing
     # at all rather than as zero.
     step_timings: list[dict[str, object]] = []
+    #: What this reader may do with the run now, so the app offers nothing its
+    #: routes refuse (`oc8.api.v1.run.reader_doors`): answer what it asks, now
+    #: or later (`POST /runs/{id}/answer`), and the route that stops it for them
+    #: (`/cancel` or `/stop`). Filled where ONE run is read and for what Oscar
+    #: delegated, not on other lists.
+    may_answer: bool = False
+    stop_via: Literal["cancel", "stop"] | None = None
+    #: The run asks as this reader: a login they connect is the one a data-rights
+    #: refusal misses (`connection_required`). Filled like the two above.
+    login_is_yours: bool = False
     #: Why a tool call could not run: `{integration, provider, label, reason}`
     #: (connections design). The chat and the run history show a "connect"
     #: call to action for it.
@@ -3059,10 +3083,12 @@ class QueuedTurnDTO(CamelModel):
 
 class RunSteeringDTO(CamelModel):
     """What the composer under a running run may do: write to it (`may_write`
-    -- still running), and whether its runtime takes messages at all
-    (`accepts_inputs`; when not, the composer offers Stop instead)."""
+    -- still running, and the reader's to steer), and whether its runtime takes
+    messages at all (`accepts_inputs`; when not, the composer offers Stop
+    instead). `may_stop` alone: the reader's run, but not theirs to write to."""
 
     may_write: bool
+    may_stop: bool
     accepts_inputs: bool
     inputs: list[RunInputDTO] = []
 

@@ -16,8 +16,11 @@ from oc8.authz.scope import HumanActor
 from oc8.chat.context.base import Viewer, viewer_for_member
 from oc8.chat.projects import pinned_refs_for_viewer
 from oc8.chat.service import active_runs_for_session, get_session, parked_session_question
+from oc8.data_rights.results import may_see_content
 from oc8.modelrouter.levels import as_level
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
+from oc8.runtime.person import may_answer_its_question
 from oc8.schemas.dto import ActiveRunDTO, ChatSessionDTO, ContextRefViewDTO, PendingQuestionDTO
 
 
@@ -58,19 +61,45 @@ def session_dto(
     )
 
 
+def may_answer_in_chat(session: m.ChatSession, run: m.AgentRun, member: m.OrgMember) -> bool:
+    """Whether `member` answers what `run` asks in this chat: the answer route's
+    rule, and what the chat says before anybody tries."""
+    return session.member_id == member.id and may_answer_its_question(run.context or {}, member)
+
+
+async def _others_answer(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether the run's question is in the inbox of whoever answers for the
+    agent's department (`workspace.queue`): not what Oscar or a personal agent
+    asks, which is its own member's alone."""
+    agent = await db.get(m.Agent, run.agent_id)
+    department = await db.get(m.Department, agent.department_id) if agent is not None else None
+    return (
+        agent is not None
+        and not agent.is_tenant_assistant
+        and department is not None
+        and department.kind != DEPARTMENT_KIND_PERSONAL
+    )
+
+
 async def pending_question(
-    db: AsyncSession, runs: Sequence[m.AgentRun]
+    db: AsyncSession, session: m.ChatSession, runs: Sequence[m.AgentRun], member: m.OrgMember
 ) -> PendingQuestionDTO | None:
-    """What the session's active run is parked on, for the question card."""
+    """What the session's active run is parked on, for the question card, and
+    whether `member` may answer it here."""
     parked = await parked_session_question(db, runs=runs)
     if parked is None:
         return None
     run, clarification = parked
+    may_answer = may_answer_in_chat(session, run, member)
+    hidden = not may_answer and not await may_see_content(db, run, member_id=member.id)
     return PendingQuestionDTO(
         clarification_id=str(clarification.id),
         run_id=str(run.id),
-        text=clarification.question,
-        questions=question_dtos((run.context or {}).get("pending_questions")),
+        text="" if hidden else clarification.question,
+        questions=[] if hidden else question_dtos((run.context or {}).get("pending_questions")),
+        content_hidden=hidden,
+        may_answer=may_answer,
+        answered_in_inbox=await _others_answer(db, run),
     )
 
 
@@ -105,7 +134,9 @@ async def session_detail(
         session,
         active_runs=runs,
         read_only=read_only,
-        pending_question=None if read_only else await pending_question(db, runs),
+        pending_question=None
+        if read_only
+        else await pending_question(db, session, runs, viewer.member),
         # A stop on its way (`Wird gestoppt …`) survives a reload.
         stops=await stop_requests(db, [r.id for r in runs]),
     )

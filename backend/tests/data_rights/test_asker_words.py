@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.api.mcp_gateway import _with_run_inputs
+from oc8.approvals.comment_effect import comment_ends_account
 from oc8.capas.discovery import find_plugin
 from oc8.collab import flow_approval_stage
 from oc8.collab.flow_context import FLOW_ASKER_KEY, TRIGGER_ID_KEY, stage_state
@@ -929,3 +930,25 @@ async def test_the_capa_on_disk_declares_for_an_older_installed_one(
     async with app_session(tenant) as db:
         spec = await polled_event_spec(db, "email", "mail.received")
     assert spec is not None and spec.person_message is True
+
+
+async def test_a_flows_card_says_when_rejecting_it_ends_the_starters_part(
+    app_session: AppSessionFactory,
+) -> None:
+    """Only a rejection that sends the flow back carries the words into it."""
+    agent, run = await _started_flow(app_session)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    run = await _to_the_card(app_session, run)
+
+    async def said(who: uuid.UUID | None) -> str | None:
+        async with app_session(agent.tenant_id) as db:
+            card = await db.get_one(
+                m.ApprovalRequest, uuid.UUID(stage_state(run, "finance")["approval_id"])
+            )
+            return await comment_ends_account(db, card, who)
+
+    assert await said(boss) == "reject"
+    assert await said(run.started_by) is None
+    run = await _decide_card(app_session, run, "rejected", boss, WORDS)
+    run = await _to_the_card(app_session, run)
+    assert await said(boss) is None  # it has ended already

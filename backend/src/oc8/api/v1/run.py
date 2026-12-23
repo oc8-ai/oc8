@@ -6,7 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
@@ -25,6 +25,7 @@ from oc8.agents.repo import (
 )
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental
+from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
@@ -32,12 +33,14 @@ from oc8.chat.service import record_answer_turn
 from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.connections.usable import agent_connections
 from oc8.copilot.privacy import is_others_oscar_run
+from oc8.data_rights.asker import resolve_asker
 from oc8.data_rights.results import hidden_runs, may_see_content, readable_runs
 from oc8.departments.repo import is_private_to
 from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
 from oc8.runtime.intake import enqueue_run, publish_run
 from oc8.runtime.person import whose_run
+from oc8.runtime.run_inputs import may_stop_run
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import step_timing_dto
 from oc8.schemas.dto import (
@@ -68,14 +71,7 @@ async def _reachable_run(
     """One run `reach` admits, or a 404 -- the same 404 for "no such run", "a
     run of an agent you may not see" and "a colleague's run with Oscar", so a
     run id cannot be used to learn that the run, or its agent, exists."""
-    stmt = select(m.AgentRun).where(
-        m.AgentRun.id == run_id, m.AgentRun.tenant_id == actor.principal.tenant_id
-    )
-    run_row = (
-        await db.execute(
-            restrict_runs_to_reach(stmt, reach).execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
+    run_row = await _reaches(db, reach, actor, run_id)
     if run_row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     return run_row
@@ -97,10 +93,62 @@ async def _refuse_anothers_run(
     autonomous run (Ruling R59): a person's run goes on through that person's
     account, whoever wrote to it. An `answer` to its question from its person
     also once somebody else wrote into it (R63). The same 404 as no run at all."""
+    if not await _takes_words_of(db, actor, run_row, answer=answer):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+
+
+async def _takes_words_of(
+    db: DbSession, actor: HumanActor, run_row: m.AgentRun, *, answer: bool
+) -> bool:
     whose = await whose_run(db, run_row)
     writer = whose.answered_by if answer else whose.steered_by
-    if not (whose.autonomous or (writer is not None and writer == actor.member.id)):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    return whose.autonomous or (writer is not None and writer == actor.member.id)
+
+
+async def _reaches(
+    db: DbSession, reach: RunReach, actor: HumanActor, run_id: uuid.UUID
+) -> m.AgentRun | None:
+    stmt = select(m.AgentRun).where(
+        m.AgentRun.id == run_id, m.AgentRun.tenant_id == actor.principal.tenant_id
+    )
+    return (
+        await db.execute(
+            restrict_runs_to_reach(stmt, reach).execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+async def reader_doors(
+    request: Request, db: DbSession, actor: HumanActor, run_row: m.AgentRun
+) -> dict[str, Any]:
+    """What `actor` may do with this run now, as `RunDTO` fields: each asked with
+    the rules of the route it opens (`answer_run`, `cancel_run`, `stop_run`), so
+    the app never offers what that route refuses. Both routes that read one run
+    fill them, since they fill one cache entry. `may_answer` is said before the
+    run asks anything: the app hears of a question by an event."""
+    login = {"login_is_yours": (await resolve_asker(db, run_row)).member_id == actor.member.id}
+    if RunState(run_row.state) in TERMINAL:
+        return login
+    run_id = run_row.id
+    may_answer = (
+        await _reaches(db, await resolve_run_reach(request, db, actor, RUN_CONTROL), actor, run_id)
+        is not None
+        and not await _private_to_caller(db, actor, run_row)
+        and await _takes_words_of(db, actor, run_row, answer=True)
+    )
+    stop_via: Literal["cancel", "stop"] | None = None
+    if (
+        await _reaches(db, await resolve_cancel_reach(request, db, actor), actor, run_id)
+        is not None
+    ):
+        stop_via = "cancel"
+    else:
+        authority = await authority_for_principal(request, db, actor.principal)
+        if await may_stop_run(
+            db, run=run_row, member=actor.member, authority=authority, scope=actor.scope
+        ):
+            stop_via = "stop"
+    return {"may_answer": may_answer, "stop_via": stop_via, **login}
 
 
 async def _private_to_caller(db: DbSession, actor: HumanActor, run_row: m.AgentRun) -> bool:
@@ -552,6 +600,7 @@ async def get_run(run_id: uuid.UUID, request: Request, db: DbSession, actor: _Ru
         agent_version_no=await pinned_version_no(db, run_row),
         hidden=not await may_see_content(db, run_row, member_id=actor.member.id),
     )
+    dto = dto.model_copy(update=await reader_doors(request, db, actor, run_row))
     if RunState(run_row.state) in TERMINAL:
         return dto
     # A stop on its way survives a reload and shows to every viewer.

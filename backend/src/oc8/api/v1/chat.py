@@ -19,13 +19,14 @@ from oc8.agents.versioning import pinned_model_config_id, pinned_version_no, res
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
 from oc8.api.v1._chat_common import (
     actor_viewer,
+    may_answer_in_chat,
     ref_views,
     refuse_if_temporary,
     session_detail,
     session_dto,
     session_owned_by_caller,
 )
-from oc8.api.v1.run import run_to_dto
+from oc8.api.v1.run import reader_doors, run_to_dto
 from oc8.api.v1.run_inputs import input_dto
 from oc8.audit import append_event
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
@@ -65,7 +66,6 @@ from oc8.data_rights.results import may_see_content
 from oc8.learning.outcomes import record_feedback
 from oc8.runtime.clarification import AnswerRefused
 from oc8.runtime.intake import publish_run
-from oc8.runtime.person import may_answer_its_question
 from oc8.runtime.run_inputs import InputRefused, add_run_input, may_steer_run
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
@@ -471,8 +471,7 @@ async def answer_chat_question(
         or run is None
         or run.source != "chat"
         or context.get("chat_session_id") != str(session.id)
-        or session.member_id != actor.member.id
-        or not may_answer_its_question(context, actor.member)
+        or not may_answer_in_chat(session, run, actor.member)
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "question not found")
     # An empty body is refused by `answer_parked_question` AFTER it has checked
@@ -1058,6 +1057,7 @@ def _redacted_run(dto: RunDTO) -> RunDTO:
 async def get_session_run(
     session_id: uuid.UUID,
     run_id: uuid.UUID,
+    request: Request,
     db: DbSession,
     actor: Annotated[
         HumanActor,
@@ -1085,4 +1085,6 @@ async def get_session_run(
         agent_version_no=await pinned_version_no(db, run_row),
         hidden=not await may_see_content(db, run_row, member_id=actor.member.id),
     )
-    return _redacted_run(dto) if read_only else dto
+    if read_only:
+        return _redacted_run(dto)
+    return dto.model_copy(update=await reader_doors(request, db, actor, run_row))

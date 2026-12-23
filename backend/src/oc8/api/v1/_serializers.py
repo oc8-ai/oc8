@@ -563,7 +563,9 @@ def question_dtos(raw: Any) -> list[QuestionDTO]:
     ]
 
 
-def clarification_to_dto(row: ClarificationRow) -> ClarificationDTO:
+def clarification_to_dto(
+    row: ClarificationRow, *, words_end_account: bool = False
+) -> ClarificationDTO:
     return ClarificationDTO(
         id=str(row.id),
         run_id=str(row.run_id),
@@ -576,6 +578,7 @@ def clarification_to_dto(row: ClarificationRow) -> ClarificationDTO:
         created_at=row.created_at.isoformat() if row.created_at else "",
         questions=question_dtos(row.pending_questions),
         context_label=row.run_label,
+        words_end_account=words_end_account,
     )
 
 
