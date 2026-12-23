@@ -80,9 +80,19 @@ async def hidden_among(
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
-    marked = await db.scalars(
-        select(m.AgentRun).where(m.AgentRun.context.has_key(AREAS_KEY), m.AgentRun.id.in_(ids))
+    # Only what the rule reads: a run's context also holds its transcript.
+    keys = (AREAS_KEY, UNASKED_KEY)
+    rows = await db.execute(
+        select(
+            m.AgentRun.id,
+            m.AgentRun.agent_id,
+            *(m.AgentRun.context[key].label(key) for key in keys),
+        ).where(m.AgentRun.context.has_key(AREAS_KEY), m.AgentRun.id.in_(ids))
     )
+    marked = [
+        m.AgentRun(id=row.id, agent_id=row.agent_id, context={k: getattr(row, k) for k in keys})
+        for row in rows
+    ]
     return await hidden_runs(db, marked, member_id=member_id)
 
 

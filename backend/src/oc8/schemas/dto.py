@@ -2235,6 +2235,9 @@ class ChatMessageDTO(CamelModel):
     #: The run read restricted data (`ChatMessage.restricted`). The chat shows
     #: such an answer's HTML previews without scripts.
     restricted: bool = False
+    #: The reader may not see what the answer was made from (`chat.told`): its
+    #: content, parts, components and suggestions are left out.
+    content_hidden: bool = False
 
 
 class ReportDTO(CamelModel):

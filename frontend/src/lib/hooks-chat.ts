@@ -64,6 +64,9 @@ export interface ChatMessageDTO {
   // The run read restricted data: the chat shows this answer's HTML
   // previews without scripts.
   restricted?: boolean;
+  // The reader may not see what this answer was made from: its content,
+  // parts, components and suggestions are left out.
+  contentHidden?: boolean;
   // Typed parts an edition tool returned (spec §6.2), e.g.
   // {type: "sources", items: ChatSourceDTO[]} -- stored and delivered unchanged.
   parts?: Record<string, unknown>[];

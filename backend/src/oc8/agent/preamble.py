@@ -60,6 +60,7 @@ from oc8.chat.replay import (
     replay_path,
     withheld,
 )
+from oc8.chat.told import told_in_run
 from oc8.chat.turn_context import flattened_task_text_for_model
 from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
@@ -680,6 +681,7 @@ async def build_run_preamble(
             # A savepoint, so a failed read leaves the run's transaction usable.
             async with db.begin_nested():
                 path = await replay_path(db, replay=replay)
+                told = await told_in_run(db, run, path)
                 # Bounded by the window (spec §5.3): from the newest
                 # checkpoint, with one made now when the chat outgrew it.
                 turns = await replay_messages(
@@ -688,6 +690,7 @@ async def build_run_preamble(
                     model_locality=model_locality,
                     path=path,
                     window=caps.context_window_tokens,
+                    told=told,
                 )
         except Exception:
             logger.warning(
@@ -712,12 +715,15 @@ async def build_run_preamble(
             query_text = task_text
         else:
             task_text = new_turn_text((run.context or {}) if run is not None else {}, task_text)
-            answer = last_answer(path, model_locality=model_locality)
+            answer = last_answer(path, model_locality=model_locality, told=told)
             query_text = task_text if answer is None else f"{task_text}\n{answer}"
             # A restricted answer replayed in full (a local model) puts
             # restricted data into this run, as a restricted KB hit does.
             replay_restricted = any(
-                msg.restricted and not withheld(msg, model_locality=model_locality) for msg in path
+                msg.restricted
+                and msg.id not in told.hidden
+                and not withheld(msg, model_locality=model_locality)
+                for msg in path
             )
     department = await db.get(m.Department, agent.department_id)
     department_name = department.name if department is not None else "unassigned"

@@ -243,9 +243,10 @@ async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
 
 async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     """Take over the mark of whatever `run` was told: the runs it goes on from,
-    the answers in its chat or messenger conversation, the stages of its flow
-    before it, the runs behind the handoff it works on. Called when a run is
-    made, as its task already quotes them, and when a leg starts."""
+    the answers in its chat or messenger conversation, what is pinned to its
+    turn, the stages of its flow before it, the runs behind the handoff it works
+    on. Called when a run is made, as its task already quotes them, and when a
+    leg starts."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY
     from oc8.connections.causal import causal_ancestors
 
@@ -270,9 +271,13 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
         if flow_run is not None and flow_run.tenant_id == run.tenant_id:
             told |= await flow_mark(db, flow_run)
     if (session_id := uuid_or_none(ctx.get("chat_session_id"))) is not None:
+        # Deferred: it reads results, which import this module.
+        from oc8.data_rights.pins import told_by_pins
+
+        pinned = await told_by_pins(db, run)
+        in_chat = await _runs_told_in_chat(db, run, session_id) | pinned.runs
         # The chat's member was shown all of it, whoever it was read for.
-        in_chat = await _runs_told_in_chat(db, run.tenant_id, session_id)
-        told |= Mark(await run_entries(db, in_chat - {run.id}))
+        told |= Mark(await run_entries(db, in_chat - {run.id}) | pinned.entries)
     if told.entries:
         await take_over(db, run, told.entries, unasked=told.unasked)
 
@@ -321,12 +326,17 @@ async def inherit_from_files(db: AsyncSession, run: m.AgentRun, file_ids: Iterab
 
 
 async def _runs_told_in_chat(
-    db: AsyncSession, tenant_id: uuid.UUID, session_id: uuid.UUID
+    db: AsyncSession, run: m.AgentRun, session_id: uuid.UUID
 ) -> set[uuid.UUID | None]:
-    """The runs that answered in the chat, and those pinned to a turn of it."""
+    """The runs that answered in the chat, and those pinned to a turn of it.
+    Not those withheld from the model as somebody else than the chat's member
+    wrote the turn `run` answers and may not see them (`chat.told`)."""
+    from oc8.chat.told import turn_writer
+    from oc8.data_rights.results import hidden_among
+
     rows = await db.execute(
         select(m.ChatMessage.run_id, m.ChatMessage.context_refs).where(
-            m.ChatMessage.tenant_id == tenant_id, m.ChatMessage.session_id == session_id
+            m.ChatMessage.tenant_id == run.tenant_id, m.ChatMessage.session_id == session_id
         )
     )
     found: set[uuid.UUID | None] = set()
@@ -335,6 +345,11 @@ async def _runs_told_in_chat(
         for ref in refs if isinstance(refs, list) else []:
             if isinstance(ref, dict) and ref.get("kind") == "run":
                 found.add(uuid_or_none(ref.get("id")))
+    session = await db.get(m.ChatSession, session_id)
+    if session is not None:
+        writer = await turn_writer(db, run.context or {}, session=session)
+        if writer != session.member_id:
+            found -= await hidden_among(db, found, member_id=writer)
     return found
 
 

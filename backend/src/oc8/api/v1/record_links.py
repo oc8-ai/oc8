@@ -26,6 +26,7 @@ from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1.chat import _readable_session
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.chat.told import hidden_messages
 from oc8.records.registry import canonical, host_of, verified_links
 from oc8.records.vetting import ConnectedHosts, connected_hosts, urls_in
 from oc8.schemas.dto import RecordLinkVerdictDTO, RecordLinkVerdictsDTO
@@ -55,6 +56,8 @@ async def verify(
     if msg is None or msg.role != "assistant":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
     await _readable_session(msg.session_id, db, actor)
+    if await hidden_messages(db, [msg], member_id=actor.member.id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
 
     tenant_id = actor.principal.tenant_id
     urls = list(dict.fromkeys(body.urls))

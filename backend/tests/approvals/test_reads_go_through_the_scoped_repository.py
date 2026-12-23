@@ -64,6 +64,9 @@ ALLOWED: dict[str, str] = {
     # A flow's approval stage reads the cards it raised itself: to expire the
     # due ones and to record how a decided one ended on its stage. No person
     # reads anything through it -- nothing about a card is returned or shown.
+    # What a pinned card quotes from its run marks the run it is pinned to, so
+    # that fewer people see that one.
+    "data_rights/pins.py": "finds the run behind a pinned card; nothing is shown",
     "collab/flow_approval_stage.py": "expires and records the flow's own cards; nothing is shown",
 }
 

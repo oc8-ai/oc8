@@ -41,6 +41,7 @@ from oc8.api.v1._chat_common import session_owned_by_caller
 from oc8.audit import append_event
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.chat.told import hidden_messages
 from oc8.modelrouter.adapters._openai_audio import UnexpectedAudioResponse
 from oc8.modelrouter.router import ClassificationViolation
 from oc8.modelrouter.speech import (
@@ -371,7 +372,11 @@ async def speak_message(
     and is audited as an error."""
     session = await session_owned_by_caller(session_id, db, actor)
     msg = await db.get(m.ChatMessage, message_id)
-    if msg is None or msg.session_id != session.id:
+    if (
+        msg is None
+        or msg.session_id != session.id
+        or await hidden_messages(db, [msg], member_id=actor.member.id)
+    ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
     if msg.role != "assistant":
         raise HTTPException(status.HTTP_409_CONFLICT, "only an answer can be read aloud")

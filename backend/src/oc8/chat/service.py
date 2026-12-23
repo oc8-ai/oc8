@@ -70,6 +70,7 @@ from oc8.chat.questions import (
 )
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.chat.titles import schedule_auto_title
+from oc8.chat.told import ASKED_BY_RUN, told_to
 from oc8.chat.turn_context import turn_keys
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
 from oc8.copilot.agent_match import agent_fit_text, matching_agents
@@ -1416,7 +1417,15 @@ async def regenerate_reply(
             acting_member=acting_member,
             token_role=operator_role,
         )
-    turn_text = last.content + _kb_reference_text(
+    # An answer somebody else gave to the turn's question is no request of hers.
+    told = await told_to(
+        db,
+        [last],
+        writer=user_message.author_member_id or session.member_id,
+        owner=session.member_id,
+    )
+    turn_words = told.words(last)
+    turn_text = turn_words + _kb_reference_text(
         resolved_refs, mode, manifest, restricted=restricted_ids
     )
     turn_text += await fitting_agents_for_turn(
@@ -1451,7 +1460,7 @@ async def regenerate_reply(
     )
     context = _build_turn_context(
         session=session,
-        turn_message=last.content,
+        turn_message=last.content if turn_words == last.content else user_message.content,
         turn_text=turn_text,
         turn_role=last.role,
         # The answered turn's parent -- or, when the turn's question was
@@ -1837,7 +1846,14 @@ async def record_answer_turn(
         role="user",
         content=render_answers_text(questions_from_json(questions_json), answer_map),
         author_member_id=author_member_id,
-        parts=[{"type": "answers", "questions": questions_json, "answers": answer_map}],
+        parts=[
+            {
+                "type": "answers",
+                "questions": questions_json,
+                "answers": answer_map,
+                ASKED_BY_RUN: str(run.id),
+            }
+        ],
     )
     await tree.append_person_write(db, session=session, message=message)
     session.last_message_at = dt.datetime.now(tz=dt.UTC)
