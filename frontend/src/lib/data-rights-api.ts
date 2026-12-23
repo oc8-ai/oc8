@@ -134,12 +134,14 @@ export function refusalCode(error: unknown): string | null {
   return typeof code === "string" ? code : null;
 }
 
-/** What a person can do about a name several systems have. No page renames a
- *  connection. An enabled capa makes a removed one again on its next use. */
+/** What a person can do about a name several systems have; no page renames a
+ *  connection. An own server is the simple case. A shipped capa's removed
+ *  connection may come back while the capa is on, and switched off it is
+ *  refused as long as the other system has releases (`claim_capa_names`). */
 export function nameSharedText(t: T): string {
   return t(
-    "Several systems have this name, so nothing can be released. Remove the connections of one of them. If it comes from a capa, switch the capa off first. You can set a server of your own up again under another name.",
-    "Mehrere Systeme haben diesen Namen, deshalb lässt sich nichts freigeben. Entferne die Verbindungen von einem davon. Kommt es aus einer Capa, schalte die Capa vorher aus. Einen eigenen Server kannst du danach unter einem anderen Namen neu einrichten.",
+    "Several systems have this name, so nothing can be released. If one of them is a server of your own, remove it and set it up again under another name. If both come from capas, switch one capa off and then remove its connection of this name. No agent can use that capa then, and what was set up on that connection is lost. As long as anything is released under this name, the capa cannot be switched on again. Either way, earlier releases under this name are gone.",
+    "Mehrere Systeme haben diesen Namen, deshalb lässt sich nichts freigeben. Ist eines davon ein eigener Server, entferne ihn und richte ihn unter einem anderen Namen neu ein. Kommen beide aus Capas, schalte eine Capa aus und entferne dann ihre Verbindung mit diesem Namen. Kein Agent kann diese Capa dann noch nutzen, und was an dieser Verbindung eingerichtet war, geht verloren. Solange unter diesem Namen etwas freigegeben ist, lässt sich die Capa nicht wieder einschalten. Frühere Freigaben unter diesem Namen sind in beiden Fällen weg.",
   );
 }
 

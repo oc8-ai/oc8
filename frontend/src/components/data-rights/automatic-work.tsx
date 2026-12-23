@@ -51,7 +51,7 @@ export function UnmarkedWebhooks({
 
 function SwitchLink({
   agentId,
-  webhook: { name, flow },
+  webhook: { id, name, flow },
   newTab,
 }: {
   agentId: string;
@@ -65,7 +65,12 @@ function SwitchLink({
   };
   if (flow === null)
     return (
-      <Link to="/agents/$id" params={{ id: agentId }} search={{ tab: "config" }} {...props}>
+      <Link
+        to="/agents/$id"
+        params={{ id: agentId }}
+        search={{ tab: "config", trigger: id }}
+        {...props}
+      >
         {name
           ? fill(t("Webhook “{name}” of the agent", "Webhook „{name}“ des Agenten"), { name })
           : t("Webhook of the agent", "Webhook des Agenten")}

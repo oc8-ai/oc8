@@ -22,6 +22,7 @@ import { fill } from "@/components/connections/texts";
 import { SetupReleasesWarning } from "@/components/data-rights/lost-releases";
 import { useSetupReleases } from "@/components/data-rights/use-setup-releases";
 import { incompleteFields } from "@/lib/connections";
+import { connectFailureText } from "@/lib/failure-text";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 
 /** Generic renderer for the declarative setup contract in a plugin manifest.
@@ -143,9 +144,7 @@ export function CapaSetupDialog({
         return;
       }
       toast.error(
-        error instanceof Error
-          ? error.message
-          : t("Plugin setup failed.", "Einrichtung fehlgeschlagen."),
+        connectFailureText(error, t, t("Plugin setup failed.", "Einrichtung fehlgeschlagen.")),
       );
     }
   };

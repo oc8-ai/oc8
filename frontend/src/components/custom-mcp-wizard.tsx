@@ -58,6 +58,7 @@ import {
   type HttpToolProblem,
   type HttpLoginDraft,
 } from "@/lib/http-tools";
+import { connectFailureText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -774,7 +775,7 @@ export function CustomMcpWizard({
       }
     } catch (err) {
       update({
-        testError: err instanceof Error ? err.message : "Connection test failed.",
+        testError: connectFailureText(err, t, "Connection test failed."),
         testedToolNames: null,
       });
     } finally {
@@ -846,7 +847,7 @@ export function CustomMcpWizard({
       if (exportAfter) onExported?.(pluginId);
       close();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not save this connection.");
+      toast.error(connectFailureText(err, t, "Could not save this connection."));
     } finally {
       setBusy(false);
     }

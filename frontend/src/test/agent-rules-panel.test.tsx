@@ -126,9 +126,9 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
-async function openTab(tab: string) {
+async function openTab(tab: string, search: object = {}) {
   vi.spyOn(Route, "useParams").mockReturnValue({ id: AGENT_ID } as never);
-  vi.spyOn(Route, "useSearch").mockReturnValue({ tab } as never);
+  vi.spyOn(Route, "useSearch").mockReturnValue({ tab, ...search } as never);
   const Page = Route.options.component as () => ReactNode;
   render(<Page />, { wrapper });
   expect((await screen.findAllByText("Pia")).length).toBeGreaterThan(0);
@@ -165,6 +165,38 @@ describe("the agent page's 'Tools & Zugriff' tab", () => {
     expect(await screen.findByRole("listitem", { name: "Odoo" })).toHaveTextContent(
       "Sales for Sales",
     );
+  });
+
+  it("opens the settings at the webhook a link names", async () => {
+    const trigger = "01a20fd0-6d65-728e-b216-1a0b220ce5b1";
+    const of = (id: string, kind: string, over: object = {}) => ({
+      id,
+      agentId: AGENT_ID,
+      kind,
+      taskText: "x",
+      enabled: true,
+      cronExpression: kind === "cron" ? "0 9 * * *" : null,
+      timezone: "Europe/Berlin",
+      webhookUrl: kind === "webhook" ? `https://x/${id}` : null,
+      createdByMemberId: null,
+      createdByName: null,
+      actsForCreator: false,
+      needsConfirmation: false,
+      ...over,
+    });
+    serve();
+    const usual = api.get.getMockImplementation()!;
+    api.get.mockImplementation((path: string) =>
+      path === `/agents/${AGENT_ID}/triggers`
+        ? Promise.resolve([of("c1", "cron"), of("w1", "webhook"), of(trigger, "webhook")])
+        : usual(path),
+    );
+    expect(Route.options.validateSearch).toBeTypeOf("function");
+    const read = Route.options.validateSearch as (search: object) => object;
+    expect(read({ tab: "config", trigger })).toEqual({ tab: "config", trigger });
+    expect(read({ tab: "config", trigger: "../x" })).toEqual({ tab: "config" });
+    await openTab("config", { trigger });
+    expect(await screen.findByText(`https://x/${trigger}`)).toBeInTheDocument();
   });
 
   it("does not ask about somebody else's personal agent", async () => {

@@ -94,12 +94,18 @@ const hook = (over: Partial<TriggerDTO> = {}): TriggerDTO => ({
   ...over,
 });
 
-function editor(mayManage = true) {
+function editor(mayManage = true, linkedTrigger?: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <LanguageProvider>
       <QueryClientProvider client={qc}>
-        <TriggerEditor initial="" agentName="Ada" agentId="a1" mayManage={mayManage} />
+        <TriggerEditor
+          initial=""
+          agentName="Ada"
+          agentId="a1"
+          mayManage={mayManage}
+          linkedTrigger={linkedTrigger}
+        />
       </QueryClientProvider>
     </LanguageProvider>,
   );
@@ -252,6 +258,38 @@ describe("a webhook that brings in messages", () => {
       carriesMessages: false,
     });
     expect(m.toastError).toHaveBeenCalled();
+  });
+
+  it("shows every webhook with its own switch", () => {
+    m.triggers = [hook(), hook({ id: "w2", webhookUrl: "https://x/webhooks/two" })];
+    editor();
+    const second = within(screen.getByRole("group", { name: "Webhook 2" }));
+    expect(second.getByText("https://x/webhooks/two")).toBeInTheDocument();
+    fireEvent.click(second.getByRole("switch", { name: MESSAGES }));
+    expect(m.update).toHaveBeenCalledWith(
+      expect.objectContaining({ triggerId: "w2", carriesMessages: true }),
+    );
+  });
+
+  it.each(["w1", "w2"])("opens at the webhook a link names: %s", (id) => {
+    const seen: unknown[] = [];
+    Element.prototype.scrollIntoView = function () {
+      seen.push(this.getAttribute("aria-label"));
+    };
+    // A schedule that is on opens first otherwise.
+    m.triggers = [cron(), hook(), hook({ id: "w2" })];
+    editor(true, id);
+    const name = id === "w1" ? "Webhook 1" : "Webhook 2";
+    const shown = screen.getByRole("group", { name });
+    expect(within(shown).getByRole("switch", { name: MESSAGES })).toBeVisible();
+    expect(seen).toEqual([name]);
+  });
+
+  it("opens as usual when the linked webhook is gone", () => {
+    m.triggers = [cron(), hook()];
+    editor(true, "gone");
+    expect(screen.getByRole("switch", { name: "Zeitplan aktiv" })).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: MESSAGES })).toBeNull();
   });
 
   it("says what outside people get while it is on", () => {

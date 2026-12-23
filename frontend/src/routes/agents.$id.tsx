@@ -35,7 +35,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { LineChart, Line, XAxis, CartesianGrid } from "recharts";
 import {
@@ -209,6 +209,8 @@ export interface AgentSearch {
   runId?: string;
   /** A batch open on the Batch tab. */
   batchId?: string;
+  /** A webhook the settings open at. */
+  trigger?: string;
 }
 
 export const Route = createFileRoute("/agents/$id")({
@@ -217,10 +219,12 @@ export const Route = createFileRoute("/agents/$id")({
     const tab = TAB_IDS.find((id) => id === raw);
     const runId = urlId(search.runId);
     const batchId = urlId(search.batchId);
+    const trigger = urlId(search.trigger);
     return {
       ...(tab ? { tab } : {}),
       ...(runId ? { runId } : {}),
       ...(batchId ? { batchId } : {}),
+      ...(trigger ? { trigger } : {}),
     };
   },
   component: AgentDetail,
@@ -647,7 +651,7 @@ function AgentDetail() {
             runtimeRef={agent.runtimeRef}
             mayManage={mayManage}
           />
-          <AgentTriggerPanel agent={agent} mayManage={mayManage} />
+          <AgentTriggerPanel agent={agent} mayManage={mayManage} linkedTrigger={search.trigger} />
           <div className="md:col-span-2">
             <AgentKnowledgeSection
               agentId={agent.id}
@@ -762,9 +766,11 @@ export function PrivateContentNotice({ inline = false }: { inline?: boolean }) {
 export function AgentTriggerPanel({
   agent,
   mayManage = true,
+  linkedTrigger,
 }: {
   agent: AgentDetailData;
   mayManage?: boolean;
+  linkedTrigger?: string;
 }) {
   const t = useT();
   return (
@@ -782,6 +788,7 @@ export function AgentTriggerPanel({
           agentName={agent.name}
           agentId={agent.id}
           mayManage={mayManage}
+          linkedTrigger={linkedTrigger}
         />
       )}
     </Panel>
@@ -2388,11 +2395,14 @@ export function TriggerEditor({
   agentName,
   agentId,
   mayManage = true,
+  linkedTrigger,
 }: {
   initial: string;
   agentName: string;
   agentId: string;
   mayManage?: boolean;
+  /** A webhook a link leads to: the editor opens there, whatever else is on. */
+  linkedTrigger?: string;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -2400,7 +2410,9 @@ export function TriggerEditor({
   const { data: events } = useTriggerEvents();
   const { data: access } = useAgentToolAccess(agentId);
   const polledEvents = (events ?? []).filter((event) => event.polled && event.toolKey);
-  const webhookTrigger = triggers?.find((tr) => tr.kind === "webhook");
+  // One is made here; Oscar or the API may have added more.
+  const webhookTriggers = (triggers ?? []).filter((tr) => tr.kind === "webhook");
+  const linked = webhookTriggers.find((tr) => tr.id === linkedTrigger)?.id;
   const eventTab = (source: string | null, type: string | null) => `event:${source}:${type}`;
   const triggersOf = (event: { source: string; type: string }) =>
     (triggers ?? []).filter(
@@ -2413,11 +2425,13 @@ export function TriggerEditor({
   );
   const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
   const cronOn = !!cronTrigger?.enabled;
-  const webhookOn = !!webhookTrigger?.enabled;
+  const webhookOn = webhookTriggers.some((tr) => tr.enabled);
   // Opens on the first kind that is on, so an enabled schedule is never hidden
   // behind the webhook tab; picked again once, when the triggers have loaded.
   const firstTab = () =>
-    cronOn ? "cron" : webhookOn ? "webhook" : !cronTrigger && webhookTrigger ? "webhook" : "cron";
+    linked || (!cronOn && (webhookOn || (!cronTrigger && webhookTriggers.length > 0)))
+      ? "webhook"
+      : "cron";
   const [tab, setTab] = useState<string>(firstTab);
   const opened = useRef(triggers !== undefined);
   useEffect(() => {
@@ -2426,8 +2440,12 @@ export function TriggerEditor({
     setTab(firstTab());
   }, [triggers]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (polledTrigger) setTab(eventTab(polledTrigger.eventSource, polledTrigger.eventType));
+    if (polledTrigger && !linked)
+      setTab(eventTab(polledTrigger.eventSource, polledTrigger.eventType));
   }, [polledTrigger?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (linked) setTab("webhook");
+  }, [linked]);
 
   const tabClass = (active: boolean, muted = false) =>
     cn(
@@ -2543,12 +2561,30 @@ export function TriggerEditor({
           triggers={triggersOf(openEvent)}
         />
       ) : tab === "webhook" ? (
-        <WebhookTriggerPanel
-          agentId={agentId}
-          agentName={agentName}
-          trigger={webhookTrigger}
-          mayManage={mayManage}
-        />
+        webhookTriggers.length > 1 ? (
+          <div className="space-y-4">
+            {webhookTriggers.map((one, i) => (
+              <LinkedWebhook key={one.id} label={`Webhook ${i + 1}`} linked={one.id === linked}>
+                <div className="mb-1.5 text-xs font-medium">{`Webhook ${i + 1}`}</div>
+                <WebhookTriggerPanel
+                  agentId={agentId}
+                  agentName={agentName}
+                  trigger={one}
+                  mayManage={mayManage}
+                />
+              </LinkedWebhook>
+            ))}
+          </div>
+        ) : (
+          <LinkedWebhook label="Webhook" linked={linked !== undefined}>
+            <WebhookTriggerPanel
+              agentId={agentId}
+              agentName={agentName}
+              trigger={webhookTriggers[0]}
+              mayManage={mayManage}
+            />
+          </LinkedWebhook>
+        )
       ) : (
         <ScheduleEditor
           initial={initial}
@@ -2557,6 +2593,32 @@ export function TriggerEditor({
           mayManage={mayManage}
         />
       )}
+    </div>
+  );
+}
+
+/** One webhook, scrolled to when a link led to it. */
+function LinkedWebhook({
+  label,
+  linked,
+  children,
+}: {
+  label: string;
+  linked: boolean;
+  children: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (linked) box.current?.scrollIntoView?.({ block: "center" });
+  }, [linked]);
+  return (
+    <div
+      ref={box}
+      role="group"
+      aria-label={label}
+      className={cn(linked && "rounded-md ring-2 ring-primary/40 ring-offset-8 ring-offset-panel")}
+    >
+      {children}
     </div>
   );
 }

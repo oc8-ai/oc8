@@ -24,32 +24,22 @@ import {
 import { useT } from "@/lib/i18n";
 
 export function AgentReviewList() {
-  const t = useT();
   const may = useMayManageDataRights();
   const { data, isError, refetch } = useAgentsUnderReview();
   if (!may) return null;
-  if (!data) {
-    return (
-      <Panel className="p-6">
-        {isError ? (
-          <>
-            <p className="mb-2 text-sm font-medium">
-              {t("Agents that need a decision", "Agenten, die eine Entscheidung brauchen")}
-            </p>
-            <LoadFailed onRetry={() => void refetch()} />
-          </>
-        ) : (
-          <LoadingLine />
-        )}
-      </Panel>
-    );
-  }
-  return data.length > 0 ? (
-    <Reviews agents={data} onRetry={isError ? () => void refetch() : null} />
-  ) : null;
+  return <Reviews agents={data} onRetry={isError ? () => void refetch() : null} />;
 }
 
-function Reviews({ agents, onRetry }: { agents: AgentDataRights[]; onRetry: (() => void) | null }) {
+/** Stays while the list is empty: a decision about the last agent, by this
+ *  person or by somebody else, empties it under an open dialog, which still
+ *  has to say what came of it. `agents` undefined: not loaded. */
+function Reviews({
+  agents,
+  onRetry,
+}: {
+  agents: AgentDataRights[] | undefined;
+  onRetry: (() => void) | null;
+}) {
   const t = useT();
   const teams = useTeams();
   const { until, released } = useReleaseTexts(teams);
@@ -154,7 +144,7 @@ function Reviews({ agents, onRetry }: { agents: AgentDataRights[]; onRetry: (() 
   }
 
   return (
-    <Panel className="p-6">
+    <>
       {ConfirmDialog}
       {releasing && (
         <ReleaseAgentDialog
@@ -164,71 +154,94 @@ function Reviews({ agents, onRetry }: { agents: AgentDataRights[]; onRetry: (() 
           onClose={() => setReleasing(null)}
         />
       )}
-      <h2 className="font-serif text-lg">
-        {t("Agents that need a decision", "Agenten, die eine Entscheidung brauchen")}
-      </h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {t(
-          "Everyone who may ask these agents still gets everything the agent reaches in these systems. Block an agent or release on purpose who gets what. Without a decision it is blocked on the date shown.",
-          "Wer diese Agenten fragen darf, bekommt noch alles, was der Agent in diesen Systemen erreicht. Sperre einen Agenten oder gib bewusst frei, wer was bekommt. Ohne Entscheidung wird er am genannten Datum gesperrt.",
-        )}
-      </p>
-      {onRetry && (
-        <div className="mt-3">
-          <LoadFailed outdated onRetry={onRetry} />
-        </div>
+      {!agents ? (
+        <Panel className="p-6">
+          {onRetry ? (
+            <>
+              <p className="mb-2 text-sm font-medium">
+                {t("Agents that need a decision", "Agenten, die eine Entscheidung brauchen")}
+              </p>
+              <LoadFailed onRetry={onRetry} />
+            </>
+          ) : (
+            <LoadingLine />
+          )}
+        </Panel>
+      ) : (
+        agents.length > 0 && list(agents)
       )}
-      <ul className="mt-4 divide-y divide-border/60 rounded-md border border-border">
-        {agents.map((agent) => (
-          <li
-            key={agent.id}
-            aria-label={agent.name}
-            className="flex flex-wrap items-start justify-between gap-3 px-3 py-3 text-sm"
-          >
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div>
-                <Link
-                  to="/agents/$id"
-                  params={{ id: agent.id }}
-                  className="font-medium hover:underline"
-                >
-                  {agent.name}
-                </Link>
-                {agent.department && (
-                  <span className="text-muted-foreground"> · {agent.department.name}</span>
-                )}
-              </div>
-              <Fact label={t("Systems", "Systeme")}>
-                {agent.systems.map((one) => one.label).join(", ")}
-              </Fact>
-              <Fact label={t("Who can ask", "Wer fragen kann")}>{whoCanAsk(agent)}</Fact>
-              <Fact label={t("Blocked without a decision on", "Ohne Entscheidung gesperrt am")}>
-                {agent.reviewUntil ? until(agent.reviewUntil) : ""}
-              </Fact>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={enforce.isPending}
-                onClick={() => void block(agent)}
-              >
-                {t("Block", "Sperren")}
-              </Button>
-              <Button size="sm" disabled={enforce.isPending} onClick={() => setReleasing(agent)}>
-                {t("Release on purpose", "Bewusst freigeben")}
-              </Button>
-            </div>
-            {agent.webhooks.length > 0 && (
-              <div className="basis-full">
-                <UnmarkedWebhooks agent={agent} />
-              </div>
-            )}
-          </li>
-        ))}
-      </ul>
-    </Panel>
+    </>
   );
+
+  function list(agents: AgentDataRights[]) {
+    return (
+      <Panel className="p-6">
+        <h2 className="font-serif text-lg">
+          {t("Agents that need a decision", "Agenten, die eine Entscheidung brauchen")}
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t(
+            "Everyone who may ask these agents still gets everything the agent reaches in these systems. Block an agent or release on purpose who gets what. Without a decision it is blocked on the date shown.",
+            "Wer diese Agenten fragen darf, bekommt noch alles, was der Agent in diesen Systemen erreicht. Sperre einen Agenten oder gib bewusst frei, wer was bekommt. Ohne Entscheidung wird er am genannten Datum gesperrt.",
+          )}
+        </p>
+        {onRetry && (
+          <div className="mt-3">
+            <LoadFailed outdated onRetry={onRetry} />
+          </div>
+        )}
+        <ul className="mt-4 divide-y divide-border/60 rounded-md border border-border">
+          {agents.map((agent) => (
+            <li
+              key={agent.id}
+              aria-label={agent.name}
+              className="flex flex-wrap items-start justify-between gap-3 px-3 py-3 text-sm"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div>
+                  <Link
+                    to="/agents/$id"
+                    params={{ id: agent.id }}
+                    className="font-medium hover:underline"
+                  >
+                    {agent.name}
+                  </Link>
+                  {agent.department && (
+                    <span className="text-muted-foreground"> · {agent.department.name}</span>
+                  )}
+                </div>
+                <Fact label={t("Systems", "Systeme")}>
+                  {agent.systems.map((one) => one.label).join(", ")}
+                </Fact>
+                <Fact label={t("Who can ask", "Wer fragen kann")}>{whoCanAsk(agent)}</Fact>
+                <Fact label={t("Blocked without a decision on", "Ohne Entscheidung gesperrt am")}>
+                  {agent.reviewUntil ? until(agent.reviewUntil) : ""}
+                </Fact>
+              </div>
+              <div className="flex shrink-0 gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={enforce.isPending}
+                  onClick={() => void block(agent)}
+                >
+                  {t("Block", "Sperren")}
+                </Button>
+                <Button size="sm" disabled={enforce.isPending} onClick={() => setReleasing(agent)}>
+                  {t("Release on purpose", "Bewusst freigeben")}
+                </Button>
+              </div>
+              {agent.webhooks.length > 0 && (
+                <div className="basis-full">
+                  <UnmarkedWebhooks agent={agent} />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Panel>
+    );
+  }
 }
 
 function Fact({ label, children }: { label: string; children: string }) {

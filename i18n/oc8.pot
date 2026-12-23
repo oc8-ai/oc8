@@ -761,9 +761,6 @@ msgstr ""
 msgid "After publishing"
 msgstr ""
 
-msgid "After the review {agent} answers from this system only through the own login of the person asking."
-msgstr ""
-
 msgid "After you confirm"
 msgstr ""
 
@@ -3090,6 +3087,9 @@ msgid "Dashboards can only be proposed by Oscar."
 msgstr ""
 
 msgid "Data access of agents"
+msgstr ""
+
+msgid "Data of another system is already released under the name “{name}”. Give a server of your own another name. For a capa you have to withdraw those releases first."
 msgstr ""
 
 msgid "Data source"
@@ -6407,6 +6407,9 @@ msgstr ""
 msgid "Once it is uploaded, verify it: oc8 signs in with it once."
 msgstr ""
 
+msgid "Once the review has ended, whoever asks {agent} gets from this system only what their own login shows."
+msgstr ""
+
 msgid "One of the departments no longer exists."
 msgstr ""
 
@@ -8294,7 +8297,7 @@ msgstr ""
 msgid "Several systems have this name, so no release applies here."
 msgstr ""
 
-msgid "Several systems have this name, so nothing can be released. Remove the connections of one of them. If it comes from a capa, switch the capa off first. You can set a server of your own up again under another name."
+msgid "Several systems have this name, so nothing can be released. If one of them is a server of your own, remove it and set it up again under another name. If both come from capas, switch one capa off and then remove its connection of this name. No agent can use that capa then, and what was set up on that connection is lost. As long as anything is released under this name, the capa cannot be switched on again. Either way, earlier releases under this name are gone."
 msgstr ""
 
 msgid "Shadow only"
@@ -11238,6 +11241,9 @@ msgid "Who must confirm their sign-in with a second factor, and how."
 msgstr ""
 
 msgid "Who watches the thinking of"
+msgstr ""
+
+msgid "Whoever asks {agent} gets from this system only what their own login shows."
 msgstr ""
 
 msgid "Whoever asks {agent} then only gets what they may see through their own login or a release."

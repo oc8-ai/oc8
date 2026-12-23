@@ -16,7 +16,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   Link: ({ children }: { children?: ReactNode }) => <a href="/">{children}</a>,
   useNavigate: () => vi.fn(),
 }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
 
 import { CapaSetupDialog } from "@/components/capa-setup-dialog";
 import { DepartmentAreasPanel } from "@/components/data-rights/department-areas-panel";
@@ -25,6 +26,7 @@ import { ApiError } from "@/lib/api";
 import type { SystemReleases } from "@/lib/data-rights-api";
 import type { DiscoveredCapa, McpConnection } from "@/lib/hooks";
 import { LanguageProvider } from "@/lib/i18n";
+import { CapasPage } from "@/routes/capas";
 import { Route as DepartmentRoute } from "@/routes/departments.$id";
 import { Route as GovernanceRoute } from "@/routes/governance";
 import { MemberDetailForm } from "@/routes/members.$memberId";
@@ -257,6 +259,82 @@ describe("setting a system with releases up again", () => {
     expect(askedForRights()).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+});
+
+describe("a name another system has releases under", () => {
+  const taken = new ApiError("data of another system is released under the name", 409, {
+    detail: "data of another system is released under the name",
+    code: "system_name_taken",
+    name: "billing",
+  });
+  const TEXT =
+    "Unter dem Namen „billing“ sind schon Daten eines anderen Systems freigegeben. Gib einem eigenen Server einen anderen Namen. Für eine Capa musst du diese Freigaben zuerst zurücknehmen.";
+  const capa = (over: object) => ({
+    pluginId: "ledger",
+    name: "ledger",
+    label: "Ledger",
+    version: "1.0.0",
+    type: "connector",
+    trust: "first_party",
+    summary: "",
+    valid: true,
+    installed: false,
+    installedVersion: null,
+    databaseId: null,
+    installationStatus: null,
+    permissions: [],
+    capabilities: [],
+    surfaces: [],
+    setup: null,
+    ...over,
+  });
+
+  it.each([
+    ["installing", capa({}), /^Installieren/],
+    [
+      "enabling",
+      capa({
+        installed: true,
+        installedVersion: "1.0.0",
+        databaseId: "p1",
+        installationStatus: "installed",
+      }),
+      /^Aktivieren/,
+    ],
+  ])("is said in German when %s a capa", async (_what, one, button) => {
+    permissions = ["plugin:manage", "integration:manage"];
+    toast.error.mockReset();
+    post.mockRejectedValue(taken);
+    const usual = get.getMockImplementation()!;
+    get.mockImplementation((path: string) =>
+      path.startsWith("/capas/available")
+        ? Promise.resolve({ items: [one], totalCount: 1 })
+        : usual(path),
+    );
+    show(<CapasPage />);
+    if (!one.installed) fireEvent.click(await screen.findByRole("button", { name: /^Verfügbar/ }));
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(TEXT));
+  });
+
+  it("is said in German when setting one up", async () => {
+    toast.error.mockReset();
+    post.mockRejectedValue(taken);
+    show(
+      <CapaSetupDialog
+        plugin={
+          {
+            name: "ledger",
+            databaseId: "p1",
+            setup: { title: "Set up", description: "", submit_label: "Save", fields: [] },
+          } as unknown as DiscoveredCapa
+        }
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(TEXT));
   });
 });
 

@@ -17,30 +17,21 @@ import {
   useAgentDataRights,
   useMayManageDataRights,
   type AgentDataRights,
+  type Named,
 } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
 
 export function AgentReleasesPanel({ agentId }: { agentId: string }) {
   const may = useMayManageDataRights();
   const { data, isError, refetch } = useAgentDataRights(agentId);
+  const teams = useTeams();
+  // The agent as it was when the dialog opened (as in the review list). The
+  // dialog stays when the section goes, or its message would go with it.
+  const [changing, setChanging] = useState<AgentDataRights | null>(null);
   const retry = () => void refetch();
   if (!may) return null;
-  if (data === undefined)
-    return (
-      <Panel className="p-5">{isError ? <LoadFailed onRetry={retry} /> : <LoadingLine />}</Panel>
-    );
-  if (data === null || data.systems.length === 0) return null;
-  return <Releases agent={data} onRetry={isError ? retry : null} />;
-}
-
-function Releases({ agent, onRetry }: { agent: AgentDataRights; onRetry: (() => void) | null }) {
-  const t = useT();
-  const teams = useTeams();
-  const { until, released } = useReleaseTexts(teams);
-  // The agent as it was when the dialog opened (as in the review list).
-  const [changing, setChanging] = useState<AgentDataRights | null>(null);
   return (
-    <Panel className="space-y-3 p-5">
+    <>
       {changing && (
         <ReleaseAgentDialog
           agent={changing}
@@ -49,6 +40,38 @@ function Releases({ agent, onRetry }: { agent: AgentDataRights; onRetry: (() => 
           onClose={() => setChanging(null)}
         />
       )}
+      {data === undefined ? (
+        <Panel className="p-5">{isError ? <LoadFailed onRetry={retry} /> : <LoadingLine />}</Panel>
+      ) : (
+        data !== null &&
+        data.systems.length > 0 && (
+          <Releases
+            agent={data}
+            teams={teams}
+            onChange={() => setChanging(data)}
+            onRetry={isError ? retry : null}
+          />
+        )
+      )}
+    </>
+  );
+}
+
+function Releases({
+  agent,
+  teams,
+  onChange,
+  onRetry,
+}: {
+  agent: AgentDataRights;
+  teams: Named[];
+  onChange: () => void;
+  onRetry: (() => void) | null;
+}) {
+  const t = useT();
+  const { until, released } = useReleaseTexts(teams);
+  return (
+    <Panel className="space-y-3 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="font-serif text-lg">
@@ -64,7 +87,7 @@ function Releases({ agent, onRetry }: { agent: AgentDataRights; onRetry: (() => 
             )}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => setChanging(agent)}>
+        <Button variant="outline" size="sm" onClick={onChange}>
           {t("Change releases", "Freigaben ändern")}
         </Button>
       </div>

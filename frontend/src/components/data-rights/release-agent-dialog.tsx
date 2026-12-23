@@ -327,10 +327,15 @@ function SystemBlock({
           <p>{nameSharedText(t)}</p>
           <p>
             {fill(
-              t(
-                "After the review {agent} answers from this system only through the own login of the person asking.",
-                "Nach der Prüfung antwortet {agent} aus diesem System nur noch über den eigenen Login der fragenden Person.",
-              ),
+              agent.reviewUntil !== null
+                ? t(
+                    "Once the review has ended, whoever asks {agent} gets from this system only what their own login shows.",
+                    "Ist die Prüfung beendet, bekommt aus diesem System jeder, der {agent} fragt, nur, was der eigene Login zeigt.",
+                  )
+                : t(
+                    "Whoever asks {agent} gets from this system only what their own login shows.",
+                    "Wer {agent} fragt, bekommt aus diesem System nur, was der eigene Login zeigt.",
+                  ),
               { agent: agent.name },
             )}
           </p>

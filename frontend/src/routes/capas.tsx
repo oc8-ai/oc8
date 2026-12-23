@@ -36,6 +36,7 @@ import {
 } from "@/components/mcp-connections";
 import { CapaSetupDialog } from "@/components/capa-setup-dialog";
 import { useCan } from "@/lib/governance-hooks";
+import { connectFailureText } from "@/lib/failure-text";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import {
   type DiscoveredCapa,
@@ -323,9 +324,7 @@ export function CapasPage() {
       );
     } catch (err) {
       toast.error(
-        err instanceof Error
-          ? err.message
-          : t("Installation failed.", "Installation fehlgeschlagen."),
+        connectFailureText(err, t, t("Installation failed.", "Installation fehlgeschlagen.")),
       );
     } finally {
       setPending(null);
@@ -343,7 +342,7 @@ export function CapasPage() {
       toast.success(t(`Enabled ${p.label || p.name}`, `${p.label || p.name} aktiviert`));
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : t("Activation failed.", "Aktivierung fehlgeschlagen."),
+        connectFailureText(err, t, t("Activation failed.", "Aktivierung fehlgeschlagen.")),
       );
     } finally {
       setPending(null);

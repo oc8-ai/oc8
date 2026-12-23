@@ -32,6 +32,7 @@ import {
 import { useLostOnDelete } from "@/lib/data-rights-api";
 import { useMay } from "@/lib/governance-hooks";
 import { useHttpTools } from "@/lib/http-tools";
+import { connectFailureText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -92,6 +93,7 @@ export function McpConnectionsPanel() {
 }
 
 function CreateConnectionDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
   // Department picker for the new connection, not a paginated list view.
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
   const departments = departmentsPage?.items ?? [];
@@ -117,7 +119,7 @@ function CreateConnectionDialog({ onClose }: { onClose: () => void }) {
       toast.success("MCP connection created", { description: name });
       onClose();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not create connection");
+      toast.error(connectFailureText(e, t, "Could not create connection"));
     }
   }
   return (

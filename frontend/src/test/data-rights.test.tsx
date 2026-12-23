@@ -33,6 +33,9 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
   };
 });
 
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
+
 import { AgentReleasesPanel } from "@/components/data-rights/agent-releases-panel";
 import { AgentReviewList } from "@/components/data-rights/agent-review-list";
 import { DepartmentAreasPanel } from "@/components/data-rights/department-areas-panel";
@@ -123,6 +126,8 @@ function show(ui: ReactElement) {
 }
 
 beforeEach(() => {
+  toast.success.mockReset();
+  toast.error.mockReset();
   window.localStorage.setItem("oc8-lang", "de");
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no catalog")));
   permissions = ["department:manage"];
@@ -244,7 +249,7 @@ describe("what a department sees without a login of its own", () => {
     open();
     const odoo = await system("Odoo");
     for (const one of odoo.getAllByRole("switch")) expect(one).toBeDisabled();
-    expect(odoo.getByText(/Entferne die Verbindungen von einem davon/)).toBeInTheDocument();
+    expect(odoo.getByText(/Ist eines davon ein eigener Server, entferne ihn/)).toBeInTheDocument();
     expect(screen.queryByText(/[Bb]enenne/)).toBeNull();
     expect((await system("Billing")).getByRole("switch")).toBeEnabled();
   });
@@ -502,7 +507,7 @@ describe("agents that wait for a decision", () => {
         .getAllByRole("link", { name: /Webhook/ })
         .map((one) => [one.textContent, one.getAttribute("href")]);
     const ways = [
-      ["Webhook des Agenten", "/agents/a-nora?tab=config"],
+      ["Webhook des Agenten", "/agents/a-nora?tab=config&trigger=w-1"],
       ["Webhook „Formular“ des Flows eingang", "/flows/f-1/edit"],
     ];
     expect(linked(row)).toEqual(ways);
@@ -709,6 +714,67 @@ describe("agents that wait for a decision", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["before anything was sent", true],
+    ["as the server says", false],
+  ])("still says so when the agent was the last one waiting, %s", async (_when, early) => {
+    answers[PATH] = [NORA];
+    const dialog = await openDialog();
+    chooseBilling(dialog);
+    const end = () => {
+      answers[AGENT] = { ...NORA, reviewUntil: null };
+      answers[PATH] = [];
+    };
+    if (early) end();
+    put.mockImplementation(() => {
+      end();
+      return Promise.reject(refused(409, "review_ended"));
+    });
+    fireEvent.click(submit(dialog));
+    await waitFor(() =>
+      expect(screen.queryByRole("listitem", { name: "Nora", hidden: true })).toBeNull(),
+    );
+    const open = screen.getByRole("dialog");
+    expect(within(open).getByRole("alert")).toHaveTextContent(
+      "Die Prüfung von Nora ist inzwischen beendet. Hier steht der jetzige Stand. Gespeichert wurde nichts.",
+    );
+    expect(post).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    // And from there it can still be saved.
+    put.mockReset().mockResolvedValue(undefined);
+    chooseBilling(open);
+    fireEvent.click(within(open).getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toast.success).toHaveBeenCalledWith("Freigaben für Nora gespeichert");
+  });
+
+  it.each(["Sperren", "Bewusst freigeben"])(
+    "confirms the decision about the last agent waiting: %s",
+    async (decision) => {
+      answers[PATH] = [NORA];
+      post.mockImplementation(() => {
+        answers[PATH] = [];
+        return Promise.resolve();
+      });
+      if (decision === "Sperren") {
+        show(<AgentReviewList />);
+        fireEvent.click(await screen.findByRole("button", { name: decision }));
+        const question = await screen.findByRole("alertdialog");
+        fireEvent.click(within(question).getByRole("button", { name: decision }));
+      } else {
+        const dialog = await openDialog();
+        chooseBilling(dialog);
+        fireEvent.click(submit(dialog));
+      }
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith(
+          decision === "Sperren" ? "Nora ist gesperrt" : "Freigaben für Nora gespeichert",
+        ),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
   it("saves nothing when the present state cannot be read", async () => {
     answers[PATH] = [NORA];
     const dialog = await openDialog();
@@ -774,8 +840,12 @@ describe("agents that wait for a decision", () => {
     const dialog = await openDialog();
     const odoo = block(dialog, "Odoo");
     expect(odoo.queryByRole("checkbox")).toBeNull();
-    expect(odoo.getByText(/Entferne die Verbindungen von einem davon/)).toBeVisible();
-    expect(odoo.getByText(/nur noch über den eigenen Login der fragenden Person/)).toBeVisible();
+    expect(odoo.getByText(/Ist eines davon ein eigener Server, entferne ihn/)).toBeVisible();
+    expect(
+      odoo.getByText(
+        /Ist die Prüfung beendet, bekommt aus diesem System jeder, der Nora fragt, nur, was der eigene Login zeigt/,
+      ),
+    ).toBeVisible();
   });
 });
 
@@ -820,6 +890,37 @@ describe("an agent's releases on its own page", () => {
       [`${AGENT}/odoo`, { ...NONE, seen: seen(over().systems[1].release, false) }],
     ]);
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dialog and its message when the agent reaches nothing any more", async () => {
+    answers[AGENT] = over();
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Freigaben ändern" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Zurücknehmen" }));
+    answers[AGENT] = { ...over(), systems: [] };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(screen.queryByText(heading)).toBeNull());
+    expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent(
+      "Jemand hat die Freigaben inzwischen geändert.",
+    );
+  });
+
+  it("says of a shared name only what holds without a review", async () => {
+    const found = over();
+    found.systems[1].nameShared = true;
+    answers[AGENT] = found;
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Freigaben ändern" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "Wer Nora fragt, bekommt aus diesem System nur, was der eigene Login zeigt.",
+    );
+    expect(dialog).not.toHaveTextContent("Prüfung");
+    // The simple way first, the other one with what it costs.
+    expect(dialog).toHaveTextContent(
+      /Ist eines davon ein eigener Server, entferne ihn und richte ihn unter einem anderen Namen neu ein\. Kommen beide aus Capas, .*Kein Agent kann diese Capa dann noch nutzen.*geht verloren.*nicht wieder einschalten/,
+    );
   });
 
   it("speaks of no decision about a webhook when none is open", async () => {
