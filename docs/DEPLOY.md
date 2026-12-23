@@ -1226,12 +1226,13 @@ connections themselves.
       working, so install it again first. Check its settings, too: they alone
       say then which models are open. The switch and the areas stay stored and
       hold again after the next upgrade.
-    - 0.84.0 cannot read what 0.85.0 stored about a capa that was installed or
-      updated under it. In an organisation that clicked **Update** on Odoo,
-      agents go on using Odoo, but Odoo is missing where systems are connected,
-      and its setup cannot be saved. Other capas installed or updated under
-      0.85.0 have the same limits, and their triggers (new mail, for example)
-      do not start until you upgrade again.
+    - 0.84.0 cannot read what 0.85.0 stored about the Odoo capa 1.14.0. In an
+      organisation that clicked **Update** on Odoo, agents go on using Odoo,
+      but Odoo is missing where systems are connected, and its setup cannot be
+      saved until you upgrade again. All other capas stay readable, also those
+      installed or updated under 0.85.0. A capa of your own is affected only if
+      it uses one of the new attributes (`option_labels`, `levels`, `entries`,
+      `preselect`, `names_account`, `credential_launch_values`).
 
   The Helm chart goes to 0.34.0 (values unchanged), `appVersion` 0.85.0.
 - **Upgrading to 0.84.0:** oc8's own Odoo bridge. **No migration.** The

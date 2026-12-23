@@ -9,7 +9,16 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from oc8.authz.pdp import UsageLimit
 from oc8.credentials.access_list import MAX_ENTRY_LENGTH, parse_access_list
@@ -774,6 +783,18 @@ class LinkedDeletes(BaseModel):
     link_only: dict[str, list[str]] = {}
 
 
+def _omit_defaults(model: BaseModel, dumped: dict[str, Any], names: tuple[str, ...]) -> None:
+    """Take the attributes `names` out of `dumped` where `model` has their
+    default. A manifest is stored and hashed as it dumps, and models here
+    refuse unknown keys: a release that does not know an attribute could read
+    no stored manifest at all once every dump carried it. For attributes added
+    after 0.84.0, whose stored manifests had to stay as they were."""
+    fields = type(model).model_fields
+    for name in names:
+        if getattr(model, name) == fields[name].get_default(call_default_factory=True):
+            dumped.pop(name, None)
+
+
 class ToolPackConnection(BaseModel):
     """An MCP server a tool pack describes. It is materialised DISCONNECTED --
     a manifest may describe a server, but only an operator may declare it
@@ -836,6 +857,12 @@ class ToolPackConnection(BaseModel):
     #: label, and a label needing one falls back rather than printing the raw
     #: vendor identifier at a user.
     model_labels: dict[str, str] = {}
+
+    @model_serializer(mode="wrap")
+    def _dump_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        _omit_defaults(self, out, ("credential_launch_values",))
+        return out
 
     @property
     def conversation_tools(self) -> dict[str, ConversationToolSpec]:
@@ -1173,6 +1200,14 @@ class SetupFieldSpec(BaseModel):
     # listed values. A hidden field counts as not required, is not handed to a
     # validator and is not guarded; a value stored for it is kept.
     shown_when: ShownWhen | None = None
+
+    @model_serializer(mode="wrap")
+    def _dump_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        _omit_defaults(
+            self, out, ("option_labels", "levels", "entries", "preselect", "names_account")
+        )
+        return out
 
     @model_validator(mode="after")
     def _credential_kind_needs_a_type(self) -> SetupFieldSpec:

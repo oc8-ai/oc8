@@ -350,7 +350,13 @@ def translate_field(field: SetupFieldSpec, i18n: CredentialTypeI18n) -> dict[str
     """The field as a form reads it. A level and an entry carry their own
     `label_translations`/`help_translations`; `option_labels_translations` is
     keyed by option, then by locale."""
-    out = field.model_dump(mode="json")
+    # The dump leaves some attributes out at their default (what is stored about
+    # a capa must not change); a form gets them all.
+    out = {
+        name: info.get_default(call_default_factory=True)
+        for name, info in SetupFieldSpec.model_fields.items()
+        if not info.is_required()
+    } | field.model_dump(mode="json")
     _add_translations(out, ("label", "help", "placeholder"), i18n)
     for choice in (*out["levels"], *out["entries"]):
         _add_translations(choice, ("label", "help"), i18n)
