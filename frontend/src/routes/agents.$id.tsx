@@ -40,6 +40,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { LineChart, Line, XAxis, CartesianGrid } from "recharts";
 import {
+  mayActOn,
+  useClarifications,
+  useStanding,
   useActivity,
   useAgentKpis,
   useAgentMemory,
@@ -153,6 +156,7 @@ import { RunComponents } from "@/components/run-record-card";
 import { RunFailureReason, RunModelSteps } from "@/components/run-reasoning";
 import { EffortField } from "@/components/effort-field";
 import { AgentToolAccessPanel } from "@/components/connections/agent-tool-access";
+import { AccessRefusedNotice } from "@/components/connections/access-refused-notice";
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
@@ -3337,8 +3341,36 @@ function RunTranscript({ run, pending }: { run: RunDTO | undefined; pending: boo
         )}
       </div>
       <RunStartPhase phase={run.phase} state={run.state} />
-      {run.contentHidden ? <ContentWithheld /> : <RunTranscriptContent run={run} />}
+      {run.contentHidden ? (
+        <>
+          <ContentWithheld />
+          {run.state === "waiting_for_input" && <QuestionInMyWork runId={run.id} />}
+        </>
+      ) : (
+        <RunTranscriptContent run={run} />
+      )}
     </div>
+  );
+}
+
+/** A run whose content is withheld asks something this reader answers in My
+ *  work: said only while My work offers it to them, by the list and the rule My
+ *  work itself uses. */
+function QuestionInMyWork({ runId }: { runId: string }) {
+  const t = useT();
+  const { data: open = [] } = useClarifications();
+  const { seats, decidesEverywhere } = useStanding();
+  const theirs = open.some(
+    (c) => c.runId === runId && mayActOn(seats, decidesEverywhere, c.departmentId),
+  );
+  if (!theirs) return null;
+  return (
+    <p className="text-sm">
+      {t(
+        "A question is open. You answer it in My work.",
+        "Eine Frage ist offen. Du beantwortest sie in „Meine Arbeit“.",
+      )}
+    </p>
   );
 }
 
@@ -3354,6 +3386,7 @@ function RunTranscriptContent({ run }: { run: RunDTO }) {
         agentId={run.agentId}
         yours={run.loginIsYours}
       />
+      <AccessRefusedNotice run={run} />
       <ToolNotices value={run.toolNotices} />
       <ToolDeniedNotice value={run.toolDenied} />
       <RunModelSteps

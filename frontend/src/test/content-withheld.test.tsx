@@ -246,6 +246,129 @@ describe("a chat whose newest answer is withheld", () => {
   });
 });
 
+describe("a refusal without a login to connect", () => {
+  const YOURS = "Dafür fehlt dir der Zugriff.";
+  const THE_RUNS = "Dafür fehlt diesem Lauf der Zugriff.";
+  const odoo = { integration: "odoo", provider: null, label: "Odoo", reason: "own_login_needed" };
+  const refused = (over: Record<string, unknown> = {}) =>
+    hiddenRun({ contentHidden: false, accessRefused: true, loginIsYours: true, ...over });
+
+  function inTheChat(over: Record<string, unknown> = {}) {
+    show(
+      <AssistantTurn
+        sessionId="s"
+        turn={{
+          kind: "assistant",
+          key: "k",
+          replyToId: "u1",
+          variants: [message({ contentHidden: false })],
+          liveRunId: null,
+        }}
+        run={refused(over) as unknown as RunActivityDTO}
+      />,
+    );
+  }
+  async function onTheRunPage(over: Record<string, unknown> = {}) {
+    answers = { "/runs/r1": refused(over), "/activity?limit=50&agentId=a": [] };
+    show(<LiveLog agentId="a" runId="r1" onOpenVersions={vi.fn()} />);
+    await screen.findByText(/Noch keine Tool-Aufrufe/);
+  }
+
+  it("tells the person whose rights were asked, in the chat and on the run", async () => {
+    inTheChat();
+    expect(screen.getByText(YOURS)).toBeInTheDocument();
+    // Not that no answer came: this is why.
+    expect(screen.queryByText(NO_ANSWER)).toBeNull();
+    await onTheRunPage();
+    expect(screen.getAllByText(YOURS)).toHaveLength(2);
+    expect(screen.queryByRole("link", { name: /verbinden/i })).toBeNull();
+  });
+
+  it("tells anybody else that the run has none", async () => {
+    inTheChat({ loginIsYours: false });
+    expect(screen.getByText(THE_RUNS)).toBeInTheDocument();
+    await onTheRunPage({ loginIsYours: false });
+    expect(screen.getAllByText(THE_RUNS)).toHaveLength(2);
+    expect(screen.queryByText(YOURS)).toBeNull();
+  });
+
+  it("does not repeat what the line with the login says", async () => {
+    inTheChat({ connectionRequired: odoo });
+    await onTheRunPage({ connectionRequired: odoo });
+    expect(screen.getAllByText(/Verbinde deinen eigenen Login für Odoo/)).toHaveLength(2);
+    expect(screen.queryByText(YOURS)).toBeNull();
+  });
+
+  it("stays beside a connection that is missing for another reason", () => {
+    inTheChat({ connectionRequired: { ...odoo, reason: "needs_reauth" } });
+    expect(screen.getByText(/ist abgelaufen/)).toBeInTheDocument();
+    expect(screen.getByText(YOURS)).toBeInTheDocument();
+  });
+
+  it("speaks English too", () => {
+    window.localStorage.setItem("oc8-lang", "en");
+    inTheChat();
+    expect(screen.getByText("You don't have access to this.")).toBeInTheDocument();
+    inTheChat({ loginIsYours: false });
+    expect(screen.getByText("This run has no access to this.")).toBeInTheDocument();
+  });
+});
+
+describe("a withheld run that waits for an answer", () => {
+  const OPEN = "Eine Frage ist offen. Du beantwortest sie in „Meine Arbeit“.";
+  const question = {
+    id: "c1",
+    runId: "r1",
+    agentId: "a",
+    departmentId: "d1",
+    question: "Welche Rechnung?",
+    status: "open",
+    createdAt: "2026-12-20T09:00:00Z",
+  };
+  const seat = (seatRole: string) => ({
+    memberId: "me",
+    seats: [{ departmentId: "d1", departmentName: "Vertrieb", seatRole }],
+  });
+  async function open(over: Record<string, unknown>, run: Record<string, unknown> = {}) {
+    answers = {
+      "/runs/r1": hiddenRun({ state: "waiting_for_input", mayAnswer: true, ...run }),
+      "/activity?limit=50&agentId=a": [],
+      "/clarifications?status=open": [question],
+      "/me": seat("dept_approver"),
+      ...over,
+    };
+    show(<LiveLog agentId="a" runId="r1" onOpenVersions={vi.fn()} />);
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+  }
+
+  it("points to My work, without the question", async () => {
+    await open({});
+    expect(await screen.findByText(OPEN)).toBeInTheDocument();
+    expect(screen.queryByText(/Welche Rechnung/)).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it.each([
+    ["My work does not list it", { "/clarifications?status=open": [] }],
+    [
+      "My work lists another run's question",
+      { "/clarifications?status=open": [{ ...question, runId: "r2" }] },
+    ],
+    ["My work shows it to read only", { "/me": seat("dept_viewer") }],
+  ])("does not when %s", async (_why, over) => {
+    await open(over);
+    await waitFor(() => expect(getMock).toHaveBeenCalledWith("/clarifications?status=open"));
+    await waitFor(() => expect(getMock).toHaveBeenCalledWith("/me"));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.queryByText(OPEN)).toBeNull();
+  });
+
+  it("asks nothing of My work once the run goes on", async () => {
+    await open({}, { state: "running" });
+    expect(getMock).not.toHaveBeenCalledWith("/clarifications?status=open");
+  });
+});
+
 describe("a withheld run in the lists", () => {
   it("keeps its steps and time in a timeline, and opens nothing", () => {
     show(<RunStepTimeline run={hiddenRun() as never} defaultOpen />);

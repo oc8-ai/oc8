@@ -556,6 +556,14 @@ function ConversationBody(props: ConversationProps) {
     stopTarget,
     conv.session?.activeRuns?.find((r) => r.runId === stopTarget)?.stopRequestedAt,
   );
+  // The run of a question she may not answer has its own stop: another, newer
+  // answer of the chat may run beside it.
+  const questionRunId = notTheirs?.runId ?? null;
+  const { data: questionSteering } = useRunSteering(questionRunId);
+  const questionStopping = useStopping(
+    questionRunId,
+    conv.session?.activeRuns?.find((r) => r.runId === questionRunId)?.stopRequestedAt,
+  );
   const sendReplyInput = useSendRunInput(replyRunId);
   // Ruling R10: while a question is open the composer answers it, even when
   // another answer of the chat runs -- no steering, no queueing then.
@@ -1113,6 +1121,7 @@ function ConversationBody(props: ConversationProps) {
         const answer = await stopRun.mutateAsync(force ? { runId, force } : runId);
         if (!answer || answer.stopping !== false) onItsWay = true;
         if (runId === stopTarget && answer) targetAnswer = answer;
+        if (runId === questionRunId) questionStopping.stopped(runId, answer);
       } catch (error) {
         // 409: it had already finished, which is what Stop wanted.
         if (error instanceof ApiError && error.status === 409) continue;
@@ -1133,7 +1142,10 @@ function ConversationBody(props: ConversationProps) {
   async function stopQuestion(runId: string) {
     setSendError(null);
     try {
-      stopping.stopped(runId, await stopRun.mutateAsync(runId));
+      const answer = await stopRun.mutateAsync(runId);
+      questionStopping.stopped(runId, answer);
+      // The composer's notice follows the newest run only.
+      if (runId === stopTarget) stopping.stopped(runId, answer);
     } catch (error) {
       // 409: answered or ended meanwhile, which the refetch below shows.
       if (!(error instanceof ApiError && error.status === 409)) {
@@ -1362,7 +1374,7 @@ function ConversationBody(props: ConversationProps) {
   const questionAbove = notTheirs ? (
     <ColleaguesQuestion
       question={notTheirs}
-      mayStop={!!replySteering?.mayStop && !stopping.stopping}
+      mayStop={!!questionSteering?.mayStop && !questionStopping.stopping}
       stopping={stopRun.isPending}
       onStop={() => void stopQuestion(notTheirs.runId)}
     />

@@ -516,6 +516,8 @@ export interface RunDTO {
   // A tool call the department frame (or the agent's own guardrails)
   // withholds: the run detail and the chat say which and where it is allowed.
   toolDenied?: ToolDeniedInfo | null;
+  // Data rights blocked a tool call, and there is no login to connect for it.
+  accessRefused?: boolean;
   // The reader may not see what the run read: its content is left out, its
   // state, times and token counts are not.
   contentHidden?: boolean;

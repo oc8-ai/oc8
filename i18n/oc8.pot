@@ -434,6 +434,9 @@ msgstr ""
 msgid "A published flow keeps its id. To use another, save it as a new flow."
 msgstr ""
 
+msgid "A question is open. You answer it in My work."
+msgstr ""
+
 msgid "A repeat goes back on an outcome the stage ends with, never on skipped."
 msgstr ""
 
@@ -6572,6 +6575,9 @@ msgstr ""
 msgid "Open previews pick this up within a minute."
 msgstr ""
 
+msgid "Open question"
+msgstr ""
+
 msgid "Open record"
 msgstr ""
 
@@ -7242,9 +7248,6 @@ msgid "Query string"
 msgstr ""
 
 msgid "Question"
-msgstr ""
-
-msgid "Question to somebody else"
 msgstr ""
 
 msgid "Questions"
@@ -10220,6 +10223,9 @@ msgstr ""
 msgid "This run failed."
 msgstr ""
 
+msgid "This run has no access to this."
+msgstr ""
+
 msgid "This run has no acting person, so the agent cannot pick an account. Give the agent a fixed access."
 msgstr ""
 
@@ -11504,10 +11510,10 @@ msgstr ""
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr ""
 
-msgid "You can't answer this question here. The questions you may answer are in My work."
+msgid "You can't answer this question here."
 msgstr ""
 
-msgid "You can't answer this question: somebody else wrote the message it is about."
+msgid "You can't answer this question here. The questions you may answer are in My work."
 msgstr ""
 
 msgid "You can't pin that"
@@ -11526,6 +11532,9 @@ msgid "You don't have access to chat with Oscar."
 msgstr ""
 
 msgid "You don't have access to these settings."
+msgstr ""
+
+msgid "You don't have access to this."
 msgstr ""
 
 msgid "You don't have permission to view this content."

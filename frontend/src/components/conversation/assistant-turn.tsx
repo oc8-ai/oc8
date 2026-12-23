@@ -16,6 +16,7 @@ import {
 import { useChatSlot } from "@/edition/composition";
 import { MessageActions, MessageParts } from "@/edition/slots";
 import { RunComponents } from "@/components/run-record-card";
+import { AccessRefusedNotice } from "@/components/connections/access-refused-notice";
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
@@ -204,6 +205,7 @@ export function AssistantTurn({
     isEmptyReply(message) &&
     !run?.connectionRequired &&
     !run?.toolDenied &&
+    !run?.accessRefused &&
     run?.state !== "interrupted";
 
   function copy() {
@@ -307,6 +309,7 @@ export function AssistantTurn({
         agentId={run?.agentId}
         yours={run?.loginIsYours}
       />
+      <AccessRefusedNotice run={run} />
       {/* A tool the run could not offer (an incomplete or ambiguous login). */}
       <ToolNotices value={run?.toolNotices} />
       {/* A tool call the guardrails withhold: say which, and where to allow it. */}

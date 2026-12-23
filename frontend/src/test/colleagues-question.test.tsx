@@ -9,7 +9,14 @@ const server = vi.hoisted(() => ({
   question: null as null | Record<string, unknown>,
   messages: [] as Record<string, unknown>[],
   posts: [] as Array<{ url: string; body: unknown }>,
+  steeringRead: [] as string[],
   stopFails: false,
+  /** The stop is only asked for: the run is still on its way to its end. */
+  stopLingers: false,
+  /** Another turn of the chat still answers, started after the one that asks. */
+  second: null as null | { mayStop: boolean },
+  /** Whether the server lets her stop the run that asks. */
+  mayStop: true,
 }));
 vi.mock("@/lib/api", async (orig) => {
   const actual = await orig<typeof import("@/lib/api")>();
@@ -29,9 +36,12 @@ vi.mock("@/lib/api", async (orig) => {
             lastMessageAt: null,
             modelOverrideId: null,
             kind: "chat",
-            activeRuns: server.question
-              ? [{ runId: "r1", replyToId: "u1", state: "waiting_for_input" }]
-              : [],
+            activeRuns: [
+              ...(server.question
+                ? [{ runId: "r1", replyToId: "u1", state: "waiting_for_input" }]
+                : []),
+              ...(server.second ? [{ runId: "r2", replyToId: "u9", state: "running" }] : []),
+            ],
             readOnly: false,
             pendingQuestion: server.question,
             taskId: null,
@@ -50,10 +60,28 @@ vi.mock("@/lib/api", async (orig) => {
             toolCalls: [],
             renderedComponents: [],
           };
+        if (url === "/chat/sessions/s/runs/r2")
+          return {
+            id: "r2",
+            agentId: "a",
+            state: "running",
+            steps: 1,
+            toolCalls: [],
+            renderedComponents: [],
+          };
+        const steered = /^\/runs\/(\w+)\/steering$/.exec(url);
+        if (steered) server.steeringRead.push(steered[1]);
+        if (url === "/runs/r2/steering")
+          return {
+            mayWrite: false,
+            mayStop: !!server.second?.mayStop,
+            acceptsInputs: false,
+            inputs: [],
+          };
         if (url === "/runs/r1/steering")
           return {
             mayWrite: !!server.question?.mayAnswer,
-            mayStop: !!server.question,
+            mayStop: !!server.question && server.mayStop,
             acceptsInputs: false,
             inputs: [],
           };
@@ -64,6 +92,7 @@ vi.mock("@/lib/api", async (orig) => {
         server.posts.push({ url, body });
         if (url === "/runs/r1/stop") {
           if (server.stopFails) return refuse(500);
+          if (server.stopLingers) return { state: "waiting_for_input", stopping: true };
           server.question = null;
           return { state: "interrupted", stopping: false };
         }
@@ -115,8 +144,7 @@ function turn(id: string, author: string, content: string) {
   };
 }
 
-const NOT_YOURS =
-  "Du kannst diese Frage nicht beantworten: Die Nachricht dazu hat jemand anderes geschrieben.";
+const NOT_YOURS = "Du kannst diese Frage hier nicht beantworten.";
 const IN_THE_INBOX =
   "Beantworten kann sie, wer Fragen für die Abteilung dieses Agenten beantwortet, in „Meine Arbeit“. Oder du stoppst sie und schreibst hier weiter.";
 const NOBODY = "Auch sonst kann sie niemand beantworten. Stoppe sie, um hier weiterzuschreiben.";
@@ -146,6 +174,10 @@ beforeEach(() => {
   window.localStorage.setItem("oc8-lang", "de");
   server.posts = [];
   server.stopFails = false;
+  server.stopLingers = false;
+  server.steeringRead = [];
+  server.second = null;
+  server.mayStop = true;
   server.messages = [turn("u1", "ben", "Buch das bitte.")];
   server.question = {
     clarificationId: "c1",
@@ -209,6 +241,61 @@ describe("a question a colleague's turn asks", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Frage stoppen" }));
     expect(await screen.findByText(/wurde nicht gestoppt/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Frage stoppen" })).toBeEnabled();
+  });
+
+  it("gives no reason, as the server names none", async () => {
+    show();
+    await screen.findByText(NOT_YOURS);
+    expect(screen.queryByText(/jemand anderes geschrieben/)).toBeNull();
+    expect(screen.queryByRole("region", { name: /jemand anderen/ })).toBeNull();
+  });
+
+  describe("while another answer runs too", () => {
+    beforeEach(() => {
+      server.messages.push(turn("u9", "me", "Und die Mahnung?"));
+    });
+
+    it("stops the question's run when that is the one she may stop", async () => {
+      server.second = { mayStop: false };
+      show();
+      fireEvent.click(await screen.findByRole("button", { name: "Frage stoppen" }));
+      await waitFor(() => expect(screen.queryByText(NOT_YOURS)).toBeNull());
+      expect(urls()).toEqual(["/runs/r1/stop"]);
+    });
+
+    it("offers no stop that only the other run would take", async () => {
+      server.second = { mayStop: true };
+      server.mayStop = false;
+      show();
+      await screen.findByText(NOT_YOURS);
+      await waitFor(() => expect(server.steeringRead).toContain("r1"));
+      await act(async () => void (await new Promise((done) => setTimeout(done, 20))));
+      expect(screen.queryByRole("button", { name: "Frage stoppen" })).toBeNull();
+    });
+
+    it("asks once: a stop on its way is not offered again", async () => {
+      server.second = { mayStop: true };
+      server.stopLingers = true;
+      show();
+      fireEvent.click(await screen.findByRole("button", { name: "Frage stoppen" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Frage stoppen" })).toBeNull(),
+      );
+      expect(screen.getByText(NOT_YOURS)).toBeInTheDocument();
+      expect(urls()).toEqual(["/runs/r1/stop"]);
+    });
+
+    it("counts the composer's own stop, which stops both", async () => {
+      server.second = { mayStop: true };
+      server.stopLingers = true;
+      show();
+      await screen.findByRole("button", { name: "Frage stoppen" });
+      fireEvent.click(screen.getByRole("button", { name: "Antwort stoppen" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Frage stoppen" })).toBeNull(),
+      );
+      expect(urls()).toContain("/runs/r1/stop");
+    });
   });
 
   it("leaves her own question hers to answer", async () => {

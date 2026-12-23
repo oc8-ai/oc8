@@ -1,6 +1,7 @@
-// What a colleague's turn asks in the member's chat (rulings R58, R63): the
-// server says she may not answer it, so this says who can, and offers the one
-// thing that is hers -- to stop it.
+// A question in the member's chat that the server says she may not answer
+// (rulings R58, R63), mostly one a colleague's turn asks. It names no reason, so
+// neither does this: it says who can, and offers the one thing that is hers --
+// to stop it.
 import { Square } from "lucide-react";
 
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
@@ -21,7 +22,7 @@ export function ColleaguesQuestion({
   const t = useT();
   return (
     <section
-      aria-label={t("Question to somebody else", "Frage an jemand anderen")}
+      aria-label={t("Open question", "Offene Frage")}
       className="mb-2 space-y-2 rounded-lg border border-border bg-card p-3 text-sm"
     >
       {question.contentHidden ? (
@@ -36,10 +37,7 @@ export function ColleaguesQuestion({
         <p className="font-medium">{question.text}</p>
       )}
       <p>
-        {t(
-          "You can't answer this question: somebody else wrote the message it is about.",
-          "Du kannst diese Frage nicht beantworten: Die Nachricht dazu hat jemand anderes geschrieben.",
-        )}
+        {t("You can't answer this question here.", "Du kannst diese Frage hier nicht beantworten.")}
       </p>
       <p className="text-xs text-muted-foreground">
         {question.answeredInInbox

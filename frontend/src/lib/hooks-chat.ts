@@ -275,6 +275,8 @@ export interface RunActivityDTO {
   toolNotices?: ToolNoticeInfo[];
   // See RunDTO.toolDenied (lib/hooks.ts).
   toolDenied?: ToolDeniedInfo | null;
+  // See RunDTO.accessRefused (lib/hooks.ts).
+  accessRefused?: boolean;
   // See RunDTO.contentHidden and RunDTO.loginIsYours (lib/hooks.ts).
   contentHidden?: boolean;
   loginIsYours?: boolean;
