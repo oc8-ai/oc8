@@ -43,9 +43,10 @@ from oc8.collab.flow_engine import (
     end_run_without_spec,
     record_outcome,
     repeats,
+    stages_still_to_run,
     words_withhold_account,
 )
-from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec, round_set
+from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.connections.access import lent_account
 
 logger = logging.getLogger(__name__)
@@ -167,9 +168,10 @@ async def rejection_ends_account(
 ) -> bool:
     """Whether `member_id` rejecting this card takes the account of the member
     who started the flow away from it: a rejection has a reason, and one that
-    sends the run back carries it into the next round (`flow_engine._go_back`).
-    Only where an agent of that round may use it: a trigger's flow has its
-    creator's account only when they agreed, and only for the trigger's agent."""
+    sends the run back takes it from the whole flow, work beside the round
+    included (`flow_engine._go_back`). Only where an agent with work ahead may
+    use it: a trigger's flow has its creator's account only when they agreed,
+    and only for the trigger's agent."""
     ref = _stage_of(approval)
     if ref is None:
         return False
@@ -187,7 +189,7 @@ async def rejection_ends_account(
     stage = next((s for s in spec.stages if s.id == stage_id), None) if spec else None
     if spec is None or stage is None or not repeats(stage, "rejected", run):
         return False
-    for agent_id in _agents_of(spec, round_set(spec, stage)):
+    for agent_id in _agents_of(spec, stages_still_to_run(run, spec, stage)):
         if await lent_account(db, _stage_run(run, agent_id)) is not None:
             return True
     return False

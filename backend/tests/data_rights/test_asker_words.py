@@ -24,6 +24,7 @@ from oc8.collab.flow_finished import flow_run_finished
 from oc8.collab.flow_spec import parse_flow_spec
 from oc8.collab.intake import route_to_team_lead
 from oc8.config import get_settings
+from oc8.connections.access import lent_account
 from oc8.connections.acting import resolve_acting_person
 from oc8.data_rights.asker import (
     ASKER_KEY,
@@ -563,11 +564,10 @@ async def _decide_card(
     status: str,
     by: uuid.UUID | None,
     reason: str | None,
+    stage: str = "finance",
 ) -> m.FlowRun:
     async with app_session(run.tenant_id) as db:
-        card = await db.get(
-            m.ApprovalRequest, uuid.UUID(stage_state(run, "finance")["approval_id"])
-        )
+        card = await db.get(m.ApprovalRequest, uuid.UUID(stage_state(run, stage)["approval_id"]))
         assert card is not None
         card.status, card.decided_by, card.reason = status, by, reason
         await db.flush()
@@ -955,6 +955,51 @@ async def test_a_flows_card_says_when_rejecting_it_ends_the_starters_part(
     assert await said(boss) is None  # it has ended already
 
 
+async def _by_a_trigger(
+    app_session: AppSessionFactory,
+    agent: m.Agent,
+    run: m.FlowRun,
+    *,
+    agreed: bool = True,
+    stamped: bool = True,
+) -> None:
+    """Make `run` one that an event trigger on `agent` started."""
+    assert run.started_by is not None
+    raw = await _trigger(app_session, agent, run.started_by, "event")
+    async with app_session(agent.tenant_id) as db:
+        trigger = await db.get_one(m.Trigger, uuid.UUID(raw))
+        trigger.acts_for_creator = agreed
+        trigger.access_fingerprint = "seen" if stamped else None
+        row = await db.get_one(m.FlowRun, run.id)
+        row.started_by_trigger_id = uuid.UUID(raw)
+        row.context = {
+            **row.context,
+            TRIGGER_ID_KEY: raw,
+            FLOW_ASKER_KEY: asker_stamp(AUTOMATIC)["asker"],
+        }
+
+
+async def _published(app_session: AppSessionFactory, agent: m.Agent) -> m.Agent:
+    """Another agent of `agent`'s department whose runs can start."""
+    other = await _make_agent(app_session, tenant_id=agent.tenant_id, name="Other", status="idle")
+    async with app_session(agent.tenant_id) as db:
+        (await db.get_one(m.Agent, other.id)).department_id = agent.department_id
+    return other
+
+
+async def _worked_by(
+    app_session: AppSessionFactory, run: m.FlowRun, agent: m.Agent, stage_ids: tuple[str, ...]
+) -> None:
+    """Have `agent` do the work of those stages."""
+    async with app_session(run.tenant_id) as db:
+        version = await db.get_one(m.FlowVersion, run.flow_version_id)
+        stages = copy.deepcopy(version.spec["stages"])
+        for stage in stages:
+            if stage["id"] in stage_ids:
+                stage[stage["kind"]]["agent_id"] = str(agent.id)
+        version.spec = {**version.spec, "stages": stages}
+
+
 @pytest.mark.parametrize(
     ("agreed", "stamped", "others", "said"),
     [
@@ -987,29 +1032,155 @@ async def test_a_triggered_flows_card_says_so_only_when_its_creator_lends_the_ac
     boss = await member(app_session, agent.tenant_id, "boss")
     worker = await _colleague(app_session, agent)
     assert run.started_by is not None
-    raw = await _trigger(app_session, agent, run.started_by, "event")
-    async with app_session(agent.tenant_id) as db:
-        trigger = await db.get_one(m.Trigger, uuid.UUID(raw))
-        trigger.acts_for_creator = agreed
-        trigger.access_fingerprint = "seen" if stamped else None
-        row = await db.get_one(m.FlowRun, run.id)
-        row.started_by_trigger_id = uuid.UUID(raw)
-        row.context = {
-            **row.context,
-            TRIGGER_ID_KEY: raw,
-            FLOW_ASKER_KEY: asker_stamp(AUTOMATIC)["asker"],
-        }
+    await _by_a_trigger(app_session, agent, run, agreed=agreed, stamped=stamped)
     run = await _to_the_card(app_session, run)
-    async with app_session(agent.tenant_id) as db:
-        version = await db.get_one(m.FlowVersion, run.flow_version_id)
-        stages = copy.deepcopy(version.spec["stages"])
-        for stage in stages:
-            if stage["id"] in others:
-                stage[stage["kind"]]["agent_id"] = str(worker.id)
-        version.spec = {**version.spec, "stages": stages}
+    await _worked_by(app_session, run, worker, others)
     async with app_session(agent.tenant_id) as db:
         card = await db.get_one(
             m.ApprovalRequest, uuid.UUID(stage_state(run, "finance")["approval_id"])
         )
         assert await comment_ends_account(db, card, boss) == said
         assert await comment_ends_account(db, card, run.started_by) is None
+
+
+async def _said(app_session: AppSessionFactory, run: m.FlowRun, who: uuid.UUID) -> str | None:
+    """What the card of `finance` tells `who`."""
+    async with app_session(run.tenant_id) as db:
+        card = await db.get_one(
+            m.ApprovalRequest, uuid.UUID(stage_state(run, "finance")["approval_id"])
+        )
+        return await comment_ends_account(db, card, who)
+
+
+async def _lent(app_session: AppSessionFactory, run: m.AgentRun) -> uuid.UUID | None:
+    """The member whose own account the run may really use."""
+    async with app_session(run.tenant_id) as db:
+        return await lent_account(db, await db.get_one(m.AgentRun, run.id))
+
+
+def _beside(agent: m.Agent) -> list[dict[str, Any]]:
+    """`finance` sends back to another approval; an agent works beside them."""
+    dept = agent.department_id
+    return [
+        _agent_stage("draft", agent.id),
+        _approval("read", dept, after="draft.completed"),
+        _approval("finance", dept, after="read.approved", repeat=_rule("read")),
+        _approval("gate", dept, after="draft.completed"),
+        _agent_stage("last", agent.id, after="gate.approved"),
+    ]
+
+
+def _beside_other_agents(agent: m.Agent) -> list[dict[str, Any]]:
+    """The same, with an agent in the round."""
+    draft, _read, finance, *rest = _beside(agent)
+    return [
+        draft,
+        _agent_stage("read", agent.id, after="draft.completed"),
+        {**finance, "after": "read.completed"},
+        *rest,
+    ]
+
+
+@pytest.mark.parametrize("reason", [WORDS, None], ids=["with-a-reason", "without"])
+@pytest.mark.parametrize("started", ["by-hand", "by-a-trigger"])
+async def test_a_flows_card_counts_the_work_beside_the_round(
+    app_session: AppSessionFactory, started: str, reason: str | None
+) -> None:
+    """The reason takes the account from the whole flow, not from the round."""
+    triggered = started == "by-a-trigger"
+    agent, run = await _started_flow(app_session, _beside_other_agents if triggered else _beside)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    if triggered:
+        await _by_a_trigger(app_session, agent, run)
+        worker = await _published(app_session, agent)
+        await _worked_by(app_session, run, worker, ("read",))
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    if triggered:
+        run = await _finish(app_session, run, "read", {"amount": 1})
+    else:
+        run = await _decide_card(app_session, run, "approved", boss, None, "read")
+    assert await _said(app_session, run, boss) == "reject"
+    run = await _decide_card(app_session, run, "rejected", boss, reason)
+    run = await _decide_card(app_session, run, "approved", boss, None, "gate")
+    last = await _stage_run(app_session, run, "last")
+    assert await _lent(app_session, last) == (None if reason else run.started_by)
+
+
+async def test_a_flows_card_counts_the_items_still_to_start_beside_the_round(
+    app_session: AppSessionFactory,
+) -> None:
+    """A batch starts its items one after the other."""
+
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        draft, read, finance, *_rest = _beside(agent)
+        check = _for_each("check", agent.id, "leads", "Rate {{item}}", after="draft.completed")
+        return [draft, read, finance, check]
+
+    agent, run = await _started_flow(app_session, build)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get_one(m.FlowRun, run.id)
+        row.context = {**row.context, "leads": '["Acme", "Globex"]'}
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _decide_card(app_session, run, "approved", boss, None, "read")
+    assert await _said(app_session, run, boss) == "reject"
+    (first,) = await _runs(app_session, agent.tenant_id, "batch")
+    assert await _lent(app_session, first) == run.started_by
+    run = await _decide_card(app_session, run, "rejected", boss, WORDS)
+    await _end(app_session, first, result={"price": 7})
+    await _idle()
+    (second,) = [r for r in await _runs(app_session, agent.tenant_id, "batch") if r.id != first.id]
+    assert await _lent(app_session, second) is None
+
+
+async def test_a_flows_card_says_nothing_once_the_work_beside_the_round_has_ended(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, run = await _started_flow(app_session, _beside)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _decide_card(app_session, run, "approved", boss, None, "read")
+    run = await _decide_card(app_session, run, "approved", boss, None, "gate")
+    assert await _said(app_session, run, boss) == "reject"
+    run = await _finish(app_session, run, "last", {"amount": 1})
+    assert await _said(app_session, run, boss) is None
+
+
+async def test_a_flows_card_says_nothing_of_a_stage_that_can_no_longer_run(
+    app_session: AppSessionFactory,
+) -> None:
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        stopped = {"id": "stopped", "after": "gate.rejected", "condition": "$.customer == 'Nobody'"}
+        payload = {"type": "won", "to_department_id": str(agent.department_id)}
+        return [*_beside(agent), {**stopped, "handoff": payload}]
+
+    agent, run = await _started_flow(app_session, build)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _decide_card(app_session, run, "approved", boss, None, "read")
+    run = await _decide_card(app_session, run, "rejected", boss, None, "gate")
+    assert stage_state(run, "last")["status"] == "skipped"
+    assert await _said(app_session, run, boss) is None
+
+
+async def test_a_flows_card_counts_an_ended_stage_another_card_may_still_repeat(
+    app_session: AppSessionFactory,
+) -> None:
+    def build(agent: m.Agent) -> list[dict[str, Any]]:
+        *stages, last = _beside(agent)
+        sign = _approval(
+            "sign", agent.department_id, after="last.completed", repeat=_rule("last", max=1)
+        )
+        return [*stages, last, sign]
+
+    agent, run = await _started_flow(app_session, build)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    run = await _decide_card(app_session, run, "approved", boss, None, "read")
+    run = await _decide_card(app_session, run, "approved", boss, None, "gate")
+    run = await _finish(app_session, run, "last", {"amount": 1})
+    assert await _said(app_session, run, boss) == "reject"
+    run = await _decide_card(app_session, run, "rejected", boss, None, "sign")
+    run = await _finish(app_session, run, "last", {"amount": 2})
+    # Its one repeat is used up.
+    assert await _said(app_session, run, boss) is None

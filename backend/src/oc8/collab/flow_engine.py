@@ -518,6 +518,20 @@ def repeats(stage: Stage, outcome: str, run: m.FlowRun) -> bool:
     return rule is not None and outcome == rule.when and rule_round(run, stage.id) - 1 < rule.max
 
 
+def stages_still_to_run(run: m.FlowRun, spec: FlowSpec, stage: Stage) -> frozenset[str]:
+    """The stages that may have work to do once `stage` sends the run back: its
+    round, every other stage that has not ended (one that can no longer be
+    reached is `skipped` by then), and the round one of those may repeat."""
+    ahead = set(round_set(spec, stage))
+    for other in spec.stages:
+        if other.id in ahead or _status(run, other.id) in SETTLED:
+            continue
+        ahead.add(other.id)
+        if other.repeat is not None and repeats(other, other.repeat.when, run):
+            ahead |= round_set(spec, other)
+    return frozenset(ahead)
+
+
 async def _go_back(
     db: AsyncSession,
     run: m.FlowRun,
