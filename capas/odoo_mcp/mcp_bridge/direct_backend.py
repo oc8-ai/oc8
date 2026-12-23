@@ -22,7 +22,9 @@ When a write failed, the name of the error decides whether that is certain:
   put into JSON, which `/jsonrpc` does only after the change is stored.
 
 What a database driver says is never passed on: it names servers and users. A
-read that failed because the database is gone is an outage and no refusal.
+read that failed because the database is gone is an outage and no refusal. Of
+Python's own exceptions, only those about wrong values are quoted; another one
+can name a server Odoo talks to.
 """
 
 from __future__ import annotations
@@ -131,10 +133,15 @@ _DATABASE_REFUSED = (
     "Odoo's database did not accept the request, and nothing was changed. A number may be too "
     "large, the request may take too long, or somebody changed the same records at that moment."
 )
+_FAILED_INSIDE = (
+    "Something failed inside Odoo, and nothing was changed. Odoo's own log says what it was."
+)
 _KEY_NEEDED = "This Odoo does not take a password here. Enter an API key in the Odoo login in oc8."
 
 #: Raised by the method itself, or by Odoo about it.
 _FROM_THE_METHOD = ("odoo.exceptions.", "builtins.")
+#: Python's exceptions that are about what was asked for.
+_ABOUT_THE_REQUEST = frozenset({"ValueError", "TypeError", "KeyError"})
 #: Odoo's database driver, the first part of an error's name.
 _DRIVERS = frozenset({"psycopg2", "psycopg"})
 _OTHER_DRIVERS = frozenset(
@@ -501,7 +508,11 @@ class DirectBackend(BaseBackend[_Login]):
             return OdooLoginRefused(LOGIN_REFUSED)
         if write and _ANSWER_NOT_SENDABLE.search(raised.message):
             return WriteOutcomeUnknown()
-        message = readable(raised.message, self._config, login.uid if login is not None else None)
+        if source == "builtins" and kind not in _ABOUT_THE_REQUEST:
+            message = _FAILED_INSIDE
+        else:
+            uid = login.uid if login is not None else None
+            message = readable(raised.message, self._config, uid)
         if kind == "AccessError" or status == 403:
             return OdooAccessDenied(message)
         # Compared before anything is hidden: a database called "sale" would

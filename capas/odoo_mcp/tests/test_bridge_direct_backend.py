@@ -996,6 +996,59 @@ async def test_no_words_of_the_database_are_passed_on(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "builtins.ConnectionRefusedError",
+        "builtins.TimeoutError",
+        "builtins.OSError",
+        "builtins.Exception",
+        "builtins.UnicodeDecodeError",
+    ],
+)
+async def test_words_of_a_failure_inside_odoo_are_not_passed_on(
+    odoo: DirectOdoo, backend: Any, name: str
+) -> None:
+    """Such as a mail server's address. What it means for a write stays."""
+
+    def run(call: Call) -> Any:
+        raise Raised(name, DATABASE_WORDS, 500)
+
+    odoo.run = run
+    for call in (_read(backend), _write(backend)):
+        with pytest.raises(OdooError) as caught:
+            await call
+        assert type(caught.value) is OdooRefused
+        assert str(caught.value).startswith("Odoo error: Something failed inside Odoo")
+        _without_database_words(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["ValueError", "TypeError", "KeyError"])
+async def test_words_about_the_request_are_passed_on(
+    odoo: DirectOdoo, backend: Any, name: str
+) -> None:
+    def run(call: Call) -> Any:
+        raise Raised(f"builtins.{name}", "Invalid field 'nme'")
+
+    odoo.run = run
+    with pytest.raises(OdooRefused, match=r"^Odoo error: Invalid field 'nme'$"):
+        await _read(backend)
+
+
+@pytest.mark.asyncio
+async def test_a_missing_method_is_recognised_in_an_attribute_error(
+    odoo: DirectOdoo, backend: Any
+) -> None:
+    def run(call: Call) -> Any:
+        raise Raised("builtins.AttributeError", "'res.partner' object has no attribute 'read'")
+
+    odoo.run = run
+    with pytest.raises(OdooMethodMissing):
+        await _read(backend)
+
+
+@pytest.mark.asyncio
 async def test_values_are_put_into_json_once(
     odoo: DirectOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
