@@ -18,7 +18,7 @@ from typing import NamedTuple
 from mcp_bridge.backend import Backend
 from mcp_bridge.errors import OdooLoginRefused, OdooRefused
 from mcp_bridge.fields import Definitions, OpenFields, definitions, related_path
-from mcp_bridge.owned import ONLY_POINTS, OWNED, OWNER_NAMES, looks_owned
+from mcp_bridge.owned import ONLY_POINTS, OWNED, OWNER_NAMES, holds_only_own_rows, looks_owned
 from mcp_bridge.tasks import together
 
 IR_MODEL = "ir.model"
@@ -115,11 +115,14 @@ async def _open_definitions(backend: Backend, model: str) -> Definitions | None:
 def _is_others(step: _Step, known: Mapping[str, Definitions | None]) -> bool:
     """Whether the path has come to a row of an owned model, such as a file,
     whose owner nobody looks at. For the row that says whose the first one is,
-    `owners` does."""
+    `owners` does, and the activities of a record can only be its own."""
     here, before = known[step.at], known.get(step.before)
     if not step.link or here is None or before is None or step.at in ONLY_POINTS:
         return False
-    if step.at not in OWNED and not looks_owned(here) and not _takes_owner_over(here):
+    owned = OWNED.get(step.at) or looks_owned(here)
+    if owned is None and not _takes_owner_over(here):
+        return False
+    if owned and holds_only_own_rows(step.before, before[step.link], owned):
         return False
     own = OWNED.get(step.before) or looks_owned(before)
     return own is None or (own.link, own.behind) != (step.link, step.at)

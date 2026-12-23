@@ -322,6 +322,9 @@ class FakeOdoo:
     async def models(self) -> list[dict[str, Any]]:
         return self.listed
 
+    def models_note(self) -> str | None:
+        return None
+
     async def user_id(self) -> int:
         return 7
 

@@ -25,6 +25,8 @@ class Backend(Protocol):
     `check_sendable` raises for values `call` would refuse to send, so a
     series of writes can be checked beforehand.
 
+    `models_note` is what the person should know about how `models` were chosen.
+
     `guards_related` says that nothing behind the backend limits the models,
     so a field that shows data of another model has to be closed with it.
     """
@@ -47,6 +49,8 @@ class Backend(Protocol):
     async def operations(self, model: str) -> dict[Operation, bool]: ...
 
     async def models(self) -> list[dict[str, Any]]: ...
+
+    def models_note(self) -> str | None: ...
 
     async def user_id(self) -> int: ...
 

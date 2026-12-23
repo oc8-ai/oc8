@@ -103,6 +103,9 @@ class Open:
     def models(self) -> list[str]:
         return ["res.country", PARTNER]
 
+    def note(self) -> str | None:
+        return None
+
     def reason(self, model: str) -> str:
         return f"'{model}' is closed"
 
@@ -259,6 +262,9 @@ class Source:
 
     def models(self) -> list[str]:
         return [row["model"] for row in self.listed]
+
+    def note(self) -> str | None:
+        return None
 
     def reason(self, model: str) -> str:
         if self.level(model):

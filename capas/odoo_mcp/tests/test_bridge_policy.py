@@ -299,13 +299,14 @@ def test_the_list_is_not_shown() -> None:
 LEAD, PARTNER, STAGE, ORDER = "crm.lead", "res.partner", "crm.stage", "sale.order"
 ATTACHMENT, MESSAGE, ACTIVITY = "ir.attachment", "mail.message", "mail.activity"
 VARIANT, TEMPLATE, MODELS = "product.product", "product.template", "ir.model"
-LOG = "x.log"
+LOG, EVENT, TEAM = "x.log", "calendar.event", "crm.team"
 SECRET = "TOPSECRET"
 #: Leads and what belongs to them are open, partners and orders are not.
 CHOSEN = {
     "area_crm": "delete",
     "area_files": "delete",
     "area_activities": "delete",
+    "area_calendar": "delete",
     VARIANT: "delete",
     LOG: "read",
 }
@@ -357,6 +358,7 @@ CLOSED_FIELDS = {
     # Not what Odoo shows for a link to them: another name, and several.
     "order_called": taken("char", "order_id.name"),
     "order_labels": taken("char", "order_ids.display_name"),
+    "shared_summary": taken("char", "shared_ids.summary"),
 }
 FIELDS: dict[str, dict[str, Any]] = {
     LEAD: {
@@ -369,6 +371,12 @@ FIELDS: dict[str, dict[str, Any]] = {
         "file_id": f("many2one", ATTACHMENT),
         "order_id": f("many2one", ORDER),
         "log_id": f("many2one", LOG),
+        "activity_ids": f("one2many", ACTIVITY, relation_field="res_id"),
+        "shared_ids": f("many2many", ACTIVITY),
+        "event_ids": f("one2many", EVENT, relation_field="opportunity_id"),
+        "about": f("reference"),
+        "team_id": f("many2one", TEAM),
+        "props": f("properties", definition_record="team_id", definition_record_field="props_def"),
         "stage_code": taken("char", "stage_id.code"),
         "stage_name": taken("char", "stage_id.name"),
         "partner_label": taken("char", "partner_id.display_name"),
@@ -389,6 +397,16 @@ FIELDS: dict[str, dict[str, Any]] = {
         "stage_id": f("many2one", STAGE),
     },
     ORDER: dict(COMMON),
+    TEAM: {**COMMON, "props_def": f("properties_definition")},
+    EVENT: {
+        **COMMON,
+        "res_model_id": f("many2one", MODELS),
+        "res_model": taken("char", "res_model_id.model", store=True, readonly=True),
+        "res_id": f("many2one_reference"),
+        "opportunity_id": f("many2one", LEAD),
+        "part_ids": f("one2many", EVENT, relation_field="recurrence_id"),
+        "recurrence_id": f("many2one", EVENT),
+    },
     "res.users": {
         **COMMON,
         "login": f("char"),
@@ -443,6 +461,11 @@ FIELDS: dict[str, dict[str, Any]] = {
     },
 }
 OPEN_ROW, CLOSED_ROW, FREE_ROW = 1, 2, 3
+PROPERTIES = [
+    {"name": "partner", "string": "Partner", "type": "many2one", "comodel": PARTNER},
+    {"name": "partners", "string": "Partners", "type": "many2many", "comodel": PARTNER},
+    {"name": "stage", "string": "Stage", "type": "many2one", "comodel": STAGE},
+]
 MODEL_IDS = {name: i for i, name in enumerate(FIELDS, 40)}
 
 
@@ -470,6 +493,14 @@ class Tables:
             "stage_id": [5, "New"],
             "order_ids": [6],
             "message_ids": [1],
+            "about": f"{PARTNER},4",
+            "team_id": [7, "Sales"],
+            "props": [
+                PROPERTIES[0] | {"value": [4, SECRET]},
+                PROPERTIES[1] | {"value": [[4, SECRET]]},
+                PROPERTIES[2] | {"value": [5, "New"]},
+            ],
+            "props.partner": [4, SECRET],
             **dict.fromkeys(CLOSED_FIELDS, SECRET),
         }
         me = {"name": "Me", "login": "me", "tz": "UTC", "email": SECRET}
@@ -482,6 +513,11 @@ class Tables:
             PARTNER: {4: {"id": 4, "name": "Jane", "vat": SECRET}},
             ORDER: {6: {"id": 6, "display_name": SECRET, "name": SECRET}},
             "res.users": {UID: {"id": UID, "display_name": "Me", **me}},
+            TEAM: {7: {"id": 7, "name": "Sales", "props_def": PROPERTIES}},
+            EVENT: {
+                i: {"id": i, "name": f"event {i}", "res_model": owner, "res_id": 4 if owner else 0}
+                for i, owner in ((OPEN_ROW, LEAD), (CLOSED_ROW, PARTNER), (FREE_ROW, False))
+            },
             "res.company": {1: {"id": 1, "name": "Mine"}},
             VARIANT: {8: {"id": 8, "name": "Desk", "list_price": SECRET}},
             TEMPLATE: {9: {"id": 9, "name": SECRET}},
@@ -518,6 +554,7 @@ class Tables:
     ) -> Any:
         found = [self.rows[model][i] for i in self._found(model, domain)]
         keys = [tuple(row.get(name, False) for name in groupby) for row in found]
+        keys = [tuple(tuple(v) if isinstance(v, list) else v for v in key) for key in keys]
         return [
             {**dict(zip(groupby, key, strict=True)), "__count": keys.count(key)}
             for key in dict.fromkeys(keys)
@@ -835,7 +872,7 @@ async def test_the_same_fields_open_with_their_model(odoo: Odoo) -> None:
         listed = await _result(bridge, "get_fields", model=LEAD)
         # Still not: what cannot be followed, and a file, which can be anyone's.
         closed = {"lost_link", "lost_field", "file_text", "log_text"}
-        closed |= {"order_called", "order_labels"}
+        closed |= {"order_called", "order_labels", "shared_summary"}
         assert {row["name"] for row in listed["fields"]} == FIELDS[LEAD].keys() - closed
         query = [["partner_vat", "=", "x"], ["partner_id.vat", "=", "x"]]
         await _result(bridge, "search_records", model=LEAD, domain=query)
@@ -963,6 +1000,262 @@ async def test_no_command_changes_a_closed_model(
     assert odoo.changes == []
 
 
+# ---- events, which only point at a record -------------------------------------
+
+LEAD_ID, PARTNER_ID = MODEL_IDS[LEAD], MODEL_IDS[PARTNER]
+TO_PARTNER: list[dict[str, Any]] = [
+    {"res_model": PARTNER, "res_id": 4},
+    {"res_model_id": PARTNER_ID, "res_id": 4},
+    {"res_model_id": PARTNER_ID},
+    {"res_model": PARTNER},
+]
+
+
+@pytest.mark.asyncio
+async def test_events_are_records_of_their_own(odoo: Odoo, bridge: Any) -> None:
+    """Whatever they point at, they are shown and can be changed."""
+    found = await _result(bridge, "search_records", model=EVENT, fields=["name", "res_model"])
+    assert [row["id"] for row in found["records"]] == [OPEN_ROW, CLOSED_ROW, FREE_ROW]
+    event = {"model": EVENT, "record_id": CLOSED_ROW}
+    await _result(bridge, "get_record", **event)
+    await _result(bridge, "update_record", **event, values={"name": "x"})
+    await _result(bridge, "delete_record", **event)
+    assert len(odoo.changes) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", TO_PARTNER)
+async def test_no_event_is_put_on_a_record_of_a_closed_model(
+    odoo: Odoo, bridge: Any, owner: dict[str, Any]
+) -> None:
+    """Odoo would add an activity to that record."""
+    values = {"name": "x", **owner}
+    good = {"name": "y"}
+    for tool, model, given in (
+        ("create_record", EVENT, {"values": values}),
+        ("create_records", EVENT, {"records": [good, values]}),
+        ("update_record", EVENT, {"record_id": FREE_ROW, "values": values}),
+        ("update_records", EVENT, {"record_ids": [OPEN_ROW, FREE_ROW], "values": values}),
+        (
+            "update_records",
+            EVENT,
+            {"updates": [{"id": 1, "values": good}, {"id": 3, "values": values}]},
+        ),
+        ("create_record", LEAD, {"values": {"event_ids": [[0, 0, values]]}}),
+        ("update_record", LEAD, {"record_id": 1, "values": {"event_ids": [[0, 0, values]]}}),
+        ("update_record", LEAD, {"record_id": 1, "values": {"event_ids": [[1, 3, values]]}}),
+        (
+            "create_record",
+            LEAD,
+            {"values": {"event_ids": [[0, 0, {"part_ids": [[0, 0, values]]}]]}},
+        ),
+    ):
+        text = await _refusal(bridge, tool, model=model, **given)
+        assert f"'{PARTNER}'" in text, (tool, given)
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+async def test_half_an_owner_is_put_together_with_what_is_stored(odoo: Odoo, bridge: Any) -> None:
+    on_partner = {"model": EVENT, "record_id": CLOSED_ROW}
+    for values in (
+        {"res_id": 5},
+        {"res_id": False},
+        {"res_model": False},
+        {"res_model_id": False, "res_id": False},
+        {"res_model_id": LEAD_ID, "res_id": 1},
+    ):
+        for tool, given in (
+            ("update_record", {**on_partner, "values": values}),
+            (
+                "update_records",
+                {"model": EVENT, "record_ids": [OPEN_ROW, CLOSED_ROW], "values": values},
+            ),
+            (
+                "update_record",
+                {"model": LEAD, "record_id": 1, "values": {"event_ids": [[1, 2, values]]}},
+            ),
+        ):
+            text = await _refusal(bridge, tool, **given)
+            assert f"'{PARTNER}'" in text, (tool, given)
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+async def test_an_owner_that_cannot_be_told_is_refused(odoo: Odoo, bridge: Any) -> None:
+    # A default saved in Odoo could name the model.
+    text = await _refusal(bridge, "create_record", model=EVENT, values={"res_id": 4})
+    assert "res_id" in text
+    nested = {"event_ids": [[1, 99, {"res_id": 4}]]}
+    text = await _refusal(bridge, "update_record", model=LEAD, record_id=1, values=nested)
+    assert "99" in text
+    del odoo.tables.fields[EVENT]["res_model"]
+    async with _bridge(odoo) as fresh:
+        given = {"model": EVENT, "record_id": 1}
+        for values in ({"res_id": 4}, {"res_model_id": LEAD_ID}):
+            await _refusal(fresh, "update_record", **given, values=values)
+        await _refusal(fresh, "create_record", model=EVENT, values={"res_model_id": PARTNER_ID})
+        assert odoo.changes == []
+        await _result(fresh, "create_record", model=EVENT, values={"res_model_id": LEAD_ID})
+
+
+@pytest.mark.asyncio
+async def test_a_list_of_events_by_their_owner_takes_none_from_others(
+    odoo: Odoo, bridge: Any
+) -> None:
+    """Such a list sets only the id, whatever model the event names."""
+    odoo.tables.fields[LEAD]["own_event_ids"] = f("one2many", EVENT, relation_field="res_id")
+    lead = {"model": LEAD, "record_id": 1}
+    for command in ([4, CLOSED_ROW], [3, CLOSED_ROW], [5], [6, 0, [OPEN_ROW]]):
+        await _refusal(bridge, "update_record", **lead, values={"own_event_ids": [command]})
+    assert odoo.changes == []
+    for name, command in (("own_event_ids", [4, OPEN_ROW]), ("event_ids", [3, CLOSED_ROW])):
+        await _result(bridge, "update_record", **lead, values={name: [command]})
+
+
+@pytest.mark.asyncio
+async def test_events_on_open_records_can_be_written(odoo: Odoo, bridge: Any) -> None:
+    owner = {"res_model_id": LEAD_ID, "res_id": 1}
+    await _result(bridge, "create_record", model=EVENT, values={"name": "x", **owner})
+    for values in (owner, {"res_id": 1}, {"res_model_id": False, "res_id": False}):
+        await _result(bridge, "update_record", model=EVENT, record_id=OPEN_ROW, values=values)
+    await _result(bridge, "update_record", model=EVENT, record_id=FREE_ROW, values=owner)
+    assert len(odoo.changes) == 5
+    async with _bridge(odoo, area_crm="read") as reading:
+        text = await _refusal(reading, "create_record", model=EVENT, values=owner)
+        assert f"'{LEAD}'" in text
+    assert len(odoo.changes) == 5
+
+
+@pytest.mark.asyncio
+async def test_an_event_is_not_put_on_what_belongs_to_a_closed_model(
+    odoo: Odoo, bridge: Any
+) -> None:
+    values = {"res_model": ACTIVITY, "res_id": CLOSED_ROW}
+    text = await _refusal(bridge, "create_record", model=EVENT, values=values)
+    assert f"'{PARTNER}'" in text
+    assert odoo.changes == []
+
+
+@pytest.mark.asyncio
+async def test_no_page_is_made_for_a_closed_model(odoo: Odoo) -> None:
+    """The other model of that kind: it puts records on the website."""
+    page = "website.controller.page"
+    odoo.tables.fields[page] = {
+        **COMMON,
+        "model_id": f("many2one", MODELS),
+        "model_name": taken("char", "model_id.model"),
+    }
+    odoo.tables.rows[page] = {1: {"id": 1, "name": "p", "model_name": PARTNER}}
+    async with _bridge(odoo, **{page: "write"}) as bridge:
+        for tool, given in (
+            ("create_record", {"values": {"model_id": PARTNER_ID}}),
+            ("update_record", {"record_id": 1, "values": {"model_id": LEAD_ID}}),
+        ):
+            assert f"'{PARTNER}'" in await _refusal(bridge, tool, model=page, **given)
+        assert odoo.changes == []
+        await _result(bridge, "create_record", model=page, values={"model_id": LEAD_ID})
+        await _result(bridge, "update_record", model=page, record_id=1, values={"name": "x"})
+
+
+# ---- properties and references -----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_properties_do_not_show_a_closed_model(odoo: Odoo, bridge: Any) -> None:
+    lead = {"model": LEAD, "record_id": 1}
+    record = (await _result(bridge, "get_record", **lead, fields=["props"]))["record"]
+    assert [entry["value"] for entry in record["props"]] == [4, [4], [5, "New"]]
+    await _result(bridge, "search_records", model=LEAD, fields=["props"])
+    await _result(bridge, "get_record", model=TEAM, record_id=7, fields=["props_def"])
+    await _text(bridge, f"odoo://{LEAD}/record/1")
+    groups = await _result(bridge, "aggregate_records", model=LEAD, groupby=["props.partner"])
+    assert groups["groups"][0]["props.partner"] == 4
+    for query in (
+        {"domain": [["props.partner", "=", 4]]},
+        {"domain": [["props.partners", "ilike", "x"]]},
+        {"order": "props.partner"},
+    ):
+        text = await _refusal(bridge, "search_records", model=LEAD, **query)
+        assert f"'{PARTNER}'" in text
+        assert WHERE in text
+
+
+@pytest.mark.asyncio
+async def test_properties_do_not_link_to_a_closed_model(odoo: Odoo, bridge: Any) -> None:
+    kept = {"partner": 4, "partners": [4], "stage": 5}
+    for changed in ({"partner": 5}, {"partners": [4, 5]}):
+        props = {"props": kept | changed}
+        for tool, given in (
+            ("update_record", {"record_id": 1, "values": props}),
+            ("create_record", {"values": {"team_id": 7, **props}}),
+        ):
+            text = await _refusal(bridge, tool, model=LEAD, **given)
+            assert f"'{PARTNER}'" in text
+    assert odoo.changes == []
+    values = {"props": kept | {"stage": 6}}
+    await _result(bridge, "update_record", model=LEAD, record_id=1, values=values)
+    async with _bridge(odoo, **{TEAM: "none"}) as without_team:
+        text = await _refusal(
+            without_team, "search_records", model=LEAD, domain=[["props.stage", "=", 5]]
+        )
+        assert f"'{TEAM}'" in text
+
+
+@pytest.mark.asyncio
+async def test_a_reference_shows_only_where_it_leads(odoo: Odoo, bridge: Any) -> None:
+    fields = ["about"]
+    found = await _result(bridge, "get_record", model=LEAD, record_id=1, fields=fields)
+    assert found["record"]["about"] == f"{PARTNER},4"
+    for model, name in ((LEAD, "about"), (EVENT, "res_id"), (ACTIVITY, "res_id")):
+        for tool, query in (
+            ("search_records", {"domain": [[f"{name}.name", "=", "x"]]}),
+            ("search_records", {"domain": [[name, "any", [["name", "=", "x"]]]]}),
+            ("search_records", {"order": f"{name}.name"}),
+            ("aggregate_records", {"groupby": [f"{name}.name"]}),
+        ):
+            await _refusal(bridge, tool, model=model, **query)
+    assert {call.method for call in odoo.calls} <= {"fields_get", "read"}
+
+
+@pytest.mark.asyncio
+async def test_a_reference_is_not_set_to_a_closed_model(odoo: Odoo, bridge: Any) -> None:
+    for value in (
+        f"{PARTNER},4",
+        f" {PARTNER} ,4",
+        f"{ATTACHMENT},{CLOSED_ROW}",
+        "ir.cron,1",
+        "x",
+        f"{STAGE},x",
+    ):
+        values = {"about": value}
+        await _refusal(bridge, "create_record", model=LEAD, values=values)
+        await _refusal(bridge, "update_record", model=LEAD, record_id=1, values=values)
+    assert odoo.changes == []
+    for value in (f"{STAGE},5", f"{ATTACHMENT},{OPEN_ROW}", False):
+        await _result(bridge, "update_record", model=LEAD, record_id=1, values={"about": value})
+
+
+# ---- rows of the record itself ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_field_may_show_the_records_own_rows(odoo: Odoo, bridge: Any) -> None:
+    """As a filter through the same list does."""
+    odoo.tables.fields[LEAD]["activity_summary"] = taken("char", "activity_ids.summary")
+    odoo.tables.fields[LEAD]["found_summary"] = taken("char", "found_ids.summary")
+    odoo.tables.fields[LEAD]["found_ids"] = f("one2many", ACTIVITY)
+    lead = {"model": LEAD, "record_id": 1}
+    await _result(bridge, "get_record", **lead, fields=["activity_summary"])
+    by_path = [["activity_ids.summary", "=", "x"], ["activity_summary", "=", "x"]]
+    odoo.tables.rows[LEAD][1]["activity_ids.summary"] = "y"
+    await _result(bridge, "search_records", model=LEAD, domain=by_path)
+    await _refusal(bridge, "get_record", **lead, fields=["found_summary"])
+    async with _bridge(odoo, area_activities=None) as without:
+        text = await _refusal(without, "get_record", **lead, fields=["activity_summary"])
+        assert f"'{ACTIVITY}'" in text
+
+
 # ---- list_models -------------------------------------------------------------
 
 
@@ -971,14 +1264,15 @@ async def test_list_models_shows_what_is_open_and_installed(bridge: Any) -> None
     found = await _result(bridge, "list_models")
     listed = {row["model"]: row for row in found["models"]}
     # crm.tag, for one, is open but not installed here.
-    opened = {LEAD, STAGE, ATTACHMENT, MESSAGE, ACTIVITY, VARIANT, LOG}
+    opened = {LEAD, STAGE, ATTACHMENT, MESSAGE, ACTIVITY, VARIANT, LOG, EVENT, TEAM}
     assert listed.keys() == opened | {"res.users", "res.company", MODELS}
     assert listed[LEAD]["name"] == f"Name of {LEAD}"
     assert all(listed[LEAD]["operations"].values())
     assert listed["res.users"]["operations"]["write"] is False
     assert found["note"] is None
     templates = await _result(bridge, "list_resource_templates")
-    assert set(templates["enabled_models"]) == listed.keys()
+    assert templates["enabled_models"] == list(listed)[:10]
+    assert templates["total_models"] == len(listed)
 
 
 @pytest.mark.asyncio
@@ -1006,4 +1300,30 @@ async def test_list_models_says_where_models_are_opened(odoo: Odoo, raw: str) ->
     assert WHERE in found["note"]
     assert not (await bridge.call_tool("get_current_context", {})).is_error
     assert odoo.calls == []
+    await bridge.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entries", "told"),
+    [
+        ({" crm.lead": "read"}, True),
+        ({"Crm.Lead": "read"}, True),
+        ({"area_accounting": "read"}, True),
+        ({"crm.lead": "Read"}, True),
+        ({"area_files": 1}, True),
+        ({"crm.lead": "read"}, False),
+        ({"ir.cron": "read", "res.users": "write"}, False),
+    ],
+)
+async def test_list_models_says_when_an_entry_was_not_understood(
+    odoo: Odoo, entries: dict[str, Any], told: bool
+) -> None:
+    """A model may be open further than the person meant it to be."""
+    bridge = server.Bridge(_env(odoo.url, json.dumps({"area_crm": "delete", **entries})))
+    found = await _result(bridge, "list_models")
+    assert ("could not be read" in (found["note"] or "")) is told
+    if told:
+        assert WHERE in found["note"]
+    assert found.keys() == {"models", "yolo_mode", "total", "total_available", "note", "error"}
     await bridge.aclose()

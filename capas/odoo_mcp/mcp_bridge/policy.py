@@ -132,6 +132,18 @@ class Policy:
     def models(self) -> list[str]:
         return list(self._levels)
 
+    def note(self) -> str | None:
+        """What to tell with the open models: an entry that was not understood
+        may have been meant to limit one of them."""
+        if self._damaged:
+            return f"What was chosen under {_WHERE} could not be read. It has to be chosen again."
+        if self._broken or self._partly:
+            return (
+                f"Some of what was chosen under {_WHERE} could not be read and has no effect, so a "
+                "model may be closed, or open for more than was meant. It has to be chosen again."
+            )
+        return None
+
     def reason(self, model: str) -> str:
         """Why no more may be done with `model`, for the agent. For a closed
         model it is the whole text of the error."""

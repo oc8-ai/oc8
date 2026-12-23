@@ -303,6 +303,7 @@ async def list_models(backend: Backend) -> dict[str, Any]:
         "login in oc8."
         if backend.guards_related and not rows
         else None,
+        backend.models_note(),
     ]
     return {
         "models": [

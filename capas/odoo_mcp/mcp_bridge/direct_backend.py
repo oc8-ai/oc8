@@ -271,6 +271,9 @@ class DirectBackend(BaseBackend[_Login]):
         names = {row.get("model"): row.get("name") for row in rows}
         return [{"model": m, "name": names[m] or m} for m in chosen if m in names]
 
+    def models_note(self) -> str | None:
+        return self._policy.note()
+
     # ---- access --------------------------------------------------------------
 
     def _check(self, model: str, operation: Operation) -> None:

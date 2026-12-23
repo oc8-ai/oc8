@@ -329,6 +329,23 @@ VISIBLE = [OPEN_ROW, FREE_ROW, READ_ONLY_ROW]
 
 
 @pytest.mark.asyncio
+async def test_where_an_event_points_is_left_to_the_module(odoo: Odoo, bridge: Any) -> None:
+    event = "calendar.event"
+    odoo.fields[event] = {
+        **COMMON,
+        "res_model": f("char"),
+        "res_id": f("many2one_reference"),
+        "about": f("reference"),
+    }
+    odoo.rows[event] = {1: {"id": 1, "name": "x"}}
+    odoo.allowed[event] = ALL
+    values = {"res_model": CLOSED, "res_id": 1, "about": f"{CLOSED},1"}
+    await _result(bridge, "create_record", model=event, values=values)
+    await _result(bridge, "update_record", model=event, record_id=1, values=values)
+    assert len(odoo.changes) == 2
+
+
+@pytest.mark.asyncio
 async def test_related_fields_are_left_to_the_module(odoo: Odoo, bridge: Any) -> None:
     """Only the direct way closes them (see test_bridge_policy)."""
     odoo.fields[PARTNER] |= {

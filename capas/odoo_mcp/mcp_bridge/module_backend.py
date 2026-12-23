@@ -143,6 +143,9 @@ class ModuleBackend(BaseBackend[_Login]):
         access = await self._access_to(model)
         return {o: access.enabled and access.operations.get(o) is True for o in OPERATIONS}
 
+    def models_note(self) -> str | None:
+        return None  # chosen in Odoo
+
     async def user_id(self) -> int:
         return (await self._logged_in()).uid
 

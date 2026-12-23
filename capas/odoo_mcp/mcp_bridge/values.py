@@ -5,7 +5,9 @@ them one write can create, change and delete records of other models. The
 module checks only the model the call is made on, so every linked model is
 checked here, however deep the commands are nested. Rows of files, messages
 and the like are changed only with the right to change the record they belong
-to, and none is given to a record that may not be changed (see `owners`).
+to, and none is given to a record that may not be changed (see `owners`). On
+the direct way that holds for a meeting as well when a call sets the record it
+is for, and a reference may lead only to an open model.
 
 Which commands delete is Odoo's rule. 2 always does. 3 takes a record out of
 the list, 5 empties the list and 6 replaces it; in a many2many that removes
@@ -66,6 +68,7 @@ from mcp_bridge.owners import (
     check_rows,
     given_owner,
     owned_by,
+    pointed_by,
 )
 from mcp_bridge.properties import ids_only, linked_model
 
@@ -233,17 +236,26 @@ class _Check:
         require_fields(model, defs, change.values)
         for name in change.values:
             await self._check_can_be_set(model, name, defs)
-        if owned := await owned_by(self._backend, model):
+        owned = await owned_by(self._backend, model)
+        if owned:
             self.rows.setdefault(model, []).extend(change.ids)
+        points = None if owned else await pointed_by(self._backend, model)
+        if named := owned or points:
             given = await given_owner(
                 self._backend,
                 model,
-                owned,
+                named,
                 change.values,
                 change.where,
                 change.inverse,
                 change.parent,
             )
+            if points and not change.ids and given.get("res_id"):
+                if not any(given.get(name) for name, _ in points.owners):
+                    raise OdooRefused(
+                        f"Invalid value for {change.where}: res_id alone does not tell which "
+                        "model the record is of. Pass the model as well"
+                    )
             if given:
                 self.given.setdefault(model, []).append((change.ids, given))
         taken_as_new: set[str] = set()
@@ -278,6 +290,13 @@ class _Check:
                         f"{_short(value)}"
                     )
                 self.files.append(int(record_id))
+            elif value and self._backend.guards_related:
+                if not record_id.isascii() or not record_id.isdigit():
+                    raise OdooRefused(
+                        f"Invalid value for {place}: write it as '<model>,<record id>', got "
+                        f"{_short(value)}"
+                    )
+                await check_owner(self._backend, linked, f"{place} would link to")
         elif kind == "properties":
             if not isinstance(value, Mapping):
                 # In its other form, a list, Odoo also takes changes to the
@@ -320,6 +339,18 @@ class _Check:
     async def _changed(self, model: str, ids: Iterable[int]) -> None:
         if await owned_by(self._backend, model):
             self.rows.setdefault(model, []).extend(ids)
+
+    async def _check_points_nowhere_else(
+        self, relation: str, inverse: str | None, place: str
+    ) -> None:
+        """A list by the id of the record a meeting is for has those of other
+        models with the same id as well."""
+        points = await pointed_by(self._backend, relation)
+        if points and inverse in (None, *(id_name for _, id_name in points.owners)):
+            raise OdooRefused(
+                f"Invalid value for {place}: this list can hold {relation} records that are for "
+                "other models. Change the record they are for on each of them instead"
+            )
 
     async def _check_may_be_emptied(
         self, model: str, relation: str, definition: Mapping[str, Any], place: str
@@ -408,6 +439,8 @@ class _Check:
                     need = _IN_ONE2MANY[LINK] if command.ids else None
             if need is not None:
                 await _check_allowed(self._backend, relation, need, place)
+            if is_one2many and command.code in (UNLINK, CLEAR, SET):
+                await self._check_points_nowhere_else(relation, created.inverse, place)
             if command.ids and (command.code == DELETE or is_one2many):
                 await self._changed(relation, command.ids)
             if command.code in (LINK, SET):

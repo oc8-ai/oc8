@@ -24,7 +24,16 @@ from mcp_bridge.fields import (
     unexpected_answer,
 )
 from mcp_bridge.groups import COUNT, read_groups
-from mcp_bridge.owned import ATTACHMENT, ONLY_POINTS, OWNED, OWNER_NAMES, UNTOLD, Owned, looks_owned
+from mcp_bridge.owned import (
+    ATTACHMENT,
+    ONLY_POINTS,
+    OWNED,
+    OWNER_NAMES,
+    UNTOLD,
+    Owned,
+    looks_owned,
+    points_at,
+)
 from mcp_bridge.properties import is_known_form, is_link, linked_model
 from mcp_bridge.related import IR_MODEL, readable_fields
 from mcp_bridge.tasks import together
@@ -52,6 +61,15 @@ async def owned_by(backend: Backend, model: str) -> Owned | None:
     if model in ONLY_POINTS:
         return None
     return await _owned_by_its_fields(backend, model, frozenset())
+
+
+async def pointed_by(backend: Backend, model: str) -> Owned | None:
+    """The same for a row that is a record of its own but points at another
+    one. It counts only when a call sets where it points, and only where
+    nothing behind the backend limits the models."""
+    if not backend.guards_related or model not in ONLY_POINTS:
+        return None
+    return points_at(await definitions(backend, model))
 
 
 async def _owned_by_its_fields(
@@ -286,9 +304,14 @@ async def _check(
         for model, ids in todo.rows.items():
             await backend.check_access(model, "read")
             owned = await owned_by(backend, model)
+            points = owned is None and step == 0 and bool(given.get(model))
+            if points:
+                owned = await pointed_by(backend, model)
             if owned is None:
                 continue
             now = await _owner_rows(backend, model, owned, sorted(ids)) if ids else {}
+            if points and (gone := ids - now.keys()):
+                raise OdooRefused(f"Record(s) not found: {model} with ID(s) {sorted(gone)}")
             if step == 0:
                 existing |= now.keys()
             elif missing := ids - now.keys():
@@ -482,7 +505,7 @@ async def check_linked(
 ) -> None:
     """For existing rows put into a one2many over the id of their owner: Odoo
     changes only that id, so they must name `parent` as their model already."""
-    owned = await owned_by(backend, model)
+    owned = await owned_by(backend, model) or await pointed_by(backend, model)
     names = [name for name, id_name in owned.owners if id_name == inverse] if owned else []
     if not owned or not names or not ids:
         return
@@ -633,4 +656,5 @@ __all__ = [
     "open_rows",
     "owned_by",
     "owner_limits",
+    "pointed_by",
 ]
