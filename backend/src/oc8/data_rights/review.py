@@ -196,8 +196,18 @@ async def waiting_personal_agents(
 
 
 async def open_reviews(db: AsyncSession, tenant_id: uuid.UUID) -> list[Reviewed]:
-    waiting = await waiting_agents(db, tenant_id, await data_systems(db, tenant_id))
-    return await _described(db, tenant_id, waiting)
+    """The agents of `waiting_agents`, each as `agent_rights` describes it."""
+    systems = await data_systems(db, tenant_id)
+    waiting = await waiting_agents(db, tenant_id, systems)
+    saved = await _saved_for(db, tenant_id, [agent.id for agent, _, _ in waiting])
+    return await _described(
+        db,
+        tenant_id,
+        [
+            (agent, until, _listed(systems, {s.key for s in reached} | saved.get(agent.id, set())))
+            for agent, until, reached in waiting
+        ],
+    )
 
 
 async def agent_rights(db: AsyncSession, *, tenant_id: uuid.UUID, agent_id: uuid.UUID) -> Reviewed:
@@ -208,18 +218,30 @@ async def agent_rights(db: AsyncSession, *, tenant_id: uuid.UUID, agent_id: uuid
     agent = await db.get_one(m.Agent, agent_id)
     systems = await data_systems(db, tenant_id)
     keys = {conn.name for conn in await shared_logins(db, agent, systems)}
-    release = m.AgentDataRelease
-    keys |= set(
-        await db.scalars(
-            select(release.tool_key).where(
-                release.tenant_id == tenant_id, release.agent_id == agent_id
-            )
-        )
-    )
+    keys |= (await _saved_for(db, tenant_id, [agent_id])).get(agent_id, set())
     runs = agent_id in await agents_in_review(db, [agent_id])
     until = agent.data_rights_review_until if runs else None
-    using = [system for key, system in systems.items() if key in keys]
-    [found] = await _described(db, tenant_id, [(agent, until, using)])
+    [found] = await _described(db, tenant_id, [(agent, until, _listed(systems, keys))])
+    return found
+
+
+def _listed(systems: dict[str, System], keys: Collection[str]) -> list[System]:
+    return [system for key, system in systems.items() if key in keys]
+
+
+async def _saved_for(
+    db: AsyncSession, tenant_id: uuid.UUID, agent_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, set[str]]:
+    """The systems something is released of through each agent."""
+    release = m.AgentDataRelease
+    rows = await db.execute(
+        select(release.agent_id, release.tool_key)
+        .where(release.tenant_id == tenant_id, release.agent_id.in_(agent_ids))
+        .distinct()
+    )
+    found: dict[uuid.UUID, set[str]] = {}
+    for agent_id, key in rows.tuples():
+        found.setdefault(agent_id, set()).add(key)
     return found
 
 

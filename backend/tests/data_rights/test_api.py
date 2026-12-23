@@ -332,6 +332,20 @@ async def test_a_name_two_systems_share_counts_no_release_and_takes_none(office:
     assert system["nameShared"] is False
 
 
+async def test_the_review_lists_the_systems_the_agents_page_lists(office: Office) -> None:
+    """Also one with a release that the agent does not reach: a dialog opened
+    from the review is held against the agent's page before it saves."""
+    nora = await office.agent(
+        "Nora",
+        data_rights_review_until=in_days(5),
+        narrowing={"tools": {"odoo": {"enabled": False}}},
+    )
+    await office.world.release_agent(nora, "odoo", {"sales"}, office.sales)
+    [reviewed] = await office.get("/review")
+    assert [s["toolKey"] for s in reviewed["systems"]] == ["billing", "odoo"]
+    assert reviewed == await office.get(f"/agents/{nora.id}")
+
+
 # ----------------------------------------------------------------- permission
 
 

@@ -39,11 +39,15 @@ if TYPE_CHECKING:
 class SystemNameTaken(Exception):
     """The name belongs to a system with releases."""
 
+    #: How the app knows the refusal, to say it in the person's language.
+    code = "system_name_taken"
+
     def __init__(self, name: str) -> None:
         super().__init__(
-            f"the name {name!r} is taken by a system with data releases; "
-            "withdraw the releases or rename the other server first"
+            f"data of another system is released under the name {name!r}; "
+            "give your own server another name, or withdraw those releases first"
         )
+        self.name = name
 
 
 async def claim_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> None:

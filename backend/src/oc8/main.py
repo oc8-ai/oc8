@@ -200,7 +200,9 @@ def create_app(
     async def system_name_taken(request: Request, exc: SystemNameTaken) -> JSONResponse:
         """A connection given the name of a system with data releases: the same
         409 from every route that names one, by hand or through a capa."""
-        return JSONResponse(status_code=409, content={"detail": str(exc)})
+        return JSONResponse(
+            status_code=409, content={"detail": str(exc), "code": exc.code, "name": exc.name}
+        )
 
     @app.exception_handler(UrlWithoutScheme)
     async def credential_url_scheme(request: Request, exc: UrlWithoutScheme) -> JSONResponse:

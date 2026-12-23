@@ -107,10 +107,15 @@ async def _holders(c: AsyncClient, world: World, name: str, **params: str) -> An
 
 def _taken(r: Response) -> None:
     assert r.status_code == 409, r.text
-    assert r.json()["detail"] == (
-        f"the name '{BILLING}' is taken by a system with data releases; "
-        "withdraw the releases or rename the other server first"
-    )
+    # The code and the name are what the app says it in its own words from.
+    assert r.json() == {
+        "detail": (
+            f"data of another system is released under the name '{BILLING}'; "
+            "give your own server another name, or withdraw those releases first"
+        ),
+        "code": "system_name_taken",
+        "name": BILLING,
+    }
 
 
 # --------------------------------------------------------------------- by hand
@@ -342,6 +347,44 @@ async def test_a_disabled_capas_last_row_takes_the_releases(
     assert await _names(world) == {ODOO}
     await _delete(client, world, (await _row(world, ODOO)).id)
     assert await _names(world) == set()
+
+
+async def _name_shared(c: AsyncClient, world: World) -> bool:
+    return bool((await _holders(c, world, BILLING))["nameShared"])
+
+
+async def test_an_own_server_gives_a_shared_name_back(world: World, client: AsyncClient) -> None:
+    """What the app advises first. The wizard installs an own server as a capa;
+    it need not be switched off, and goes on under another name."""
+    await _added(client, world, _manifest("ledger"))
+    await _added(client, world, _manifest("own", connection="own"))
+    own = await _row(world, "own")
+    assert (await _patch(client, world, own, name=BILLING)).status_code == 200
+    assert await _name_shared(client, world) is True
+    await _delete(client, world, own.id)
+    assert await _name_shared(client, world) is False
+    await _released(world, BILLING)
+    await _added(client, world, _manifest("own-again", connection="own-again"))
+    assert await _connections(world) == [BILLING, "own-again"]
+    assert await _names(world) == {BILLING}
+
+
+async def test_of_two_capas_with_one_name_the_one_removed_stays_out(
+    world: World, client: AsyncClient
+) -> None:
+    """What the app says it costs when both come from capas."""
+    await _added(client, world, _manifest("ledger"))
+    twin = await _added(client, world, _manifest("twin", connection="twin"))
+    row = await _row(world, "twin")
+    assert (await _patch(client, world, row, name=BILLING)).status_code == 200
+    await _install(client, world, _manifest("twin", version="1.1.0"))
+    await _released(world, BILLING)
+    assert (await _post(client, world, twin, "disable")).status_code == 200
+    await _delete(client, world, row.id)
+    assert await _names(world) == set()
+    assert await _name_shared(client, world) is False
+    await _released(world, BILLING)
+    _taken(await _post(client, world, twin, "enable"))
 
 
 async def test_an_enabled_capa_keeps_no_release_of_another_system(
