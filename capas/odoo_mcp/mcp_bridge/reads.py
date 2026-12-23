@@ -37,6 +37,7 @@ from mcp_bridge.fields import (
     plain,
     record_values,
     rows_by_id,
+    secret_fields,
     select_fields,
     unexpected_answer,
 )
@@ -359,7 +360,8 @@ async def get_fields(
     omitted = len(defs) - len(names) if everything else 0
     # All closed ones when all fields are asked for, else those that are named.
     closed = [n for n in closed_fields(defs) if everything or n in unknown]
-    unknown = [name for name in unknown if name not in closed]
+    secret = sorted(n for n in secret_fields(defs) if everything or n in unknown)
+    unknown = [name for name in unknown if name not in closed and name not in secret]
     nowhere = [a for a in attributes or [] if a not in _SHOWN_ATTRIBUTES]
     nowhere = [a for a in nowhere if names and not any(a in row for row in rows)]
     notes = [
@@ -375,6 +377,10 @@ async def get_fields(
         f"Not shown, because they hold data of models that are not open: {', '.join(closed)}. "
         "Which models are open, is set under the areas of the Odoo login in oc8."
         if closed
+        else None,
+        "Not shown, because they may hold a password or key and are never read on a direct "
+        f"connection: {', '.join(secret)}."
+        if secret
         else None,
         "Can be emptied but not set, because Odoo logs the meeting on the linked record, and that "
         "may not be changed: "

@@ -6,6 +6,9 @@ module leaves that to Odoo. On the direct way (`Backend.guards_related`) such a
 field is closed with the model it comes from, for reading as well as in a
 filter, an order or a grouping.
 
+A field that may hold a password or key is closed there as well, on every
+model and whatever is open, and so is one that shows the value of such a field.
+
 A computed field can show such data too, and Odoo does not tell which do. That
 cannot be recognised here.
 """
@@ -17,7 +20,13 @@ from typing import NamedTuple
 
 from mcp_bridge.backend import Backend
 from mcp_bridge.errors import OdooLoginRefused, OdooRefused
-from mcp_bridge.fields import Definitions, OpenFields, definitions, related_path
+from mcp_bridge.fields import (
+    Definitions,
+    OpenFields,
+    definitions,
+    is_password_like,
+    related_path,
+)
 from mcp_bridge.owned import ONLY_POINTS, OWNED, OWNER_NAMES, holds_only_own_rows, looks_owned
 from mcp_bridge.tasks import together
 
@@ -35,8 +44,10 @@ async def readable_fields(backend: Backend, model: str) -> Definitions:
     defs = await definitions(backend, model)
     if not backend.guards_related:
         return defs
-    closed = await _closed_fields(backend, model, defs)
-    return OpenFields({n: d for n, d in defs.items() if n not in closed}, closed)
+    secret = {name for name in defs if is_password_like(name, defs[name])}
+    closed = await _closed_fields(backend, model, defs, secret)
+    shown = {n: d for n, d in defs.items() if n not in closed and n not in secret}
+    return OpenFields(shown, closed, secret)
 
 
 class _Step(NamedTuple):
@@ -50,14 +61,17 @@ class _Step(NamedTuple):
     link: str = ""
 
 
-async def _closed_fields(backend: Backend, model: str, defs: Definitions) -> dict[str, str]:
+async def _closed_fields(
+    backend: Backend, model: str, defs: Definitions, secret: set[str]
+) -> dict[str, str]:
     """The fields that show data of a model that is not open, with that model;
-    it is empty where the data cannot be followed to its origin."""
+    it is empty where the data cannot be followed to its origin. Those that
+    show a field that may hold a password or key are added to `secret`."""
     closed: dict[str, str] = {}
     known: dict[str, Definitions | None] = {model: defs}
     steps = [_Step(name, model, [name]) for name in defs if _is_related(defs[name])]
     for _ in range(MAX_STEPS):
-        steps = [step for step in steps if step.field not in closed]
+        steps = [s for s in steps if s.field not in closed and s.field not in secret]
         missing = [m for m in dict.fromkeys(step.at for step in steps) if m not in known]
         found = await together(_open_definitions(backend, m) for m in missing)
         known.update(zip(missing, found, strict=True))
@@ -68,6 +82,8 @@ async def _closed_fields(backend: Backend, model: str, defs: Definitions) -> dic
                 closed[step.field] = step.at
             elif step.path[0] not in here:
                 closed[step.field] = ""
+            elif is_password_like(step.path[0], here[step.path[0]]):
+                secret.add(step.field)
             else:
                 following += _next(step, here, closed)
         steps = following

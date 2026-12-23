@@ -1858,6 +1858,139 @@ async def test_list_models_shows_what_is_open_and_installed(bridge: Any) -> None
     # crm.tag, for one, is open but not installed here.
     opened = {LEAD, STAGE, ATTACHMENT, MESSAGE, ACTIVITY, VARIANT, LOG, EVENT, TEAM}
     assert listed.keys() == opened | {"res.users", "res.company", MODELS}
+# ---- fields that may hold a password or key ----------------------------------
+
+#: As in every Odoo, on a model that is only open because something else is.
+KEYS = {
+    "l10n_edi_password": f("char"),
+    "provider_api_key": f("char"),
+    "x_studio_char_1": f("char", string="Kennwort"),
+    "signing_key": f("binary"),
+}
+COMPANY = "res.company"
+
+
+def _with_keys(odoo: Odoo) -> None:
+    """The company has keys, and a lead shows one under a harmless name."""
+    tables = odoo.tables
+    tables.fields[COMPANY] |= KEYS
+    tables.rows[COMPANY][1] |= dict.fromkeys(KEYS, SECRET)
+    tables.fields[LEAD] |= {
+        "company_id": f("many2one", COMPANY),
+        "access_token": f("char", required=True),
+        "company_note": taken("char", "company_id.provider_api_key"),
+        "note_again": taken("char", "company_note"),
+    }
+    of_lead = ("access_token", "company_note", "note_again")
+    tables.rows[LEAD][1] |= {"company_id": [1, "Mine"], **dict.fromkeys(of_lead, SECRET)}
+
+
+_ONLY_CRM = dict.fromkeys(CHOSEN) | {"area_crm": "write"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "name"),
+    [
+        *((COMPANY, name) for name in KEYS),
+        *((LEAD, name) for name in ("access_token", "company_note", "note_again")),
+    ],
+)
+async def test_a_field_that_may_hold_a_key_is_never_read(odoo: Odoo, model: str, name: str) -> None:
+    _with_keys(odoo)
+    ways: list[tuple[str, dict[str, Any]]] = [
+        ("get_record", {"record_id": 1, "fields": [name]}),
+        ("get_record", {"record_id": 1, "fields": ["__all__", name]}),
+        ("search_records", {"fields": ["name", name]}),
+        ("search_records", {"domain": [[name, "=like", "p%"]]}),
+        ("search_records", {"domain": ["|", ["name", "=", "x"], [name, "!=", False]]}),
+        ("search_records", {"order": f"name, {name} desc"}),
+        ("aggregate_records", {"domain": [[name, "=like", "p%"]]}),
+        ("aggregate_records", {"groupby": [name]}),
+        ("aggregate_records", {"aggregates": [f"{name}:max"]}),
+        ("aggregate_records", {"groupby": ["name"], "order": f"{name}:max"}),
+    ]
+    uri = f"odoo://{model}/record/1/{name}"
+    async with _bridge(odoo, **_ONLY_CRM) as bridge:
+        texts = [await _refusal(bridge, tool, model=model, **query) for tool, query in ways]
+        texts.append(await _refusal(bridge, "read_attachment", uri=uri))
+        texts.append(await _unreadable(bridge, uri))
+    for text in texts:
+        assert f"'{name}' on '{model}' may hold a password or key" in text
+        assert "never read" in text
+        assert WHERE not in text  # no area opens it
+    assert {call.method for call in odoo.calls} == {"fields_get"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "query"),
+    [
+        ("search_records", {"domain": [["company_id.provider_api_key", "=like", "p%"]]}),
+        ("search_records", {"domain": [["company_id", "any", [["provider_api_key", "=", "p"]]]]}),
+        ("search_records", {"order": "company_id.provider_api_key"}),
+        ("aggregate_records", {"groupby": ["company_id.provider_api_key"]}),
+        ("aggregate_records", {"aggregates": ["company_id.provider_api_key:max"]}),
+    ],
+)
+async def test_nor_is_it_reached_through_a_link(
+    odoo: Odoo, tool: str, query: dict[str, Any]
+) -> None:
+    _with_keys(odoo)
+    async with _bridge(odoo, **_ONLY_CRM) as bridge:
+        text = await _refusal(bridge, tool, model=LEAD, **query)
+    assert f"'provider_api_key' on '{COMPANY}' may hold a password or key" in text
+    assert {call.method for call in odoo.calls} == {"fields_get"}
+
+
+@pytest.mark.asyncio
+async def test_keys_are_not_offered(odoo: Odoo, bridge: Any) -> None:
+    _with_keys(odoo)
+    for model, closed in (
+        (COMPANY, set(KEYS)),
+        (LEAD, {"access_token", "company_note", "note_again"}),
+    ):
+        for fields in (None, [], ["__all__"]):
+            found = await _result(bridge, "get_record", model=model, record_id=1, fields=fields)
+            rows = await _result(bridge, "search_records", model=model, fields=fields)
+            for row in (found["record"], *rows["records"]):
+                assert not closed & row.keys()
+            for note in (rows["note"], (found["metadata"] or {}).get("note")):
+                assert "explicitly" not in (note or "")
+        await _text(bridge, f"odoo://{model}/record/1")
+        described = await _text(bridge, f"odoo://{model}/fields")
+        assert not [name for name in closed if f"\n{name}:" in described]
+        for names in (None, ["__all__"], ["name", *closed]):
+            listed = await _result(bridge, "get_fields", model=model, field_names=names)
+            assert not closed & {row["name"] for row in listed["fields"]}
+            told = listed["note"].partition("may hold a password or key")[2].partition(".")[0]
+            assert all(name in told for name in closed)
+            assert "has no field" not in listed["note"]
+    # Closed for what it shows, not for where it comes from.
+    assert "company_note" not in listed["note"].partition("models that are not open")[2]
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_holds_a_key_is_not_read_as_an_attachment(
+    odoo: Odoo, bridge: Any
+) -> None:
+    _with_keys(odoo)
+    odoo.tables.fields[LEAD]["signing_key"] = f("binary")
+    odoo.tables.rows[ATTACHMENT][OPEN_ROW]["res_field"] = "signing_key"
+    await _refusal(bridge, "read_attachment", attachment_id=OPEN_ROW)
+
+
+@pytest.mark.asyncio
+async def test_a_key_can_still_be_written(odoo: Odoo, bridge: Any) -> None:
+    _with_rows(odoo, LEAD)
+    _with_keys(odoo)
+    values = {"access_token": "new"}
+    for tool, more in _ways(LEAD, values):
+        answer = await _result(bridge, tool, **more)
+        assert "access_token" not in json.dumps(answer)
+    assert odoo.changes
+
+
     assert listed[LEAD]["name"] == f"Name of {LEAD}"
     assert all(listed[LEAD]["operations"].values())
     assert listed["res.users"]["operations"]["write"] is False

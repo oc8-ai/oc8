@@ -325,6 +325,40 @@ async def _outcome(source: Source, fake: Any, access: str) -> Any:
         return json.loads(text.replace("x" * 100_000, "xxx"))
 
 
+#: The recorded cases that tell of a field that may hold a password or key.
+WITH_A_KEY = (
+    "get_fields__default_contact",
+    "get_record__all_fields_contact",
+    "get_record__default_fields_contact",
+)
+_WITHHELD = (
+    "Credential-like field(s) withheld: ocn_token — request explicitly by name to include (use "
+    "the 'fields' parameter)."
+)
+_NEVER_READ = (
+    " Not shown, because they may hold a password or key and are never read on a direct "
+    "connection: ocn_token."
+)
+
+
+def _without_the_key(answer: dict[str, Any]) -> dict[str, Any]:
+    """The answer of the module as the direct way gives it, which has no such
+    field and does not say how to get it."""
+    found = json.loads(json.dumps(answer["structuredContent"]))
+    if "fields" in found:
+        found["fields"] = [row for row in found["fields"] if row["name"] != "ocn_token"]
+        found["total"] -= 1
+        found["note"] = found["note"].replace("22 of 26", "21 of 25") + _NEVER_READ
+    else:
+        note = found["metadata"]["note"]
+        assert note.endswith(_WITHHELD)
+        found["metadata"]["note"] = note.removesuffix(_WITHHELD).rstrip()
+        found["metadata"]["total_fields_available"] -= 1
+        if not found["metadata"]["note"]:
+            found["metadata"] = None
+    return found
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", file_cases.ALL_CASES)
 async def test_every_way_gives_the_recorded_result(
@@ -337,7 +371,11 @@ async def test_every_way_gives_the_recorded_result(
         monkeypatch.setattr(server, "_policy", lambda _, source=source: source)
         fake = DirectOdoo(version)
         fake.run = source.run
-        assert await _outcome(source, fake, "direct") == module, version
+        direct = await _outcome(source, fake, "direct")
+        if name in WITH_A_KEY:
+            assert direct["structuredContent"] == _without_the_key(module), version
+        else:
+            assert direct == module, version
         used = {r.path for r in fake.requests if r.path.startswith("/json/2")}
         assert bool(used) == (version == 19 and bool(fake.requests))
         assert not any(r.path.startswith("/mcp") for r in fake.requests)

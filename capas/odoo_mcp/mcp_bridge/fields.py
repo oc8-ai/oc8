@@ -54,19 +54,32 @@ BOOKKEEPING = frozenset({"create_uid", "create_date", "write_uid", "write_date"}
 
 class OpenFields(dict[str, dict[str, Any]]):
     """The fields of a model without those in `closed`, which show data of a
-    model that is not open (see `related`). Each is there with that model."""
+    model that is not open (see `related`), and those in `secret`, which may
+    hold a password or key. Each closed one is there with that model."""
 
-    def __init__(self, fields: Definitions, closed: Mapping[str, str]) -> None:
+    def __init__(
+        self, fields: Definitions, closed: Mapping[str, str], secret: Collection[str]
+    ) -> None:
         super().__init__(fields)
         self.closed = closed
+        self.secret = secret
 
 
 def closed_fields(defs: Definitions) -> Mapping[str, str]:
     return defs.closed if isinstance(defs, OpenFields) else {}
 
 
+def secret_fields(defs: Definitions) -> Collection[str]:
+    return defs.secret if isinstance(defs, OpenFields) else ()
+
+
 def check_not_closed(model: str, defs: Definitions, name: str) -> None:
     """Say why the field is not in `defs`, if that is because it is closed."""
+    if name in secret_fields(defs):
+        raise OdooAccessDenied(
+            f"Access denied: Field '{name}' on '{model}' may hold a password or key, and such a "
+            "field is never read on a direct connection."
+        )
     origin = closed_fields(defs).get(name)
     if origin is None:
         return
