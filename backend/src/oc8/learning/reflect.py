@@ -97,6 +97,7 @@ from oc8.learning.reconcile import (
     classify_lesson,
     fold,
     fold_pattern,
+    held_unseen,
     is_protected,
     json_object,
     reconcile,
@@ -700,10 +701,19 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     # written pending, recalled by no run until a person accepts it, and
     # never superseding anything.
     proposal = classify_lesson(lesson.text) == "control"
-    if store is None:
-        decision: Decision = "add"
-        target = None
-    else:
+    decision: Decision = "add"
+    target: m.MemoryRecord | None = None
+    if store is not None and await held_unseen(
+        db,
+        store=store,
+        agent=agent,
+        member_id=member_id,
+        text=lesson.text,
+        allowed=usable,
+        include_pending=proposal,
+    ):
+        decision = "skip"
+    elif store is not None:
         similar = await similar_records(
             db,
             store=store,

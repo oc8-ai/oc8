@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.learning.outcomes import write_signal
@@ -76,3 +77,77 @@ async def test_a_lesson_is_compared_with_what_its_asker_could_recall(
     assert "ring the front desk" in compared and "net sums 1" not in compared
     calls = await _reflects(office, await office.asked_by(office.anna), monkeypatch)
     assert "net sums 1" in calls[1]
+
+
+HIDDEN = [
+    pytest.param("ben", "accounting", id="a-reader-without-the-area"),
+    pytest.param("anna", "of cleo", id="a-personal-login"),
+    pytest.param(None, "of cleo", id="an-automatic-run"),
+]
+
+
+async def _hidden_note(office: Office, holds: str, text: str, **fields: Any) -> None:
+    entry = office.accounting if holds == "accounting" else office.own(office.cleo)
+    note_id = await office.note(await office.left(entry), text)
+    await office.world.change(m.MemoryRecord, note_id, **fields)
+
+
+async def _drawn(
+    office: Office, who: str | None, lesson: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[m.MemoryRecord], str]:
+    """The lessons a run gone wrong leaves, and all its models were sent."""
+    run_id = await (office.scheduled() if who is None else office.asked_by(getattr(office, who)))
+    model = FakeComplete(
+        answer(json.dumps({"lesson": lesson, "reason": "Sums came late."})),
+        answer('{"decision": "add", "note": null}'),
+    )
+    monkeypatch.setattr("oc8.learning.calls.complete_with_fallback", model)
+    w = office.world
+    async with w.app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.state = "done"
+        run.context = {**run.context, "task": "Acme invoice overdue", "output": "All fine"}
+        await write_signal(
+            db, run, kind="approval_rejected", verdict="bad", detail="No", actor_member_id=None
+        )
+    async with w.app_session(w.tenant) as db:
+        await reflect_on_run(db, run_id=run_id)
+    async with w.app_session(w.tenant) as db:
+        left = select(m.MemoryRecord).where(m.MemoryRecord.source_run_id == run_id)
+        records = list(await db.scalars(left))
+    return records, str([msg.content for call in model.calls for msg in call["messages"]])
+
+
+@pytest.mark.parametrize(("who", "holds"), HIDDEN)
+async def test_a_lesson_a_hidden_note_already_holds_is_not_added_again(
+    office: Office, monkeypatch: pytest.MonkeyPatch, who: str | None, holds: str
+) -> None:
+    await _hidden_note(office, holds, f"  {LESSON.upper()} ")
+    records, sent = await _drawn(office, who, LESSON, monkeypatch)
+    assert records == []
+    assert LESSON.upper() not in sent
+
+
+@pytest.mark.parametrize("status", ["rejected", "pending"])
+async def test_a_hidden_proposal_is_not_made_again(
+    office: Office, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    lesson = "Get approval before you send a first reminder."
+    await _hidden_note(office, "accounting", lesson, status=status, origin="learned")
+    records, sent = await _drawn(office, "ben", lesson, monkeypatch)
+    assert records == []
+    # A different one is, as if there were nothing.
+    other = "Get approval before you send a second reminder."
+    [record], sent = await _drawn(office, "ben", other, monkeypatch)
+    assert (record.status, record.content) == ("pending", other)
+    assert lesson not in sent
+
+
+async def test_an_exact_duplicate_among_many_hidden_notes_is_found(
+    office: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _hidden_note(office, "accounting", LESSON)
+    for i in range(8):
+        await _hidden_note(office, "accounting", f"{LESSON} {i}")
+    records, _ = await _drawn(office, "ben", LESSON, monkeypatch)
+    assert records == []

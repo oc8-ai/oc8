@@ -142,6 +142,31 @@ async def similar_records(
     return list((await db.execute(stmt.limit(limit))).scalars())
 
 
+async def held_unseen(
+    db: AsyncSession,
+    *,
+    store: m.MemoryStore,
+    agent: m.Agent,
+    member_id: uuid.UUID | None,
+    text: str,
+    allowed: ColumnElement[bool],
+    include_pending: bool = False,
+) -> bool:
+    """Whether a note of `store` that `allowed` leaves out says `text` word for
+    word (`_same_text`). Told here and nowhere else: no model is shown such a
+    note, and nobody is told there is one."""
+    stmt = select(m.MemoryRecord.content).where(
+        m.MemoryRecord.tenant_id == agent.tenant_id,
+        m.MemoryRecord.store_id == store.id,
+        m.MemoryRecord.status.in_(_statuses(include_pending)),
+        m.MemoryRecord.archived_at.is_(None),
+        allowed.isnot(True),
+    )
+    if _member_scoped(agent):
+        stmt = stmt.where(m.MemoryRecord.record_metadata["member_id"].astext == str(member_id))
+    return any(_same_text(content, text) for content in await db.scalars(stmt))
+
+
 def _statuses(include_pending: bool) -> tuple[str, ...]:
     return ("approved", "pending", "rejected") if include_pending else ("approved",)
 

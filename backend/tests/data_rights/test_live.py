@@ -19,9 +19,13 @@ from oc8.approvals.service import publish_created, raise_approval
 from oc8.auth import get_identity_provider
 from oc8.authz.permissions import MEMBER_ROLE, ORG_ADMIN
 from oc8.data_rights.touched import inherit_from_files
+from oc8.db.engine import get_engine
+from oc8.db.session import tenant_session
 from oc8.main import create_app
+from oc8.modelrouter import CompletionResult, Usage
 from oc8.realtime import audience, emit
 from oc8.realtime.bus import get_event_bus
+from tests.api.test_internal_agent import _as_stream
 from tests.data_rights.test_touched import SECRET, Office, office
 
 __all__ = ["office"]
@@ -335,3 +339,89 @@ async def test_reads_sent_together_are_noted_before_any_returns_a_file(
     read = {"model": "account.move", "fields": ["name"]}
     await office.calls([("search_records", {**read, "limit": n}) for n in (1, 2)])
     assert opened == [404, 404]
+
+
+# ------------------------------------------------------- the session it borrows
+
+
+@pytest.mark.parametrize("fails", ["personal_audience", "content_reach"])
+async def test_a_failed_lookup_leaves_the_callers_work_alone(
+    office: Office, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    run_id = await office.left(office.accounting)
+
+    async def broken(db: Any, _key: uuid.UUID) -> Any:
+        await db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(audience, fails, broken)
+    w = office.world
+    with socket(office, "anna", ORG_ADMIN) as anna:
+        async with w.app_session(w.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            run.context = {**run.context, "before": 1}
+            await db.flush()
+            await emit.publish_run_token_delta(
+                w.tenant, run_id=run_id, agent_id=office.agent.id, text=SECRET, db=db
+            )
+            run.context = {**run.context, "after": 1}
+        assert await anna.received() == []
+    async with w.app_session(w.tenant) as db:
+        context = (await db.get_one(m.AgentRun, run_id)).context
+        assert (context["before"], context["after"]) == (1, 1)
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """How many connections were in use each time a live event took one more."""
+    counts: list[int] = []
+
+    def counted(tenant_id: uuid.UUID) -> Any:
+        counts.append(get_engine().sync_engine.pool.checkedout())  # type: ignore[attr-defined]
+        return tenant_session(tenant_id)
+
+    monkeypatch.setattr(emit, "tenant_session", counted)
+    return counts
+
+
+async def test_a_tool_request_holds_one_connection(office: Office, held: list[int]) -> None:
+    office.kind = "internal_agent"
+    await office.call("search_records", {"model": "account.move", "fields": ["name"]})
+    assert await office.areas(office.run_id) == [office.accounting]
+    assert held and set(held) == {0}
+
+
+async def test_a_step_holds_one_connection(
+    office: Office, held: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def answers(*_a: Any, **_kw: Any) -> CompletionResult:
+        return CompletionResult(
+            text="Nothing overdue.",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="openai_compatible",
+            model="m",
+        )
+
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(answers)
+    )
+    [said] = await office._post(f"/api/v1/internal/agent/{office.run_id}/step", [{}])
+    assert said["text"] == "Nothing overdue."
+    assert held and set(held) == {0}
+
+
+async def test_a_session_whose_binding_ended_is_not_joined_by_a_second(
+    office: Office, held: list[int]
+) -> None:
+    """Something read on it after the commit: it holds a connection already."""
+    run_id = await office.left(office.accounting)
+    with socket(office, "anna", ORG_ADMIN) as anna:
+        async with office.world.app_session(office.world.tenant) as db:
+            await db.commit()
+            await db.execute(text("SELECT 1"))
+            await emit.publish_run_token_delta(
+                office.world.tenant, run_id=run_id, agent_id=office.agent.id, text=SECRET, db=db
+            )
+        assert len(await anna.received()) == 1
+    assert held == []

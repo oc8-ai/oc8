@@ -31,13 +31,47 @@ async def publish_agent_status(agent: m.Agent) -> None:
     )
 
 
-async def _bound_to(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
-    """Whether `db`'s transaction carries this tenant's RLS binding. It is
+async def _binding(db: AsyncSession) -> str:
+    """The tenant `db`'s transaction is bound to; "" for none. The binding is
     transaction-local (`tenant_session`), so a caller that committed mid-way
     (the isolated control plane publishes right after its commits) holds a
     session that would see nothing -- and, on some tables, raise."""
-    setting = await db.scalar(text("SELECT current_setting('app.tenant_id', true)"))
-    return bool(setting == str(tenant_id))
+    return str(await db.scalar(text("SELECT current_setting('app.tenant_id', true)")) or "")
+
+
+async def _bound_to(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Whether `db`'s transaction carries this tenant's RLS binding."""
+    return await _binding(db) == str(tenant_id)
+
+
+async def _look_up[T](
+    db: AsyncSession | None,
+    tenant_id: uuid.UUID,
+    key: uuid.UUID,
+    lookup: Callable[[AsyncSession, uuid.UUID], Awaitable[T]],
+) -> T:
+    """`lookup` for `key` on the caller's session while its transaction is open
+    (it may hold the agent uncommitted: the in-process engine publishes inside
+    its own transaction), bound again when a commit ended the binding: one
+    request never takes a second connection while it holds one. Between two
+    transactions, without a session, or on another tenant's, a fresh tenant
+    session -- the same pattern as `EventBus._send_push` for the emitters that
+    run with no session (the containerized runtimes' poll loops).
+
+    In a savepoint, so that a failure leaves the caller's transaction usable;
+    on the connection, as rolling back one of the session's would expire every
+    object the caller holds."""
+    if db is not None and db.in_transaction():
+        async with (await db.connection()).begin_nested():
+            bound = await _binding(db)
+            if not bound:
+                await db.execute(
+                    text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+                )
+            if bound in ("", str(tenant_id)):
+                return await lookup(db, key)
+    async with tenant_session(tenant_id) as fresh:
+        return await lookup(fresh, key)
 
 
 async def _audience_for(
@@ -47,20 +81,13 @@ async def _audience_for(
     lookup: Callable[[AsyncSession, uuid.UUID], Awaitable[audience.PersonalAudience]],
 ) -> audience.PersonalAudience:
     """`lookup` (`audience.personal_audience` of an agent, `audience.
-    run_audience` of a run) for `key`, from the cache when it can, else from the
-    caller's session when that is bound to the tenant (it may hold the agent
-    uncommitted: the in-process engine publishes inside its own transaction),
-    else from a fresh tenant session -- the same pattern as `EventBus._send_push`
-    for the emitters that run with no session (the containerized runtimes'
-    poll loops). A lookup that fails publishes nothing."""
+    run_audience` of a run) for `key`, from the cache when it can, else as
+    `_look_up` does. A lookup that fails publishes nothing."""
     hit = audience.cached(key)
     if hit is not None:
         return hit
     try:
-        if db is not None and await _bound_to(db, tenant_id):
-            return await lookup(db, key)
-        async with tenant_session(tenant_id) as fresh:
-            return await lookup(fresh, key)
+        return await _look_up(db, tenant_id, key, lookup)
     except Exception:
         logger.warning(
             "could not resolve the live audience of %s; publishing nothing",
@@ -73,17 +100,14 @@ async def _audience_for(
 async def _content_reach(
     db: AsyncSession | None, tenant_id: uuid.UUID, run_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID] | None:
-    """`audience.content_reach`, on the session `_audience_for` would use, and
-    asked for every event: what the run read may have been noted by another
-    process a moment ago. Nobody when the lookup fails. None: what the run
-    read limits nobody."""
+    """`audience.content_reach`, looked up as `_look_up` does and asked for
+    every event: what the run read may have been noted by another process a
+    moment ago. Nobody when the lookup fails. None: what the run read limits
+    nobody."""
     if run_id is None:
         return None
     try:
-        if db is not None and await _bound_to(db, tenant_id):
-            return await audience.content_reach(db, run_id)
-        async with tenant_session(tenant_id) as fresh:
-            return await audience.content_reach(fresh, run_id)
+        return await _look_up(db, tenant_id, run_id, audience.content_reach)
     except Exception:
         logger.warning("could not resolve who may see run %s", run_id, exc_info=True)
         return frozenset()
