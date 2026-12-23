@@ -55,6 +55,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.copilot.privacy import others_oscar_run
+from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.results import recallable
 from oc8.db.session import tenant_session
 from oc8.runtime.person import (
     autonomous_sql,
@@ -264,9 +266,17 @@ class RunFiles:
             alike = and_(autonomous_sql(cols), not_(others_oscar_run(None)))
         else:
             return None
-        return select(m.AgentRun.id).where(
-            m.AgentRun.tenant_id == self.tenant_id, m.AgentRun.agent_id == self.agent_id, alike
+        of_agent = (m.AgentRun.tenant_id == self.tenant_id, m.AgentRun.agent_id == self.agent_id)
+        # What another run read, only when this one may use it too.
+        agent = await db.get_one(m.Agent, self.agent_id)
+        usable = await recallable(
+            db,
+            m.AgentRun.context.expression,
+            *of_agent,
+            agent=agent,
+            asker=await resolve_asker(db, run),
         )
+        return select(m.AgentRun.id).where(*of_agent, alike, usable)
 
     async def _find(self, db: AsyncSession, ref: str) -> m.FileAttachment | None:
         file_id = _file_id(ref)
@@ -704,6 +714,12 @@ def file_references(arguments: Any, paths: list[FilePath]) -> list[Any]:
     names, in the order its file arguments list them -- ids, names, paths,
     and whatever else the call put there."""
     return [value for _, _, value in _references(arguments, paths)]
+
+
+def file_ids_of(arguments: Any, paths: list[FilePath]) -> list[uuid.UUID]:
+    """The ids among the files a pinned call names."""
+    named = (value for value in file_references(arguments, paths) if isinstance(value, str))
+    return [file_id for value in named if (file_id := _file_id(value)) is not None]
 
 
 def _references(arguments: Any, paths: list[FilePath]) -> list[tuple[Any, str | int, Any]]:

@@ -72,6 +72,12 @@ class Asker:
     #: organisation. Only with `unidentified`; false for every other doubt.
     outside: bool = False
 
+    @property
+    def unasked(self) -> bool:
+        """Nobody of the organisation asked: what is read is judged by nobody's
+        rights in it."""
+        return self.kind == "automatic" or self.outside
+
 
 UNIDENTIFIED: Final = Asker("unidentified", None)
 AUTOMATIC: Final = Asker("automatic", None)

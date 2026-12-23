@@ -69,6 +69,7 @@ from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
 from oc8.chat.tree import visible_path
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import redact_text
+from oc8.data_rights.results import may_see_content
 from oc8.departments.repo import (
     department_kind,
     personal_content_hidden,
@@ -256,10 +257,13 @@ class RunView:
     `authorize` sets them: `authorized` once the viewer may see the run at
     all (until then nothing of it is shown, like `Scoped.loaded()`), and
     `redacted` is cleared for a run that is the viewer's own, the agent's
-    autonomous run, or a run of the viewer's own chat."""
+    autonomous run, or a run of the viewer's own chat. `hidden`, too, is
+    cleared by it: for a viewer who may see what the run read
+    (`data_rights.results`)."""
 
     run: m.AgentRun
     redacted: bool = True
+    hidden: bool = True
     authorized: bool = False
 
     def shown(self) -> m.AgentRun:
@@ -285,6 +289,10 @@ class RunResolver(_Summarized):
         return RunView(run=run) if run is not None else None
 
     async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
+        obj.hidden = not await may_see_content(db, obj.run, member_id=viewer.member.id)
+        return await self._reaches(db, viewer, obj)
+
+    async def _reaches(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
         run: m.AgentRun = obj.run
         agent = await reachable_chat_agent(
             db, authority=viewer.authority, scope=viewer.scope, agent_id=run.agent_id
@@ -347,6 +355,8 @@ class RunResolver(_Summarized):
         ctx = run.context or {}
         steps = ctx.get("steps") if isinstance(ctx.get("steps"), int) else 0
         head = f"run ({run.source}), state {run.state}, {steps} steps."
+        if obj.hidden:
+            return _compact(f"Agent {head} It read data the viewer may not see: no result shown.")
         if obj.redacted:
             tools: list[str] = []
             for call in ctx.get("toolCalls") or []:

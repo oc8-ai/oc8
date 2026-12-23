@@ -144,6 +144,7 @@ from oc8.agent.run_files import (
     KeptFile,
     RunFiles,
     collect_kept_files,
+    file_ids_of,
     pin_and_check_file_arguments,
     pin_file_arguments,
     safe_name,
@@ -200,6 +201,7 @@ from oc8.data_rights.decide import (
     no_access_text,
     stored_reader,
 )
+from oc8.data_rights.touched import inherit_from_files, store_notes
 from oc8.edition.tools import EditionOffer, edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -240,6 +242,7 @@ from oc8.realtime.emit import (
     publish_run_token_delta,
     publish_run_tool_call,
     record_activity,
+    works_for_run,
 )
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import (
@@ -355,6 +358,7 @@ async def _run_for_token(
     if is_rehearsal(run):
         # A test run leaves no line in the activity feed.
         keep_off_the_feed(db)
+    works_for_run(db, run.id)
     return run
 
 
@@ -1715,7 +1719,7 @@ async def _finish_elicitation(
             db, run=run, dept=dept, pinned=pinned, conn=conn, ctx=ctx, advertised=advertised
         )
         arguments, file_refusal = await _pin_call_files(
-            run, ctx, advertised, arguments, strict=True, connection=conn.name
+            db, run, ctx, advertised, arguments, strict=True, connection=conn.name
         )
     held_call = call_target(
         ctx,
@@ -1788,6 +1792,7 @@ async def _finish_elicitation(
         )
         if applied.effect is Effect.DENY:
             effect, why, on_approval, held_card = "refuse", applied.reason, False, {}
+        await store_notes(db, run)
     if (effect == "park" or on_approval) and (
         unknown := _unknown_files_refusal(ctx, advertised, conn)
     ):
@@ -3201,7 +3206,7 @@ async def _step(
         # recorded, handed to the shell or decided (`/tools` pins again, and
         # refuses a name it cannot pin).
         for t in result.tool_calls:
-            t.arguments, _ = await _pin_call_files(run, ctx, t.name, t.arguments)
+            t.arguments, _ = await _pin_call_files(db, run, ctx, t.name, t.arguments)
         transcript.append(
             _from_message(
                 NeutralMessage(
@@ -4042,7 +4047,7 @@ async def tools(
     # Files named by name pinned before the leading reads run; a call whose
     # name names no file is left as it is and refused by its own dispatch.
     for call in body.calls:
-        call.arguments, _ = await _pin_call_files(run, run.context, call.name, call.arguments)
+        call.arguments, _ = await _pin_call_files(db, run, run.context, call.name, call.arguments)
     prefetch_started = time.monotonic()
     try:
         prepared = await _precompute_leading_reads(
@@ -4403,6 +4408,7 @@ async def _relist_file_arguments(
 
 
 async def _pin_call_files(
+    db: DbSession,
     run: m.AgentRun,
     ctx: Mapping[str, Any],
     advertised: str,
@@ -4428,7 +4434,9 @@ async def _pin_call_files(
     files = RunFiles.of(run)
     try:
         if strict:
-            return await pin_and_check_file_arguments(arguments, paths, files), None
+            pinned = await pin_and_check_file_arguments(arguments, paths, files)
+            await inherit_from_files(db, run, file_ids_of(pinned, paths))
+            return pinned, None
         return await pin_file_arguments(arguments, paths, files), None
     except FileReferenceError as exc:
         return arguments, str(exc)
@@ -4548,6 +4556,7 @@ async def _dispatch_one_tool(
             batch=batch,
         )
     pinned_arguments, file_refusal = await _pin_call_files(
+        db,
         run,
         ctx,
         body.name,
@@ -4651,6 +4660,7 @@ async def _dispatch_one_tool(
         decision = await apply_check(
             db, run=run, conn=conn, decision=decision, check=data_check, ctx=ctx
         )
+        await store_notes(db, run)
     stripped, justification = strip_justification(tc.arguments)
     tc.arguments = stripped
     transcript = list(ctx.get("transcript", []))

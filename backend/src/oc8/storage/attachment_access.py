@@ -10,7 +10,8 @@ Two terms, both required:
   who can upload into it); an instruction file to whoever may see the agent
   it belongs to, through the scoped repository; a run output to whoever may
   see that agent AND reach its runs (`run:view`, `run_reach`) -- a run
-  output is a run read.
+  output is a run read -- and may see what the run read
+  (`data_rights.results`).
 
 One exception: what Oscar wrote in a member's chat is that member's alone
 (`copilot.privacy`), and theirs without any seat -- Oscar is for every member,
@@ -37,6 +38,7 @@ from oc8.authz.authority import Authority, tenant_wide_read
 from oc8.authz.permissions import AGENT, RUN, VIEW, perm
 from oc8.authz.scope import DecisionActor, DepartmentScope
 from oc8.copilot.privacy import oscar_run_members
+from oc8.data_rights.results import may_see_content
 
 _AGENT_VIEW = perm(AGENT, VIEW)
 
@@ -87,6 +89,9 @@ async def member_may_open_attachment(
     if row.tenant_id != tenant_id:
         return False
     if row.owner_type == "agent_run":
+        made_by = await db.get(m.AgentRun, row.owner_id)
+        if made_by is None or not await may_see_content(db, made_by, member_id=member.id):
+            return False
         conversation = await oscar_run_members(db, [row.owner_id])
         if row.owner_id in conversation:
             # Oscar stands in no department a member could see him in: his

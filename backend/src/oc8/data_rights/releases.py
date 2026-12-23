@@ -9,11 +9,12 @@ of a `set_*` function has checked the administrator's permission.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Collection
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import ColumnElement, and_, delete, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -287,6 +288,78 @@ async def areas_through_agent(
             )
         )
     )
+
+
+async def release_for(
+    db: AsyncSession,
+    *,
+    conn: m.McpConnection,
+    departments: frozenset[uuid.UUID],
+    outside: bool,
+    areas: frozenset[str] | None,
+    agent: m.Agent | None = None,
+) -> Literal["released", "agent_released"] | None:
+    """What lets somebody of these (live) departments, or somebody outside, see
+    `areas` of the system (None: nobody can tell which): a release to a
+    department, or `agent`'s own. Nothing does for a name several systems have."""
+    if not (outside or departments) or await shares_name(db, conn):
+        return None
+    if areas is not None and areas <= await areas_of_departments(
+        db, tenant_id=conn.tenant_id, department_ids=departments, tool_key=conn.name
+    ):
+        return "released"
+    if agent is None:
+        return None
+    through = await areas_through_agent(
+        db,
+        tenant_id=conn.tenant_id,
+        agent_id=agent.id,
+        department_ids=None if outside else departments,
+        tool_key=conn.name,
+    )
+    if ALL_AREAS in through or (areas is not None and areas <= through):
+        return "agent_released"
+    return None
+
+
+def in_review_sql(now: dt.datetime | None = None) -> ColumnElement[bool]:
+    """Whether the queried agent existed before data rights and its review
+    still runs. Never the organisation's assistant's, nor a deleted agent's."""
+    return func.coalesce(
+        and_(
+            m.Agent.deleted_at.is_(None),
+            m.Agent.is_tenant_assistant.is_(False),
+            m.Agent.data_rights_review_until > (now or dt.datetime.now(dt.UTC)),
+        ),
+        false(),
+    )
+
+
+async def agents_in_review(
+    db: AsyncSession, agent_ids: Collection[uuid.UUID]
+) -> frozenset[uuid.UUID]:
+    """Those of the agents `in_review_sql` holds for, as stored now."""
+    if not agent_ids:
+        return frozenset()
+    return frozenset(
+        await db.scalars(select(m.Agent.id).where(m.Agent.id.in_(agent_ids), in_review_sql()))
+    )
+
+
+async def agent_in_review(
+    db: AsyncSession, agent: m.Agent, now: dt.datetime | None = None
+) -> bool | None:
+    """`in_review_sql` for one agent as stored now: a run holds its agent for as
+    long as it works, and an administrator may have ended the review or archived
+    the agent since. None: the agent is gone."""
+    found: bool | None = await db.scalar(
+        select(in_review_sql(now)).where(
+            m.Agent.id == agent.id,
+            m.Agent.tenant_id == agent.tenant_id,
+            m.Agent.deleted_at.is_(None),
+        )
+    )
+    return found
 
 
 async def _lock_team(db: AsyncSession, tenant_id: uuid.UUID, department_id: uuid.UUID) -> None:

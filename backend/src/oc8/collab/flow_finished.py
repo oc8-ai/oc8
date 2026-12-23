@@ -99,6 +99,7 @@ from oc8.collab.flow_triggers import (
     start_flow_from_trigger,
 )
 from oc8.data_rights.asker import Asker, flow_run_asker, resolve_asker
+from oc8.data_rights.touched import NO_MARK, Mark, flow_mark, runs_mark
 from oc8.ids import uuid_or_none
 from oc8.runtime.states import RunState
 
@@ -294,6 +295,8 @@ class Finished:
     depth: int
     #: Who the run answers to, and so does whatever it starts.
     asker: Asker
+    #: What it read, and so does what goes on with its result.
+    mark: Mark = NO_MARK
     #: A flow run's final context, for `condition`.
     context: Mapping[str, Any] | None = None
     #: A flow run's owning department: its OWN version's, which after a move
@@ -377,6 +380,7 @@ async def agent_run_finished(db: AsyncSession, run: m.AgentRun) -> Finished | No
         payload=payload,
         depth=_depth(ctx),
         asker=await resolve_asker(db, run),
+        mark=await runs_mark(db, [run.id]),
     )
 
 
@@ -426,6 +430,7 @@ async def flow_run_finished(db: AsyncSession, run: m.FlowRun) -> Finished | None
         payload=payload,
         depth=_depth(ctx),
         asker=await flow_run_asker(db, run),
+        mark=await flow_mark(db, run),
         context=ctx,
         run_department_id=run_department_id,
     )
@@ -565,7 +570,13 @@ async def fire_finished(
         started = await skip_fire(db, trigger, SOURCE_NOT_VISIBLE)
     else:
         started = await start_flow_from_trigger(
-            db, trigger, finished.payload, key, finished.depth, asker=finished.asker
+            db,
+            trigger,
+            finished.payload,
+            key,
+            finished.depth,
+            asker=finished.asker,
+            mark=finished.mark,
         )
     if isinstance(started, Skip) and started.reason != DUPLICATE:
         # Kept, so the sweep does not try the ending again later.

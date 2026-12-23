@@ -1,10 +1,87 @@
-"""Which data areas a run read, so that what it leaves behind can inherit them."""
+"""Which data a run read, so that what it leaves behind can inherit it.
+
+A run keeps entries in `context["data_areas"]`, a note in its metadata under
+the same key:
+
+* `<system>:<area>`: read under a login everybody shares;
+* `<system>:?`: such a read whose area nobody can tell;
+* `<system>:member:<member id>`: read on that member's own login, so only they
+  are known to be allowed to see it.
+
+`<system>` is the system itself (`system_key`), never its name, which another
+one may have later. Entries are only ever added: a database trigger (migration
+0186) keeps them through every write of a run's whole context. Who may see what
+carries them says `data_rights.results`.
+
+`context["data_areas_unasked"]` marks a run that read some of it for nobody's
+rights (a schedule's, an outside conversation's): whoever it belongs to was not
+judged for what it holds, and is a reader like any other.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import re
+import uuid
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Final
+
+from sqlalchemy import ColumnElement, cast, func, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.data_rights.releases import live_member, release_for, system_of, team_departments
+from oc8.ids import uuid_or_none
+
+AREAS_KEY: Final = "data_areas"
+UNASKED_KEY: Final = "data_areas_unasked"
+#: In a flow run's context: both keys of the run whose ending started it.
+FLOW_AREAS_KEY: Final = "__data_areas"
+#: The area of a read nobody could place.
+UNPLACED: Final = "?"
+#: In what `FLOW_AREAS_KEY` holds: the agents whose runs read it.
+_AGENTS_KEY: Final = "agents"
+_MEMBERS_OWN = re.compile(r"(?s).*:member:([0-9a-f-]{36})")
+
+
+def system_key(conn: m.McpConnection) -> str:
+    """Which system a connection is of, as releases tell them apart: the capa
+    and its connection key, or a server added by hand; for anything a capa on
+    disk did not make also where it points, as a new target ends its releases
+    (`data_rights.systems`)."""
+    from oc8.data_rights.systems import is_shipped, target_of
+
+    key = "/".join(system_of(conn))
+    if is_shipped(conn):
+        return key
+    target = "\n".join(sorted(target_of(conn)))
+    return f"{key}#{hashlib.sha256(target.encode()).hexdigest()[:16]}"
+
+
+def entries_of(stored: Mapping[str, Any] | None) -> frozenset[str]:
+    """The entries of a run's context or a note's metadata."""
+    entries = (stored or {}).get(AREAS_KEY)
+    return frozenset(map(str, entries)) if isinstance(entries, list) else frozenset()
+
+
+def is_unasked(stored: Mapping[str, Any] | None) -> bool:
+    """Whether some of it was read for nobody's rights."""
+    return (stored or {}).get(UNASKED_KEY) is True
+
+
+def member_of(entry: str) -> uuid.UUID | None:
+    """The member on whose own login the entry was read."""
+    found = _MEMBERS_OWN.fullmatch(entry)
+    return uuid_or_none(found[1]) if found else None
+
+
+def area_of(entry: str) -> tuple[str, frozenset[str] | None]:
+    """The system and area of an entry that is no member's own. None: a read
+    nobody could place."""
+    system, _, area = entry.rpartition(":")
+    return system, None if area == UNPLACED else frozenset({area})
 
 
 async def note_areas(
@@ -14,8 +91,324 @@ async def note_areas(
     tool_key: str,
     areas: frozenset[str],
     own_account: bool,
+    owner: uuid.UUID | None = None,
+    unasked: bool = False,
 ) -> None:
-    """Record that `run` touches `areas` of the system. `own_account`: on the
-    asking person's own login, so only they are known to be allowed to see it.
-    An error blocks the call but not the run, so whatever this writes goes in a
-    savepoint. Nothing is stored yet."""
+    """Record that `run` touches `areas` (empty: nobody can tell which) of the
+    system `tool_key` (`system_key`). `own_account`: on a member's own login,
+    `owner`'s or else the asking person's. `unasked`: for nobody's rights. An
+    error blocks the call but not the run: this writes in a savepoint."""
+    if own_account:
+        if owner is None:
+            # Deferred: it loads the connections package, which imports this one.
+            from oc8.data_rights.asker import resolve_asker
+
+            owner = (await resolve_asker(db, run)).member_id
+        if owner is None:
+            raise ValueError("an own login of nobody")
+        entries = {f"{tool_key}:member:{owner}"}
+    else:
+        entries = {f"{tool_key}:{area}" for area in areas or {UNPLACED}}
+    await take_over(db, run, entries, unasked=unasked)
+
+
+async def take_over(
+    db: AsyncSession, run: m.AgentRun, entries: Collection[str], *, unasked: bool = False
+) -> None:
+    """Add `entries` to the run's, in a savepoint."""
+    from oc8.realtime import audience
+    from oc8.runtime.run_context import append_data_areas
+
+    if set(entries) <= entries_of(run.context) and (not unasked or is_unasked(run.context)):
+        return
+    await db.flush()
+    # On the connection: rolling back one of the session's would expire every
+    # object the caller holds.
+    async with (await db.connection()).begin_nested():
+        await append_data_areas(db, run, sorted(entries), unasked=unasked)
+    audience.forget_run(run.id)
+
+
+async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
+    """Commit what was noted, before a request calls the tool: a note holds the
+    run's row, and whoever stops the run or answers it must not wait for a
+    foreign system. Also when this request had nothing to add but holds the row
+    for another reason: of two identical calls one would then wait for the run
+    and the other for the approval. Not for the in-process engine, whose leg is
+    one transaction."""
+    from oc8.runtime.run_context import holds_run_row
+
+    if not entries_of(run.context) or not holds_run_row(db):
+        return
+    await db.commit()
+    # The tenant is bound per transaction.
+    await db.execute(
+        text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(run.tenant_id)}
+    )
+
+
+async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> frozenset[str]:
+    """The entries of these runs together, as stored now."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids:
+        return frozenset()
+    return await distinct_entries(db, m.AgentRun.context.expression, m.AgentRun.id.in_(ids))
+
+
+async def distinct_entries(
+    db: AsyncSession, stored: ColumnElement[Any], *where: ColumnElement[bool]
+) -> frozenset[str]:
+    """Every entry in the JSON column `stored` of the rows `where` admits."""
+    entries = stored[AREAS_KEY]
+    return frozenset(
+        await db.scalars(
+            select(func.jsonb_array_elements_text(entries))
+            # The first condition is the partial index's (migration 0186).
+            .where(stored.has_key(AREAS_KEY), *where, func.jsonb_typeof(entries) == "array")
+            .distinct()
+        )
+    )
+
+
+def holds_only(stored: ColumnElement[Any], allowed: Collection[str]) -> ColumnElement[bool]:
+    """The queried row has no entry beside `allowed`."""
+    entries = func.coalesce(stored[AREAS_KEY], cast([], JSONB))
+    return entries.op("<@")(cast(sorted(allowed), JSONB)).is_(True)
+
+
+@dataclass(frozen=True)
+class Mark:
+    """What a piece of work holds: its entries, whether some were read for
+    nobody's rights, and the agents whose runs read them."""
+
+    entries: frozenset[str] = frozenset()
+    unasked: bool = False
+    agents: frozenset[uuid.UUID] = frozenset()
+
+    def __or__(self, other: Mark) -> Mark:
+        return Mark(
+            self.entries | other.entries,
+            self.unasked or other.unasked,
+            self.agents | other.agents,
+        )
+
+    def stored(self) -> dict[str, Any]:
+        """What a flow run keeps of it (`FLOW_AREAS_KEY`)."""
+        return {
+            AREAS_KEY: sorted(self.entries),
+            _AGENTS_KEY: sorted(map(str, self.agents)),
+            **({UNASKED_KEY: True} if self.unasked else {}),
+        }
+
+
+NO_MARK: Final = Mark()
+
+
+def mark_of(stored: object) -> Mark:
+    """The mark a flow run keeps under `FLOW_AREAS_KEY`."""
+    if not isinstance(stored, Mapping):
+        return NO_MARK
+    named = (uuid_or_none(agent) for agent in stored.get(_AGENTS_KEY) or [])
+    agents = frozenset(agent for agent in named if agent is not None)
+    return Mark(entries_of(stored), is_unasked(stored), agents)
+
+
+async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Mark:
+    """The mark of these runs together, as stored now."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    entries = await run_entries(db, ids)
+    if not entries:
+        return NO_MARK
+    unasked = m.AgentRun.context[UNASKED_KEY].astext.is_not_distinct_from("true")
+    rows = await db.execute(
+        select(m.AgentRun.agent_id, func.bool_or(unasked))
+        .where(m.AgentRun.id.in_(ids), m.AgentRun.context.has_key(AREAS_KEY))
+        .group_by(m.AgentRun.agent_id)
+    )
+    by_agent = {agent_id: bool(some) for agent_id, some in rows}
+    return Mark(entries, any(by_agent.values()), frozenset(by_agent))
+
+
+async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
+    """The mark of a flow run: the event that started it, and its stages."""
+    begun = mark_of((flow_run.context or {}).get(FLOW_AREAS_KEY))
+    return begun | await runs_mark(db, await flow_agent_runs(db, flow_run))
+
+
+async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
+    """Take over the mark of whatever `run` was told: the runs it goes on from,
+    the answers in its chat, the stages of its flow before it, the runs behind
+    the handoff it works on. Called when a run is made, as its task already
+    quotes them, and when a leg starts."""
+    from oc8.collab.flow_context import FLOW_ROOT_KEY
+    from oc8.connections.causal import causal_ancestors
+
+    ctx = run.context if isinstance(run.context, dict) else {}
+    told_by: set[uuid.UUID | None] = {
+        ancestor.id async for ancestor in causal_ancestors(db, run, through_decisions=True)
+    }
+    if run.task_id is not None and run.source == "handoff":
+        told_by |= set(
+            await db.scalars(
+                select(m.AgentRun.id)
+                .join(m.Handoff, m.Handoff.source_task_id == m.AgentRun.task_id)
+                .where(
+                    m.Handoff.tenant_id == run.tenant_id, m.Handoff.target_task_id == run.task_id
+                )
+            )
+        )
+    told = await runs_mark(db, told_by - {run.id})
+    if (flow_run_id := uuid_or_none(ctx.get(FLOW_ROOT_KEY))) is not None:
+        flow_run = await db.get(m.FlowRun, flow_run_id)
+        if flow_run is not None and flow_run.tenant_id == run.tenant_id:
+            told |= await flow_mark(db, flow_run)
+    if (session_id := uuid_or_none(ctx.get("chat_session_id"))) is not None:
+        # The chat's member was shown all of it, whoever it was read for.
+        in_chat = await _runs_told_in_chat(db, run.tenant_id, session_id)
+        told |= Mark(await run_entries(db, in_chat - {run.id}))
+    if told.entries:
+        await take_over(db, run, told.entries, unasked=told.unasked)
+
+
+async def hand_up(db: AsyncSession, finished: m.AgentRun) -> None:
+    """Give the run that delegated `finished` its mark. One that is executing
+    right now is left alone: it reads the result only in its wake-up, which
+    inherits it (`inherit_areas`)."""
+    parent_id = uuid_or_none((finished.context or {}).get("parent_run_id"))
+    mark = await runs_mark(db, [finished.id])
+    if parent_id is None or not mark.entries:
+        return
+    parent = await db.scalar(
+        select(m.AgentRun)
+        .where(m.AgentRun.id == parent_id, m.AgentRun.tenant_id == finished.tenant_id)
+        .with_for_update(skip_locked=True)
+    )
+    if parent is not None:
+        await take_over(db, parent, mark.entries, unasked=mark.unasked)
+
+
+async def inherit_from_files(
+    db: AsyncSession, run: m.AgentRun, file_ids: Iterable[Any], *, unasked: bool = False
+) -> None:
+    """Take over the marks of the other runs that made these files, before
+    `run` reads or sends one."""
+    ids = {file_id for raw in file_ids if (file_id := uuid_or_none(raw)) is not None}
+    if not ids:
+        return
+    owners = await db.scalars(
+        select(m.FileAttachment.owner_id).where(
+            m.FileAttachment.id.in_(ids),
+            m.FileAttachment.tenant_id == run.tenant_id,
+            m.FileAttachment.owner_type == "agent_run",
+            m.FileAttachment.owner_id != run.id,
+        )
+    )
+    mark = await runs_mark(db, set(owners))
+    if mark.entries:
+        await take_over(db, run, mark.entries, unasked=unasked or mark.unasked)
+
+
+async def _runs_told_in_chat(
+    db: AsyncSession, tenant_id: uuid.UUID, session_id: uuid.UUID
+) -> set[uuid.UUID | None]:
+    """The runs that answered in the chat, and those pinned to a turn of it."""
+    rows = await db.execute(
+        select(m.ChatMessage.run_id, m.ChatMessage.context_refs).where(
+            m.ChatMessage.tenant_id == tenant_id, m.ChatMessage.session_id == session_id
+        )
+    )
+    found: set[uuid.UUID | None] = set()
+    for run_id, refs in rows:
+        found.add(run_id)
+        for ref in refs if isinstance(refs, list) else []:
+            if isinstance(ref, dict) and ref.get("kind") == "run":
+                found.add(uuid_or_none(ref.get("id")))
+    return found
+
+
+async def flow_agent_runs(db: AsyncSession, flow_run: m.FlowRun) -> set[uuid.UUID | None]:
+    """The agent runs whose results the flow run holds, its items' included."""
+    return set(
+        await db.scalars(
+            select(m.AgentRun.id).where(
+                m.AgentRun.tenant_id == flow_run.tenant_id,
+                m.AgentRun.id.in_(named_runs(flow_run.context or {})),
+            )
+        )
+    ) | set(
+        await db.scalars(
+            select(m.AgentBatchRow.agent_run_id)
+            .join(m.AgentBatch, m.AgentBatch.id == m.AgentBatchRow.batch_id)
+            .where(
+                m.AgentBatch.flow_run_id == flow_run.id,
+                m.AgentBatchRow.agent_run_id.is_not(None),
+            )
+        )
+    )
+
+
+def named_runs(value: Any) -> set[uuid.UUID]:
+    """Every `run_id` in the flow's stored stages and earlier rounds."""
+    found: set[uuid.UUID] = set()
+    if isinstance(value, Mapping):
+        named = uuid_or_none(value.get("run_id"))
+        found |= {named} if named is not None else set()
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            found |= named_runs(item)
+    return found
+
+
+async def may_see_areas(
+    db: AsyncSession, *, member_id: uuid.UUID | None, areas: Collection[str]
+) -> bool:
+    """Whether the member may see everything with these entries: their own, and
+    the areas released to a department of theirs. Nobody sees another's own."""
+    return set(areas) <= await seen_entries(db, member_id=member_id, entries=areas)
+
+
+async def seen_entries(
+    db: AsyncSession,
+    *,
+    member_id: uuid.UUID | None,
+    entries: Collection[str],
+    agent: m.Agent | None = None,
+) -> frozenset[str]:
+    """Those of `entries` the member may see: their own, what is released to a
+    department of theirs, and with `agent` what they may learn through it."""
+    member = await live_member(db, member_id) if member_id is not None and entries else None
+    if member is None:
+        return frozenset()
+    departments: frozenset[uuid.UUID] | None = None
+    systems: dict[str, list[m.McpConnection]] = {}
+    seen: set[str] = set()
+    for entry in set(entries):
+        owner = member_of(entry)
+        if owner is not None:
+            if owner == member.id:
+                seen.add(entry)
+            continue
+        if departments is None:
+            departments = await team_departments(db, member)
+            systems = await _systems(db, member.tenant_id)
+        system, areas = area_of(entry)
+        for conn in systems.get(system, []):
+            if await release_for(
+                db, conn=conn, departments=departments, outside=False, areas=areas, agent=agent
+            ):
+                seen.add(entry)
+                break
+    return frozenset(seen)
+
+
+async def _systems(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, list[m.McpConnection]]:
+    """The connections in use by system, one for each name a system has."""
+    from oc8.connections.tool_connection import not_retired
+
+    found: dict[str, dict[str, m.McpConnection]] = {}
+    for conn in await db.scalars(
+        select(m.McpConnection).where(m.McpConnection.tenant_id == tenant_id, not_retired())
+    ):
+        found.setdefault(system_key(conn), {}).setdefault(conn.name, conn)
+    return {key: list(by_name.values()) for key, by_name in found.items()}

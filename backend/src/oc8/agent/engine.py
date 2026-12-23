@@ -161,6 +161,7 @@ from oc8.agent.run_files import (
     bind_run_files,
     current_run_files,
     decode_file_paths,
+    file_ids_of,
     pin_and_check_file_arguments,
 )
 from oc8.agent.run_limits import stop_reason
@@ -221,6 +222,7 @@ from oc8.data_rights.decide import (
     no_access_text,
     stored_reader,
 )
+from oc8.data_rights.touched import inherit_from_files
 from oc8.edition.tools import edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -3337,6 +3339,10 @@ async def run_agent(
                             _file_tc.arguments = await pin_and_check_file_arguments(
                                 _file_tc.arguments, _paths, current_run_files()
                             )
+                            if run_row is not None:
+                                await inherit_from_files(
+                                    db, run_row, file_ids_of(_file_tc.arguments, _paths)
+                                )
                         except FileReferenceError as exc:
                             file_refusals[_file_tc.id] = str(exc)
 
@@ -4206,6 +4212,7 @@ async def run_agent(
                                     tier=str(tc.arguments.get("tier", "")),
                                     content=str(tc.arguments.get("content", "")),
                                     metadata={"task_id": str(task.id)},
+                                    source_run_id=run_id,
                                     model_locality=model_locality,
                                     member_id=(
                                         await member_behind_run_task(

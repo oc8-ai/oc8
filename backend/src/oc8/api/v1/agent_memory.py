@@ -4,7 +4,8 @@ learned (`/agents/{id}/memory`).
 * `GET` lists the agent's notes -- where each came from (`origin`), why a
   lesson was learned (`reason`) and from which run, whether it is archived,
   and proposals (`status="pending"`: control lessons waiting for a person).
-  Rejected proposals are kept for the audit and not listed.
+  Rejected proposals are kept for the audit and not listed; nor is a note
+  from data the caller may not see (`data_rights.results`).
 * `PATCH .../{rid}` -- a person rewords a note; `POST .../{rid}/restore`
   brings an archived one back (archiving every other live version of its
   copy-on-write chain); `POST .../{rid}/accept` / `reject` decide a proposed
@@ -36,6 +37,8 @@ from oc8 import models as m
 from oc8.api.deps import DbSession, authorize_agent_write, require_agent_write
 from oc8.audit import append_event
 from oc8.authz.scope import HumanActor
+from oc8.data_rights.results import notes_seen_by
+from oc8.data_rights.touched import entries_of
 from oc8.departments.personal import withholds_content_from_trail
 from oc8.learning.proposals import (
     EDITED_AT_KEY,
@@ -133,16 +136,21 @@ def _members_own(agent: m.Agent, record: m.MemoryRecord) -> bool:
     return bool(agent.is_tenant_assistant) and "member_id" in (record.record_metadata or {})
 
 
-async def _record(db: AsyncSession, agent: m.Agent, record_id: uuid.UUID) -> m.MemoryRecord:
+async def _record(
+    db: AsyncSession, agent: m.Agent, record_id: uuid.UUID, actor: HumanActor
+) -> m.MemoryRecord:
     """The agent's own record `record_id` -- scoped by its store, not only the
-    tenant, so another agent's (or the department's) record is a miss."""
+    tenant, so another agent's (or the department's) record is a miss. So is
+    one from data `actor` may not see."""
     store = await _store(db, agent)
     record: m.MemoryRecord | None = (
         None
         if store is None
         else await db.scalar(
             select(m.MemoryRecord).where(
-                m.MemoryRecord.id == record_id, m.MemoryRecord.store_id == store.id
+                m.MemoryRecord.id == record_id,
+                m.MemoryRecord.store_id == store.id,
+                await notes_seen_by(db, store.id, agent=agent, member_id=actor.member.id),
             )
         )
     )
@@ -162,9 +170,14 @@ async def _audit(
 ) -> None:
     principal = actor.principal
     resource: dict[str, Any] = {"agent_id": str(agent.id), "record_id": str(record.id)}
-    if not agent.is_tenant_assistant and not await withholds_content_from_trail(db, agent.id):
+    if (
+        not agent.is_tenant_assistant
+        and not entries_of(record.record_metadata)
+        and not await withholds_content_from_trail(db, agent.id)
+    ):
         # Never a Copilot note's content in the audit trail, nor a personal
-        # agent's memory (spec A4): both are personal.
+        # agent's memory (spec A4): both are personal. Nor what a run read:
+        # the trail's readers need no right to it.
         resource["content_snippet"] = record.content[:200]
     resource.update(extra)
     resource["by"] = principal.subject
@@ -193,6 +206,7 @@ async def list_agent_memory(
         .where(
             m.MemoryRecord.store_id == store.id,
             m.MemoryRecord.status.in_(("approved", "pending")),
+            await notes_seen_by(db, store.id, agent=agent, member_id=actor.member.id),
         )
         .order_by(m.MemoryRecord.created_at.desc(), m.MemoryRecord.id)
     )
@@ -212,7 +226,7 @@ async def update_agent_memory(
     actor: Writer,
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
-    record = await _record(db, agent, record_id)
+    record = await _record(db, agent, record_id, actor)
     with domain_errors():
         await edit_record(
             db, agent=agent, record=record, content=body.content, member_id=actor.member.id
@@ -227,7 +241,7 @@ async def restore_agent_memory(
     agent_id: uuid.UUID, record_id: uuid.UUID, db: DbSession, request: Request, actor: Writer
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
-    record = await _record(db, agent, record_id)
+    record = await _record(db, agent, record_id, actor)
     with domain_errors():
         archived = await restore_record(db, record)
     await _audit(
@@ -247,7 +261,7 @@ async def accept_agent_memory(
     agent_id: uuid.UUID, record_id: uuid.UUID, db: DbSession, request: Request, actor: Writer
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
-    record = await _record(db, agent, record_id)
+    record = await _record(db, agent, record_id, actor)
     with domain_errors():
         await accept_proposal(db, record, member_id=actor.member.id)
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.accepted")
@@ -260,7 +274,7 @@ async def reject_agent_memory(
     agent_id: uuid.UUID, record_id: uuid.UUID, db: DbSession, request: Request, actor: Writer
 ) -> MemoryRecordDTO:
     agent = await _writable_agent(db, request, actor, agent_id)
-    record = await _record(db, agent, record_id)
+    record = await _record(db, agent, record_id, actor)
     with domain_errors():
         await reject_proposal(db, record)
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.rejected")
@@ -276,7 +290,7 @@ async def delete_agent_memory(
     agent_id: uuid.UUID, record_id: uuid.UUID, db: DbSession, request: Request, actor: Writer
 ) -> Response:
     agent = await _writable_agent(db, request, actor, agent_id)
-    record = await _record(db, agent, record_id)
+    record = await _record(db, agent, record_id, actor)
     # Audited before the delete, while the row is still there to quote.
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.deleted")
     await db.delete(record)

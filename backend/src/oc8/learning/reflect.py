@@ -83,6 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.digest import build_work_digest
+from oc8.data_rights.touched import entries_of, run_entries
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import agent_runs_locally
 from oc8.learning import background
@@ -662,6 +663,10 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         if store is not None and task
         else []
     )[:_NOTES_MAX]
+    # Only notes that hold nothing the run did not read: the lesson inherits
+    # the run's data areas, not theirs.
+    known = await run_entries(db, [run.id])
+    notes = [note for note in notes if entries_of(note.record_metadata) <= known]
     result = await ask_learning_model(
         db, agent=agent, run=run, messages=reflection_prompt(run, outcomes, notes)
     )
@@ -873,6 +878,7 @@ async def _refine(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         member_id=member_id,
         local_only=local_only or bool((run.context or {}).get("contains_restricted")),
         metadata={"refined_by_run_id": str(run.id)},
+        also_from=(first.id, run.id),
     )
     await on_lesson_written(db, agent=agent, record=refined, decision="update", member_id=member_id)
     return refined.id

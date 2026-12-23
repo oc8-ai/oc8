@@ -55,9 +55,15 @@ from oc8.connections.tool_connection import (
     unconsolidated_connection,
 )
 from oc8.data_rights.asker import member_asker, record_text_author
+from oc8.data_rights.touched import hand_up, inherit_areas
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
-from oc8.realtime.emit import keep_off_the_feed, publish_agent_status, record_activity
+from oc8.realtime.emit import (
+    keep_off_the_feed,
+    publish_agent_status,
+    record_activity,
+    works_for_run,
+)
 from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.adapter import RuntimeAdapter, runs_in_process
@@ -1404,6 +1410,10 @@ async def _maybe_wake_parent(
     """
     if parent_task_id is None:
         return None
+    if finished_run_id is not None:
+        finished_run = await db.get(m.AgentRun, finished_run_id)
+        if finished_run is not None:
+            await hand_up(db, finished_run)
     if temporary_chat and chat_session_id and not await _chat_still_there(db, chat_session_id):
         # The person left the temporary chat (it was deleted and its runs
         # stopped): nobody is there to continue for.
@@ -1930,6 +1940,9 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 # way it ends (`keep_off_the_feed`); nor does a batch row,
                 # whose thousand runs would bury every other line there.
                 keep_off_the_feed(db)
+            works_for_run(db, run.id)
+            # Whatever it is told of other runs may have grown since it was made.
+            await inherit_areas(db, run)
 
             span.set_attribute("agent_id", str(run.agent_id))
             agent = await db.get(m.Agent, run.agent_id)
@@ -3172,6 +3185,7 @@ async def recover_reclaimed(message: RunMessage) -> None:
             # A test run or a batch row leaves no line in the activity feed,
             # however it ends.
             keep_off_the_feed(db)
+        works_for_run(db, run.id)
         if run.state == RunState.RUNNING.value:
             # Read before anything writes this row: `updated_at` carries
             # onupdate=now(), so our own merge_context would refresh the very

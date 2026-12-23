@@ -36,6 +36,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
@@ -460,6 +461,7 @@ async def supersede_lesson(
     member_id: uuid.UUID | None,
     local_only: bool,
     metadata: dict[str, object] | None = None,
+    also_from: Collection[uuid.UUID] = (),
 ) -> m.MemoryRecord:
     """Copy-on-write: archive the learned `old` record (never deleted, never
     edited in place) and write `lesson` as a new learned record pointing back
@@ -468,7 +470,8 @@ async def supersede_lesson(
     `last_used_at`. The caller has made sure `old` is not protected
     (`is_protected`) and no person edited it (`person_edited`). Material
     only a local model may read keeps the new record local-only (as
-    `write_memory` marks it)."""
+    `write_memory` marks it), and it holds the data areas of `old`, of its run
+    and of the runs in `also_from`."""
     if (
         is_protected(old.content)
         or person_edited(old)
@@ -496,6 +499,8 @@ async def supersede_lesson(
         origin="learned",
         source_run_id=source_run_id,
         reason=lesson.reason,
+        replaces=old,
+        also_from=also_from,
     )
     # The successor inherits how much the lesson was used: the nightly
     # archive must not retire a well-used lesson because it was reworded.

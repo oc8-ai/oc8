@@ -27,13 +27,18 @@ def _token(tenant_id: uuid.UUID) -> str:
 @pytest.fixture
 def standard_audience(monkeypatch: pytest.MonkeyPatch) -> None:
     """These plumbing checks publish for an agent with no row: resolve it as a
-    standard agent (tenant-wide), which `test_personal_audience` covers."""
+    standard agent (tenant-wide), which `test_personal_audience` covers, and as a
+    run that read nothing (`tests/data_rights/test_touched.py`)."""
     from oc8.realtime import audience, emit
 
     async def _standard(*args: object) -> audience.PersonalAudience:
         return audience.STANDARD
 
+    async def _everybody(*args: object) -> None:
+        return None
+
     monkeypatch.setattr(emit, "_audience_for", _standard)
+    monkeypatch.setattr(emit, "_content_reach", _everybody)
 
 
 @pytest.mark.asyncio

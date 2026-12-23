@@ -609,7 +609,7 @@ def test_planned_follows_own_actions() -> None:
 # ------------------------------------------------------------------ audit
 
 
-async def test_audit_stores_only_the_value(app_session: AppSessionFactory) -> None:
+async def test_audit_stores_no_record_and_no_value(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     run_id = uuid.uuid4()
     reply = {"record": {"id": 412, "amount_total": 3240.0, "partner": "SECRET-PARTNER"}}
@@ -648,14 +648,13 @@ async def test_audit_stores_only_the_value(app_session: AppSessionFactory) -> No
         "connection": "odoo",
         "tool": "update_record",
         "read_tool": "get_record",
-        "record_id": 412,
+        "field": "record.amount_total",
         "rule_ids": ["r1"],
         "status": "ok",
-        "value": 3240.0,
         "duration_ms": ok.resource["duration_ms"],
     }
     other = next(e for e in events if e.resource["status"] == "timeout")
-    assert "value" not in other.resource
+    assert {"value", "record_id"}.isdisjoint(other.resource)
     dumped = json.dumps([e.resource for e in events]) + "".join(str(e.reason or "") for e in events)
     assert "SECRET" not in dumped
 
@@ -820,34 +819,6 @@ async def test_a_rule_not_in_effect_reads_nothing(why: str) -> None:
 def test_read_value_rejects_non_finite_numbers(raw: str) -> None:
     out = f'{{"record": {{"id": 1, "amount_total": {raw}}}}}'
     assert read_value(PATH, out, 1) == (DOUBT, "unparseable")
-
-
-async def test_audit_caps_the_record_id(app_session: AppSessionFactory) -> None:
-    tenant = uuid.uuid4()
-    long = LookupResult(
-        key=KEY,
-        value=DOUBT,
-        status="id_mismatch",
-        read_tool="get_record",
-        record_id="x" * 500,
-        duration_ms=1,
-        rule_ids=("r1",),
-    )
-    async with app_session(tenant) as db:
-        await audit_lookups(
-            db,
-            [long],
-            tenant_id=tenant,
-            agent_id=AGENT,
-            run_id=None,
-            connection="odoo",
-            tool="update_record",
-        )
-    async with app_session(tenant) as db:
-        event = (
-            await db.execute(select(m.AuditEvent).where(m.AuditEvent.action == LOOKUP_EVENT))
-        ).scalar_one()
-    assert event.resource["record_id"] == "x" * 64
 
 
 async def test_a_failed_read_logs_only_its_kind(caplog: pytest.LogCaptureFixture) -> None:

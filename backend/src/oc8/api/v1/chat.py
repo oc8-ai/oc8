@@ -60,6 +60,7 @@ from oc8.chat.service import (
     send_message,
 )
 from oc8.chat.tree import MessageGone, switch_leaf, visible_path
+from oc8.data_rights.results import may_see_content
 from oc8.learning.outcomes import record_feedback
 from oc8.runtime.clarification import AnswerRefused
 from oc8.runtime.intake import publish_run
@@ -1069,5 +1070,9 @@ async def get_session_run(
     # Same `pinned_version_no` helper `GET /runs/{id}` (run.py) uses, so
     # `agentVersionNo` is filled identically on both routes that serialize a
     # `RunDTO` for the same frontend query-cache entry (`["run", runId]`).
-    dto = run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
+    dto = run_to_dto(
+        run_row,
+        agent_version_no=await pinned_version_no(db, run_row),
+        hidden=not await may_see_content(db, run_row, member_id=actor.member.id),
+    )
     return _redacted_run(dto) if read_only else dto

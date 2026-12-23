@@ -30,6 +30,7 @@ from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
 from oc8.copilot.privacy import is_others_oscar_run
+from oc8.data_rights.results import hidden_runs, may_see_content, readable_runs
 from oc8.departments.repo import is_private_to
 from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
@@ -150,8 +151,12 @@ def failure_reason(run: m.AgentRun) -> str | None:
     return None
 
 
-def run_to_dto(run: m.AgentRun, *, agent_version_no: int | None = None) -> RunDTO:
-    """`agent_version_no` is passed IN rather than resolved here.
+def run_to_dto(
+    run: m.AgentRun, *, agent_version_no: int | None = None, hidden: bool = False
+) -> RunDTO:
+    """`agent_version_no` is passed IN rather than resolved here, and so is
+    `hidden`: the reader may not see what the run made of the data it read
+    (`data_rights.results.hidden_runs`).
 
     This function is synchronous and has five callers, three of which are write
     routes (`run`, `answer_run`, `cancel_run`) that return immediately after
@@ -163,6 +168,8 @@ def run_to_dto(run: m.AgentRun, *, agent_version_no: int | None = None) -> RunDT
     same frontend query-cache entry (`["run", runId]`), so both must fill this
     identically or whichever refetches last would blank out the other's value.
     """
+    if hidden:
+        return _withheld_dto(run, agent_version_no=agent_version_no)
     ctx = run.context or {}
     return RunDTO(
         id=str(run.id),
@@ -190,6 +197,25 @@ def run_to_dto(run: m.AgentRun, *, agent_version_no: int | None = None) -> RunDT
     )
 
 
+def _withheld_dto(run: m.AgentRun, *, agent_version_no: int | None) -> RunDTO:
+    """A run without its content: its state, its times and its cost."""
+    ctx = run.context or {}
+    timings = [step_timing_dto(e) for e in ctx.get("stepTimings", [])]
+    return RunDTO(
+        id=str(run.id),
+        agent_id=str(run.agent_id),
+        state=run.state,
+        phase=run.phase,
+        steps=int(ctx.get("steps", 0)),
+        task_id=str(run.task_id) if run.task_id else None,
+        agent_version_no=agent_version_no,
+        updated_at=run.updated_at.isoformat(),
+        # Numbers only: a step's reasoning quotes what it read.
+        step_timings=[{k: v for k, v in t.items() if isinstance(v, int | float)} for t in timings],
+        content_hidden=True,
+    )
+
+
 #: How many runs one list request may return. Deliberately small: a RunDTO
 #: carries the run's whole toolCalls list and its stepTimings, so this is not
 #: a cheap row -- and the two consumers (the My Work activity widget, the
@@ -208,8 +234,8 @@ async def list_runs(
     """This tenant's most recently touched runs, newest first.
 
     Why it exists: nothing else lists runs. The activity feed cannot stand in
-    for it -- `activity_event` has no `run_id` column, and `AgentDTO` carries
-    no run id either -- so "show me what my agents are doing, with the steps"
+    for it -- its lines name no run, and `AgentDTO` carries no run id
+    either -- so "show me what my agents are doing, with the steps"
     had no query behind it at all.
 
     `state` is a comma-separated filter over `RunState` values; an unknown one
@@ -251,7 +277,8 @@ async def list_runs(
         .scalars()
         .all()
     )
-    return [run_to_dto(row) for row in rows]
+    hidden = await hidden_runs(db, rows, member_id=actor.member.id)
+    return [run_to_dto(row, hidden=row.id in hidden) for row in rows]
 
 
 #: How many history rows one page may hold. A summary is a small row, but the
@@ -272,8 +299,14 @@ def _excerpt(value: object) -> str | None:
 
 
 def run_to_summary(
-    run: m.AgentRun, *, started_at: dt.datetime | None, finished_at: dt.datetime | None
+    run: m.AgentRun,
+    *,
+    started_at: dt.datetime | None,
+    finished_at: dt.datetime | None,
+    hidden: bool,
 ) -> RunSummaryDTO:
+    """`hidden` as on `run_to_dto`; the task goes too, as it may quote what the
+    run before it read."""
     ctx = run.context or {}
     duration_ms = (
         int((finished_at - started_at).total_seconds() * 1000)
@@ -290,9 +323,12 @@ def run_to_summary(
         finished_at=finished_at.isoformat() if finished_at else None,
         duration_ms=duration_ms,
         steps=int(ctx.get("steps", 0)),
-        task_excerpt=_excerpt(ctx.get("task")),
-        output_excerpt=_excerpt(ctx.get("output")) if run.state != RunState.FAILED.value else None,
-        failure_reason=failure_reason(run),
+        task_excerpt=None if hidden else _excerpt(ctx.get("task")),
+        output_excerpt=(
+            None if hidden or run.state == RunState.FAILED.value else _excerpt(ctx.get("output"))
+        ),
+        failure_reason=None if hidden else failure_reason(run),
+        content_hidden=hidden,
     )
 
 
@@ -372,10 +408,12 @@ async def list_agent_runs(
             if last_terminal is not None:
                 finished[run_id] = last_terminal
 
+    hidden = await hidden_runs(db, rows, member_id=actor.member.id)
     return Page(
         items=[
             run_to_summary(
                 r,
+                hidden=r.id in hidden,
                 started_at=started.get(r.id),
                 # Only a run that is terminal NOW has an end.
                 finished_at=finished.get(r.id) if r.state in terminal else None,
@@ -452,6 +490,7 @@ async def list_workspace_files(
     if agent is None or agent.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
 
+    readable = await readable_runs(db, m.AgentRun.agent_id == agent_id, member_id=actor.member.id)
     rows = (
         (
             await db.execute(
@@ -462,6 +501,7 @@ async def list_workspace_files(
                     m.FileAttachment.owner_type == "agent_run",
                     m.AgentRun.agent_id == agent_id,
                     own_conversations(reach),
+                    readable,
                 )
                 .order_by(m.FileAttachment.created_at.desc(), m.FileAttachment.id.desc())
             )
@@ -489,7 +529,11 @@ async def list_workspace_files(
 async def get_run(run_id: uuid.UUID, request: Request, db: DbSession, actor: _RunViewer) -> RunDTO:
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
     run_row = await _reachable_run(db, reach, actor, run_id)
-    dto = run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
+    dto = run_to_dto(
+        run_row,
+        agent_version_no=await pinned_version_no(db, run_row),
+        hidden=not await may_see_content(db, run_row, member_id=actor.member.id),
+    )
     if RunState(run_row.state) in TERMINAL:
         return dto
     # A stop on its way survives a reload and shows to every viewer.
@@ -559,7 +603,8 @@ async def answer_run(
     # would run without the transaction-local tenant binding anyway.
     # `updated_at` is server-set on the flush, so reload it first.
     await db.refresh(run_row)
-    dto = run_to_dto(run_row)
+    hidden = not await may_see_content(db, run_row, member_id=actor.member.id)
+    dto = run_to_dto(run_row, hidden=hidden)
     run_id = run_row.id
     await db.commit()
     await publish_run(run_id=run_id, tenant_id=principal.tenant_id)
@@ -664,7 +709,8 @@ async def cancel_run(
     # report that state, read back while the tenant binding of this
     # transaction still holds.
     await db.refresh(run_row)
-    dto = _stopped_dto(run_row) if private else run_to_dto(run_row)
+    hidden = not await may_see_content(db, run_row, member_id=actor.member.id)
+    dto = _stopped_dto(run_row) if private else run_to_dto(run_row, hidden=hidden)
     stopping = RunState(run_row.state) not in TERMINAL
     if stopping:
         stops = await stop_requests(db, [run_row.id])

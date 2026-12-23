@@ -1854,6 +1854,9 @@ class RunDTO(CamelModel):
     #: the run has ended, and for a run nobody stopped.
     stop_requested_at: str | None = None
     force_requested: bool = False
+    #: The run read data the caller may not see (`data_rights.results`): what it
+    #: made of it is left out, its state, times and cost are not.
+    content_hidden: bool = False
 
 
 class StoppedRunDTO(RunDTO):
@@ -1890,6 +1893,8 @@ class RunSummaryDTO(CamelModel):
     task_excerpt: str | None = None
     output_excerpt: str | None = None
     failure_reason: str | None = None
+    #: As on `RunDTO`.
+    content_hidden: bool = False
 
 
 class ActiveRunDTO(CamelModel):
@@ -3100,6 +3105,8 @@ class LiveRunDTO(CamelModel):
     #: as on `RunDTO`.
     stop_requested_at: str | None = None
     force_requested: bool = False
+    #: As on `RunDTO`.
+    content_hidden: bool = False
 
 
 class LiveItemDTO(CamelModel):
@@ -3479,6 +3486,8 @@ class AgentBatchRowDTO(CamelModel):
     waiting_on_id: str | None = None
     attempts: int
     tokens: int
+    #: As on `RunDTO`, for the run that worked the row.
+    content_hidden: bool = False
 
 
 # -- guardrail rules ("Was darf er?") ----------------------------------------------

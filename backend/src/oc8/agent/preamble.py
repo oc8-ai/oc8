@@ -66,6 +66,7 @@ from oc8.connections.usable import needs_department
 from oc8.conversations.log import recent, render_history
 from oc8.copilot.member_skills import member_loaded_skills
 from oc8.copilot.notes import member_behind_run_task
+from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
 from oc8.guardrails.runtime import reachable_of
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import granted_kb_ids, lending_departments, retrieve_kb_context
@@ -796,6 +797,7 @@ async def build_run_preamble(
     memory_narrowing = (
         (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
     )
+    asker = await resolve_asker(db, run) if run is not None else UNIDENTIFIED
     lessons = (
         await learned_lessons_for(
             db,
@@ -804,6 +806,8 @@ async def build_run_preamble(
             task_text=query_text,
             model_locality=model_locality,
             query_embedding=query_embedding,
+            asker=asker,
+            run=run,
             mark_used=False,  # retrieve_context marks them, with its own, at once
         )
         if authorize_memory_read(frame, memory_narrowing, "agent")
@@ -822,6 +826,8 @@ async def build_run_preamble(
         member_id=copilot_member,
         query_embedding=query_embedding,
         exclude_ids=[r.id for r in lessons],
+        asker=asker,
+        run=run,
     )
     if memory_ctx:
         _per_turn(memory_ctx)

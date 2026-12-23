@@ -11,7 +11,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Final, Literal
 
 from sqlalchemy import select
@@ -28,14 +28,12 @@ from oc8.data_rights.areas import (
 )
 from oc8.data_rights.asker import UNIDENTIFIED, Asker, resolve_asker
 from oc8.data_rights.releases import (
-    ALL_AREAS,
-    areas_of_departments,
-    areas_through_agent,
+    agent_in_review,
     live_member,
-    shares_name,
+    release_for,
     team_departments,
 )
-from oc8.data_rights.touched import note_areas
+from oc8.data_rights.touched import note_areas, system_key
 
 logger = logging.getLogger(__name__)
 
@@ -120,45 +118,18 @@ async def decide_data(
     if asker.kind == "automatic":
         return DataVerdict(True, "automatic", areas)
 
-    releases_apply = bool(asker.outside or departments) and not await shares_name(db, conn)
-    if (
-        releases_apply
-        and placed is not None
-        and placed
-        <= await areas_of_departments(
-            db, tenant_id=agent.tenant_id, department_ids=departments, tool_key=conn.name
-        )
-    ):
-        return DataVerdict(True, "released", areas)
-
-    # As stored now: a run holds its agent for as long as it works, and an
-    # administrator may have ended the review or archived the agent since.
-    live = (
-        await db.execute(
-            select(m.Agent.is_tenant_assistant, m.Agent.data_rights_review_until).where(
-                m.Agent.id == agent.id,
-                m.Agent.tenant_id == agent.tenant_id,
-                m.Agent.deleted_at.is_(None),
-            )
-        )
-    ).one_or_none()
-    if live is not None and releases_apply:
-        through = await areas_through_agent(
-            db,
-            tenant_id=agent.tenant_id,
-            agent_id=agent.id,
-            department_ids=None if asker.outside else departments,
-            tool_key=conn.name,
-        )
-        if ALL_AREAS in through or (placed is not None and placed <= through):
-            return DataVerdict(True, "agent_released", areas)
-
-    if (
-        live is not None
-        and not live.is_tenant_assistant
-        and live.data_rights_review_until is not None
-        and live.data_rights_review_until > (now or datetime.now(UTC))
-    ):
+    in_review = await agent_in_review(db, agent, now)
+    released = await release_for(
+        db,
+        conn=conn,
+        departments=departments,
+        outside=asker.outside,
+        areas=placed,
+        agent=agent if in_review is not None else None,
+    )
+    if released is not None:
+        return DataVerdict(True, released, areas)
+    if in_review:
         return DataVerdict(True, "review", areas)
     if placed is None:
         return DataVerdict(False, "unplaced", areas)
@@ -261,6 +232,10 @@ class DataCheck:
     #: No login resolved, so nothing was judged: the call must fail for want
     #: of one, and until then return nothing stored or read before.
     no_login: bool = False
+    #: The member on whose own login the call reads, so that only they are known
+    #: to be allowed to see it. None for an area released to the asker, whatever
+    #: login it is read on.
+    login_owner: uuid.UUID | None = None
 
     @property
     def may_answer(self) -> bool:
@@ -335,26 +310,26 @@ async def _check(
     ):
         return DataCheck()
     asker = await resolve_asker(db, run)
-    own_account = False
     login: uuid.UUID | None = None
-    if asker.kind != "automatic":
-        if session is None:
-            try:
-                access = await resolve_tool_access(
-                    db, run=run, agent=agent, conn=conn, tool=tool, right=right, asker=asker
-                )
-            except ConnectionRequired:
-                # The call fails for want of a login and says which.
-                return DataCheck(asker=asker, no_login=True)
+    owner: uuid.UUID | None = None
+    if session is None:
+        try:
+            access = await resolve_tool_access(
+                db, run=run, agent=agent, conn=conn, tool=tool, right=right, asker=asker
+            )
             found = access.oauth_connection or access.credential
             login = found.id if found is not None else None
             owner = (
                 found.owner_member_id if found is not None else await _login_owner(db, conn, None)
             )
-        else:
-            login = session.login
-            owner = await _login_owner(db, conn, session.login)
-        own_account = asker.kind == "person" and owner is not None and owner == asker.member_id
+        except ConnectionRequired:
+            # The call fails for want of a login and says which.
+            if asker.kind != "automatic":
+                return DataCheck(asker=asker, no_login=True)
+    else:
+        login = session.login
+        owner = await _login_owner(db, conn, session.login)
+    own_account = asker.kind == "person" and owner is not None and owner == asker.member_id
     verdict = await decide_data(
         db,
         asker=asker,
@@ -365,7 +340,15 @@ async def _check(
         own_account=own_account,
     )
     if verdict.allowed:
-        return DataCheck(None, verdict.areas, asker, own_account, reads_data=True, login=login)
+        return DataCheck(
+            None,
+            verdict.areas,
+            asker,
+            own_account,
+            reads_data=True,
+            login=login,
+            login_owner=None if verdict.reason in ("released", "agent_released") else owner,
+        )
     refusal = no_access_text(conn)
     area = entity_area(conn, tool, arguments) if verdict.reason == "unplaced" else None
     if area is not None:
@@ -429,7 +412,13 @@ async def apply_check(
                 await _offer_connect(db, run, conn, ctx)
         if check.refusal is None and check.reads_data:
             await note_areas(
-                db, run, tool_key=conn.name, areas=check.areas, own_account=check.own_account
+                db,
+                run,
+                tool_key=system_key(conn),
+                areas=check.areas,
+                own_account=check.login_owner is not None,
+                owner=check.login_owner,
+                unasked=check.asker.unasked,
             )
     except Exception as exc:
         logger.warning("data rights note on %s failed: %s", conn.name, type(exc).__name__)

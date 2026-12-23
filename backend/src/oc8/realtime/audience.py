@@ -180,6 +180,38 @@ async def _resolve(
     return answer
 
 
+#: How long a run's `content_reach` is trusted. Another process may note what
+#: the run read; in this one `forget_run` drops the answer at once.
+REACH_TTL_SECONDS = 2.0
+_reach: OrderedDict[uuid.UUID, tuple[float, frozenset[uuid.UUID] | None]] = OrderedDict()
+
+
+def cached_reach(run_id: uuid.UUID) -> tuple[frozenset[uuid.UUID] | None] | None:
+    """The cached `content_reach` in a tuple, or None without one."""
+    entry = _reach.get(run_id)
+    if entry is None or _clock() >= entry[0]:
+        _reach.pop(run_id, None)
+        return None
+    return (entry[1],)
+
+
+async def content_reach(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uuid.UUID] | None:
+    """The members who may see what the run read (`data_rights.results`), None
+    when that limits nobody. On top of whose sockets it reaches anyway."""
+    from oc8.data_rights.results import content_audience
+
+    answer = await content_audience(db, run_id)
+    _reach[run_id] = (_clock() + REACH_TTL_SECONDS, answer)
+    if len(_reach) > _CACHE_MAXSIZE:
+        _reach.popitem(last=False)
+    return answer
+
+
+def forget_run(run_id: uuid.UUID) -> None:
+    """The run read something else."""
+    _reach.pop(run_id, None)
+
+
 def forget_owner(member_id: uuid.UUID) -> None:
     """Drop every cached answer naming `member_id` as owner: they have left,
     and the next lookup finds their department without one. Bumps the
@@ -192,3 +224,4 @@ def forget_owner(member_id: uuid.UUID) -> None:
 
 def clear_cache() -> None:
     _cache.clear()
+    _reach.clear()

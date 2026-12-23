@@ -38,6 +38,7 @@ from oc8.collab.flow_spec import (
 )
 from oc8.collab.handoff import HandoffError, PayloadInvalid, create_handoff, reject_handoff
 from oc8.data_rights.asker import ASKER_KEY, asker_after_words, asker_stamp, flow_run_asker
+from oc8.data_rights.touched import FLOW_AREAS_KEY
 
 if TYPE_CHECKING:
     from oc8.auth.principal import Principal
@@ -753,7 +754,8 @@ async def start_flow_run(
     (unique per tenant) and `started_by_trigger_id`; only it knows a cause
     (`FLOW_ASKER_KEY`), a start by hand answers to `started_by`."""
     if started_by_trigger_id is None:
-        context = {key: value for key, value in context.items() if key != FLOW_ASKER_KEY}
+        reserved = (FLOW_ASKER_KEY, FLOW_AREAS_KEY)
+        context = {key: value for key, value in context.items() if key not in reserved}
     run = m.FlowRun(
         tenant_id=tenant_id,
         flow_version_id=flow_version.id,

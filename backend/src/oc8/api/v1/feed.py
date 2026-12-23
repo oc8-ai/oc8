@@ -32,6 +32,7 @@ from oc8.audit.integrity import (
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import BUDGET, MEMBER, RUN, VIEW, perm
 from oc8.authz.scope import APPROVAL_VIEW, HumanActor
+from oc8.data_rights.results import readable_runs
 from oc8.metering.budget import month_start
 from oc8.metering.pricing import active_price_rows, cost_micros_from_price, price_as_of
 from oc8.metering.usage import raw_tokens_in, raw_tokens_out
@@ -74,12 +75,22 @@ async def list_activity(
     the rule every run route applies), in the statement and before the limit.
     What Oscar did is on nobody's feed: a line names no run, so it cannot be
     told whose chat it came from (`copilot.privacy`).
+    Nor is a line of a run that read what the caller may not see.
     An event naming no agent is kept only for a tenant-wide reader: there is
     no agent whose department could say a departmental caller may see it.
     """
     limit = max(1, min(limit, 200))
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
     query = restrict_to_run_reach(select(m.ActivityEvent), m.ActivityEvent.agent_id, reach)
+    readable = await readable_runs(
+        db, m.AgentRun.tenant_id == actor.principal.tenant_id, member_id=actor.member.id
+    )
+    query = query.where(
+        or_(
+            m.ActivityEvent.run_id.is_(None),
+            select(m.AgentRun.id).where(m.AgentRun.id == m.ActivityEvent.run_id, readable).exists(),
+        )
+    )
     if agent_id is not None:
         query = query.where(m.ActivityEvent.agent_id == agent_id)
     if before is not None:

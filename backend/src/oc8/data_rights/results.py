@@ -1,0 +1,283 @@
+"""Who may see what a run made of the data it read: its page, its files, the
+notes and lessons it left (`data_rights.touched`).
+
+Always on top of whatever decides whether somebody sees the run or the agent at
+all: this only withholds. Administrators are readers like anybody else.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Collection, Iterable
+from typing import Any
+
+from sqlalchemy import ColumnElement, and_, or_, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.data_rights.asker import Asker
+from oc8.data_rights.releases import agent_in_review, agents_in_review, in_review_sql
+from oc8.data_rights.touched import (
+    AREAS_KEY,
+    FLOW_AREAS_KEY,
+    UNASKED_KEY,
+    distinct_entries,
+    entries_of,
+    flow_agent_runs,
+    holds_only,
+    is_unasked,
+    mark_of,
+    member_of,
+    named_runs,
+    seen_entries,
+)
+from oc8.departments.repo import teams_of_members
+from oc8.runtime.person import is_conversation_of_sql, run_columns, whose_run, whose_runs
+
+
+def shared(entries: Collection[str]) -> frozenset[str]:
+    """Those nobody's own login read."""
+    return frozenset(entry for entry in entries if member_of(entry) is None)
+
+
+async def hidden_runs(
+    db: AsyncSession, runs: Iterable[m.AgentRun], *, member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """Those of `runs` (stored ones) whose content the member may not see. They
+    see what was read for them: a run of theirs, unless some of it was read for
+    nobody's rights (a schedule's, say). In any other they need every entry;
+    while the agent's review runs, only the ones of somebody's own login."""
+    withheld = await _withheld(db, runs, member_id=member_id)
+    asked = [run.id for run in withheld if not is_unasked(run.context)]
+    whose = await whose_runs(db, asked) if member_id is not None else {}
+    return frozenset(
+        run.id for run in withheld if run.id not in whose or not whose[run.id].is_own(member_id)
+    )
+
+
+async def _withheld(
+    db: AsyncSession, runs: Iterable[m.AgentRun], *, member_id: uuid.UUID | None
+) -> list[m.AgentRun]:
+    """Those with an entry the member may not see, whosever run it is."""
+    marked = [(run, entries_of(run.context)) for run in runs if entries_of(run.context)]
+    if not marked:
+        return []
+    every = frozenset(entry for _, entries in marked for entry in entries)
+    seen = await seen_entries(db, member_id=member_id, entries=every)
+    agents = {run.agent_id for run, _ in marked}
+    reviewed = await agents_in_review(db, agents)
+    return [
+        run
+        for run, entries in marked
+        if not entries <= (seen | shared(entries) if run.agent_id in reviewed else seen)
+    ]
+
+
+async def hidden_among(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None], *, member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """`hidden_runs` by id."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids:
+        return frozenset()
+    marked = await db.scalars(
+        select(m.AgentRun).where(m.AgentRun.context.has_key(AREAS_KEY), m.AgentRun.id.in_(ids))
+    )
+    return await hidden_runs(db, marked, member_id=member_id)
+
+
+async def flow_start_hidden(
+    db: AsyncSession, flow_run: m.FlowRun, *, member_id: uuid.UUID | None
+) -> bool:
+    """Whether the event that started the flow run holds data the member may
+    not see. While every agent that read it is in review, only what somebody's
+    own login read counts, as in `hidden_runs`."""
+    begun = mark_of((flow_run.context or {}).get(FLOW_AREAS_KEY))
+    if not begun.entries:
+        return False
+    seen = await seen_entries(db, member_id=member_id, entries=begun.entries)
+    reviewed = await agents_in_review(db, begun.agents)
+    if begun.agents and begun.agents <= reviewed:
+        seen |= shared(begun.entries)
+    return not begun.entries <= seen
+
+
+async def flow_hidden(
+    db: AsyncSession, flow_run: m.FlowRun, *, member_id: uuid.UUID | None
+) -> bool:
+    """Whether anything the flow run holds is from data the member may not see."""
+    return await flow_start_hidden(db, flow_run, member_id=member_id) or bool(
+        await hidden_among(db, await flow_agent_runs(db, flow_run), member_id=member_id)
+    )
+
+
+async def stages_hidden(
+    db: AsyncSession, flow_runs: Collection[m.FlowRun], *, member_id: uuid.UUID | None
+) -> dict[uuid.UUID, frozenset[str]]:
+    """By flow run, the stages, in any round, with an agent run hidden from the
+    member: read for all the flow runs at once."""
+    from oc8.collab.flow_context import HISTORY_KEY
+
+    made_by: dict[tuple[uuid.UUID, str], set[uuid.UUID]] = {}
+    for flow_run in flow_runs:
+        context = flow_run.context or {}
+        for states in (context.get("stages") or {}, context.get(HISTORY_KEY) or {}):
+            for stage_id, state in states.items():
+                made_by.setdefault((flow_run.id, stage_id), set()).update(named_runs(state))
+    of_these = m.AgentBatch.flow_run_id.in_([flow_run.id for flow_run in flow_runs])
+    marked = m.AgentRun.context.has_key(AREAS_KEY)
+    agents = select(m.AgentBatch.agent_id).where(of_these)
+    # The items' runs only where an agent of theirs read anything at all.
+    if await db.scalar(
+        select(m.AgentRun.id).where(marked, m.AgentRun.agent_id.in_(agents)).limit(1)
+    ):
+        rows = await db.execute(
+            select(
+                m.AgentBatch.flow_run_id, m.AgentBatch.flow_stage_id, m.AgentBatchRow.agent_run_id
+            )
+            .join(m.AgentBatchRow, m.AgentBatchRow.batch_id == m.AgentBatch.id)
+            .join(m.AgentRun, m.AgentRun.id == m.AgentBatchRow.agent_run_id)
+            .where(of_these, marked)
+        )
+        for flow_run_id, stage_id, agent_run_id in rows:
+            if flow_run_id is not None and stage_id is not None and agent_run_id is not None:
+                made_by.setdefault((flow_run_id, stage_id), set()).add(agent_run_id)
+    hidden = await hidden_among(db, set().union(*made_by.values()), member_id=member_id)
+    withheld: dict[uuid.UUID, set[str]] = {}
+    for (flow_run_id, stage_id), agent_runs in made_by.items():
+        if agent_runs & hidden:
+            withheld.setdefault(flow_run_id, set()).add(stage_id)
+    return {run_id: frozenset(stages) for run_id, stages in withheld.items()}
+
+
+async def tasks_hidden(
+    db: AsyncSession, *where: ColumnElement[bool], member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """Those of the tasks `where` admits with a run hidden from the member."""
+    marked = list(
+        await db.scalars(
+            select(m.AgentRun)
+            .join(m.Task, m.Task.id == m.AgentRun.task_id)
+            .where(m.AgentRun.context.has_key(AREAS_KEY), *where)
+        )
+    )
+    hidden = await hidden_runs(db, marked, member_id=member_id)
+    return frozenset(run.task_id for run in marked if run.id in hidden and run.task_id)
+
+
+async def may_see_content(
+    db: AsyncSession, run: m.AgentRun, *, member_id: uuid.UUID | None
+) -> bool:
+    """`hidden_runs` for one run."""
+    return not await hidden_runs(db, [run], member_id=member_id)
+
+
+async def readable_runs(
+    db: AsyncSession, *among: ColumnElement[bool], member_id: uuid.UUID | None
+) -> ColumnElement[bool]:
+    """`hidden_runs` as a condition on `m.AgentRun`, for a query over the runs
+    `among` admits, so that a limit is filled with visible ones."""
+    stored = m.AgentRun.context.expression
+    entries = await distinct_entries(db, stored, *among)
+    if not entries:
+        return true()
+    seen = await seen_entries(db, member_id=member_id, entries=entries)
+    reviewed = select(m.Agent.id).where(in_review_sql())
+    ways = [
+        holds_only(stored, seen),
+        and_(m.AgentRun.agent_id.in_(reviewed), holds_only(stored, seen | shared(entries))),
+    ]
+    if member_id is not None:
+        ways.append(
+            and_(
+                stored[UNASKED_KEY].astext.is_distinct_from("true"),
+                is_conversation_of_sql(run_columns(), member_id),
+            )
+        )
+    return or_(*ways)
+
+
+async def notes_seen_by(
+    db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, member_id: uuid.UUID
+) -> ColumnElement[bool]:
+    """The condition on `m.MemoryRecord` for the notes a person may read on the
+    agent's memory page, like the content of its runs."""
+    stored = m.MemoryRecord.record_metadata.expression
+    entries = await distinct_entries(db, stored, m.MemoryRecord.store_id == store_id)
+    if not entries:
+        return true()
+    seen = await seen_entries(db, member_id=member_id, entries=entries)
+    if await agent_in_review(db, agent):
+        seen |= shared(entries)
+    return holds_only(stored, seen)
+
+
+async def recallable(
+    db: AsyncSession,
+    stored: ColumnElement[Any],
+    *among: ColumnElement[bool],
+    agent: m.Agent,
+    asker: Asker,
+) -> ColumnElement[bool]:
+    """The condition on rows with entries in `stored` for what `agent` may use
+    for `asker`: what the gate would let them learn through it. Work nobody
+    asked for, and an agent in review, use everything but what somebody's own
+    login read, which is that member's alone."""
+    entries = await distinct_entries(db, stored, *among)
+    if not entries:
+        return true()
+    allowed: frozenset[str] = frozenset()
+    if asker.kind == "person":
+        allowed = await seen_entries(db, member_id=asker.member_id, entries=entries, agent=agent)
+    if asker.kind == "automatic" or await agent_in_review(db, agent):
+        allowed |= shared(entries)
+    return holds_only(stored, allowed)
+
+
+async def content_audience(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uuid.UUID] | None:
+    """The members a run's live content may reach, as `hidden_runs` decides for
+    each. None: whoever sees the run."""
+    row = (
+        await db.execute(
+            select(
+                m.AgentRun.tenant_id, m.AgentRun.agent_id, m.AgentRun.source, m.AgentRun.context
+            ).where(m.AgentRun.id == run_id, m.AgentRun.context.has_key(AREAS_KEY))
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    # As stored now, never the session's object: its context may be a copy
+    # somebody is still editing.
+    run = m.AgentRun(
+        id=run_id,
+        tenant_id=row.tenant_id,
+        agent_id=row.agent_id,
+        source=row.source,
+        context=row.context,
+    )
+    owners = {member_of(entry) for entry in entries_of(run.context)} - {None}
+    if not owners and await agents_in_review(db, {run.agent_id}):
+        return None
+    members = list(
+        await db.scalars(
+            select(m.OrgMember).where(
+                m.OrgMember.tenant_id == run.tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+                *([m.OrgMember.id.in_(owners)] if owners else []),
+            )
+        )
+    )
+    teams = await teams_of_members(db, tenant_id=run.tenant_id, members=members)
+    # Somebody of the same teams sees the same.
+    answers: dict[tuple[uuid.UUID | None, frozenset[uuid.UUID]], bool] = {}
+    audience: set[uuid.UUID] = set()
+    for member in members:
+        alike = (member.id if owners else None, teams[member.id])
+        if alike not in answers:
+            answers[alike] = not await _withheld(db, [run], member_id=member.id)
+        if answers[alike]:
+            audience.add(member.id)
+    if not is_unasked(run.context):
+        person = (await whose_run(db, run)).member_id
+        audience |= {person} if person is not None else set()
+    return frozenset(audience)

@@ -70,12 +70,33 @@ async def _audience_for(
         return audience.UNKNOWN
 
 
+async def _content_reach(
+    db: AsyncSession | None, tenant_id: uuid.UUID, run_id: uuid.UUID | None
+) -> frozenset[uuid.UUID] | None:
+    """`audience.content_reach`, looked up like `_audience_for`; nobody when
+    the lookup fails. None: what the run read limits nobody."""
+    if run_id is None:
+        return None
+    hit = audience.cached_reach(run_id)
+    if hit is not None:
+        return hit[0]
+    try:
+        if db is not None and await _bound_to(db, tenant_id):
+            return await audience.content_reach(db, run_id)
+        async with tenant_session(tenant_id) as fresh:
+            return await audience.content_reach(fresh, run_id)
+    except Exception:
+        logger.warning("could not resolve who may see run %s", run_id, exc_info=True)
+        return frozenset()
+
+
 async def publish_run_content(
     db: AsyncSession | None,
     *,
     tenant_id: uuid.UUID,
     agent_id: uuid.UUID,
     event: dict[str, Any],
+    run_id: uuid.UUID | None = None,
 ) -> None:
     """The one door for what an agent's run SAYS (spec A4): `event` is
     `{"type", "data", "source"}`. A standard agent's goes tenant-wide as it
@@ -83,8 +104,9 @@ async def publish_run_content(
     (`publish_member_event`); a personal agent's whose owner has left, or an
     agent the lookup cannot see, to nobody. What Oscar says in a chat goes to
     that chat's member alone (`copilot.privacy`), told by the event's `run_id`;
-    without one, to nobody. Status events are metadata (R2)
-    and keep `publish_event`."""
+    without one, to nobody. Of all these only to who may see what the run read
+    (`_content_reach`); `run_id` names the run when the event does not. Status
+    events are metadata (R2) and keep `publish_event`."""
     who = await _audience_for(db, tenant_id, agent_id, audience.personal_audience)
     if who.per_run:
         run_id = uuid_or_none(event["data"].get("run_id"))
@@ -94,11 +116,18 @@ async def publish_run_content(
             else audience.UNKNOWN
         )
     type_, data, source = str(event["type"]), dict(event["data"]), str(event["source"])
+    if who.personal and who.owner_member_id is None:
+        return
+    reach = await _content_reach(db, tenant_id, run_id or uuid_or_none(data.get("run_id")))
     bus = get_event_bus()
-    if not who.personal:
+    if not who.personal and reach is None:
         await bus.publish_event(tenant_id, type_, data, source=source)
-    elif who.owner_member_id is not None:
-        await bus.publish_member_event(tenant_id, [who.owner_member_id], type_, data, source=source)
+        return
+    members = [who.owner_member_id] if who.owner_member_id is not None else sorted(reach or ())
+    if reach is not None:
+        members = [member_id for member_id in members if member_id in reach]
+    if members:
+        await bus.publish_member_event(tenant_id, members, type_, data, source=source)
 
 
 async def publish_run_output_delta(
@@ -344,6 +373,19 @@ def _off_the_feed(db: AsyncSession) -> bool:
     return bool(db.info.get(_OFF_THE_FEED_KEY))
 
 
+#: `session.info` key: the run this session works for.
+_WORKS_FOR_KEY = "oc8_works_for_run"
+
+
+def works_for_run(db: AsyncSession, run_id: uuid.UUID) -> None:
+    """The feed lines `db` writes from here are the run's: whoever may not see
+    what it read gets none of them. Set by whoever loads a run to carry it on;
+    another process may have noted since what else it read, so what this one
+    remembers of its audience goes."""
+    db.info[_WORKS_FOR_KEY] = run_id
+    audience.forget_run(run_id)
+
+
 async def record_activity(
     db: AsyncSession,
     *,
@@ -357,9 +399,11 @@ async def record_activity(
     """One feed line; None when `db` is kept off the feed (`keep_off_the_feed`)."""
     if _off_the_feed(db):
         return None
+    run_id: uuid.UUID | None = db.info.get(_WORKS_FOR_KEY)
     row = m.ActivityEvent(
         tenant_id=tenant_id,
         agent_id=agent_id,
+        run_id=run_id,
         status=status,
         message=message,
         detail=detail,
@@ -385,7 +429,9 @@ async def record_activity(
             tenant_id, event["type"], event["data"], source=event["source"]
         )
     else:
-        await publish_run_content(db, tenant_id=tenant_id, agent_id=agent_id, event=event)
+        await publish_run_content(
+            db, tenant_id=tenant_id, agent_id=agent_id, event=event, run_id=run_id
+        )
     return row
 
 

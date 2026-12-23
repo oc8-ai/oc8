@@ -33,6 +33,7 @@ from oc8.collab.flow_triggers import (
     TOO_DEEP,
     TRIGGER_PAUSED_KIND,
 )
+from oc8.data_rights.touched import FLOW_AREAS_KEY
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
 from oc8.triggers.service import InvalidTriggerConfig, add_flow_trigger, create_trigger
@@ -331,6 +332,22 @@ async def test_a_finished_agent_run_starts_the_flow_with_its_result(
     assert started.started_by == member.id
     assert started.context["event"] == {"amount": 3}
     assert started.context[TRIGGER_DEPTH_KEY] == 1
+
+
+async def test_the_started_flow_holds_what_the_run_read(app_session: AppSessionFactory) -> None:
+    agent, _member, _target, _source, trigger = await _setup(app_session)
+    mark = {"data_areas": ["odoo_mcp/odoo:accounting"], "data_areas_unasked": True}
+    async with app_session(agent.tenant_id) as db:
+        told_by = m.AgentRun(
+            tenant_id=agent.tenant_id, agent_id=agent.id, state="done", source="rehearsal"
+        )
+        told_by.context = dict(mark)
+        db.add(told_by)
+        await db.flush()
+        parent = str(told_by.id)
+    await _agent_run(app_session, agent, result={"amount": 3}, parent_run_id=parent)
+    [started] = await _started(app_session, trigger)
+    assert started.context[FLOW_AREAS_KEY] == {**mark, "agents": [str(agent.id)]}
 
 
 async def test_without_a_result_the_payload_names_the_run_and_its_text(

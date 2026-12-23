@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import case, select
+from sqlalchemy import case, or_, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
@@ -68,6 +68,9 @@ from oc8.config import get_settings
 from oc8.connections.causal import causal_ancestors
 from oc8.copilot.notes import member_behind_run_task
 from oc8.copilot.privacy import readable_by_run, run_member
+from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
+from oc8.data_rights.results import recallable
+from oc8.data_rights.touched import inherit_from_files
 from oc8.departments.personal import withholds_content_from_trail
 from oc8.departments.repo import (
     private_department_ids_for_agent,
@@ -4742,6 +4745,7 @@ async def execute_control_tool(
         query = str(tc.arguments.get("query", "")).strip()
         if not query:
             return ControlOutcome(output="ERROR: search_memory requires a query")
+        recalling = await db.get(m.AgentRun, run_id) if run_id is not None else None
         # `retrieve_context` walks the tiers the frame grants READ on, so the
         # policy travels with the call rather than being re-derived here.
         recalled = await retrieve_context(
@@ -4757,6 +4761,8 @@ async def execute_control_tool(
                 if agent.is_tenant_assistant
                 else None
             ),
+            asker=await resolve_asker(db, recalling) if recalling is not None else UNIDENTIFIED,
+            run=recalling,
         )
         if not recalled.strip():
             return ControlOutcome(
@@ -5312,6 +5318,24 @@ async def execute_control_tool(
                 )
             )
         )
+        # Nor one of a run that read what this one may not use for whoever asked.
+        reader = await resolve_asker(db, reading) if reading is not None else UNIDENTIFIED
+        named = select(m.FileAttachment.owner_id).where(*conditions[:3])
+        usable = await recallable(
+            db,
+            m.AgentRun.context.expression,
+            m.AgentRun.id.in_(named),
+            agent=agent,
+            asker=reader,
+        )
+        conditions.append(
+            or_(
+                m.FileAttachment.owner_id == run_id,
+                m.FileAttachment.owner_id.in_(
+                    select(m.AgentRun.id).where(m.AgentRun.id.in_(named), usable)
+                ),
+            )
+        )
         ordering: list[Any] = []
         if not run_id_arg and run_id is not None:
             ordering.append(case((m.FileAttachment.owner_id == run_id, 0), else_=1))
@@ -5323,6 +5347,8 @@ async def execute_control_tool(
         )
         if attachment is None:
             return ControlOutcome(output=f"ERROR: no such file: {filename}")
+        if reading is not None:
+            await inherit_from_files(db, reading, [attachment.id], unasked=reader.unasked)
         if attachment.is_image:
             return ControlOutcome(
                 output=(
@@ -5632,6 +5658,7 @@ async def execute_control_tool(
                     tier=str(tc.arguments.get("tier", "")),
                     content=str(tc.arguments.get("content", "")),
                     metadata={"task_id": str(task.id)},
+                    source_run_id=run_id,
                     model_locality=await pinned_model_locality(db, agent, pinned),
                     member_id=(
                         await member_behind_run_task(
@@ -5674,6 +5701,7 @@ async def execute_control_tool(
                 tier=str(tc.arguments.get("tier", "")),
                 content=str(tc.arguments.get("content", "")),
                 metadata={"task_id": str(task.id)},
+                source_run_id=run_id,
                 model_locality=await pinned_model_locality(db, agent, pinned),
                 member_id=(
                     await member_behind_run_task(db, tenant_id=tenant_id, task=task, run_id=run_id)

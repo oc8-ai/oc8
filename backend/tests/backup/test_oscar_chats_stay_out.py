@@ -908,6 +908,18 @@ async def _turn(
         args_hash="x",
     )
     await _add(db, seeded, "run_message", said, tenant_id=world.tenant, run_id=run.id)
+    await _add(
+        db,
+        seeded,
+        "activity_event",
+        said,
+        tenant_id=world.tenant,
+        agent_id=nora.id,
+        run_id=run.id,
+        status="info",
+        i18n={},
+        cache_hit=False,
+    )
     card = await _add(
         db,
         seeded,
@@ -1033,6 +1045,7 @@ async def test_a_turn_with_an_ordinary_pin_stays_complete(
     assert str(turn.file) in _by_id(tables, "file_attachment")
     assert str(turn.session) in {r["session_id"] for r in tables["chat_checkpoint"]}
     assert str(turn.task) in {r["task_id"] for r in tables["tool_invocation"]}
+    assert str(turn.run) in {r["run_id"] for r in tables["activity_event"]}
     [pin] = _by_id(tables, "chat_session")[str(turn.session)]["pinned_refs"]
     assert (pin["kind"], pin["id"]) == (kind, str(target))
     answer = _by_id(tables, "chat_message")[str(turn.answer)]

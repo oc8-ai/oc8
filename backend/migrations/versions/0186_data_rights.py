@@ -8,6 +8,9 @@
 - `trigger.carries_messages`: a webhook that delivers what people wrote.
 - `tool_invocation.account_id`: the login a stored result was made with. The
   ones there are stay without.
+- `agent_run.context.data_areas` is only ever added to: a trigger keeps the
+  entries a write of the whole context leaves out (`oc8.data_rights.touched`).
+- `activity_event.run_id`: the run a feed line is about. Older lines have none.
 - The connections of custom capas get the mark new ones are created with
   (`_custom_capa`); without it their system belongs to no data area. A
   downgrade leaves it: nothing older reads it.
@@ -122,6 +125,37 @@ def upgrade() -> None:
     op.execute("ALTER TABLE tool_invocation ADD COLUMN IF NOT EXISTS account_id uuid")
 
     op.execute("""
+        CREATE OR REPLACE FUNCTION oc8_keep_data_areas()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE kept jsonb;
+        BEGIN
+          IF jsonb_typeof(OLD.context->'data_areas') = 'array'
+             AND NEW.context->'data_areas' IS DISTINCT FROM OLD.context->'data_areas' THEN
+            kept := CASE WHEN jsonb_typeof(NEW.context->'data_areas') = 'array'
+                    THEN NEW.context->'data_areas' ELSE '[]'::jsonb END;
+            NEW.context := NEW.context || jsonb_build_object('data_areas', (
+              SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")
+              FROM jsonb_array_elements_text((OLD.context->'data_areas') || kept) AS e));
+          END IF;
+          IF OLD.context ? 'data_areas_unasked' AND NOT NEW.context ? 'data_areas_unasked' THEN
+            NEW.context := NEW.context || '{"data_areas_unasked": true}'::jsonb;
+          END IF;
+          RETURN NEW;
+        END;
+        $$
+    """)
+    op.execute("DROP TRIGGER IF EXISTS trg_agent_run_keep_data_areas ON agent_run")
+    op.execute(
+        "CREATE TRIGGER trg_agent_run_keep_data_areas BEFORE UPDATE OF context ON agent_run "
+        "FOR EACH ROW WHEN (OLD.context ? 'data_areas') EXECUTE FUNCTION oc8_keep_data_areas()"
+    )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_agent_run_data_areas ON agent_run (tenant_id, agent_id) "
+        "WHERE context ? 'data_areas'"
+    )
+    op.execute("ALTER TABLE activity_event ADD COLUMN IF NOT EXISTS run_id uuid")
+
+    op.execute("""
         UPDATE mcp_connection c
         SET config = c.config || '{"_custom_capa": true}'
         FROM capa p
@@ -133,6 +167,10 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE activity_event DROP COLUMN IF EXISTS run_id")
+    op.execute("DROP INDEX IF EXISTS ix_agent_run_data_areas")
+    op.execute("DROP TRIGGER IF EXISTS trg_agent_run_keep_data_areas ON agent_run")
+    op.execute("DROP FUNCTION IF EXISTS oc8_keep_data_areas()")
     op.execute("ALTER TABLE tool_invocation DROP COLUMN IF EXISTS account_id")
     op.execute("ALTER TABLE trigger DROP CONSTRAINT IF EXISTS ck_trigger_carries_messages")
     op.execute("ALTER TABLE trigger DROP COLUMN IF EXISTS carries_messages")

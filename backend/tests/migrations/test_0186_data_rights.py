@@ -18,6 +18,7 @@ from alembic import command
 from alembic.config import Config
 
 _VERSIONS = Path(__file__).resolve().parents[2] / "migrations" / "versions"
+_KEEPERS = "SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_agent_run_keep_data_areas'"
 _TABLES = ("data_area_release", "agent_data_release")
 
 
@@ -87,9 +88,11 @@ def test_0186_reviews_existing_agents_and_marks_custom_capas(pg_url: str) -> Non
             columns = conn.execute(
                 "SELECT table_name, column_name FROM information_schema.columns "
                 "WHERE column_name IN ('data_rights_review_until', 'carries_messages') "
-                "OR (table_name = 'tool_invocation' AND column_name = 'account_id')"
+                "OR (table_name = 'tool_invocation' AND column_name = 'account_id') "
+                "OR (table_name = 'activity_event' AND column_name = 'run_id')"
             ).fetchall()
             assert columns == []
+            assert _one(conn, _KEEPERS) == 0
             existing, oscar = _agent(conn, assistant=False), _agent(conn, assistant=True)
             _capa(conn, here, "billing", "custom")
             _capa(conn, here, "odoo_mcp", "local")
@@ -145,6 +148,35 @@ def test_0186_reviews_existing_agents_and_marks_custom_capas(pg_url: str) -> Non
                 )
     finally:
         command.upgrade(cfg, "head")
+
+
+def test_0186_keeps_the_data_areas_of_a_run_through_every_write(pg_url: str) -> None:
+    command.upgrade(_cfg(), "head")
+    with psycopg.connect(_dsn(pg_url), autocommit=True) as conn:
+        assert _one(conn, _KEEPERS) == 1
+        run = uuid.uuid4()
+        conn.execute(
+            "INSERT INTO agent_run (id, tenant_id, agent_id, state, cursor, messages, context, "
+            "source, created_at, updated_at) "
+            "VALUES (%s, %s, %s, 'running', '{}', '[]', '{}', 'manual', now(), now())",
+            (run, uuid.uuid4(), uuid.uuid4()),
+        )
+
+        def write(context: dict[str, Any]) -> Any:
+            conn.execute(
+                "UPDATE agent_run SET context = %s WHERE id = %s", (json.dumps(context), run)
+            )
+            return _one(conn, "SELECT context FROM agent_run WHERE id = %s", run)
+
+        assert write({"a": 1}) == {"a": 1}
+        both = {"data_areas": ["x:sales"], "data_areas_unasked": True}
+        assert write(both) == both
+        assert write({"a": 2}) == {"a": 2, **both}
+        assert write({"data_areas": ["x:accounting", "x:sales"]}) == {
+            "data_areas": ["x:accounting", "x:sales"],
+            "data_areas_unasked": True,
+        }
+        assert write({"data_areas": "broken"})["data_areas"] == ["x:accounting", "x:sales"]
 
 
 def test_0186_tables_are_held_to_their_organisation(pg_url: str) -> None:

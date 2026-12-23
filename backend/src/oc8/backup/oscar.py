@@ -376,7 +376,8 @@ RULES: Final[Mapping[str, Rule]] = {
     "record_claim": Rule(omit={"run_id": "agent_run", "agent_id": OSCAR}),
     "record_link": Rule(extra=_issued_in_a_chat),
     "conversation_messages": _OF_A_RUN,
-    "activity_event": _OF_OSCARS,
+    # A line without its run would be open to whoever sees the feed.
+    "activity_event": Rule(omit={"agent_id": OSCAR, "run_id": "agent_run"}),
     # A chat's task has the first message as its title.
     "task": Rule(omit={"assigned_agent_id": OSCAR}, clear={"parent_task_id": "task"}),
     "tool_invocation": Rule(omit={"task_id": "task"}, extra=_call_of_a_quoting_task),

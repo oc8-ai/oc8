@@ -79,6 +79,7 @@ from oc8.agent.run_files import (
     RunFiles,
     collect_kept_files,
     decode_file_paths,
+    file_ids_of,
     pin_and_check_file_arguments,
 )
 from oc8.agent.tool_idempotency import (
@@ -133,6 +134,7 @@ from oc8.data_rights.decide import (
     no_access_text,
     stored_reader,
 )
+from oc8.data_rights.touched import inherit_from_files, store_notes
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -143,7 +145,13 @@ from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
 from oc8.observability import record_tool_phases
 from oc8.previews.card import held_file_terms
-from oc8.realtime.emit import keep_off_the_feed, note_focus, publish_run_content, record_activity
+from oc8.realtime.emit import (
+    keep_off_the_feed,
+    note_focus,
+    publish_run_content,
+    record_activity,
+    works_for_run,
+)
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
@@ -225,6 +233,7 @@ async def _caller(
     if is_rehearsal(run):
         # A test run leaves no line in the activity feed.
         keep_off_the_feed(db)
+    works_for_run(db, run.id)
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
@@ -1482,6 +1491,7 @@ async def _call_tool(
     if file_paths:
         try:
             arguments = await pin_and_check_file_arguments(arguments, file_paths, RunFiles.of(run))
+            await inherit_from_files(db, run, file_ids_of(arguments, file_paths))
         except FileReferenceError as exc:
             file_refusal = str(exc)
     tc = ToolCall(id=str(uuid.uuid4()), name=name, arguments=arguments)
@@ -1589,6 +1599,7 @@ async def _call_tool(
         )
     if conn is not None:
         decision = await apply_check(db, run=run, conn=conn, decision=decision, check=data_check)
+        await store_notes(db, run)
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     approved_call = False

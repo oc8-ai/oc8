@@ -25,6 +25,7 @@ from oc8.copilot import member_skills as ms
 from oc8.copilot import notes as nt
 from oc8.copilot import profile as pr
 from oc8.copilot import responsibilities as rs
+from oc8.data_rights.results import hidden_runs
 from oc8.learning import proposals as lp
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
@@ -239,18 +240,26 @@ async def list_delegations(
     if not sessions:
         return []
     rows = (
-        await db.execute(
-            select(m.AgentRun)
-            .where(
-                m.AgentRun.tenant_id == tenant,
-                m.AgentRun.agent_id != assistant.id,
-                m.AgentRun.context["chat_session_id"].astext.in_([str(s) for s in sessions]),
+        (
+            await db.execute(
+                select(m.AgentRun)
+                .where(
+                    m.AgentRun.tenant_id == tenant,
+                    m.AgentRun.agent_id != assistant.id,
+                    m.AgentRun.context["chat_session_id"].astext.in_([str(s) for s in sessions]),
+                )
+                .order_by(m.AgentRun.created_at.desc())
+                .limit(limit)
             )
-            .order_by(m.AgentRun.created_at.desc())
-            .limit(limit)
         )
-    ).scalars()
-    return [run_to_dto(run, agent_version_no=await pinned_version_no(db, run)) for run in rows]
+        .scalars()
+        .all()
+    )
+    hidden = await hidden_runs(db, rows, member_id=actor.member.id)
+    return [
+        run_to_dto(run, agent_version_no=await pinned_version_no(db, run), hidden=run.id in hidden)
+        for run in rows
+    ]
 
 
 @router.get("/copilot/notes", response_model=list[CopilotNoteDTO])

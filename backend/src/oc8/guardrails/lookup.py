@@ -148,8 +148,6 @@ _NOT_APPLICABLE = FieldValue(applicable=False, present=False, value=None)
 _NOT_READ_LISTS = ("outward_tools", "destructive_tools", "irreversible_tools")
 #: Nothing at a path (`_at`).
 _ABSENT = object()
-#: The most of a record id the audit keeps.
-_AUDIT_ID_MAX = 64
 #: Tasks cancelled at their deadline and not awaited: kept referenced until
 #: they end, so they are not collected while still running.
 _ABANDONED: set[asyncio.Future[Any]] = set()
@@ -646,14 +644,6 @@ async def resolve_record_facts(
     return values, results
 
 
-def _auditable(value: Any) -> bool:
-    """A compared value the audit may store: a number, a text or a yes/no
-    (an ISO date arrives as text)."""
-    if isinstance(value, float):
-        return math.isfinite(value)
-    return isinstance(value, str | int | bool)
-
-
 async def audit_lookups(
     db: AsyncSession,
     results: Sequence[LookupResult],
@@ -665,8 +655,8 @@ async def audit_lookups(
     tool: str,
 ) -> None:
     """One audit event per lookup, in the caller's transaction: what was
-    read for which rules and how it went, and the compared value only when
-    the read succeeded -- never the response."""
+    read for which rules and how it went. Never the record, its value or the
+    response: the audit is read by people the data is not released to."""
     from oc8.audit import append_event
 
     for result in results:
@@ -676,17 +666,11 @@ async def audit_lookups(
             "connection": connection,
             "tool": tool,
             "read_tool": result.read_tool,
-            "record_id": (
-                result.record_id[:_AUDIT_ID_MAX]
-                if isinstance(result.record_id, str)
-                else result.record_id
-            ),
+            "field": json.loads(result.key[1])["field"],
             "rule_ids": list(result.rule_ids),
             "status": result.status,
             "duration_ms": result.duration_ms,
         }
-        if result.status == "ok" and result.value.present and _auditable(result.value.value):
-            resource["value"] = result.value.value
         await append_event(
             db,
             tenant_id=tenant_id,

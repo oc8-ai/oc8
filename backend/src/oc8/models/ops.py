@@ -362,6 +362,9 @@ class ActivityEvent(Base, PkMixin, TenantMixin):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    #: The run the line is about (migration 0186): only who may see what it read
+    #: gets the line. NULL for a line of no run and for older ones.
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="info")
     message: Mapped[str] = mapped_column(Text, nullable=False)
     detail: Mapped[str | None] = mapped_column(Text)

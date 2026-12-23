@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Select, select
+from sqlalchemy import ColumnElement, Select, select
 
 from oc8.models.core import (
     DEPARTMENT_KIND_PERSONAL,
@@ -334,11 +334,7 @@ async def member_departments(
     stmt = (
         select(Department)
         .execution_options(populate_existing=True)
-        .where(
-            Department.tenant_id == member.tenant_id,
-            Department.deleted_at.is_(None),
-            Department.kind == DEPARTMENT_KIND_STANDARD,
-        )
+        .where(*_a_team(member.tenant_id))
         .order_by(Department.name, Department.id)
     )
     if seats_only or not member.all_departments:
@@ -348,3 +344,30 @@ async def member_departments(
         )
         stmt = stmt.where(Department.id.in_(seated))
     return list((await db.execute(stmt)).scalars().all())
+
+
+def _a_team(tenant_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    return (
+        Department.tenant_id == tenant_id,
+        Department.deleted_at.is_(None),
+        Department.kind == DEPARTMENT_KIND_STANDARD,
+    )
+
+
+async def teams_of_members(
+    db: AsyncSession, *, tenant_id: uuid.UUID, members: Collection[OrgMember]
+) -> dict[uuid.UUID, frozenset[uuid.UUID]]:
+    """The ids of `member_departments` for many members of one organisation."""
+    every = frozenset(await db.scalars(select(Department.id).where(*_a_team(tenant_id))))
+    seats: dict[uuid.UUID, set[uuid.UUID]] = {member.id: set() for member in members}
+    rows = await db.execute(
+        select(OrgMemberDepartment.member_id, OrgMemberDepartment.department_id).where(
+            OrgMemberDepartment.member_id.in_(seats), OrgMemberDepartment.revoked_at.is_(None)
+        )
+    )
+    for member_id, department_id in rows.tuples():
+        seats[member_id].add(department_id)
+    return {
+        member.id: every if member.all_departments else every & seats[member.id]
+        for member in members
+    }

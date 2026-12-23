@@ -22,15 +22,20 @@ from __future__ import annotations
 
 import json
 import re
+import weakref
 from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import Text, bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import object_session
 from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8.models.run import AgentRun
+
+#: On a session: the transaction that last wrote a run's context here.
+_WRITTEN_IN = "oc8.run_context.written_in"
 
 _MERGE = text(
     "UPDATE agent_run SET context = context || :patch WHERE id = :id RETURNING context"
@@ -71,7 +76,18 @@ def _adopt(run: AgentRun, context: dict[str, Any]) -> dict[str, Any]:
     remove, just with a shorter window.
     """
     set_committed_value(run, "context", context)
+    session = object_session(run)
+    transaction = session.get_transaction() if session is not None else None
+    if session is not None and transaction is not None:
+        session.info[_WRITTEN_IN] = weakref.ref(transaction)
     return context
+
+
+def holds_run_row(db: AsyncSession) -> bool:
+    """Whether the current transaction wrote a run's context here, and so holds
+    that run's row until it ends."""
+    written_in = db.info.get(_WRITTEN_IN)
+    return written_in is not None and written_in() is db.sync_session.get_transaction()
 
 
 async def merge_context(db: AsyncSession, run: AgentRun, patch: dict[str, Any]) -> dict[str, Any]:
@@ -153,6 +169,35 @@ async def append_text_author(db: AsyncSession, run: AgentRun, author: str | None
     """Add one author of free text to the run's list, once each
     (`data_rights.asker.record_text_author`). An append, like the above."""
     stored = (await db.execute(_APPEND_TEXT_AUTHOR, {"entry": [author], "id": run.id})).scalar_one()
+    return _adopt(run, stored)
+
+
+_APPEND_DATA_AREAS = text(
+    "UPDATE agent_run SET context = context || :unasked || jsonb_build_object("
+    '  \'data_areas\', (SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")'
+    "   FROM jsonb_array_elements_text("
+    "    CASE WHEN jsonb_typeof(context->'data_areas') = 'array'"
+    "     THEN context->'data_areas' ELSE '[]'::jsonb END || :entries) AS e)"
+    ") WHERE id = :id RETURNING context"
+).bindparams(bindparam("entries", type_=JSONB), bindparam("unasked", type_=JSONB))
+
+
+async def append_data_areas(
+    db: AsyncSession, run: AgentRun, entries: list[str], *, unasked: bool
+) -> dict[str, Any]:
+    """Add to the entries of what the run read, sorted, once each, and to the
+    mark that some of it was read for nobody's rights
+    (`data_rights.touched`). An append, like the above."""
+    stored = (
+        await db.execute(
+            _APPEND_DATA_AREAS,
+            {
+                "entries": entries,
+                "unasked": {"data_areas_unasked": True} if unasked else {},
+                "id": run.id,
+            },
+        )
+    ).scalar_one()
     return _adopt(run, stored)
 
 

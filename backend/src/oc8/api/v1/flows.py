@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
@@ -96,6 +96,7 @@ from oc8.collab.flow_validation import (
 )
 from oc8.copilot.solution_triggers import create_draft_triggers
 from oc8.copilot.solutions import agent_namer, department_namer
+from oc8.data_rights.results import flow_start_hidden, stages_hidden
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
@@ -770,7 +771,14 @@ async def stage_table(
     if sight.hides("for_each", str(batch.agent_id)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "this stage has no table")
     openable = await _openable_agents(request, db, actor, {batch.agent_id})
-    data = await batch_results(request, db, batch, fmt=format, link_runs=batch.agent_id in openable)
+    data = await batch_results(
+        request,
+        db,
+        batch,
+        fmt=format,
+        link_runs=batch.agent_id in openable,
+        member_id=actor.member.id,
+    )
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -1217,6 +1225,8 @@ class _Sight:
     from everyone, an org admin too -- it may have run a personal agent."""
 
     agents: frozenset[uuid.UUID] = frozenset()
+    #: By run, the stages that read data the reader may not see (`stages_hidden`).
+    withheld: Mapping[uuid.UUID, frozenset[str]] = field(default_factory=dict)
 
     def hides(self, kind: str, agent_id: str | None) -> bool:
         if kind not in _AGENT_KINDS:
@@ -1238,6 +1248,7 @@ async def _sight(
     agent the runs' specs name (and `also`: a batch's own agent). A caller
     who is no member sees what tenant-wide `agent:view` shows, if they hold
     it."""
+    runs = list(runs)
     authority = await authority_for_principal(request, db, principal)
     tenant_wide = tenant_wide_read(authority, perm(AGENT, VIEW))
     agent_ids: set[uuid.UUID] = set(also)
@@ -1257,7 +1268,9 @@ async def _sight(
         member_id=reader.member.id if reader is not None else None,
         agent_ids=agent_ids,
     )
-    return _Sight(agents=visible)
+    member_id = reader.member.id if reader is not None else None
+    withheld = await stages_hidden(db, runs, member_id=member_id)
+    return _Sight(agents=visible, withheld=withheld)
 
 
 def _hidden(stage: FlowStageDTO) -> FlowStageDTO:
@@ -1763,8 +1776,8 @@ async def _run_dto(
     (`_openable_cards`): a list reads every run's of each at once.
 
     The ONE place a stage is hidden: every route that returns a run comes
-    through here, so a stage whose agent the reader may not see shows its
-    status only (`_hidden`), in the stages and in the context alike."""
+    through here, so a stage whose agent, or the data it read, the reader may
+    not see shows its status only (`_hidden`), in the stages and in the context alike."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
     spec = _spec_of(version)
     if layouts is not None:
@@ -1772,8 +1785,9 @@ async def _run_dto(
     else:
         flow = await db.get(m.Flow, version.flow_id) if version is not None else None
         layout = flow.layout if flow is not None else None
+    withheld = sight.withheld.get(run.id, frozenset())
     stages = [
-        _hidden(stage) if sight.hides(stage.kind, stage.agent_id) else stage
+        _hidden(stage) if stage.id in withheld or sight.hides(stage.kind, stage.agent_id) else stage
         for stage in _with_card_access(
             _with_decisions(_stage_dtos(run, spec, batches, decisions), decisions), openable
         )
@@ -1781,7 +1795,9 @@ async def _run_dto(
     hidden = {stage.id for stage in stages if stage.hidden}
     triggers = triggers if triggers is not None else await _triggers_of(db, [run])
     context = _visible_context(run.context, hidden)
-    if not await _sees_event(db, run, reader, triggers):
+    if not await _sees_event(db, run, reader, triggers) or await flow_start_hidden(
+        db, run, member_id=reader.member.id if reader is not None else None
+    ):
         context = _without_event(context, run, triggers)
     return FlowRunDTO(
         id=str(run.id),

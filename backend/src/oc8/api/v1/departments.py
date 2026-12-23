@@ -54,6 +54,7 @@ from oc8.authz.pdp import ConditionDatatype, ConditionOperator, Effect, ToolPoli
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.boards.lifecycle import archive_department_boards, restore_department_boards
+from oc8.data_rights.results import tasks_hidden
 from oc8.departments.frames import (
     FrameChangeRefused,
     cascade_department_tools_change,
@@ -897,8 +898,14 @@ async def department_board(
 
     totals: dict[str, int] = {}
     per_column: dict[str, list[TaskDTO]] = {}
+    hidden = await tasks_hidden(
+        db, m.Task.department_id == dept_id, member_id=actor.scope.member_id
+    )
     for task in rows:
         dto = task_to_dto(task)
+        if task.id in hidden:
+            # The record its run worked on, by name.
+            dto = dto.model_copy(update={"meta": None, "record_url": None, "meta_translations": {}})
         totals[dto.column] = totals.get(dto.column, 0) + 1
         bucket = per_column.setdefault(dto.column, [])
         if len(bucket) < limit:
