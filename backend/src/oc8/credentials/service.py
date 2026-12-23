@@ -13,6 +13,7 @@ import importlib
 import inspect
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -738,6 +739,26 @@ def check_label(answer: Any) -> str | None:
     return text[:CHECK_LABEL_MAX] or None
 
 
+async def _refusal_of(
+    load: Callable[[], Awaitable[Any]], values: dict[str, str], refused: CredentialCheckFailed
+) -> CredentialCheckFailed:
+    """What to say about an address the guard refused: the validator's words,
+    when it declares an `address_refused` keyword, else `refused` as it is. It
+    is called with `address_refused=True` to raise them and must not connect
+    to anything; whatever else it does, the address stays refused. It is not
+    told why: that a name does not exist, or leads inside, is not to be told
+    apart by whoever typed it in."""
+    try:
+        validate = await load()
+        if "address_refused" in inspect.signature(validate).parameters:
+            await validate(values, address_refused=True)
+    except CredentialCheckFailed as worded:
+        return worded
+    except Exception as exc:
+        logger.warning("no words for a refused address: %s", type(exc).__name__)
+    return refused
+
+
 async def _run_validate(
     db: AsyncSession,
     *,
@@ -752,17 +773,27 @@ async def _run_validate(
     validator may return a short label for the login it checked (the
     account's or bot's name, `check_label`); most return nothing. A
     validator that declares a `tenant_id` keyword is told whose login it
-    checks, so it can compare it with the organisation's other logins."""
+    checks, so it can compare it with the organisation's other logins. One
+    that declares `address_refused` words that refusal (`_refusal_of`)."""
     if not cred_type.validate_entry_point:
         return None
-    await asyncio.to_thread(_guard_url_fields, cred_type, values)
-    try:
+
+    async def load() -> Any:
         if owner is not None:
-            validate = await _load_owner_validator(owner, cred_type)
-        else:
-            validate = await _load_validator(
-                db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
-            )
+            return await _load_owner_validator(owner, cred_type)
+        return await _load_validator(
+            db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
+        )
+
+    try:
+        await asyncio.to_thread(_guard_url_fields, cred_type, values)
+    except CredentialCheckFailed as refused:
+        worded = await _refusal_of(load, values, refused)
+        if worded is refused:
+            raise
+        raise worded from refused
+    try:
+        validate = await load()
         if "tenant_id" in inspect.signature(validate).parameters:
             return check_label(await validate(values, tenant_id=tenant_id))
         return check_label(await validate(values))

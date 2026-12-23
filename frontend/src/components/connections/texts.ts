@@ -76,6 +76,12 @@ export function checkErrorText(check: CredentialCheck, t: T): string {
       "Benutzername oder API-Schlüssel stimmen nicht.",
     );
   }
+  if (check.reason === "address_refused") {
+    return t(
+      "oc8 does not connect to this address: it cannot be found, or it is internal. The operator of oc8 can allow an internal address with OC8_OUTBOUND_ALLOWED_PRIVATE.",
+      "oc8 verbindet sich nicht mit dieser Adresse: Sie ist nicht zu finden, oder sie ist intern. Eine interne Adresse kann der Betreiber von oc8 mit OC8_OUTBOUND_ALLOWED_PRIVATE erlauben.",
+    );
+  }
   if (check.reason === "unreachable") {
     return t(
       "The server cannot be reached. Please check the address.",

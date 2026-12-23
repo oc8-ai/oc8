@@ -11,7 +11,9 @@ class CredentialCheckFailed(ValueError):
     the failure came from anywhere else -- a transport error, an HTTP error,
     a parse error, a plain ValueError: that text can carry an upstream
     response body or an internal address, so it is only logged. `reason`
-    ("auth" | "unreachable" | "invalid") is the class of failure when known;
+    ("auth" | "unreachable" | "invalid") is the class of failure when known,
+    "address_refused" when oc8 does not connect to the address and the operator
+    can allow it;
     `internal` is for classifying and logging only.
     """
 

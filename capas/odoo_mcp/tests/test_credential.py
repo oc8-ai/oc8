@@ -153,6 +153,22 @@ async def test_internal_addresses_are_refused_before_any_request(
         await validate_odoo_login({**_VALUES, "url": url})
 
 
+@pytest.mark.parametrize("answer", [["10.1.1.1"], []], ids=["internal", "unknown"])
+async def test_the_direct_way_names_the_operators_setting_in_one_wording(
+    monkeypatch: pytest.MonkeyPatch, answer: list[str]
+) -> None:
+    monkeypatch.setattr("oc8.net.outbound.resolve_ips", lambda host: answer)
+    direct = {**_VALUES, "access": "direct"}
+    said = []
+    for asked in (False, True):  # its own guard, and the core's before it
+        with pytest.raises(CredentialCheckFailed) as failed:
+            await validate_odoo_login(direct, address_refused=asked)
+        assert failed.value.reason == "address_refused"
+        said.append(str(failed.value))
+    assert said[0] == said[1] and "OC8_OUTBOUND_ALLOWED_PRIVATE" in said[0]
+    assert "cannot be found, or it is internal" in said[0] and "odoo.acme" not in said[0]
+
+
 async def test_a_name_resolving_to_a_private_address_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -335,7 +351,7 @@ async def test_the_direct_check_stays_behind_the_cores_guard(
     odoo: DirectOdoo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(config.get_settings(), "outbound_allowed_private", "")
-    assert (await _refused(_direct(odoo))).reason == "unreachable"
+    assert (await _refused(_direct(odoo))).reason == "address_refused"
     assert odoo.requests == []
 
 

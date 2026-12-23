@@ -6212,6 +6212,9 @@ msgstr ""
 msgid "oc8 did not understand this. Please describe it differently, e.g. with the system and what it changes."
 msgstr ""
 
+msgid "oc8 does not connect to this address: it cannot be found, or it is internal. The operator of oc8 can allow an internal address with OC8_OUTBOUND_ALLOWED_PRIVATE."
+msgstr ""
+
 msgid "oc8 object"
 msgstr ""
 

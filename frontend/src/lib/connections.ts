@@ -116,7 +116,7 @@ export interface CredentialUsedBy {
 
 export interface CredentialCheck {
   ok: boolean;
-  reason: "auth" | "unreachable" | "invalid" | null;
+  reason: "auth" | "unreachable" | "address_refused" | "invalid" | null;
   detail: string | null;
   //: When ok and the login's check said who it is (a bot's name).
   label?: string | null;

@@ -48,8 +48,35 @@ from oc8.net.outbound import (
 _TIMEOUT = 15.0
 
 
-async def validate_odoo_login(values: dict[str, str]) -> str:
-    """Check the login; return the user name it authenticated as."""
+#: One wording for every refusal of the address: whoever types names in must
+#: not learn from the answer which of them exist in the operator's network.
+_ADDRESS_REFUSED = (
+    "oc8 does not connect to this address: it cannot be found, or it is internal. The operator "
+    "of oc8 can allow an internal address with OC8_OUTBOUND_ALLOWED_PRIVATE."
+)
+
+
+def _is_direct(values: dict[str, str]) -> bool:
+    return (values.get("access") or "").strip() == "direct"
+
+
+def _refused_address(values: dict[str, str]) -> CredentialCheckFailed:
+    """The agents' calls need the operator's entry on the direct way only."""
+    if _is_direct(values):
+        return CredentialCheckFailed(_ADDRESS_REFUSED, reason="address_refused")
+    return CredentialCheckFailed(
+        "The Odoo address is not reachable from here", reason="unreachable"
+    )
+
+
+async def validate_odoo_login(values: dict[str, str], *, address_refused: bool = False) -> str:
+    """Check the login; return the user name it authenticated as.
+    `address_refused`: the core's guard has refused the address already. Say
+    what to do about it on the direct way; the core has words for the rest."""
+    if address_refused:
+        if _is_direct(values):
+            raise _refused_address(values)
+        raise CredentialCheckFailed(None, reason="unreachable")
     url = (values.get("url") or "").rstrip("/")
     database = values.get("database") or ""
     username = values.get("username") or ""
@@ -78,13 +105,11 @@ async def validate_odoo_login(values: dict[str, str]) -> str:
     try:
         ip = await asyncio.to_thread(guard_outbound_url, url)
     except OutboundBlocked as exc:
-        raise CredentialCheckFailed(
-            "The Odoo address is not reachable from here", reason="unreachable"
-        ) from exc
+        raise _refused_address(values) from exc
     async with httpx.AsyncClient(
         timeout=_TIMEOUT, transport=PinnedTransport(ip), follow_redirects=False
     ) as client:
-        if (values.get("access") or "").strip() == "direct":
+        if _is_direct(values):
             # No trace of these requests: it would carry the address.
             with suppress_http_instrumentation():
                 await _DirectCheck(client, url, database, username).run(password)

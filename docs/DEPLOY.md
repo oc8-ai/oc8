@@ -1193,6 +1193,8 @@ connections themselves.
     only if `OC8_OUTBOUND_ALLOWED_PRIVATE` (Helm: `oc8.outboundAllowedPrivate`)
     lists it, see *Reaching systems on your own network*. The add-on way needs
     no entry for the agents' calls, as before. Add the entry before you switch.
+    Without it, the connection check refuses the address and names this
+    variable. It says the same for an address that does not exist.
   - **Every tool server that oc8 starts itself now sees
     `OC8_OUTBOUND_ALLOWED_PRIVATE`**, third-party ones included. It holds no
     secrets, but it does hold the networks and host names you listed.
