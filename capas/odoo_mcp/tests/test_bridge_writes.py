@@ -1417,6 +1417,8 @@ async def test_the_module_judges_what_is_written_through_a_link(
     assert TEMPLATE not in {model for model, _ in odoo.checked}
     listed = await reads.get_fields(odoo, VARIANT, ["list_price", "lost"])
     assert [row["readonly"] for row in listed["fields"]] == [False, False]
+    named = await reads.get_fields(odoo, "calendar.event", ["opportunity_id"])
+    assert named["note"] is None
     odoo.access[TEMPLATE] = KEEP
     await writes.update_record(odoo, TEMPLATE, 5, {"line_ids": [[0, 0, {"name": "x"}]]})
     assert len(odoo.changes) == 4

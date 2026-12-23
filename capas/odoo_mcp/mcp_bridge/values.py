@@ -37,7 +37,9 @@ is stored at the contact, most fields of `product.product` at its template.
 With the module such a write is allowed when the model the call is made on is,
 as it always was; the module is in charge there. On the direct way nothing else
 limits the models, so the one that stores the value is checked as well (see
-`stored`), and so is the one of a record that a create makes along.
+`stored`), and so is the one of a business record that a create makes along.
+Technical ones that come with a record, such as `resource.resource`,
+`mail.alias` and `utm.source`, are not asked about.
 
 Not checked on either way: fields with their own save logic. `email_from` of a
 lead updates the contact, and nothing Odoo tells about the field says so.
@@ -75,7 +77,7 @@ from mcp_bridge.owners import (
     pointed_by,
 )
 from mcp_bridge.properties import ids_only, linked_model
-from mcp_bridge.stored import check_stored, names_a_model
+from mcp_bridge.stored import check_inverse, check_stored, names_a_model
 
 MAX_VALUE_DEPTH = 20
 #: Stands for the id of a record that is only being created.
@@ -87,6 +89,12 @@ CREATE, UPDATE, DELETE, UNLINK, LINK, CLEAR, SET = range(7)
 #: a create without one makes that record too. `fields_get` shows the fields as
 #: related ones, just like others, so only links that are known count.
 _DELEGATING = frozenset({("product.product", "product_tmpl_id"), ("res.users", "partner_id")})
+#: The links whose parent a create needs the right to create, on the direct way:
+#: these and the ones to a journal entry, a business record as well.
+_CREATED_ALONG = _DELEGATING | {
+    ("account.bank.statement.line", "move_id"),
+    ("account.payment", "move_id"),
+}
 
 #: Kept by Odoo itself; it drops them from a write without a word.
 _ODOOS_OWN = BOOKKEEPING | {"id", "parent_path"}
@@ -287,8 +295,12 @@ class _Check:
             if name not in given or not names_a_model(name, defs):
                 place = f"{change.where}.{name}"
                 await check_stored(self._backend, model, name, defs, value, place)
-        for child, link in _DELEGATING:
+        for child, link in _CREATED_ALONG:
             if child != model or change.ids or change.inverse == link or change.values.get(link):
+                continue
+            # Newer versions make a payment without an entry. A link that
+            # delegates is always required, and there it is not.
+            if child == "account.payment" and defs.get(link, {}).get("required") is False:
                 continue
             # A default can still name a record that exists, so the delegated
             # fields need the right to change one besides.
@@ -301,17 +313,6 @@ class _Check:
                     "login in oc8."
                 )
             await _check_allowed(self._backend, parent, _ALWAYS[CREATE], place)
-
-    async def _check_inverse(self, relation: str, inverse: str | None, place: str) -> None:
-        """Entries put into or taken out of a one2many get their link written,
-        which can be a related field too. A read-only one stays in the entry."""
-        if not self._backend.guards_related or not inverse:
-            return
-        await self._backend.check_access(relation, "read")
-        defs = await definitions(self._backend, relation)
-        if defs.get(inverse, {}).get("related") and not defs[inverse].get("readonly"):
-            place = f"{place}: '{inverse}' of '{relation}'"
-            await check_stored(self._backend, relation, inverse, defs, None, place)
 
     async def _value(
         self, model: str, name: str, value: Any, change: Change, defs: Definitions, depth: int
@@ -377,7 +378,12 @@ class _Check:
                     owners = None  # the list of another record, or by an unknown link
                 inner = Change({}, place, (), inverse, owners, "" if is_related else model)
             has_no_list = nothing_yet and is_related
-            return await self._records(relation, value, inner, is_one2many, has_no_list, depth)
+            sent = await self._records(relation, value, inner, is_one2many, has_no_list, depth)
+            if self._backend.guards_related and is_one2many:
+                codes = {command.code for command in _commands(value, relation, place)}
+                if codes - {UPDATE, DELETE}:
+                    await check_inverse(self._backend, model, name, defs, place)
+            return sent
         return value
 
     async def _changed(self, model: str, ids: Iterable[int]) -> None:
@@ -483,8 +489,6 @@ class _Check:
                     need = _IN_ONE2MANY[LINK] if command.ids else None
             if need is not None:
                 await _check_allowed(self._backend, relation, need, place)
-            if is_one2many and command.code not in (UPDATE, DELETE):
-                await self._check_inverse(relation, created.inverse, place)
             if is_one2many and command.code in (UNLINK, CLEAR, SET):
                 await self._check_points_nowhere_else(relation, created.inverse, place)
             if command.ids and (command.code == DELETE or is_one2many):

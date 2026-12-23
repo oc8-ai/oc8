@@ -1104,6 +1104,47 @@ async def test_a_related_field_is_followed_to_the_end(odoo: Odoo) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("store", [True, None])
+async def test_a_copy_kept_on_the_way_needs_write_as_well(odoo: Odoo, store: bool | None) -> None:
+    """Odoo writes the column of the stage along with the name of the team."""
+    fields = odoo.tables.fields
+    fields[LEAD]["again"] = taken("char", "stage_id.team_name")
+    fields[LEAD]["own_again"] = taken("char", "again", store=True)
+    fields[STAGE]["team_id"] = f("many2one", TEAM)
+    fields[STAGE]["team_name"] = taken("char", "team_id.name", store=store)
+    if store is None:
+        del fields[STAGE]["team_name"]["store"]
+    _with_rows(odoo, LEAD)
+    for levels, closed in (({TEAM: "write"}, STAGE), ({STAGE: "write"}, TEAM)):
+        async with _bridge(odoo, **levels) as bridge:
+            for name in ("again", "own_again"):
+                for tool, given in _ways(LEAD, {name: "x"}):
+                    text = await _refusal(bridge, tool, **given)
+                    for part in (name, f"stored in '{closed}'", WHERE):
+                        assert part in text
+    assert odoo.changes == []
+    async with _bridge(odoo, **{STAGE: "write", TEAM: "write"}) as bridge:
+        await _result(bridge, "update_record", model=LEAD, record_id=1, values={"own_again": "x"})
+
+
+@pytest.mark.asyncio
+async def test_a_copy_kept_in_the_row_of_another_record_is_refused(odoo: Odoo) -> None:
+    fields = odoo.tables.fields
+    fields[LEAD]["activity_team"] = taken("char", "activity_ids.team_name")
+    fields[ACTIVITY]["team_id"] = f("many2one", TEAM)
+    fields[ACTIVITY]["team_name"] = taken("char", "team_id.name", store=True)
+    async with _bridge(odoo, **{TEAM: "write"}) as bridge:
+        for tool, given in _ways(LEAD, {"activity_team": "x"}):
+            assert f"stored in '{ACTIVITY}'" in await _refusal(bridge, tool, **given)
+        assert odoo.changes == []
+        # Written on the activity itself, whose owner is looked at.
+        values = {"team_name": "x"}
+        await _result(bridge, "update_record", model=ACTIVITY, record_id=OPEN_ROW, values=values)
+        await _refusal(bridge, "update_record", model=ACTIVITY, record_id=CLOSED_ROW, values=values)
+    assert len(odoo.changes) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", UNFOLLOWED)
 async def test_a_path_that_cannot_be_followed_is_refused(
     odoo: Odoo, bridge: Any, name: str
@@ -1240,6 +1281,42 @@ async def test_without_the_link_it_cannot_be_told_what_is_created(odoo: Odoo) ->
     assert odoo.changes == []
 
 
+MOVE, PAYMENT, BANK_LINE = "account.move", "account.payment", "account.bank.statement.line"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", [None, "read", "write"])
+@pytest.mark.parametrize(
+    ("model", "required", "makes_one"),
+    [
+        (BANK_LINE, True, True),
+        (BANK_LINE, False, True),
+        (PAYMENT, True, True),
+        (PAYMENT, False, False),
+    ],
+)
+async def test_some_records_make_a_journal_entry_along(
+    odoo: Odoo, model: str, required: bool, makes_one: bool, level: str | None
+) -> None:
+    """A payment of a newer Odoo does not: its link to the entry is optional."""
+    link = f("many2one", MOVE, required=required)
+    odoo.tables.fields[model] = {**COMMON, "move_id": link}
+    odoo.tables.fields[MOVE] = dict(COMMON)
+    _with_rows(odoo, model)
+    async with _bridge(odoo, **{model: "write", MOVE: level}) as bridge:
+        for values in ({"name": "x"}, {"name": "x", "move_id": False}):
+            given = {"model": model, "values": values}
+            if makes_one and level != "write":
+                text = await _refusal(bridge, "create_record", **given)
+                for part in ("move_id", f"would create {MOVE} records", WHERE):
+                    assert part in text
+                assert odoo.changes == []
+            else:
+                await _result(bridge, "create_record", **given)
+        await _result(bridge, "create_record", model=model, values={"name": "x", "move_id": 1})
+        await _result(bridge, "update_record", model=model, record_id=1, values={"name": "x"})
+
+
 @pytest.mark.asyncio
 async def test_a_user_makes_a_contact_as_well(odoo: Odoo) -> None:
     """Users can only be read, so this is about a list that says otherwise."""
@@ -1297,7 +1374,7 @@ async def test_rows_of_other_records_are_not_written_through_a_link(
         ("activity_summary", "x", ACTIVITY),
         ("event_res_id", 4, EVENT),
         ("event_model_id", MODEL_IDS[PARTNER], EVENT),
-        ("event_model", PARTNER, MODELS),
+        ("event_model", PARTNER, EVENT),  # it keeps a copy
     ):
         for tool, given in _ways(LEAD, {name: value}):
             text = await _refusal(bridge, tool, **given)
@@ -1357,11 +1434,62 @@ async def test_the_link_of_a_list_may_be_stored_elsewhere(odoo: Odoo) -> None:
         assert odoo.changes == []
         for command in ([1, 1, {"name": "x"}], [2, 1]):
             await _result(bridge, "update_record", **lead, values={"line_ids": [command]})
-    # A read-only one stays in the line itself.
+    # A read-only one stays in the line itself, if it is stored there.
     odoo.tables.fields[line]["lead_id"]["readonly"] = True
     async with _bridge(odoo, **{line: "delete"}) as bridge:
         for command in writing:
             await _result(bridge, "update_record", **lead, values={"line_ids": [command]})
+    odoo.tables.fields[line]["lead_id"]["store"] = False
+    sent = len(odoo.changes)
+    async with _bridge(odoo, **{line: "delete"}) as bridge:
+        for command in writing:
+            await _refusal(bridge, "update_record", **lead, values={"line_ids": [command]})
+    assert len(odoo.changes) == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["field", "name"])
+async def test_a_list_whose_link_cannot_be_seen_is_not_changed(odoo: Odoo, missing: str) -> None:
+    line = "x.line"
+    inverse = {"relation_field": "lead_id"} if missing == "field" else {}
+    odoo.tables.fields[LEAD]["line_ids"] = f("one2many", line, **inverse)
+    odoo.tables.fields[line] = dict(COMMON)
+    _with_rows(odoo, line)
+    lead = {"model": LEAD, "record_id": 1}
+    async with _bridge(odoo, **{line: "delete"}) as bridge:
+        for command in ([0, 0, {"name": "x"}], [4, 1], [6, 0, [1]], [3, 1], [5]):
+            text = await _refusal(bridge, "update_record", **lead, values={"line_ids": [command]})
+            for part in ("line_ids", f"'{line}'", WHERE):
+                assert part in text
+        assert odoo.changes == []
+        for command in ([1, 1, {"name": "x"}], [2, 1]):
+            await _result(bridge, "update_record", **lead, values={"line_ids": [command]})
+
+
+@pytest.mark.asyncio
+async def test_the_link_of_a_related_list_is_that_of_the_original(odoo: Odoo) -> None:
+    """Odoo names the link only for the list the related one comes from."""
+    line = "x.line"
+    fields = odoo.tables.fields
+    fields[LEAD]["stage_line_ids"] = taken("one2many", "stage_id.line_ids", line)
+    fields[STAGE]["line_ids"] = f("one2many", line, relation_field="stage_id")
+    fields[line] = {**COMMON, "stage_id": f("many2one", STAGE)}
+    _with_rows(odoo, line)
+    new = {"stage_line_ids": [[0, 0, {"name": "x"}]]}
+    given = {"model": LEAD, "record_id": 1, "values": new}
+    levels = {line: "delete", STAGE: "write"}
+    async with _bridge(odoo, **levels) as bridge:
+        await _result(bridge, "update_record", **given)
+    del fields[STAGE]["line_ids"]["relation_field"]
+    async with _bridge(odoo, **levels) as bridge:
+        assert WHERE in await _refusal(bridge, "update_record", **given)
+    fields[STAGE]["line_ids"]["relation_field"] = "stage_id"
+    fields[line]["stage_id"] = taken("many2one", "team_id.stage_id", STAGE)
+    fields[line]["team_id"] = f("many2one", TEAM)
+    fields[TEAM]["stage_id"] = f("many2one", STAGE)
+    async with _bridge(odoo, **levels) as bridge:
+        assert f"stored in '{TEAM}'" in await _refusal(bridge, "update_record", **given)
+    assert len(odoo.changes) == 1
 
 
 @pytest.mark.asyncio
@@ -1429,6 +1557,7 @@ async def test_get_fields_promises_no_more_than_a_write_can_do(odoo: Odoo) -> No
                 bridge, "get_fields", model=LEAD, field_names=["stage_code"], attributes=asked
             )
             found = {row["name"]: row["readonly"] for row in listed["fields"]}
+            assert "Can be emptied" not in listed["note"]  # read-only says it all
             assert named["fields"][0]["readonly"] is found["stage_code"]
             text = await _text(bridge, f"odoo://{LEAD}/fields")
             _, _, entry = text.partition("\nstage_code:\n")
@@ -1444,6 +1573,23 @@ async def test_get_fields_promises_no_more_than_a_write_can_do(odoo: Odoo) -> No
     }
     found = await readonly(**{STAGE: "write"})
     assert (found["stage_code"], found["partner_called"]) == (False, True)
+
+
+@pytest.mark.asyncio
+async def test_get_fields_tells_which_links_can_only_be_emptied(odoo: Odoo) -> None:
+    for level in (None, "read", "write"):
+        async with _bridge(odoo, area_crm=None, **{LEAD: level}) as bridge:
+            for names in (None, ["opportunity_id"], ["name"]):
+                listed = await _result(bridge, "get_fields", model=EVENT, field_names=names)
+                rows = {row["name"]: row for row in listed["fields"]}
+                note = listed["note"] or ""
+                if names == ["name"] or level == "write":
+                    assert "opportunity_id" not in note
+                else:
+                    assert "opportunity_id" in note
+                    assert f"'{LEAD}'" in note
+                    assert WHERE in note
+                    assert rows["opportunity_id"]["readonly"] is False
 
 
 # ---- events, which only point at a record -------------------------------------

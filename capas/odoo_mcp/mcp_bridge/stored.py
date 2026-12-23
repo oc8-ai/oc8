@@ -3,8 +3,9 @@
 Odoo writes a related field to the record it comes from: `list_price` of a
 variant to the template, `email` of a user to the contact. The module leaves
 that to Odoo. On the direct way (`Backend.guards_related`) such a write needs
-"write" on the model that has the value in the end. The models on the way there
-are only read, and a path that cannot be followed is refused.
+"write" on the model that has the value in the end, and on each on the way that
+keeps a copy of it, as Odoo updates that too. The other models on the way are
+only read, and a path that cannot be followed is refused.
 
 Not checked: fields with their own save logic. The module that defines them can
 change other records as well: `email_from` of a lead, for example, updates the
@@ -43,9 +44,53 @@ async def check_stored(
         await _check_write(backend, linked, what)
 
 
+async def check_inverse(
+    backend: Backend, model: str, name: str, defs: Definitions, place: str
+) -> None:
+    """Raise unless the one2many `name` of `model` may take entries in or let
+    them go: each gets its link written, which can be a related field too. A
+    read-only one that is stored stays in the entry. Only for a backend with
+    `guards_related`, and after the checks of the list itself."""
+    relation, inverse = str(defs[name].get("relation")), defs[name].get("relation_field")
+    if not inverse and defs[name].get("related"):
+        # Odoo names the link only for the list this one comes from.
+        at, field = await _origin(backend, model, name, defs, place)
+        inverse = (await definitions(backend, at))[field].get("relation_field")
+    await backend.check_access(relation, "read")
+    entries = await definitions(backend, relation)
+    if not isinstance(inverse, str) or inverse not in entries:
+        raise OdooAccessDenied(
+            f"Access denied: {place} would set a link on '{relation}' records that Odoo does not "
+            f"show, so it cannot be told where that is stored. {_WHERE}"
+        )
+    link = entries[inverse]
+    if link.get("related") and not (link.get("readonly") and link.get("store")):
+        what = f"{place}: '{inverse}' of '{relation}'"
+        await check_stored(backend, relation, inverse, entries, None, what)
+
+
+async def only_emptied(backend: Backend, model: str, names: Iterable[str]) -> dict[str, str]:
+    """The links among `names` that can be emptied but not set, because Odoo
+    would log a meeting on a record that may not be changed, each with the model
+    it leads to. `names` are writable ones; check access to `model` first."""
+    if not backend.guards_related:
+        return {}
+    defs = await definitions(backend, model)
+    found = {}
+    for name in names:
+        try:
+            await check_stored(backend, model, name, defs, True, name)
+        except OdooLoginRefused:
+            raise
+        except OdooRefused:
+            found[name] = str(defs[name].get("relation"))
+    return found
+
+
 async def not_writable(backend: Backend, model: str, names: Iterable[str]) -> set[str]:
     """Those of `names` that do not look read-only in Odoo, but `check_stored`
-    would refuse whatever the value. Check access to `model` first."""
+    would refuse whatever the value. One that can at least be emptied is not
+    among them, see `only_emptied`. Check access to `model` first."""
     if not backend.guards_related:
         return set()
     defs = await definitions(backend, model)
@@ -74,8 +119,9 @@ def names_a_model(name: str, defs: Definitions) -> bool:
 async def _origin(
     backend: Backend, model: str, name: str, defs: Definitions, place: str
 ) -> tuple[str, str]:
-    """The model and field that a related field has its value from in the end."""
-    at, path = model, [name]
+    """The model and field that a related field has its value from in the end.
+    Raises if a copy on the way there may not be changed."""
+    at, path, is_start = model, [name], True
     for _ in range(MAX_STEPS):
         name, *rest = path
         if name not in defs:
@@ -83,12 +129,14 @@ async def _origin(
         if not rest:
             if not defs[name].get("related"):
                 return at, name
+            if not is_start and defs[name].get("store") is not False:
+                await _check_origin(backend, at, name, place)
             path = related_path(defs[name])
             continue
         relation = str(defs[name].get("relation") or "")
         if defs[name].get("type") not in RELATIONAL or not relation:
             raise _cannot_be_told(place, f"'{name}' of '{at}' links to no model")
-        at, path = relation, rest
+        at, path, is_start = relation, rest, False
         if at == ATTACHMENT and len(path) == 1:
             return at, path[0]
         defs = await _definitions_at(backend, at, len(path) == 1, place)
@@ -152,4 +200,4 @@ def _cannot_be_told(place: str, why: str) -> OdooAccessDenied:
     )
 
 
-__all__ = ["check_stored", "names_a_model", "not_writable"]
+__all__ = ["check_inverse", "check_stored", "names_a_model", "not_writable", "only_emptied"]

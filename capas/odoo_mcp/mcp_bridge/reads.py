@@ -50,7 +50,7 @@ from mcp_bridge.properties import (
     without_names,
 )
 from mcp_bridge.related import readable_fields
-from mcp_bridge.stored import not_writable
+from mcp_bridge.stored import not_writable, only_emptied
 from mcp_bridge.tasks import together
 
 DEFAULT_RECORDS = 25
@@ -335,7 +335,12 @@ async def get_fields(
         described = as_definitions(await _ask(backend, model, "fields_get", [], query))
     rows = []
     cut = False
-    fixed = await not_writable(backend, model, names) if "readonly" in asked else set()
+    fixed: set[str] = set()
+    emptied: dict[str, str] = {}
+    if "readonly" in asked:
+        fixed = await not_writable(backend, model, names)
+        settable = [n for n in names if n not in fixed and not defs[n].get("readonly")]
+        emptied = await only_emptied(backend, model, settable)
     for name in names:
         known = {k: v for k, v in described.get(name, {}).items() if k in asked}
         row = {"name": name, **dict.fromkeys(_SHOWN_ATTRIBUTES), **plain(known)}
@@ -370,6 +375,12 @@ async def get_fields(
         f"Not shown, because they hold data of models that are not open: {', '.join(closed)}. "
         "Which models are open, is set under the areas of the Odoo login in oc8."
         if closed
+        else None,
+        "Can be emptied but not set, because Odoo logs the meeting on the linked record, and that "
+        "may not be changed: "
+        + ", ".join(f"{name} ('{linked}')" for name, linked in emptied.items())
+        + ". What may be, is set under the areas of the Odoo login in oc8."
+        if emptied
         else None,
         f"No field has the attribute {', '.join(nowhere)}." if nowhere else None,
     ]
