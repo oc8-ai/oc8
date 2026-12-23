@@ -80,6 +80,13 @@ _TECHNICAL = frozenset(
 )
 
 
+def cause_of(event_type: str) -> Asker:
+    """Who is behind events of the type (`InboundEvent.type`)."""
+    _, _, name = event_type.partition(".")
+    event, _, action = name.partition(".")
+    return _cause(event, action)
+
+
 def _cause(event: str, action: str) -> Asker:
     names = {event, f"{event}.{action}"}
     if names & _WRITTEN:

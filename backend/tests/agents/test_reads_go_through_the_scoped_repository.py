@@ -105,12 +105,16 @@ ALLOWED: dict[str, str] = {
     ),
     "data_rights/reach.py": (
         "which of the agents `visible_agents` found are in a personal department, to "
-        "leave them out, and the department of an agent it found; behind tenant-wide "
-        "department:manage"
+        "leave them out; behind tenant-wide department:manage"
     ),
     "data_rights/review.py": (
         "the agents and departments an administrator with tenant-wide department:manage "
-        "decides about, never those of a personal department (`_administered`)"
+        "decides about, never those of a personal department (`_administered`); those "
+        "only for the notice to their owner (`waiting_personal_agents`)"
+    ),
+    "connections/usable.py": (
+        "the department of an agent its caller already reached, whose frame says which "
+        "connections the agent's runs get"
     ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (

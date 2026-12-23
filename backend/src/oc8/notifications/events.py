@@ -13,7 +13,7 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
 from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
@@ -38,6 +38,9 @@ from oc8.runtime.ended import (
     STEP_LIMIT_OUTPUT,
     TOKEN_LIMIT_OUTPUT,
 )
+
+if TYPE_CHECKING:
+    from oc8.data_rights.reach import System
 
 logger = logging.getLogger(__name__)
 
@@ -645,7 +648,9 @@ async def on_agents_wait_for_a_decision(
     """Tell the administrators that agents from before data rights wait for a
     decision on who may ask them, and remind them shortly before the first
     review ends: each once per organisation, and never while none waits.
-    Nobody told by then is only reminded. Called daily (`data_rights.review`)."""
+    Nobody told by then is only reminded. The owner of a personal department
+    is told the same way about their own agents, which nobody else learns of.
+    Called daily (`data_rights.review`)."""
     from oc8.agent.harness.prompts import resolve_timezone
     from oc8.data_rights.reach import data_systems
     from oc8.data_rights.releases import in_review_sql
@@ -724,3 +729,73 @@ async def on_agents_wait_for_a_decision(
         )
 
     await _guarded(db, f"agents under review in {tenant_id}", _hook)
+    await _guarded(
+        db,
+        f"people's own agents under review in {tenant_id}",
+        lambda: _tell_owners(db, tenant_id=tenant_id, now=now),
+    )
+
+
+async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime) -> None:
+    from oc8.agent.harness.prompts import resolve_timezone
+    from oc8.data_rights.review import waiting_personal_agents
+
+    zone = await db.scalar(select(m.Organization.timezone).where(m.Organization.id == tenant_id))
+    member = m.OrgMember
+    for owner, waiting in await waiting_personal_agents(db, tenant_id, now):
+        remind = min(end for _, end, _ in waiting) - now <= _REVIEW_REMINDER
+        if owner.data_rights_review_told_at is not None and not remind:
+            continue
+        column = (
+            member.data_rights_review_reminded_at if remind else member.data_rights_review_told_at
+        )
+
+        async def _tell(
+            owner_id: uuid.UUID = owner.id,
+            waiting: list[tuple[m.Agent, dt.datetime, list[System]]] = waiting,
+            column: Any = column,
+            remind: bool = remind,
+        ) -> None:
+            # As for the administrators: of several workers one gets the row.
+            mine = await db.scalar(
+                update(member)
+                .where(member.id == owner_id, column.is_(None))
+                .values({column: now})
+                .returning(member.id)
+                .execution_options(synchronize_session=False)
+            )
+            if mine is None:
+                return
+            for agent, until, systems in waiting:
+                day = until.astimezone(resolve_timezone(zone or "UTC")[1])
+                named = ", ".join(system.label for system in systems)
+                await notify(
+                    db,
+                    tenant_id=tenant_id,
+                    member_ids=[owner_id],
+                    kind="data_rights.review",
+                    subject_id=agent.id,
+                    title=(
+                        (
+                            "Reminder: your agent needs your own login",
+                            "Erinnerung: Dein Agent braucht deinen eigenen Zugang",
+                        )
+                        if remind
+                        else (
+                            "Your agent needs your own login",
+                            "Dein Agent braucht deinen eigenen Zugang",
+                        )
+                    ),
+                    body=(
+                        f"{agent.name} uses a login for {named} that is not your own. From "
+                        f"{day.day} {day:%B %Y} it answers only with your own login. Connect it "
+                        "to keep the agent working.",
+                        f"{agent.name} nutzt für {named} einen Zugang, der nicht dein eigener "
+                        f"ist. Ab {day:%d.%m.%Y} antwortet der Agent nur noch mit deinem eigenen "
+                        "Zugang. Verbinde ihn, damit der Agent weiter funktioniert.",
+                    ),
+                    link=f"/agents/{agent.id}",
+                    classification="internal",
+                )
+
+        await _guarded(db, f"the own agents of {owner.id}", _tell)

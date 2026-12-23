@@ -22,7 +22,7 @@ from oc8.agents.repo import visible_agents
 from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.permissions import AGENT, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member
-from oc8.data_rights.reach import System, data_systems, shared_logins
+from oc8.data_rights.reach import System, data_systems, logins_not_the_owners, shared_logins
 from oc8.data_rights.releases import (
     ReleaseRefused,
     agent_set,
@@ -125,9 +125,10 @@ async def waiting_agents(
     now: dt.datetime | None = None,
 ) -> list[tuple[m.Agent, dt.datetime, list[System]]]:
     """The agents whose review runs and that reach a data system with a login
-    that is not the asker's own, the first to end first. The others answer
-    nobody with more than that person's own login shows, so there is nothing
-    to decide."""
+    that is not the asker's own, the first to end first: the organisation's,
+    one they are bound to, or that of the person whose trigger brings in what
+    others wrote. The others answer nobody with more than that person's own
+    login shows, so there is nothing to decide."""
     agents = await db.scalars(
         select(m.Agent)
         .where(m.Agent.tenant_id == tenant_id, in_review_sql(now), *_administered())
@@ -140,6 +141,41 @@ async def waiting_agents(
             using = [system for key, system in systems.items() if key in reached]
             found.append((agent, agent.data_rights_review_until, using))
     return found
+
+
+async def waiting_personal_agents(
+    db: AsyncSession, tenant_id: uuid.UUID, now: dt.datetime | None = None
+) -> list[tuple[m.OrgMember, list[tuple[m.Agent, dt.datetime, list[System]]]]]:
+    """Per person who was not reminded yet, the agents of their personal
+    department whose review runs and that reach a data system with a login
+    that is not theirs, the first to end first. For their eyes only."""
+    rows = await db.execute(
+        select(m.Agent, m.OrgMember)
+        .join(m.Department, m.Department.id == m.Agent.department_id)
+        .join(m.OrgMember, m.OrgMember.id == m.Department.owner_member_id)
+        .where(
+            m.Agent.tenant_id == tenant_id,
+            m.Agent.deleted_at.is_(None),
+            in_review_sql(now),
+            m.Department.kind == DEPARTMENT_KIND_PERSONAL,
+            m.OrgMember.tenant_id == tenant_id,
+            m.OrgMember.deleted_at.is_(None),
+            m.OrgMember.data_rights_review_reminded_at.is_(None),
+        )
+        .order_by(m.Agent.data_rights_review_until, m.Agent.name, m.Agent.id)
+    )
+    found: dict[uuid.UUID, tuple[m.OrgMember, list[tuple[m.Agent, dt.datetime, list[System]]]]] = {}
+    systems: dict[str, System] | None = None
+    for agent, owner in rows.tuples().all():
+        if systems is None:
+            systems = await data_systems(db, tenant_id)
+        reached = {conn.name for conn in await logins_not_the_owners(db, agent, systems, owner)}
+        if reached and agent.data_rights_review_until is not None:
+            using = [system for key, system in systems.items() if key in reached]
+            found.setdefault(owner.id, (owner, []))[1].append(
+                (agent, agent.data_rights_review_until, using)
+            )
+    return list(found.values())
 
 
 async def open_reviews(db: AsyncSession, tenant_id: uuid.UUID) -> list[Reviewed]:

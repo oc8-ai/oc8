@@ -17,20 +17,36 @@ from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.engine import open_run_task
 from oc8.chat.reach import member_can_reach_agent
+from oc8.connections.access import trigger_fingerprint
 from oc8.connections.confirmation import stamp_binding
 from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.copilot.direct_access import execute_direct_access_tool
+from oc8.data_rights.asker import OUTSIDE, asker_stamp
 from oc8.data_rights.decide import check_data
 from oc8.data_rights.reach import askable_agents
 from oc8.data_rights.review import tell_all_administrators
 from oc8.db.engine import get_engine
+from oc8.events.github import parse_github_event
+from oc8.events.sources import PolledEvent
+from oc8.modelrouter.types import ToolCall
 from oc8.models.core import DEPARTMENT_KIND_ASSISTANT
 from oc8.notifications import delivery, events, service
 from oc8.notifications.events import on_agents_wait_for_a_decision
 from oc8.runtime import housekeeping
+from oc8.triggers.scheduler import fire_trigger
 from tests.conftest import AppSessionFactory
-from tests.connections.helpers import api, credential_row, enable_plugin_row, headers
+from tests.connections.helpers import (
+    api,
+    credential_row,
+    enable_plugin_row,
+    headers,
+    oauth_row,
+)
+from tests.copilot.direct_access_helpers import DirectOffice, chat_run
 from tests.data_rights.rights import ALL_ODOO, World, custom, in_days, odoo
+from tests.events.polled import organisation
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas")]
 
@@ -392,6 +408,52 @@ async def _gate_says(
         return check.refusal is None and check.may_answer
 
 
+async def _switch_off(office: Office, capa: str) -> None:
+    async with office.world.app_session(office.tenant) as db:
+        row = await db.scalar(
+            select(m.CapaInstallation)
+            .join(m.Capa, m.Capa.id == m.CapaInstallation.capa_id)
+            .where(m.Capa.name == capa)
+        )
+        assert row is not None
+        row.status = "disabled"
+
+
+async def test_a_switched_off_integration_is_reached_by_nobody(office: Office) -> None:
+    w = office.world
+    anna = await w.person("anna@acme.test", office.sales, last_token_role="member")
+    ben = await w.person("ben@acme.test", office.sales, last_token_role="member")
+    own = await credential_row(w.app_session, office.tenant, owner=anna, name="Anna")
+    await w.release(office.sales, "odoo", ALL_ODOO)
+    fixed = await office.agent("fixed", data_rights_review_until=in_days(5))
+    await office.access(fixed, mode="fixed", credential_id=own)
+    agents = [await office.agent("plain"), fixed, await office.oscar()]
+    for off in (False, True):
+        if off:
+            await _switch_off(office, "odoo_mcp")
+        for member in (anna, ben):
+            systems = await office.reach(member)
+            says = [
+                await _gate_says(office, member, agent, office.odoo, CALLS["sales"])
+                for agent in agents
+            ]
+            assert says == [not off] * 3
+            assert ("odoo" in systems) is not off
+            assert "billing" in systems
+        assert [s["toolKey"] for s in (await office.get("/review"))[0]["systems"]] == (
+            ["billing"] if off else ["billing", "odoo"]
+        )
+
+
+async def test_a_shared_name_whose_integration_is_off_shows_no_own_login(office: Office) -> None:
+    anna = await office.world.person("anna@acme.test", office.sales)
+    await credential_row(office.world.app_session, office.tenant, owner=anna, name="Anna")
+    await office.world.system(custom(office.tenant, "odoo"))
+    assert (await office.reach(anna))["odoo"]["ownLogin"] is True
+    await _switch_off(office, "odoo_mcp")
+    assert (await office.reach(anna))["odoo"]["ownLogin"] is False
+
+
 @pytest.mark.parametrize("shared", [False, True])
 async def test_the_view_agrees_with_the_gates_in_every_cell(office: Office, shared: bool) -> None:
     w = office.world
@@ -552,6 +614,62 @@ async def test_oscar_is_listed_like_an_agent_where_his_rule_lets_him(office: Off
     # He reaches a system only where a department of the person uses it.
     await w.change(m.Department, office.sales, frame={})
     assert (await office.reach(ben))["odoo"]["agents"] == []
+
+
+async def _oscar_offers(office: Office, member: uuid.UUID, oscar: m.Agent) -> bool:
+    """Whether Oscar can offer the person Odoo in a chat of theirs."""
+    async with office.world.app_session(office.tenant) as db:
+        person = await db.get_one(m.OrgMember, member)
+        agent = await db.get_one(m.Agent, oscar.id)
+        task = await open_run_task(db, agent=agent, task_text="chat", tenant_id=office.tenant)
+        session = m.ChatSession(tenant_id=office.tenant, agent_id=oscar.id, member_id=member)
+        db.add(session)
+        await db.flush()
+        run = await chat_run(
+            db,
+            DirectOffice(
+                tenant=office.tenant,
+                copilot_id=oscar.id,
+                department_id=office.sales,
+                member_id=member,
+                subject=person.subject,
+                session_id=session.id,
+                task_id=task.id,
+                connection_id=office.odoo.id,
+            ),
+        )
+        outcome = await execute_direct_access_tool(
+            db,
+            tenant_id=office.tenant,
+            agent=agent,
+            task=task,
+            tc=ToolCall(
+                id="c",
+                name="offer_direct_access",
+                arguments={"connection": "odoo", "purpose": "look it up"},
+            ),
+            run_id=run.id,
+        )
+        assert outcome is not None
+        return outcome.suspend == "waiting_for_approval"
+
+
+async def test_oscar_is_shown_only_where_he_is_left_a_tool_that_reads(office: Office) -> None:
+    w = office.world
+    oscar = await office.oscar()
+    ben = await w.person("ben@acme.test", office.sales, last_token_role="member")
+    await w.release(office.sales, "odoo", ALL_ODOO)
+    scopes = office.odoo.scopes
+    assert isinstance(scopes, dict)
+    seen = []
+    for only in (None, [scopes["read"][0]], [scopes["modify"][0]]):
+        await w.change(
+            m.Department, office.sales, frame={"tools": {"odoo": {**OPEN, "only": only}}}
+        )
+        shown = "Assistant" in _agents((await office.reach(ben))["odoo"])
+        assert shown is await _oscar_offers(office, ben, oscar), only
+        seen.append(shown)
+    assert seen == [True, True, False]
 
 
 async def test_nothing_private_and_no_content_is_in_any_answer(office: Office) -> None:
@@ -757,6 +875,254 @@ async def test_a_name_with_a_slash_can_be_saved(office: Office) -> None:
     assert [d["name"] for d in found["departments"]] == ["Sales"]
 
 
+# ------------------------------------------- triggers that bring in messages
+
+
+MAIL = ("mailbox", "mail.received")
+RECORD = ("mailbox", "record.changed")
+
+
+@pytest.fixture
+def _queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Queue:
+        async def enqueue(self, *, run_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+            return None
+
+    monkeypatch.setattr("oc8.runtime.intake.get_run_queue", _Queue)
+
+
+async def _mailbox(office: Office) -> None:
+    """A capa whose mails are messages people wrote; its records are not."""
+    async with office.world.app_session(office.tenant) as db:
+        capa = m.Capa(tenant_id=office.tenant, name="mailbox", type="tool_pack")
+        db.add(capa)
+        await db.flush()
+        version = m.CapaVersion(
+            tenant_id=office.tenant,
+            capa_id=capa.id,
+            semver="1.0.0",
+            artifact_hash=b"",
+            manifest={
+                "name": "mailbox",
+                "version": "1.0.0",
+                "type": "tool_pack",
+                "triggers": [
+                    {"type": MAIL[1], "polled": True, "person_message": True},
+                    {"type": RECORD[1], "polled": True},
+                ],
+            },
+        )
+        db.add(version)
+        await db.flush()
+        db.add(
+            m.CapaInstallation(
+                tenant_id=office.tenant,
+                capa_id=capa.id,
+                version_id=version.id,
+                status="enabled",
+            )
+        )
+
+
+async def _trigger(
+    office: Office, agent: m.Agent, creator: uuid.UUID, *, confirmed: bool = True, **fields: Any
+) -> uuid.UUID:
+    """A trigger as its creator saved it: hiring an agent for oneself makes
+    an event trigger exactly so (`acts_for_creator`)."""
+    if fields["kind"] == "webhook":
+        fields["webhook_token"] = uuid.uuid4().hex
+    async with office.world.app_session(office.tenant) as db:
+        row = m.Trigger(
+            tenant_id=office.tenant,
+            agent_id=agent.id,
+            task_text="answer it",
+            created_by_member_id=creator,
+            **{"acts_for_creator": True, **fields},
+        )
+        db.add(row)
+        await db.flush()
+        if confirmed:
+            row.access_fingerprint = await trigger_fingerprint(db, row)
+        return row.id
+
+
+def _event(source: str, kind: str) -> dict[str, Any]:
+    return {"kind": "event", "event_source": source, "event_type": kind}
+
+
+async def _fired_gate_says(
+    office: Office, trigger_id: uuid.UUID, conn: m.McpConnection, call: dict[str, Any]
+) -> bool:
+    """What a gate answers in the run the trigger starts when it fires."""
+    async with office.world.app_session(office.tenant) as db:
+        trigger = await db.get_one(m.Trigger, trigger_id)
+        how: dict[str, Any] = {}
+        if trigger.event_source == "github":
+            _, name, *action = str(trigger.event_type).split(".")
+            fired = parse_github_event({"X-GitHub-Event": name}, {"action": "".join(action)})
+            assert fired.type == trigger.event_type
+            how["cause"] = fired.cause
+        elif trigger.kind == "event":
+            how["event"] = PolledEvent(uuid.uuid4().hex, {}, "hi")
+        else:
+            how["payload"] = {"text": "hi"}
+        assert await fire_trigger(
+            db, trigger, tenant_id=office.tenant, idempotency_key=uuid.uuid4().hex, **how
+        )
+    async with office.world.app_session(office.tenant) as db:
+        run = await db.scalar(
+            select(m.AgentRun)
+            .where(m.AgentRun.context["trigger_id"].astext == str(trigger_id))
+            .order_by(m.AgentRun.created_at.desc())
+            .limit(1)
+        )
+        assert run is not None
+        check = await check_data(
+            db,
+            run=run,
+            agent=await db.get_one(m.Agent, run.agent_id),
+            conn=await db.get_one(m.McpConnection, conn.id),
+            tool="search_records",
+            arguments=call,
+        )
+        return check.refusal is None and check.may_answer
+
+
+ONLY_ODOO = {"tools": {"billing": {"enabled": False}}}
+
+
+@pytest.mark.usefixtures("_queue")
+async def test_the_review_lists_whoever_stops_answering_when_it_ends(office: Office) -> None:
+    """Each agent has only the person's own login and one trigger. It waits for
+    a decision exactly when the trigger's runs work now and not afterwards."""
+    w = office.world
+    await organisation(w.app_session, office.tenant)
+    await _mailbox(office)
+    anna = await w.person("anna@acme.test", office.sales)
+    ben = await w.person("ben@acme.test", office.sales)
+    await credential_row(w.app_session, office.tenant, owner=anna, name="Anna")
+    message = {"kind": "webhook", "carries_messages": True}
+    triggers: dict[str, tuple[uuid.UUID, dict[str, Any]]] = {
+        "a hired agent's mails": (anna, _event(*MAIL)),
+        "a webhook with messages": (anna, message),
+        "an issue somebody wrote": (anna, _event("github", "github.issues.opened")),
+        "an event nobody can place": (anna, _event("github", "github.mystery")),
+        "a record that changed": (anna, _event(*RECORD)),
+        "a push": (anna, _event("github", "github.push")),
+        "a webhook without messages": (anna, {"kind": "webhook"}),
+        "a schedule": (anna, {"kind": "cron", "cron_expression": "0 8 * * *"}),
+        "not for the creator": (anna, {**message, "acts_for_creator": False}),
+        "never confirmed": (anna, {**message, "confirmed": False}),
+        "a creator without a login": (ben, message),
+    }
+    until = in_days(5)
+    waits = {}
+    for name, (creator, fields) in triggers.items():
+        agent = await office.agent(name, narrowing=ONLY_ODOO, data_rights_review_until=until)
+        await office.access(agent, mode="user")
+        trigger = await _trigger(office, agent, creator, **fields)
+        now = await _fired_gate_says(office, trigger, office.odoo, CALLS["sales"])
+        await w.change(m.Agent, agent.id, data_rights_review_until=None)
+        later = await _fired_gate_says(office, trigger, office.odoo, CALLS["sales"])
+        await w.change(m.Agent, agent.id, data_rights_review_until=until)
+        waits[name] = now and not later
+    listed = {agent["name"]: agent for agent in await office.get("/review")}
+    assert set(listed) == {name for name, does in waits.items() if does}
+    assert set(listed) == {
+        "a hired agent's mails",
+        "a webhook with messages",
+        "an issue somebody wrote",
+        "an event nobody can place",
+    }
+    assert [s["toolKey"] for s in listed["a webhook with messages"]["systems"]] == ["odoo"]
+
+
+@pytest.mark.usefixtures("_queue")
+async def test_a_switched_off_trigger_makes_no_agent_wait(office: Office) -> None:
+    w = office.world
+    anna = await w.person("anna@acme.test", office.sales)
+    await credential_row(w.app_session, office.tenant, owner=anna, name="Anna")
+    agent = await office.agent("Nora", narrowing=ONLY_ODOO, data_rights_review_until=in_days(5))
+    await office.access(agent, mode="user")
+    trigger = await _trigger(office, agent, anna, kind="webhook", carries_messages=True)
+    assert len(await office.get("/review")) == 1
+    await w.change(m.Trigger, trigger, enabled=False)
+    assert await office.get("/review") == []
+
+
+async def test_the_agent_a_flow_listens_through_waits_as_well(office: Office) -> None:
+    """Its stage runs carry the flow's trigger; only the agent the trigger
+    listens through uses the creator's login in them."""
+    w = office.world
+    anna = await w.person("anna@acme.test", office.sales)
+    await credential_row(w.app_session, office.tenant, owner=anna, name="Anna")
+    until = in_days(5)
+    listens = await office.agent("listens", narrowing=ONLY_ODOO, data_rights_review_until=until)
+    later = await office.agent("later", narrowing=ONLY_ODOO, data_rights_review_until=until)
+    trigger = await _trigger(
+        office, listens, anna, flow_id=uuid.uuid4(), **_event("github", "github.issues.opened")
+    )
+    says = {}
+    for agent in (listens, later):
+        await office.access(agent, mode="user")
+    # Confirmed again: the agent's choice of a login is part of it.
+    async with w.app_session(office.tenant) as db:
+        row = await db.get_one(m.Trigger, trigger)
+        row.access_fingerprint = await trigger_fingerprint(db, row)
+    for agent in (listens, later):
+        async with w.app_session(office.tenant) as db:
+            run = m.AgentRun(
+                tenant_id=office.tenant,
+                agent_id=agent.id,
+                state="running",
+                source="flow",
+                context={
+                    "trigger_id": str(trigger),
+                    "on_behalf_of": str(anna),
+                    "originating_operator": "anna@acme.test",
+                    **asker_stamp(OUTSIDE),
+                },
+            )
+            db.add(run)
+            await db.flush()
+            check = await check_data(
+                db,
+                run=run,
+                agent=await db.get_one(m.Agent, agent.id),
+                conn=await db.get_one(m.McpConnection, office.odoo.id),
+                tool="search_records",
+                arguments=CALLS["sales"],
+            )
+            says[agent.id] = check.refusal is None and check.may_answer
+    assert says == {listens.id: True, later.id: False}
+    assert [agent["name"] for agent in await office.get("/review")] == ["listens"]
+
+
+@pytest.mark.usefixtures("_queue")
+async def test_an_agent_that_signs_in_as_its_triggers_creator_waits_too(office: Office) -> None:
+    """A system one signs in to, without an app's own access: nothing is chosen
+    for the agent, and its runs still use the creator's sign-in."""
+    w = office.world
+    await organisation(w.app_session, office.tenant)
+    await enable_plugin_row(w.app_session, office.tenant, "microsoft365")
+    mail = odoo(office.tenant, "microsoft365")
+    mail.connected = True
+    mail = await w.system(mail)
+    await w.change(m.Department, office.sales, frame={"tools": {mail.name: OPEN}})
+    anna = await w.person("anna@acme.test", office.sales)
+    await oauth_row(w.app_session, office.tenant, owner=anna)
+    agent = await office.agent("Nora", data_rights_review_until=in_days(5))
+    off = {"tools": {"billing": {"enabled": False}, "odoo": {"enabled": False}}}
+    await w.change(m.Agent, agent.id, narrowing=off)
+    assert await office.get("/review") == []
+    trigger = await _trigger(office, agent, anna, kind="webhook", carries_messages=True)
+    assert await _fired_gate_says(office, trigger, mail, {"query": "x"})
+    [found] = await office.get("/review")
+    assert [s["toolKey"] for s in found["systems"]] == [mail.name]
+    await w.change(m.Agent, agent.id, data_rights_review_until=in_days(-1))
+    assert not await _fired_gate_says(office, trigger, mail, {"query": "x"})
+
+
 # ------------------------------------------------------------- the notifications
 
 
@@ -888,6 +1254,130 @@ async def test_a_notice_that_failed_is_sent_the_next_time(
     assert delivered == []
     await _upkeep(office, until - dt.timedelta(days=8))
     assert len(delivered) == 1
+
+
+async def test_administrators_are_told_of_an_agent_that_answers_on_a_creators_login(
+    waiting: tuple[Office, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    office, admin, until = waiting
+    w = office.world
+    anna = await w.person("anna@acme.test", office.sales)
+    await credential_row(w.app_session, office.tenant, owner=anna, name="Anna")
+    async with w.app_session(office.tenant) as db:
+        for agent in await db.scalars(select(m.Agent)):
+            agent.data_rights_review_until = None
+    hired = await office.agent("Hired", narrowing=ONLY_ODOO, data_rights_review_until=until)
+    await office.access(hired, mode="user")
+    await _trigger(office, hired, anna, kind="webhook", carries_messages=True)
+    for days in (9, 2):
+        await _upkeep(office, until - dt.timedelta(days=days))
+    assert [call["member_ids"] for call in delivered] == [[admin], [admin]]
+    assert all(call["body"][0].startswith("1 agent") for call in delivered)
+
+
+@pytest.fixture
+async def private(
+    waiting: tuple[Office, uuid.UUID, dt.datetime],
+) -> tuple[Office, uuid.UUID, uuid.UUID, dt.datetime]:
+    """Bea's own agent, on the organisation's Odoo login, is the only one in
+    review."""
+    office, _, until = waiting
+    w = office.world
+    async with w.app_session(office.tenant) as db:
+        for agent in await db.scalars(select(m.Agent)):
+            agent.data_rights_review_until = None
+    bea = await w.person("bea@acme.test")
+    mine = await w.personal(bea)
+    await w.change(m.Department, mine, frame={"closed": True, "tools": {"odoo": OPEN}})
+    agent = await office.agent(SECRET, mine, data_rights_review_until=until)
+    return office, bea, agent.id, until
+
+
+async def test_the_owner_alone_is_told_about_their_own_agent_once_and_reminded_once(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    office, bea, agent, until = private
+    for days in (14, 13, 3.1):
+        await _upkeep(office, until - dt.timedelta(days=days))
+    [told] = await _notices(office)
+    assert (told.member_id, told.kind, told.link) == (
+        bea,
+        "data_rights.review",
+        f"/agents/{agent}",
+    )
+    assert told.body == {
+        "en": f"{SECRET} uses a login for Odoo that is not your own. From 15 January 2099 it "
+        "answers only with your own login. Connect it to keep the agent working.",
+        "de": f"{SECRET} nutzt für Odoo einen Zugang, der nicht dein eigener ist. Ab "
+        "15.01.2099 antwortet der Agent nur noch mit deinem eigenen Zugang. Verbinde ihn, "
+        "damit der Agent weiter funktioniert.",
+    }
+    for days in (3, 2, 1):
+        await _upkeep(office, until - dt.timedelta(days=days))
+    assert [call["member_ids"] for call in delivered] == [[bea], [bea]]
+    assert delivered[1]["title"][0].startswith("Reminder")
+    assert delivered[1]["title"][1].startswith("Erinnerung")
+    # Nothing of it is an administrator's.
+    assert await office.get("/review") == []
+
+
+async def test_the_owner_is_told_though_the_administrators_are_done(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    office, bea, _, until = private
+    past = until - dt.timedelta(days=10)
+    await office.world.change(
+        m.Organization,
+        office.tenant,
+        data_rights_review_told_at=past,
+        data_rights_review_reminded_at=past,
+    )
+    await asyncio.gather(*(_upkeep(office, until - dt.timedelta(days=9)) for _ in range(4)))
+    assert [call["member_ids"] for call in delivered] == [[bea]]
+
+
+async def test_administrators_count_no_agent_of_somebodys_own(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    office, bea, _, until = private
+    await office.agent("Nora", data_rights_review_until=until)
+    await _upkeep(office, until - dt.timedelta(days=9))
+    [to_admin] = [call for call in delivered if call["member_ids"] != [bea]]
+    assert to_admin["body"][0].startswith("1 agent needs")
+    assert SECRET not in str(to_admin)
+    assert len(delivered) == 2
+
+
+async def test_an_owner_whose_agent_uses_their_own_login_is_told_nothing(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    office, bea, _, until = private
+    await credential_row(office.world.app_session, office.tenant, owner=bea, name="Bea")
+    for days in (9, 2):
+        await _upkeep(office, until - dt.timedelta(days=days))
+    assert delivered == []
+    async with office.world.app_session(office.tenant) as db:
+        person = await db.get_one(m.OrgMember, bea)
+        assert person.data_rights_review_told_at is None
+        assert person.data_rights_review_reminded_at is None
+
+
+async def test_a_notice_to_an_owner_that_failed_is_sent_the_next_time(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    office, bea, _, until = private
+
+    async def _fails(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("no")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(events, "notify", _fails)
+        await _upkeep(office, until - dt.timedelta(days=9))
+    assert delivered == []
+    await _upkeep(office, until - dt.timedelta(days=8))
+    assert [call["member_ids"] for call in delivered] == [[bea]]
 
 
 async def test_the_upkeep_visits_every_organisation_once_a_day(

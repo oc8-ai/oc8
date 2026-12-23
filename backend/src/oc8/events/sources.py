@@ -83,7 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.conversations.log import ConversationRef
-from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker, webhook_asker
 from oc8.db.session import tenant_session
 from oc8.decide.slots import decision_slots
 from oc8.tenants.activity import TenantInactive
@@ -424,6 +424,26 @@ async def event_asker(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) 
     if spec is None:
         return UNIDENTIFIED
     return OUTSIDE if spec.person_message else AUTOMATIC
+
+
+async def trigger_asker(db: AsyncSession, trigger: m.Trigger) -> Asker:
+    """Who is behind what `trigger` brings in, as far as it can be told before
+    anything happened. `automatic` only when no run of it can answer to
+    somebody: a pushed event may be part of a conversation though its capa
+    does not declare it."""
+    from oc8.events import github
+
+    if trigger.kind == "webhook":
+        return webhook_asker(trigger)
+    if trigger.kind != "event":
+        return AUTOMATIC
+    source, event_type = trigger.event_source or "", trigger.event_type or ""
+    spec = await polled_event_spec(db, source, event_type)
+    if spec is not None:
+        if spec.person_message:
+            return OUTSIDE
+        return UNIDENTIFIED if spec.webhook else AUTOMATIC
+    return github.cause_of(event_type) if source == "github" else UNIDENTIFIED
 
 
 async def connection_setup_value(

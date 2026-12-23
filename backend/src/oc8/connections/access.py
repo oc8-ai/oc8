@@ -251,6 +251,18 @@ def live_chat(agent: m.Agent, person: uuid.UUID | None) -> m.AgentRun:
     )
 
 
+def triggered_run(agent: m.Agent, trigger: m.Trigger) -> m.AgentRun:
+    """A run like the one `trigger` starts of the agent when it fires -- never
+    stored -- for the login it would use."""
+    return m.AgentRun(
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        agent_version_id=agent.current_version_id,
+        source=trigger.kind,
+        context={"trigger_id": str(trigger.id)},
+    )
+
+
 async def agent_login(
     db: AsyncSession,
     *,

@@ -11,9 +11,10 @@ somebody else's personal department.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from functools import cached_property
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +38,9 @@ from oc8.data_rights.releases import (
 )
 from oc8.departments.repo import member_departments
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+
+if TYPE_CHECKING:
+    from oc8.connections.access import ToolAccess
 
 #: The reasons an agent shows somebody more than their own departments and
 #: login do.
@@ -168,7 +172,11 @@ async def member_reach(
     db: AsyncSession, member: m.OrgMember, *, for_themselves: bool
 ) -> list[SystemReach]:
     """What the live `member` reaches in each system, and through which agent."""
-    systems = await data_systems(db, member.tenant_id)
+    systems = {
+        key: system
+        for key, system in (await data_systems(db, member.tenant_id)).items()
+        if await _in_use(db, system)
+    }
     teams = {team.id: team for team in await member_departments(db, member=member)}
     agents = await askable_agents(db, member, for_themselves=for_themselves)
     ids = [agent.id for agent in agents]
@@ -230,6 +238,23 @@ async def member_reach(
     return list(found.values())
 
 
+async def _callable(db: AsyncSession, row: m.McpConnection) -> bool:
+    """Not one of an integration that is switched off, whose tools act through
+    nobody (`access.agent_login`)."""
+    from oc8.connections.integrations import integration_enabled, integration_for_connection
+
+    integration = integration_for_connection(row)
+    return integration is None or await integration_enabled(db, integration)
+
+
+async def _in_use(db: AsyncSession, system: System) -> bool:
+    """Whether any call into the system can be answered."""
+    for row in system.rows:
+        if await _callable(db, row):
+            return True
+    return False
+
+
 async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) -> bool:
     """Whether calls the member asks for can run on a login of their own: one
     they connected, or the one the system's connection is pinned to."""
@@ -238,6 +263,8 @@ async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) 
     from oc8.connections.login import own_login
 
     for row in system.rows:
+        if not await _callable(db, row):
+            continue
         integration = integration_for_connection(row)
         if integration is not None:
             if await own_login(db, integration, member.id) is not None:
@@ -249,107 +276,122 @@ async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) 
     return False
 
 
+#: A connection to a data system, and the owner of the login a run would use
+#: on it (None: the organisation's).
+_Login = tuple[m.McpConnection, uuid.UUID | None]
+
+
 async def _logins(
-    db: AsyncSession, agent: m.Agent, systems: dict[str, System], person: m.OrgMember | None
-) -> list[tuple[m.McpConnection, uuid.UUID | None]]:
-    """The data systems a chat turn of `person` (None: of nobody identified)
-    with the agent can call, each with the owner of the login it would run on
-    (None: the organisation's). One for which no login resolves is left out:
-    the call fails."""
-    from oc8.connections.access import (
-        ConnectionRequired,
-        live_chat,
-        resolve_direct_access,
-        resolve_tool_access,
-    )
+    db: AsyncSession, agent: m.Agent, systems: dict[str, System], person: m.OrgMember
+) -> list[_Login]:
+    """The data systems a chat turn of `person` with the agent can call."""
+    from oc8.connections.access import live_chat, resolve_direct_access
 
     if agent.is_tenant_assistant:
-        if person is None:
-            return []
-        conns = await _direct_connections(db, agent, systems, person)
-    else:
-        conns = await _connections(db, agent, systems)
-    asker = Asker("person", person.id) if person is not None else UNIDENTIFIED
-    run = live_chat(agent, person.id if person is not None else None)
-    found: list[tuple[m.McpConnection, uuid.UUID | None]] = []
-    for conn in conns:
-        try:
-            if agent.is_tenant_assistant and person is not None:
-                access = await resolve_direct_access(db, member_id=person.id, conn=conn)
-            else:
-                access = await resolve_tool_access(db, run=run, agent=agent, conn=conn, asker=asker)
-        except (ConnectionRequired, PermissionError):
-            continue
-        _, owner = await login_behind(db, conn, access)
-        found.append((conn, owner))
-    return found
+        return [
+            login
+            for conn in await _direct_connections(db, agent, systems, person)
+            if (login := await _login(db, conn, resolve_direct_access, member_id=person.id))
+        ]
+    return await _logins_of(
+        db,
+        agent,
+        await _connections(db, agent, systems),
+        live_chat(agent, person.id),
+        Asker("person", person.id),
+    )
+
+
+async def _logins_of(
+    db: AsyncSession,
+    agent: m.Agent,
+    conns: list[m.McpConnection],
+    run: m.AgentRun,
+    asker: Asker,
+) -> list[_Login]:
+    from oc8.connections.access import resolve_tool_access
+
+    return [
+        login
+        for conn in conns
+        if (login := await _login(db, conn, resolve_tool_access, run=run, agent=agent, asker=asker))
+    ]
+
+
+async def _login(
+    db: AsyncSession,
+    conn: m.McpConnection,
+    resolve: Callable[..., Awaitable[ToolAccess]],
+    **who: Any,
+) -> _Login | None:
+    """None when no login resolves: the call fails."""
+    from oc8.connections.access import ConnectionRequired
+
+    try:
+        access = await resolve(db, conn=conn, **who)
+    except (ConnectionRequired, PermissionError):
+        return None
+    _, owner = await login_behind(db, conn, access)
+    return conn, owner
 
 
 async def shared_logins(
     db: AsyncSession, agent: m.Agent, systems: dict[str, System]
 ) -> list[m.McpConnection]:
     """The data systems the agent reaches for somebody without a login of
-    their own: with the organisation's, or the one it is bound to."""
-    return [conn for conn, _ in await _logins(db, agent, systems, None)]
+    their own: with the organisation's, the one it is bound to, or that of the
+    person whose trigger brings in what others wrote."""
+    from oc8.connections.access import live_chat
+
+    if agent.is_tenant_assistant:
+        return []
+    conns = await _connections(db, agent, systems)
+    found = await _logins_of(db, agent, conns, live_chat(agent, None), UNIDENTIFIED)
+    return [conn for conn, _ in found + await _trigger_logins(db, agent, conns)]
+
+
+async def logins_not_the_owners(
+    db: AsyncSession, agent: m.Agent, systems: dict[str, System], owner: m.OrgMember
+) -> list[m.McpConnection]:
+    """The data systems an agent of `owner`'s personal department reaches with
+    a login that is not theirs, in their chats or through its triggers."""
+    conns = await _connections(db, agent, systems)
+    chat = await _logins(db, agent, systems, owner)
+    found = chat + await _trigger_logins(db, agent, conns)
+    return [conn for conn, login_owner in found if login_owner != owner.id]
+
+
+async def _trigger_logins(
+    db: AsyncSession, agent: m.Agent, conns: list[m.McpConnection]
+) -> list[_Login]:
+    """What the runs of the agent's triggers reach that answer to somebody
+    outside, or to nobody known. In a flow only the agent its trigger listens
+    through uses its creator's login, and that is the trigger's agent, too."""
+    from oc8.connections.access import triggered_run
+    from oc8.events.sources import trigger_asker
+
+    found: list[_Login] = []
+    if not conns:
+        return found
+    for trigger in await db.scalars(
+        select(m.Trigger).where(m.Trigger.agent_id == agent.id, m.Trigger.enabled.is_(True))
+    ):
+        asker = await trigger_asker(db, trigger)
+        if asker.kind != "automatic":
+            found += await _logins_of(db, agent, conns, triggered_run(agent, trigger), asker)
+    return found
 
 
 async def _connections(
     db: AsyncSession, agent: m.Agent, systems: dict[str, System]
 ) -> list[m.McpConnection]:
-    """The connections to data systems a run of the agent gets, one per name:
-    the executor's choice, or else its department's own, then the integrations
-    its policy names (`mcp_gateway._connections`)."""
-    from oc8.connections.integrations import integration_for_connection
-    from oc8.connections.tool_connection import tool_connections
-    from oc8.connections.usable import department_connections
-    from oc8.guardrails.runtime import reachable_of
-    from oc8.runtime.executor import _resolve_mcp_connection
+    from oc8.connections.usable import agent_connections
 
-    if agent.status == "pending_approval":
-        return []  # its runs fail until it is hired
-    department = await db.get(m.Department, agent.department_id)
-    if department is None:
-        return []
-    published = await resolve_version(db, None, agent)
-    reachable = [key for key in reachable_of(published, department.frame or {}) if key in systems]
-    if not reachable:
-        return []
-    choice = await _resolve_mcp_connection(
-        db, agent=agent, run_context={}, narrowing=published["narrowing"] or {}
-    )
-    if choice.error is not None:
-        return []  # its runs fail
-    if choice.pinned:
-        first = choice.connections or ((choice.connection,) if choice.connection else ())
-    else:
-        first = tuple(await db.scalars(department_connections(department.id)))
-    found: dict[str, m.McpConnection] = {}
-    for conn in first:
-        found.setdefault(conn.name, conn)
-    missing = [key for key in reachable if key not in found]
-    rows = {
-        conn.name: conn
-        for conn in await tool_connections(
-            db, names=missing, department_id=agent.department_id, connected_only=False
-        )
-    }
-    for key in missing:
-        # Without a row for this department: the one a run would make.
-        row = rows.get(key) or await _unused(db, agent.tenant_id, systems[key])
-        if row is not None and integration_for_connection(row) is not None:
-            found[key] = row
-    return [found[key] for key in reachable if key in found and is_data_system(found[key])]
-
-
-async def _unused(db: AsyncSession, tenant_id: uuid.UUID, system: System) -> m.McpConnection | None:
-    from oc8.capas.materialise import tool_pack_row
-    from oc8.connections.integrations import enabled_tool_pack_connection
-
-    template = await enabled_tool_pack_connection(db, system.key)
-    if template is None:
-        return None
-    manifest, conn, _ = template
-    return await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=conn)
+    return [
+        conn
+        for conn in await agent_connections(db, agent, names=systems.keys())
+        if is_data_system(conn)
+    ]
 
 
 async def _direct_connections(
@@ -366,8 +408,6 @@ async def _direct_connections(
     direct = DirectAccessRun(member_id=person.id, session_id=uuid.uuid4())
     found = []
     for key in systems:
-        if not await copilot_may_read(db, direct=direct, tool_key=key, narrowing=narrowing):
-            continue
         conn = await direct_connection(
             db,
             tenant_id=person.tenant_id,
@@ -376,6 +416,16 @@ async def _direct_connections(
             right="read",
             store=False,
         )
-        if conn is not None and is_data_system(conn):
+        if (
+            conn is not None
+            and is_data_system(conn)
+            and await copilot_may_read(
+                db,
+                direct=direct,
+                tool_key=key,
+                narrowing=narrowing,
+                scopes=conn.scopes if isinstance(conn.scopes, dict) else None,
+            )
+        ):
             found.append(conn)
     return found
