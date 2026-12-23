@@ -235,6 +235,22 @@ async def resolve_tool_access(
     return _to_access(choice, integration, acting.member_id)
 
 
+def live_chat(agent: m.Agent, person: uuid.UUID | None) -> m.AgentRun:
+    """A run like the person's own live web chat with the agent -- never
+    stored -- so that a login is chosen exactly as such a run would. None: a
+    chat nobody identified wrote in."""
+    context = {"chat_session_id": str(uuid.uuid4()), "door": "web"}
+    if person is not None:
+        context["on_behalf_of"] = str(person)
+    return m.AgentRun(
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        agent_version_id=agent.current_version_id,
+        source="chat",
+        context=context,
+    )
+
+
 async def agent_login(
     db: AsyncSession,
     *,

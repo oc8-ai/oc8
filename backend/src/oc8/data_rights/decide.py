@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,9 @@ from oc8.data_rights.releases import (
     team_departments,
 )
 from oc8.data_rights.touched import note_areas, system_key
+
+if TYPE_CHECKING:
+    from oc8.connections.access import ToolAccess
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +107,6 @@ async def decide_data(
     placed = areas or _placed(conn, tool, arguments)
     if placed is not None and not placed:
         return DataVerdict(True, "no_data", frozenset())
-    areas = placed or frozenset()
 
     departments: frozenset[uuid.UUID] = frozenset()
     if asker.kind == "person":
@@ -113,10 +115,8 @@ async def decide_data(
             asker = UNIDENTIFIED  # gone since the run began
         elif not own_account:
             departments = await team_departments(db, member)
-    if own_account and asker.kind != "unidentified":
-        return DataVerdict(True, "own_login", areas)
-    if asker.kind == "automatic":
-        return DataVerdict(True, "automatic", areas)
+    if asker.kind == "automatic" or (own_account and asker.kind != "unidentified"):
+        return judge(asker, placed, own_account=own_account)  # whatever is released
 
     in_review = await agent_in_review(db, agent, now)
     released = await release_for(
@@ -127,6 +127,26 @@ async def decide_data(
         areas=placed,
         agent=agent if in_review is not None else None,
     )
+    return judge(asker, placed, released=released, in_review=bool(in_review))
+
+
+def judge(
+    asker: Asker,
+    placed: frozenset[str] | None,
+    *,
+    own_account: bool = False,
+    released: Literal["released", "agent_released"] | None = None,
+    in_review: bool = False,
+) -> DataVerdict:
+    """Rules 2 to 8 of `decide_data`, on what it looked up: whether `asker`, a
+    live person when it is one, may see the areas `placed` (None: a call
+    nobody can place) of a data system. `released`: `releases.Released.covers`
+    of them. For whoever shows many answers at once and reads the rows in one go."""
+    areas = placed or frozenset()
+    if own_account and asker.kind != "unidentified":
+        return DataVerdict(True, "own_login", areas)
+    if asker.kind == "automatic":
+        return DataVerdict(True, "automatic", areas)
     if released is not None:
         return DataVerdict(True, released, areas)
     if in_review:
@@ -317,11 +337,7 @@ async def _check(
             access = await resolve_tool_access(
                 db, run=run, agent=agent, conn=conn, tool=tool, right=right, asker=asker
             )
-            found = access.oauth_connection or access.credential
-            login = found.id if found is not None else None
-            owner = (
-                found.owner_member_id if found is not None else await _login_owner(db, conn, None)
-            )
+            login, owner = await login_behind(db, conn, access)
         except ConnectionRequired:
             # The call fails for want of a login and says which.
             if asker.kind != "automatic":
@@ -374,6 +390,17 @@ def _pinned_login(conn: m.McpConnection) -> uuid.UUID | None:
 
     config = conn.config if isinstance(conn.config, dict) else {}
     return conn.credential_id or uuid_or_none(config.get("oauth_connection_id"))
+
+
+async def login_behind(
+    db: AsyncSession, conn: m.McpConnection, access: ToolAccess
+) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """The login a call with `access` runs on (None: the connection's own), and
+    the member it belongs to (None: the organisation's)."""
+    found = access.oauth_connection or access.credential
+    if found is not None:
+        return found.id, found.owner_member_id
+    return None, await _login_owner(db, conn, None)
 
 
 async def _login_owner(

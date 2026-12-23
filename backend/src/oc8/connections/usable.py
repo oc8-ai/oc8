@@ -378,6 +378,7 @@ async def direct_connection(
     tool_key: str,
     departments: Sequence[tuple[uuid.UUID, ToolPolicy]],
     right: str,
+    store: bool = True,
 ) -> m.McpConnection | None:
     """The row a direct-access call of `right` launches for `tool_key`.
 
@@ -387,7 +388,8 @@ async def direct_connection(
     row carries that department's identity; else the shared connected row;
     else the enabled integration's own department-less row, or one
     materialised now. None otherwise. Which login it runs with is the
-    resolver's (`resolve_direct_access`)."""
+    resolver's (`resolve_direct_access`). `store` False: a row materialised now
+    is not saved, for whoever only asks."""
     granting = [dept for dept, policy in departments if policy.has_right(right)]
     if not granting:
         return None
@@ -402,7 +404,8 @@ async def direct_connection(
         return shared
     manifest, pack_conn, _integration = template
     created = await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=pack_conn)
-    await add_made_by_a_call(db, created)
+    if store:
+        await add_made_by_a_call(db, created)
     return created
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import ColumnElement, and_, delete, false, func, select
@@ -31,6 +32,25 @@ if TYPE_CHECKING:
 #: nobody can place included. On a department's it is only the one area of a
 #: system without a mapping, never a wildcard.
 ALL_AREAS = "all"
+
+
+class ReleaseRefused(ValueError):
+    """A release that cannot be saved. `code` is stable, the text is not."""
+
+    def __init__(
+        self,
+        code: Literal[
+            "unknown_agent",
+            "unknown_area",
+            "unknown_department",
+            "unknown_system",
+            "no_audience",
+            "name_shared",
+        ],
+        text: str,
+    ) -> None:
+        super().__init__(text)
+        self.code = code
 
 
 async def lock_systems(db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]) -> None:
@@ -166,9 +186,9 @@ async def set_agent_release(
         .with_for_update()
     )
     if agent is None:
-        raise ValueError("no such agent")
+        raise ReleaseRefused("unknown_agent", "no such agent")
     if areas and not department_ids and not conversations:
-        raise ValueError("name who the agent may answer")
+        raise ReleaseRefused("no_audience", "name who the agent may answer")
     department_ids = await _live_teams(db, tenant_id, department_ids)
     mine = (
         m.AgentDataRelease.tenant_id == tenant_id,
@@ -241,6 +261,31 @@ async def team_departments(db: AsyncSession, member: m.OrgMember) -> frozenset[u
     return frozenset(d.id for d in await member_departments(db, member=member))
 
 
+async def areas_by_department(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    department_ids: Collection[uuid.UUID],
+    tool_key: str | None = None,
+) -> dict[tuple[uuid.UUID, str], frozenset[str]]:
+    """What is released to each of the departments, which the caller knows to
+    be live, by department and system name. `tool_key`: only of this one."""
+    if not department_ids:
+        return {}
+    release = m.DataAreaRelease
+    rows = await db.execute(
+        select(release.department_id, release.tool_key, release.area).where(
+            release.tenant_id == tenant_id,
+            release.department_id.in_(department_ids),
+            *([release.tool_key == tool_key] if tool_key is not None else []),
+        )
+    )
+    found: dict[tuple[uuid.UUID, str], set[str]] = {}
+    for department_id, name, area in rows.tuples():
+        found.setdefault((department_id, name), set()).add(area)
+    return {key: frozenset(areas) for key, areas in found.items()}
+
+
 async def areas_of_departments(
     db: AsyncSession,
     *,
@@ -250,17 +295,41 @@ async def areas_of_departments(
 ) -> frozenset[str]:
     """The areas released to any of the departments, which the caller knows
     to be live."""
-    if not department_ids:
-        return frozenset()
-    return frozenset(
-        await db.scalars(
-            select(m.DataAreaRelease.area).where(
-                m.DataAreaRelease.tenant_id == tenant_id,
-                m.DataAreaRelease.department_id.in_(department_ids),
-                m.DataAreaRelease.tool_key == tool_key,
-            )
+    found = await areas_by_department(
+        db, tenant_id=tenant_id, department_ids=department_ids, tool_key=tool_key
+    )
+    return frozenset[str]().union(*found.values())
+
+
+async def areas_through_agents(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    agent_ids: Collection[uuid.UUID],
+    department_ids: Collection[uuid.UUID] | None,
+    tool_key: str | None = None,
+) -> dict[tuple[uuid.UUID, str], frozenset[str]]:
+    """The areas each agent may answer somebody of these (live) departments
+    with, or, None, the people of an outside conversation, by agent and system
+    name. `tool_key`: only of this one."""
+    release = m.AgentDataRelease
+    audience = (
+        release.audience == "conversation"
+        if department_ids is None
+        else release.department_id.in_(department_ids)
+    )
+    rows = await db.execute(
+        select(release.agent_id, release.tool_key, release.area).where(
+            release.tenant_id == tenant_id,
+            release.agent_id.in_(agent_ids),
+            audience,
+            *([release.tool_key == tool_key] if tool_key is not None else []),
         )
     )
+    found: dict[tuple[uuid.UUID, str], set[str]] = {}
+    for agent_id, name, area in rows.tuples():
+        found.setdefault((agent_id, name), set()).add(area)
+    return {key: frozenset(areas) for key, areas in found.items()}
 
 
 async def areas_through_agent(
@@ -271,23 +340,33 @@ async def areas_through_agent(
     department_ids: Collection[uuid.UUID] | None,
     tool_key: str,
 ) -> frozenset[str]:
-    """The areas the agent may answer somebody of these (live) departments
-    with, or, None, the people of an outside conversation."""
-    audience = (
-        m.AgentDataRelease.audience == "conversation"
-        if department_ids is None
-        else m.AgentDataRelease.department_id.in_(department_ids)
+    """`areas_through_agents` for one agent and system."""
+    found = await areas_through_agents(
+        db,
+        tenant_id=tenant_id,
+        agent_ids=[agent_id],
+        department_ids=department_ids,
+        tool_key=tool_key,
     )
-    return frozenset(
-        await db.scalars(
-            select(m.AgentDataRelease.area).where(
-                m.AgentDataRelease.tenant_id == tenant_id,
-                m.AgentDataRelease.agent_id == agent_id,
-                m.AgentDataRelease.tool_key == tool_key,
-                audience,
-            )
-        )
-    )
+    return found.get((agent_id, tool_key), frozenset())
+
+
+@dataclass(frozen=True)
+class Released:
+    """What is released to one asker under a system's name: to a department of
+    theirs, and through the agent asked. Nothing for a name several systems
+    have, whatever is stored."""
+
+    to_departments: frozenset[str] = frozenset()
+    through_agent: frozenset[str] = frozenset()
+
+    def covers(self, areas: frozenset[str] | None) -> Literal["released", "agent_released"] | None:
+        """What lets the asker see `areas` (None: nobody can tell which)."""
+        if areas is not None and areas <= self.to_departments:
+            return "released"
+        if ALL_AREAS in self.through_agent or (areas is not None and areas <= self.through_agent):
+            return "agent_released"
+        return None
 
 
 async def release_for(
@@ -304,10 +383,12 @@ async def release_for(
     department, or `agent`'s own. Nothing does for a name several systems have."""
     if not (outside or departments) or await shares_name(db, conn):
         return None
-    if areas is not None and areas <= await areas_of_departments(
-        db, tenant_id=conn.tenant_id, department_ids=departments, tool_key=conn.name
-    ):
-        return "released"
+    if areas is not None:
+        to_departments = await areas_of_departments(
+            db, tenant_id=conn.tenant_id, department_ids=departments, tool_key=conn.name
+        )
+        if found := Released(to_departments).covers(areas):
+            return found
     if agent is None:
         return None
     through = await areas_through_agent(
@@ -317,9 +398,7 @@ async def release_for(
         department_ids=None if outside else departments,
         tool_key=conn.name,
     )
-    if ALL_AREAS in through or (areas is not None and areas <= through):
-        return "agent_released"
-    return None
+    return Released(through_agent=through).covers(areas)
 
 
 def in_review_sql(now: dt.datetime | None = None) -> ColumnElement[bool]:
@@ -367,7 +446,7 @@ async def _lock_team(db: AsyncSession, tenant_id: uuid.UUID, department_id: uuid
         db, tenant_id=tenant_id, department_id=department_id, for_update=True
     )
     if row is None or row.kind != DEPARTMENT_KIND_STANDARD:
-        raise ValueError("no such department")
+        raise ReleaseRefused("unknown_department", "no such department")
 
 
 async def _live_teams(
@@ -390,7 +469,7 @@ async def _live_teams(
         ).tuples()
     }
     if department_ids - teams.keys():
-        raise ValueError("no such department")
+        raise ReleaseRefused("unknown_department", "no such department")
     return {department_id for department_id, deleted_at in teams.items() if deleted_at is None}
 
 
@@ -405,11 +484,13 @@ async def _system_areas(
 
     rows = await live_connections(db, tenant_id, tool_key)
     if wanted and len({system_of(row) for row in rows}) > 1:
-        raise ValueError(f"more than one system is called {tool_key}: rename the others first")
+        raise ReleaseRefused(
+            "name_shared", f"more than one system is called {tool_key}: rename the others first"
+        )
     if not rows:
         template = await enabled_tool_pack_connection(db, tool_key)
         if template is None:
-            raise ValueError(f"no such system: {tool_key}")
+            raise ReleaseRefused("unknown_system", f"no such system: {tool_key}")
         manifest, conn, _ = template
         rows = [await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=conn)]
     return frozenset(area for row in rows for area in declared_areas(row))
@@ -417,7 +498,9 @@ async def _system_areas(
 
 def _refuse_undeclared(tool_key: str, areas: set[str], known: frozenset[str]) -> None:
     if unknown := areas - known:
-        raise ValueError(f"{tool_key} does not declare {', '.join(sorted(unknown))}")
+        raise ReleaseRefused(
+            "unknown_area", f"{tool_key} does not declare {', '.join(sorted(unknown))}"
+        )
 
 
 def agent_set(rows: set[tuple[str, uuid.UUID | None]]) -> dict[str, Any]:

@@ -110,7 +110,7 @@ async def _declined_keys(db: AsyncSession, *, session_id: uuid.UUID) -> set[str]
     return {key for key, status in latest.items() if status == "rejected"}
 
 
-async def _copilot_may_read(
+async def copilot_may_read(
     db: AsyncSession,
     *,
     direct: DirectAccessRun,
@@ -284,7 +284,7 @@ async def execute_direct_access_tool(
     )
     if conn is None:
         return ControlOutcome(output=f"ERROR: {key} is not connected")
-    if not await _copilot_may_read(
+    if not await copilot_may_read(
         db,
         direct=direct,
         tool_key=key,
@@ -414,7 +414,7 @@ async def direct_access_block(
     keys = [
         key
         for key in await member_usable_tool_keys(db, member_id=direct.member_id)
-        if await _copilot_may_read(db, direct=direct, tool_key=key, narrowing=narrowing)
+        if await copilot_may_read(db, direct=direct, tool_key=key, narrowing=narrowing)
     ]
     if not keys:
         return None

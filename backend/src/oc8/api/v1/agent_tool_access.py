@@ -24,6 +24,7 @@ from oc8.connections.access import (
     agent_login,
     department_setup,
     department_targets,
+    live_chat,
     unconfirmed_reason,
 )
 from oc8.connections.access_write import write_tool_access
@@ -250,22 +251,6 @@ async def _run_connection(
     )
 
 
-def _live_chat(agent: m.Agent, viewer: uuid.UUID) -> m.AgentRun:
-    """A run like the viewer's own live web chat with the agent -- never
-    stored -- so the login is chosen exactly as such a run would."""
-    return m.AgentRun(
-        tenant_id=agent.tenant_id,
-        agent_id=agent.id,
-        agent_version_id=agent.current_version_id,
-        source="chat",
-        context={
-            "on_behalf_of": str(viewer),
-            "chat_session_id": str(uuid.uuid4()),
-            "door": "web",
-        },
-    )
-
-
 @router.get("/agents/{agent_id}/tool-access/{tool_key}/effective", response_model=EffectiveLoginDTO)
 async def effective_login(
     agent_id: uuid.UUID,
@@ -289,7 +274,7 @@ async def effective_login(
         # older pinned login row, their own login, the department's.
         _acting, _integration, choice = await agent_login(
             db,
-            run=_live_chat(agent, actor.member.id),
+            run=live_chat(agent, actor.member.id),
             agent=agent,
             conn=conn,
             # The run is never stored, so nothing on it could tell.
