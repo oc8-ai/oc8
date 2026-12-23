@@ -50,6 +50,7 @@ import { useFlows, type TriggerEventDTO, type TriggerSettingValue } from "@/lib/
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useOrgTimezone } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
+import { webhookLabels } from "@/lib/webhook-labels";
 
 const CHOICES: FlowTriggerChoice[] = ["cron", "webhook", "capa", "agent_run", "flow_run"];
 const EMPTY_START: StartDataMapping = { map: {}, fixed: {} };
@@ -89,6 +90,11 @@ export function FlowStarts({
   const canWrite = mayManageTriggers;
   const live = !!flowId && published;
   const { data: triggers } = useFlowTriggers(flowId, live);
+  const webhookNames = new Map(
+    webhookLabels(
+      (Array.isArray(triggers) ? triggers : []).filter((one) => one.kind === "webhook"),
+    ).map(({ webhook, label }) => [webhook.id, label]),
+  );
   const [adding, setAdding] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
   return (
@@ -127,6 +133,7 @@ export function FlowStarts({
                   key={trigger.id}
                   flowId={flowId}
                   trigger={trigger}
+                  webhookName={webhookNames.get(trigger.id)}
                   canWrite={canWrite}
                   onRevealed={setRevealed}
                   urlShown={revealed !== null}
@@ -309,12 +316,15 @@ function StatusBadge({ trigger }: { trigger: FlowTriggerDTO }) {
 function TriggerRow({
   flowId,
   trigger,
+  webhookName,
   canWrite,
   onRevealed,
   urlShown,
 }: {
   flowId: string;
   trigger: FlowTriggerDTO;
+  /** A webhook's label among the flow's webhooks (`webhookLabels`). */
+  webhookName?: string;
   canWrite: boolean;
   onRevealed: (url: string) => void;
   urlShown: boolean;
@@ -329,7 +339,7 @@ function TriggerRow({
   // Why the server refused the last save, shown in the edit form.
   const [refusal, setRefusal] = useState<string | null>(null);
   const choice = choiceOf(trigger);
-  const label = trigger.name || choiceLabel(choice, t);
+  const label = webhookName ?? (trigger.name || choiceLabel(choice, t));
   const fail = (what: string) => (error: unknown) =>
     toast.error(what, { description: errorText(error) });
   return (

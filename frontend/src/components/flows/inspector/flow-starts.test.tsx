@@ -188,6 +188,21 @@ describe("FlowStarts", () => {
     );
   });
 
+  it("tells webhooks without a name apart, whatever order they come in", async () => {
+    const hook = (id: string, name: string | null) =>
+      trigger({ id, name, kind: "webhook", cronExpression: null });
+    triggers = [hook("t-2", null), hook("t-3", "Shop"), hook("t-1", null)];
+    vi.mocked(api.patch).mockResolvedValue(trigger());
+    renderStarts();
+    const list = await screen.findByRole("list", { name: "Triggers" });
+    for (const name of ["Webhook 1: on", "Webhook 2: on", "Shop: on"])
+      expect(within(list).getByRole("switch", { name })).toBeInTheDocument();
+    fireEvent.click(within(list).getByRole("switch", { name: "Webhook 1: on" }));
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith("/flow-triggers/t-1", { enabled: false }),
+    );
+  });
+
   it("reads only where the flow says its reader may not manage it", async () => {
     // Tenant-wide rights in governance change nothing: the flow decides.
     mayManageTriggers = false;

@@ -141,6 +141,7 @@ import { AgentTestsTab } from "@/components/agent-tests-tab";
 import { AgentRuntimePanel } from "@/components/agent-runtime-panel";
 import { LiveTimeline } from "@/components/conversation/live-timeline";
 import { urlId } from "@/lib/ids";
+import { webhookLabels } from "@/lib/webhook-labels";
 import { InlineRename } from "@/components/inline-rename";
 import { AgentInstructionsPanel } from "@/components/agent-instructions-panel";
 import { KnowledgeAssignment } from "@/components/knowledge-assignment";
@@ -2563,20 +2564,23 @@ export function TriggerEditor({
       ) : tab === "webhook" ? (
         webhookTriggers.length > 1 ? (
           <div className="space-y-4">
-            {webhookTriggers.map((one, i) => (
-              <LinkedWebhook key={one.id} label={`Webhook ${i + 1}`} linked={one.id === linked}>
-                <div className="mb-1.5 text-xs font-medium">{`Webhook ${i + 1}`}</div>
+            {webhookLabels(webhookTriggers).map(({ webhook, label }) => (
+              <LinkedWebhook key={webhook.id} label={label} titled linked={webhook.id === linked}>
                 <WebhookTriggerPanel
                   agentId={agentId}
                   agentName={agentName}
-                  trigger={one}
+                  trigger={webhook}
                   mayManage={mayManage}
                 />
               </LinkedWebhook>
             ))}
           </div>
         ) : (
-          <LinkedWebhook label="Webhook" linked={linked !== undefined}>
+          <LinkedWebhook
+            label={webhookTriggers[0]?.name?.trim() || "Webhook"}
+            titled={!!webhookTriggers[0]?.name?.trim()}
+            linked={linked !== undefined}
+          >
             <WebhookTriggerPanel
               agentId={agentId}
               agentName={agentName}
@@ -2600,10 +2604,13 @@ export function TriggerEditor({
 /** One webhook, scrolled to when a link led to it. */
 function LinkedWebhook({
   label,
+  titled,
   linked,
   children,
 }: {
   label: string;
+  /** Whether the label is shown too, not only read out. */
+  titled: boolean;
   linked: boolean;
   children: ReactNode;
 }) {
@@ -2618,6 +2625,7 @@ function LinkedWebhook({
       aria-label={label}
       className={cn(linked && "rounded-md ring-2 ring-primary/40 ring-offset-8 ring-offset-panel")}
     >
+      {titled && <div className="mb-1.5 text-xs font-medium">{label}</div>}
       {children}
     </div>
   );

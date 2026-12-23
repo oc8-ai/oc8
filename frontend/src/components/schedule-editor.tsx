@@ -10,6 +10,7 @@ import { Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "@tanstack/react-router";
 
+import { fill } from "@/components/connections/texts";
 import { TriggerOwner } from "@/components/connections/trigger-owner";
 import { CronBuilder } from "@/components/cron-builder";
 import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
@@ -23,6 +24,7 @@ import {
 import { useT } from "@/lib/i18n";
 import { scheduleZone, useOrgTimezone, useOrgTimezoneIsUnset } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
+import { webhookLabels } from "@/lib/webhook-labels";
 
 type TriggerMode = "continuous" | "24-7" | "schedule" | "on-demand" | "custom";
 
@@ -68,8 +70,10 @@ export function ScheduleEditor({
   const t = useT();
   const { data: triggers } = useAgentTriggers(agentId);
   const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
-  const webhookTrigger = triggers?.find((tr) => tr.kind === "webhook");
-  // A new schedule next to a webhook that is on asks whether the webhook stays.
+  const webhooksOn = webhookLabels((triggers ?? []).filter((tr) => tr.kind === "webhook")).filter(
+    ({ webhook }) => webhook.enabled,
+  );
+  // A new schedule next to webhooks that are on asks whether they stay.
   const [ask, setAsk] = useState<"create" | "enable" | null>(null);
   const createTrigger = useCreateAgentTrigger();
   const updateTrigger = useUpdateAgentTrigger();
@@ -157,7 +161,7 @@ export function ScheduleEditor({
         },
         { onSuccess: onSaved, onError: onFailed },
       );
-    } else if (webhookTrigger?.enabled) {
+    } else if (webhooksOn.length > 0) {
       setAsk("create");
     } else {
       createCron(onSaved, onFailed);
@@ -171,7 +175,31 @@ export function ScheduleEditor({
     );
   }
 
-  function answer(disableWebhook: boolean) {
+  /** One after the other, then `done`: not while one is still on. */
+  function switchOffWebhooks(done: () => void) {
+    const next = (i: number) => {
+      if (i === webhooksOn.length) return done();
+      const { webhook, label } = webhooksOn[i];
+      updateTrigger.mutate(
+        { agentId, triggerId: webhook.id, enabled: false },
+        {
+          onSuccess: () => next(i + 1),
+          onError: (error: unknown) => {
+            const failed = t(
+              "Couldn't switch the webhook off",
+              "Webhook konnte nicht abgeschaltet werden",
+            );
+            toast.error(webhooksOn.length > 1 ? `${failed}: ${label}` : failed, {
+              description: error instanceof Error ? error.message : String(error),
+            });
+          },
+        },
+      );
+    };
+    next(0);
+  }
+
+  function answer(disableWebhooks: boolean) {
     const what = ask;
     setAsk(null);
     if (!mayManage || !what) return;
@@ -188,20 +216,8 @@ export function ScheduleEditor({
               ),
           },
         );
-      if (disableWebhook && webhookTrigger) {
-        updateTrigger.mutate(
-          { agentId, triggerId: webhookTrigger.id, enabled: false },
-          {
-            onSuccess: enableCron,
-            onError: () =>
-              toast.error(
-                t("Couldn't switch the webhook off", "Webhook konnte nicht abgeschaltet werden"),
-              ),
-          },
-        );
-      } else {
-        enableCron();
-      }
+      if (disableWebhooks) switchOffWebhooks(enableCron);
+      else enableCron();
       return;
     }
     const onFailed = (error: unknown) =>
@@ -212,14 +228,9 @@ export function ScheduleEditor({
       toast.success(t("Schedule updated", "Zeitplan aktualisiert"), {
         description: `${agentName} · ${value} (${timezone})`,
       });
-    if (disableWebhook && webhookTrigger) {
-      updateTrigger.mutate(
-        { agentId, triggerId: webhookTrigger.id, enabled: false },
-        { onSuccess: () => createCron(onSaved, onFailed), onError: onFailed },
-      );
-    } else {
-      createCron(onSaved, onFailed);
-    }
+    const create = () => createCron(onSaved, onFailed);
+    if (disableWebhooks) switchOffWebhooks(create);
+    else create();
   }
 
   function removeSchedule() {
@@ -347,7 +358,7 @@ export function ScheduleEditor({
               disabled={updateTrigger.isPending}
               aria-label={t("Schedule active", "Zeitplan aktiv")}
               onCheckedChange={(enabled) =>
-                enabled && webhookTrigger?.enabled
+                enabled && webhooksOn.length > 0
                   ? setAsk("enable")
                   : updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled })
               }
@@ -370,11 +381,26 @@ export function ScheduleEditor({
       {cronTrigger && <TriggerOwner agentId={agentId} trigger={cronTrigger} />}
       <TriggerAlsoRunsDialog
         open={ask !== null}
-        message={t(
-          "This agent also starts by webhook. Keep the webhook or switch it off?",
-          "Dieser Agent startet auch per Webhook. Webhook behalten oder abschalten?",
-        )}
-        disableLabel={t("Switch webhook off", "Webhook abschalten")}
+        message={
+          webhooksOn.length > 1
+            ? fill(
+                t(
+                  "This agent also starts by webhook: {names}. Keep them all or switch them all off?",
+                  "Dieser Agent startet auch per Webhook: {names}. Alle behalten oder alle abschalten?",
+                ),
+                { names: webhooksOn.map(({ label }) => label).join(", ") },
+              )
+            : t(
+                "This agent also starts by webhook. Keep the webhook or switch it off?",
+                "Dieser Agent startet auch per Webhook. Webhook behalten oder abschalten?",
+              )
+        }
+        disableLabel={
+          webhooksOn.length > 1
+            ? t("Switch all webhooks off", "Alle Webhooks abschalten")
+            : t("Switch webhook off", "Webhook abschalten")
+        }
+        keepLabel={webhooksOn.length > 1 ? t("Keep all", "Alle behalten") : undefined}
         onDisable={() => answer(true)}
         onKeep={() => answer(false)}
         onDismiss={() => setAsk(null)}

@@ -95,8 +95,12 @@ const hook = (over: Partial<TriggerDTO> = {}): TriggerDTO => ({
 });
 
 function editor(mayManage = true, linkedTrigger?: string) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  return render(page(mayManage, linkedTrigger));
+}
+
+const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function page(mayManage = true, linkedTrigger?: string) {
+  return (
     <LanguageProvider>
       <QueryClientProvider client={qc}>
         <TriggerEditor
@@ -107,7 +111,7 @@ function editor(mayManage = true, linkedTrigger?: string) {
           linkedTrigger={linkedTrigger}
         />
       </QueryClientProvider>
-    </LanguageProvider>,
+    </LanguageProvider>
   );
 }
 
@@ -185,6 +189,70 @@ describe("schedule next to a webhook", () => {
     );
     expect(m.create).toHaveBeenCalledWith(
       expect.objectContaining({ cronExpression: "0 9 * * 1-5" }),
+    );
+  });
+
+  describe("with several webhooks", () => {
+    const several = () => [
+      hook({ enabled: false }),
+      hook({ id: "w2", name: "Formular" }),
+      hook({ id: "w3" }),
+    ];
+    const TEXT =
+      "Dieser Agent startet auch per Webhook: Formular, Webhook 2. Alle behalten oder alle abschalten?";
+    const saveSchedule = () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Zeitplan/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Nach Zeitplan" }));
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    };
+    const off = [
+      { agentId: "a1", triggerId: "w2", enabled: false },
+      { agentId: "a1", triggerId: "w3", enabled: false },
+    ];
+
+    it("names them and switches off every one that is on", () => {
+      m.triggers = several();
+      editor();
+      saveSchedule();
+      expect(screen.getByText(TEXT)).toBeInTheDocument();
+      expect(m.create).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Alle behalten" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Alle Webhooks abschalten" }));
+      expect(m.update.mock.calls.map(([change]) => change)).toEqual(off);
+      expect(m.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("does the same when a schedule is switched on again", () => {
+      m.triggers = [cron({ enabled: false }), ...several()];
+      editor();
+      fireEvent.click(screen.getByRole("button", { name: /^Zeitplan/ }));
+      fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
+      expect(screen.getByText(TEXT)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Alle Webhooks abschalten" }));
+      expect(m.update.mock.calls.map(([change]) => change)).toEqual([
+        ...off,
+        { agentId: "a1", triggerId: "c1", enabled: true },
+      ]);
+    });
+
+    it.each(["create", "enable"])(
+      "starts no schedule while one is still on, and names it: %s",
+      (what) => {
+        m.triggers = [...(what === "enable" ? [cron({ enabled: false })] : []), ...several()];
+        m.failTrigger = "w3";
+        editor();
+        if (what === "enable") {
+          fireEvent.click(screen.getByRole("button", { name: /^Zeitplan/ }));
+          fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
+        } else saveSchedule();
+        fireEvent.click(screen.getByRole("button", { name: "Alle Webhooks abschalten" }));
+        expect(m.toastError).toHaveBeenCalledWith(
+          "Webhook konnte nicht abgeschaltet werden: Webhook 2",
+          { description: "boom" },
+        );
+        expect(m.create).not.toHaveBeenCalled();
+        expect(m.update.mock.calls.map(([change]) => change)).toEqual(off);
+      },
     );
   });
 
@@ -270,6 +338,65 @@ describe("a webhook that brings in messages", () => {
       expect.objectContaining({ triggerId: "w2", carriesMessages: true }),
     );
   });
+
+  it("names each webhook, and numbers only those a name does not tell apart", () => {
+    const make = (id: string, name: string | null) =>
+      hook({ id, name, webhookUrl: `https://x/${id}` });
+    m.triggers = [
+      make("w1", "Formular"),
+      make("w2", null),
+      make("w3", "Shop"),
+      make("w4", "Formular"),
+      make("w5", "Formular 2"),
+      make("w6", null),
+    ];
+    editor();
+    const names = screen
+      .getAllByRole("group")
+      .map((one) => one.getAttribute("aria-label"))
+      .filter((name) => name !== null);
+    // "Formular 2" is what somebody called another one.
+    expect(names).toEqual([
+      "Formular 1",
+      "Webhook 1",
+      "Shop",
+      "Formular 3",
+      "Formular 2",
+      "Webhook 2",
+    ]);
+    for (const name of names) expect(screen.getByText(name)).toBeVisible();
+  });
+
+  it("shows the name of a single webhook", () => {
+    m.triggers = [hook({ name: "Formular" })];
+    editor();
+    expect(screen.getByRole("group", { name: "Formular" })).toHaveTextContent("Formular");
+  });
+
+  it.each([[null], ["Formular"]])(
+    "protects both of two webhooks when the answer comes back in another order: %s",
+    (name) => {
+      const label = name ?? "Webhook";
+      const one = hook({ id: "w1", name, webhookUrl: "https://x/one" });
+      const two = hook({ id: "w2", name, webhookUrl: "https://x/two" });
+      m.triggers = [one, two];
+      const { rerender } = editor();
+      const card = (n: number) => within(screen.getByRole("group", { name: `${label} ${n}` }));
+      fireEvent.click(card(1).getByRole("switch", { name: MESSAGES }));
+      m.triggers = [two, { ...one, carriesMessages: true }];
+      rerender(page());
+      expect(card(1).getByText("https://x/one")).toBeInTheDocument();
+      expect(screen.getAllByRole("group").map((box) => box.getAttribute("aria-label"))).toEqual([
+        `${label} 1`,
+        `${label} 2`,
+      ]);
+      fireEvent.click(card(2).getByRole("switch", { name: MESSAGES }));
+      expect(m.update.mock.calls.map(([change]) => change)).toEqual([
+        { agentId: "a1", triggerId: "w1", carriesMessages: true },
+        { agentId: "a1", triggerId: "w2", carriesMessages: true },
+      ]);
+    },
+  );
 
   it.each(["w1", "w2"])("opens at the webhook a link names: %s", (id) => {
     const seen: unknown[] = [];

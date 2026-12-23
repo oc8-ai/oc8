@@ -984,7 +984,7 @@ describe("without the permission", () => {
     );
     await waitFor(() => expect(asked()).toContain("/governance"));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(askedForRights()).toEqual([]);
+    expect(asked().filter((path) => path !== "/governance")).toEqual([]);
     expect(screen.queryByRole("heading")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getByText("page")).toBeInTheDocument();

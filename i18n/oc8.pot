@@ -4802,6 +4802,9 @@ msgstr ""
 msgid "just now"
 msgstr ""
 
+msgid "Keep all"
+msgstr ""
+
 msgid "Keep an eye on something for me"
 msgstr ""
 
@@ -8858,6 +8861,9 @@ msgstr ""
 msgid "Switch all on"
 msgstr ""
 
+msgid "Switch all webhooks off"
+msgstr ""
+
 msgid "Switch chat"
 msgstr ""
 
@@ -9807,6 +9813,9 @@ msgid "This address is not allowed."
 msgstr ""
 
 msgid "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?"
+msgstr ""
+
+msgid "This agent also starts by webhook: {names}. Keep them all or switch them all off?"
 msgstr ""
 
 msgid "This agent also starts by webhook. Keep the webhook or switch it off?"

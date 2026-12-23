@@ -22,14 +22,17 @@ import {
 import { useT } from "@/lib/i18n";
 
 export function AgentReleasesPanel({ agentId }: { agentId: string }) {
-  const may = useMayManageDataRights();
+  // Asks for nothing without the permission, the departments included.
+  return useMayManageDataRights() ? <Section agentId={agentId} /> : null;
+}
+
+function Section({ agentId }: { agentId: string }) {
   const { data, isError, refetch } = useAgentDataRights(agentId);
   const teams = useTeams();
   // The agent as it was when the dialog opened (as in the review list). The
   // dialog stays when the section goes, or its message would go with it.
   const [changing, setChanging] = useState<AgentDataRights | null>(null);
   const retry = () => void refetch();
-  if (!may) return null;
   return (
     <>
       {changing && (
