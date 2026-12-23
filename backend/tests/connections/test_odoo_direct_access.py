@@ -15,6 +15,7 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.agent import engine, mcp_pool
 from oc8.agent.mcp_env import resolve_mcp_env
+from oc8.auth import get_identity_provider
 from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
 from oc8.capas.manifest import parse_manifest
 from oc8.connections.access import ConnectionRequired
@@ -421,3 +422,60 @@ async def test_the_agents_page_says_the_update_is_missing(app_session: AppSessio
         assert conn is not None
         conn.config = _shipped_config()
     assert await shown() is None
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["old-launch", "own-launch"])
+@pytest.mark.parametrize("runtime", ["gateway", "isolated"])
+async def test_a_runtime_in_a_container_gets_the_same_answer(
+    app_session: AppSessionFactory, runtime: str, own: bool
+) -> None:
+    """Through the routes a container talks to; the capa's own launch shows
+    that the call gets as far as the server otherwise."""
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch={} if own else OLD_LAUNCH)
+    login = await _new_login(app_session, tenant, access="direct", models=AREAS)
+    run = await _department_run(app_session, tenant, login)
+    async with app_session(tenant) as db:
+        run_row = await db.get(m.AgentRun, run)
+        conn = await db.get(m.McpConnection, row)
+        assert run_row is not None and conn is not None
+        agent = await db.get(m.Agent, run_row.agent_id)
+        assert agent is not None
+        agent.status = "running"
+        conn.connected = True
+        task = m.Task(
+            tenant_id=tenant,
+            department_id=agent.department_id,
+            assigned_agent_id=agent.id,
+            title="Look it up",
+            state="in_progress",
+        )
+        db.add(task)
+        await db.flush()
+        run_row.task_id = task.id
+        run_row.state = "running"
+        run_row.context = {
+            "task": "x",
+            "mcp_connection_id": str(row),
+            "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
+        }
+        token = get_identity_provider().mint(
+            tenant_id=tenant,
+            subject=f"agent:{agent.id}",
+            role="agent_default",
+            kind="agent",
+            scopes=[f"run:{run}"],
+        )
+    call = {"name": "search_records", "arguments": {"model": "crm.lead"}}
+    async with api() as client:
+        if runtime == "gateway":
+            url = "/mcp"
+            body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+        else:
+            url, body = f"/api/v1/internal/agent/{run}/tool", {"id": "c1", **call}
+        answer = await client.post(url, json=body, headers={"Authorization": f"Bearer {token}"})
+    assert answer.status_code == 200, answer.text
+    refused = "connection_required" in answer.text and "under Capas" in answer.text
+    assert refused is not own, answer.text
+    assert _FakeSession.opened == (1 if own else 0)
