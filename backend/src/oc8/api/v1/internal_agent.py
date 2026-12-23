@@ -252,6 +252,8 @@ from oc8.records.links import (
 from oc8.records.registry import link_scope
 from oc8.runtime.approval_resume import (
     Decisions,
+    HeldCall,
+    call_target,
     claim_approval,
     live_decisions,
     rejection_text,
@@ -898,10 +900,13 @@ async def _local_allowed(
             if verdict.effect == "allow":
                 ids.append(c.id)
                 continue
+            local = call_target(
+                ctx, connection_id=None, core=True, tool=name, systems=(), core_names=()
+            ).call(_call_sig(sent))
             if (
                 verdict.effect == "ask"
-                and decisions.get(_call_sig(sent)) == "approve"
-                and await claim_approval(db, run, decisions, _call_sig(sent), call_id=c.id, ctx=ctx)
+                and decisions.get(local) == "approve"
+                and await claim_approval(db, run, decisions, local, call_id=c.id, ctx=ctx)
                 is not None
             ):
                 ids.append(c.id)
@@ -1502,6 +1507,7 @@ def _held_call_verdict(
     active_skills: Sequence[LoadedSkill],
     guardrails: GuardrailContext,
     guard: HeldGuard,
+    held_call: HeldCall,
     stored: Mapping[str, Any] | None = None,
     decisions: Decisions | None = None,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
@@ -1533,6 +1539,7 @@ def _held_call_verdict(
     its lookup used them. `record_values`: the lookups made for exactly these
     arguments (`_record_values`); without them every record field is doubt.
     `data_refusal`: why the call may not reach whoever asked (`check_data`).
+    `held_call`: the call as decisions name it, its connection included.
     """
     frame = dept.frame if dept is not None else {}
     narrowing = pinned["narrowing"] or {}
@@ -1561,14 +1568,14 @@ def _held_call_verdict(
         record_values=record_values,
     )
     held_decisions = decisions if decisions is not None else Decisions(ctx)
-    verdict = held_decisions.get(_call_sig(held))
+    verdict = held_decisions.get(held_call)
     if decision.effect is not Effect.DENY and data_refusal is not None:
         decision = Decision(Effect.DENY, data_refusal)
     if decision.effect is Effect.DENY:
-        decision = told_why(decision, held_decisions, _call_sig(held))
+        decision = told_why(decision, held_decisions, held_call)
         return "refuse", decision.reason or "denied", False, {}
     if verdict == "reject":
-        return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False, {}
+        return "refuse", rejection_text(held_decisions.entry(held_call)), False, {}
     # The gate before the park: its refusals (read-before-write, a
     # procedure) come first, as in /tools.
     gate = _b_gate(
@@ -1691,10 +1698,8 @@ async def _finish_elicitation(
         if pending.get("merged")
         else arguments_with_answer(dict(pending.get("arguments") or {}), str(answers[-1]["answer"]))
     )
-    conn = next(
-        (item for item in await _connections(db, run, dept) if item.name == connection_name),
-        None,
-    )
+    systems = await _connections(db, run, dept)
+    conn = next((item for item in systems if item.name == connection_name), None)
     # An approval covers one run of the call it approved, claimed before it
     # runs (`claim_approval`).
     decisions = await live_decisions(
@@ -1712,7 +1717,14 @@ async def _finish_elicitation(
         arguments, file_refusal = await _pin_call_files(
             run, ctx, advertised, arguments, strict=True, connection=conn.name
         )
-    held_sig = _call_sig(ToolCall(id="held", name=tool, arguments=arguments))
+    held_call = call_target(
+        ctx,
+        connection_id=conn.id if conn is not None else None,
+        core=False,
+        tool=tool,
+        systems=[item.name for item in systems],
+        core_names=CONTROL_TOOL_NAMES,
+    ).call(_call_sig(ToolCall(id="held", name=tool, arguments=arguments)))
     guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
     held_guard = (
         _held_guard(conn, ctx, tool, advertised, arguments, active_skills, stored=pending)
@@ -1720,7 +1732,7 @@ async def _finish_elicitation(
         else None
     )
     # As in /tools: a release withdrawn while the call was held refuses it.
-    held_asked = runs_as_asked(decisions, held_sig)
+    held_asked = runs_as_asked(decisions, held_call)
     with as_asked(run, held_asked):
         held_check = (
             await check_data(db, run=run, agent=agent, conn=conn, tool=tool, arguments=arguments)
@@ -1760,6 +1772,7 @@ async def _finish_elicitation(
             active_skills=active_skills,
             guardrails=guardrails,
             guard=held_guard,
+            held_call=held_call,
             stored=pending,
             decisions=decisions,
             record_values=held_records,
@@ -1788,7 +1801,7 @@ async def _finish_elicitation(
     )
     # Run as it was asked, it uses up that approval, needed or not.
     if effect == "run" and (on_approval or held_asked) and held_sim is None:
-        if await claim_approval(db, run, decisions, held_sig, ctx=ctx) is None:
+        if await claim_approval(db, run, decisions, held_call, ctx=ctx) is None:
             # A racing request used the approval: a person is asked again.
             effect = "park"
         else:
@@ -4558,7 +4571,17 @@ async def _dispatch_one_tool(
         db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
     )
     sent = strip_justification(tc.arguments)[0]
-    asked = runs_as_asked(decisions, _call_sig(ToolCall(id=tc.id, name=tc.name, arguments=sent)))
+    # The call on ITS system: the route replaced the advertised name with the
+    # tool's own, which another system may offer too.
+    this_call = call_target(
+        ctx,
+        connection_id=conn.id if conn is not None else None,
+        core=is_control_call,
+        tool=tc.name,
+        systems=[c.name for c in await batch.connections(db, run, dept)],
+        core_names=CONTROL_TOOL_NAMES,
+    ).call(_call_sig(ToolCall(id=tc.id, name=tc.name, arguments=sent)))
+    asked = runs_as_asked(decisions, this_call)
     with as_asked(run, asked):
         data_check = (
             await check_data(db, run=run, agent=agent, conn=conn, tool=tc.name, arguments=sent)
@@ -4651,20 +4674,20 @@ async def _dispatch_one_tool(
         if is_local:
             return (
                 body.local_result is not None
-                and decisions.claimed_call(tc.id, _call_sig(tc)) is not None
+                and decisions.claimed_call(tc.id, this_call) is not None
             )
-        if decisions.get(_call_sig(tc)) != "approve":
+        if decisions.get(this_call) != "approve":
             return False
-        key = await claim_approval(db, run, decisions, _call_sig(tc), call_id=tc.id, ctx=ctx)
+        key = await claim_approval(db, run, decisions, this_call, call_id=tc.id, ctx=ctx)
         return key is not None
 
     if decision.effect is Effect.REQUIRE_APPROVAL:
         if await _approve():
             approved_call = True
             decision = guardrail_runtime.approved(decision)
-        elif decisions.get(_call_sig(tc)) == "reject":
-            decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
-    decision = told_why(decision, decisions, _call_sig(tc))
+        elif decisions.get(this_call) == "reject":
+            decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
+    decision = told_why(decision, decisions, this_call)
 
     tool_schema = next(
         (
@@ -4725,8 +4748,8 @@ async def _dispatch_one_tool(
             elif approved_call or await _approve():
                 approved_call = True
                 decision = guardrail_runtime.approved(decision)
-            elif decisions.get(_call_sig(tc)) == "reject":
-                decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
+            elif decisions.get(this_call) == "reject":
+                decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
             else:
                 decision = Decision(Effect.REQUIRE_APPROVAL, gate_verdict.preview)
         elif gate_verdict.effect == "deny":

@@ -287,7 +287,10 @@ from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
 from oc8.runtime.approval_resume import (
+    UNRESOLVED,
+    CallTarget,
     Decisions,
+    HeldCall,
     claim_approval,
     drop_used,
     rejection_text,
@@ -967,6 +970,25 @@ async def run_agent(
             """The run's connection under that key."""
             return next((c for c in extra_conns if c.name == key), None)
 
+        def _call_target(
+            server: Toolset | None, owner: m.McpConnection | None, tool: str, *, core: bool
+        ) -> CallTarget:
+            """Where a call to `tool` (its real name) of `owner` goes, for the
+            decisions about it: the connection its card names
+            (`_card_connection`). A system that did not open may offer the
+            tool too, which is doubt."""
+            if core:
+                return CallTarget(None, alone=True)
+            alone = (
+                not isinstance(server, RoutedToolset)
+                or len(extra_conns) == 1
+                or (
+                    len(server.offering(tool)) == 1
+                    and len(server.auth_by_connection) == len(extra_conns)
+                )
+            )
+            return CallTarget(str(owner.id) if owner is not None else UNRESOLVED, alone=alone)
+
         async def _direct_view(asked: bool = False) -> DirectAccessView:
             """The Copilot's grants as they stand NOW. Loaded for every call,
             never cached for the run: a grant revoked or a seat lost since the
@@ -985,7 +1007,7 @@ async def run_agent(
         # approval without the mark never does -- it may have been raised
         # before that gate ever ran. Only an UNUSED approval counts: one a
         # call already claimed (`claim_approval`) proves nothing any more.
-        def _open_proof(connection: str | None, sig: str, call_id: str) -> bool:
+        def _open_proof(connection: str | None, call: HeldCall, call_id: str) -> bool:
             """Whether an approval this call may run on carries the proof:
             the one already claimed for this very call, or an unused one."""
             # The run's own record of its approvals, as it stands now: what
@@ -993,10 +1015,10 @@ async def run_agent(
             unused = Decisions(run_row.context) if run_row is not None else decided
             if unused is None:
                 return False
-            mine = _claimed(call_id, sig)
+            mine = _claimed(call_id, call)
             # A decision handed in as a plain map has no approval ids; its
             # claim then names no entry here, and the run's open ones count.
-            keys = [mine] if mine in unused.entries else unused.open.get(sig) or []
+            keys = [mine] if mine in unused.entries else unused.open_for(call)
             return any(
                 (entry := unused.entries.get(key)) is not None
                 and entry.get("read_before_write_ok") is True
@@ -1004,10 +1026,10 @@ async def run_agent(
                 for key in keys
             )
 
-        #: tool call id -> (its signature, the approval claimed for it before
-        #: it ran). Bound to the signature: a call id is the model's, and a
+        #: tool call id -> (the call, the approval claimed for it before it
+        #: ran). Bound to the call: a call id is the model's, and a
         #: different call reusing it must never ride on this claim.
-        claimed: dict[str, tuple[str, str]] = {}
+        claimed: dict[str, tuple[HeldCall, str]] = {}
         #: Every call id the run used, so a reused one is renamed on arrival
         #: (`unique_call_ids`): this leg's, earlier legs' recorded calls and
         #: the calls an approval was claimed for -- as /step does. "held" is
@@ -1025,58 +1047,58 @@ async def run_agent(
                 if isinstance(c, dict) and c.get("call_id")
             )
 
-        def _claimed(call_id: str, sig: str) -> str | None:
-            """The approval claimed for THIS call -- same id, same signature."""
+        def _claimed(call_id: str, call: HeldCall) -> str | None:
+            """The approval claimed for THIS call -- same id, same call."""
             mine = claimed.get(call_id)
-            return mine[1] if mine is not None and mine[0] == sig else None
+            return mine[1] if mine is not None and mine[0] == call else None
 
-        #: call id -> signature: an approval this call may run on, decided but
+        #: call id -> the call: an approval this call may run on, decided but
         #: not yet claimed. The claim waits for dispatch (`_claim_at_dispatch`):
         #: a call refused before it runs -- the usage limit, a guard -- must
         #: not spend a person's "yes".
-        reserved: dict[str, str] = {}
+        reserved: dict[str, HeldCall] = {}
 
-        async def _reserve(call_id: str, sig: str) -> bool:
+        async def _reserve(call_id: str, call: HeldCall) -> bool:
             """Whether an unused approval covers this call, set aside for it
             (claimed only at dispatch). Counts the ones other calls of this
             leg set aside, so one approval never covers two calls."""
-            if _claimed(call_id, sig) is not None or reserved.get(call_id) == sig:
+            if _claimed(call_id, call) is not None or reserved.get(call_id) == call:
                 return True
             if call_id in claimed or call_id in reserved or decided is None:
                 return False
-            await drop_used(db, run_row, decided, sig)
-            others = sum(1 for s in reserved.values() if s == sig)
-            if decided.available(sig) - others <= 0:
+            await drop_used(db, run_row, decided, call)
+            others = sum(1 for s in reserved.values() if s == call)
+            if decided.available(call) - others <= 0:
                 return False
-            reserved[call_id] = sig
+            reserved[call_id] = call
             return True
 
-        def _approved(call_id: str, sig: str) -> bool:
+        def _approved(call_id: str, call: HeldCall) -> bool:
             """A person's approval covers this very call (claimed or set aside)."""
-            return _claimed(call_id, sig) is not None or reserved.get(call_id) == sig
+            return _claimed(call_id, call) is not None or reserved.get(call_id) == call
 
         async def _claim_at_dispatch(
-            call_id: str, sig: str, ctx: dict[str, Any] | None = None
+            call_id: str, call: HeldCall, ctx: dict[str, Any] | None = None
         ) -> bool:
             """Claim the approval set aside for this call, just before it runs;
             True when there is none to claim. False: a racing request used it
             -- the call must not run."""
-            if reserved.get(call_id) != sig:
+            if reserved.get(call_id) != call:
                 return True
             del reserved[call_id]
-            return await _claim(call_id, sig, ctx)
+            return await _claim(call_id, call, ctx)
 
-        async def _claim(call_id: str, sig: str, ctx: dict[str, Any] | None = None) -> bool:
+        async def _claim(call_id: str, call: HeldCall, ctx: dict[str, Any] | None = None) -> bool:
             """Claim one unused approval of this call before it runs (once per
             call); False when none is left -- the call is asked again."""
-            if _claimed(call_id, sig) is not None:
+            if _claimed(call_id, call) is not None:
                 return True
-            if call_id in claimed or decided is None or not decided.approved(sig):
+            if call_id in claimed or decided is None or not decided.approved(call):
                 return False
-            key = await claim_approval(db, run_row, decided, sig, call_id=call_id, ctx=ctx)
+            key = await claim_approval(db, run_row, decided, call, call_id=call_id, ctx=ctx)
             if key is None:
                 return False
-            claimed[call_id] = (sig, key)
+            claimed[call_id] = (call, key)
             return True
 
         async def _direct_right_check(
@@ -2002,12 +2024,13 @@ async def run_agent(
                 stored: Mapping[str, Any],
                 direct_view: DirectAccessView,
                 held_check: DataCheck,
+                held_call: HeldCall,
             ) -> tuple[str, str, Decision, bool]:
                 """("run" | "refuse" | "park", why, the PEP's decision) for an
                 answered elicitation. `direct_view` is the Copilot's grants
                 loaded for THIS call, never the run's first view; `held_check`
                 its data rights now: a release withdrawn while the call was
-                held refuses it.
+                held refuses it. `held_call`: the call as decisions name it.
 
                 The re-run is a new call -- the answer is merged into its
                 arguments -- so it is decided as the step loop decides any call:
@@ -2042,7 +2065,6 @@ async def run_agent(
                         *(held_value_spec.get("direct_fields") or []),
                         *metrics,
                     ]
-                held = ToolCall(id="held", name=advertised, arguments=arguments)
                 auth_held = ToolCall(id="held", name=real, arguments=arguments)
                 held_tier = _call_tier(
                     auth_held, scopes=scopes, config=config, advertised=advertised
@@ -2084,10 +2106,10 @@ async def run_agent(
                     record_values=held_records,
                 )
                 decision = await _apply_data_check(decision, held_check, call_key)
-                verdict = decided.get(_call_sig(held)) if decided is not None else None
-                held_entry = decided.entry(_call_sig(held)) if decided is not None else {}
+                verdict = decided.get(held_call) if decided is not None else None
+                held_entry = decided.entry(held_call) if decided is not None else {}
                 if decision.effect is Effect.DENY:
-                    decision = told_why(decision, decided, _call_sig(held))
+                    decision = told_why(decision, decided, held_call)
                     return "refuse", decision.reason or "denied", decision, False
                 if verdict == "reject":
                     return "refuse", rejection_text(held_entry), decision, False
@@ -2107,7 +2129,7 @@ async def run_agent(
                     gate.effect == "deny"
                     and gate.rule == "read_before_write"
                     and verdict == "approve"
-                    and _open_proof(call_key, _call_sig(held), "held")
+                    and _open_proof(call_key, held_call, "held")
                 )
                 if gate.effect == "deny" and not waived:
                     return "refuse", gate.reason or "denied", decision, False
@@ -2119,8 +2141,8 @@ async def run_agent(
                     decision.effect is Effect.REQUIRE_APPROVAL
                     or gate.effect == "ask"
                     or waived
-                    or runs_as_asked(decided, _call_sig(held))
-                ) and not await _reserve("held", _call_sig(held)):
+                    or runs_as_asked(decided, held_call)
+                ) and not await _reserve("held", held_call):
                     # None left -- a racing request used it -- so a person is
                     # asked again. Claimed at dispatch, below.
                     return "park", decision.reason or gate.preview or "", decision, True
@@ -2323,16 +2345,23 @@ async def run_agent(
                             )
                         )
                         parked_ctx = dict(parked.context or {})
-                        held_asked = runs_as_asked(
-                            decided,
-                            _call_sig(ToolCall(id="held", name=tool_name, arguments=arguments)),
-                        )
+                        held_owner = _conn_named(held_route[0])
+                        held_call = _call_target(
+                            server, held_owner, held_route[6], core=False
+                        ).call(_call_sig(ToolCall(id="held", name=tool_name, arguments=arguments)))
+                        held_asked = runs_as_asked(decided, held_call)
                         held_view = await _direct_view(held_asked)
                         held_check = await _data_check(
                             held_route[6], arguments, held_route[0], held_asked
                         )
                         effect, why, held_decision, held_gate_ok = await _held_verdict(
-                            tool_name, arguments, held_route, pending, held_view, held_check
+                            tool_name,
+                            arguments,
+                            held_route,
+                            pending,
+                            held_view,
+                            held_check,
+                            held_call,
                         )
                         # The verdict may have spent a waiver (an atomic write
                         # to this very context): re-read, or the whole-context
@@ -2394,6 +2423,8 @@ async def run_agent(
                                     "arguments": arguments,
                                     "justification": "",
                                     "preview": why,
+                                    # Never the core tool of that name.
+                                    **_card_connection(held_owner, core=False),
                                     **({"run_id": str(run_id)} if run_id is not None else {}),
                                     **(await _held_file_terms(tool_name, arguments)),
                                     **(
@@ -2525,7 +2556,7 @@ async def run_agent(
                             held_sim = human_wait("approval")
                             finished = held_sim.output
                         elif held_check.may_answer and not await _claim_at_dispatch(
-                            "held", reserved.get("held") or "", parked_ctx
+                            "held", held_call, parked_ctx
                         ):
                             # Claimed just before it runs, after everything
                             # that may still refuse it; lost to a racing
@@ -3718,17 +3749,27 @@ async def run_agent(
                             *skill_metric_keys,
                         ]
                         call_value_spec = merged
+                    # Where the call goes, as its card names it: a decision
+                    # about the same call on another system is not about it.
+                    target = _call_target(
+                        server,
+                        owner,
+                        auth_tc.name,
+                        core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
+                    )
                     # Reloaded for EVERY call: a grant revoked or a seat lost
                     # since the last call bites now (§4, Review Focus 4).
                     # The call a decider approved with words of their own: it
                     # alone still runs as the run's person asked for it (R62).
                     asked = runs_as_asked(
                         decided,
-                        _call_sig(
-                            ToolCall(
-                                id=tc.id,
-                                name=tc.name,
-                                arguments=strip_justification(tc.arguments)[0],
+                        target.call(
+                            _call_sig(
+                                ToolCall(
+                                    id=tc.id,
+                                    name=tc.name,
+                                    arguments=strip_justification(tc.arguments)[0],
+                                )
                             )
                         ),
                     )
@@ -3873,21 +3914,22 @@ async def run_agent(
                     else:
                         stripped, justification = strip_justification(tc.arguments)
                         tc.arguments = stripped
+                    this_call = target.call(_call_sig(tc))
                     # Resume of a previously-suspended run: an operator already
                     # decided this exact call. Honour that instead of suspending
                     # again -- approve executes it, reject turns it into a DENY
                     # the model sees and moves past.
                     if decision.effect is Effect.REQUIRE_APPROVAL and decided:
-                        decided_verdict = decided.get(_call_sig(tc))
-                        if decided_verdict == "approve" and await _reserve(tc.id, _call_sig(tc)):
+                        decided_verdict = decided.get(this_call)
+                        if decided_verdict == "approve" and await _reserve(tc.id, this_call):
                             # Set aside; claimed just before it runs: one
                             # approval, one call.
                             decision = guardrail_runtime.approved(decision)
                         elif decided_verdict == "reject":
                             decision = Decision(
-                                Effect.DENY, rejection_text(decided.entry(_call_sig(tc)))
+                                Effect.DENY, rejection_text(decided.entry(this_call))
                             )
-                    decision = told_why(decision, decided, _call_sig(tc))
+                    decision = told_why(decision, decided, this_call)
                     # Reaching for a connection whose account is missing asks
                     # the person for it now (quiet until then, E2E N3).
                     await _ask_when_reached(db, run_row, startup_unavailable, tc)
@@ -4043,18 +4085,16 @@ async def run_agent(
                                 rules_decided=guardrail_runtime.rules_decided(decision),
                             )
                             if gate_verdict.effect == "ask":
-                                decided_verdict = decided.get(_call_sig(tc)) if decided else None
-                                if _approved(tc.id, _call_sig(tc)) or (
+                                decided_verdict = decided.get(this_call) if decided else None
+                                if _approved(tc.id, this_call) or (
                                     decided_verdict == "approve"
-                                    and await _reserve(tc.id, _call_sig(tc))
+                                    and await _reserve(tc.id, this_call)
                                 ):
                                     decision = guardrail_runtime.approved(decision)
                                 elif decided_verdict == "reject":
                                     decision = Decision(
                                         Effect.DENY,
-                                        rejection_text(
-                                            decided.entry(_call_sig(tc)) if decided else {}
-                                        ),
+                                        rejection_text(decided.entry(this_call) if decided else {}),
                                     )
                                 else:
                                     decision = Decision(
@@ -4065,11 +4105,11 @@ async def run_agent(
                                 and gate_verdict.rule == "read_before_write"
                                 and decided
                                 and (
-                                    _approved(tc.id, _call_sig(tc))
-                                    or decided.get(_call_sig(tc)) == "approve"
+                                    _approved(tc.id, this_call)
+                                    or decided.get(this_call) == "approve"
                                 )
-                                and _open_proof(call_key, _call_sig(tc), tc.id)
-                                and await _reserve(tc.id, _call_sig(tc))
+                                and _open_proof(call_key, this_call, tc.id)
+                                and await _reserve(tc.id, this_call)
                             ):
                                 # A resumed leg starts with a fresh ledger, but
                                 # a held write passed this very gate (the read
@@ -4104,7 +4144,7 @@ async def run_agent(
                         if (
                             asked
                             and decision.effect is Effect.ALLOW
-                            and not await _reserve(tc.id, _call_sig(tc))
+                            and not await _reserve(tc.id, this_call)
                         ):
                             # Held or not by now, it runs as asked on that
                             # approval alone, so it uses it up.
@@ -4468,6 +4508,7 @@ async def run_agent(
                                 )
                             chat = run_row is not None and run_row.source == "chat"
                             tc = apply_clarification(tc, reply_text, chat=chat, state=harness.state)
+                            this_call = target.call(_call_sig(tc))
                             facts = parse_clarification(reply_text)
                             logger.info(
                                 "clarification checkpoint tool=%s tier=%s %s",
@@ -4812,7 +4853,7 @@ async def run_agent(
                                 ),
                                 # A person approved this very call: their
                                 # decision, not a repeat to refuse (E2E N1).
-                                approved=_approved(tc.id, _call_sig(tc)) or not may_answer,
+                                approved=_approved(tc.id, this_call) or not may_answer,
                                 reader=(
                                     reader := await _stored_reader(
                                         data_check, auth_tc.name, call_key
@@ -4917,7 +4958,7 @@ async def run_agent(
                                 # The first result again, not a new call (and
                                 # counted nothing: see the reservation above).
                                 output = replay
-                            elif may_answer and not await _claim_at_dispatch(tc.id, _call_sig(tc)):
+                            elif may_answer and not await _claim_at_dispatch(tc.id, this_call):
                                 # The approval is claimed here, just before the
                                 # call, after everything that may still refuse
                                 # it -- a refused call keeps it. Lost to a

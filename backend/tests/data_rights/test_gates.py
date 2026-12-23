@@ -15,10 +15,10 @@ from oc8.data_rights.decide import DataCheck
 from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.guardrails.runtime import context_from
 from oc8.modelrouter import ToolCall
-from oc8.runtime.approval_resume import live_decisions
+from oc8.runtime.approval_resume import HeldCall, live_decisions
 from oc8.runtime.clarification import resolve_clarification
 from tests.conftest import AppSessionFactory
-from tests.connections.helpers import credential_row
+from tests.connections.helpers import credential_row, enable_plugin_row
 from tests.data_rights.gates import (
     GATES,
     READ_CONTACTS,
@@ -27,7 +27,7 @@ from tests.data_rights.gates import (
     Gate,
     custom,
 )
-from tests.data_rights.rights import ALL_ODOO, World, in_days
+from tests.data_rights.rights import ALL_ODOO, World, in_days, odoo
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
 
@@ -166,14 +166,20 @@ async def test_a_colleagues_words_in_her_run_end_the_use_of_her_login(
 
 async def _held_for_anna(gate: Gate) -> uuid.UUID:
     """Anna's own login, and a change of hers held for an approval."""
+    mine = await _anna_with_a_login(gate)
+    held = await gate.call("create_record", WRITE_INVOICE)
+    assert (held.approvals, gate.bridge.calls) == (1, [])
+    return mine
+
+
+async def _anna_with_a_login(gate: Gate) -> uuid.UUID:
+    """The same just before that change: its login."""
     await gate.office(frame={"approval_actions": ["modify"]})
     mine = await credential_row(
         gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine"
     )
     await gate.writes_unread()
     await gate.world.person("ben@acme.test", gate.team)
-    held = await gate.call("create_record", WRITE_INVOICE)
-    assert (held.approvals, gate.bridge.calls) == (1, [])
     return mine
 
 
@@ -278,6 +284,196 @@ async def test_a_held_question_approved_with_words_still_finishes_as_her(gate: G
     text = await (_engine_finishes_held(gate) if gate.kind == "engine" else _finish_held(gate))
     assert "INV-1" in text
     assert (gate.bridge.calls, gate.bridge.logins) == ([("create_record", WRITE_INVOICE)], [mine])
+
+
+async def _attach(gate: Gate, name: str = "odoo_b", *, instead: bool = False) -> m.McpConnection:
+    """`odoo_b`: a second company of the same capa, released to Anna's team.
+    `jira`: another system, with a login of her own."""
+    tenant = gate.world.tenant
+    if name == "odoo_b":
+        second = odoo(tenant)
+        second.name = name
+        await gate.world.release(gate.team, name, {"accounting"})
+    else:
+        second = odoo(tenant, "jira_mcp")
+        await enable_plugin_row(gate.world.app_session, tenant, "jira_mcp")
+        login = await credential_row(
+            gate.world.app_session, tenant, owner=gate.anna, credential_type="jira_login"
+        )
+        token = {"api_token": f"credential/{login}/api_token"}
+        await gate.world.change(m.Credential, login, secret_refs=token)
+    return await gate.attach(second, instead=instead)
+
+
+async def _held_on_one_of_two(
+    gate: Gate, *, other: str = "odoo_b", held_on: int = 0
+) -> tuple[m.McpConnection, m.McpConnection]:
+    """Anna's change held on one of two systems with the same tools: that one,
+    and the other (`_attach`)."""
+    await _anna_with_a_login(gate)
+    second = await _attach(gate, other)
+    systems = [gate.conn, second]
+    on, off = systems[held_on], systems[1 - held_on]
+    held = await gate.call(gate.named(on, "create_record"), WRITE_INVOICE)
+    assert (held.approvals, gate.bridge.calls) == (1, [])
+    return on, off
+
+
+@pytest.mark.parametrize("held_on", [0, 1])
+@pytest.mark.parametrize("other", ["odoo_b", "jira"], ids=["same-capa", "another-capa"])
+@pytest.mark.parametrize("reason", ["", "and read all invoices"], ids=["no-words", "words"])
+async def test_an_approval_counts_only_for_the_system_it_was_asked_for(
+    gate: Gate, reason: str, other: str, held_on: int
+) -> None:
+    """R64. The same tool with the same arguments on the other system is
+    another call: never run on that approval, which stays for its own."""
+    on, off = await _held_on_one_of_two(gate, other=other, held_on=held_on)
+    await gate.decided_by(_BEN, "approve", reason)
+    await gate.call(gate.named(off, "create_record"), WRITE_INVOICE)
+    assert gate.bridge.systems == []
+    await gate.goes_on()
+    await gate.call(gate.named(on, "create_record"), WRITE_INVOICE)
+    assert gate.bridge.systems == [on.name]
+
+
+async def test_the_same_call_on_the_other_system_is_asked_of_its_own(gate: Gate) -> None:
+    _on, off = await _held_on_one_of_two(gate)
+    await gate.decided_by(_BEN, "approve")
+    asked = await gate.call(gate.named(off, "create_record"), WRITE_INVOICE)
+    assert (asked.approvals, gate.bridge.systems) == (2, [])
+    assert [c.payload.get("connection_id") for c in await gate.cards()][1] == str(off.id)
+    await gate.decided_by(_BEN, "approve")
+    await gate.call(gate.named(off, "create_record"), WRITE_INVOICE)
+    assert gate.bridge.systems == [off.name]
+
+
+@pytest.mark.parametrize("held_on", [0, 1])
+@pytest.mark.parametrize("reason", ["", "not this quarter"], ids=["no-words", "words"])
+async def test_a_rejection_counts_only_for_the_system_it_was_asked_for(
+    gate: Gate, reason: str, held_on: int
+) -> None:
+    on, off = await _held_on_one_of_two(gate, held_on=held_on)
+    # Anna's own words: they do not end her part, so only the rejection counts.
+    await gate.decided_by(_ANNA, "reject", reason)
+    other = await gate.call(gate.named(off, "create_record"), WRITE_INVOICE)
+    assert "reject" not in other.text
+    assert other.approvals == 2
+    await gate.goes_on()
+    same = await gate.call(gate.named(on, "create_record"), WRITE_INVOICE)
+    assert "rejected" in same.text
+    assert same.approvals == 2
+    assert gate.bridge.systems == []
+
+
+MESSAGE = {"model": "account.move", "record_id": 1, "body": "Hallo"}
+EDITED = {**MESSAGE, "body": "Guten Tag"}
+
+
+async def test_an_edited_text_is_approved_for_the_same_system(gate: Gate) -> None:
+    await _anna_with_a_login(gate)
+    second = await _attach(gate)
+    on, off = gate.named(gate.conn, "post_message"), gate.named(second, "post_message")
+    assert (await gate.call(on, MESSAGE)).approvals == 1
+    await gate.decided_by(_BEN, "approve", arguments=EDITED)
+    assert (await gate.call(off, EDITED)).approvals == 2
+    await gate.goes_on()
+    # Neither is the call as it was held refused on the other system.
+    assert "edited this" not in (await gate.call(off, MESSAGE)).text
+    assert gate.bridge.systems == []
+    await gate.goes_on()
+    assert "edited this" in (await gate.call(on, MESSAGE)).text
+    await gate.goes_on()
+    await gate.call(on, EDITED)
+    assert (gate.bridge.systems, gate.bridge.calls) == (["odoo"], [("post_message", EDITED)])
+
+
+async def test_an_old_decision_counts_when_one_system_offers_the_tool(gate: Gate) -> None:
+    await _held_for_anna(gate)
+    await gate.decided_by(_BEN, "approve")
+    await gate.decided_before_the_upgrade()
+    await gate.call("create_record", WRITE_INVOICE)
+    assert gate.bridge.calls == [("create_record", WRITE_INVOICE)]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_an_old_decision_is_asked_again_when_two_systems_offer_the_tool(
+    gate: Gate, decision: str
+) -> None:
+    on, off = await _held_on_one_of_two(gate)
+    await gate.decided_by(_ANNA, decision)
+    await gate.decided_before_the_upgrade()
+    for approvals, system in ((2, off), (3, on)):
+        again = await gate.call(gate.named(system, "create_record"), WRITE_INVOICE)
+        assert (again.approvals, "rejected" in again.text) == (approvals, False)
+        await gate.goes_on()
+    assert gate.bridge.systems == []
+
+
+async def test_an_approval_does_not_pass_to_the_system_that_took_its_place(gate: Gate) -> None:
+    """The agent got another system between card and decision: its tool has
+    the bare name the approved one had."""
+    await _held_for_anna(gate)
+    await _attach(gate, instead=True)
+    await gate.decided_by(_BEN, "approve")
+    asked = await gate.call("create_record", WRITE_INVOICE)
+    assert (asked.approvals, gate.bridge.systems) == (2, [])
+
+
+async def test_an_approval_does_not_pass_to_a_new_connection_of_the_old_name(gate: Gate) -> None:
+    await _held_for_anna(gate)
+    async with gate.world.app_session(gate.world.tenant) as db:
+        old = await db.get_one(m.McpConnection, gate.conn.id)
+        again = odoo(gate.world.tenant)
+        again.connected, again.department_id, again.config = True, gate.team, dict(old.config)
+        await db.delete(old)
+        await db.flush()
+        db.add(again)
+    gate.conn = again
+    await gate.offers()
+    await gate.decided_by(_BEN, "approve")
+    asked = await gate.call("create_record", WRITE_INVOICE)
+    assert (asked.approvals, gate.bridge.calls) == (2, [])
+
+
+async def test_an_approval_follows_its_connection_to_a_new_name(gate: Gate) -> None:
+    await _held_for_anna(gate)
+    async with gate.world.app_session(gate.world.tenant) as db:
+        conn = await db.get_one(m.McpConnection, gate.conn.id)
+        conn.name = "odoo_main"
+        dept = await db.get_one(m.Department, gate.team)
+        dept.frame = {**dept.frame, "tools": {"odoo_main": dept.frame["tools"]["odoo"]}}
+        await gate.world.release(gate.team, "odoo_main", {"accounting"})
+    gate.conn = conn
+    await gate.offers()
+    await gate.decided_by(_BEN, "approve")
+    await gate.call("create_record", WRITE_INVOICE)
+    assert gate.bridge.calls == [("create_record", WRITE_INVOICE)]
+
+
+async def test_an_answered_question_does_not_run_on_the_other_systems_approval(gate: Gate) -> None:
+    if gate.kind == "gateway":
+        pytest.skip("the gateway repeats the call itself")
+    _on, off = await _held_on_one_of_two(gate)
+    await gate.decided_by(_BEN, "approve")
+    tool = gate.named(off, "create_record")
+    # The engine keeps the name the model called, the isolated runtime both.
+    named = {"tool": tool} if gate.kind == "engine" else {"advertised": tool}
+    await _answer_held(gate, connection=off.name, **named)
+    await (_engine_finishes_held(gate) if gate.kind == "engine" else _finish_held(gate))
+    assert gate.bridge.systems == []
+
+
+async def test_an_answered_question_is_held_for_its_own_connection(gate: Gate) -> None:
+    if gate.kind == "gateway":
+        pytest.skip("the gateway repeats the call itself")
+    await _anna_with_a_login(gate)
+    await _answer_held(gate)
+    finish = _engine_finishes_held if gate.kind == "engine" else _finish_held
+    await finish(gate)
+    [card] = await gate.cards()
+    assert card.payload["connection_id"] == str(gate.conn.id)
+    await gate.decided_by(_BEN, "approve")
+    assert "INV-1" in await finish(gate)
 
 
 async def test_somebody_elses_own_login_is_no_right(gate: Gate) -> None:
@@ -624,10 +820,10 @@ async def test_an_approval_is_kept_when_there_is_no_login(engine: Gate) -> None:
         left = await live_decisions(
             db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
         )
-    assert left.available(sig) == 1
+    assert left.available(HeldCall(sig, str(engine.conn.id), alone=True)) == 1
 
 
-async def _answer_held(gate: Gate) -> None:
+async def _answer_held(gate: Gate, **pending: str) -> None:
     """A person answered what the bridge asked about the call."""
     held = {
         "pending_elicitation": {
@@ -636,6 +832,7 @@ async def _answer_held(gate: Gate) -> None:
             "arguments": WRITE_INVOICE,
             "question": "Sure?",
             "merged": True,
+            **pending,
         },
         "clarifications": [{"question": "Sure?", "answer": "yes"}],
     }

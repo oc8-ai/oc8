@@ -24,7 +24,6 @@ from oc8.runtime.approval_resume import (
     pre_decided_map,
     rejection_text,
     resolve_tool_approval,
-    resolved_entries,
     resume_instruction,
 )
 from oc8.runtime.executor import execute_run
@@ -94,6 +93,42 @@ async def test_approve_records_verdict_and_requeues(app_session: AppSessionFacto
         entries = run.context["resolved_tool_approvals"]
         assert entries[0]["decision"] == "approve"
         assert entries[0]["sig"] == call_signature("create_record", args)
+
+
+@pytest.mark.parametrize(
+    ("card", "stored"),
+    [
+        ({"connection_id": "c-1"}, {"connection_id": "c-1"}),
+        ({"connection_id": None}, {"connection_id": None}),
+        ({}, {}),
+    ],
+    ids=["a-connection", "a-core-tool", "unknown"],
+)
+async def test_a_decision_keeps_the_connection_of_its_card(
+    app_session: AppSessionFactory, card: dict[str, Any], stored: dict[str, Any]
+) -> None:
+    """Both entries of an edited call: the one refused and the one approved."""
+    tenant = uuid.uuid4()
+    run_id, task_id = await _suspended_run(app_session, tenant)
+    async with app_session(tenant) as db:
+        ar = m.ApprovalRequest(
+            tenant_id=tenant,
+            agent_id=uuid.uuid4(),
+            task_id=task_id,
+            action_type="tool_send",
+            status="approved",
+            payload={"tool": "mail_send", "arguments": {"body": "a"}, **card},
+        )
+        db.add(ar)
+        await db.flush()
+        await resolve_tool_approval(
+            db, approval=ar, decision="approve", edited_arguments={"body": "b"}
+        )
+        run = await db.get_one(m.AgentRun, run_id)
+        entries = run.context["resolved_tool_approvals"]
+    assert [e["decision"] for e in entries] == ["reject", "approve"]
+    for entry in entries:
+        assert {k: v for k, v in entry.items() if k == "connection_id"} == stored
 
 
 async def test_no_resume_when_run_not_waiting(app_session: AppSessionFactory) -> None:
@@ -199,7 +234,6 @@ def test_resume_instruction_lists_approved_and_rejected() -> None:
     assert "APPROVED" in text and "create_record" in text
     assert "REJECTED" in text and "update_record" in text
     assert pre_decided_map(entries) == {"a": "approve", "b": "reject"}
-    assert resolved_entries(entries) == {"a": entries[0], "b": entries[1]}
 
 
 async def test_resume_instruction_is_english_and_carries_the_reason() -> None:

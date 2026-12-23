@@ -217,6 +217,10 @@ class RoutedToolset:
     def route(self, advertised: str) -> Route | None:
         return resolve(advertised, self._routes)
 
+    def offering(self, tool: str) -> set[str]:
+        """The connections that offer a tool of this real name."""
+        return {route.connection for route in self._routes.values() if route.tool == tool}
+
     def advertised(self, connection: str, tool: str) -> str | None:
         """The name `tool` of `connection` is advertised under, if listed."""
         return self._advertised_of.get((connection, tool))

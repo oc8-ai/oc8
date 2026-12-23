@@ -148,6 +148,7 @@ from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
 from oc8.runtime.approval_resume import (
+    call_target,
     claim_approval,
     live_decisions,
     rejection_text,
@@ -1510,7 +1511,18 @@ async def _call_tool(
     decisions = await live_decisions(
         db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
     )
-    asked = runs_as_asked(decisions, _call_sig(tc))
+    # The call on ITS system: the model names a connection's tool, and the
+    # route above replaced that name with the tool's own, which another
+    # system may offer too.
+    this_call = call_target(
+        run.context,
+        connection_id=conn.id if conn is not None else None,
+        core=is_core_call(tc.name, routed=routed),
+        tool=tc.name,
+        systems=[c.name for c in conns],
+        core_names=CONTROL_TOOL_NAMES,
+    ).call(_call_sig(tc))
+    asked = runs_as_asked(decisions, this_call)
     with as_asked(run, asked):
         data_check = (
             await check_data(
@@ -1585,18 +1597,18 @@ async def _call_tool(
     #: runs never spends a person's "yes".
     held_decision = decision
     if decision.effect is Effect.REQUIRE_APPROVAL:
-        verdict = decisions.get(_call_sig(tc))
-        if verdict == "approve" and decisions.available(_call_sig(tc)):
+        verdict = decisions.get(this_call)
+        if verdict == "approve" and decisions.available(this_call):
             approved_call = True
             decision = guardrail_runtime.approved(decision)
         elif verdict == "reject":
-            decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
+            decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
     elif asked and decision.effect is Effect.ALLOW:
         # Not held any more, but it runs as asked on that approval: claimed all
         # the same, so that it does so once.
         approved_call = True
         held_decision = Decision(Effect.REQUIRE_APPROVAL, "the approval was used up")
-    decision = told_why(decision, decisions, _call_sig(tc))
+    decision = told_why(decision, decisions, this_call)
     if (
         decision.effect is Effect.REQUIRE_APPROVAL
         and conn is not None
@@ -1937,7 +1949,7 @@ async def _call_tool(
     # again. Kept when the call then fails -- the far system may have acted
     # first (`claim_approval`).
     if approved_call:
-        if await claim_approval(db, run, decisions, _call_sig(tc)) is None:
+        if await claim_approval(db, run, decisions, this_call) is None:
             await usage_hold.settle(succeeded=False)
             if rehearsal:
                 # A rehearsal never asks a person: the lost approval is simulated.

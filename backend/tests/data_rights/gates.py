@@ -16,10 +16,11 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent import mcp_pool, mcp_warm
-from oc8.agent.control_tools import _create_delegation
+from oc8.agent.control_tools import CONTROL_TOOL_NAMES, _create_delegation
 from oc8.agent.engine import run_agent
 from oc8.agent.harness.calls import call_sig
 from oc8.agent.tool_idempotency import record_invocation
+from oc8.agent.tool_routing import build_routes, qualified
 from oc8.auth import get_identity_provider
 from oc8.data_rights.decide import SessionLogin
 from oc8.main import create_app
@@ -56,6 +57,8 @@ class Bridge:
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     #: The login each call ran on.
     logins: list[uuid.UUID | None] = field(default_factory=list)
+    #: The system each call went to: the last argument its server starts with.
+    systems: list[str] = field(default_factory=list)
     answer: str = '{"records": [{"id": 1, "name": "INV-1"}]}'
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
@@ -68,6 +71,10 @@ class Result:
     text: str
     approvals: int
     context: dict[str, Any]
+
+
+def _started_with(args: Sequence[str]) -> str:
+    return args[-1] if args else ""
 
 
 def _plain(text: str) -> str:
@@ -101,7 +108,8 @@ class Gate:
             return SessionLogin(login)
 
         class Session:
-            def __init__(self, *_a: Any, **_kw: Any) -> None:
+            def __init__(self, *a: Any, **_kw: Any) -> None:
+                self.system = _started_with(a[1] if len(a) > 1 else [])
                 self.tools = [
                     NeutralTool(name=n, description=n, parameters={"type": "object"})
                     for n in gate.tools
@@ -115,6 +123,7 @@ class Gate:
 
             async def call(self, name: str, arguments: dict[str, Any]) -> str:
                 bridge.logins.append(opened[0])
+                bridge.systems.append(self.system)
                 return await bridge.call(name, arguments)
 
         async def pooled(
@@ -123,8 +132,10 @@ class Gate:
             tool: str,
             arguments: dict[str, Any],
             identity: mcp_pool.SessionIdentity,
+            args: Sequence[str] = (),
             **_: Any,
         ) -> str:
+            bridge.systems.append(_started_with(args))
             bridge.logins.append(identity.login)
             return await bridge.call(tool, arguments)
 
@@ -287,13 +298,82 @@ class Gate:
                 "sig": call_sig(ToolCall(id="x", name=tool, arguments=arguments)),
                 "tool": tool,
                 "arguments": arguments,
+                "connection_id": str(self.conn.id),
                 "decision": "approve",
             }
             kept = {k: v for k, v in run.context.items() if k != "isolated_result"}
             run.context = {**kept, "resolved_tool_approvals": [entry]}
             run.state = "running"
 
-    async def decided_by(self, who: str, decision: str, reason: str = "") -> None:
+    async def attach(self, conn: m.McpConnection, *, instead: bool = False) -> m.McpConnection:
+        """Gives the run another system offering the same tools, under the
+        same policy: next to the ones it has, or `instead` of them."""
+        async with self.world.app_session(self.world.tenant) as db:
+            first = await db.get_one(m.McpConnection, self.conn.id)
+            conn.connected, conn.department_id = True, self.team
+            conn.config = {**conn.config, "args": [conn.name], "read_before_write": False}
+            db.add(conn)
+            first.config = {**first.config, "args": [first.name]}
+            dept = await db.get_one(m.Department, self.team)
+            tools = dept.frame["tools"]
+            dept.frame = {**dept.frame, "tools": {**tools, conn.name: tools[first.name]}}
+            await db.flush()
+        if instead:
+            self.conn, self.also = conn, []
+        else:
+            self.also.append(conn)
+        await self.offers()
+        return conn
+
+    async def offers(self) -> None:
+        """The run's systems, and what it was offered of them, as listed now."""
+        systems = [self.conn, *self.also]
+        routes = build_routes({c.name: list(TOOLS) for c in systems}, reserved=CONTROL_TOOL_NAMES)
+        async with self.world.app_session(self.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, self.run_id)
+            kept = {k: v for k, v in run.context.items() if k != "mcp_connection_id"}
+            run.context = {
+                **kept,
+                "mcp_connection_ids": [str(c.id) for c in systems],
+                "tool_routes": {name: [r.connection, r.tool] for name, r in routes.items()},
+                "tool_gate_specs": {},
+                "tool_file_arguments": {},
+                "tool_file_connections": [c.name for c in systems],
+            }
+
+    def named(self, conn: m.McpConnection, tool: str) -> str:
+        """What the model calls `tool` of `conn`."""
+        return qualified(conn.name, tool) if self.also else tool
+
+    async def goes_on(self) -> None:
+        """The run makes another call, whatever became of the last one."""
+        async with self.world.app_session(self.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, self.run_id)
+            run.context = {k: v for k, v in run.context.items() if k != "isolated_result"}
+            run.state = "running"
+
+    async def decided_before_the_upgrade(self) -> None:
+        """The run's decisions as they were stored without their connection."""
+        async with self.world.app_session(self.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, self.run_id)
+            old = [
+                {k: v for k, v in entry.items() if k != "connection_id"}
+                for entry in run.context["resolved_tool_approvals"]
+            ]
+            run.context = {**run.context, "resolved_tool_approvals": old}
+
+    async def cards(self) -> list[m.ApprovalRequest]:
+        async with self.world.app_session(self.world.tenant) as db:
+            rows = select(m.ApprovalRequest).order_by(m.ApprovalRequest.created_at)
+            return list(await db.scalars(rows))
+
+    async def decided_by(
+        self,
+        who: str,
+        decision: str,
+        reason: str = "",
+        arguments: dict[str, Any] | None = None,
+    ) -> None:
         """`who` decides the card the run waits on, at the inbox door, and the
         run goes on."""
         async with self.world.app_session(self.world.tenant) as db:
@@ -305,7 +385,11 @@ class Gate:
         async with api() as c:
             r = await c.post(
                 f"/api/v1/approvals/{card}/decision",
-                json={"decision": decision, "reason": reason},
+                json={
+                    "decision": decision,
+                    "reason": reason,
+                    **({"arguments": arguments} if arguments is not None else {}),
+                },
                 headers=headers(self.world.tenant, who, "org_admin"),
             )
             assert r.status_code == 200, r.text

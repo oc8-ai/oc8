@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -80,6 +81,70 @@ def call_signature(tool: str, arguments: dict[str, Any]) -> str:
     """Same signature the engine computes, so a decision made here matches the
     call when the run replays it."""
     return tool + "\n" + json.dumps(arguments, sort_keys=True, default=str)
+
+
+#: `HeldCall.connection_id` of a connection's tool whose connection the run
+#: does not have (any more): the id of no connection, and no core tool either.
+UNRESOLVED: Final = ""
+
+
+@dataclass(frozen=True)
+class HeldCall:
+    """A call as a decision is matched to it: what is called, and on which
+    system (R64). Two systems may offer the same tool, so a decision about
+    one says nothing about the same call on the other -- two connections of
+    one capa included."""
+
+    #: `call_signature` of the call.
+    sig: str
+    #: The connection's id; None for a tool of no connection (a core tool),
+    #: `UNRESOLVED` for a connection's tool without its connection.
+    connection_id: str | None = None
+    #: Whether nothing else of the run offers this tool, so that a decision
+    #: stored without its connection can only be about this one.
+    alone: bool = field(default=False, compare=False)
+
+
+@dataclass(frozen=True)
+class CallTarget:
+    """Where a call goes: `HeldCall` without the call."""
+
+    connection_id: str | None
+    alone: bool
+
+    def call(self, sig: str) -> HeldCall:
+        return HeldCall(sig, self.connection_id, self.alone)
+
+
+def call_target(
+    context: Mapping[str, Any],
+    *,
+    connection_id: uuid.UUID | None,
+    core: bool,
+    tool: str,
+    systems: Collection[str],
+    core_names: Collection[str],
+) -> CallTarget:
+    """Where a call to `tool` (its real name) goes, for a runtime that keeps
+    the run's routes in its context. `core`: a tool of no connection.
+    `systems`: the names of the connections the run may reach;
+    one that took no part in the listing may offer the tool too, which is
+    doubt. `core_names`: the names a tool of no connection can have."""
+    routes = context.get("tool_routes")
+    pairs = [
+        (str(pair[0]), str(pair[1]))
+        for pair in (routes.values() if isinstance(routes, Mapping) else ())
+        if isinstance(pair, list) and len(pair) == 2
+    ]
+    offering = {name for name, offered in pairs if offered == tool}
+    if core:
+        return CallTarget(None, alone=not offering)
+    listed = {name for name, _ in pairs}
+    alone = len(systems) <= 1 or (len(offering) == 1 and set(systems) <= listed)
+    return CallTarget(
+        str(connection_id) if connection_id is not None else UNRESOLVED,
+        alone=alone and tool not in core_names,
+    )
 
 
 async def _decider_name(db: AsyncSession, approval: ApprovalRequest) -> str:
@@ -198,6 +263,13 @@ async def resolve_tool_approval(
 
     tool = str(approval.payload.get("tool", ""))
     arguments = approval.payload.get("arguments") or {}
+    # The system the call was held for (`HeldCall`): None for a tool of no
+    # connection, and nothing when the card does not say.
+    held_on = (
+        {"connection_id": approval.payload["connection_id"]}
+        if "connection_id" in approval.payload
+        else {}
+    )
     decider = await _decider_name(db, approval)
     if decision == "approve" and edited_arguments is not None:
         await append_resolved_approval(
@@ -207,6 +279,7 @@ async def resolve_tool_approval(
                 "sig": call_signature(tool, arguments),
                 "tool": tool,
                 "arguments": arguments,
+                **held_on,
                 "decision": "reject",
                 "reason": "",
                 "decided_by_name": decider,
@@ -231,6 +304,7 @@ async def resolve_tool_approval(
             "sig": call_signature(tool, arguments),
             "tool": tool,
             "arguments": arguments,
+            **held_on,
             "decision": decision,
             # What the model is told about a rejection (`rejection_text`).
             "reason": one_line(approval.reason or "", REASON_LIMIT),
@@ -337,12 +411,6 @@ def pre_decided_map(entries: list[dict[str, Any]]) -> dict[str, str]:
     return {e["sig"]: e["decision"] for e in entries if e.get("sig") and e.get("decision")}
 
 
-def resolved_entries(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """signature -> its latest resolved entry (`decision`, and a rejection's
-    `reason` and `decided_by_name` for `rejection_text`)."""
-    return {e["sig"]: e for e in entries if e.get("sig") and e.get("decision")}
-
-
 #: Prefix of the delivery marker an approval leaves when its call runs.
 APPROVAL_MARKER = "approval#"
 
@@ -357,21 +425,24 @@ class Decisions:
     unattended. Two approvals of the same call cover two executions. A
     rejection stays: it is never used up.
 
+    A decision, either way, counts only for the system its card was raised
+    for (`HeldCall`, R64). One stored before decisions named it counts only
+    for a call nothing else of the run could have made (`HeldCall.alone`).
+
     Every path that honours a decision reads it through here -- the engine,
     the MCP gateway, the isolated runtime's /tool and /tools, its local-tool
     pre-verdict and a held call's re-run -- and claims the approval BEFORE
-    the call runs, through `claim_approval`. Behaves as the
-    `signature -> verdict` mapping those paths used before.
+    the call runs, through `claim_approval`.
     """
 
     def __init__(self, context: Mapping[str, Any] | None) -> None:
         ctx = context or {}
-        entries = [e for e in ctx.get("resolved_tool_approvals") or [] if isinstance(e, dict)]
-        latest = pre_decided_map(entries)
-        self.decided = bool(latest)
-        #: signature -> its latest resolved entry, for what a rejection tells
-        #: the model (`rejection_text`).
-        self.latest: dict[str, dict[str, Any]] = resolved_entries(entries)
+        #: Every decision, in order.
+        self.resolved: list[dict[str, Any]] = [
+            e
+            for e in ctx.get("resolved_tool_approvals") or []
+            if isinstance(e, dict) and e.get("sig") and e.get("decision")
+        ]
         consumed = [c for c in ctx.get("consumed_tool_approvals") or [] if isinstance(c, dict)]
         used = {str(c.get("key")) for c in consumed}
         #: call id -> (its signature, the approval claimed for it before it
@@ -384,23 +455,18 @@ class Decisions:
         }
         #: approval key -> its entry, for what the approval carries.
         self.entries: dict[str, dict[str, Any]] = {}
-        #: signature -> the keys of its approvals not yet used up, in order.
-        self.open: dict[str, list[str]] = {}
+        #: The keys of the approvals not yet used up, in order.
+        self.open: list[str] = []
         seen: dict[str, int] = {}
-        for e in entries:
-            sig = e.get("sig")
-            if not sig or e.get("decision") != "approve":
+        for e in self.resolved:
+            if e["decision"] != "approve":
                 continue
+            sig = e["sig"]
             seen[sig] = seen.get(sig, 0) + 1
             key = str(e.get("approval_id") or f"{sig}#{seen[sig]}")
             self.entries[key] = e
             if key not in used:
-                self.open.setdefault(sig, []).append(key)
-        self.verdicts: dict[str, str] = {
-            sig: verdict
-            for sig, verdict in latest.items()
-            if verdict == "reject" or self.open.get(sig)
-        }
+                self.open.append(key)
 
     @classmethod
     def of(cls, decided: Decisions | Mapping[str, str] | None) -> Decisions | None:
@@ -411,78 +477,100 @@ class Decisions:
             {"resolved_tool_approvals": [{"sig": k, "decision": v} for k, v in decided.items()]}
         )
 
-    def entry(self, sig: str) -> dict[str, Any]:
-        """The latest resolved entry of this call, `{}` when nobody decided it."""
-        return self.latest.get(sig) or {}
+    @staticmethod
+    def _about(entry: Mapping[str, Any], call: HeldCall) -> bool:
+        """Whether the decision is about this call, on this system."""
+        if entry.get("sig") != call.sig:
+            return False
+        if "connection_id" not in entry:
+            return call.alone
+        return bool(entry["connection_id"] == call.connection_id)
 
-    def get(self, sig: str, default: str | None = None) -> str | None:
-        return self.verdicts.get(sig, default)
+    def entry(self, call: HeldCall) -> dict[str, Any]:
+        """The latest resolved entry of this call, `{}` when nobody decided it."""
+        return next((e for e in reversed(self.resolved) if self._about(e, call)), {})
+
+    def told_about(self, call: HeldCall) -> dict[str, Any]:
+        """The entry whose reason a refused call may be told: its own, and
+        for a call whose system the run no longer has, the one about the same
+        call when all of those are of one system. It decides nothing."""
+        if call.connection_id != UNRESOLVED:
+            return self.entry(call)
+        same = [e for e in self.resolved if e["sig"] == call.sig]
+        one = len({str(e.get("connection_id")) for e in same}) == 1
+        return same[-1] if one else {}
+
+    def open_for(self, call: HeldCall) -> list[str]:
+        """The keys of this call's approvals not yet used up, in order."""
+        return [key for key in self.open if self._about(self.entries[key], call)]
+
+    def get(self, call: HeldCall) -> str | None:
+        """The verdict that still stands for this call."""
+        verdict = self.entry(call).get("decision")
+        if verdict == "approve" and not self.open_for(call):
+            return None
+        return verdict
 
     def __bool__(self) -> bool:
         """Whether anybody decided anything for this run -- a resume leg --
         even if every approval is used up by now."""
-        return self.decided
+        return bool(self.resolved)
 
-    def approved(self, sig: str) -> bool:
-        return self.verdicts.get(sig) == "approve"
+    def approved(self, call: HeldCall) -> bool:
+        return self.get(call) == "approve"
 
-    def available(self, sig: str) -> int:
+    def available(self, call: HeldCall) -> int:
         """How many executions of this call the open approvals still cover."""
-        return len(self.open.get(sig) or []) if self.approved(sig) else 0
+        return len(self.open_for(call)) if self.approved(call) else 0
 
-    def discard(self, sig: str, key: str) -> None:
+    def discard(self, key: str) -> None:
         """Forget one approval found used up elsewhere."""
-        keys = self.open.get(sig) or []
-        if key in keys:
-            keys.remove(key)
-        if not keys:
-            self.open.pop(sig, None)
-            if self.verdicts.get(sig) == "approve":
-                self.verdicts.pop(sig, None)
+        if key in self.open:
+            self.open.remove(key)
 
-    def claimed_call(self, call_id: str, sig: str) -> str | None:
-        """The approval claimed for this very call -- same id AND same
-        signature -- before it ran, if any."""
-        mine = self.claimed_calls.get(call_id)
-        return mine[1] if mine is not None and mine[0] == sig else None
-
-    def drop(self, sig: str) -> str | None:
-        """Forget the next open approval of this call; its key."""
-        keys = self.open.get(sig)
-        if not keys:
+    def claimed_call(self, call_id: str, call: HeldCall) -> str | None:
+        """The approval claimed for this very call -- same id AND the same
+        call -- before it ran, if any."""
+        sig, key = self.claimed_calls.get(call_id, ("", ""))
+        if sig != call.sig or not self._about(self.entries.get(key, {}), call):
             return None
-        key = keys.pop(0)
-        if not keys:
-            self.open.pop(sig, None)
-            if self.verdicts.get(sig) == "approve":
-                self.verdicts.pop(sig, None)
+        return key
+
+    def drop(self, call: HeldCall) -> str | None:
+        """Forget the next open approval of this call; its key."""
+        key = next(iter(self.open_for(call)), None)
+        if key is not None:
+            self.open.remove(key)
         return key
 
 
-def told_why(decision: Decision, decisions: Decisions | None, sig: str) -> Decision:
+def told_why(decision: Decision, decisions: Decisions | None, call: HeldCall) -> Decision:
     """A refused call somebody rejected in words says so: those words may be
-    what ended the run's access to the call at all (R62)."""
-    entry = decisions.entry(sig) if decisions is not None else {}
+    what ended the run's access to the call at all (R62), or to its system."""
+    entry = decisions.told_about(call) if decisions is not None else {}
     if decision.effect is not Effect.DENY or entry.get("decision") != "reject":
         return decision
     return Decision(Effect.DENY, rejection_text(entry)) if entry.get("reason") else decision
 
 
-def runs_as_asked(decisions: Decisions | None, sig: str) -> bool:
+def runs_as_asked(decisions: Decisions | None, call: HeldCall) -> bool:
     """Whether this call is the one a decider approved with words of their own
     that ended the part of the run's person (R62): it alone still has that
     person's account and data rights (`person.as_asked`). It must claim the
     approval it stands on, needed or not, so that it does so once."""
-    if decisions is None or not decisions.available(sig):
+    if decisions is None or not decisions.available(call):
         return False
-    return decisions.entries[decisions.open[sig][0]].get("as_asked") is True
+    return decisions.entries[decisions.open_for(call)[0]].get("as_asked") is True
 
 
 def waits_as_asked(context: Mapping[str, Any] | None) -> bool:
     """Whether the run still has such a call to make: its system must be
     offered and ready for it. What any other call may do is judged per call."""
     decisions = Decisions(context)
-    return any(runs_as_asked(decisions, sig) for sig in decisions.open)
+    return any(
+        runs_as_asked(decisions, HeldCall(entry["sig"], entry.get("connection_id"), alone=True))
+        for entry in (decisions.entries[key] for key in decisions.open)
+    )
 
 
 async def live_decisions(
@@ -501,16 +589,17 @@ async def live_decisions(
         return decisions
     from oc8.agent.outward import already_delivered
 
-    for sig, keys in list(decisions.open.items()):
-        for key in list(keys):
-            if await already_delivered(
-                db, tenant_id=tenant_id, task_id=task_id, target=APPROVAL_MARKER + key
-            ):
-                decisions.discard(sig, key)
+    for key in list(decisions.open):
+        if await already_delivered(
+            db, tenant_id=tenant_id, task_id=task_id, target=APPROVAL_MARKER + key
+        ):
+            decisions.discard(key)
     return decisions
 
 
-async def drop_used(db: AsyncSession, run: AgentRun | None, decisions: Decisions, sig: str) -> None:
+async def drop_used(
+    db: AsyncSession, run: AgentRun | None, decisions: Decisions, call: HeldCall
+) -> None:
     """Forget the open approvals of this call whose delivery marker says a
     call already used them -- what `claim_approval` would skip -- so a caller
     deciding now, and claiming only at dispatch, counts what is truly left."""
@@ -518,18 +607,18 @@ async def drop_used(db: AsyncSession, run: AgentRun | None, decisions: Decisions
         return
     from oc8.agent.outward import already_delivered
 
-    for key in list(decisions.open.get(sig) or []):
+    for key in decisions.open_for(call):
         if await already_delivered(
             db, tenant_id=run.tenant_id, task_id=run.task_id, target=APPROVAL_MARKER + key
         ):
-            decisions.discard(sig, key)
+            decisions.discard(key)
 
 
 async def claim_approval(
     db: AsyncSession,
     run: AgentRun | None,
     decisions: Decisions,
-    sig: str,
+    call: HeldCall,
     *,
     call_id: str | None = None,
     ctx: dict[str, Any] | None = None,
@@ -557,8 +646,8 @@ async def claim_approval(
     forgotten in this process."""
     from oc8.agent.outward import claim_delivery
 
-    while decisions.approved(sig):
-        key = decisions.drop(sig)
+    while decisions.approved(call):
+        key = decisions.drop(call)
         if key is None:
             return None
         if run is None:
@@ -567,10 +656,10 @@ async def claim_approval(
             db, tenant_id=run.tenant_id, task_id=run.task_id, target=APPROVAL_MARKER + key
         ):
             continue  # another request used this one; try the next
-        entry: dict[str, Any] = {"sig": sig, "key": key}
+        entry: dict[str, Any] = {"sig": call.sig, "key": key}
         if call_id is not None:
             entry["call_id"] = call_id
-            decisions.claimed_calls[call_id] = (sig, key)
+            decisions.claimed_calls[call_id] = (call.sig, key)
         await append_consumed_approval(db, run, entry)
         if ctx is not None:
             ctx["consumed_tool_approvals"] = [*(ctx.get("consumed_tool_approvals") or []), entry]

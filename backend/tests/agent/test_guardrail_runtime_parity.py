@@ -27,6 +27,7 @@ from oc8.agent.engine import run_agent
 from oc8.data_rights.decide import DataCheck
 from oc8.guardrails.model import GuardrailRule, own_action_id, rule_hash
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result
+from oc8.runtime.approval_resume import HeldCall, call_signature
 
 pytestmark = pytest.mark.asyncio
 
@@ -875,6 +876,7 @@ async def _isolated(
             active_skills=[],
             guardrails=guardrails,
             guard=guard,
+            held_call=HeldCall(call_signature(name, arguments), str(conn_row.id), alone=True),
             record_values=record_values,
         )
         prepared = await internal_agent._prepare_connection_tools(

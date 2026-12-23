@@ -26,9 +26,10 @@ from tests.connections.helpers import member
 ALL_ODOO = {"contacts", "sales", "accounting", "support", "projects"}
 
 
-def odoo(tenant: uuid.UUID) -> m.McpConnection:
-    """The mapped system's shared row, from the shipped manifest."""
-    found = find_plugin("odoo_mcp")
+def odoo(tenant: uuid.UUID, capa: str = "odoo_mcp") -> m.McpConnection:
+    """The mapped system's shared row, from the shipped manifest (or that of
+    another `capa`)."""
+    found = find_plugin(capa)
     assert found is not None and found.manifest is not None
     manifest = parse_manifest(found.manifest)
     assert manifest.tool_pack is not None
