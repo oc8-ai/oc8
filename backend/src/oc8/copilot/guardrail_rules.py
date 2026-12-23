@@ -1085,8 +1085,9 @@ async def copilot_suggestion_lines(
     db: AsyncSession, agent: m.Agent, *, member_id: uuid.UUID, token_role: str | None = None
 ) -> list[str]:
     """The agent's open rule suggestions as one line each, for the Copilot to
-    mention -- only to a person who may edit the agent, and only while
-    learning is on (`[]` otherwise). Each line names the tool, the
+    mention -- only to a person who may edit the agent and see what the
+    suggestion is from (`visible_to`), and only while learning is on (`[]`
+    otherwise). Each line names the tool, the
     connection, the tier when outward, how many calls were approved and
     rejected, and what the suggestion would do. No approver's name or id, no
     approved or rejected value reaches the model.
@@ -1094,11 +1095,15 @@ async def copilot_suggestion_lines(
     Suggestions: read-only; the person's click on the page applies them."""
     from oc8.guardrails.card_rule import may_edit_agent
     from oc8.guardrails.status import agent_catalog
-    from oc8.learning.rule_suggestions import open_suggestions, suggestion_row_words
+    from oc8.learning.rule_suggestions import (
+        open_suggestions,
+        suggestion_row_words,
+        visible_to,
+    )
 
     if not await may_edit_agent(db, member_id=member_id, agent=agent, token_role=token_role):
         return []
-    rows = await open_suggestions(db, agent=agent)
+    rows = await visible_to(db, await open_suggestions(db, agent=agent), member_id=member_id)
     if not rows:
         return []
     catalog = await agent_catalog(db, agent)

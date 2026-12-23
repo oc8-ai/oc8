@@ -339,72 +339,239 @@ async def test_a_handoff_without_a_source_shows_as_before(office: Office) -> Non
         assert (await _shown(office, handoff_id, "ben", "auditor"))["contentHidden"] is False
 
 
-# -------------------------------------------------------------- rule suggestions
+# -------------------------------------------------------------- rule suggestions (R70)
 
 
-@pytest.mark.parametrize("entry", ["area", "member"])
-@pytest.mark.parametrize("names_its_run", [True, False])
-async def test_a_suggestion_keeps_the_values_of_hidden_runs(
-    office: Office, entry: str, names_its_run: bool
-) -> None:
-    held = office.accounting if entry == "area" else office.own(office.anna)
-    run_id = await office.left(held, by=office.anna)
-    w = office.world
-    action = {"connection": "odoo", "tool": "create_record", "own_action": "", "tier": "write"}
-    async with w.app_session(w.tenant) as db:
-        run = await db.get_one(m.AgentRun, run_id)
-        card = m.ApprovalRequest(
-            tenant_id=w.tenant,
-            department_id=office.team,
-            agent_id=office.agent.id,
-            task_id=run.task_id,
-            action_type="tool_send",
-            title="Create",
-            # A card from before raisers named their run has its task's.
-            payload={"run_id": str(run_id)} if names_its_run else {},
-            status="approved",
-        )
-        db.add(card)
-        await db.flush()
-        db.add(
-            m.RuleSignal(
+class Suggested:
+    """One suggestion for `mail_draft`, from the decided cards of `runs`."""
+
+    KEY: dict[str, str] = {"connection": "email", "tool": "mail_draft", "tier": "write"}
+
+    def __init__(self, office: Office) -> None:
+        self.office = office
+        self.cards: list[uuid.UUID] = []
+
+    async def card(self, run_id: uuid.UUID | None, *, names_its_run: bool = True) -> uuid.UUID:
+        w = self.office.world
+        async with w.app_session(w.tenant) as db:
+            run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+            named = {"run_id": str(run_id or uuid.uuid4())} if names_its_run else {}
+            card = m.ApprovalRequest(
                 tenant_id=w.tenant,
-                agent_id=office.agent.id,
-                approval_id=card.id,
-                decision="approved",
-                hold="plain",
-                value=8999,
-                decided_by=office.anna,
-                marker="now",
-                decided_at=in_days(-1),
-                **action,
-            )
-        )
-        db.add(
-            m.RuleSuggestion(
-                tenant_id=w.tenant,
-                agent_id=office.agent.id,
-                pattern="up_to",
-                bound=8000,
-                proposal={"field": {"source": "capa", "key": "value_eur"}},
-                evidence={
-                    "approved": 5,
-                    "rejected": 1,
-                    "highest_approved": "8999",
-                    "lowest_rejected": "9001",
-                    "approvers": {},
+                department_id=self.office.team,
+                agent_id=self.office.agent.id,
+                task_id=run.task_id if run is not None else uuid.uuid4(),
+                action_type="tool_send",
+                title="Draft",
+                payload={
+                    **named,
+                    "tool": "mail_draft",
+                    "arguments": {},
+                    "risk_tier": "write",
+                    "connection_id": str(uuid.uuid4()),
+                    "guardrail": {
+                        "source": "basic",
+                        "state": "approval",
+                        "connection": "email",
+                        "tool": "mail_draft",
+                    },
                 },
+                status="approved",
+            )
+            db.add(card)
+            await db.flush()
+            self.cards.append(card.id)
+            return card.id
+
+    async def signal(self, card_id: uuid.UUID, **fields: Any) -> None:
+        w = self.office.world
+        async with w.app_session(w.tenant) as db:
+            db.add(
+                m.RuleSignal(
+                    tenant_id=w.tenant,
+                    agent_id=self.office.agent.id,
+                    approval_id=card_id,
+                    decision="approved",
+                    hold="plain",
+                    decided_by=self.office.anna,
+                    marker="now",
+                    decided_at=in_days(-1),
+                    **self.KEY,
+                    **fields,
+                )
+            )
+
+    async def make(self, pattern: str = "up_to", *, ids: bool = True) -> Suggested:
+        w = self.office.world
+        proposal: dict[str, Any] = {"change": "new_rule", "field": None, "target": None}
+        evidence: dict[str, Any] = {"approved": 5, "rejected": 1, "approvers": {}}
+        if pattern == "up_to":
+            proposal["field"] = {"source": "capa", "key": "value_eur"}
+            evidence |= {"highest_approved": "500", "lowest_rejected": "9001"}
+        if pattern == "domains":
+            proposal |= {"domains": ["partner.de"], "accepted": [], "irreversible_send": False}
+            evidence |= {"domains": {"partner.de": 5}}
+        if ids:
+            evidence["approvals"] = [str(card) for card in self.cards]
+        async with w.app_session(w.tenant) as db:
+            row = m.RuleSuggestion(
+                tenant_id=w.tenant,
+                agent_id=self.office.agent.id,
+                pattern=pattern,
+                bound=500 if pattern == "up_to" else None,
+                proposal=proposal,
+                evidence=evidence,
                 marker="now",
-                **action,
+                **self.KEY,
+            )
+            db.add(row)
+            await db.flush()
+            self.id = row.id
+        for member in (self.office.anna, self.office.ben, self.office.cleo):
+            await w.change(m.OrgMember, member, last_token_role="org_admin")
+        return self
+
+    async def shown(self, who: str) -> dict[str, bool]:
+        """Which of the four ways out tell `who` of it."""
+        from oc8.channels.dispatch import _Hints
+        from oc8.copilot.guardrail_rules import copilot_suggestion_lines
+
+        w, member = self.office.world, getattr(self.office, who)
+        listed = await self.office.get(
+            f"/agents/{self.office.agent.id}/rule-suggestions", f"{who}@acme.test"
+        )
+        cards = await self.office.get("/approvals?status=approved", f"{who}@acme.test")
+        assert (listed.status_code, cards.status_code) == (200, 200), cards.text
+        [card] = [c for c in cards.json() if c["id"] == str(self.cards[0])]
+        # Which decisions it is from is nobody's business but the server's.
+        assert "approvals" not in listed.text and str(self.cards[0]) not in listed.text
+        async with w.app_session(w.tenant) as db:
+            agent = await db.get_one(m.Agent, self.office.agent.id)
+            lines = await copilot_suggestion_lines(
+                db, agent, member_id=member, token_role="org_admin"
+            )
+            hints = _Hints(await db.get_one(m.ApprovalRequest, self.cards[0]))
+            hint = await hints.for_member(member)
+            await hints.close()
+        return {
+            "list": listed.json() != [],
+            "card": card["ruleSuggestion"] is not None,
+            "copilot": lines != [],
+            "messenger": hint is not None,
+        }
+
+
+@pytest.fixture
+def _hint_sessions(shipped_capas: None, monkeypatch: pytest.MonkeyPatch, office: Office) -> None:
+    monkeypatch.setattr("oc8.channels.dispatch.tenant_session", office.world.app_session)
+
+
+EVERYWHERE = dict.fromkeys(("list", "card", "copilot", "messenger"), True)
+NOWHERE = dict.fromkeys(EVERYWHERE, False)
+
+
+@pytest.mark.usefixtures("_hint_sessions")
+@pytest.mark.parametrize("entry", ["area", "member"])
+@pytest.mark.parametrize("pattern", ["up_to", "domains"])
+async def test_a_suggestion_from_a_hidden_run_is_nowhere(
+    office: Office, entry: str, pattern: str
+) -> None:
+    """Its bound (500 is a record's exact value) and domains are what the runs
+    read. The hidden run's signal is gone after 90 days, the other's is not."""
+    held = office.accounting if entry == "area" else office.own(office.anna)
+    suggested = Suggested(office)
+    await suggested.card(await office.left(held, by=office.anna))
+    await suggested.signal(
+        await suggested.card(await office.left()),
+        value=300,
+        recipient_domains={"domains": ["partner.de"]},
+    )
+    await suggested.make(pattern)
+    for who, sees in {"anna": True, "cleo": entry == "area", "ben": False}.items():
+        assert await suggested.shown(who) == (EVERYWHERE if sees else NOWHERE), who
+
+
+@pytest.mark.usefixtures("_hint_sessions")
+async def test_a_suggestion_to_always_allow_stays(office: Office) -> None:
+    suggested = Suggested(office)
+    await suggested.card(await office.left(office.accounting))
+    await suggested.make("always")
+    assert await suggested.shown("ben") == EVERYWHERE
+
+
+@pytest.mark.usefixtures("_hint_sessions")
+async def test_a_suggestion_whose_run_is_gone_is_nobodys(office: Office) -> None:
+    suggested = Suggested(office)
+    await suggested.card(await office.left())
+    await suggested.card(None)
+    await suggested.make()
+    assert await suggested.shown("anna") == NOWHERE
+
+
+@pytest.mark.usefixtures("_hint_sessions")
+@pytest.mark.parametrize("pattern", ["up_to", "domains"])
+@pytest.mark.parametrize("names_its_run", [True, False])
+async def test_an_older_suggestion_goes_by_the_signals_there_are(
+    office: Office, pattern: str, names_its_run: bool
+) -> None:
+    suggested = Suggested(office)
+    card = await suggested.card(await office.left(office.accounting), names_its_run=names_its_run)
+    values = {"value": 500} if pattern == "up_to" else {}
+    await suggested.signal(card, recipient_domains={"domains": ["partner.de"]}, **values)
+    await suggested.make(pattern, ids=False)
+    assert await suggested.shown("cleo") == EVERYWHERE
+    assert await suggested.shown("ben") == NOWHERE
+
+
+@pytest.mark.parametrize("pattern", ["up_to", "domains"])
+async def test_a_hidden_suggestion_is_decided_like_one_that_is_not_there(
+    office: Office, pattern: str
+) -> None:
+    suggested = Suggested(office)
+    await suggested.card(await office.left(office.accounting))
+    await suggested.make(pattern)
+    for deed in ("accept", "decline"):
+        # Also with what a real one of the kind would refuse first.
+        for body in ({}, {"bound": 5}, {"domains": ["x.de"]}):
+            answers = [
+                await _send(
+                    office,
+                    "POST",
+                    f"/agents/{office.agent.id}/rule-suggestions/{row}/{deed}",
+                    "ben",
+                    "org_admin",
+                    body,
+                )
+                for row in (suggested.id, uuid.uuid4())
+            ]
+            assert answers[0].status_code == answers[1].status_code == 409, answers[0].text
+            assert answers[0].json() == answers[1].json()
+    async with office.world.app_session(office.world.tenant) as db:
+        assert (await db.get_one(m.RuleSuggestion, suggested.id)).state == "open"
+    path = f"/agents/{office.agent.id}/rule-suggestions/{suggested.id}/decline"
+    r = await _send(office, "POST", path, "cleo", "org_admin", None)
+    assert r.status_code == 200, r.text
+
+
+async def test_the_bell_rings_only_for_whoever_may_see_the_suggestion(office: Office) -> None:
+    from oc8.learning.notify import announce_rule_suggestion
+
+    suggested = Suggested(office)
+    await suggested.card(await office.left(office.accounting))
+    await suggested.make()
+    w = office.world
+    async with w.app_session(w.tenant) as db:
+        await announce_rule_suggestion(
+            db,
+            agent=await db.get_one(m.Agent, office.agent.id),
+            suggestion=await db.get_one(m.RuleSuggestion, suggested.id),
+        )
+    async with w.app_session(w.tenant) as db:
+        told = set(
+            await db.scalars(
+                select(m.MemberNotification.member_id).where(
+                    m.MemberNotification.kind == "agent_rule_suggested"
+                )
             )
         )
-    for who, sees in {"anna": True, "cleo": entry == "area", "ben": False}.items():
-        r = await office.get(f"/agents/{office.agent.id}/rule-suggestions", f"{who}@acme.test")
-        assert r.status_code == 200, r.text
-        [shown] = r.json()
-        assert (shown["highestApproved"], shown["lowestRejected"]) == (
-            (8999, 9001) if sees else (None, None)
-        ), who
-        # The suggestion itself stays.
-        assert (shown["bound"], shown["approved"], shown["rejected"]) == (8000, 5, 1)
-        assert "9001" in r.text or not sees
+    assert office.cleo in told and office.ben not in told

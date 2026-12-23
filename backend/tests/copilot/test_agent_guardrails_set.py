@@ -1159,6 +1159,7 @@ async def _suggested_agent(db: Any, tenant: uuid.UUID, *, role: str) -> tuple[An
         _builtin_role,
         _human_behind,
     )
+    from tests.learning.rule_fixtures import decided_card
 
     assistant, task = await _assistant_and_task(db, tenant)
     member = await _human_behind(db, tenant, task)
@@ -1194,6 +1195,7 @@ async def _suggested_agent(db: Any, tenant: uuid.UUID, *, role: str) -> tuple[An
                 "highest_approved": "1940",
                 "lowest_rejected": "2750",
                 "approvers": {str(anna): 3},
+                "approvals": [await decided_card(db, target)],
             },
             marker="m",
         )

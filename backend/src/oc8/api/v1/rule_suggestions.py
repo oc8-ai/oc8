@@ -12,15 +12,18 @@ carries a card's suggestion (`ApprovalDTO.rule_suggestion`) for those
 callers only: someone who may approve a card but not edit its agent sees
 none.
 
+Whoever may not see the content of every run behind an "up to" or "domains"
+suggestion is not told of it: its bound and domains are what those runs read
+(`rule_suggestions.visible_to`). It is not listed, no card carries it, and
+accept and decline answer as for one that does not exist (`not_open`).
+
 Learning switched off (the agent's or the tenant's switch): nothing is
 listed, no card carries one, accept and decline answer 409 `learning_off`.
 The rows are hidden, not superseded.
 
 What a suggestion shows (`RuleSuggestionDTO`, D1): the proposal (pattern,
 bound, compared field, a raise's old bound), the counts, and the highest
-approved / lowest rejected compared value -- no other record data. Those two
-are records' own values, so a viewer who may not see the content of every run
-behind them gets neither (`rule_suggestions.values_hidden`). A
+approved / lowest rejected compared value -- no other record data. A
 "domains" one adds its recipient domains, those the learned rule already
 holds, each new domain's approval count, and whether the tool sends
 irreversibly (`irreversible_send`: the accept then needs
@@ -81,7 +84,7 @@ from oc8.learning.rule_suggestions import (
     announce_live,
     open_suggestions,
     suggestion_key,
-    values_hidden,
+    visible_to,
 )
 from oc8.schemas.dto import DomainCountDTO, RuleSuggestionDTO, SuggestionApproverDTO
 from oc8.schemas.requests import AcceptRuleSuggestionRequest
@@ -259,9 +262,6 @@ async def suggestion_dto(
     evidence = row.evidence if isinstance(row.evidence, Mapping) else {}
     field = proposal.get("field") if isinstance(proposal.get("field"), Mapping) else None
     target = proposal.get("target") if isinstance(proposal.get("target"), Mapping) else None
-    values = [_number(evidence.get(key)) for key in ("highest_approved", "lowest_rejected")]
-    if values != [None, None] and await values_hidden(db, row, member_id=viewer_id):
-        values = [None, None]
     approvers, others = _approvers(
         row,
         people,
@@ -287,8 +287,8 @@ async def suggestion_dto(
         field_label=_field_label(field, connection, key.tool),
         approved=int(evidence.get("approved") or 0),
         rejected=int(evidence.get("rejected") or 0),
-        highest_approved=values[0],
-        lowest_rejected=values[1],
+        highest_approved=_number(evidence.get("highest_approved")),
+        lowest_rejected=_number(evidence.get("lowest_rejected")),
         approvers=approvers,
         others=others,
         domains=_domains(proposal.get("domains")),
@@ -332,15 +332,15 @@ async def suggestion_offers(
             agents[agent_id] = agent
     if not agents:
         return {}
+    reached = {key for _a, key in keyed}
+    found = await db.scalars(
+        select(m.RuleSuggestion).where(
+            m.RuleSuggestion.agent_id.in_(agents), m.RuleSuggestion.state == "open"
+        )
+    )
+    rows_reached = [s for s in found if suggestion_key(s) in reached]
     suggestions = {
-        suggestion_key(s): s
-        for s in (
-            await db.execute(
-                select(m.RuleSuggestion).where(
-                    m.RuleSuggestion.agent_id.in_(agents), m.RuleSuggestion.state == "open"
-                )
-            )
-        ).scalars()
+        suggestion_key(s): s for s in await visible_to(db, rows_reached, member_id=actor.member.id)
     }
     if not suggestions:
         return {}
@@ -408,7 +408,7 @@ async def list_rule_suggestions(
     """The agent's open suggestions, oldest first; `[]` while learning is
     switched off. 404 for an agent the caller cannot edit."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    rows = await open_suggestions(db, agent=agent)
+    rows = await visible_to(db, await open_suggestions(db, agent=agent), member_id=actor.member.id)
     if not rows:
         return []
     names = await _tenant_wide_names(request, db, actor)

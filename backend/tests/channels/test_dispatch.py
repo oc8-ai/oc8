@@ -290,11 +290,12 @@ async def test_a_channel_widened_past_internal_still_carries_it() -> None:
 async def _suggested_office(
     db: Any, tenant: uuid.UUID, *, suggestion: bool = True, domains: bool = False
 ) -> Any:
-    from tests.learning.rule_fixtures import held_card, held_run, office
+    from tests.learning.rule_fixtures import decided_card, held_card, held_run, office
 
     o = await office(db, tenant)
     run = await held_run(db, o)
     card = await held_card(db, o, run)
+    approvals = [await decided_card(db, o.agent)]
     if suggestion and domains:
         db.add(
             m.RuleSuggestion(
@@ -318,6 +319,7 @@ async def _suggested_office(
                     "rejected": 0,
                     "approvers": {},
                     "domains": {"partner.de": 5},
+                    "approvals": approvals,
                 },
                 marker="m",
             )
@@ -333,7 +335,12 @@ async def _suggested_office(
                 pattern="up_to",
                 bound=1900,
                 proposal={"change": "new_rule", "field": {"key": "value_eur"}, "target": None},
-                evidence={"approved": 5, "rejected": 0, "approvers": {}},
+                evidence={
+                    "approved": 5,
+                    "rejected": 0,
+                    "approvers": {},
+                    "approvals": approvals,
+                },
                 marker="m",
             )
         )

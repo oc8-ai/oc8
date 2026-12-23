@@ -78,6 +78,8 @@ class Signal:
     domains: tuple[str, ...] | None = None
     #: The card's recipients could not be read clear.
     unclear: bool = False
+    #: The decided card.
+    approval_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,9 @@ class Evidence:
     approvers: Mapping[str, int]
     #: Pattern 3: each newly proposed domain and the approvals counted for it.
     domains: Mapping[str, int] = field(default_factory=dict)
+    #: The cards of every decision that shaped the proposal: who may see it
+    #: is decided by their runs (`rule_suggestions.visible_to`).
+    approvals: tuple[uuid.UUID, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -159,6 +164,10 @@ def _usable(value: Decimal | None) -> bool:
     return value is not None and value.is_finite() and value > 0
 
 
+def _cards(signals: Sequence[Signal]) -> tuple[uuid.UUID, ...]:
+    return tuple(sorted({s.approval_id for s in signals if s.approval_id is not None}))
+
+
 def _evidence(approved: Sequence[Signal], rejected: Sequence[Signal]) -> Evidence:
     approvers: dict[str, int] = {}
     for s in approved:
@@ -171,6 +180,7 @@ def _evidence(approved: Sequence[Signal], rejected: Sequence[Signal]) -> Evidenc
         highest_approved=max(highs) if highs else None,
         lowest_rejected=min(lows) if lows else None,
         approvers=approvers,
+        approvals=_cards([*approved, *rejected]),
     )
 
 
@@ -264,6 +274,8 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
         return None  # one condition holds at most MAX_DOMAINS: never acceptable
     used = [s for s in approved if set(s.domains or ()).intersection(new)]
     evidence = _evidence(used, [])
+    # A rejection that took a domain out of the rule shows in what is missing.
+    narrowed = [s for s in rejections if ctx.accepted.intersection(s.domains or ())]
     return Proposal(
         "domains",
         None,
@@ -276,6 +288,7 @@ def _pattern3(signals: Sequence[Signal], now: dt.datetime, ctx: DomainContext) -
             lowest_rejected=None,
             approvers=evidence.approvers,
             domains={d: count[d] for d in new},
+            approvals=_cards([*used, *narrowed]),
         ),
         domains=tuple(sorted(union)),
         accepted=tuple(sorted(kept)),

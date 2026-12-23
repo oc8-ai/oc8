@@ -210,6 +210,9 @@ async def test_new_evidence_updates_the_open_suggestion_in_place(
     [row] = await _suggestions(app_session, o)
     assert row.id == first.id and row.state == "open"
     assert row.evidence["approved"] == 4 and row.bound == Decimal("1900")
+    async with app_session(o.tenant) as db:
+        cards = set(await db.scalars(select(m.RuleSignal.approval_id)))
+    assert set(row.evidence["approvals"]) == {str(card) for card in cards} and len(cards) == 4
     assert row.updated_at > first.updated_at
     assert len(await _events(app_session, o, rule_suggestions.AUDIT_CREATED)) == 1
     assert await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED) == []

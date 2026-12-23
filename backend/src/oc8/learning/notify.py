@@ -118,14 +118,20 @@ async def _tell_editors(
     agent: m.Agent,
     label: str,
     member_id: uuid.UUID | None = None,
+    suggestion: m.RuleSuggestion | None = None,
 ) -> None:
     """Tell the agent's editors (`lesson_recipients`) about `kind`, once per
-    window (`_already_told`); `label` names it in the log. In a SAVEPOINT: a
+    window (`_already_told`); `label` names it in the log. Of a `suggestion`
+    only those who may see it (`rule_suggestions.visible_to`). In a SAVEPOINT: a
     failure is logged and never undoes the caller's work."""
 
     async def _hook() -> None:
         told = await _already_told(db, agent=agent, kind=kind)
         members = await lesson_recipients(db, agent=agent, member_id=member_id, exclude=told)
+        if suggestion is not None:
+            from oc8.learning.rule_suggestions import visible_to
+
+            members = [one for one in members if await visible_to(db, [suggestion], member_id=one)]
         await notify(
             db,
             tenant_id=agent.tenant_id,
@@ -211,7 +217,7 @@ async def announce_rule_suggestion(
     db: AsyncSession, *, agent: m.Agent, suggestion: m.RuleSuggestion
 ) -> None:
     """A rule suggestion was made (`learning.rule_suggestions`): tell the
-    agent's editors -- the only people who see or accept one. Neither the
+    agent's editors who may see it -- the only people who can accept it. Neither the
     rule, its bound nor any approved value travels; the link opens the
     access-checked "Tools & Zugriff" tab. The Copilot gets none (nobody edits
     its rules, and it makes no suggestions)."""
@@ -229,4 +235,5 @@ async def announce_rule_suggestion(
         link=f"/agents/{agent.id}?tab=guardrails",
         agent=agent,
         label=f"rule suggestion {suggestion.id}",
+        suggestion=suggestion,
     )

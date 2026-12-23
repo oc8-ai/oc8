@@ -646,8 +646,8 @@ async def _decidable(
 ) -> tuple[m.RuleSuggestion, m.Agent]:
     """The agent row and then the suggestion row, both locked until the
     transaction ends; raises `NotEligible` unless the member may edit the
-    agent, `SuggestionRefused("not_open")` unless the row is the agent's and
-    open.
+    agent, `SuggestionRefused("not_open")` unless the row is the agent's,
+    open and one the member may be told of (`visible_to`).
 
     The agent first, as every writer of the agent's rules locks it (the card
     rule, a publish): a publish holding the agent supersedes suggestion rows
@@ -660,7 +660,7 @@ async def _decidable(
     Its action is read without a lock first: those columns never change."""
     from oc8.approvals.allow_rules import NotEligible
     from oc8.guardrails.card_rule import may_edit_agent
-    from oc8.learning.rule_suggestions import lock_action, suggestion_key
+    from oc8.learning.rule_suggestions import lock_action, suggestion_key, visible_to
 
     mine = (
         m.RuleSuggestion.id == suggestion_id,
@@ -695,6 +695,7 @@ async def _decidable(
         or row.agent_id != locked.id
         or row.tenant_id != locked.tenant_id
         or row.state != "open"
+        or not await visible_to(db, [row], member_id=member_id)
     ):
         raise SuggestionRefused("not_open")
     return row, locked

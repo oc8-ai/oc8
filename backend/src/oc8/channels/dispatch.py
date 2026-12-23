@@ -41,7 +41,12 @@ from oc8.config import get_settings
 from oc8.db.session import tenant_session
 from oc8.guardrails.card_rule import may_edit_agent
 from oc8.learning.rule_signals import card_key
-from oc8.learning.rule_suggestions import open_suggestions, suggestion_key, suggestion_row_words
+from oc8.learning.rule_suggestions import (
+    open_suggestions,
+    suggestion_key,
+    suggestion_row_words,
+    visible_to,
+)
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -203,6 +208,7 @@ class _Hints:
         self._stack = AsyncExitStack()
         self._db: AsyncSession | None = None
         self._agent: m.Agent | None = None
+        self._row: m.RuleSuggestion | None = None
         self._hint: tuple[str, str] | None = None
         self._loaded = False
         self._broken = False
@@ -222,6 +228,7 @@ class _Hints:
             return
         base = get_settings().frontend_base_url.rstrip("/")
         self._agent = agent
+        self._row = row
         self._hint = (
             "💡 Vorschlag aus deinen Freigaben: " + suggestion_row_words(row)["de"],
             f"{base}/agents/{agent.id}?tab=guardrails",
@@ -229,19 +236,22 @@ class _Hints:
 
     async def for_member(self, member_id: uuid.UUID) -> tuple[str, str] | None:
         """The hint and link for one recipient, or None: only someone who may
-        edit the agent is told, and the text carries the suggested bound at
-        most, never approved or rejected values or names."""
+        edit the agent and see what the suggestion is from is told, and the
+        text carries the suggested bound at most, never approved or rejected
+        values or names."""
         if self._broken:
             return None
         try:
             if not self._loaded:
                 await self._load()
-            if self._hint is None or self._agent is None or self._db is None:
+            if self._hint is None or self._agent is None or self._row is None or self._db is None:
                 return None
             member = await self._db.get(m.OrgMember, member_id)
             if member is None or not await may_edit_agent(
                 self._db, member_id=member_id, agent=self._agent, token_role=member.last_token_role
             ):
+                return None
+            if not await visible_to(self._db, [self._row], member_id=member_id):
                 return None
             return self._hint
         except Exception:

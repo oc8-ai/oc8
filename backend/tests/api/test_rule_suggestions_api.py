@@ -850,3 +850,54 @@ async def test_a_non_editor_sees_no_domains_suggestion(
     by_id = {a["id"]: a for a in r.json()}
     assert by_id[str(card.id)]["ruleSuggestion"] is None
     assert (await _row(app_session, o, row.id)).state == "open"
+
+
+async def _approve_reading(
+    app_session: AppSessionFactory, o: Office, jobs: Jobs, *entries: str, **card: Any
+) -> uuid.UUID:
+    """One approved call of a run that had read `entries`."""
+    async with app_session(o.tenant) as db:
+        run = await held_run(db, o, context={"task": "Angebot", "data_areas": list(entries)})
+        row = await held_card(db, o, run, **card)
+        await decide_approval(
+            db, row, decision="approve", tenant_id=o.tenant, actor=await actor(db, o)
+        )
+        card_id = row.id
+    await jobs.run_all()
+    return card_id
+
+
+@pytest.mark.parametrize("kind", ["up_to", "domains"])
+async def test_a_pruned_signal_keeps_the_suggestion_from_whoever_may_not_see_its_run(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    _jobs: Jobs,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """R70, on a suggestion as it is really made, refreshed and accepted."""
+    o = await _office(app_session)
+    card: dict[str, Any] = {}
+    if kind == "domains":
+        await mail_capa(app_session, o, monkeypatch)
+        card = to_domains("partner.de")
+    await _member(app_session, o, "other-admin", seat=(o.dept, "dept_viewer", True))
+    hidden = await _approve_reading(app_session, o, _jobs, f"crm:member:{o.editor}", **card)
+    await _approve(app_session, o, _jobs, 4, **card)
+    row = await _open_one(app_session, o)
+    assert row.pattern == kind
+    async with app_session(o.tenant) as db:
+        signals = list(await db.scalars(select(m.RuleSignal)))
+        assert set(row.evidence["approvals"]) == {str(s.approval_id) for s in signals}
+        [pruned] = [s for s in signals if s.approval_id == hidden]
+        await db.delete(pruned)
+    other = _h(o.tenant, "other-admin", "org_admin")
+    async with _http() as c:
+        assert (await c.get(_url(o), headers=other)).json() == []
+        [seen] = (await c.get(_url(o), headers=_editor(o))).json()
+        assert seen["pattern"] == kind and "approvals" not in str(seen)
+        for deed in ("accept", "decline"):
+            r = await c.post(_url(o, f"/{row.id}/{deed}"), headers=other, json={})
+            assert (r.status_code, r.json()) == (409, {"detail": {"code": "not_open"}}), r.text
+        r = await c.post(_url(o, f"/{row.id}/accept"), headers=_editor(o), json={})
+        assert r.status_code == 200 and r.json()["state"] == "accepted", r.text
