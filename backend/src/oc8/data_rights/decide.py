@@ -45,6 +45,10 @@ DATA_RIGHTS: Final = "data_rights"
 #: The `connection_required` reason of a blocked call: a login the
 #: organisation has does not answer it, only the person's own does.
 OWN_LOGIN_NEEDED: Final = "own_login_needed"
+#: The context key of a run with a call blocked here and no login to connect
+#: for it. Not a `connection_required` without a system: that is cleared by the
+#: system's name, and whoever reads one takes a connection to be missing.
+ACCESS_REFUSED: Final = "access_refused"
 _REFUSAL: Final = "You don't have access to this. Connect your own login to {system}."
 
 
@@ -434,9 +438,9 @@ async def apply_check(
     if decision.effect is Effect.DENY:
         return decision
     try:
-        if check.refusal is not None and check.asker.kind == "person":
+        if check.refusal is not None:
             async with _contained(db):
-                await _offer_connect(db, run, conn, ctx)
+                await _show_refusal(db, run, conn, check.asker, ctx)
         if check.refusal is None and check.reads_data:
             await note_areas(
                 db,
@@ -465,20 +469,28 @@ def no_access_text(conn: m.McpConnection) -> str:
     return _REFUSAL.format(system=integration.label if integration else conn.name)
 
 
-async def _offer_connect(
-    db: AsyncSession, run: m.AgentRun, conn: m.McpConnection, ctx: dict[str, Any] | None
+async def _show_refusal(
+    db: AsyncSession,
+    run: m.AgentRun,
+    conn: m.McpConnection,
+    asker: Asker,
+    ctx: dict[str, Any] | None,
 ) -> None:
-    """Show the person where to connect a login of their own, when the system
-    is one they can connect. A test run asks nobody."""
+    """Show on the run that access is missing: to a person who asked, where to
+    connect a login of their own, when the system is one they can connect. Else
+    only that it is missing, not for what. A test run shows nobody."""
     from oc8.agent.rehearsal import is_rehearsal
     from oc8.connections.access import ConnectionRequired
     from oc8.connections.integrations import integration_for_connection
     from oc8.runtime.run_context import merge_context
 
-    integration = integration_for_connection(conn)
-    if integration is None or is_rehearsal(run):
+    if is_rehearsal(run):
         return
-    patch = {"connection_required": ConnectionRequired(integration, OWN_LOGIN_NEEDED).as_context()}
+    integration = integration_for_connection(conn) if asker.kind == "person" else None
+    patch: dict[str, Any] = {ACCESS_REFUSED: True}
+    if integration is not None:
+        needed = ConnectionRequired(integration, OWN_LOGIN_NEEDED)
+        patch = {"connection_required": needed.as_context()}
     await merge_context(db, run, patch)
     if ctx is not None:
         ctx.update(patch)

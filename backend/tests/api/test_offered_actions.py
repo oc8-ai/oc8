@@ -11,6 +11,8 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from oc8 import models as m
+from oc8.api.v1.chat import _redacted_run
+from oc8.api.v1.run import run_to_dto
 from oc8.data_rights.touched import AREAS_KEY, UNASKED_KEY
 from tests.api.test_oscar_chats_are_private import _http, _member
 from tests.api.test_oscar_chats_belong_to_a_member_id import _as
@@ -42,21 +44,47 @@ async def _session_of(app_session: AppSessionFactory, w: _World, run_id: uuid.UU
         return str((await db.get_one(m.AgentRun, run_id)).context["chat_session_id"])
 
 
-async def _schedule_of(app_session: AppSessionFactory, w: _World, subject: str) -> uuid.UUID:
-    """A run of a schedule `subject` created: it may use their account."""
+_TRIGGER_FIELDS: dict[str, dict[str, Any]] = {
+    "cron": {"cron_expression": "0 9 * * *"},
+    "event": {"event_source": "src", "event_type": "changed"},
+    "webhook": {"webhook_token": "token"},
+}
+
+
+async def _triggered(
+    app_session: AppSessionFactory,
+    w: _World,
+    kind: str,
+    creator: str | None,
+    *,
+    agreed: bool = False,
+    on_behalf: bool = False,
+) -> uuid.UUID:
+    """A run of a `kind` trigger `creator` set up. `agreed`: they let it use
+    their account. `on_behalf`: it names them, as a flow's stage run does."""
+    context = {"task": "t"}
     async with app_session(w.tenant) as db:
+        member_id = (await _member(db, w.tenant, creator)).id if creator is not None else None
         trigger = m.Trigger(
             tenant_id=w.tenant,
             agent_id=w.agent,
-            kind="cron",
-            cron_expression="0 9 * * *",
+            kind=kind,
             task_text="t",
-            created_by_member_id=(await _member(db, w.tenant, subject)).id,
+            created_by_member_id=member_id,
+            acts_for_creator=agreed,
+            **_TRIGGER_FIELDS[kind],
         )
         db.add(trigger)
         await db.flush()
-        trigger_id = str(trigger.id)
-    return await _insert(app_session, w, "cron", {"task": "t", "trigger_id": trigger_id})
+        context["trigger_id"] = str(trigger.id)
+    if on_behalf:
+        context["on_behalf_of"] = str(member_id)
+    return await _insert(app_session, w, kind, context)
+
+
+async def _schedule_of(app_session: AppSessionFactory, w: _World, subject: str) -> uuid.UUID:
+    """A run of a schedule `subject` created: it may use their account."""
+    return await _triggered(app_session, w, "cron", subject)
 
 
 # -- Stopping, apart from writing --------------------------------------------------
@@ -314,6 +342,53 @@ async def test_a_card_says_when_a_comment_ends_the_persons_part(
         assert await said("mona") == {"mona": None, "schedule": None, "nobody": None}
 
 
+@pytest.mark.parametrize(
+    ("kind", "creator", "agreed", "on_behalf", "ends"),
+    [
+        ("event", "mona", False, False, False),
+        ("webhook", "mona", False, False, False),
+        ("cron", None, False, False, False),
+        ("event", "mona", False, True, False),
+        ("event", "mona", True, False, True),
+        ("event", "mona", True, True, True),
+        ("cron", "mona", False, False, True),
+    ],
+    ids=[
+        "event-not-agreed",
+        "webhook-not-agreed",
+        "schedule-without-owner",
+        "flow-stage-not-agreed",
+        "event-agreed",
+        "flow-stage-agreed",
+        "schedule",
+    ],
+)
+async def test_own_words_end_only_an_account_the_trigger_lends_now(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    kind: str,
+    creator: str | None,
+    agreed: bool,
+    on_behalf: bool,
+    ends: bool,
+) -> None:
+    """The question and both cards of one run say the same."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _triggered(app_session, w, kind, creator, agreed=agreed, on_behalf=on_behalf)
+        await _park(app_session, w, run_id)
+        cards = {
+            action: str(await _card(app_session, w, run_id, action))
+            for action in ("tool_send", "decision")
+        }
+        rows = {r["id"]: r["commentEndsAccount"] for r in await _get(c, w, "approvals", "boss")}
+        said = {action: rows[card] for action, card in cards.items()}
+        assert (await _ends(c, w, run_id, "boss"), said) == (
+            ends,
+            dict.fromkeys(cards, "any" if ends else None),
+        )
+
+
 # -- Whose login a refusal asks for ---------------------------------------------------
 
 
@@ -345,3 +420,31 @@ async def test_only_the_person_who_asked_is_told_to_connect_their_login(
                     assert read["connectionRequired"]["reason"] == "own_login_needed"
                     assert read["loginIsYours"] is yours, (path, state)
         assert (await _get(c, w, f"runs/{own}", "boss"))["loginIsYours"] is False
+
+
+async def test_a_refusal_without_a_login_to_connect_is_told_to_who_may_read_the_run(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        session = await _session_of(app_session, w, own)
+        paths = [
+            (path, run_id)
+            for run_id in (own, theirs)
+            for path in (f"runs/{run_id}", f"chat/sessions/{session}/runs/{run_id}")
+        ]
+        for path, _run_id in paths:
+            assert (await _get(c, w, path, "mona"))["accessRefused"] is False
+        async with app_session(w.tenant) as db:
+            for run_id in (own, theirs):
+                run = await db.get_one(m.AgentRun, run_id)
+                run.context = {**run.context, "access_refused": True}
+        for path, run_id in paths:
+            read = await _get(c, w, path, "mona")
+            assert (read["accessRefused"], read["loginIsYours"]) == (True, run_id == own), path
+        async with app_session(w.tenant) as db:
+            run = await db.get_one(m.AgentRun, own)
+            # Whoever reads somebody else's chat, or may not see the content.
+            assert _redacted_run(run_to_dto(run)).access_refused is False
+            assert run_to_dto(run, hidden=True).access_refused is False

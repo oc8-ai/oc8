@@ -136,8 +136,13 @@ async def end_persons_part(
 async def words_end_account(db: AsyncSession, run: m.AgentRun, author: uuid.UUID | None) -> bool:
     """Whether `author`'s own words would take a person's account away from
     `run` (`end_persons_part`): for the line that says so before they write.
-    Not when it has none any more, whatever took it."""
-    return not is_withheld(_context(run)) and bool(await end_persons_part(db, run, author))
+    Only one it may use now, not one somebody could still lend it: their words
+    end that chance too, but nothing the reader could notice."""
+    from oc8.connections.access import lent_account  # it reaches back here
+
+    if await lent_account(db, run) is None:
+        return False
+    return bool(await end_persons_part(db, run, author))
 
 
 async def _possible_persons(db: AsyncSession, run: m.AgentRun) -> set[uuid.UUID | None]:

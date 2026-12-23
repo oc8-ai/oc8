@@ -34,6 +34,7 @@ from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.connections.usable import agent_connections
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.decide import ACCESS_REFUSED
 from oc8.data_rights.results import hidden_runs, may_see_content, readable_runs
 from oc8.departments.repo import is_private_to
 from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
@@ -241,6 +242,7 @@ def run_to_dto(
         if isinstance(ctx.get("connection_required"), dict)
         else None,
         tool_denied=ctx.get("tool_denied") if isinstance(ctx.get("tool_denied"), dict) else None,
+        access_refused=ctx.get(ACCESS_REFUSED) is True,
         tool_notices=[n for n in ctx.get("tool_notices") or [] if isinstance(n, dict)]
         if isinstance(ctx.get("tool_notices"), list)
         else [],

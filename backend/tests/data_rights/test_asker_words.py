@@ -952,3 +952,30 @@ async def test_a_flows_card_says_when_rejecting_it_ends_the_starters_part(
     run = await _decide_card(app_session, run, "rejected", boss, WORDS)
     run = await _to_the_card(app_session, run)
     assert await said(boss) is None  # it has ended already
+
+
+@pytest.mark.parametrize("agreed", [False, True])
+async def test_a_triggered_flows_card_says_so_only_when_its_creator_lends_the_account(
+    app_session: AppSessionFactory, agreed: bool
+) -> None:
+    """`started_by` is the trigger's creator, who started nothing."""
+    agent, run = await _started_flow(app_session)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    assert run.started_by is not None
+    raw = await _trigger(app_session, agent, run.started_by, "event")
+    async with app_session(agent.tenant_id) as db:
+        (await db.get_one(m.Trigger, uuid.UUID(raw))).acts_for_creator = agreed
+        row = await db.get_one(m.FlowRun, run.id)
+        row.started_by_trigger_id = uuid.UUID(raw)
+        row.context = {
+            **row.context,
+            TRIGGER_ID_KEY: raw,
+            FLOW_ASKER_KEY: asker_stamp(AUTOMATIC)["asker"],
+        }
+    run = await _to_the_card(app_session, run)
+    async with app_session(agent.tenant_id) as db:
+        card = await db.get_one(
+            m.ApprovalRequest, uuid.UUID(stage_state(run, "finance")["approval_id"])
+        )
+        assert await comment_ends_account(db, card, boss) == ("reject" if agreed else None)
+        assert await comment_ends_account(db, card, run.started_by) is None

@@ -29,7 +29,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.collab.flow_context import (
+    FLOW_SOURCE,
     FLOW_WITHHELD_KEY,
+    TRIGGER_ID_KEY,
     render,
     repeat_overlay,
     set_stage,
@@ -44,6 +46,7 @@ from oc8.collab.flow_engine import (
     words_withhold_account,
 )
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
+from oc8.connections.access import lent_account
 
 logger = logging.getLogger(__name__)
 
@@ -142,12 +145,22 @@ def _stage_of(approval: m.ApprovalRequest) -> tuple[uuid.UUID, str] | None:
     return flow_run_id, stage_id
 
 
+def _stage_run(run: m.FlowRun) -> m.AgentRun:
+    """A run like the ones `run`'s agent stages start -- never stored -- for the
+    account it may use (`flow_agent_stage._run_context`)."""
+    context = {"on_behalf_of": str(run.started_by)}
+    if trigger_id := (run.context or {}).get(TRIGGER_ID_KEY):
+        context["trigger_id"] = str(trigger_id)
+    return m.AgentRun(tenant_id=run.tenant_id, source=FLOW_SOURCE, context=context)
+
+
 async def rejection_ends_account(
     db: AsyncSession, approval: m.ApprovalRequest, member_id: uuid.UUID | None
 ) -> bool:
     """Whether `member_id` rejecting this card takes the account of the member
     who started the flow away from it: a rejection has a reason, and one that
-    sends the run back carries it into the next round (`flow_engine._go_back`)."""
+    sends the run back carries it into the next round (`flow_engine._go_back`).
+    A trigger's flow has its creator's account only when they agreed."""
     ref = _stage_of(approval)
     if ref is None:
         return False
@@ -156,6 +169,8 @@ async def rejection_ends_account(
     if run is None or run.status != "running" or run.started_by is None:
         return False
     if (run.context or {}).get(FLOW_WITHHELD_KEY) or not words_withhold_account(run, member_id):
+        return False
+    if await lent_account(db, _stage_run(run)) is None:
         return False
     version = await db.get(m.FlowVersion, run.flow_version_id)
     try:

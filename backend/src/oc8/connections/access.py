@@ -742,6 +742,16 @@ async def _trigger_owner_ok(db: AsyncSession, run: m.AgentRun, owner: uuid.UUID)
     return True
 
 
+async def lent_account(db: AsyncSession, run: m.AgentRun) -> uuid.UUID | None:
+    """The member whose own account `run` may use as things are now, or None:
+    whom it acts for, and with a trigger behind it only on that trigger's terms
+    (a flow's stage run names the trigger's creator, agreed or not)."""
+    member_id = (await resolve_acting_person(db, run)).member_id
+    if member_id is None or not await _trigger_owner_ok(db, run, member_id):
+        return None
+    return member_id
+
+
 async def unconfirmed_reason(
     db: AsyncSession,
     row: m.AgentToolAccess,

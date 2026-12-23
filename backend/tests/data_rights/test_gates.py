@@ -162,6 +162,7 @@ async def test_a_colleagues_words_in_her_run_end_the_use_of_her_login(
     result = await gate.call("search_records", {**READ_INVOICES, "limit": 7})
     assert len(gate.bridge.calls) == (1 if words else 2)
     assert (REFUSAL in result.text) is words
+    assert result.context.get("access_refused", False) is words
 
 
 async def _held_for_anna(gate: Gate) -> uuid.UUID:
@@ -505,13 +506,16 @@ async def test_a_server_added_by_hand_is_blocked_too(gate: Gate) -> None:
     result = await gate.call("search_records", {"q": "x"})
     assert gate.bridge.calls == []
     assert "Connect your own login to billing." in result.text
+    # Nothing to connect there; the run still says that access is missing.
     assert not result.context.get("connection_required")
+    assert result.context["access_refused"] is True
 
 
 async def test_a_blocked_person_is_offered_to_connect(gate: Gate) -> None:
     await gate.office()
     result = await gate.call("search_records", READ_INVOICES)
     assert result.context["connection_required"]["integration"] == "odoo_mcp"
+    assert "access_refused" not in result.context
 
 
 async def test_an_outsider_is_offered_nothing(gate: Gate) -> None:
@@ -521,6 +525,18 @@ async def test_an_outsider_is_offered_nothing(gate: Gate) -> None:
     assert gate.bridge.calls == []
     assert REFUSAL in result.text
     assert not result.context.get("connection_required")
+    assert result.context["access_refused"] is True
+
+
+async def test_a_refusal_with_nothing_to_connect_leaves_a_later_prompt_its_place(
+    gate: Gate,
+) -> None:
+    await gate.office()
+    async with gate.world.app_session(gate.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, gate.run_id)
+        run.context = {**run.context, "access_refused": True}
+    asked = await gate.call("search_records", READ_INVOICES)
+    assert asked.context["connection_required"]["integration"] == "odoo_mcp"
 
 
 async def test_the_policy_refuses_first(gate: Gate) -> None:
@@ -530,6 +546,7 @@ async def test_the_policy_refuses_first(gate: Gate) -> None:
     assert gate.bridge.calls == []
     assert REFUSAL not in result.text
     assert not result.context.get("connection_required")
+    assert "access_refused" not in result.context
 
 
 async def test_without_any_login_the_call_says_so_as_before(gate: Gate) -> None:

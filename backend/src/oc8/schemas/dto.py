@@ -1873,6 +1873,9 @@ class RunDTO(CamelModel):
     #: departmentId, agentId}` (oc8.connections.tool_denied). The chat and the
     #: run history say which tool and where an admin allows it.
     tool_denied: dict[str, Any] | None = None
+    #: Data rights blocked a tool call, and there is no login to connect for it
+    #: (`oc8.data_rights.decide.ACCESS_REFUSED`). Never says for what.
+    access_refused: bool = False
     #: A stop asked of the run while it is still going (`Wird gestoppt …`):
     #: when (the run_cancellation row), and whether it was forced. None once
     #: the run has ended, and for a run nobody stopped.

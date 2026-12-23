@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.access import lent_account
 from oc8.connections.acting import (
     NO_ACTING_PERSON,
     ActingPerson,
@@ -122,12 +123,13 @@ def _somebody_elses(acting: ActingPerson, author: uuid.UUID | None) -> bool:
 async def instruction_withholds_person(
     db: AsyncSession, approval: m.ApprovalRequest, author: uuid.UUID | None
 ) -> bool:
-    """Whether the follow-up of `approval` would act for nobody because `author`
-    wrote an instruction (`_carried_from_asking_run`): told before they do."""
+    """Whether the follow-up of `approval` would lose the account the asking run
+    may use because `author` wrote an instruction (`_carried_from_asking_run`):
+    told before they do."""
     asking = await _asking_run(db, approval)
     if asking is None:
         return False
-    return _somebody_elses(await resolve_acting_person(db, asking), author)
+    return _somebody_elses(ActingPerson(await lent_account(db, asking)), author)
 
 
 async def _carried_from_asking_run(
