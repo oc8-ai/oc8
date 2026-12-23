@@ -40,6 +40,7 @@ from oc8.boards.lifecycle import (
 from oc8.boards.query import BoardQuery, QueryInvalid, QueryResult, run_query
 from oc8.boards.repo import may_delete_board, visible_board, visible_boards
 from oc8.boards.sharing import ShareNotFound, ShareTargetInvalid, share_board, unshare_board
+from oc8.data_rights.results import board_rows_seen_by
 from oc8.schemas.dto import (
     BoardShareDTO,
     BoardSummaryDTO,
@@ -63,7 +64,8 @@ async def _summaries(
 ) -> list[BoardSummaryDTO]:
     if not boards:
         return []
-    ids = [b.id for b in boards]
+    mine = m.DataBoardBatch.board_id.in_([b.id for b in boards])
+    seen = await board_rows_seen_by(db, mine, member_id=actor.member.id)
     stats = {
         row.board_id: (int(row.n), row.last)
         for row in (
@@ -73,7 +75,7 @@ async def _summaries(
                     func.sum(m.DataBoardBatch.row_count).label("n"),
                     func.max(m.DataBoardBatch.recorded_at).label("last"),
                 )
-                .where(m.DataBoardBatch.board_id.in_(ids))
+                .where(mine, seen)
                 .group_by(m.DataBoardBatch.board_id)
             )
         ).all()
@@ -190,7 +192,7 @@ async def query_board(
 ) -> QueryResult:
     board, _authority = await _admitted(request, db, actor, board_id)
     try:
-        return await run_query(db, board=board, query=body)
+        return await run_query(db, board=board, query=body, member_id=actor.member.id)
     except QueryInvalid as exc:
         raise HTTPException(422, f"board_query:{exc.code}") from exc
 
@@ -223,10 +225,10 @@ async def delete_board(
     if locked is None:
         raise not_found
     board = locked
-    if await count_board_records(db, board.id) != records:
+    if await count_board_records(db, board.id, member_id=actor.member.id) != records:
         raise HTTPException(409, "board_records_changed")
     department_id = board.department_id
-    deleted = await remove_board(db, board, now=dt.datetime.now(tz=dt.UTC))
+    await remove_board(db, board, now=dt.datetime.now(tz=dt.UTC))
     await append_event(
         db,
         tenant_id=actor.principal.tenant_id,
@@ -236,7 +238,8 @@ async def delete_board(
         action="board.deleted",
         resource={
             "board_id": str(board_id),
-            "record_count": deleted,
+            # As the person was shown it: the log tells of no hidden rows.
+            "record_count": records,
             "department_id": str(department_id),
             "by": actor.principal.subject,
         },

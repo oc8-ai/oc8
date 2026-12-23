@@ -4127,6 +4127,7 @@ async def _board_write(
     """Append one batch to a board the acting agent produces. Messages name keys
     and limits, never submitted values."""
     from oc8.boards.records import MAX_BATCH_ROWS, BoardWriteRefused, write_batch
+    from oc8.data_rights.touched import runs_mark
 
     if decision.effect is not Effect.ALLOW:
         return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
@@ -4165,6 +4166,8 @@ async def _board_write(
     # writes nothing.
     from oc8.db.session import tenant_session
 
+    # Read here: this leg may not have committed yet what it noted.
+    read = await runs_mark(db, [run_id])
     try:
         async with tenant_session(tenant_id) as short:
             # First: every lock this transaction takes waits a bounded time.
@@ -4179,6 +4182,7 @@ async def _board_write(
                 rows=batch_rows,
                 note=note or None,
                 run_id=run_id,
+                data_rights=read.kept(),
             )
             # After the writer: lock order is board row, cap lock, then the audit
             # chain (taken at this transaction's commit).

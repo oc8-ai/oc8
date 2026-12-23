@@ -90,6 +90,9 @@ class DataBoardBatch(Base, PkMixin, TenantMixin):
     )
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     note: Mapped[str | None] = mapped_column(Text)
+    #: What its run had read when it wrote the rows (`data_rights.touched`,
+    #: migration 0186); None for a run that had read nothing, and for older rows.
+    data_rights: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
     __table_args__ = (
         Index(

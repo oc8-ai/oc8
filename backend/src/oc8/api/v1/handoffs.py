@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, or_, select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.auth.principal import Principal
+from oc8.auth.totp_gate import member_id_for_principal
+from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import HANDOFF, MANAGE, VIEW, perm
 from oc8.collab.flow_engine import FLOW_ACTOR, on_handoff_completed, on_handoff_rejected
 from oc8.collab.handoff import (
@@ -21,9 +25,11 @@ from oc8.collab.handoff import (
     create_handoff,
     create_handoff_type,
     creator_id,
+    is_open,
     reject_handoff,
 )
 from oc8.collab.intake import route_to_team_lead
+from oc8.data_rights.results import flow_start_hidden, stages_hidden, tasks_hidden
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -65,6 +71,8 @@ class HandoffDTO(CamelModel):
     status: str
     gate: str
     payload: dict[str, Any] = {}
+    #: `payload` is left out: it is from data the reader may not see.
+    content_hidden: bool = False
     created_by: str = ""
     #: Who raised it, readable: the agent's or person's name, "Flow" for a
     #: flow step; empty when the creator is unknown (or since deleted).
@@ -88,7 +96,34 @@ async def _creator_name(db: DbSession, created_by: uuid.UUID) -> str:
     return ""
 
 
-async def _to_dto(db: DbSession, h: m.Handoff) -> HandoffDTO:
+async def _hidden_from(
+    db: DbSession, principal: Principal, handoffs: Sequence[m.Handoff], *, decides: bool
+) -> frozenset[uuid.UUID]:
+    """Those of `handoffs` whose payload the caller may not see: what the run or
+    the flow it comes from read is not theirs to see. `decides`: they may decide
+    and take handoffs, and see what an open one asks for."""
+    of = [h for h in handoffs if not (decides and is_open(h))]
+    tasks = {h.source_task_id for h in of if h.source_task_id is not None}
+    flows = {h.flow_run_id for h in of if h.flow_run_id is not None}
+    if not tasks and not flows:
+        return frozenset()
+    member_id = await member_id_for_principal(db, principal)
+    hidden: set[uuid.UUID] = set()
+    if tasks:
+        hidden |= await tasks_hidden(db, m.Task.id.in_(tasks), member_id=member_id)
+    if flows:
+        runs = list(await db.scalars(select(m.FlowRun).where(m.FlowRun.id.in_(flows))))
+        hidden |= set(await stages_hidden(db, runs, member_id=member_id))
+        hidden |= {run.id for run in runs if await flow_start_hidden(db, run, member_id=member_id)}
+    return frozenset(h.id for h in of if {h.source_task_id, h.flow_run_id} & hidden)
+
+
+async def _decided_dto(db: DbSession, principal: Principal, h: m.Handoff) -> HandoffDTO:
+    """`h` for whoever just made or decided it (`handoff:manage`)."""
+    return await _to_dto(db, h, hidden=await _hidden_from(db, principal, [h], decides=True))
+
+
+async def _to_dto(db: DbSession, h: m.Handoff, *, hidden: frozenset[uuid.UUID]) -> HandoffDTO:
     ht = await db.get(m.HandoffType, h.handoff_type_id)
     src = await db.get(m.Department, h.source_department_id)
     tgt = await db.get(m.Department, h.target_department_id)
@@ -102,7 +137,8 @@ async def _to_dto(db: DbSession, h: m.Handoff) -> HandoffDTO:
         target_dept=tgt.name if tgt is not None else "",
         status=h.status,
         gate=h.gate,
-        payload=h.payload or {},
+        payload={} if h.id in hidden else h.payload or {},
+        content_hidden=h.id in hidden,
         created_by=str(h.created_by),
         created_by_name=await _creator_name(db, h.created_by),
         created_at=h.created_at.isoformat() if h.created_at else "",
@@ -240,7 +276,7 @@ async def create(body: HandoffRequest, db: DbSession, principal: CurrentPrincipa
         )
     except PayloadInvalid as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return await _to_dto(db, handoff)
+    return await _decided_dto(db, principal, handoff)
 
 
 @router.get(
@@ -248,9 +284,14 @@ async def create(body: HandoffRequest, db: DbSession, principal: CurrentPrincipa
     response_model=list[HandoffDTO],
     dependencies=[Depends(require_permission(perm(HANDOFF, VIEW)))],
 )
-async def list_handoffs(db: DbSession, principal: CurrentPrincipal) -> list[HandoffDTO]:
+async def list_handoffs(
+    request: Request, db: DbSession, principal: CurrentPrincipal
+) -> list[HandoffDTO]:
     rows = (await db.execute(select(m.Handoff))).scalars().all()
-    return [await _to_dto(db, h) for h in rows]
+    authority = await authority_for_principal(request, db, principal)
+    decides = perm(HANDOFF, MANAGE) in authority.tenant_wide
+    hidden = await _hidden_from(db, principal, rows, decides=decides)
+    return [await _to_dto(db, h, hidden=hidden) for h in rows]
 
 
 async def _load(db: DbSession, handoff_id: uuid.UUID) -> m.Handoff:
@@ -279,7 +320,7 @@ async def accept(
     # Skipped when the caller named a task itself: they know where it belongs.
     if body.target_task_id is None:
         await route_to_team_lead(db, h, tenant_id=principal.tenant_id)
-    return await _to_dto(db, h)
+    return await _decided_dto(db, principal, h)
 
 
 @router.post(
@@ -296,7 +337,7 @@ async def reject(handoff_id: uuid.UUID, db: DbSession, principal: CurrentPrincip
     # A flow stage whose handoff is rejected settles as `rejected`, so the
     # run follows `<stage>.rejected` or ends instead of hanging.
     await on_handoff_rejected(db, h)
-    return await _to_dto(db, h)
+    return await _decided_dto(db, principal, h)
 
 
 @router.post(
@@ -312,4 +353,4 @@ async def complete(handoff_id: uuid.UUID, db: DbSession, principal: CurrentPrinc
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     # If this handoff belongs to a flow run, completing it advances the flow.
     await on_handoff_completed(db, h)
-    return await _to_dto(db, h)
+    return await _decided_dto(db, principal, h)

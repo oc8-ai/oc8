@@ -18,7 +18,9 @@ The rows are hidden, not superseded.
 
 What a suggestion shows (`RuleSuggestionDTO`, D1): the proposal (pattern,
 bound, compared field, a raise's old bound), the counts, and the highest
-approved / lowest rejected compared value -- no other record data. A
+approved / lowest rejected compared value -- no other record data. Those two
+are records' own values, so a viewer who may not see the content of every run
+behind them gets neither (`rule_suggestions.values_hidden`). A
 "domains" one adds its recipient domains, those the learned rule already
 holds, each new domain's approval count, and whether the tool sends
 irreversibly (`irreversible_send`: the accept then needs
@@ -75,7 +77,12 @@ from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
 from oc8.learning.calls import learning_switched_on
 from oc8.learning.rule_signals import card_key
-from oc8.learning.rule_suggestions import announce_live, open_suggestions, suggestion_key
+from oc8.learning.rule_suggestions import (
+    announce_live,
+    open_suggestions,
+    suggestion_key,
+    values_hidden,
+)
 from oc8.schemas.dto import DomainCountDTO, RuleSuggestionDTO, SuggestionApproverDTO
 from oc8.schemas.requests import AcceptRuleSuggestionRequest
 
@@ -252,6 +259,9 @@ async def suggestion_dto(
     evidence = row.evidence if isinstance(row.evidence, Mapping) else {}
     field = proposal.get("field") if isinstance(proposal.get("field"), Mapping) else None
     target = proposal.get("target") if isinstance(proposal.get("target"), Mapping) else None
+    values = [_number(evidence.get(key)) for key in ("highest_approved", "lowest_rejected")]
+    if values != [None, None] and await values_hidden(db, row, member_id=viewer_id):
+        values = [None, None]
     approvers, others = _approvers(
         row,
         people,
@@ -277,8 +287,8 @@ async def suggestion_dto(
         field_label=_field_label(field, connection, key.tool),
         approved=int(evidence.get("approved") or 0),
         rejected=int(evidence.get("rejected") or 0),
-        highest_approved=_number(evidence.get("highest_approved")),
-        lowest_rejected=_number(evidence.get("lowest_rejected")),
+        highest_approved=values[0],
+        lowest_rejected=values[1],
         approvers=approvers,
         others=others,
         domains=_domains(proposal.get("domains")),

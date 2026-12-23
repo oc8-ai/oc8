@@ -1430,6 +1430,7 @@ _JSON_COLUMNS: dict[str, dict[str, str]] = {
     "credential": dict.fromkeys(("field_values", "secret_refs", "consolidated_from"), _SETTING),
     "dashboard_preset": {"widgets": _SETTING},
     "data_board": {"spec": _SETTING},
+    "data_board_batch": {"data_rights": _WITH_ROW},
     "data_board_record": {"values": _WITH_ROW},
     "data_board_spec_version": {"spec": _SETTING},
     "data_source": {"config": f"{_SETTING}; a chat's own source goes whole", "cursor": _FIGURE},

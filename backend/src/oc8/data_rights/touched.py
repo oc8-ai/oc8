@@ -198,6 +198,10 @@ class Mark:
             self.agents | other.agents,
         )
 
+    def kept(self) -> dict[str, Any] | None:
+        """What the rows of a run's write carry."""
+        return stored_mark({AREAS_KEY: sorted(self.entries), UNASKED_KEY: self.unasked})
+
     def stored(self) -> dict[str, Any]:
         """What a flow run keeps of it (`FLOW_AREAS_KEY`)."""
         return {
@@ -244,9 +248,9 @@ async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
 async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     """Take over the mark of whatever `run` was told: the runs it goes on from,
     the answers in its chat or messenger conversation, what is pinned to its
-    turn, the stages of its flow before it, the runs behind the handoff it works
-    on. Called when a run is made, as its task already quotes them, and when a
-    leg starts."""
+    turn, the stages of its flow before it, the runs or the flow behind the
+    handoff it works on. Called when a run is made, as its task already quotes
+    them, and when a leg starts."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY
     from oc8.connections.causal import causal_ancestors
 
@@ -254,19 +258,20 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     told_by: set[uuid.UUID | None] = {
         ancestor.id async for ancestor in causal_ancestors(db, run, through_decisions=True)
     }
+    flows = {uuid_or_none(ctx.get(FLOW_ROOT_KEY))}
     if run.task_id is not None and run.source == "handoff":
+        handed = m.Handoff.tenant_id == run.tenant_id, m.Handoff.target_task_id == run.task_id
         told_by |= set(
             await db.scalars(
                 select(m.AgentRun.id)
                 .join(m.Handoff, m.Handoff.source_task_id == m.AgentRun.task_id)
-                .where(
-                    m.Handoff.tenant_id == run.tenant_id, m.Handoff.target_task_id == run.task_id
-                )
+                .where(*handed)
             )
         )
+        flows |= set(await db.scalars(select(m.Handoff.flow_run_id).where(*handed)))
     told_by |= await _runs_told_in_conversation(db, run)
     told = await runs_mark(db, told_by - {run.id})
-    if (flow_run_id := uuid_or_none(ctx.get(FLOW_ROOT_KEY))) is not None:
+    for flow_run_id in flows - {None}:
         flow_run = await db.get(m.FlowRun, flow_run_id)
         if flow_run is not None and flow_run.tenant_id == run.tenant_id:
             told |= await flow_mark(db, flow_run)

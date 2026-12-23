@@ -228,6 +228,23 @@ async def readable_runs(
     return or_(*ways)
 
 
+async def board_rows_seen_by(
+    db: AsyncSession, *among: ColumnElement[bool], member_id: uuid.UUID | None
+) -> ColumnElement[bool]:
+    """The condition on `m.DataBoardBatch` for the rows of those `among` admits
+    that the member may see: like the content of the run that wrote them, for
+    what it had read by then."""
+    stored = m.DataBoardBatch.data_rights.expression
+    entries = await distinct_entries(db, stored, *among)
+    if not entries:
+        return true()
+    seen = await seen_entries(db, member_id=member_id, entries=entries)
+    readable = await readable_runs(db, *among, member_id=member_id, stored=stored)
+    of_run = select(m.AgentRun.id).where(m.AgentRun.id == m.DataBoardBatch.run_id, readable)
+    # A run may be gone and its rows still there.
+    return or_(holds_only(stored, seen), of_run.exists())
+
+
 async def notes_seen_by(
     db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, member_id: uuid.UUID
 ) -> ColumnElement[bool]:

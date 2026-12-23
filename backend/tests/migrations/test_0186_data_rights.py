@@ -90,7 +90,8 @@ def test_0186_reviews_existing_agents_and_marks_custom_capas(pg_url: str) -> Non
                 "WHERE column_name IN ('data_rights_review_until', 'carries_messages') "
                 "OR (table_name = 'tool_invocation' AND column_name = 'account_id') "
                 "OR (table_name = 'activity_event' AND column_name = 'run_id') "
-                "OR (table_name = 'file_attachment' AND column_name = 'data_rights')"
+                "OR (table_name IN ('file_attachment', 'data_board_batch') "
+                "AND column_name = 'data_rights')"
             ).fetchall()
             assert columns == []
             assert _one(conn, _KEEPERS) == 0

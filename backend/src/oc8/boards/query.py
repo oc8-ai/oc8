@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
+import uuid
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import oc8.models as m
 from oc8.boards.spec import NUMERIC_TYPES, BoardSpecInvalid, DatasetSpec, parse_board_spec
+from oc8.data_rights.results import board_rows_seen_by
 from oc8.schemas.base import CamelModel
 
 MAX_PERIOD_DAYS = 7320
@@ -167,8 +169,11 @@ def _check(ds: DatasetSpec, query: BoardQuery) -> None:
             raise QueryInvalid("sort_not_requested", query.sort.field)
 
 
-def _chosen(board: m.DataBoard, query: BoardQuery, period: Period) -> Any:
-    """The effective batches: one per `as_of` in the period."""
+def _chosen(
+    board: m.DataBoard, query: BoardQuery, period: Period, seen: ColumnElement[bool]
+) -> Any:
+    """The effective batches: one per `as_of` in the period, of those `seen`
+    admits, so that a hidden one never blanks the visible one it replaces."""
     b = m.DataBoardBatch
     first = query.reported == "first"
     return (
@@ -179,6 +184,7 @@ def _chosen(board: m.DataBoard, query: BoardQuery, period: Period) -> Any:
             b.dataset == query.dataset,
             b.as_of >= _midnight(period.from_),
             b.as_of < _midnight(period.to),
+            seen,
         )
         .order_by(
             b.as_of,
@@ -209,11 +215,12 @@ async def _aggregate(
     ds: DatasetSpec,
     query: BoardQuery,
     period: Period,
+    seen: ColumnElement[bool],
     *,
     bucketed: bool,
 ) -> list[tuple[str | None, str | None, dict[str, float | None]]]:
     r = m.DataBoardRecord
-    chosen = _chosen(board, query, period)
+    chosen = _chosen(board, query, period, seen)
     bucket_expr: ColumnElement[Any] | None = None
     if bucketed:
         if query.bucket == "grain":
@@ -311,9 +318,10 @@ async def _run_aggregate(
     ds: DatasetSpec,
     query: BoardQuery,
     period: Period,
+    seen: ColumnElement[bool],
 ) -> tuple[list[SeriesPoint], list[TotalRow]]:
-    series_rows = await _aggregate(db, board, ds, query, period, bucketed=True)
-    total_rows = await _aggregate(db, board, ds, query, period, bucketed=False)
+    series_rows = await _aggregate(db, board, ds, query, period, seen, bucketed=True)
+    total_rows = await _aggregate(db, board, ds, query, period, seen, bucketed=False)
     series = [
         SeriesPoint(as_of=bucket or "", group=grp, values=values)
         for bucket, grp, values in series_rows
@@ -326,9 +334,10 @@ async def _rows(
     board: m.DataBoard,
     ds: DatasetSpec,
     query: BoardQuery,
+    seen: ColumnElement[bool],
 ) -> tuple[list[dict[str, object]], int]:
     r = m.DataBoardRecord
-    chosen = _chosen(board, query, query.period)
+    chosen = _chosen(board, query, query.period, seen)
     base = select(r.as_of, r.values).join(chosen, r.batch_id == chosen.c.id)
     for pred in _filters(query):
         base = base.where(pred)
@@ -356,8 +365,10 @@ async def _rows(
     return out, int(total or 0)
 
 
-async def _note(db: AsyncSession, board: m.DataBoard, query: BoardQuery) -> NoteOut | None:
-    chosen = _chosen(board, query, query.period)
+async def _note(
+    db: AsyncSession, board: m.DataBoard, query: BoardQuery, seen: ColumnElement[bool]
+) -> NoteOut | None:
+    chosen = _chosen(board, query, query.period, seen)
     row = (
         await db.execute(
             select(chosen.c.note, chosen.c.as_of, chosen.c.recorded_at)
@@ -371,7 +382,15 @@ async def _note(db: AsyncSession, board: m.DataBoard, query: BoardQuery) -> Note
     return NoteOut(text=row[0], as_of=row[1], recorded_at=row[2])
 
 
-async def run_query(db: AsyncSession, *, board: m.DataBoard, query: BoardQuery) -> QueryResult:
+async def run_query(
+    db: AsyncSession,
+    *,
+    board: m.DataBoard,
+    query: BoardQuery,
+    member_id: uuid.UUID | None = None,
+) -> QueryResult:
+    """The answer for `member_id`, from the rows they may see
+    (`data_rights.results.board_rows_seen_by`); None: those anybody may."""
     try:
         spec = parse_board_spec(board.spec)
     except BoardSpecInvalid:
@@ -381,15 +400,16 @@ async def run_query(db: AsyncSession, *, board: m.DataBoard, query: BoardQuery) 
         raise QueryInvalid("unknown_dataset", query.dataset)
     _check(ds, query)
 
-    result = QueryResult(note=await _note(db, board, query))
+    seen = await board_rows_seen_by(db, m.DataBoardBatch.board_id == board.id, member_id=member_id)
+    result = QueryResult(note=await _note(db, board, query, seen))
     if query.mode == "rows":
-        result.rows, result.total_rows = await _rows(db, board, ds, query)
+        result.rows, result.total_rows = await _rows(db, board, ds, query, seen)
         return result
 
-    result.series, result.totals = await _run_aggregate(db, board, ds, query, query.period)
+    result.series, result.totals = await _run_aggregate(db, board, ds, query, query.period, seen)
     if query.compare != "none":
         prior = compare_period(query.period, query.compare)
-        series, totals = await _run_aggregate(db, board, ds, query, prior)
+        series, totals = await _run_aggregate(db, board, ds, query, prior, seen)
         result.compare = CompareResult(
             period=prior,
             series=series,

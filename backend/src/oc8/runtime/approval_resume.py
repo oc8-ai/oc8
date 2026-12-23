@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8.approvals.repo import department_after_person
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.asker import end_persons_part, record_text_author
+from oc8.ids import uuid_or_none
 from oc8.models.identity import OrgMember
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
@@ -218,6 +219,38 @@ async def run_of_decided_approval(db: AsyncSession, approval_id: uuid.UUID) -> A
     if approval is None or approval.status == "pending":
         return None
     return await run_of_approval(db, approval)
+
+
+async def runs_of_decided_approvals(
+    db: AsyncSession, approval_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """`run_of_decided_approval` for many cards: by card, the id of its run.
+    One whose run nobody can tell is left out. No person reads the cards here."""
+    cards = list(
+        await db.scalars(
+            select(ApprovalRequest).where(
+                ApprovalRequest.id.in_(approval_ids), ApprovalRequest.status != "pending"
+            )
+        )
+    )
+    named = {c.id: run_id for c in cards if (run_id := uuid_or_none(_run_named(c))) is not None}
+    rows = await db.execute(
+        select(AgentRun.id, AgentRun.task_id).where(AgentRun.id.in_(named.values()))
+    )
+    task_of = {run_id: task_id for run_id, task_id in rows}
+    found: dict[uuid.UUID, uuid.UUID] = {}
+    for card in cards:
+        run_id = named.get(card.id)
+        if run_id is not None:
+            if card.task_id is not None and task_of.get(run_id) == card.task_id:
+                found[card.id] = run_id
+        elif (run := await run_of_approval(db, card)) is not None:
+            found[card.id] = run.id
+    return found
+
+
+def _run_named(approval: ApprovalRequest) -> object:
+    return (approval.payload or {}).get("run_id")
 
 
 async def resolve_tool_approval(

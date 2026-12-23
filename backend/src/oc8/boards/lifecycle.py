@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import delete, func, select, update
 
 from oc8 import models as m
+from oc8.data_rights.results import board_rows_seen_by
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,14 +72,19 @@ async def lock_live_board(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def count_board_records(db: AsyncSession, board_id: uuid.UUID) -> int:
-    """How many records the board holds right now (what a delete confirms)."""
+async def count_board_records(
+    db: AsyncSession, board_id: uuid.UUID, *, member_id: uuid.UUID
+) -> int:
+    """How many records of the board the member sees right now (what a delete
+    confirms)."""
+    seen = await board_rows_seen_by(db, m.DataBoardBatch.board_id == board_id, member_id=member_id)
     return int(
         (
             await db.execute(
                 select(func.count())
                 .select_from(m.DataBoardRecord)
-                .where(m.DataBoardRecord.board_id == board_id)
+                .join(m.DataBoardBatch, m.DataBoardBatch.id == m.DataBoardRecord.batch_id)
+                .where(m.DataBoardRecord.board_id == board_id, seen)
             )
         ).scalar_one()
     )

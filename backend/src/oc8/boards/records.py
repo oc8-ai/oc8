@@ -10,6 +10,7 @@ import datetime as dt
 import math
 import uuid
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -80,8 +81,10 @@ async def write_batch(
     rows: Sequence[Mapping[str, object]],
     note: str | None,
     run_id: uuid.UUID | None,
+    data_rights: dict[str, Any] | None = None,
     now: dt.datetime | None = None,
 ) -> m.DataBoardBatch:
+    """`data_rights`: what the writing run has read (`data_rights.touched`)."""
     # populate_existing: see a spec just changed or a board just removed.
     board = (
         await db.execute(
@@ -158,6 +161,7 @@ async def write_batch(
         recorded_at=recorded_at,
         row_count=len(clean),
         note=note,
+        data_rights=data_rights,
     )
     db.add(batch)
     await db.flush()

@@ -241,6 +241,27 @@ async def _signals(
     return out
 
 
+async def values_hidden(db: AsyncSession, row: m.RuleSuggestion, *, member_id: uuid.UUID) -> bool:
+    """Whether a compared value behind the suggestion comes from a run whose
+    content the member may not see, or from none that can still be told."""
+    from oc8.data_rights.results import hidden_among
+    from oc8.runtime.approval_resume import runs_of_decided_approvals
+
+    cards = set(
+        await db.scalars(
+            select(m.RuleSignal.approval_id).where(
+                *_key_filter(m.RuleSignal, suggestion_key(row)),
+                m.RuleSignal.marker == row.marker,
+                m.RuleSignal.value.is_not(None),
+            )
+        )
+    )
+    runs = await runs_of_decided_approvals(db, cards)
+    if not cards or cards - runs.keys():
+        return True
+    return bool(await hidden_among(db, runs.values(), member_id=member_id))
+
+
 def _recipients_of_row(stored: Any) -> tuple[tuple[str, ...] | None, bool]:
     """A signal's `recipient_domains` column as `(domains, unclear)`, read
     as the card's term is (`rule_signals.recipients_of`): a malformed value
