@@ -1151,6 +1151,86 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.85.0:** an Odoo login can reach Odoo directly, without the
+  add-on "MCP Server". **No migration**, no new environment variables.
+  - **Nothing changes until somebody switches a login.** Every login that
+    exists stays on the add-on, also when it is renamed or gets a new password.
+    A **new** login starts with "Directly" and a set of areas; both can be
+    changed before it is saved. Over the API, a login created without `access`
+    uses the add-on.
+  - **Do this first:** update the app, then the capas tree (a plain `git pull`
+    with Docker Compose does both), then click **Update** on Odoo under Capas
+    (1.14.0), in every organisation. A connection that still starts
+    `mcp-server-odoo`, because nobody clicked **Update** since 0.83.0 or
+    because its launch was set by hand, does not know the switch: it goes on
+    through the add-on **and the areas have no effect there**. The query under
+    *Upgrading to 0.84.0* lists these connections. Move them before you switch
+    a login.
+  - **How to switch:** open the Odoo login under Connections, set **Access to
+    Odoo** to **Directly**, choose the **Areas** and check the connection. The
+    password is not asked for again. It holds from the next call on. To switch
+    back, choose **Through the add-on 'MCP Server'**; the chosen areas are kept
+    for the next time.
+  - **The areas** say what agents may do on the direct way: nothing, read,
+    change or delete, for each area. "Other" takes the technical name of any
+    further model. Without an area nothing is open. Settings, rights and keys
+    of Odoo are never open. The rights of the Odoo user apply as well.
+    - People set the areas of **their own** login themselves. An administrator
+      sets those of the organisation's logins. What the department and the
+      agent may do still limits both.
+    - The areas do **not** limit the knowledge source (Odoo Documents and
+      Knowledge): it reads what the Odoo user may read.
+    - **A computed field can still show something from a closed area**, a
+      credit warning on an order for example. Odoo does not say where such a
+      field takes its value from, so oc8 cannot tell. Where that must not
+      happen, limit the rights of the Odoo user itself.
+  - **API keys:** on the direct way, a key made for another user than the one in
+    the login is refused, by the connection check and by the agents' calls.
+  - **Private addresses:** the direct way reaches an Odoo in your own network
+    only if `OC8_OUTBOUND_ALLOWED_PRIVATE` (Helm: `oc8.outboundAllowedPrivate`)
+    lists it, see *Reaching systems on your own network*. The add-on way needs
+    no entry for the agents' calls, as before. Add the entry before you switch.
+  - **Every tool server that oc8 starts itself now sees
+    `OC8_OUTBOUND_ALLOWED_PRIVATE`**, third-party ones included. It holds no
+    secrets, but it does hold the networks and host names you listed.
+  - **Proxies:** the direct way does not use a proxy, not even one set in the
+    environment of the Odoo connection. Where a proxy is the only way out to
+    Odoo, stay on the add-on.
+  - **Before Odoo 19** the direct way needs `/jsonrpc`. A firewall in front of
+    Odoo must let it through. From 19 on it uses `/json/2`, and `/jsonrpc` for a
+    password.
+  - **Remove the add-on from Odoo only when no login uses it any more.** This
+    lists the logins that still do, in every organisation; run it as the
+    database's superuser:
+
+    ```sql
+    SELECT tenant_id, id, name, owner_member_id FROM credential
+    WHERE credential_type = 'odoo_login'
+      AND coalesce(field_values->>'access', '') <> 'direct';
+    ```
+
+    A connection with login values of its own, from before logins were shared,
+    also uses the add-on and is not in the list. Set Odoo up again under Capas
+    with a login to change that.
+  - Over the API, a choice field of any login now takes only one of its listed
+    options, spelled exactly like that; anything else answers 422
+    `credential_select_option`.
+  - `email` 1.5.4 changes comments only. You need not update it.
+  - **Rolling back to 0.84.0** needs no database step. Roll back the app **and**
+    the capas tree: 0.84.0 cannot read the Odoo capa of 0.85.0.
+    - A login that works directly goes through the add-on again, and the areas
+      have no effect. If the add-on is gone from Odoo, these logins stop
+      working, so install it again first. Check its settings, too: they alone
+      say then which models are open. The switch and the areas stay stored and
+      hold again after the next upgrade.
+    - 0.84.0 cannot read what 0.85.0 stored about a capa that was installed or
+      updated under it. In an organisation that clicked **Update** on Odoo,
+      agents go on using Odoo, but Odoo is missing where systems are connected,
+      and its setup cannot be saved. Other capas installed or updated under
+      0.85.0 have the same limits, and their triggers (new mail, for example)
+      do not start until you upgrade again.
+
+  The Helm chart goes to 0.34.0 (values unchanged), `appVersion` 0.85.0.
 - **Upgrading to 0.84.0:** oc8's own Odoo bridge. **No migration.** The
   `odoo_mcp` capa (1.13.0) starts the bridge it ships itself,
   `python -m mcp_bridge`, instead of the package `mcp-server-odoo`. In Odoo
