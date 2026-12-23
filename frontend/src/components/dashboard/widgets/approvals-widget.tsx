@@ -1003,8 +1003,22 @@ export function ApprovalPane({
                 "e.g. discount too high for this customer",
                 "z. B. Rabatt für diesen Kunden zu hoch",
               )}
+              aria-describedby={approval.commentEndsAccount ? "dashboard-approval-note" : undefined}
               className="w-full resize-none rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
             />
+            {approval.commentEndsAccount && (
+              <p id="dashboard-approval-note" className="mt-1 text-xs text-muted-foreground">
+                {approval.commentEndsAccount === "any"
+                  ? t(
+                      "If you write something here, the work goes on without the account of the person it is for.",
+                      "Schreibst du hier etwas, geht es ohne das Konto der Person weiter, für die gearbeitet wird.",
+                    )
+                  : t(
+                      "If you reject, the work goes on without the account of the person it is for.",
+                      "Lehnst du ab, geht es ohne das Konto der Person weiter, für die gearbeitet wird.",
+                    )}
+              </p>
+            )}
           </section>
         )}
       </div>
@@ -1163,6 +1177,22 @@ function ClarificationPane({
     return out;
   }
 
+  // Own words in somebody else's run take their account away from it (the
+  // server's `wordsEndAccount`); an offered option does not, so the line comes
+  // with a field to write in.
+  const ownWordsNoteId = "dashboard-clarification-note";
+  const writes =
+    questions.length === 0 ||
+    questions.some((q) => q.kind === "text" || (picked[q.id] ?? []).includes(other));
+  const ownWordsNote = clarification.wordsEndAccount && writes && (
+    <p id={ownWordsNoteId} className="mt-1 text-xs text-muted-foreground">
+      {t(
+        "If you answer in your own words, the run goes on without the account of the person it works for.",
+        "Antwortest du in eigenen Worten, läuft der Lauf ohne das Konto der Person weiter, für die er arbeitet.",
+      )}
+    </p>
+  );
+
   const chosen = Object.keys(collect()).length;
   const canSend = questions.length > 0 ? chosen === questions.length : text.trim().length > 0;
 
@@ -1247,6 +1277,7 @@ function ClarificationPane({
                   {(q.kind === "text" || chosenKeys.includes(other)) && (
                     <input
                       aria-label={q.prompt}
+                      aria-describedby={ownWordsNote ? ownWordsNoteId : undefined}
                       maxLength={2000}
                       value={free[q.id] ?? ""}
                       onChange={(e) => setFree((p) => ({ ...p, [q.id]: e.target.value }))}
@@ -1257,6 +1288,7 @@ function ClarificationPane({
                 </div>
               );
             })}
+            {ownWordsNote}
           </section>
         )}
 
@@ -1272,10 +1304,12 @@ function ClarificationPane({
               id="dashboard-clarification-answer"
               value={text}
               onChange={(e) => setText(e.target.value)}
+              aria-describedby={ownWordsNote ? ownWordsNoteId : undefined}
               rows={4}
               placeholder={t("Answer in your own words", "Antworte in eigenen Worten")}
               className="w-full resize-none rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
             />
+            {ownWordsNote}
           </section>
         )}
       </div>

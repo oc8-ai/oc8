@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ArrowLeft, Download, Loader2, Pause, Play, RotateCcw, Square } from "lucide-react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -434,12 +435,20 @@ export function AgentBatchDetail({
                         </td>
                       ))}
                       {hiddenInputs > 0 && <td />}
-                      {batch.resultColumns.map((rc) => (
-                        <td key={`out-${rc.name}`} className="max-w-[14rem] truncate px-2 py-1">
-                          {r.result ? String(r.result[rc.name] ?? "") : ""}
+                      {r.contentHidden ? (
+                        <td colSpan={batch.resultColumns.length + 1} className="px-2 py-1">
+                          <ContentWithheld className="text-xs" />
                         </td>
-                      ))}
-                      <td className="px-2 py-1 text-destructive">{r.error}</td>
+                      ) : (
+                        <>
+                          {batch.resultColumns.map((rc) => (
+                            <td key={`out-${rc.name}`} className="max-w-[14rem] truncate px-2 py-1">
+                              {r.result ? String(r.result[rc.name] ?? "") : ""}
+                            </td>
+                          ))}
+                          <td className="px-2 py-1 text-destructive">{r.error}</td>
+                        </>
+                      )}
                       <td className="px-2 py-1">
                         <RunLink agentId={agentId} row={r} mine={mine} t={t} />
                       </td>

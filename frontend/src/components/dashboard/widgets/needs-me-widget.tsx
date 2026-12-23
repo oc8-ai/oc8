@@ -237,6 +237,7 @@ function RowTimeline({ runId }: { runId: string }) {
         phase: run.phase,
         toolCalls: run.toolCalls,
         stepTimings: run.stepTimings,
+        contentHidden: run.contentHidden,
       }}
       defaultOpen
     />

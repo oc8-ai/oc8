@@ -35,10 +35,11 @@ import { LanguageProvider } from "@/lib/i18n";
 function renderNotice(
   value: Parameters<typeof ConnectionRequiredNotice>[0]["value"],
   agentId?: string,
+  yours?: boolean,
 ) {
   return render(
     <LanguageProvider>
-      <ConnectionRequiredNotice value={value} agentId={agentId} />
+      <ConnectionRequiredNotice value={value} agentId={agentId} yours={yours} />
     </LanguageProvider>,
   );
 }
@@ -123,6 +124,43 @@ describe("ConnectionRequiredNotice", () => {
       "href",
       "/connections?connect=odoo_mcp",
     );
+  });
+
+  const REFUSED = {
+    integration: "odoo_mcp",
+    provider: null,
+    label: "Odoo",
+    reason: "own_login_needed",
+  } as const;
+
+  it("tells a person refused for their rights to connect their own login", () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    renderNotice(REFUSED, "a1", true);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Dafür fehlt dir der Zugriff. Verbinde deinen eigenen Login für Odoo.",
+    );
+    expect(screen.getByRole("link", { name: "Jetzt verbinden →" })).toHaveAttribute(
+      "href",
+      "/connections?connect=odoo_mcp",
+    );
+  });
+
+  it("says it in English as the server words it", () => {
+    renderNotice(REFUSED, "a1", true);
+    expect(
+      screen.getByText("You don't have access to this. Connect your own login to Odoo."),
+    ).toBeInTheDocument();
+  });
+
+  it("does not ask somebody else to connect a login that changes nothing", () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    renderNotice(REFUSED, "a1", false);
+    expect(
+      screen.getByText(
+        "Der Person, für die dieser Lauf arbeitet, fehlt dafür der Zugriff. Sie kann ihren eigenen Login für Odoo verbinden.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
   });
 
   it("offers to set up an access that is missing", () => {

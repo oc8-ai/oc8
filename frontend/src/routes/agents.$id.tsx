@@ -166,6 +166,7 @@ import {
 } from "@/components/polled-event-trigger";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { AgentReleasesPanel } from "@/components/data-rights/agent-releases-panel";
 import { WebhookMessagesSwitch } from "@/components/webhook-messages-switch";
 import { cronWords } from "@/components/conversation/cron-words";
@@ -3185,7 +3186,8 @@ export function LiveLog({
   const agentActivity = activity.data ?? [];
   const mayHaveMore = agentActivity.length >= feedLimit;
   const live = !!runId && !!run.data && !isTerminalRunState(run.data.state);
-  const cancelRun = useCancelRun(runId ?? "");
+  const stopVia = run.data?.stopVia ?? null;
+  const cancelRun = useCancelRun(runId ?? "", stopVia);
   // Cancel is cooperative (§7.2): a successful call doesn't flip `run.state`
   // itself, it only records intent -- the run stops at its next step
   // boundary and `state` eventually reads "interrupted" on its own. So the
@@ -3238,7 +3240,7 @@ export function LiveLog({
           <div className="flex items-center gap-2">
             {live && stopping.stopping && (
               <StoppingNotice
-                forceable={stopping.forceable}
+                forceable={stopping.forceable && !!stopVia}
                 forcing={cancelRun.isPending}
                 onForce={() =>
                   cancelRun.mutate(
@@ -3253,7 +3255,7 @@ export function LiveLog({
                 }
               />
             )}
-            {live && !stopping.stopping && (
+            {live && !!stopVia && !stopping.stopping && (
               <button
                 type="button"
                 onClick={() =>
@@ -3335,9 +3337,23 @@ function RunTranscript({ run, pending }: { run: RunDTO | undefined; pending: boo
         )}
       </div>
       <RunStartPhase phase={run.phase} state={run.state} />
-      {run.state === "waiting_for_input" && <WaitingForInputCallout run={run} />}
+      {run.contentHidden ? <ContentWithheld /> : <RunTranscriptContent run={run} />}
+    </div>
+  );
+}
+
+function RunTranscriptContent({ run }: { run: RunDTO }) {
+  const t = useT();
+  return (
+    <>
+      {run.state === "waiting_for_input" &&
+        (run.mayAnswer ? <WaitingForInputCallout run={run} /> : <OthersQuestion run={run} />)}
       {run.state === "failed" && <RunFailureReason reason={run.failureReason ?? run.output} />}
-      <ConnectionRequiredNotice value={run.connectionRequired} agentId={run.agentId} />
+      <ConnectionRequiredNotice
+        value={run.connectionRequired}
+        agentId={run.agentId}
+        yours={run.loginIsYours}
+      />
       <ToolNotices value={run.toolNotices} />
       <ToolDeniedNotice value={run.toolDenied} />
       <RunModelSteps
@@ -3367,7 +3383,7 @@ function RunTranscript({ run, pending }: { run: RunDTO | undefined; pending: boo
           run.toolCalls.map((call, i) => <ToolCallRow key={i} call={call} />)
         )}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -3514,6 +3530,23 @@ function WaitingForInputCallout({ run }: { run: RunDTO }) {
             : t("Send answer", "Antwort senden")}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** The question of a run whose answer the server would not take from this
+ *  reader here (`mayAnswer`). My work lists what they may answer. */
+function OthersQuestion({ run }: { run: RunDTO }) {
+  const t = useT();
+  return (
+    <div className="space-y-1 rounded-md border border-[color:var(--status-warning)]/40 bg-[color:var(--status-warning)]/10 p-3 text-sm">
+      {run.question && <p className="text-foreground/90">{run.question}</p>}
+      <p className="text-xs text-muted-foreground">
+        {t(
+          "You can't answer this question here. The questions you may answer are in My work.",
+          "Du kannst diese Frage hier nicht beantworten. Fragen, die du beantworten darfst, stehen in „Meine Arbeit“.",
+        )}
+      </p>
     </div>
   );
 }
@@ -3926,6 +3959,7 @@ function RunHistoryRow({
         {excerpt && (
           <span className="min-w-0 flex-1 basis-48 truncate text-muted-foreground">{excerpt}</span>
         )}
+        {run.contentHidden && <ContentWithheld className="min-w-0 flex-1 basis-48 text-xs" />}
       </button>
       {open && (
         <div className="border-t border-border bg-background/30 p-3">

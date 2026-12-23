@@ -553,7 +553,7 @@ in the flow panel of the editor (in the spec, `trigger.from_department_id`).
   flow to another department needs the right in both.
 - **Hidden stages:** a run shows each agent stage's result only to people who
   may see that agent's work. Everyone else sees the stage itself, but its
-  result reads **Result not visible**. The same holds for the failure detail in
+  result reads **This content isn't shared with you.** The same holds for the failure detail in
   the "flow finished" notice.
 - **Integration tokens:** a plugin or other non-member token gets 403 on the
   flow routes.

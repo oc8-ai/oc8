@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { ToolPhaseLine } from "@/components/conversation/tool-phase-line";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { RunModelSteps, RunPreparation } from "@/components/run-reasoning";
 import { modelSteps, runPreparation } from "@/lib/run-model-steps";
 import {
@@ -44,6 +45,8 @@ export interface TimelineRun {
   toolCalls: Array<Record<string, unknown>>;
   stepTimings?: Array<Record<string, unknown>>;
   liveReasoning?: LiveReasoning;
+  /** Its steps are left out for this reader: how many and how long stays. */
+  contentHidden?: boolean;
 }
 
 function StateGlyph({ state }: { state: StepState }) {
@@ -343,6 +346,18 @@ export function RunStepTimeline({
           `${steps.stepCount} steps${steps.totalDurationMs !== null ? ` · ${formatMs(steps.totalDurationMs)}` : ""}`,
           `${steps.stepCount} Schritte${steps.totalDurationMs !== null ? ` · ${formatMs(steps.totalDurationMs)}` : ""}`,
         );
+
+  if (run.contentHidden) {
+    return (
+      <div className={cn("px-3 py-1.5 text-xs", className)} data-testid="run-step-timeline">
+        <div className="flex items-center gap-2">
+          {steps.live && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
+          <span className="min-w-0 flex-1 truncate">{summary}</span>
+        </div>
+        <ContentWithheld className="text-xs" />
+      </div>
+    );
+  }
 
   return (
     <div className={cn("text-xs", className)} data-testid="run-step-timeline">

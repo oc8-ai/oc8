@@ -239,7 +239,7 @@ export function LiveTimeline({
         <RunInputs runId={run.id} runState={run.state} enabled={run.id === running?.id} />
         {/* A new Copilot chat with the run pinned. Only for a run the reader
             can reach: a colleague's (`redacted`) run is labels only here. */}
-        {TERMINAL.has(run.state) && !run.redacted && (
+        {TERMINAL.has(run.state) && !run.redacted && !run.contentHidden && (
           <DiscussWithCopilot
             kind="run"
             id={run.id}
@@ -299,10 +299,10 @@ export function LiveTimeline({
   // (to every reader: the server keeps the request), and offers whoever may
   // stop it to force the stop if the run is still going after a while.
   const stop =
-    running && (steering?.mayWrite || stopping.stopping) ? (
+    running && (steering?.mayStop || stopping.stopping) ? (
       stopping.stopping ? (
         <StoppingNotice
-          forceable={stopping.forceable && !!steering?.mayWrite}
+          forceable={stopping.forceable && !!steering?.mayStop}
           forcing={stopRun.isPending}
           onForce={() => {
             setInputError(null);

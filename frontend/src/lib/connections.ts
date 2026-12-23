@@ -111,6 +111,7 @@ export interface ConnectionRequiredInfo {
     | "trigger_without_person"
     | "binding_needs_confirmation"
     | "personal_account_withheld"
+    | "own_login_needed"
     | "not_configured"
     | "ambiguous"
     | "incomplete";

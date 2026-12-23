@@ -4562,10 +4562,19 @@ msgstr ""
 msgid "If this archive was taken on a different oc8 instance, restoring it also replaces every member and role this company has with the source instance's — including your own membership. Because those rows carry sign-in identities from the source instance's own login provider, this can remove your own access to this company."
 msgstr ""
 
+msgid "If you answer in your own words, the run goes on without the account of the person it works for."
+msgstr ""
+
 msgid "If you change the server's address or settings here, these releases are lost:"
 msgstr ""
 
 msgid "If you change this switch, the webhook is yours afterwards."
+msgstr ""
+
+msgid "If you reject, the work goes on without the account of the person it is for."
+msgstr ""
+
+msgid "If you write something here, the work goes on without the account of the person it is for."
 msgstr ""
 
 msgid "Image"
@@ -6065,6 +6074,9 @@ msgstr ""
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
+msgid "Nobody else can answer it either. Stop it to write on here."
+msgstr ""
+
 msgid "Nobody has signed in to this company yet — use quick access below."
 msgstr ""
 
@@ -7232,6 +7244,9 @@ msgstr ""
 msgid "Question"
 msgstr ""
 
+msgid "Question to somebody else"
+msgstr ""
+
 msgid "Questions"
 msgstr ""
 
@@ -7692,9 +7707,6 @@ msgid "Result"
 msgstr ""
 
 msgid "Result fields"
-msgstr ""
-
-msgid "Result not visible"
 msgstr ""
 
 msgid "Results"
@@ -8798,6 +8810,9 @@ msgstr ""
 msgid "Stop the answer"
 msgstr ""
 
+msgid "Stop the question"
+msgstr ""
+
 msgid "Stop this run"
 msgstr ""
 
@@ -9581,6 +9596,9 @@ msgstr ""
 msgid "The provider needs you to sign in again. Please try once more."
 msgstr ""
 
+msgid "The question was not stopped. Try again."
+msgstr ""
+
 msgid "The read/modify choice names endpoints that are not there:"
 msgstr ""
 
@@ -9999,6 +10017,9 @@ msgid "This connection's base URL contains a login. Delete this connection and c
 msgstr ""
 
 msgid "This connector can't be allowed from here."
+msgstr ""
+
+msgid "This content isn't shared with you."
 msgstr ""
 
 msgid "This could not be confirmed: {reason}"
@@ -11279,6 +11300,9 @@ msgstr ""
 msgid "Who watches the thinking of"
 msgstr ""
 
+msgid "Whoever answers questions for this agent's department can, in My work. Or you stop it and write on here."
+msgstr ""
+
 msgid "Whoever asks {agent} gets from this system only what their own login shows."
 msgstr ""
 
@@ -11478,6 +11502,12 @@ msgid "You can read this question, but not answer it — your seat in this depar
 msgstr ""
 
 msgid "You can rearrange, resize, or remove any tile afterwards."
+msgstr ""
+
+msgid "You can't answer this question here. The questions you may answer are in My work."
+msgstr ""
+
+msgid "You can't answer this question: somebody else wrote the message it is about."
 msgstr ""
 
 msgid "You can't pin that"

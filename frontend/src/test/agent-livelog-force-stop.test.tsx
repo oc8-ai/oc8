@@ -36,6 +36,7 @@ function route(url: string) {
       updatedAt: new Date().toISOString(),
       stopRequestedAt,
       forceRequested: false,
+      stopVia: "cancel",
     });
   }
   return Promise.resolve([]);

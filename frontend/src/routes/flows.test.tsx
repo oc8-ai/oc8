@@ -817,7 +817,7 @@ describe("FlowRunStages: for-each and attempts", () => {
     ]);
     for (const id of ["price", "rate"]) {
       const row = screen.getByTestId(`run-stage-${id}`);
-      expect(within(row).getByText("Result not visible")).toBeTruthy();
+      expect(within(row).getByText("This content isn't shared with you.")).toBeTruthy();
       expect(within(row).getByText("Completed")).toBeTruthy();
       expect(within(row).queryByRole("button", { name: /Download/ })).toBeNull();
       expect(within(row).queryByRole("link")).toBeNull();

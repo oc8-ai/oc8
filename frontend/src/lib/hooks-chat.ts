@@ -275,6 +275,9 @@ export interface RunActivityDTO {
   toolNotices?: ToolNoticeInfo[];
   // See RunDTO.toolDenied (lib/hooks.ts).
   toolDenied?: ToolDeniedInfo | null;
+  // See RunDTO.contentHidden and RunDTO.loginIsYours (lib/hooks.ts).
+  contentHidden?: boolean;
+  loginIsYours?: boolean;
   steps: number;
   toolCalls: Record<string, unknown>[];
   // Same list GET /runs/{id} returns (both routes share run_to_dto) --

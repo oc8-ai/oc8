@@ -95,7 +95,9 @@ function RunFocus({
             {t("This run could not be loaded.", "Dieser Lauf konnte nicht geladen werden.")}
           </p>
         )}
-        {run?.state === "failed" && <RunFailureReason reason={run.failureReason ?? run.output} />}
+        {run?.state === "failed" && !run.contentHidden && (
+          <RunFailureReason reason={run.failureReason ?? run.output} />
+        )}
         {run?.output && run.state !== "failed" && <ChatMarkdown text={run.output} />}
         {run && <RunStepTimeline run={run} defaultOpen />}
       </section>

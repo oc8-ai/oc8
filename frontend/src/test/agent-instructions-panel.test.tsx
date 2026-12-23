@@ -342,6 +342,100 @@ describe("AgentInstructionsPanel", () => {
       );
     });
 
+    it("says so when the draft is not shared with the reader, and inserts nothing", async () => {
+      assistantMock.mockReturnValue({ data: { agentId: "assistant-1" } });
+      sessionsMock.mockReturnValue({
+        data: [
+          {
+            id: "s1",
+            agentId: "assistant-1",
+            title: "",
+            createdAt: "2026-08-27T00:00:00Z",
+            lastMessageAt: null,
+          },
+        ],
+      });
+      sendMessageMock.mockImplementation(
+        (body: { message: string }, opts?: { onSuccess?: (m: unknown) => void }) => {
+          opts?.onSuccess?.({
+            id: "u1",
+            sessionId: "s1",
+            role: "user",
+            content: body.message,
+            runId: "run-draft",
+            renderedComponents: [],
+            createdAt: "2026-08-27T00:00:01Z",
+          });
+        },
+      );
+      let liveMessages: unknown[] = [];
+      messagesMock.mockImplementation(() => ({ data: liveMessages }));
+
+      const { rerender, qc } = renderWithClient(
+        <AgentInstructionsPanel
+          agentId="agent-1"
+          agentName="Nora"
+          mission="Old mission"
+          mayManage={true}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /draft with oscar/i }));
+      fireEvent.change(screen.getByPlaceholderText(/handles first-level it support/i), {
+        target: { value: "Answer billing questions" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^generate$/i }));
+
+      // No session had to be created (one already existed) -- send goes
+      // straight out, no createSession round trip.
+      expect(createSessionMock).not.toHaveBeenCalled();
+      expect(sendMessageMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining("Answer billing questions"),
+        }),
+        expect.anything(),
+      );
+
+      // The transcript now "polls in" the user turn plus the assistant's
+      // reply -- re-rendering with the same client is what a real poll tick
+      // would also do (a fresh useChatMessages return value on the next
+      // render), since the hook itself is mocked out here.
+      liveMessages = [
+        {
+          id: "u1",
+          sessionId: "s1",
+          role: "user",
+          content: "generate...",
+          runId: null,
+          renderedComponents: [],
+          createdAt: "2026-08-27T00:00:01Z",
+        },
+        {
+          id: "a1",
+          sessionId: "s1",
+          role: "assistant",
+          content: "",
+          contentHidden: true,
+          runId: "run-draft",
+          renderedComponents: [],
+          createdAt: "2026-08-27T00:00:02Z",
+        },
+      ];
+      rerender(
+        <QueryClientProvider client={qc}>
+          <AgentInstructionsPanel
+            agentId="agent-1"
+            agentName="Nora"
+            mission="Old mission"
+            mayManage={true}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByText("This content isn't shared with you.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /insert into editor/i })).toBeNull();
+    });
+
     it("shows the assistant's reply as a draft preview and inserts it into the editor", () => {
       assistantMock.mockReturnValue({ data: { agentId: "assistant-1" } });
       sessionsMock.mockReturnValue({

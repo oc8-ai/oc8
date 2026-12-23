@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { mostRecentSession } from "@/lib/chat-sessions";
 import { Panel } from "@/components/app-shell";
 import { ApplyBadge } from "@/components/apply-badge";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { describeSchedule } from "@/lib/describe-cron";
 import { useConfirm } from "@/hooks/use-confirm";
 import { api, MAX_ATTACHMENT_BYTES } from "@/lib/api";
@@ -139,6 +140,7 @@ function DraftWithCopilot({
   const sendMessage = useSendChatMessage(sessionId ?? "");
 
   const [proposedDraft, setProposedDraft] = useState<string | null>(null);
+  const [draftWithheld, setDraftWithheld] = useState(false);
   const [pendingMessage, setPendingMessage] = useState<string | null>(null);
   // The run id `POST /chat/sessions/{id}/messages` returns for THIS specific
   // send (api/v1/chat.py's post_message -- a same-response-only signal, not
@@ -208,8 +210,9 @@ function DraftWithCopilot({
     if (!awaitingRunId || !messages) return;
     const reply = messages.find((m) => m.role === "assistant" && m.runId === awaitingRunId);
     if (!reply) return;
-    setProposedDraft(reply.content);
     setAwaitingRunId(null);
+    if (reply.contentHidden) setDraftWithheld(true);
+    else setProposedDraft(reply.content);
   }, [messages, awaitingRunId]);
 
   // `awaitingRunId` alone has a gap: it's only set inside sendAndTrack's
@@ -225,6 +228,7 @@ function DraftWithCopilot({
       ? `Schreibe eine vollständige, klare Instruction (dauerhafter System-Prompt) für den Agenten "${agentName}". Grobe Beschreibung, was er tun soll: ${desc}\n\nGib NUR den fertigen Instruction-Text zurück -- ohne Einleitung, ohne Erklärung, ohne Anführungszeichen drumherum.`
       : `Write a complete, clear instruction (standing system prompt) for the agent "${agentName}". Rough description of what it should do: ${desc}\n\nReturn ONLY the finished instruction text -- no preamble, no explanation, no surrounding quotes.`;
     setProposedDraft(null);
+    setDraftWithheld(false);
     if (sessionId) {
       sendAndTrack(message);
     } else if (assistantAgentId) {
@@ -273,6 +277,7 @@ function DraftWithCopilot({
           {t("Close", "Schließen")}
         </button>
       </div>
+      {draftWithheld && <ContentWithheld className="mt-3" />}
       {proposedDraft && (
         <div className="mt-3 rounded-md border border-border bg-background/60 p-3">
           <div className="max-h-48 overflow-auto whitespace-pre-wrap font-mono text-xs text-foreground/80">

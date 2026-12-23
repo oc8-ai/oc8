@@ -114,6 +114,8 @@ export interface Handoff {
   age: string;
   gate: "auto" | "approval";
   payload: Record<string, unknown>;
+  /** `payload` is left out for this reader. */
+  contentHidden?: boolean;
   attachments: { name: string; kb?: string }[];
   timeline: { label: string; at?: string; done: boolean }[];
   subtasks: HandoffSubtask[];

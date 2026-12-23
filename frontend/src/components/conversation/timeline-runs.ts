@@ -17,6 +17,7 @@ function toActivity(run: LiveRunDTO, agentId: string): RunActivityDTO {
     state: run.state,
     phase: null,
     output: run.output,
+    contentHidden: run.contentHidden,
     steps: run.steps,
     toolCalls: run.toolCalls,
     stepTimings: run.stepTimings,

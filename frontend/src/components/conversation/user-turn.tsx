@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Paperclip, Pencil } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { downloadFileAttachment } from "@/lib/api";
 import { answersOf } from "@/lib/hooks-chat";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -171,7 +172,9 @@ export function UserTurn({
               /{m.mode}
             </span>
           )}
-          {answered ? (
+          {m.contentHidden ? (
+            <ContentWithheld />
+          ) : answered ? (
             <QuestionSummary questions={answered.questions} answers={answered.answers} />
           ) : (
             <ChatMarkdown
@@ -244,7 +247,7 @@ export function UserTurn({
           </button>
         </span>
       )}
-      {canEdit && !answered && !editing && (
+      {canEdit && !answered && !m.contentHidden && !editing && (
         <button
           type="button"
           onClick={() => {
