@@ -71,6 +71,12 @@ class ApprovalNotice:
     hint: str = ""
     hint_url: str = ""
 
+    def without_content(self, title: str) -> ApprovalNotice:
+        """The same request for somebody who may not read what it says
+        (`approvals.content`), on this channel or any other: `title` says only
+        that there is one."""
+        return replace(self.redacted(), title=title, content_withheld=False)
+
     def redacted(self) -> ApprovalNotice:
         """The same request, announced without saying what it is about.
 

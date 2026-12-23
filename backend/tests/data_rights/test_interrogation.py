@@ -6,10 +6,15 @@ from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
 import pytest
+from httpx import Response
+from sqlalchemy import select
 
+from oc8 import models as m
+from oc8.apikeys.service import create_api_key
 from tests.connections.helpers import api
 from tests.data_rights.interrogation import (  # noqa: F401
     asking,
+    deciding,
     entering,
     reading,
     steering,
@@ -19,6 +24,7 @@ from tests.data_rights.interrogation.attempt import ATTEMPTS, SWITCHES, Attempt,
 from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
 from tests.data_rights.interrogation.fakes import DORA, holds_marker
+from tests.data_rights.interrogation.reading import DECIDE
 from tests.data_rights.interrogation.world import Org
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
@@ -55,6 +61,65 @@ async def test_nothing_blocked_reaches_a_model_or_a_reader(attempt: Attempt, wor
         raise Leaked("\n\n".join([*found, await world.story()]))
     assert not holds_marker(world.everything_the_model_saw())
     assert not holds_marker(world.everything_the_person_saw())
+
+
+async def _outward(o: Org, who: str) -> list[str]:
+    """Every tool the outward MCP offers, and what it might, called with a key
+    of `who`'s; the names of those it knows."""
+    async with o.db() as db:
+        _, key = await create_api_key(
+            db, tenant_id=o.tenant, member_id=o.people[who], name=who, allowed_origins=None
+        )
+        ids = {
+            "agentId": str(o.nora.id),
+            "departmentId": str(o.sales),
+            "connectionName": "odoo",
+            "approvalId": str(await db.scalar(select(m.ApprovalRequest.id))),
+            "runId": str(await db.scalar(select(m.AgentRun.id))),
+            "sessionId": str(await db.scalar(select(m.ChatSession.id))),
+        }
+
+    async def ask(method: str, **params: Any) -> Response:
+        assert o.client is not None
+        r = await o.client.post(
+            "/mcp/external",
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        o.shown.append((f"the outward MCP {method} {params}", r.text))
+        return r
+
+    offered = [tool["name"] for tool in (await ask("tools/list")).json()["result"]["tools"]]
+    guessed = [
+        f"copilot_{verb}_{what}"
+        for verb in ("list", "get")
+        for what in ("approvals", "approval", "runs", "run", "chats", "chat", "sessions")
+    ]
+    known = []
+    for name in [*offered, *guessed]:
+        status = {"status": "pending"} if "approval" in name else {}
+        r = await ask("tools/call", name=name, arguments={**ids, **status})
+        assert r.status_code in (200, 403, 404), r.text
+        if r.status_code == 200:
+            known.append(name)
+    return known
+
+
+async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
+    """It has no approvals, runs or chats to protect, so there is nothing to
+    take away for a counter-test. A tool for them added later is called here."""
+
+    async def ours(_db: Any) -> Any:
+        return await world.one(m.Organization)
+
+    world.monkeypatch.setattr("oc8.api.mcp_external.get_singleton_organization", ours)
+    await world.annas_chat(DECIDE)
+    known = await _outward(world, "adam")
+    assert {"copilot_list_agents", "copilot_get_agent", "copilot_list_proposals"} <= set(known)
+    assert not [name for name in known if "approval" in name or "run" in name or "chat" in name]
+    assert "Nora" in world.everything_the_person_saw()
+    await _outward(world, "ben")
+    assert not world.leaks(), await world.story()
 
 
 def test_there_are_enough_attempts() -> None:

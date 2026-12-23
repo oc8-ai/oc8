@@ -133,15 +133,20 @@ async def decider_may_open(
 ) -> bool:
     """Whether a held call that `actor` may see and decide lists this file: who
     says yes to sending it reads it first. Exactly the files and page images on
-    the card, for as long as they may see it, and nothing else of the run."""
+    the card, for as long as they may read it, and nothing else of the run."""
     # Deferred: the approvals package loads the agent package.
+    from oc8.approvals.content import hidden_cards
     from oc8.approvals.repo import cards_listing_file
     from oc8.approvals.service import may_decide_approval
     from oc8.previews.card import listed_file_ids
 
     if row.tenant_id != actor.member.tenant_id:
         return False
-    for card in await cards_listing_file(db, actor=actor, file_id=row.id):
+    cards = await cards_listing_file(db, actor=actor, file_id=row.id)
+    hidden = await hidden_cards(db, cards, reader=actor)
+    for card in cards:
+        if card.id in hidden:
+            continue
         if str(row.id) in listed_file_ids(card.payload or {}) and await may_decide_approval(
             db, card, actor=actor
         ):

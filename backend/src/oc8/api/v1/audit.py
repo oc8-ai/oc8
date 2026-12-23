@@ -34,6 +34,7 @@ from oc8.api.v1._export_utils import (
 from oc8.api.v1._export_utils import (
     parse_date_bound as _parse_bound,
 )
+from oc8.approvals.content import hidden_of_told
 from oc8.approvals.repo import ADMIN_KEPT_ACTIONS, admin_kept_approval_ids
 from oc8.audit.integrity import (
     BATCH as BATCH,  # re-exported: tests monkeypatch this name
@@ -41,7 +42,7 @@ from oc8.audit.integrity import (
 from oc8.audit.integrity import get_checkpoint, verify_full, verify_incremental
 from oc8.auth.principal import Principal
 from oc8.authz.permissions import AUDIT, AUDIT_VERIFY, VIEW, perm
-from oc8.authz.scope import scope_for_principal
+from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.copilot.privacy import (
     oscar_agent_ids,
     oscar_run_members,
@@ -197,6 +198,8 @@ class _Reader:
     hides: Callable[[uuid.UUID], bool]
     #: The reader's own member row, if any.
     member_id: uuid.UUID | None
+    #: The reader as one who reads and decides approvals; None: no member.
+    actor: HumanActor | None = None
 
 
 async def _personal_reader(db: DbSession, principal: Principal) -> _Reader:
@@ -212,6 +215,11 @@ async def _personal_reader(db: DbSession, principal: Principal) -> _Reader:
             kind=DEPARTMENT_KIND_PERSONAL, department_id=department_id, scope=scope
         ),
         member_id=member.id if member is not None else None,
+        actor=(
+            HumanActor(principal=principal, member=member, scope=scope)
+            if member is not None
+            else None
+        ),
     )
 
 
@@ -280,6 +288,7 @@ async def _events_to_dtos(
                 personal_agents[agent_id] = department_id
     kept_reasons = await _admin_kept_reasons(db, events)
     others_chats = await _of_others_chats(db, events, reader)
+    withheld = await _of_hidden_cards(db, events, reader)
     out: list[AuditEventDTO] = []
     for ev, (agents, departments) in zip(events, subjects, strict=True):
         owners = {personal_agents[a] for a in agents if a in personal_agents}
@@ -298,6 +307,8 @@ async def _events_to_dtos(
         elif ev.id in others_chats:
             if isinstance(dto.resource, dict):
                 dto.resource = _shown_of_a_chat(dto.resource)
+            dto.reason = None
+        if ev.id in withheld:
             dto.reason = None
         out.append(dto)
     return out
@@ -372,6 +383,29 @@ async def _of_others_chats(
         if not links or links[0] is None or links[0] != reader.member_id:
             out.add(ev.id)
     return out
+
+
+async def _of_hidden_cards(
+    db: DbSession, events: Sequence[m.AuditEvent], reader: _Reader
+) -> set[uuid.UUID]:
+    """The events of one page about an approval whose content is not the
+    reader's (`approvals.content`): why it was decided so is part of it. That
+    it was, by whom and when stays."""
+    about = {
+        ev.id: approval_id
+        for ev in events
+        if ev.action.startswith("approval.")
+        and isinstance(ev.resource, dict)
+        and (approval_id := _as_uuid(ev.resource.get("approval_id"))) is not None
+    }
+    hidden = (
+        await hidden_of_told(
+            db, set(about.values()), tenant_id=events[0].tenant_id, reader=reader.actor
+        )
+        if about
+        else {}
+    )
+    return {ev_id for ev_id, approval_id in about.items() if approval_id in hidden}
 
 
 async def _admin_kept_reasons(db: DbSession, events: Sequence[m.AuditEvent]) -> set[uuid.UUID]:

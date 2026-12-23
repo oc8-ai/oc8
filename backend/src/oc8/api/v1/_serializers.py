@@ -13,6 +13,7 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.agents.pause import is_paused
 from oc8.agents.versioning import version_meta, version_payload
+from oc8.approvals.content import hidden_cards
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
 from oc8.copilot.privacy import cards_of_others_chats
@@ -68,6 +69,7 @@ from oc8.workspace import tasks as _workspace_tasks
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from oc8.authz.scope import DecisionActor
     from oc8.workspace.members import MemberRow, Seat
     from oc8.workspace.queue import ClarificationRow
     from oc8.workspace.tasks import TaskRow
@@ -257,13 +259,15 @@ class ApprovalNames:
     #: Cards from a colleague's chat with Oscar (`copilot.privacy`): shown
     #: without the chat's words and without a link to it or its run.
     others_chats: frozenset[uuid.UUID] = frozenset()
+    #: Cards whose content is not for the reader (`approvals.content`).
+    hidden: frozenset[uuid.UUID] = frozenset()
 
 
 _NO_NAMES = ApprovalNames()
 
 
 async def resolve_approval_names(
-    db: AsyncSession, rows: Sequence[m.ApprovalRequest], *, reader: uuid.UUID | None
+    db: AsyncSession, rows: Sequence[m.ApprovalRequest], *, reader: DecisionActor | None
 ) -> ApprovalNames:
     """Four batched lookups, never one per row.
 
@@ -274,12 +278,12 @@ async def resolve_approval_names(
     admitted, so it can see nothing the caller could not -- a personal agent's
     card is admitted to its owner alone (`approvals.repo.private_card`), and
     the run excerpt and run id are read only for runs of the cards' own agents,
-    and never for a colleague's chat with Oscar (`reader` is the member id of the
-    person who gets the cards).
+    and never for a colleague's chat with Oscar (`reader` is the person who gets the
+    cards). Whose words they get is `approvals.content`'s to say.
     """
     if not rows:
         return _NO_NAMES
-    others_chats = await cards_of_others_chats(db, rows, reader)
+    limits = await reader_limits(db, rows, reader=reader)
 
     department_ids = {a.department_id for a in rows if a.department_id is not None}
     # A flow stage's card has no agent (`agent_id` NULL).
@@ -357,7 +361,21 @@ async def resolve_approval_names(
         members=await _names(m.OrgMember.id, m.OrgMember.display_name, member_ids),
         runs=await _runs(task_ids),
         turns=await _turns(),
-        others_chats=others_chats,
+        others_chats=limits.others_chats,
+        hidden=limits.hidden,
+    )
+
+
+async def reader_limits(
+    db: AsyncSession, rows: Sequence[m.ApprovalRequest], *, reader: DecisionActor | None
+) -> ApprovalNames:
+    """No names, only what of these cards is not for the reader: enough for the
+    answer to a decision, whose caller knows what it was about."""
+    return ApprovalNames(
+        others_chats=await cards_of_others_chats(
+            db, rows, reader.member.id if reader is not None else None
+        ),
+        hidden=await hidden_cards(db, rows, reader=reader),
     )
 
 
@@ -426,6 +444,40 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
     raw_options = payload.get("options") or []
     resolved = names or _NO_NAMES
     linked = a.id not in resolved.others_chats
+    task_id = str(a.task_id) if a.task_id and linked else None
+    # The raiser's own run first: a Copilot conversation runs every turn
+    # on one task, so the task's run is only a guess there.
+    run_id = (
+        None
+        if not linked
+        else str(payload["run_id"])
+        if isinstance(payload.get("run_id"), str)
+        else str(resolved.runs[a.task_id])
+        if a.task_id is not None and a.task_id in resolved.runs
+        else None
+    )
+    if a.id in resolved.hidden:
+        # Built from nothing, not blanked: a field added later stays out too.
+        return ApprovalDTO(
+            id=str(a.id),
+            agent_id=str(a.agent_id) if a.agent_id is not None else None,
+            title="",
+            detail="",
+            time=payload.get("time", ""),
+            status=a.status,
+            action_type=a.action_type,
+            department_id=str(a.department_id) if a.department_id else None,
+            department_name=(
+                resolved.departments.get(a.department_id, "") if a.department_id else ""
+            ),
+            agent_name=resolved.agents.get(a.agent_id, "") if a.agent_id is not None else "",
+            created_at=a.created_at.isoformat() if a.created_at else "",
+            decided_by_name=resolved.members.get(a.decided_by, "") if a.decided_by else "",
+            # Ids only: which work waits for it, whose page asks for itself.
+            task_id=task_id,
+            run_id=run_id,
+            content_hidden=True,
+        )
     # Two keys out of `payload`, and never `payload` itself: `_announce` writes
     # `channel_handles` into it (which messenger accounts were notified), and the
     # raisers write whatever else they please. A DTO that serialized the whole
@@ -456,24 +508,14 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         department_id=str(a.department_id) if a.department_id else None,
         department_name=(resolved.departments.get(a.department_id, "") if a.department_id else ""),
         agent_name=resolved.agents.get(a.agent_id, "") if a.agent_id is not None else "",
-        task_id=str(a.task_id) if a.task_id and linked else None,
+        task_id=task_id,
         task_title=(
             resolved.turns.get(str(payload.get("run_id") or ""))
             or (resolved.tasks.get(a.task_id, "") if a.task_id else "")
             if linked
             else ""
         ),
-        # The raiser's own run first: a Copilot conversation runs every turn
-        # on one task, so the task's run is only a guess there.
-        run_id=(
-            None
-            if not linked
-            else str(payload["run_id"])
-            if isinstance(payload.get("run_id"), str)
-            else str(resolved.runs[a.task_id])
-            if a.task_id is not None and a.task_id in resolved.runs
-            else None
-        ),
+        run_id=run_id,
         created_at=a.created_at.isoformat() if a.created_at else "",
         decided_by_name=resolved.members.get(a.decided_by, "") if a.decided_by else "",
         tool_name=str(tool_name) if isinstance(tool_name, str) else None,

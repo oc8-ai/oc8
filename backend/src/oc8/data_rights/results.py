@@ -102,14 +102,30 @@ async def flow_start_hidden(
     """Whether the event that started the flow run holds data the member may
     not see. While every agent that read it is in review, only what somebody's
     own login read counts, as in `hidden_runs`."""
-    begun = mark_of((flow_run.context or {}).get(FLOW_AREAS_KEY))
-    if not begun.entries:
-        return False
-    seen = await seen_entries(db, member_id=member_id, entries=begun.entries)
-    reviewed = await agents_in_review(db, begun.agents)
-    if begun.agents and begun.agents <= reviewed:
-        seen |= shared(begun.entries)
-    return not begun.entries <= seen
+    return bool(await _starts_hidden(db, [flow_run], member_id=member_id))
+
+
+async def _starts_hidden(
+    db: AsyncSession, flow_runs: Collection[m.FlowRun], *, member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """`flow_start_hidden` for many flow runs at once."""
+    begun = {
+        run.id: mark
+        for run in flow_runs
+        if (mark := mark_of((run.context or {}).get(FLOW_AREAS_KEY))).entries
+    }
+    if not begun:
+        return frozenset()
+    every = frozenset(entry for mark in begun.values() for entry in mark.entries)
+    seen = await seen_entries(db, member_id=member_id, entries=every)
+    agents = {agent for mark in begun.values() for agent in mark.agents}
+    reviewed = await agents_in_review(db, agents)
+    return frozenset(
+        run_id
+        for run_id, mark in begun.items()
+        if not mark.entries
+        <= (seen | shared(mark.entries) if mark.agents and mark.agents <= reviewed else seen)
+    )
 
 
 async def flow_hidden(
@@ -158,6 +174,17 @@ async def stages_hidden(
         if agent_runs & hidden:
             withheld.setdefault(flow_run_id, set()).add(stage_id)
     return {run_id: frozenset(stages) for run_id, stages in withheld.items()}
+
+
+async def flows_hidden(
+    db: AsyncSession, flow_runs: Collection[m.FlowRun], *, member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """Those of the flow runs with a stage, or a start, hidden from the member:
+    what one of its cards says may be from any of them."""
+    if not flow_runs:
+        return frozenset()
+    started = await _starts_hidden(db, flow_runs, member_id=member_id)
+    return started | frozenset(await stages_hidden(db, flow_runs, member_id=member_id))
 
 
 async def tasks_hidden(

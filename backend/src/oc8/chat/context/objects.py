@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.repo import visible_agent, visible_agents
+from oc8.approvals.content import withheld_from
 from oc8.approvals.repo import load_for_actor
 from oc8.authz.authority import tenant_wide_read
 from oc8.authz.flow_access import (
@@ -116,7 +117,8 @@ class Scoped[T]:
     row: T | None = None
     #: Set by `authorize` when this viewer may see the object's metadata but
     #: not its content -- a personal agent reached as a `department:manage`
-    #: holder (`departments.repo.personal_content_hidden`).
+    #: holder (`departments.repo.personal_content_hidden`), or an approval
+    #: about data they may not see (`approvals.content`).
     metadata_only: bool = False
 
     def loaded(self) -> T:
@@ -397,16 +399,27 @@ class ApprovalResolver(_Summarized):
         if row is None or row.tenant_id != viewer.member.tenant_id:
             return False
         obj.row = row
+        # A model reads what is quoted: that somebody may decide the card is
+        # not enough (R98), they must be able to read the work behind it.
+        obj.metadata_only = bool(await withheld_from(db, [row], member_id=viewer.member.id))
         return True
 
     def ref_id(self, obj: Any) -> str:
         return str(obj.id)
 
     def label(self, obj: Any) -> str:
-        return str(obj.loaded().title or "Approval")
+        row = obj.loaded()
+        if obj.metadata_only:
+            return f"Approval {str(row.id)[:8]}"
+        return str(row.title or "Approval")
 
     async def summary(self, db: AsyncSession, obj: Any) -> str:
         row = obj.loaded()
+        if obj.metadata_only:
+            return _compact(
+                f"Approval ({row.action_type}), status {row.status}. It is about data "
+                "the viewer may not see: no content shown."
+            )
         amount = f", amount {row.amount_text}" if row.amount_text else ""
         return _compact(
             f"Approval '{row.title or 'untitled'}' ({row.action_type}), status "

@@ -285,6 +285,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
     """Tell the person behind the run that raised it, unless they decided it."""
 
     async def _hook() -> None:
+        from oc8.approvals.content import withheld_from
         from oc8.channels.dispatch import _classification_of
 
         if approval.task_id is None:
@@ -317,6 +318,9 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         else:
             title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
             neutral = "Abgelehnt: eine Anfrage"
+        # Whose run it is need not see all it read: a schedule's, say.
+        if await withheld_from(db, [approval], member_id=person):
+            title = withheld_title("approval.decided", approval.status)
         session_id = (run.context or {}).get("chat_session_id")
         # A chat lives in the Copilot page (`frontend/src/routes/oscar.tsx`).
         link = f"/oscar?session={session_id}" if session_id else f"/agents/{run.agent_id}?tab=live"
@@ -341,11 +345,21 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
 _NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
 _NEUTRAL_QUESTION = "Neue Rückfrage an dich"
 #: The app's sentence wherever content is left out for a reader (`ContentWithheld`).
-_WITHHELD: Localized = (
+WITHHELD: Localized = (
     "This content isn't shared with you.",
     "Dieser Inhalt ist für dich nicht freigegeben.",
 )
 _BODY_CHARS = 200
+
+
+def withheld_title(kind: str, status: str) -> Localized:
+    """The title of a notice about an approval whose words are not for whoever
+    was told of it (`approvals.content`); `status` is the card's."""
+    if kind == "approval.created":
+        return ("New approval", "Neue Freigabe")
+    if status == "approved":
+        return ("Approved: a request", "Genehmigt: eine Anfrage")
+    return ("Rejected: a request", "Abgelehnt: eine Anfrage")
 
 
 def _short(text: str | None) -> str:
@@ -590,7 +604,7 @@ async def on_clarification_created(
         personal = chat is not None or await _of_a_chat_with_oscar(db, run) is not None
         if personal and members:
             if await _question_withheld(db, run, members[0], in_chat=chat is not None):
-                body = _WITHHELD
+                body = WITHHELD
         await notify(
             db,
             tenant_id=clarification.tenant_id,

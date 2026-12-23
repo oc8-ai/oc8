@@ -109,7 +109,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         oscar_session_members,
         oscar_task_members,
     )
-    from oc8.data_rights.touched import entries_of, runs_behind
+    from oc8.data_rights.touched import entries_of, flow_mark, runs_behind
     from oc8.runtime.approval_resume import run_of_approval
 
     context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
@@ -142,6 +142,10 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         )
     ):
         payload = card.payload or {}
+        if (flow_run_id := uuid_or_none(payload.get("flow_run_id"))) is not None:
+            flow_run = await db.get(m.FlowRun, flow_run_id)
+            if flow_run is not None and flow_run.tenant_id == tenant:
+                pinned.entries |= (await flow_mark(db, flow_run)).entries
         raised_by = await run_of_approval(db, card)
         named = raised_by.id if raised_by is not None else uuid_or_none(payload.get("run_id"))
         direct = payload.get("direct_access")

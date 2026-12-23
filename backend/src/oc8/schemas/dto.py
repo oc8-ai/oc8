@@ -412,6 +412,11 @@ class ApprovalDTO(CamelModel):
     #: (`api.v1.rule_suggestions.suggestion_offers`), for a caller who may
     #: edit the agent only; None for everyone else and while learning is off.
     rule_suggestion: RuleSuggestionDTO | None = None
+    #: The reader may neither read what the work behind the card read nor
+    #: decide it now (`approvals.content`): of the card only its kind, agent,
+    #: department, state, times, who decided it and the ids of the work that
+    #: waits for it are filled in.
+    content_hidden: bool = False
 
 
 class ToolAllowRuleDTO(CamelModel):

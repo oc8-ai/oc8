@@ -145,12 +145,14 @@ async def list_approvals(
     # Four batched lookups for the whole page, not four per row: the detail pane
     # names the agent, the department and the task, and resolving those while
     # rendering is how a queue of a hundred becomes four hundred and one requests.
-    names = await resolve_approval_names(db, rows, reader=actor.scope.member_id)
+    names = await resolve_approval_names(db, rows, reader=actor)
+    # What is offered on a card says what is in it.
+    readable = [a for a in rows if a.id not in names.hidden]
     # "Immer erlauben" adds the agent's rule where the caller may edit it.
-    as_rule = await rule_offers(request, db, actor, rows)
+    as_rule = await rule_offers(request, db, actor, readable)
     # The rule suggestion a card reached, where the caller may edit the agent.
-    suggested = await suggestion_offers(request, db, actor, rows)
-    ending = await comments_that_end_accounts(db, rows, actor.member.id)
+    suggested = await suggestion_offers(request, db, actor, readable)
+    ending = await comments_that_end_accounts(db, readable, actor.member.id)
     out: list[ApprovalDTO] = []
     for a in rows:
         dto = approval_to_dto(a, names)

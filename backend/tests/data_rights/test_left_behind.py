@@ -552,7 +552,9 @@ async def test_a_suggestion_to_always_allow_stays(office: Office, approvals: Any
     suggested = Suggested(office)
     await suggested.card(await office.left(office.accounting))
     await suggested.make("always", approvals=approvals)
-    assert await suggested.shown("ben") == EVERYWHERE
+    # Only the decided card does not offer it: nothing it says is Ben's (R97).
+    assert await suggested.shown("ben") == EVERYWHERE | {"card": False}
+    assert await suggested.shown("anna") == EVERYWHERE
 
 
 @pytest.mark.usefixtures("_hint_sessions")

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1._always_allow import apply_always_allow, plan_always_allow
-from oc8.api.v1._serializers import ApprovalNames, approval_to_dto
+from oc8.api.v1._serializers import approval_to_dto, reader_limits
 from oc8.approvals import (
     AlreadyDecided,
     EffectRefused,
@@ -24,7 +24,6 @@ from oc8.approvals.allow_rules import NotEligible
 from oc8.approvals.repo import load_for_actor
 from oc8.authz.permissions import APPROVAL_DECIDE
 from oc8.authz.scope import HumanActor
-from oc8.copilot.privacy import cards_of_others_chats
 from oc8.schemas.dto import ApprovalDTO
 from oc8.schemas.requests import ApprovalDecisionRequest
 
@@ -110,10 +109,10 @@ async def decide(
         except NotEligible as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE) from exc
 
-    # No names, as the caller knows what they decided -- but no link into a
-    # colleague's chat either.
-    others_chats = await cards_of_others_chats(db, [result.approval], actor.scope.member_id)
-    dto = approval_to_dto(result.approval, ApprovalNames(others_chats=others_chats))
+    # No names, as the caller knows what they decided. Its words were theirs to
+    # decide by, and that is done (`approvals.content`).
+    limits = await reader_limits(db, [result.approval], reader=actor)
+    dto = approval_to_dto(result.approval, limits)
     dto.rule_pending = rule_pending
     # Only a decision that wakes a parked run (a held tool call, a direct-access
     # offer) reports whether it did. The other action types -- a flow's approval

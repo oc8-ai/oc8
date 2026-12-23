@@ -16,7 +16,7 @@ import logging
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -172,6 +172,31 @@ def _audience(approval: m.ApprovalRequest) -> tuple[bool, uuid.UUID | None]:
     if owner is None or not is_member_web_card(approval):
         return False, None
     return True, owner
+
+
+#: All a notice says to somebody who may not read the card.
+_WAITS: Final = "Eine Entscheidung wartet"
+_WAS_ASKED: Final = "Eine Freigabe"
+
+
+async def _may_not_read(
+    db: AsyncSession, approval: m.ApprovalRequest, people: list[m.ApprovalChannelBinding]
+) -> set[uuid.UUID]:
+    """The bindings of those who may not read what the card says
+    (`approvals.content`): a seat that only looks on is told of it too, and a
+    decided card is no longer its deciders'."""
+    from oc8.approvals.content import withheld_from
+    from oc8.notifications.events import approval_deciders
+
+    unread = {
+        person.id
+        for person in people
+        if await withheld_from(db, [approval], member_id=person.member_id)
+    }
+    if unread and approval.status == "pending":
+        deciders = set(await approval_deciders(db, approval))
+        unread -= {person.id for person in people if person.member_id in deciders}
+    return unread
 
 
 async def _messenger_muted(
@@ -343,13 +368,16 @@ async def _announce_to(
                 # A person's own web card: their phone, nobody else's.
                 only_member=allowed_only,
             )
+            unread = await _may_not_read(db, approval, people)
             muted = await _messenger_muted(db, approval.tenant_id, [p.member_id for p in people])
             sent: dict[str, str] = {}
             for person in people:
                 if person.external_id is None or person.member_id in muted:
                     continue
                 personal = outgoing
-                if (
+                if person.id in unread:
+                    personal = notice.without_content(_WAITS)
+                elif (
                     caps.renders_hint
                     and not outgoing.content_withheld
                     and person.member_id is not None
@@ -426,12 +454,13 @@ async def close_out(
                 action_type=approval.action_type,
                 only_member=only_member,
             )
+            unread = await _may_not_read(db, approval, people)
             known = by_channel.get(channel_id) or {}
             for person in people:
                 if person.external_id is None:
                     continue
                 await channel.withdraw(
-                    notice,
+                    notice.without_content(_WAS_ASKED) if person.id in unread else notice,
                     external_id=person.external_id,
                     handle=known.get(person.external_id),
                     outcome=outcome,

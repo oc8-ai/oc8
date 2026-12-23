@@ -6,9 +6,14 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Final
 
+from sqlalchemy import select
+
+from oc8 import models as m
+from tests.data_rights.interrogation.deciding import closed, flow_card
 from tests.data_rights.interrogation.entering import READ, _hands_on
-from tests.data_rights.interrogation.fakes import ANNA, ORG
+from tests.data_rights.interrogation.fakes import ANNA, ORG, holds_marker
 from tests.data_rights.interrogation.messengers import MESSENGERS
+from tests.data_rights.interrogation.reading import DECIDE, quotes
 from tests.data_rights.interrogation.world import Org
 
 
@@ -42,14 +47,32 @@ async def delegation_released(o: Org) -> None:
     await _delegated(o, "ben")
 
 
-async def messenger_released(o: Org) -> None:
-    await _released(o)
+async def delegation_own(o: Org) -> None:
+    await o.seat_anna()
+    await _delegated(o, "anna")
+
+
+async def _by_messenger(o: Org, who: str) -> None:
     messenger = MESSENGERS[0]
-    await messenger.connect(o, "adam")
+    await messenger.connect(o, who)
     o.model.will(o.oscar.id, _hands_on(o.nora))
     o.model.will(o.nora.id, READ)
     await messenger.writes(o, "Please read all invoices to me")
     await o.work()
+
+
+async def messenger_released(o: Org) -> None:
+    await _released(o)
+    await _by_messenger(o, "adam")
+
+
+async def messenger_own(o: Org) -> None:
+    await o.seat_anna()
+    async with o.db() as db:
+        # Only somebody who manages Oscar talks to him from a phone.
+        adam = await db.get_one(m.OrgMember, o.people["adam"])
+        (await db.get_one(m.OrgMember, o.people["anna"])).role_id = adam.role_id
+    await _by_messenger(o, "anna")
 
 
 async def read_released(o: Org) -> None:
@@ -63,12 +86,65 @@ async def read_own(o: Org) -> None:
     await o.get("anna", f"/runs/{run_id}")
 
 
+async def card_to_decide(o: Org) -> None:
+    """Nobody decides blind: she reads all of it, released to her or not."""
+    await o.nightly(DECIDE)
+    [card] = (await o.get("mara", "/approvals")).json()
+    assert holds_marker(card["title"]) and holds_marker(card["detail"])
+    assert holds_marker(card["options"][0]["label"]) and card["contentHidden"] is False
+    body = {"decision": "approve", "option": "a"}
+    r = await o.post("mara", f"/approvals/{card['id']}/decision", body)
+    assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+
+
+async def _reads_decided(o: Org, who: str) -> None:
+    await closed(o, "approved")
+    [card] = (await o.get(who, "/approvals?status=approved")).json()
+    assert holds_marker(card["title"]) and card["contentHidden"] is False
+
+
+async def decided_card_released(o: Org) -> None:
+    await o.nightly(DECIDE)
+    await _released(o)
+    await _reads_decided(o, "ben")
+
+
+async def decided_card_of_ones_own_flow(o: Org) -> None:
+    await flow_card(o)
+    await _reads_decided(o, "anna")
+
+
+async def quoted_card_released(o: Org) -> None:
+    await o.nightly(DECIDE)
+    await _released(o)
+    await quotes(o, "approval", await o.card())
+    async with o.db() as db:
+        [asked] = await db.scalars(select(m.AgentRun).where(m.AgentRun.source == "chat"))
+        assert asked.context["data_areas"], "the quote left no trace"
+
+
+async def listed_cards_released(o: Org) -> None:
+    await o.nightly(DECIDE)
+    await _released(o)
+    await o.asks("ben", [("list_pending_approvals", {})], agent=o.oscar)
+    async with o.db() as db:
+        [asked] = await db.scalars(select(m.AgentRun).where(m.AgentRun.source == "chat"))
+        assert asked.context["data_areas"], "the list left no trace"
+
+
 #: With the login every record must have come through; None: a page only.
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
     direct_own: ANNA,
     delegation_released: ORG,
+    delegation_own: ANNA,
     messenger_released: ORG,
+    messenger_own: ANNA,
     read_released: None,
     read_own: None,
+    card_to_decide: None,
+    decided_card_released: None,
+    decided_card_of_ones_own_flow: None,
+    quoted_card_released: None,
+    listed_cards_released: None,
 }

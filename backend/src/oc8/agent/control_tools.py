@@ -4098,6 +4098,8 @@ BOARD_WRITE_LOCK_TIMEOUT = "5s"
 #: Postgres `lock_not_available`: `lock_timeout` ran out.
 _LOCK_NOT_AVAILABLE = "55P03"
 
+#: Stands for the title of a card about data the person may not see.
+_NOT_SHARED = "(not shared with this person)"
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
 
@@ -5913,8 +5915,21 @@ async def execute_control_tool(
         )
         if not rows:
             return ControlOutcome(output=f"No {status} approvals.")
+        # The titles go to a model, so deciding a card is not enough to have
+        # them read here (`approvals.content`, R98), and this run holds what
+        # the ones it is told are about.
+        from oc8.approvals.content import mark_behind, withheld_from
+        from oc8.data_rights.touched import take_over
+
+        withheld = await withheld_from(db, rows, member_id=agent_actor.member.id)
+        told = await mark_behind(db, [r for r in rows if r.id not in withheld])
+        listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        if listing is not None and told.entries:
+            await take_over(db, listing, told.entries)
         lines = [
-            f"- {r.id} | {r.title} | {r.action_type} | department {r.department_id}" for r in rows
+            f"- {r.id} | {_NOT_SHARED if r.id in withheld else r.title} | {r.action_type}"
+            f" | department {r.department_id}"
+            for r in rows
         ]
         return ControlOutcome(output="\n".join(lines))
 

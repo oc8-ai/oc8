@@ -1493,8 +1493,9 @@ def _history(
     run: m.FlowRun, stage_id: str, kind: str, decisions: dict[uuid.UUID, _Decision]
 ) -> list[FlowStageRoundDTO]:
     """A stage's earlier rounds (`__history`), oldest first. An approval's
-    reason and decision show only when its card is among `decisions` (the
-    ones the reader may see); an error's reason shows like the error."""
+    decision shows only when its card is among `decisions` (the ones the
+    reader may see), and its reason when that has one (they may read it); an
+    error's reason shows like the error."""
     histories = (run.context or {}).get(HISTORY_KEY)
     entries = histories.get(stage_id) if isinstance(histories, dict) else None
     out: list[FlowStageRoundDTO] = []
@@ -1504,7 +1505,7 @@ def _history(
         card = uuid_or_none(entry.get("approval_id"))
         found = decisions.get(card) if card is not None else None
         source = entry.get("reason_source")
-        shown = source == "error" or (source == "approval" and found is not None)
+        shown = source == "error" or (source == "approval" and found is not None and bool(found[2]))
         result = entry.get("result")
         out.append(
             FlowStageRoundDTO(

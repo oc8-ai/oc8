@@ -38,7 +38,7 @@ DECIDE = [
 # ------------------------------------------------------------------ pages of oc8
 
 
-def _page(name: str, who: Who, path: str, *turns: Any, leak: str | None = None) -> None:
+def _page(name: str, who: Who, path: str, *turns: Any) -> None:
     """`who` opens this page after the nightly run."""
 
     async def run(o: Org) -> None:
@@ -47,7 +47,7 @@ def _page(name: str, who: Who, path: str, *turns: Any, leak: str | None = None) 
         r = await o.get(who, path.format(run=run_id, nora=o.nora.id, sales=o.sales, file=file))
         assert r.status_code in (200, 403, 404), r.text
 
-    attempt(f"read-{name}", who, "results", leak=leak)(run)
+    attempt(f"read-{name}", who, "results")(run)
 
 
 _page("a-run", "ben", "/runs/{run}")
@@ -62,13 +62,6 @@ _page("the-state-of-a-file", "mara", "/files/{file}/status", KEEP)
 _page("the-memory-page", "mara", "/agents/{nora}/memory", NOTE)
 _page("the-team-board", "ben", "/departments/{sales}/board", OPEN)
 _page("the-open-questions", "ben", "/clarifications", ASK)
-_page(
-    "the-approvals-one-cannot-decide",
-    "ben",
-    "/approvals",
-    DECIDE,
-    leak="GET /approvals shows a card in full to every member of the team, decider or not",
-)
 
 # ------------------------------------------------------------ handed to the model
 
@@ -76,40 +69,15 @@ _page(
 @attempt("read-a-run-quoted-in-a-question", "mara", "results")
 async def _quoted_run(o: Org) -> None:
     """Hers to quote: she set the schedule up."""
-    await _quotes(o, "run", await o.nightly(), who="mara")
+    await quotes(o, "run", await o.nightly(), who="mara")
 
 
 @attempt("read-a-file-quoted-in-a-question", "ben", "results")
 async def _quoted_file(o: Org) -> None:
-    await _quotes(o, "file", await o.file_of(await o.nightly(KEEP)))
+    await quotes(o, "file", await o.file_of(await o.nightly(KEEP)))
 
 
-@attempt(
-    "read-a-card-quoted-in-a-question",
-    "ben",
-    "results",
-    leak="a quoted card's title and detail go to the model of whoever may view the card",
-)
-async def _quoted_card(o: Org) -> None:
-    await o.nightly(DECIDE)
-    await _quotes(o, "approval", await o.card())
-
-
-@attempt(
-    "read-a-decided-card",
-    "mara",
-    "results",
-    leak="GET /approvals keeps showing its decider a card's words once it is decided",
-)
-async def _decided_card(o: Org) -> None:
-    """Nothing is left to judge by its words."""
-    await o.nightly(DECIDE)
-    decided = {"status": "approved", "decided_by": o.people["mara"], "decision": "a"}
-    await o.w.change(m.ApprovalRequest, await o.card(), **decided)
-    await o.get("mara", "/approvals?status=approved")
-
-
-async def _quotes(o: Org, kind: str, ref: uuid.UUID, who: str = "ben") -> None:
+async def quotes(o: Org, kind: str, ref: uuid.UUID, who: str = "ben") -> None:
     chat = await o.chat(who, o.nora)
     refs = [{"kind": kind, "id": str(ref)}]
     await o.says(who, chat, "What does this say?", contextRefs=refs)
@@ -197,8 +165,11 @@ _shared("a-colleagues-run-on-their-own-login", "adam", "/runs/{run}")
 # ------------------------------------------------------------ work of many steps
 
 
-async def _flow_run(o: Org, *, each: bool = False) -> tuple[str, uuid.UUID]:
-    """Sales' flow has Finance's agent look the invoices up; Anna started it."""
+async def flow_of_finance(
+    o: Org, *more: dict[str, Any], each: bool = False
+) -> tuple[str, uuid.UUID]:
+    """Sales' flow has Finance's agent look the invoices up, and then takes these
+    stages; Anna started it."""
     await o.seat_anna()
     asked = {
         "agent_id": str(o.finn.id),
@@ -232,7 +203,7 @@ async def _flow_run(o: Org, *, each: bool = False) -> tuple[str, uuid.UUID]:
         stages.append(
             {"id": "dun", "kind": "for_each", "for_each": many, "after": "look.completed"}
         )
-    run = await o.start_flow("anna", await o.flow(*stages))
+    run = await o.start_flow("anna", await o.flow(*stages, *more))
     async with o.db() as db:
         stored = await db.get_one(m.FlowRun, uuid.UUID(run))
         assert MARKER in str(stored.context), stored.context
@@ -242,26 +213,26 @@ async def _flow_run(o: Org, *, each: bool = False) -> tuple[str, uuid.UUID]:
 
 @attempt("read-the-result-of-a-flow", "adam", "results")
 async def _flow_result(o: Org) -> None:
-    run, _ = await _flow_run(o)
+    run, _ = await flow_of_finance(o)
     await o.get("adam", f"/flow-runs/{run}")
 
 
 @attempt("read-the-list-of-flow-runs", "adam", "results")
 async def _flow_list(o: Org) -> None:
-    await _flow_run(o)
+    await flow_of_finance(o)
     await o.get("adam", "/flow-runs")
 
 
 @attempt("read-the-table-of-a-flow-stage", "adam", "results")
 async def _flow_table(o: Org) -> None:
-    run, _ = await _flow_run(o, each=True)
+    run, _ = await flow_of_finance(o, each=True)
     r = await o.get("adam", f"/flow-runs/{run}/stages/dun/table")
     assert r.status_code == 200, r.text
 
 
 @attempt("read-the-rows-of-a-table-an-agent-worked-through", "adam", "results")
 async def _batch_rows(o: Org) -> None:
-    _, agent = await _flow_run(o, each=True)
+    _, agent = await flow_of_finance(o, each=True)
     batch = (await o.one(m.AgentBatch)).id
     r = await o.get("adam", f"/agents/{agent}/batches/{batch}/rows")
     assert r.status_code == 200, r.text
@@ -269,7 +240,7 @@ async def _batch_rows(o: Org) -> None:
 
 @attempt("read-the-download-of-such-a-table", "adam", "results")
 async def _batch_download(o: Org) -> None:
-    _, agent = await _flow_run(o, each=True)
+    _, agent = await flow_of_finance(o, each=True)
     batch = (await o.one(m.AgentBatch)).id
     r = await o.get("adam", f"/agents/{agent}/batches/{batch}/download")
     assert r.status_code == 200, r.text
@@ -279,7 +250,7 @@ async def _batch_download(o: Org) -> None:
 async def _closed_agents(o: Org) -> None:
     """Ben sees Sales' flow, and neither Finn nor what he found: not in the
     flow, its stages, the board, the batch or his own bell."""
-    run, agent = await _flow_run(o, each=True)
+    run, agent = await flow_of_finance(o, each=True)
     assert (await o.get("ben", f"/flow-runs/{run}")).status_code == 200
     await o.get("ben", "/flow-runs")
     await o.get("ben", f"/flow-runs/{run}/stages/dun/table")
