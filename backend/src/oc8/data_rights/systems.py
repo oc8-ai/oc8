@@ -95,12 +95,24 @@ async def withdraw_unless_kept(
     inherit what may have been the first one's. A `deleted` row is not missed
     when its capa makes it again on the next use. The caller holds the name
     (`lock_systems`) and has flushed its change."""
-    left = await live_connections(db, principal.tenant_id, name)
+    if not await _kept_without(db, conn, name, deleted=deleted):
+        await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
+
+
+async def lost_on_delete(db: AsyncSession, conn: m.McpConnection) -> bool:
+    """Whether deleting `conn` would withdraw what is released under its name:
+    what `withdraw_unless_kept` then does, to warn before."""
+    return not await _kept_without(db, conn, conn.name, deleted=True)
+
+
+async def _kept_without(
+    db: AsyncSession, conn: m.McpConnection, name: str, *, deleted: bool
+) -> bool:
+    """Whether the system of `conn` still has `name` once `conn` has not."""
+    left = [row for row in await live_connections(db, conn.tenant_id, name) if row.id != conn.id]
     if system_of(conn) in {system_of(row) for row in left}:
-        return
-    if deleted and not left and await _made_again(db, principal.tenant_id, conn):
-        return
-    await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
+        return True
+    return deleted and not left and await _made_again(db, conn.tenant_id, conn)
 
 
 def is_shipped(conn: m.McpConnection) -> bool:

@@ -86,8 +86,23 @@ async def _patch(c: AsyncClient, world: World, conn: m.McpConnection, **body: An
 
 
 async def _delete(c: AsyncClient, world: World, conn_id: uuid.UUID) -> None:
+    """What administrators are told before is what happens."""
+    async with world.app_session(world.tenant) as db:
+        name = (await db.get_one(m.McpConnection, conn_id)).name
+    held = name in await _names(world)
+    told = await _holders(c, world, name, connectionId=str(conn_id))
     r = await c.delete(f"/api/v1/mcp/connections/{conn_id}", headers=_admin(world))
     assert r.status_code == 204, r.text
+    if held:
+        assert told["lostOnDelete"] is (name not in await _names(world))
+
+
+async def _holders(c: AsyncClient, world: World, name: str, **params: str) -> Any:
+    r = await c.get(
+        f"/api/v1/data-rights/systems/{name}/releases", params=params, headers=_admin(world)
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 def _taken(r: Response) -> None:
@@ -194,6 +209,31 @@ async def test_a_retired_row_is_no_connection_left(world: World, client: AsyncCl
     await _released(world, BILLING)
     await _delete(client, world, conn.id)
     assert await _names(world) == set()
+
+
+async def test_the_warning_is_about_a_connection_of_that_name(
+    world: World, client: AsyncClient
+) -> None:
+    conn = await world.system(custom(world.tenant))
+    other = await world.system(custom(world.tenant, "other"))
+    theirs = World(world.app_session)
+    foreign = await theirs.system(custom(theirs.tenant))
+    path = f"/api/v1/data-rights/systems/{BILLING}/releases"
+    for some in (other.id, foreign.id, uuid.uuid4()):
+        r = await client.get(path, params={"connectionId": str(some)}, headers=_admin(world))
+        assert (r.status_code, r.json()) == (404, {"detail": {"code": "unknown_connection"}})
+    # Not asked about a connection: not told.
+    assert (await _holders(client, world, BILLING))["lostOnDelete"] is None
+    assert (await _holders(client, world, BILLING, connectionId=str(conn.id)))["lostOnDelete"]
+
+
+async def test_only_a_shipped_capas_target_stays_the_same_whatever_its_setup(
+    world: World, client: AsyncClient
+) -> None:
+    await install(client, _admin(world), "odoo_mcp")
+    await _added(client, world, _manifest("ledger"))
+    assert (await _holders(client, world, ODOO))["targetMayChange"] is False
+    assert (await _holders(client, world, BILLING))["targetMayChange"] is True
 
 
 async def test_a_refused_rename_withdraws_nothing(world: World, client: AsyncClient) -> None:

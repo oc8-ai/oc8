@@ -3831,3 +3831,8 @@ class ReleasedAgentDTO(NamedDTO):
 class SystemReleasesDTO(DataSystemDTO):
     departments: list[ReleasedDepartmentDTO]
     agents: list[ReleasedAgentDTO]
+    #: Whether they go when the connection asked about is deleted. None: none was.
+    lost_on_delete: bool | None = None
+    #: Its setup may point it at another server, and then they go as well. Not
+    #: a shipped capa's, which stays the system it is.
+    target_may_change: bool

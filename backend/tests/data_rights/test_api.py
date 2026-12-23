@@ -864,6 +864,8 @@ async def test_who_holds_a_release_for_a_system(office: Office) -> None:
                 "conversations": True,
             }
         ],
+        "lostOnDelete": None,
+        "targetMayChange": False,
     }
 
 

@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental, require_permission
@@ -31,6 +31,7 @@ from oc8.data_rights.review import (
     release_holders,
     require_administered,
 )
+from oc8.data_rights.systems import is_shipped, lost_on_delete
 from oc8.departments.repo import live_department
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 from oc8.schemas.dto import (
@@ -233,14 +234,26 @@ async def enforce_agent(agent_id: uuid.UUID, db: DbSession, actor: Admin) -> Non
 
 
 @router.get("/systems/{tool_key:path}/releases", response_model=SystemReleasesDTO)
-async def system_releases(tool_key: str, db: DbSession, actor: Admin) -> SystemReleasesDTO:
+async def system_releases(
+    tool_key: str,
+    db: DbSession,
+    actor: Admin,
+    connection_id: Annotated[uuid.UUID | None, Query(alias="connectionId")] = None,
+) -> SystemReleasesDTO:
     """Who holds a release under the name, to warn before its connection is
     renamed, removed or pointed elsewhere. Also what does not apply while
-    another system has the name (`nameShared`): it would be lost, too."""
+    another system has the name (`nameShared`): it would be lost, too.
+    `connectionId`: say whether deleting this connection loses them."""
     tenant_id = actor.principal.tenant_id
     system = (await data_systems(db, tenant_id)).get(tool_key)
     if system is None:
         raise _refusal("unknown_system")
+    lost: bool | None = None
+    if connection_id is not None:
+        conn = await db.get(m.McpConnection, connection_id)
+        if conn is None or conn.tenant_id != tenant_id or conn.name != tool_key:
+            raise _refusal("unknown_connection")
+        lost = await lost_on_delete(db, conn)
     holders = await release_holders(db, tenant_id, tool_key)
     return SystemReleasesDTO(
         **_system(system),
@@ -258,4 +271,6 @@ async def system_releases(tool_key: str, db: DbSession, actor: Admin) -> SystemR
             )
             for agent, areas, departments, outside in holders.agents
         ],
+        lost_on_delete=lost,
+        target_may_change=not all(is_shipped(row) for row in system.rows),
     )
