@@ -682,36 +682,47 @@ def is_triggered(run: m.AgentRun) -> bool:
     return bool(_trigger_ids(run))
 
 
-async def schedule_confirmed(db: AsyncSession, run: m.AgentRun) -> bool:
-    """A run a trigger started may use a person's own account only when it is
-    the trigger's own agent and that agent is what its creator last saved
-    (fingerprint stored on the trigger). A flow's trigger additionally needs
-    its creator's `acts_for_creator`; its agent is the one it listens
-    through, so a flow's schedule or webhook never qualifies. A trigger saved before fingerprints
-    existed (NULL) never is; a delegated sub-run of another agent never is.
-    An admin change since that only tightens keeps it (`trigger_confirmed`)."""
-    # Deferred: confirmation builds on this module.
-    from oc8.connections.confirmation import trigger_confirmed
-
+async def _confirmable_triggers(db: AsyncSession, run: m.AgentRun) -> list[m.Trigger] | None:
+    """The triggers behind the run, or None when one of them can lend `run` no
+    account whatever its agent looks like now: it is gone, saved before
+    fingerprints existed (NULL), a flow's without its creator's
+    `acts_for_creator`, or another agent's than the run's."""
+    triggers: list[m.Trigger] = []
     for raw in _trigger_ids(run):
         try:
             trigger = await db.get(m.Trigger, uuid.UUID(str(raw)))
         except ValueError:
-            return False
+            return None
         if trigger is None or trigger.tenant_id != run.tenant_id:
-            return False
+            return None
         if trigger.access_fingerprint is None:
-            return False
+            return None
         if trigger.flow_id is not None and not trigger.acts_for_creator:
             # A flow's stage runs carry its trigger, whose creator's account
             # they reach only when the creator said so -- and then only for
             # the agent the trigger listens through (below): a flow's
             # schedule or webhook names none, so it never does.
-            return False
+            return None
         if run.agent_id != trigger.agent_id:
             # A delegate (or a decision follow-up's agent) is not what the
             # creator saw: their own account stays with the trigger's agent.
-            return False
+            return None
+        triggers.append(trigger)
+    return triggers
+
+
+async def schedule_confirmed(db: AsyncSession, run: m.AgentRun) -> bool:
+    """A run a trigger started may use a person's own account only when it is
+    the trigger's own agent and that agent is what its creator last saved
+    (`_confirmable_triggers`, and the fingerprint stored on the trigger). An
+    admin change since that only tightens keeps it (`trigger_confirmed`)."""
+    # Deferred: confirmation builds on this module.
+    from oc8.connections.confirmation import trigger_confirmed
+
+    triggers = await _confirmable_triggers(db, run)
+    if triggers is None:
+        return False
+    for trigger in triggers:
         if not await trigger_confirmed(db, trigger, version_id=run.agent_version_id):
             return False
     return True
@@ -745,9 +756,13 @@ async def _trigger_owner_ok(db: AsyncSession, run: m.AgentRun, owner: uuid.UUID)
 async def lent_account(db: AsyncSession, run: m.AgentRun) -> uuid.UUID | None:
     """The member whose own account `run` may use as things are now, or None:
     whom it acts for, and with a trigger behind it only on that trigger's terms
-    (a flow's stage run names the trigger's creator, agreed or not)."""
+    (a flow's stage run names the trigger's creator, agreed or not). Whether
+    the agent changed since its creator saw it is left to the call that needs
+    the account (`schedule_confirmed`): it hashes the agent's whole setup."""
     member_id = (await resolve_acting_person(db, run)).member_id
     if member_id is None or not await _trigger_owner_ok(db, run, member_id):
+        return None
+    if await _confirmable_triggers(db, run) is None:
         return None
     return member_id
 

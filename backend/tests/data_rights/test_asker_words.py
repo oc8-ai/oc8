@@ -4,6 +4,7 @@ would use, so a door that stops saying who wrote it fails here."""
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import uuid
 from pathlib import Path
@@ -954,17 +955,43 @@ async def test_a_flows_card_says_when_rejecting_it_ends_the_starters_part(
     assert await said(boss) is None  # it has ended already
 
 
-@pytest.mark.parametrize("agreed", [False, True])
+@pytest.mark.parametrize(
+    ("agreed", "stamped", "others", "said"),
+    [
+        (False, True, (), None),
+        (True, True, (), "reject"),
+        (True, False, (), None),
+        (True, True, ("draft", "check", "last"), None),
+        (True, True, ("check", "last"), "reject"),
+        (True, True, ("draft", "last"), "reject"),
+    ],
+    ids=[
+        "not-agreed",
+        "agreed",
+        "no-fingerprint",
+        "another-agents-stages",
+        "one-stage-of-the-triggers-agent",
+        "one-batch-of-the-triggers-agent",
+    ],
+)
 async def test_a_triggered_flows_card_says_so_only_when_its_creator_lends_the_account(
-    app_session: AppSessionFactory, agreed: bool
+    app_session: AppSessionFactory,
+    agreed: bool,
+    stamped: bool,
+    others: tuple[str, ...],
+    said: str | None,
 ) -> None:
-    """`started_by` is the trigger's creator, who started nothing."""
+    """`started_by` is the trigger's creator, who started nothing. `others`: the
+    stages another agent than the trigger's works on."""
     agent, run = await _started_flow(app_session)
     boss = await member(app_session, agent.tenant_id, "boss")
+    worker = await _colleague(app_session, agent)
     assert run.started_by is not None
     raw = await _trigger(app_session, agent, run.started_by, "event")
     async with app_session(agent.tenant_id) as db:
-        (await db.get_one(m.Trigger, uuid.UUID(raw))).acts_for_creator = agreed
+        trigger = await db.get_one(m.Trigger, uuid.UUID(raw))
+        trigger.acts_for_creator = agreed
+        trigger.access_fingerprint = "seen" if stamped else None
         row = await db.get_one(m.FlowRun, run.id)
         row.started_by_trigger_id = uuid.UUID(raw)
         row.context = {
@@ -974,8 +1001,15 @@ async def test_a_triggered_flows_card_says_so_only_when_its_creator_lends_the_ac
         }
     run = await _to_the_card(app_session, run)
     async with app_session(agent.tenant_id) as db:
+        version = await db.get_one(m.FlowVersion, run.flow_version_id)
+        stages = copy.deepcopy(version.spec["stages"])
+        for stage in stages:
+            if stage["id"] in others:
+                stage[stage["kind"]]["agent_id"] = str(worker.id)
+        version.spec = {**version.spec, "stages": stages}
+    async with app_session(agent.tenant_id) as db:
         card = await db.get_one(
             m.ApprovalRequest, uuid.UUID(stage_state(run, "finance")["approval_id"])
         )
-        assert await comment_ends_account(db, card, boss) == ("reject" if agreed else None)
+        assert await comment_ends_account(db, card, boss) == said
         assert await comment_ends_account(db, card, run.started_by) is None

@@ -59,19 +59,30 @@ async def _triggered(
     *,
     agreed: bool = False,
     on_behalf: bool = False,
+    stamped: bool = True,
+    elsewhere: bool = False,
 ) -> uuid.UUID:
     """A run of a `kind` trigger `creator` set up. `agreed`: they let it use
-    their account. `on_behalf`: it names them, as a flow's stage run does."""
+    their account. `on_behalf`: it names them, as a flow's stage run does.
+    `stamped`: it holds what they saw of its agent. `elsewhere`: the trigger is
+    another agent's, which handed the work to this one."""
     context = {"task": "t"}
     async with app_session(w.tenant) as db:
         member_id = (await _member(db, w.tenant, creator)).id if creator is not None else None
+        owner = w.agent
+        if elsewhere:
+            other = m.Agent(tenant_id=w.tenant, department_id=w.department, name="Other")
+            db.add(other)
+            await db.flush()
+            owner = other.id
         trigger = m.Trigger(
             tenant_id=w.tenant,
-            agent_id=w.agent,
+            agent_id=owner,
             kind=kind,
             task_text="t",
             created_by_member_id=member_id,
             acts_for_creator=agreed,
+            access_fingerprint="seen" if stamped else None,
             **_TRIGGER_FIELDS[kind],
         )
         db.add(trigger)
@@ -343,15 +354,19 @@ async def test_a_card_says_when_a_comment_ends_the_persons_part(
 
 
 @pytest.mark.parametrize(
-    ("kind", "creator", "agreed", "on_behalf", "ends"),
+    ("kind", "creator", "terms", "ends"),
     [
-        ("event", "mona", False, False, False),
-        ("webhook", "mona", False, False, False),
-        ("cron", None, False, False, False),
-        ("event", "mona", False, True, False),
-        ("event", "mona", True, False, True),
-        ("event", "mona", True, True, True),
-        ("cron", "mona", False, False, True),
+        ("event", "mona", {}, False),
+        ("webhook", "mona", {}, False),
+        ("cron", None, {}, False),
+        ("event", "mona", {"on_behalf": True}, False),
+        ("event", "mona", {"agreed": True}, True),
+        ("event", "mona", {"agreed": True, "on_behalf": True}, True),
+        ("cron", "mona", {}, True),
+        ("cron", "mona", {"elsewhere": True}, False),
+        ("event", "mona", {"agreed": True, "elsewhere": True}, False),
+        ("cron", "mona", {"stamped": False}, False),
+        ("event", "mona", {"agreed": True, "stamped": False}, False),
     ],
     ids=[
         "event-not-agreed",
@@ -361,6 +376,10 @@ async def test_a_card_says_when_a_comment_ends_the_persons_part(
         "event-agreed",
         "flow-stage-agreed",
         "schedule",
+        "delegated-to-another-agent",
+        "event-agreed-another-agent",
+        "schedule-without-a-fingerprint",
+        "event-agreed-without-a-fingerprint",
     ],
 )
 async def test_own_words_end_only_an_account_the_trigger_lends_now(
@@ -368,14 +387,13 @@ async def test_own_words_end_only_an_account_the_trigger_lends_now(
     redis_url: str,
     kind: str,
     creator: str | None,
-    agreed: bool,
-    on_behalf: bool,
+    terms: dict[str, bool],
     ends: bool,
 ) -> None:
     """The question and both cards of one run say the same."""
     async with _http() as c:
         w = await _world(app_session, c)
-        run_id = await _triggered(app_session, w, kind, creator, agreed=agreed, on_behalf=on_behalf)
+        run_id = await _triggered(app_session, w, kind, creator, **terms)
         await _park(app_session, w, run_id)
         cards = {
             action: str(await _card(app_session, w, run_id, action))
