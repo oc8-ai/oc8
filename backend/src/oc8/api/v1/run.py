@@ -29,6 +29,8 @@ from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
+from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.connections.usable import agent_connections
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.data_rights.results import hidden_runs, may_see_content, readable_runs
 from oc8.departments.repo import is_private_to
@@ -457,6 +459,13 @@ async def run(
         # member id alone (`runtime.person`, `connections.acting`).
         context["on_behalf_of"] = str(actor.member.id)
     if body.mcp_connection_id is not None:
+        # Every gate of the run takes the connection its context names. One
+        # answer for all the others, so an id tells nobody that it exists.
+        own = await agent_connections(db, agent)
+        if body.mcp_connection_id not in {c.id for c in own if RETIRED_KEY not in (c.config or {})}:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "connection_not_available"}
+            )
         context["mcp_connection_id"] = str(body.mcp_connection_id)
 
     # enqueue_run commits `db` before publishing; run_to_dto(run_row) below only

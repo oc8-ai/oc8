@@ -23,7 +23,7 @@ agent-exclusive grant (`authz.pdp.narrowing_within_frame`).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,7 +43,7 @@ from oc8.connections.integrations import (
     integration_for_connection,
 )
 from oc8.connections.login import offer_problem
-from oc8.connections.tool_connection import not_retired, tool_connection
+from oc8.connections.tool_connection import not_retired, tool_connection, tool_connections
 from oc8.data_rights.systems import add_made_by_a_call
 from oc8.departments.repo import member_departments
 
@@ -77,6 +77,71 @@ def department_connections(department_id: uuid.UUID) -> Select[tuple[m.McpConnec
         )
         .order_by(m.McpConnection.created_at)
     )
+
+
+async def agent_connections(
+    db: AsyncSession, agent: m.Agent, *, names: Collection[str] | None = None
+) -> list[m.McpConnection]:
+    """The connections a run of the agent gets by itself, one per name (of
+    `names` only, when given): the executor's choice, or else its department's
+    own, then the integrations its policy names (`mcp_gateway._connections`).
+    An integration nobody used yet has an unsaved one; stores nothing. Empty
+    when its runs fail for want of a login. Says nothing about whether a login
+    resolves for a particular run."""
+    # Deferred: all of them reach modules that import this one.
+    from oc8.agents.versioning import resolve_version
+    from oc8.guardrails.runtime import reachable_of
+    from oc8.runtime.executor import _resolve_mcp_connection
+
+    if agent.status == "pending_approval":
+        return []  # its runs fail until it is hired
+    department = await db.get(m.Department, agent.department_id)
+    if department is None:
+        return []
+    published = await resolve_version(db, None, agent)
+    reachable = [
+        key
+        for key in reachable_of(published, department.frame or {})
+        if names is None or key in names
+    ]
+    if not reachable:
+        return []
+    # No connection is named: whoever starts a run can name only one of these
+    # (`POST /agents/{id}/run`), and no other request sets one. Delegated work
+    # and the lead's wake-up after it carry their department's own.
+    choice = await _resolve_mcp_connection(
+        db, agent=agent, run_context={}, narrowing=published["narrowing"] or {}
+    )
+    if choice.error is not None:
+        return []
+    if choice.pinned:
+        first = choice.connections or ((choice.connection,) if choice.connection else ())
+    else:
+        first = tuple(await db.scalars(department_connections(department.id)))
+    found: dict[str, m.McpConnection] = {}
+    for conn in first:
+        found.setdefault(conn.name, conn)
+    missing = [key for key in reachable if key not in found]
+    rows = {
+        conn.name: conn
+        for conn in await tool_connections(
+            db, names=missing, department_id=agent.department_id, connected_only=False
+        )
+    }
+    for key in missing:
+        # Without a row for this department: the one a run would make.
+        row = rows.get(key) or await _unused(db, agent.tenant_id, key)
+        if row is not None and integration_for_connection(row) is not None:
+            found[key] = row
+    return [found[key] for key in reachable if key in found]
+
+
+async def _unused(db: AsyncSession, tenant_id: uuid.UUID, key: str) -> m.McpConnection | None:
+    template = await enabled_tool_pack_connection(db, key)
+    if template is None:
+        return None
+    manifest, conn, _ = template
+    return await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=conn)
 
 
 def needs_department(conn: m.McpConnection) -> bool:
