@@ -13,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
+from oc8.agent.control_tools import READ_RUN_FILE
 from oc8.chat.port import get_messages
 from oc8.chat.service import regenerate_reply, send_message
 from oc8.chat.turn_context import flattened_task_text
+from oc8.data_rights.touched import hand_up, inherit_from_files
 from oc8.runtime.repository import RunRepository
 from tests.chat.test_checkpoint import _FakeComplete
 from tests.connections.helpers import api, headers
@@ -199,6 +201,44 @@ async def test_the_question_a_run_asked_is_withheld_with_its_answers(office: Off
         r = await office.get(f"/chat/sessions/{chat.id}/messages", f"{who}@acme.test")
         assert (SECRET in r.text) is sees, who
         assert r.json()[-1]["contentHidden"] is not sees
+
+
+@pytest.mark.usefixtures("shared_chats")
+@pytest.mark.parametrize("run", ["none", "gone"])
+async def test_an_answer_of_an_unknown_run_is_its_chats_members_alone(
+    office: Office, run: str
+) -> None:
+    """R74: a restore leaves runs out. What such an answer was made from cannot
+    be told; that the person was shown it can."""
+    chat = await Chat(office).open()
+    gone = None if run == "none" else uuid.uuid4()
+    await office.world.change(m.ChatMessage, chat.answer, run_id=gone)
+    path = f"/chat/sessions/{chat.id}"
+    for who, sees in {"anna": True, "cleo": False, "ben": False}.items():
+        for page in ("messages", "export?format=md", "export?format=json"):
+            r = await office.get(f"{path}/{page}", f"{who}@acme.test")
+            assert r.status_code == 200, r.text
+            assert (SECRET in r.text) is sees, (who, page)
+            assert "How much does Acme owe?" in r.text
+        run_id = await chat.turn(getattr(office, who), "Repeat what you just said")
+        for told in (await chat.told(run_id), await chat.told_outside(run_id)):
+            assert (SECRET in told) is sees, who
+        await office.world.change(m.AgentRun, run_id, state="done")
+
+
+@pytest.mark.usefixtures("shared_chats")
+async def test_a_question_of_a_run_that_is_gone_is_its_chats_members_alone(
+    office: Office,
+) -> None:
+    chat = await Chat(office).open()
+    parts = [{"type": "answers", "questions": [SECRET], "answers": {}, "runId": str(uuid.uuid4())}]
+    await chat.says(SECRET, author=office.anna, parts=parts)
+    await office.world.change(m.ChatMessage, chat.answer, content="-", parts=None)
+    await office.world.change(m.ChatMessage, chat.answer, rendered_components=[])
+    for who, sees in {"anna": True, "ben": False}.items():
+        r = await office.get(f"/chat/sessions/{chat.id}/messages", f"{who}@acme.test")
+        assert (SECRET in r.text) is sees, who
+        assert [x["contentHidden"] for x in r.json()] == [False, False, not sees]
 
 
 # -------------------------------------------------------------- the next turn (R69)
@@ -609,6 +649,99 @@ async def test_oscars_own_and_delegated_work_gets_no_such_entry(office: Office) 
         office.run_id = run.id
     assert await office.areas(office.run_id) == [office.accounting]
     assert await office.areas(await office.delegated(office.agent)) == [office.accounting]
+
+
+async def _wake_oscar(office: Office, oscar: OscarChat, by: uuid.UUID | None = None) -> uuid.UUID:
+    """The next run of the chat with Oscar, `by` work he had handed on."""
+    async with office.world.app_session(office.world.tenant) as db:
+        run = await RunRepository(db).create(
+            tenant_id=office.world.tenant,
+            agent_id=oscar.agent,
+            context={
+                "task": "x",
+                "chat_session_id": str(oscar.id),
+                "for_member": str(office.anna),
+                **({"wake_of_run_id": str(by)} if by is not None else {}),
+            },
+            source="chat",
+            task_id=(await db.get_one(m.ChatSession, oscar.id)).task_id,
+        )
+        return run.id
+
+
+async def test_delegated_work_that_reads_a_file_of_oscars_is_hers(office: Office) -> None:
+    """R73, as for a run that pins the file. Not Oscar's own runs, and not the
+    next work he hands on, which holds nothing of the file."""
+    oscar = await OscarChat(office).open()
+    own = [f"oc8/oscar:member:{office.anna}"]
+    office.run_id = await _wake_oscar(office, oscar)
+    assert SECRET in await office.tool(
+        office.run_id, READ_RUN_FILE.name, filename="report.txt", run_id=str(oscar.run)
+    )
+    assert await office.areas(office.run_id) == []
+
+    working = await office.delegated(office.agent)
+    async with office.world.app_session(office.world.tenant) as db:
+        # As the worker does when it starts it.
+        other = await db.get_one(m.AgentRun, await office.scheduled())
+        (await db.get_one(m.AgentRun, working)).task_id = other.task_id
+    assert await office.areas(working) == []
+    assert SECRET in await office.tool(working, READ_RUN_FILE.name, filename="report.txt")
+    assert await office.areas(working) == own
+    async with office.world.app_session(office.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, working)
+        run.context, run.state = {**run.context, "output": SECRET}, "done"
+    for who, sees in {"anna": True, "ben": False, "cleo": False}.items():
+        r = await office.get(f"/runs/{working}", f"{who}@acme.test")
+        assert (r.status_code, r.json()["contentHidden"]) == (200, not sees), who
+        assert (SECRET in r.text) is sees, who
+    # What that work hands on itself does go on from it.
+    asked, office.run_id = office.run_id, working
+    assert await office.areas(await office.delegated(await office.new_agent(office.team))) == own
+
+    async with office.world.app_session(office.world.tenant) as db:
+        await hand_up(db, await db.get_one(m.AgentRun, working))
+    assert await office.areas(asked) == []
+    office.run_id = await _wake_oscar(office, oscar, by=working)
+    assert await office.areas(office.run_id) == []
+    assert await office.areas(await office.delegated(office.agent)) == []
+    # Nor when she points Oscar at that work.
+    async with office.world.app_session(office.world.tenant) as db:
+        db.add(
+            m.ChatMessage(
+                tenant_id=office.world.tenant,
+                session_id=oscar.id,
+                role="user",
+                content="See this",
+                context_refs=[{"kind": "run", "id": str(working)}],
+            )
+        )
+    office.run_id = await _wake_oscar(office, oscar)
+    assert await office.areas(office.run_id) == []
+    assert await office.areas(await office.delegated(office.agent)) == []
+
+
+async def test_a_file_she_sent_oscar_marks_the_work_that_uses_it(office: Office) -> None:
+    """A tool takes the files of the chat the work is for."""
+    oscar = await OscarChat(office).open()
+    office.run_id = await _wake_oscar(office, oscar)
+    working = await office.delegated(office.agent)
+    chat = await Chat(office).open()
+    async with chat.db as db:
+        asked = await db.scalar(
+            select(m.ChatMessage.id).where(m.ChatMessage.session_id == oscar.id)
+        )
+    for owner, marked in {chat.question: False, asked: True, oscar.id: True}.items():
+        file_id = await office.file(oscar.run)
+        await office.world.change(
+            m.FileAttachment, file_id, owner_type="chat_message", owner_id=owner
+        )
+        async with chat.db as db:
+            run = await db.get_one(m.AgentRun, working)
+            run.context = {k: v for k, v in run.context.items() if k != "data_areas"}
+        async with chat.db as db:
+            await inherit_from_files(db, await db.get_one(m.AgentRun, working), [file_id])
+        assert bool(await office.areas(working)) is marked
 
 
 async def test_oscar_is_told_to_hand_over_no_private_talk(office: Office) -> None:

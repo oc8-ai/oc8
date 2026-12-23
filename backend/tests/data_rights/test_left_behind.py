@@ -256,22 +256,18 @@ async def test_a_handoff_shows_what_it_carries_like_its_run(office: Office, entr
     run_id = await office.left(held, by=office.anna)
     async with office.world.app_session(office.world.tenant) as db:
         task_id = (await db.get_one(m.AgentRun, run_id)).task_id
-    for status, is_open in {
-        "pending": True,
-        "accepted": True,
-        "in_progress": True,
-        "completed": False,
-        "rejected": False,
-        "expired": False,
-    }.items():
+    for status in ("pending", "accepted", "in_progress", "completed", "rejected", "expired"):
         handoff_id = await _handoff(office, status=status, source_task_id=task_id)
         for who, sees in {"anna": True, "cleo": entry == "area", "ben": False}.items():
-            # Whoever only looks on, and whoever decides and takes it.
+            # Whoever only looks on, and whoever decides it (R72): nobody can
+            # decide blind, but what is somebody's own is not theirs to see.
             looks_on = await _shown(office, handoff_id, who, "auditor")
             assert looks_on["contentHidden"] is not sees, (who, status)
             assert (looks_on["status"], bool(looks_on["createdAt"])) == (status, True)
             decides = await _shown(office, handoff_id, who, "org_admin")
-            assert decides["contentHidden"] is not (sees or is_open), (who, status)
+            asked = status == "pending" and entry == "area"
+            assert decides["contentHidden"] is not (sees or asked), (who, status)
+            assert decides["type"] and decides["sourceDept"] and decides["targetDept"]
 
 
 async def test_a_decided_handoff_answers_like_the_list(office: Office) -> None:
@@ -282,6 +278,41 @@ async def test_a_decided_handoff_answers_like_the_list(office: Office) -> None:
     r = await _send(office, "POST", f"/handoffs/{handoff_id}/reject", "ben", "org_admin", None)
     assert r.status_code == 200, r.text
     assert SECRET not in r.text and r.json()["contentHidden"] is True
+
+
+@pytest.mark.parametrize("behind", ["task", "flow start", "flow stage"])
+@pytest.mark.parametrize("entry", ["area", "member"])
+async def test_the_answer_to_accepting_shows_what_was_accepted(
+    office: Office, entry: str, behind: str
+) -> None:
+    """Only that answer: the list does not show it any more."""
+    held = office.accounting if entry == "area" else office.own(office.anna)
+    run_id = await office.left(held, by=office.anna)
+    w = office.world
+    async with w.app_session(w.tenant) as db:
+        source: dict[str, Any] = {"source_task_id": (await db.get_one(m.AgentRun, run_id)).task_id}
+        if behind != "task":
+            begun = {FLOW_AREAS_KEY: {"data_areas": [held], "agents": []}}
+            stage = {"stages": {"one": {"run_id": str(run_id), "status": "done"}}}
+            flow_run = m.FlowRun(
+                tenant_id=w.tenant,
+                flow_version_id=uuid.uuid4(),
+                status="running",
+                context=begun if behind == "flow start" else stage,
+            )
+            db.add(flow_run)
+            await db.flush()
+            source = {"flow_run_id": flow_run.id, "created_by": FLOW_ACTOR}
+    handoff_id = await _handoff(office, status="pending", **source)
+    waiting = await _shown(office, handoff_id, "ben", "org_admin")
+    assert waiting["contentHidden"] is (entry == "member")
+    r = await _send(office, "POST", f"/handoffs/{handoff_id}/accept", "ben", "org_admin", {})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "accepted"
+    assert r.json()["contentHidden"] is (entry == "member")
+    assert (SECRET in r.text) is (entry == "area")
+    assert (await _shown(office, handoff_id, "ben", "org_admin"))["contentHidden"] is True
+    assert (await _shown(office, handoff_id, "anna", "org_admin"))["contentHidden"] is False
 
 
 async def test_a_handoff_of_a_flow_shows_what_the_flow_shows(office: Office) -> None:
@@ -391,26 +422,34 @@ class Suggested:
                     tenant_id=w.tenant,
                     agent_id=self.office.agent.id,
                     approval_id=card_id,
-                    decision="approved",
-                    hold="plain",
                     decided_by=self.office.anna,
                     marker="now",
-                    decided_at=in_days(-1),
                     **self.KEY,
-                    **fields,
+                    **{
+                        "decision": "approved",
+                        "hold": "plain",
+                        "decided_at": in_days(-1),
+                        **fields,
+                    },
                 )
             )
 
-    async def make(self, pattern: str = "up_to", *, ids: bool = True) -> Suggested:
+    async def make(
+        self, pattern: str = "up_to", *, ids: bool = True, approved: int = 5, rejected: int = 1
+    ) -> Suggested:
         w = self.office.world
         proposal: dict[str, Any] = {"change": "new_rule", "field": None, "target": None}
-        evidence: dict[str, Any] = {"approved": 5, "rejected": 1, "approvers": {}}
+        evidence: dict[str, Any] = {
+            "approved": approved,
+            "rejected": rejected,
+            "approvers": {},
+        }
         if pattern == "up_to":
             proposal["field"] = {"source": "capa", "key": "value_eur"}
             evidence |= {"highest_approved": "500", "lowest_rejected": "9001"}
         if pattern == "domains":
             proposal |= {"domains": ["partner.de"], "accepted": [], "irreversible_send": False}
-            evidence |= {"domains": {"partner.de": 5}}
+            evidence |= {"domains": {"partner.de": approved}}
         if ids:
             evidence["approvals"] = [str(card) for card in self.cards]
         async with w.app_session(w.tenant) as db:
@@ -468,6 +507,11 @@ def _hint_sessions(shipped_capas: None, monkeypatch: pytest.MonkeyPatch, office:
 
 EVERYWHERE = dict.fromkeys(("list", "card", "copilot", "messenger"), True)
 NOWHERE = dict.fromkeys(EVERYWHERE, False)
+#: What a decision has to do with a suggestion of `Suggested`'s.
+VALUES: dict[str, dict[str, Any]] = {
+    "up_to": {"value": 500, "value_field": {"source": "capa", "key": "value_eur"}},
+    "domains": {"recipient_domains": {"domains": ["partner.de"]}},
+}
 
 
 @pytest.mark.usefixtures("_hint_sessions")
@@ -516,11 +560,94 @@ async def test_an_older_suggestion_goes_by_the_signals_there_are(
 ) -> None:
     suggested = Suggested(office)
     card = await suggested.card(await office.left(office.accounting), names_its_run=names_its_run)
-    values = {"value": 500} if pattern == "up_to" else {}
-    await suggested.signal(card, recipient_domains={"domains": ["partner.de"]}, **values)
-    await suggested.make(pattern, ids=False)
+    await suggested.signal(card, **VALUES[pattern])
+    await suggested.make(pattern, ids=False, approved=1, rejected=0)
     assert await suggested.shown("cleo") == EVERYWHERE
     assert await suggested.shown("ben") == NOWHERE
+
+
+@pytest.mark.usefixtures("_hint_sessions")
+@pytest.mark.parametrize("missing", ["approved", "rejected"])
+@pytest.mark.parametrize("pattern", ["up_to", "domains"])
+async def test_an_older_suggestion_with_a_decision_missing_is_nobodys(
+    office: Office, pattern: str, missing: str
+) -> None:
+    """Whose run that was cannot be told. What else was decided on the same
+    action does not stand in for it."""
+    suggested = Suggested(office)
+    await suggested.signal(await suggested.card(await office.left()), **VALUES[pattern])
+    same = VALUES[pattern]
+    others: list[dict[str, Any]] = [
+        {"value": 7, "value_field": {"source": "capa", "key": "quantity"}},
+        {"recipient_domains": {"domains": ["elsewhere.de"]}},
+        # Held by a rule the suggestion does not change; too old; decided since.
+        {**same, "hold": "condition", "rule_id": "another"},
+        {**same, "decided_at": in_days(-95)},
+        {**same, "decided_at": in_days(1)},
+        # No evidence for a bound.
+        {**VALUES["up_to"], "value": 0},
+    ]
+    for other in others:
+        await suggested.signal(await suggested.card(await office.left()), **other)
+    counts = {"approved": 1, "rejected": 0}
+    await suggested.make(pattern, ids=False, **{**counts, missing: counts[missing] + 1})
+    assert await suggested.shown("anna") == NOWHERE
+
+
+@pytest.mark.usefixtures("_hint_sessions")
+async def test_an_older_suggestion_goes_by_a_domain_it_leaves_out_too(office: Office) -> None:
+    """A rejection takes an accepted domain out, which is not counted."""
+    suggested = Suggested(office)
+    await suggested.signal(await suggested.card(await office.left()), **VALUES["domains"])
+    await suggested.signal(
+        await suggested.card(await office.left(office.accounting)),
+        decision="rejected",
+        recipient_domains={"domains": ["old.de"]},
+    )
+    await suggested.make("domains", ids=False, approved=1, rejected=0)
+    assert await suggested.shown("cleo") == EVERYWHERE
+    assert await suggested.shown("ben") == NOWHERE
+
+
+@pytest.mark.parametrize("pattern", ["up_to", "domains"])
+async def test_the_audit_names_nothing_the_runs_of_a_suggestion_read(
+    office: Office, pattern: str
+) -> None:
+    """R71: an administrator without the area read the bound there."""
+    from oc8.guardrails.learned_rule import decline_suggestion
+    from oc8.learning.rule_suggestions import supersede
+
+    suggested = Suggested(office)
+    await suggested.card(await office.left())
+    w = office.world
+    for deed in ("supersede", "decline"):
+        await suggested.make(pattern)
+        async with w.app_session(w.tenant) as db:
+            row = await db.get_one(m.RuleSuggestion, suggested.id)
+            if deed == "supersede":
+                await supersede(db, row, reason="evidence", now=in_days(0))
+            else:
+                await decline_suggestion(
+                    db,
+                    suggestion_id=row.id,
+                    agent=await db.get_one(m.Agent, office.agent.id),
+                    member_id=office.cleo,
+                    token_role="org_admin",
+                )
+    r = await office.get("/audit?limit=100", "ben@acme.test")
+    assert r.status_code == 200, r.text
+    for action in ("suggestion_superseded", "suggestion_declined"):
+        assert f"agent.guardrails.{action}" in r.text
+    async with w.app_session(w.tenant) as db:
+        written = await db.scalars(
+            select(m.AuditEvent.resource).where(
+                m.AuditEvent.action.like("agent.guardrails.suggestion_%")
+            )
+        )
+        for resource in written:
+            assert resource["pattern"] == pattern and resource["suggestion_id"]
+            assert not {"bound", "domains"} & resource.keys()
+            assert "partner.de" not in str(resource)
 
 
 @pytest.mark.parametrize("pattern", ["up_to", "domains"])

@@ -145,8 +145,8 @@ audited (`AUDIT_ACCEPTED`), a "domains" one with its domains suggested and
 kept (domains only, never an address).
 
 A decline (`AUDIT_DECLINED`) needs the same: an open row of the agent's,
-then learning switched on (`learning_off`). It keeps the row with its
-pattern and bound: that
+then learning switched on (`learning_off`). Its audit names neither the bound
+nor the domains. It keeps the row with its pattern and bound: that
 is the stored decline `rule_patterns.blocked` reads, so the suggestion is not
 offered again, an "up to" only at a bound at least a factor of 2 away.
 Refusals raise `NotEligible`, `SuggestionRefused` or `RuleRefused` and write
@@ -1000,7 +1000,7 @@ async def decline_suggestion(
             "own_action": row.own_action or None,
             "tier": row.tier,
             "pattern": row.pattern,
-            "bound": _plain(row.bound),
+            # No bound, no domain: what its runs read, as when it was made.
             "shown": _shown(row),
             "by": member.subject if member is not None else None,
         },

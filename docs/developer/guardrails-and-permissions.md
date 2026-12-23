@@ -632,8 +632,9 @@ covers it.
   `agent.guardrails.suggestion_declined`, from `learned_rule.py`, by the
   person.
 
-They carry no member names, no compared values and no record data; the
-audit's bound is the suggested rule's own number. Setup reads keep their own
+They carry no member names, no compared values and no record data. Only the
+accepted event names a bound or domains: those of the rule the person made.
+The other three name neither, as they come from what the runs read. Setup reads keep their own
 event, `agent.guardrail_setup_read` (`setup_audit.SETUP_READ_AUDIT`).
 
 ### Known limits

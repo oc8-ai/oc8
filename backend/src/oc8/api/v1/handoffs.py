@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -25,11 +25,11 @@ from oc8.collab.handoff import (
     create_handoff,
     create_handoff_type,
     creator_id,
-    is_open,
     reject_handoff,
 )
 from oc8.collab.intake import route_to_team_lead
 from oc8.data_rights.results import flow_start_hidden, stages_hidden, tasks_hidden
+from oc8.data_rights.touched import NO_MARK, flow_mark, member_of, runs_mark
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -97,14 +97,18 @@ async def _creator_name(db: DbSession, created_by: uuid.UUID) -> str:
 
 
 async def _hidden_from(
-    db: DbSession, principal: Principal, handoffs: Sequence[m.Handoff], *, decides: bool
+    db: DbSession,
+    principal: Principal,
+    handoffs: Sequence[m.Handoff],
+    *,
+    asked: Collection[uuid.UUID] = (),
 ) -> frozenset[uuid.UUID]:
     """Those of `handoffs` whose payload the caller may not see: what the run or
-    the flow it comes from read is not theirs to see. `decides`: they may decide
-    and take handoffs, and see what an open one asks for."""
-    of = [h for h in handoffs if not (decides and is_open(h))]
-    tasks = {h.source_task_id for h in of if h.source_task_id is not None}
-    flows = {h.flow_run_id for h in of if h.flow_run_id is not None}
+    the flow it comes from read is not theirs to see. `asked`: those they decide,
+    which nobody can do blind; they see those too, unless somebody's own login
+    read some of it."""
+    tasks = {h.source_task_id for h in handoffs if h.source_task_id is not None}
+    flows = {h.flow_run_id for h in handoffs if h.flow_run_id is not None}
     if not tasks and not flows:
         return frozenset()
     member_id = await member_id_for_principal(db, principal)
@@ -115,12 +119,32 @@ async def _hidden_from(
         runs = list(await db.scalars(select(m.FlowRun).where(m.FlowRun.id.in_(flows))))
         hidden |= set(await stages_hidden(db, runs, member_id=member_id))
         hidden |= {run.id for run in runs if await flow_start_hidden(db, run, member_id=member_id)}
-    return frozenset(h.id for h in of if {h.source_task_id, h.flow_run_id} & hidden)
+    withheld = [h for h in handoffs if {h.source_task_id, h.flow_run_id} & hidden]
+    return frozenset([h.id for h in withheld if h.id not in asked or await _is_personal(db, h)])
 
 
-async def _decided_dto(db: DbSession, principal: Principal, h: m.Handoff) -> HandoffDTO:
-    """`h` for whoever just made or decided it (`handoff:manage`)."""
-    return await _to_dto(db, h, hidden=await _hidden_from(db, principal, [h], decides=True))
+async def _is_personal(db: DbSession, h: m.Handoff) -> bool:
+    """Whether somebody's own login read some of what is behind the handoff."""
+    mark = NO_MARK
+    if h.source_task_id is not None:
+        runs = select(m.AgentRun.id).where(m.AgentRun.task_id == h.source_task_id)
+        mark |= await runs_mark(db, await db.scalars(runs))
+    if h.flow_run_id is not None and (flow := await db.get(m.FlowRun, h.flow_run_id)) is not None:
+        mark |= await flow_mark(db, flow)
+    return any(member_of(entry) is not None for entry in mark.entries)
+
+
+def _pending(handoffs: Sequence[m.Handoff]) -> frozenset[uuid.UUID]:
+    return frozenset(h.id for h in handoffs if h.status == "pending")
+
+
+async def _decided_dto(
+    db: DbSession, principal: Principal, h: m.Handoff, *, accepted: bool = False
+) -> HandoffDTO:
+    """`h` for whoever just made or decided it (`handoff:manage`). `accepted`:
+    the answer to that very call still shows what they took on."""
+    asked = {h.id} if accepted else _pending([h])
+    return await _to_dto(db, h, hidden=await _hidden_from(db, principal, [h], asked=asked))
 
 
 async def _to_dto(db: DbSession, h: m.Handoff, *, hidden: frozenset[uuid.UUID]) -> HandoffDTO:
@@ -289,8 +313,8 @@ async def list_handoffs(
 ) -> list[HandoffDTO]:
     rows = (await db.execute(select(m.Handoff))).scalars().all()
     authority = await authority_for_principal(request, db, principal)
-    decides = perm(HANDOFF, MANAGE) in authority.tenant_wide
-    hidden = await _hidden_from(db, principal, rows, decides=decides)
+    asked = _pending(rows) if perm(HANDOFF, MANAGE) in authority.tenant_wide else ()
+    hidden = await _hidden_from(db, principal, rows, asked=asked)
     return [await _to_dto(db, h, hidden=hidden) for h in rows]
 
 
@@ -320,7 +344,7 @@ async def accept(
     # Skipped when the caller named a task itself: they know where it belongs.
     if body.target_task_id is None:
         await route_to_team_lead(db, h, tenant_id=principal.tenant_id)
-    return await _decided_dto(db, principal, h)
+    return await _decided_dto(db, principal, h, accepted=True)
 
 
 @router.post(

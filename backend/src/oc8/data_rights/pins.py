@@ -5,13 +5,14 @@ what the pinned work held.
 A chat with Oscar is its member's alone (`copilot.privacy`), and so is a card,
 a run, a responsibility or a file of it. A run of another agent that quotes one
 holds that member's own data, like what their own login read: an entry
-`oc8/oscar:member:<id>`. Oscar's own runs need none, and pass none on to the
-work he delegates, which is seen like any other of that agent."""
+`oc8/oscar:member:<id>`. So does one that reads a file of it. Oscar's own runs
+need none, and pass none on to the work he delegates, which is seen like any
+other of that agent."""
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -42,6 +43,64 @@ def _ids(manifest: object) -> dict[str, set[uuid.UUID]]:
     return found
 
 
+async def _sources(
+    db: AsyncSession, files: Iterable[m.FileAttachment]
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """The runs that made these files and the chats they were sent in."""
+    runs: set[uuid.UUID] = set()
+    chats: set[uuid.UUID] = set()
+    for file in files:
+        if file.owner_type == "agent_run":
+            runs.add(file.owner_id)
+        elif file.owner_type == "chat_message":
+            message = await db.get(m.ChatMessage, file.owner_id)
+            # Not sent yet: the upload names its chat.
+            chats.add(message.session_id if message is not None else file.owner_id)
+    return runs, chats
+
+
+def _of_members(owners: Iterable[uuid.UUID | None]) -> set[str]:
+    return {f"{OSCAR_SYSTEM}:member:{owner or _NOBODY}" for owner in owners}
+
+
+async def told_by_files(
+    db: AsyncSession, run: m.AgentRun, files: Iterable[m.FileAttachment]
+) -> set[str]:
+    """The entries `run` gets for reading files of a chat with Oscar."""
+    from oc8.copilot.privacy import oscar_run_members, oscar_session_members
+
+    if (await db.get_one(m.Agent, run.agent_id)).is_tenant_assistant:
+        return set()
+    runs, chats = await _sources(db, files)
+    owners = {
+        *(await oscar_run_members(db, runs)).values(),
+        *(await oscar_session_members(db, chats)).values(),
+    }
+    return _of_members(owners)
+
+
+async def less_oscars_own(db: AsyncSession, run: m.AgentRun, entries: Collection[str]) -> set[str]:
+    """`entries` as a run of Oscar's holds and hands them on: without what is
+    of his chats with its own member. Any other run's, unchanged."""
+    from oc8.copilot.privacy import oscar_run_members
+
+    if not any(entry.startswith(f"{OSCAR_SYSTEM}:") for entry in entries):
+        return set(entries)
+    own = await oscar_run_members(db, [run.id])
+    return set(entries) - _of_members(member for member in own.values() if member is not None)
+
+
+async def handed_on_in_chat(
+    db: AsyncSession, session_id: uuid.UUID, entries: Collection[str]
+) -> set[str]:
+    """`entries` of what a chat was told, as work done for it gets them: in a
+    chat with Oscar, without what is of his chats with its member."""
+    from oc8.copilot.privacy import oscar_session_members
+
+    own = await oscar_session_members(db, [session_id])
+    return set(entries) - _of_members(member for member in own.values() if member is not None)
+
+
 async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     """What the manifest of the turn `run` answers quotes."""
     from oc8.copilot.privacy import (
@@ -63,18 +122,17 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     #: Members of what is Oscar's, None where nobody can tell.
     owners: set[uuid.UUID | None] = set()
 
-    for file in await db.scalars(
-        select(m.FileAttachment).where(
-            m.FileAttachment.id.in_(pins.get("file", ())), m.FileAttachment.tenant_id == tenant
+    files = list(
+        await db.scalars(
+            select(m.FileAttachment).where(
+                m.FileAttachment.id.in_(pins.get("file", ())), m.FileAttachment.tenant_id == tenant
+            )
         )
-    ):
-        pinned.entries |= entries_of(file.data_rights)
-        if file.owner_type == "agent_run":
-            pinned.runs.add(file.owner_id)
-        elif file.owner_type == "chat_message":
-            message = await db.get(m.ChatMessage, file.owner_id)
-            # Not sent yet: the upload names its chat.
-            chats.add(message.session_id if message is not None else file.owner_id)
+    )
+    pinned.entries = pinned.entries.union(*(entries_of(file.data_rights) for file in files))
+    made_by, sent_in = await _sources(db, files)
+    pinned.runs |= made_by
+    chats |= sent_in
 
     oscar = set(await db.scalars(oscar_agent_ids()))
     for card in await db.scalars(
@@ -113,5 +171,5 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     owners |= set((await oscar_run_members(db, pinned.runs)).values())
     owners |= set((await oscar_session_members(db, chats)).values())
     if run.agent_id not in oscar:
-        pinned.entries |= {f"{OSCAR_SYSTEM}:member:{owner or _NOBODY}" for owner in owners}
+        pinned.entries |= _of_members(owners)
     return pinned

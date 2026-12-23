@@ -190,9 +190,10 @@ async def test_three_values_create_an_up_to_suggestion(
     assert row.proposal["change"] == "new_rule"
     assert row.proposal["field"] == {"source": "capa", "key": "value_eur"}
     [audit] = await _events(app_session, o, rule_suggestions.AUDIT_CREATED)
-    assert audit.resource["bound"] == "1900"
-    # The one compared value lives on the suggestion's evidence, not the audit.
-    assert "1940" not in str(audit.resource)
+    # The bound is made from what the runs read, and can be a record's exact
+    # value: neither it nor a compared one is in the audit (R71).
+    assert "bound" not in audit.resource
+    assert "1900" not in str(audit.resource) and "1940" not in str(audit.resource)
 
 
 async def test_new_evidence_updates_the_open_suggestion_in_place(
@@ -236,6 +237,7 @@ async def test_a_better_bound_supersedes_the_open_suggestion(
     assert new.bound == Decimal("4800")
     [audit] = await _events(app_session, o, rule_suggestions.AUDIT_SUPERSEDED)
     assert audit.reason == "evidence" and audit.resource["suggestion_id"] == str(old.id)
+    assert "bound" not in audit.resource and "1900" not in str(audit.resource)
 
 
 async def test_an_ambiguous_rejection_supersedes_the_open_suggestion(
@@ -860,6 +862,8 @@ async def test_five_approvals_to_a_domain_open_a_domains_suggestion(
     assert row.proposal["irreversible_send"] is False
     assert row.evidence["domains"] == {"partner.de": 5}
     assert row.evidence["approved"] == 5
+    [audit] = await _events(app_session, o, rule_suggestions.AUDIT_CREATED)
+    assert audit.resource["approved"] == 5 and "partner.de" not in str(audit.resource)
     words = rule_suggestions.suggestion_row_words(row)
     assert words["de"] == "Künftig an @partner.de selbstständig, an alle anderen mit Freigabe"
 

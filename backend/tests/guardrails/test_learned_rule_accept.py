@@ -782,7 +782,8 @@ async def test_decline_stores_the_pattern_and_audits(
     assert await _stored(app_session, o) == rule_set()
     [audit] = await _events(app_session, o, AUDIT_DECLINED)
     assert audit.actor_id == o.editor
-    assert audit.resource["pattern"] == "up_to" and audit.resource["bound"] == "1900"
+    assert audit.resource["pattern"] == "up_to"
+    assert "bound" not in audit.resource and "1900" not in str(audit.resource)
     assert audit.resource["shown"] == {"approved": 3, "rejected": 0}
     # Not offered again on the same evidence.
     await _approve(app_session, o, _jobs, 2)

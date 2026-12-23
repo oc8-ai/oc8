@@ -17,6 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -64,11 +65,34 @@ AS_STORED: Final = Told()
 async def hidden_messages(
     db: AsyncSession, messages: Iterable[m.ChatMessage], *, member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
-    """Those of `messages` whose content the member may not see."""
-    ids = [message.id for message in messages]
-    behind = await runs_behind(db, m.ChatMessage.id.in_(ids)) if ids else {}
-    runs = await hidden_among(db, behind.values(), member_id=member_id)
-    return frozenset(message_id for message_id, run_id in behind.items() if run_id in runs)
+    """Those of `messages` whose content the member may not see. An answer no run
+    can be told of is shown to the chat's member only: a restore leaves runs
+    out, and with them what they read. That takes in what oc8 itself writes
+    without one: the refusal of a secret, in a chat with Oscar nobody else
+    reads, and the answers of demo chats."""
+    messages = list(messages)
+    if not messages:
+        return frozenset()
+    behind = await runs_behind(db, m.ChatMessage.id.in_([message.id for message in messages]))
+    known = set(
+        await db.scalars(select(m.AgentRun.id).where(m.AgentRun.id.in_(set(behind.values()))))
+    )
+    unknown = [
+        message
+        for message in messages
+        if behind.get(message.id) not in known
+        and (message.id in behind or message.role == "assistant")
+    ]
+    runs = await hidden_among(db, known, member_id=member_id)
+    hidden = {message_id for message_id, run_id in behind.items() if run_id in runs}
+    if unknown:
+        of_member = select(m.ChatSession.id).where(
+            m.ChatSession.id.in_({message.session_id for message in unknown}),
+            m.ChatSession.member_id == member_id,
+        )
+        own = set(await db.scalars(of_member))
+        hidden |= {message.id for message in unknown if message.session_id not in own}
+    return frozenset(hidden)
 
 
 async def turn_writer(

@@ -26,11 +26,6 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 
-def is_open(handoff: Handoff) -> bool:
-    """Whether somebody still has to decide it or finish it."""
-    return bool(_TRANSITIONS.get(handoff.status))
-
-
 class HandoffError(ValueError):
     """A handoff operation failed."""
 

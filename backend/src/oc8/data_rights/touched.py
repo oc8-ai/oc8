@@ -20,6 +20,7 @@ judged for what it holds, and is a reader like any other.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 import uuid
@@ -127,8 +128,10 @@ async def take_over(
     db: AsyncSession, run: m.AgentRun, entries: Collection[str], *, unasked: bool = False
 ) -> None:
     """Add `entries` to the run's, in a savepoint."""
+    from oc8.data_rights.pins import less_oscars_own
     from oc8.runtime.run_context import append_data_areas
 
+    entries = await less_oscars_own(db, run, entries)
     if set(entries) <= entries_of(run.context) and (not unasked or is_unasked(run.context)):
         return
     await db.flush()
@@ -256,11 +259,23 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     them, and when a leg starts."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY
     from oc8.connections.causal import causal_ancestors
+    from oc8.data_rights.pins import handed_on_in_chat, less_oscars_own, told_by_pins
 
     ctx = run.context if isinstance(run.context, dict) else {}
-    told_by: set[uuid.UUID | None] = {
-        ancestor.id async for ancestor in causal_ancestors(db, run, through_decisions=True)
-    }
+    told_by: set[uuid.UUID | None] = set()
+    # What Oscar's runs go on from reaches the work he hands on through him.
+    through_oscar = Mark()
+    oscars: m.AgentRun | None = None
+    async for ancestor in causal_ancestors(db, run, through_decisions=True):
+        if oscars is None:
+            told_by.add(ancestor.id)
+        else:
+            mark = await runs_mark(db, [ancestor.id])
+            handed_on = await less_oscars_own(db, oscars, mark.entries)
+            through_oscar |= dataclasses.replace(mark, entries=frozenset(handed_on))
+        agent = await db.get(m.Agent, ancestor.agent_id)
+        if agent is not None and agent.is_tenant_assistant:
+            oscars = ancestor
     flows = {uuid_or_none(ctx.get(FLOW_ROOT_KEY))}
     if run.task_id is not None and run.source == "handoff":
         handed = m.Handoff.tenant_id == run.tenant_id, m.Handoff.target_task_id == run.task_id
@@ -273,19 +288,17 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
         )
         flows |= set(await db.scalars(select(m.Handoff.flow_run_id).where(*handed)))
     told_by |= await _runs_told_in_conversation(db, run)
-    told = await runs_mark(db, told_by - {run.id})
+    told = through_oscar | await runs_mark(db, told_by - {run.id})
     for flow_run_id in flows - {None}:
         flow_run = await db.get(m.FlowRun, flow_run_id)
         if flow_run is not None and flow_run.tenant_id == run.tenant_id:
             told |= await flow_mark(db, flow_run)
     if (session_id := uuid_or_none(ctx.get("chat_session_id"))) is not None:
-        # Deferred: it reads results, which import this module.
-        from oc8.data_rights.pins import told_by_pins
-
         pinned = await told_by_pins(db, run)
         in_chat = await _runs_told_in_chat(db, run, session_id) | pinned.runs
         # The chat's member was shown all of it, whoever it was read for.
-        told |= Mark(await run_entries(db, in_chat - {run.id}) | pinned.entries)
+        entries = await run_entries(db, in_chat - {run.id})
+        told |= Mark(frozenset(await handed_on_in_chat(db, session_id, entries) | pinned.entries))
     if told.entries:
         await take_over(db, run, told.entries, unasked=told.unasked)
 
@@ -308,26 +321,29 @@ async def hand_up(db: AsyncSession, finished: m.AgentRun) -> None:
 
 
 async def inherit_from_files(db: AsyncSession, run: m.AgentRun, file_ids: Iterable[Any]) -> None:
-    """Take over the entries of these files, and of the other runs that made
-    them, before `run` reads or sends one. For whom those read does not count:
-    whoever `run` answers to was judged for the file (`results.recallable`)."""
+    """Take over the entries of these files, of the other runs that made them
+    and of Oscar's chat they are from (`pins`), before `run` reads or sends one.
+    For whom those read does not count: whoever `run` answers to was judged for
+    the file (`results.recallable`)."""
     from oc8.data_rights.asker import resolve_asker
+    from oc8.data_rights.pins import told_by_files
 
     ids = {file_id for raw in file_ids if (file_id := uuid_or_none(raw)) is not None}
     if not ids:
         return
-    files = (
-        await db.execute(
-            select(m.FileAttachment.owner_id, m.FileAttachment.data_rights).where(
+    files = list(
+        await db.scalars(
+            select(m.FileAttachment).where(
                 m.FileAttachment.id.in_(ids),
                 m.FileAttachment.tenant_id == run.tenant_id,
-                m.FileAttachment.owner_type == "agent_run",
+                m.FileAttachment.owner_type.in_(("agent_run", "chat_message")),
                 m.FileAttachment.owner_id != run.id,
             )
         )
-    ).all()
-    entries = await run_entries(db, [owner_id for owner_id, _ in files])
-    entries = entries.union(*(entries_of(stored) for _, stored in files))
+    )
+    made_by = [file.owner_id for file in files if file.owner_type == "agent_run"]
+    entries = await run_entries(db, made_by) | await told_by_files(db, run, files)
+    entries = entries.union(*(entries_of(file.data_rights) for file in files))
     if entries:
         asker = await resolve_asker(db, run)
         await take_over(db, run, entries, unasked=asker.unasked)
