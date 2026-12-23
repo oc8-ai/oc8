@@ -20,6 +20,9 @@ When a write failed, the name of the error decides whether that is certain:
   concurrent change it gave up on. Two kinds leave it open: the connection to
   the database broke, perhaps while it confirmed; and the result could not be
   put into JSON, which `/jsonrpc` does only after the change is stored.
+
+What a database driver says is never passed on: it names servers and users. A
+read that failed because the database is gone is an outage and no refusal.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -111,19 +115,52 @@ _OTHER_USER = (
     "The API key belongs to another user than the user name in the Odoo login in oc8, so it is "
     "not used. Enter the user name the key was made for."
 )
+_USER_UNKNOWN = (
+    "oc8 could not check which user the API key belongs to, so it is not used. In Odoo, the user "
+    "needs the right to read their own user record."
+)
+_USER_MISSING = "The user name is missing. Enter it in the Odoo login in oc8."
+_JSONRPC_NEEDED = (
+    "This Odoo does not answer at /jsonrpc, which is the only way to reach a version before 19 "
+    "directly. Check the firewall or proxy in front of Odoo."
+)
+_DATABASE_DOWN = (
+    "Odoo could not use its database, so there is no answer. Check whether Odoo itself works."
+)
+_DATABASE_REFUSED = (
+    "Odoo's database did not accept the request, and nothing was changed. A number may be too "
+    "large, the request may take too long, or somebody changed the same records at that moment."
+)
 _KEY_NEEDED = "This Odoo does not take a password here. Enter an API key in the Odoo login in oc8."
 
 #: Raised by the method itself, or by Odoo about it.
 _FROM_THE_METHOD = ("odoo.exceptions.", "builtins.")
-#: The connection to the database broke, perhaps while it confirmed.
+#: Odoo's database driver, the first part of an error's name.
+_DRIVERS = frozenset({"psycopg2", "psycopg"})
+_OTHER_DRIVERS = frozenset(
+    {"psycopg_pool", "asyncpg", "pg8000", "sqlalchemy", "sqlite3", "MySQLdb", "pymysql", "pyodbc"}
+)
+#: Errors of `_DRIVERS` for a database that is gone or takes no connection. It
+#: may have gone while it confirmed a change. Those of other drivers all count.
 _DATABASE_LOST = frozenset(
     {
-        "psycopg2.DatabaseError",
-        "psycopg2.InterfaceError",
-        "psycopg2.OperationalError",
-        "psycopg2.errors.AdminShutdown",
-        "psycopg2.errors.CrashShutdown",
-        "psycopg2.errors.IdleInTransactionSessionTimeout",
+        "Error",
+        "DatabaseError",
+        "InterfaceError",
+        "OperationalError",
+        "PoolError",
+        "AdminShutdown",
+        "CannotConnectNow",
+        "ConnectionDoesNotExist",
+        "ConnectionException",
+        "ConnectionFailure",
+        "CrashShutdown",
+        "DatabaseDropped",
+        "IdleInTransactionSessionTimeout",
+        "IdleSessionTimeout",
+        "SqlclientUnableToEstablishSqlconnection",
+        "SqlserverRejectedEstablishmentOfSqlconnection",
+        "TooManyConnections",
     }
 )
 #: Python's JSON encoder on the result: the method itself is done by then.
@@ -137,6 +174,12 @@ class _NotServed(OdooUnreachable):
     """This Odoo has no such address."""
 
     default_message = _NOT_FOUND
+
+
+class _DatabaseDown(OdooUnreachable):
+    """Odoo answers, but its database does not."""
+
+    default_message = _DATABASE_DOWN
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -208,7 +251,7 @@ class DirectBackend(BaseBackend[_Login]):
         return f"{self._config.url}/web/content/{path}?download=true"
 
     async def check_sendable(self, values: Any) -> None:
-        await asyncio.to_thread(_encode, values)
+        await asyncio.to_thread(_plain, values)
 
     async def models(self) -> list[dict[str, Any]]:
         """The open models this Odoo has, `{"model", "name"}` each. An ordinary
@@ -224,7 +267,7 @@ class DirectBackend(BaseBackend[_Login]):
             rows = await self._execute("ir.model", "read", query, {}, write=False) if ids else []
         except OdooLoginRefused:
             raise
-        except OdooRefused:
+        except OdooAccessDenied:
             return [{"model": model, "name": model} for model in chosen]
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise OdooUnreachable("Odoo's list of models is not readable.")
@@ -249,27 +292,40 @@ class DirectBackend(BaseBackend[_Login]):
             return await self._find_login()
         except OdooAccessDenied:
             raise
-        except OdooRefused:
-            # A wrong database name, mostly. Odoo's words for it tell where
-            # its database runs.
+        except (OdooRefused, _DatabaseDown):
+            # A wrong database name, mostly.
             failure = OdooUnreachable(_LOGIN_FAILED)
         raise failure
 
     async def _find_login(self) -> _Login:
         config = self._config
+        if not config.login:
+            raise OdooLoginRefused(_USER_MISSING)
         has_jsonrpc = await self._find_version()
         if self._major >= 19 and not self._password_only:
             uid = await self._uid_of_key()
             if uid is not None:
                 # JSON-2 acts as whoever the key belongs to.
-                if has_jsonrpc and await self._authenticate(config.api_key) != uid:
+                if has_jsonrpc:
+                    is_user = await self._authenticate(config.api_key) == uid
+                else:
+                    is_user = await self._login_name(uid) == config.login.strip()
+                if not is_user:
                     raise OdooLoginRefused(_OTHER_USER)
                 return _Login(uid, config.api_key, json2=True)
         if not has_jsonrpc:
+            if self._major < 19:
+                raise OdooUnreachable(_JSONRPC_NEEDED)
             raise OdooLoginRefused(_KEY_NEEDED)
         # An API key is taken in place of the password.
         secret = config.password or config.api_key
         uid = await self._authenticate(secret)
+        stripped = secret.strip()
+        if uid is None and stripped and stripped != secret:
+            # Pasted with a blank or a line break. Tried once: Odoo locks a
+            # login after a few wrong attempts.
+            secret = stripped
+            uid = await self._authenticate(secret)
         if uid is None:
             raise OdooLoginRefused(LOGIN_REFUSED)
         self._password_only = True
@@ -302,12 +358,33 @@ class DirectBackend(BaseBackend[_Login]):
             raise OdooUnreachable(_LOGIN_FAILED)
         return uid
 
+    async def _login_name(self, uid: int) -> str:
+        """The user name of the key's owner, over JSON-2. Not a tool's request,
+        so the policy has no say in it."""
+        content = _encode({"ids": [uid], "fields": ["login"]})
+        rows = None
+        try:
+            async with self._slot():
+                answer = await self._send_json2("res.users", "read", content, self._config.api_key)
+                rows = await self._json2_result(answer)
+        except OdooLoginRefused:
+            raise
+        except OdooRefused:
+            pass
+        row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+        name = row.get("login") if isinstance(row, dict) and row.get("id") == uid else None
+        if not isinstance(name, str) or not name.strip():
+            raise OdooLoginRefused(_USER_UNKNOWN)
+        return name.strip()
+
     async def _authenticate(self, secret: str) -> int | None:
+        """None when Odoo does not take the secret for the stored user."""
         config = self._config
-        if not config.login:
-            return None
         params = _service("common", "authenticate", config.database, config.login, secret, {})
-        uid = await self._jsonrpc(_JSONRPC, params)
+        try:
+            uid = await self._jsonrpc(_JSONRPC, params)
+        except OdooLoginRefused:
+            return None
         return uid if is_id(uid) else None
 
     # ---- requests ------------------------------------------------------------
@@ -323,10 +400,13 @@ class DirectBackend(BaseBackend[_Login]):
         start_by: float | None = None,
     ) -> Any:
         """`call` without asking whether the model is open."""
-        content = await asyncio.to_thread(_encode, _named(method, args, kwargs))
+        # Checked before the login: what cannot be sent costs no request.
+        args, kwargs = await asyncio.to_thread(_plain, [args, kwargs])
+        named = _named(method, args, kwargs)
         login = await self._logged_in()
         target = (model, method)
         if login.json2:
+            content = await asyncio.to_thread(_encode, named)
             async with self._slot(login, start_by):
                 answer = await self._send_json2(model, method, content, login.secret, write=write)
                 return await self._json2_result(answer, write=write, login=login, target=target)
@@ -396,7 +476,7 @@ class DirectBackend(BaseBackend[_Login]):
             if isinstance(body, dict) and error is None and ("result" in body or "jsonrpc" in body):
                 return body.get("result")  # left out when the method returned none
             raised = _raised(error.get("data")) if isinstance(error, dict) else None
-            if raised is None or (write and raised.name in _DATABASE_LOST):
+            if raised is None:
                 raise WriteOutcomeUnknown if write else OdooUnreachable(_NOT_READABLE)
             raise self._refusal(raised, write=write, login=login, target=target)
 
@@ -410,6 +490,11 @@ class DirectBackend(BaseBackend[_Login]):
         status: int = 200,
     ) -> OdooError:
         kind = raised.name.rpartition(".")[2]
+        source = raised.name.partition(".")[0]
+        if source in _OTHER_DRIVERS or (source in _DRIVERS and kind in _DATABASE_LOST):
+            return WriteOutcomeUnknown() if write else _DatabaseDown()
+        if source in _DRIVERS:
+            return OdooRefused(_DATABASE_REFUSED)
         if kind == "AccessDenied":  # unlike AccessError, this is about the login
             if login is not None:
                 self._refuse(login)
@@ -422,6 +507,7 @@ class DirectBackend(BaseBackend[_Login]):
         # Compared before anything is hidden: a database called "sale" would
         # turn the model into "[hidden].order".
         reason = stated_reason(raised.message).removeprefix("404 Not Found: ")
+        reason = re.sub(r"^the method ", "The method ", reason)
         if target is not None and _is_model_missing(kind, reason, target[0]):
             return OdooRefused(f"Model '{target[0]}' not found in Odoo instance.")
         missing = target is not None and is_method_missing(reason, target[1])
@@ -447,11 +533,14 @@ def _named(method: str, args: list[Any], kwargs: dict[str, Any]) -> dict[str, An
     return given | kwargs
 
 
-def _encode(payload: Any) -> bytes:
-    problem = "The values cannot be sent to Odoo."
+_NOT_SENDABLE = "The values cannot be sent to Odoo."
+
+
+def _plain(values: Any) -> Any:
+    """The values as JSON has them; `OdooRefused` for what cannot be sent."""
+    problem = _NOT_SENDABLE
     try:
-        plain = sendable(payload, wide=True)
-        return json.dumps(plain, default=_as_text, allow_nan=False).encode()
+        return _json_value(sendable(values, wide=True))
     except Unusable as exc:
         problem = str(exc)
     except (TypeError, ValueError, OverflowError, RecursionError):
@@ -459,10 +548,26 @@ def _encode(payload: Any) -> bytes:
     raise OdooRefused(problem)
 
 
-def _as_text(value: Any) -> str:
+def _json_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_value(item) for item in value]
     if isinstance(value, dt.datetime):
         return value.isoformat(sep=" ", timespec="seconds")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError
+    if value is None or isinstance(value, str | int | float):
+        return value
     raise TypeError
+
+
+def _encode(payload: Any) -> bytes:
+    try:
+        return json.dumps(payload).encode()
+    except (TypeError, ValueError, RecursionError):
+        pass  # nested too deeply for the encoder
+    raise OdooRefused(_NOT_SENDABLE)
 
 
 def _raised(body: Any) -> _Raised | None:

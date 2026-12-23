@@ -804,6 +804,12 @@ async def test_a_write_whose_result_odoo_could_not_send_may_have_happened(
         await _read(backend)
 
 
+def test_a_missing_method_is_known_by_odoos_exact_words() -> None:
+    said = "he method 'res.partner.read' does not exist"
+    assert base_backend.is_method_missing(f"T{said}", "read")
+    assert not base_backend.is_method_missing(f"t{said}", "read")
+
+
 def test_readable_strips_what_the_agent_must_not_see() -> None:
     settings = _config("https://odoo.acme.test:8443/", ODOO_PASSWORD="hunter2")
     text = (

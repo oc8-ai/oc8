@@ -67,6 +67,10 @@ class DirectOdoo(FakeOdoo):
         super().__init__()
         self.version = version
         self.key_uid = UID
+        #: What JSON-2 answers when asked for nothing but a user's login name.
+        self.own_login: Callable[[], Any] = lambda: [
+            {"id": self.key_uid, "login": LOGIN if self.key_uid == UID else "someone@else.test"}
+        ]
         self.calls: list[Call] = []
         self.run: Callable[[Call], Any] = lambda call: True
         self.routes = {
@@ -108,6 +112,10 @@ class DirectOdoo(FakeOdoo):
         given = json.loads(request.body)
         if (model, method) == ("res.users", "context_get"):
             return _json(200, {"lang": "en_US", "tz": False, "uid": self.key_uid})
+        if (model, method, given.get("fields")) == ("res.users", "read", ["login"]):
+            assert given == {"ids": [self.key_uid], "fields": ["login"]}
+            found = self.own_login()
+            return found if isinstance(found, Reply) else _json(200, found)
         names = SIGNATURES[method]
         args = [given.pop(name) for name in names if name in given]
         # Always a list of values here, and always a list of ids back.

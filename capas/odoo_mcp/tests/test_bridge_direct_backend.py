@@ -17,6 +17,7 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -532,25 +533,117 @@ async def test_a_key_of_another_user_is_refused_and_held_back(
 
 
 @pytest.mark.asyncio
-async def test_a_key_without_a_stored_user_is_refused(odoo19: DirectOdoo) -> None:
-    async with _connected(odoo19, ODOO_USER="") as backend:
-        with pytest.raises(OdooLoginRefused):
+async def test_a_missing_user_name_is_said(odoo: DirectOdoo) -> None:
+    async with _connected(odoo, ODOO_USER=" ") as backend:
+        with pytest.raises(OdooLoginRefused, match="user name is missing"):
             await _read(backend)
-    assert odoo19.calls == []
+    assert odoo.requests == []
 
 
 @pytest.mark.asyncio
-async def test_without_jsonrpc_the_check_of_the_user_is_left_out(odoo19: DirectOdoo) -> None:
-    del odoo19.routes["/jsonrpc"]
+async def test_without_jsonrpc_before_19_nobody_is_asked_for_a_key(odoo17: DirectOdoo) -> None:
+    del odoo17.routes["/jsonrpc"]
+    async with _connected(odoo17) as backend:
+        with pytest.raises(OdooUnreachable, match="/jsonrpc") as caught:
+            await _read(backend)
+    assert "API key" not in str(caught.value)
+
+
+CHECKED_OVER_JSON2 = [
+    "/jsonrpc",
+    "/web/webclient/version_info",
+    "/json/2/res.users/context_get",
+    "/json/2/res.users/read",
+]
+
+
+def _jsonrpc_once_gone(odoo: DirectOdoo) -> None:
+    """Only the first request to it gets a 404, as from a proxy that restarts."""
+    real = odoo.routes["/jsonrpc"]
+
+    def gone(request: Request) -> Reply:
+        odoo.routes["/jsonrpc"] = real
+        return Reply(404, b"<html>Not found</html>")
+
+    odoo.routes["/jsonrpc"] = gone
+
+
+@pytest.mark.asyncio
+async def test_without_jsonrpc_the_user_is_checked_over_json2(odoo19: DirectOdoo) -> None:
+    _jsonrpc_once_gone(odoo19)
+    odoo19.own_login = lambda: [{"id": UID, "login": f" {LOGIN} "}]
     async with _connected(odoo19) as backend:
+        # The policy does not open res.users; the login step needs no leave.
+        backend._policy = Open(res_users=None)
         assert await _read(backend) is True
         assert backend.record_url(PARTNER, 5) == f"{odoo19.url}/odoo/res.partner/5"
-    assert [r.path for r in odoo19.requests] == [
-        "/jsonrpc",
-        "/web/webclient/version_info",
-        "/json/2/res.users/context_get",
-        "/json/2/res.partner/read",
-    ]
+    assert [r.path for r in odoo19.requests] == [*CHECKED_OVER_JSON2, "/json/2/res.partner/read"]
+
+
+@pytest.mark.asyncio
+async def test_without_jsonrpc_a_key_of_another_user_is_refused(odoo19: DirectOdoo) -> None:
+    _jsonrpc_once_gone(odoo19)
+    odoo19.key_uid = UID + 1
+    async with _connected(odoo19) as backend:
+        for _ in range(3):
+            with pytest.raises(OdooLoginRefused, match="belongs to another user"):
+                await _write(backend)
+    assert [r.path for r in odoo19.requests] == CHECKED_OVER_JSON2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [],
+        [{"id": UID}],
+        [{"id": UID, "login": False}],
+        [{"id": UID + 1, "login": LOGIN}],
+        {"login": LOGIN},
+        Reply(
+            403, json.dumps(Raised("odoo.exceptions.AccessError", "secret words").body()).encode()
+        ),
+    ],
+)
+async def test_a_user_name_that_cannot_be_read_stops_the_login(
+    odoo19: DirectOdoo, answer: Any
+) -> None:
+    del odoo19.routes["/jsonrpc"]
+    odoo19.own_login = lambda: answer
+    async with _connected(odoo19) as backend:
+        with pytest.raises(OdooLoginRefused, match="could not check which user") as caught:
+            await _write(backend)
+    assert "secret words" not in str(caught.value)
+    assert [r.path for r in odoo19.requests] == CHECKED_OVER_JSON2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blank", [" ", "\n"])
+async def test_a_blank_after_the_secret_does_no_harm(odoo: DirectOdoo, blank: str) -> None:
+    async with _connected(odoo, **_secret(KEY + blank)) as backend:
+        assert await _read(backend) is True
+    assert odoo.services().count("authenticate") == (1 if odoo.version == 19 else 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("secret", "tried"), [("wrong ", ["wrong ", "wrong"]), ("no", ["no"])])
+async def test_a_refused_secret_is_tried_once_more_only_without_blanks(
+    odoo: DirectOdoo, secret: str, tried: list[str]
+) -> None:
+    async with _connected(odoo, **_secret(secret)) as backend:
+        for _ in range(3):
+            with pytest.raises(OdooLoginRefused, match="refused the login"):
+                await _read(backend)
+    sent = [json.loads(r.body)["params"] for r in odoo.requests if r.path == "/jsonrpc"]
+    assert [p["args"][2] for p in sent if p["method"] == "authenticate"] == tried
+
+
+@pytest.mark.asyncio
+async def test_a_password_that_ends_in_a_blank_is_used_as_it_is(odoo: DirectOdoo) -> None:
+    odoo.password = "hunter2 "
+    async with _connected(odoo, **_secret("hunter2 ")) as backend:
+        assert await _read(backend) is True
+    assert odoo.services().count("authenticate") == 1
 
 
 @pytest.mark.asyncio
@@ -842,6 +935,79 @@ async def test_a_result_odoo_could_not_send_leaves_a_write_open(
         await _write(backend)
     with pytest.raises(OdooRefused):
         await _read(backend)
+
+
+DATABASE_WORDS = (
+    'connection to server at "pg-internal.lan" (10.0.0.5), port 5432 failed: FATAL: role of '
+    'user "odoo_prod" cannot marshal'
+)
+LOST = [
+    "psycopg2.OperationalError",
+    "psycopg2.InterfaceError",
+    "psycopg2.errors.AdminShutdown",
+    "psycopg2.errors.TooManyConnections",
+    "psycopg2.pool.PoolError",
+    "psycopg.OperationalError",
+    "asyncpg.exceptions.SomethingError",
+]
+
+
+def _without_database_words(error: BaseException) -> None:
+    for part in ("pg-internal", "10.0.0.5", "5432", "odoo_prod", "FATAL", "role", "marshal"):
+        assert part not in f"{error} {error!r} {error.__cause__} {error.__context__}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 422])
+@pytest.mark.parametrize("name", LOST)
+async def test_a_lost_database_is_an_outage_and_not_quoted(
+    odoo: DirectOdoo, backend: Any, name: str, status: int
+) -> None:
+    def run(call: Call) -> Any:
+        raise Raised(name, DATABASE_WORDS, status)
+
+    odoo.run = run
+    for call, kind in (
+        (_read(backend), OdooUnreachable),
+        (_write(backend), WriteOutcomeUnknown),
+        (backend.models(), OdooUnreachable),
+    ):
+        with pytest.raises(kind) as caught:
+            await call
+        _without_database_words(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["psycopg2.errors.NumericValueOutOfRange", "psycopg2.errors.QueryCanceled"]
+)
+async def test_no_words_of_the_database_are_passed_on(
+    odoo: DirectOdoo, backend: Any, name: str
+) -> None:
+    def run(call: Call) -> Any:
+        raise Raised(name, DATABASE_WORDS, 500)
+
+    odoo.run = run
+    for call in (_read(backend), _write(backend), backend.models()):
+        with pytest.raises(OdooError) as caught:
+            await call
+        assert "atabase" in str(caught.value) or type(caught.value) is WriteOutcomeUnknown
+        _without_database_words(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_values_are_put_into_json_once(
+    odoo: DirectOdoo, backend: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    encoded: list[str] = []
+
+    def dumps(value: Any, **options: Any) -> str:
+        encoded.append(json.dumps(value, **options))
+        return encoded[-1]
+
+    monkeypatch.setattr(direct_backend, "json", SimpleNamespace(dumps=dumps))
+    await backend.call(PARTNER, "write", [[1], {"name": "a-marker"}], {}, write=True)
+    assert sum("a-marker" in text for text in encoded) == 1
 
 
 @pytest.mark.asyncio
