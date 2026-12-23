@@ -46,6 +46,8 @@ import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api"
 import { alwaysAllowChoice } from "@/lib/always-allow";
 import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { haptic } from "@/lib/haptics";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
+import { useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
@@ -98,11 +100,11 @@ function approvalRow(a: Approval): Row {
   };
 }
 
-function clarificationRow(c: Clarification): Row {
+function clarificationRow(c: Clarification, withheld: string): Row {
   return {
     kind: "clarification",
     id: c.id,
-    title: c.question,
+    title: c.contentHidden ? withheld : c.question,
     agentId: c.agentId,
     agentName: c.agentName || c.agentId,
     departmentId: c.departmentId,
@@ -197,6 +199,7 @@ export function ApprovalsWidgetBody({
 
   const approvalsQuery = useApprovals("pending");
   const clarificationsQuery = useClarifications();
+  const withheld = useWithheldText();
   const approvals = useMemo(() => approvalsQuery.data ?? [], [approvalsQuery.data]);
   const clarifications = useMemo(() => clarificationsQuery.data ?? [], [clarificationsQuery.data]);
 
@@ -221,11 +224,12 @@ export function ApprovalsWidgetBody({
   const decidedIds = useMemo(() => new Set(decided.map((d) => d.id)), [decided]);
 
   const rows = useMemo(() => {
-    const all = [...approvals.map(approvalRow), ...clarifications.map(clarificationRow)].filter(
-      (r) => !decidedIds.has(r.id),
-    );
+    const all = [
+      ...approvals.map(approvalRow),
+      ...clarifications.map((c) => clarificationRow(c, withheld)),
+    ].filter((r) => !decidedIds.has(r.id));
     return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-  }, [approvals, clarifications, decidedIds]);
+  }, [approvals, clarifications, decidedIds, withheld]);
 
   // The departments worth offering as a filter are the ones with work in
   // them, not every department that exists: a filter option that always
@@ -593,9 +597,7 @@ export function ApprovalsWidgetBody({
             the pane's body scrolls, its decision bar stays below it. */}
           <DialogContent className="flex max-h-[85dvh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
             <DialogHeader className="sr-only">
-              <DialogTitle>
-                {currentApproval?.title ?? currentClarification?.question ?? ""}
-              </DialogTitle>
+              <DialogTitle>{current?.title ?? ""}</DialogTitle>
             </DialogHeader>
             {pane}
           </DialogContent>
@@ -1225,10 +1227,16 @@ function ClarificationPane({
               </>
             )}
           </div>
-          <div className="mt-2 text-[10px] uppercase tracking-widest text-muted-foreground">
-            {t("Waiting on your answer", "Wartet auf deine Antwort")}
-          </div>
-          <p className="mt-1 text-sm text-foreground/90">{clarification.question}</p>
+          {clarification.contentHidden ? (
+            <ContentWithheld className="mt-2" />
+          ) : (
+            <>
+              <div className="mt-2 text-[10px] uppercase tracking-widest text-muted-foreground">
+                {t("Waiting on your answer", "Wartet auf deine Antwort")}
+              </div>
+              <p className="mt-1 text-sm text-foreground/90">{clarification.question}</p>
+            </>
+          )}
         </section>
 
         {mayAct && questions.length > 0 && (
@@ -1317,15 +1325,20 @@ function ClarificationPane({
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-panel px-6 py-3">
         {!mayAct ? (
           <p className="mr-auto text-xs text-muted-foreground">
-            {viewOnlyBecause === "role"
+            {clarification.contentHidden
               ? t(
-                  "You can read every department's questions, but answer none — your role is read-only.",
-                  "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
+                  "Whoever may decide in this department answers the question.",
+                  "Die Frage beantwortet, wer in dieser Abteilung entscheiden darf.",
                 )
-              : t(
-                  "You can read this question, but not answer it — your seat in this department is view-only.",
-                  "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
-                )}
+              : viewOnlyBecause === "role"
+                ? t(
+                    "You can read every department's questions, but answer none — your role is read-only.",
+                    "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
+                  )
+                : t(
+                    "You can read this question, but not answer it — your seat in this department is view-only.",
+                    "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
+                  )}
           </p>
         ) : (
           <button

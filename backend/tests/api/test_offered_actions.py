@@ -243,6 +243,27 @@ async def test_a_question_she_may_neither_see_nor_answer_keeps_its_words(
                 (await db.get_one(m.AgentRun, run_id)).state = "done"
 
 
+async def test_my_work_shows_a_viewer_the_questions_of_her_own_chat_only(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Her seat answers nothing there; her chat lets her answer her own turn."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        await _as_a_viewer(app_session, w)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        read = {AREAS_KEY: [f"{uuid.uuid4()}:accounting"], UNASKED_KEY: True}
+        for run_id in (own, theirs):
+            await _park(app_session, w, run_id, [_PICK])
+            async with app_session(w.tenant) as db:
+                run = await db.get_one(m.AgentRun, run_id)
+                run.context = {**run.context, **read}
+        rows = {r["runId"]: r for r in await _get(c, w, "clarifications", "mona", "member")}
+        for run_id, hidden in ((own, False), (theirs, True)):
+            row = rows[str(run_id)]
+            assert row["contentHidden"] is hidden
+            assert (row["question"], row["questions"] == []) == ("" if hidden else "Which?", hidden)
+
+
 async def test_nobody_else_answers_what_a_private_agent_asks(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:

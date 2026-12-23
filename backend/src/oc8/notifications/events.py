@@ -340,6 +340,11 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
 #: when its text is above what they may (`delivery.PUSH_CEILING`).
 _NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
 _NEUTRAL_QUESTION = "Neue Rückfrage an dich"
+#: The app's sentence wherever content is left out for a reader (`ContentWithheld`).
+_WITHHELD: Localized = (
+    "This content isn't shared with you.",
+    "Dieser Inhalt ist für dich nicht freigegeben.",
+)
 _BODY_CHARS = 200
 
 
@@ -540,6 +545,26 @@ async def _chat_asker(db: AsyncSession, run: m.AgentRun) -> tuple[str, list[uuid
     return link, ([member_id] if member_id is not None else [])
 
 
+async def _question_withheld(
+    db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID, *, in_chat: bool
+) -> bool:
+    """Whether the member a chat's or Oscar's question goes to is told that
+    `run` asks, but not what: they may neither answer it (a colleague wrote the
+    turn, say) nor see what it read (R58, R94)."""
+    from oc8.authz.scope import scope_for_member
+    from oc8.data_rights.results import hidden_among
+    from oc8.runtime.person import may_answer_its_question
+    from oc8.workspace.queue import may_answer_clarification
+
+    if not await hidden_among(db, [run.id], member_id=member_id):
+        return False
+    member = await db.get_one(m.OrgMember, member_id)
+    if in_chat:
+        return not may_answer_its_question(run.context or {}, member)
+    scope = await scope_for_member(db, member, token_role=member.last_token_role)
+    return not await may_answer_clarification(db, agent_id=run.agent_id, scope=scope)
+
+
 async def on_clarification_created(
     db: AsyncSession, run: m.AgentRun, clarification: m.Clarification
 ) -> None:
@@ -559,6 +584,13 @@ async def on_clarification_created(
         agent = await db.get(m.Agent, clarification.agent_id)
         name = agent.name if agent is not None else ""
         question = _short(clarification.question)
+        body: Localized = (question, question)
+        # One member's own, whether or not they may answer; anybody else
+        # addressed may.
+        personal = chat is not None or await _of_a_chat_with_oscar(db, run) is not None
+        if personal and members:
+            if await _question_withheld(db, run, members[0], in_chat=chat is not None):
+                body = _WITHHELD
         await notify(
             db,
             tenant_id=clarification.tenant_id,
@@ -569,7 +601,7 @@ async def on_clarification_created(
                 f"Question from '{name}'" if name else "A question for you",
                 f"Rückfrage von ‚{name}‘" if name else "Rückfrage an dich",  # noqa: RUF001
             ),
-            body=(question, question),
+            body=body,
             link=link,
             # What an agent asks can quote anything it has read; the push
             # carries neutral words only, like a restricted notice.

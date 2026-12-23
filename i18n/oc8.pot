@@ -11324,6 +11324,9 @@ msgstr ""
 msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
 msgstr ""
 
+msgid "Whoever may decide in this department answers the question."
+msgstr ""
+
 msgid "whoever started the test may not see this data in the system"
 msgstr ""
 

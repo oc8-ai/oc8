@@ -28,20 +28,23 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, not_, select
+from sqlalchemy import Text, cast, func, not_, select
 
 from oc8.copilot.privacy import is_others_oscar_run, others_oscar_run
 from oc8.data_rights.asker import words_end_account
+from oc8.data_rights.results import hidden_among
 from oc8.departments.repo import personal_content_hidden, private_department_ids
+from oc8.models.chat import ChatSession
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Agent, Department
 from oc8.models.run import AgentRun, Clarification
 from oc8.runtime.clarification import resolve_clarification
+from oc8.runtime.person import may_answer_its_question
 from oc8.runtime.states import RunState
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from oc8.authz.scope import DecisionActor, DepartmentScope
+    from oc8.authz.scope import DecisionActor, DepartmentScope, HumanActor
 
 #: Same ceiling as `approvals.repo`, and for the same reason: a list endpoint
 #: with no ceiling is a denial of service with a friendly name.
@@ -178,6 +181,30 @@ async def open_clarifications(
         )
         for row in (await db.execute(stmt)).all()
     ]
+
+
+async def withheld_questions(
+    db: AsyncSession, rows: Collection[ClarificationRow], *, actor: HumanActor
+) -> frozenset[uuid.UUID]:
+    """The runs among `rows` whose question the actor is not shown (R94): they
+    may not see what the run read (`data_rights.results`), nor answer it here or
+    in their own chat. Who may answer is shown it, or they could not."""
+    watched = {row.run_id for row in rows if not actor.scope.may_decide(row.department_id)}
+    hidden = await hidden_among(db, watched, member_id=actor.member.id)
+    if not hidden:
+        return hidden
+    in_own_chat = await db.scalars(
+        select(AgentRun)
+        .join(ChatSession, cast(ChatSession.id, Text) == AgentRun.context["chat_session_id"].astext)
+        .where(
+            AgentRun.id.in_(hidden),
+            AgentRun.source == "chat",
+            ChatSession.member_id == actor.member.id,
+        )
+    )
+    return hidden - {
+        run.id for run in in_own_chat if may_answer_its_question(run.context, actor.member)
+    }
 
 
 async def asked_of_the_department(db: AsyncSession, agent_id: uuid.UUID) -> bool:

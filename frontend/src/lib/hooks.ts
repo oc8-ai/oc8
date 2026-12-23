@@ -242,6 +242,9 @@ export interface Clarification {
   /** An answer in the reader's own words takes the account of the person the
    *  run is for away from it; an offered option does not. */
   wordsEndAccount?: boolean;
+  /** `question`, `questions` and `contextLabel` left out: the reader may
+   *  neither see them nor answer. */
+  contentHidden?: boolean;
 }
 
 /** One card on the My Work task board -- across every department the caller

@@ -33,6 +33,7 @@ from oc8.workspace.queue import (
     answer_clarification,
     open_clarifications,
     runs_whose_account_ends,
+    withheld_questions,
 )
 
 router = APIRouter()
@@ -53,7 +54,8 @@ async def list_clarifications(
     status_filter: str = Query(default="open", alias="status"),
     limit: int = DEFAULT_LIMIT,
 ) -> list[ClarificationDTO]:
-    """The open questions this caller may answer for, newest first.
+    """The open questions of the departments this caller sees, newest first,
+    without the words of those `withheld_questions` names.
 
     Only `status=open` is served, and anything else is refused rather than
     quietly answered with the open ones. There is no answered-questions queue: a
@@ -67,7 +69,13 @@ async def list_clarifications(
         )
     rows = await open_clarifications(db, actor=actor, limit=limit)
     ending = await runs_whose_account_ends(db, {r.run_id for r in rows}, member_id=actor.member.id)
-    return [clarification_to_dto(r, words_end_account=r.run_id in ending) for r in rows]
+    hidden = await withheld_questions(db, rows, actor=actor)
+    return [
+        clarification_to_dto(
+            r, words_end_account=r.run_id in ending, content_hidden=r.run_id in hidden
+        )
+        for r in rows
+    ]
 
 
 @router.post("/clarifications/{clarification_id}/answer", response_model=ClarificationAnswerDTO)

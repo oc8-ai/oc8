@@ -494,6 +494,9 @@ class ClarificationDTO(CamelModel):
     #: An answer in the reader's own words takes the account of the person the
     #: run is for away from it (R61). An offered option does not.
     words_end_account: bool = False
+    #: `question`, `questions` and `context_label` left out: the reader may
+    #: neither see what the run read nor answer it.
+    content_hidden: bool = False
 
 
 class TaskBoardRowDTO(CamelModel):

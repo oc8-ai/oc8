@@ -26,7 +26,8 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
-from oc8.authz.permissions import SEAT_APPROVER
+from oc8.authz.permissions import SEAT_APPROVER, SEAT_VIEWER
+from oc8.data_rights.touched import AREAS_KEY
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 
@@ -186,6 +187,52 @@ async def test_a_sales_approver_sees_only_his_departments_open_questions(
     rows = got.json()
     assert [r["id"] for r in rows] == [str(office.sales_clar)]
     assert rows[0]["question"] == "Welche Rabattstufe für Gartenholz?"
+
+
+@pytest.mark.parametrize(
+    ("who", "role", "read", "hidden"),
+    [
+        ("viewer", "member", True, True),
+        ("auditor", "auditor", True, True),
+        ("viewer", "member", False, False),
+        ("hos", "member", True, False),
+    ],
+    ids=["view-only-seat", "auditor", "nothing-read", "who-may-answer"],
+)
+async def test_a_reader_who_may_neither_answer_nor_see_gets_no_question(
+    app_session: AppSessionFactory, who: str, role: str, read: bool, hidden: bool
+) -> None:
+    """R94: that something waits, and with whom, but nothing the run wrote.
+    Whoever may answer it is shown it, or they could not."""
+    office = await _office(app_session)
+    async with app_session(office.tenant) as db:
+        await _seat_for(db, office.tenant, "viewer", office.sales, SEAT_VIEWER)
+        run = await db.get_one(m.AgentRun, office.sales_run)
+        run.context = {
+            **run.context,
+            "pending_questions": [{"id": "tier", "prompt": "Rabattstufe?", "kind": "text"}],
+            "batch": {"label": "Batch 'Leads Q1', row 37"},
+            **({AREAS_KEY: [f"{uuid.uuid4()}:accounting"]} if read else {}),
+        }
+    async with _http() as http:
+        got = await http.get(
+            "/api/v1/clarifications?status=open", headers=_headers(office.tenant, who, role)
+        )
+    assert got.status_code == 200, got.text
+    [row] = [r for r in got.json() if r["id"] == str(office.sales_clar)]
+    assert (row["agentName"], row["departmentName"]) == ("Nora", "Vertrieb")
+    said = (row["question"], [q["prompt"] for q in row["questions"]], row["contextLabel"])
+    if hidden:
+        assert said == ("", [], None)
+        assert row["wordsEndAccount"] is False
+        assert not any(w in got.text for w in ("Rabattstufe", "Leads", "accounting"))
+    else:
+        assert said == (
+            "Welche Rabattstufe für Gartenholz?",
+            ["Rabattstufe?"],
+            "Batch 'Leads Q1', row 37",
+        )
+    assert row["contentHidden"] is hidden
 
 
 # ----------------------------------------------------------------------- 16

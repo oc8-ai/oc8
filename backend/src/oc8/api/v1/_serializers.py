@@ -564,8 +564,9 @@ def question_dtos(raw: Any) -> list[QuestionDTO]:
 
 
 def clarification_to_dto(
-    row: ClarificationRow, *, words_end_account: bool = False
+    row: ClarificationRow, *, words_end_account: bool = False, content_hidden: bool = False
 ) -> ClarificationDTO:
+    """`content_hidden`: nothing that comes from the run, its label included."""
     return ClarificationDTO(
         id=str(row.id),
         run_id=str(row.run_id),
@@ -573,12 +574,13 @@ def clarification_to_dto(
         agent_name=row.agent_name,
         department_id=str(row.department_id),
         department_name=row.department_name,
-        question=row.question,
+        question="" if content_hidden else row.question,
         status=row.status,
         created_at=row.created_at.isoformat() if row.created_at else "",
-        questions=question_dtos(row.pending_questions),
-        context_label=row.run_label,
-        words_end_account=words_end_account,
+        questions=[] if content_hidden else question_dtos(row.pending_questions),
+        context_label=None if content_hidden else row.run_label,
+        words_end_account=words_end_account and not content_hidden,
+        content_hidden=content_hidden,
     )
 
 

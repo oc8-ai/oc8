@@ -14,6 +14,7 @@ import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, HelpCircle, PauseCircle, ShieldCheck } from "lucide-react";
 
 import { useApprovals, useClarifications, useRun, useRuns } from "@/lib/hooks";
+import { useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 import { RunStepTimeline } from "@/components/run-step-timeline";
 import { cn } from "@/lib/utils";
@@ -31,6 +32,8 @@ interface QueueRow {
   agentId?: string | null;
   /** Where the raising run comes from (a batch row), shown above the title. */
   contextLabel?: string | null;
+  /** A question the reader may neither see nor answer. */
+  withheld?: boolean;
   createdAt: string;
   /** Higher blocks more work. An item holding a run outranks one that holds
    *  nothing, and a run parked with no request against it at all is the one
@@ -65,6 +68,7 @@ export function NeedsMeWidgetBody({
   const t = useT();
   const approvalsQuery = useApprovals("pending");
   const clarificationsQuery = useClarifications();
+  const withheld = useWithheldText();
   const parkedQuery = useRuns({ state: PARKED_STATES, limit: 20 });
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -93,7 +97,8 @@ export function NeedsMeWidgetBody({
       out.push({
         kind: "clarification",
         id: c.id,
-        title: c.question,
+        title: c.contentHidden ? withheld : c.question,
+        withheld: c.contentHidden,
         runId: c.runId,
         agentId: c.agentId,
         contextLabel: c.contextLabel,
@@ -124,7 +129,7 @@ export function NeedsMeWidgetBody({
       (a, b) =>
         b.weight - a.weight || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
     );
-  }, [approvalsQuery.data, clarificationsQuery.data, parkedQuery.data, agentId, t]);
+  }, [approvalsQuery.data, clarificationsQuery.data, parkedQuery.data, agentId, t, withheld]);
 
   const loading =
     approvalsQuery.isPending || clarificationsQuery.isPending || parkedQuery.isPending;
@@ -187,14 +192,16 @@ export function NeedsMeWidgetBody({
                   {t("No run is behind this one.", "Dahinter steht kein Lauf.")}
                 </p>
               )}
-              <a
-                href="/workspace"
-                className={cn("mt-1 inline-block px-3 text-primary hover:underline")}
-              >
-                {row.kind === "clarification"
-                  ? t("Answer it", "Beantworten")
-                  : t("Decide it", "Entscheiden")}
-              </a>
+              {!row.withheld && (
+                <a
+                  href="/workspace"
+                  className={cn("mt-1 inline-block px-3 text-primary hover:underline")}
+                >
+                  {row.kind === "clarification"
+                    ? t("Answer it", "Beantworten")
+                    : t("Decide it", "Entscheiden")}
+                </a>
+              )}
             </div>
           )}
         </div>

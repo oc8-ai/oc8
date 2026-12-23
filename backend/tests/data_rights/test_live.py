@@ -25,6 +25,7 @@ from oc8.main import create_app
 from oc8.modelrouter import CompletionResult, Usage
 from oc8.realtime import audience, emit
 from oc8.realtime.bus import get_event_bus
+from oc8.runtime.clarification import request_clarification
 from tests.api.test_internal_agent import _as_stream
 from tests.data_rights.test_touched import SECRET, Office, office
 
@@ -146,6 +147,20 @@ async def test_the_feed_follows_the_areas(office: Office, who: str, heard: int) 
     with socket(office, who, ORG_ADMIN) as feed:
         await speaks(office, run_id)
         assert len(await feed.received()) == heard
+
+
+async def test_a_question_is_announced_without_its_words(office: Office) -> None:
+    """The socket says that a run waits; the words come from the API."""
+    run_id = await office.left(office.accounting)
+    async with office.world.app_session(office.world.tenant) as db:
+        (await db.get_one(m.AgentRun, run_id)).state = "running"
+    with socket(office, "ben", ORG_ADMIN) as feed:
+        async with office.world.app_session(office.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            await request_clarification(db, run=run, question=SECRET)
+        frames = await feed.received()
+        assert "waiting_for_input" in [f["data"].get("state") for f in frames]
+        assert SECRET not in str(frames)
 
 
 async def test_what_another_process_notes_limits_the_very_next_event(office: Office) -> None:

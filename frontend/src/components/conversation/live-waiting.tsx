@@ -14,6 +14,7 @@ import { MessageCircleQuestion, ShieldQuestion } from "lucide-react";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { useMay } from "@/lib/governance-hooks";
 import { useApprovals, useClarifications } from "@/lib/hooks";
+import { useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 
 import { waitingItems } from "./live-waiting-items";
@@ -33,6 +34,7 @@ export function LiveWaiting({
   // Live: `approval.*` events and a run parking on a question refresh both.
   const approvals = useApprovals("pending", { enabled: may("approval:view") });
   const clarifications = useClarifications();
+  const withheld = useWithheldText();
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
 
@@ -62,6 +64,7 @@ export function LiveWaiting({
           </p>
           <ul className="space-y-1">
             {items.slice(0, MAX_ROWS).map((item) => {
+              const title = item.withheld ? withheld : item.title;
               const Icon = item.kind === "approval" ? ShieldQuestion : MessageCircleQuestion;
               return (
                 <li
@@ -75,19 +78,21 @@ export function LiveWaiting({
                         ? t("Approval", "Freigabe")
                         : t("Question", "Rückfrage")}
                     </span>
-                    <span className="block truncate text-sm" title={item.title}>
-                      {item.title}
+                    <span className="block truncate text-sm" title={title}>
+                      {title}
                     </span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => answer(item.id)}
-                    className="inline-flex h-11 shrink-0 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8"
-                  >
-                    {item.kind === "approval"
-                      ? t("Review", "Prüfen")
-                      : t("Answer the question", "Antworten")}
-                  </button>
+                  {!item.withheld && (
+                    <button
+                      type="button"
+                      onClick={() => answer(item.id)}
+                      className="inline-flex h-11 shrink-0 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8"
+                    >
+                      {item.kind === "approval"
+                        ? t("Review", "Prüfen")
+                        : t("Answer the question", "Antworten")}
+                    </button>
+                  )}
                 </li>
               );
             })}
