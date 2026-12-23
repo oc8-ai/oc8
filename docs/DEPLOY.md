@@ -1221,6 +1221,8 @@ connections themselves.
     options, spelled exactly like that; anything else answers 422
     `credential_select_option`.
   - `email` 1.5.4 changes comments only. You need not update it.
+  - The backend image still contains `mcp-server-odoo` 0.9.0 (`/opt/uv-tools`),
+    for connections nobody has updated yet. A later release will leave it out.
   - **Rolling back to 0.84.0** needs no database step. Roll back the app **and**
     the capas tree: 0.84.0 cannot read the Odoo capa of 0.85.0.
     - A login that works directly goes through the add-on again, and the areas
@@ -1257,15 +1259,14 @@ connections themselves.
     the new rules below. An Odoo connection that is set up before the click
     starts the old bridge too, and is moved with the others. The image still
     contains `mcp-server-odoo` 0.9.0 for this, and starts it without PyPI.
-    **This is the last release that does.** Update Odoo in every organisation
-    soon, and before the next release: from then on a connection that still
-    starts `mcp-server-odoo` has to download it from PyPI, and does not work
-    where PyPI cannot be reached.
+    A later release will leave it out. Update Odoo in every organisation
+    before that: a connection that still starts `mcp-server-odoo` then has to
+    download it from PyPI, and does not work where PyPI cannot be reached.
   - **Connections oc8 does not move.** A launch you set by hand stays as it
     is, and so does a connection that was not created by the Odoo capa. If
-    they start `mcp-server-odoo`, change them before the next release. This
-    lists every connection that still does; run it after the update, as the
-    database's superuser. It shows only the names of the environment
+    they start `mcp-server-odoo`, change them before a later release leaves it
+    out. This lists every connection that still does; run it after the update,
+    as the database's superuser. It shows only the names of the environment
     variables: their values can be secrets.
 
     ```sql
@@ -1292,8 +1293,8 @@ connections themselves.
     - `capa` is empty: set Odoo up under Capas and delete the old connection.
       Do not only change its launch: it never gets the rules for bulk writes
       and linked records described below.
-    - To keep `mcp-server-odoo` beyond this release without PyPI, install it
-      in an image built on oc8's: `uv tool install mcp-server-odoo==0.9.0`,
+    - To keep `mcp-server-odoo` without PyPI once it has left the image, install
+      it in an image built on oc8's: `uv tool install mcp-server-odoo==0.9.0`,
       with `UV_TOOL_DIR` set to a folder the app's user can read. `uv tool run`
       then finds it there. `uvx mcp-server-odoo` does not work in the image,
       now or before.
@@ -1353,7 +1354,7 @@ connections themselves.
     bridge's log to its own only when the bridge fails to start. In Helm, set
     it through `oc8.extraEnv`.
   - `/opt/uv-tools` and the build arguments `ODOO_MCP_VERSION` and
-    `ODOO_MCP_DEPS_AS_OF` leave the backend image with the next release. Until
+    `ODOO_MCP_DEPS_AS_OF` leave the backend image with a later release. Until
     then `/opt/uv-tools` must stay readable for the app's user, as under
     0.83.0. `uv` stays, for the Gitea and Jira capas.
   - **Rolling back to 0.83.0** needs no database step, but every Odoo
