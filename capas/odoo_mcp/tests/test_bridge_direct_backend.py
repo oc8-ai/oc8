@@ -36,6 +36,7 @@ def _evict() -> None:
         del sys.modules[_stale]
 
 
+_evict()
 sys.path.insert(0, TESTS)
 
 # What Odoo answers in the recorded cases is written down next to their tests.
@@ -45,7 +46,7 @@ import test_bridge_server as file_cases  # noqa: E402
 import test_bridge_writes as write_cases  # noqa: E402
 
 _evict()
-sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
+sys.path.insert(0, str(PLUGIN_ROOT))
 
 from mcp_bridge import base_backend, config, direct_backend, outbound, server  # noqa: E402
 from mcp_bridge.errors import (  # noqa: E402
@@ -82,9 +83,9 @@ from odoo_module_server import (  # noqa: E402
     rpc,
 )
 
-for _ in range(2):
-    sys.path.remove(TESTS)
 sys.path.remove(str(PLUGIN_ROOT))
+_evict()
+sys.path.remove(TESTS)
 _evict()
 
 PARTNER = "res.partner"
