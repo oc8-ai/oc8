@@ -7367,6 +7367,9 @@ msgstr ""
 msgid "Reason"
 msgstr ""
 
+msgid "Reason: {reason}"
+msgstr ""
+
 msgid "Reasoning"
 msgstr ""
 
@@ -7958,6 +7961,9 @@ msgstr ""
 msgid "Saving starts a permission check right away."
 msgstr ""
 
+msgid "Saving the schedule…"
+msgstr ""
+
 msgid "Saving…"
 msgstr ""
 
@@ -7986,6 +7992,9 @@ msgid "Schedule removed"
 msgstr ""
 
 msgid "Schedule set"
+msgstr ""
+
+msgid "Schedule switched on"
 msgstr ""
 
 msgid "Schedule updated"
@@ -8711,6 +8720,9 @@ msgstr ""
 msgid "Starting point"
 msgstr ""
 
+msgid "Starting the schedule…"
+msgstr ""
+
 msgid "Starting…"
 msgstr ""
 
@@ -8892,6 +8904,15 @@ msgid "Switch webhook off"
 msgstr ""
 
 msgid "Switched off"
+msgstr ""
+
+msgid "Switched off now: {names}."
+msgstr ""
+
+msgid "Switching the webhook off, then the schedule starts…"
+msgstr ""
+
+msgid "Switching the webhooks off, then the schedule starts…"
 msgstr ""
 
 msgid "Sync"
@@ -9641,6 +9662,9 @@ msgstr ""
 msgid "The schedule or event is not valid."
 msgstr ""
 
+msgid "The schedule was not started."
+msgstr ""
+
 msgid "The selection was empty at the last sync – its content is hidden and can be restored."
 msgstr ""
 
@@ -9813,6 +9837,9 @@ msgid "This address is not allowed."
 msgstr ""
 
 msgid "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?"
+msgstr ""
+
+msgid "This agent also starts by webhook: {name}. Keep the webhook or switch it off?"
 msgstr ""
 
 msgid "This agent also starts by webhook: {names}. Keep them all or switch them all off?"

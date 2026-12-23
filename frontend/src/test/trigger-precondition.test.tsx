@@ -1,6 +1,7 @@
 // An event trigger's precondition ("Only start if …"): the field shows on an
 // event trigger only, saves through the trigger hooks ("" removes it), and an
 // event it skipped shows as "Condition not met", translated.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,7 +151,11 @@ describe("trigger precondition", () => {
   });
 
   it("is not offered for a schedule or a webhook", () => {
-    render(<TriggerEditor initial="" agentName="Ada" agentId="a1" />);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TriggerEditor initial="" agentName="Ada" agentId="a1" />
+      </QueryClientProvider>,
+    );
     expect(screen.getByText("schedule editor")).toBeInTheDocument();
     expect(screen.queryByLabelText("Only start if …")).toBeNull();
 

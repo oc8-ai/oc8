@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import { Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { fill } from "@/components/connections/texts";
@@ -22,6 +23,7 @@ import {
   useUpdateAgentTrigger,
 } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
+import { useScheduleWork } from "@/lib/schedule-work";
 import { scheduleZone, useOrgTimezone, useOrgTimezoneIsUnset } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
 import { webhookLabels } from "@/lib/webhook-labels";
@@ -56,6 +58,10 @@ function detectTriggerMode(value: string): TriggerMode {
   return "schedule";
 }
 
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function ScheduleEditor({
   initial,
   agentName,
@@ -70,14 +76,15 @@ export function ScheduleEditor({
   const t = useT();
   const { data: triggers } = useAgentTriggers(agentId);
   const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
-  const webhooksOn = webhookLabels((triggers ?? []).filter((tr) => tr.kind === "webhook")).filter(
-    ({ webhook }) => webhook.enabled,
-  );
+  const webhooks = webhookLabels((triggers ?? []).filter((tr) => tr.kind === "webhook"));
+  const webhooksOn = webhooks.filter(({ webhook }) => webhook.enabled);
   // A new schedule next to webhooks that are on asks whether they stay.
   const [ask, setAsk] = useState<"create" | "enable" | null>(null);
   const createTrigger = useCreateAgentTrigger();
   const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
+  const qc = useQueryClient();
+  const { run, sign } = useScheduleWork(agentId);
   const [mode, setMode] = useState<TriggerMode>(() => detectTriggerMode(initial));
   const [value, setValue] = useState<string>(initial);
   // The task every run of this schedule is handed. Seeded from the saved
@@ -121,116 +128,144 @@ export function ScheduleEditor({
   }
 
   function save() {
-    if (!mayManage) return;
-    // The server's own reason (a 422 for an unreadable cron, a 502 when a
-    // deploy replaced the backend mid-request) is what tells a person whether
-    // to retry or to fix the expression, so it goes into the toast.
-    const onFailed = (error: unknown) =>
-      toast.error(t("Couldn't update schedule", "Zeitplan konnte nicht aktualisiert werden"), {
-        description: error instanceof Error ? error.message : String(error),
-      });
+    if (!mayManage || sign !== undefined) return;
     // Only "custom" mode produces a real cron string (via CronBuilder); the
     // other presets are display-only and never touch the backend.
-    if (mode !== "custom") {
-      const onDone = () =>
-        toast.success(t("Schedule updated", "Zeitplan aktualisiert"), {
-          description: `${agentName} · ${value || TRIGGER_PRESETS.find((p) => p.id === mode)?.example || mode}`,
-        });
-      if (cronTrigger) {
-        deleteTrigger.mutate(
-          { agentId, triggerId: cronTrigger.id },
-          { onSuccess: onDone, onError: onFailed },
-        );
-      } else {
-        onDone();
-      }
-      return;
-    }
-    const onSaved = () =>
+    const saved = () =>
       toast.success(t("Schedule updated", "Zeitplan aktualisiert"), {
-        description: `${agentName} · ${value} (${timezone})`,
+        description:
+          mode === "custom"
+            ? `${agentName} · ${value} (${timezone})`
+            : `${agentName} · ${value || TRIGGER_PRESETS.find((p) => p.id === mode)?.example || mode}`,
       });
-    if (cronTrigger) {
-      updateTrigger.mutate(
-        {
-          agentId,
-          triggerId: cronTrigger.id,
-          cronExpression: value,
-          timezone,
-          taskText: task.trim(),
-        },
-        { onSuccess: onSaved, onError: onFailed },
+    if (mode !== "custom") {
+      if (!cronTrigger) return saved();
+      runSave(() => deleteTrigger.mutateAsync({ agentId, triggerId: cronTrigger.id }), saved);
+    } else if (cronTrigger) {
+      runSave(
+        () =>
+          updateTrigger.mutateAsync({
+            agentId,
+            triggerId: cronTrigger.id,
+            cronExpression: value,
+            timezone,
+            taskText: task.trim(),
+          }),
+        saved,
       );
     } else if (webhooksOn.length > 0) {
       setAsk("create");
     } else {
-      createCron(onSaved, onFailed);
+      start("create", false);
     }
   }
 
-  function createCron(onSaved: () => void, onFailed: (error: unknown) => void) {
-    createTrigger.mutate(
-      { agentId, cronExpression: value, timezone, taskText: task.trim() },
-      { onSuccess: onSaved, onError: onFailed },
-    );
+  function runSave(send: () => Promise<unknown>, saved: () => void) {
+    run(t("Saving the schedule…", "Zeitplan wird gespeichert …"), async () => {
+      try {
+        await send();
+      } catch (error) {
+        return failed(
+          t("Couldn't update schedule", "Zeitplan konnte nicht aktualisiert werden"),
+          reasonOf(error),
+        );
+      }
+      saved();
+    });
   }
 
-  /** One after the other, then `done`: not while one is still on. */
-  function switchOffWebhooks(done: () => void) {
-    const next = (i: number) => {
-      if (i === webhooksOn.length) return done();
-      const { webhook, label } = webhooksOn[i];
-      updateTrigger.mutate(
-        { agentId, triggerId: webhook.id, enabled: false },
-        {
-          onSuccess: () => next(i + 1),
-          onError: (error: unknown) => {
-            const failed = t(
-              "Couldn't switch the webhook off",
-              "Webhook konnte nicht abgeschaltet werden",
-            );
-            toast.error(webhooksOn.length > 1 ? `${failed}: ${label}` : failed, {
-              description: error instanceof Error ? error.message : String(error),
-            });
-          },
-        },
+  /** The server's own reason (a 422 for an unreadable cron, a 502 when a deploy
+   *  replaced the backend mid-request) tells a person whether to retry or to
+   *  fix something, so it goes into the toast. */
+  function failed(what: string, description: string) {
+    toast.error(what, { description });
+    // What the server did before it failed is not known here.
+    void qc.invalidateQueries({ queryKey: ["agent-triggers", agentId] });
+  }
+
+  /** Creates the schedule or switches the saved one on; before that, one after
+   *  the other, switches off the webhooks that are on, if asked to. The
+   *  schedule does not start while one of them could not be switched off. */
+  function start(what: "create" | "enable", disableWebhooks: boolean) {
+    const toSwitchOff = disableWebhooks ? webhooksOn : [];
+    const off = new Set(webhooks.filter(({ webhook }) => !webhook.enabled));
+    const notStarted = (title: string, error: unknown) => {
+      if (toSwitchOff.length === 0) return failed(title, reasonOf(error));
+      const names = webhooks.filter((one) => off.has(one)).map(({ label }) => label);
+      failed(
+        title,
+        [
+          t("The schedule was not started.", "Der Zeitplan wurde nicht gestartet."),
+          names.length > 0 &&
+            fill(t("Switched off now: {names}.", "Abgeschaltet sind jetzt: {names}."), {
+              names: names.join(", "),
+            }),
+          fill(t("Reason: {reason}", "Grund: {reason}"), { reason: reasonOf(error) }),
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
     };
-    next(0);
+    const doing =
+      toSwitchOff.length > 1
+        ? t(
+            "Switching the webhooks off, then the schedule starts…",
+            "Webhooks werden abgeschaltet, danach startet der Zeitplan …",
+          )
+        : toSwitchOff.length === 1
+          ? t(
+              "Switching the webhook off, then the schedule starts…",
+              "Webhook wird abgeschaltet, danach startet der Zeitplan …",
+            )
+          : t("Starting the schedule…", "Zeitplan wird gestartet …");
+    run(doing, async () => {
+      for (const one of toSwitchOff) {
+        try {
+          await updateTrigger.mutateAsync({ agentId, triggerId: one.webhook.id, enabled: false });
+        } catch (error) {
+          const text = t(
+            "Couldn't switch the webhook off",
+            "Webhook konnte nicht abgeschaltet werden",
+          );
+          return notStarted(webhooks.length > 1 ? `${text}: ${one.label}` : text, error);
+        }
+        off.add(one);
+      }
+      try {
+        if (what === "create") {
+          await createTrigger.mutateAsync({
+            agentId,
+            cronExpression: value,
+            timezone,
+            taskText: task.trim(),
+          });
+        } else if (cronTrigger) {
+          await updateTrigger.mutateAsync({ agentId, triggerId: cronTrigger.id, enabled: true });
+        }
+      } catch (error) {
+        return notStarted(
+          what === "create"
+            ? t("Couldn't update schedule", "Zeitplan konnte nicht aktualisiert werden")
+            : t("Couldn't switch the schedule on", "Zeitplan konnte nicht eingeschaltet werden"),
+          error,
+        );
+      }
+      if (what === "create") {
+        toast.success(t("Schedule updated", "Zeitplan aktualisiert"), {
+          description: `${agentName} · ${value} (${timezone})`,
+        });
+      } else {
+        toast.success(t("Schedule switched on", "Zeitplan eingeschaltet"), {
+          description: agentName,
+        });
+      }
+    });
   }
 
   function answer(disableWebhooks: boolean) {
     const what = ask;
     setAsk(null);
-    if (!mayManage || !what) return;
-    if (what === "enable") {
-      if (!cronTrigger) return;
-      const enableCron = () =>
-        updateTrigger.mutate(
-          { agentId, triggerId: cronTrigger.id, enabled: true },
-          {
-            onError: (error: unknown) =>
-              toast.error(
-                t("Couldn't switch the schedule on", "Zeitplan konnte nicht eingeschaltet werden"),
-                { description: error instanceof Error ? error.message : String(error) },
-              ),
-          },
-        );
-      if (disableWebhooks) switchOffWebhooks(enableCron);
-      else enableCron();
-      return;
-    }
-    const onFailed = (error: unknown) =>
-      toast.error(t("Couldn't update schedule", "Zeitplan konnte nicht aktualisiert werden"), {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    const onSaved = () =>
-      toast.success(t("Schedule updated", "Zeitplan aktualisiert"), {
-        description: `${agentName} · ${value} (${timezone})`,
-      });
-    const create = () => createCron(onSaved, onFailed);
-    if (disableWebhooks) switchOffWebhooks(create);
-    else create();
+    if (mayManage && what) start(what, disableWebhooks);
   }
 
   function removeSchedule() {
@@ -251,7 +286,10 @@ export function ScheduleEditor({
   const blankTask = showTextInput && task.trim() === "";
 
   return (
-    <fieldset disabled={!mayManage} className="mt-4 min-w-0 space-y-3 border-0 p-0">
+    <fieldset
+      disabled={!mayManage || sign !== undefined}
+      className="mt-4 min-w-0 space-y-3 border-0 p-0"
+    >
       <div className="flex flex-wrap gap-1.5">
         {TRIGGER_PRESETS.map((p) => {
           const active = p.id === mode;
@@ -355,12 +393,14 @@ export function ScheduleEditor({
           <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
             <Switch
               checked={cronTrigger.enabled}
-              disabled={updateTrigger.isPending}
+              disabled={updateTrigger.isPending || sign !== undefined}
               aria-label={t("Schedule active", "Zeitplan aktiv")}
               onCheckedChange={(enabled) =>
                 enabled && webhooksOn.length > 0
                   ? setAsk("enable")
-                  : updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled })
+                  : enabled
+                    ? start("enable", false)
+                    : updateTrigger.mutate({ agentId, triggerId: cronTrigger.id, enabled })
               }
             />
             {cronTrigger.enabled
@@ -390,10 +430,18 @@ export function ScheduleEditor({
                 ),
                 { names: webhooksOn.map(({ label }) => label).join(", ") },
               )
-            : t(
-                "This agent also starts by webhook. Keep the webhook or switch it off?",
-                "Dieser Agent startet auch per Webhook. Webhook behalten oder abschalten?",
-              )
+            : webhooks.length > 1
+              ? fill(
+                  t(
+                    "This agent also starts by webhook: {name}. Keep the webhook or switch it off?",
+                    "Dieser Agent startet auch per Webhook: {name}. Webhook behalten oder abschalten?",
+                  ),
+                  { name: webhooksOn[0]?.label ?? "" },
+                )
+              : t(
+                  "This agent also starts by webhook. Keep the webhook or switch it off?",
+                  "Dieser Agent startet auch per Webhook. Webhook behalten oder abschalten?",
+                )
         }
         disableLabel={
           webhooksOn.length > 1

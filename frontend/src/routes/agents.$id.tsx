@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
+  Loader2,
   ArrowLeft,
   AlertTriangle,
   BookOpen,
@@ -141,6 +142,7 @@ import { AgentTestsTab } from "@/components/agent-tests-tab";
 import { AgentRuntimePanel } from "@/components/agent-runtime-panel";
 import { LiveTimeline } from "@/components/conversation/live-timeline";
 import { urlId } from "@/lib/ids";
+import { useScheduleWork } from "@/lib/schedule-work";
 import { webhookLabels } from "@/lib/webhook-labels";
 import { InlineRename } from "@/components/inline-rename";
 import { AgentInstructionsPanel } from "@/components/agent-instructions-panel";
@@ -2411,6 +2413,7 @@ export function TriggerEditor({
   const { data: events } = useTriggerEvents();
   const { data: access } = useAgentToolAccess(agentId);
   const polledEvents = (events ?? []).filter((event) => event.polled && event.toolKey);
+  const { sign: scheduleWork } = useScheduleWork(agentId);
   // One is made here; Oscar or the API may have added more.
   const webhookTriggers = (triggers ?? []).filter((tr) => tr.kind === "webhook");
   const linked = webhookTriggers.find((tr) => tr.id === linkedTrigger)?.id;
@@ -2485,6 +2488,12 @@ export function TriggerEditor({
   return (
     <div className="space-y-3">
       <div className="text-xs text-muted-foreground">{activeLine}</div>
+      {scheduleWork && (
+        <p role="status" className="flex items-center gap-1.5 text-xs">
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+          {scheduleWork}
+        </p>
+      )}
       <div className="flex flex-wrap gap-1.5">
         <button
           type="button"
@@ -2652,6 +2661,8 @@ function WebhookTriggerPanel({
   const createTrigger = useCreateAgentTrigger();
   const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
+  // The schedule starts once the webhooks are off: none changes meanwhile.
+  const scheduleStarts = useScheduleWork(agentId).sign !== undefined;
   const [copied, setCopied] = useState(false);
   const [ask, setAsk] = useState<"create" | "enable" | null>(null);
   const cron = triggers?.find((tr) => tr.kind === "cron");
@@ -2831,7 +2842,7 @@ function WebhookTriggerPanel({
         <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
           <Switch
             checked={trigger.enabled}
-            disabled={updateTrigger.isPending || !mayManage}
+            disabled={updateTrigger.isPending || scheduleStarts || !mayManage}
             aria-label={t("Webhook active", "Webhook aktiv")}
             onCheckedChange={switchWebhook}
           />
@@ -2842,7 +2853,7 @@ function WebhookTriggerPanel({
         <button
           type="button"
           onClick={remove}
-          disabled={deleteTrigger.isPending || !mayManage}
+          disabled={deleteTrigger.isPending || scheduleStarts || !mayManage}
           className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
         >
           <Trash2 className="h-3 w-3" />

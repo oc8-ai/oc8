@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render as renderBare, screen, waitFor } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TriggerDTO } from "@/lib/hooks";
@@ -14,9 +15,9 @@ const m = vi.hoisted(() => ({
 
 vi.mock("@/lib/hooks", () => ({
   useAgentTriggers: () => ({ data: m.triggers }),
-  useCreateAgentTrigger: () => ({ mutate: m.create, isPending: false }),
-  useUpdateAgentTrigger: () => ({ mutate: m.update, isPending: false }),
-  useDeleteAgentTrigger: () => ({ mutate: vi.fn(), isPending: false }),
+  useCreateAgentTrigger: () => ({ mutateAsync: m.create, isPending: false }),
+  useUpdateAgentTrigger: () => ({ mutate: m.update, mutateAsync: m.update, isPending: false }),
+  useDeleteAgentTrigger: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useAuth: () => ({ data: { memberId: "me", organisationTimezone: m.orgTimezone } }),
 }));
 
@@ -51,6 +52,15 @@ const saved: TriggerDTO = {
   needsConfirmation: false,
 };
 
+function render(page: ReactElement) {
+  const client = new QueryClient();
+  return renderBare(page, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+}
+
 function zoneInput(): HTMLInputElement {
   return screen.getByLabelText("Timezone") as HTMLInputElement;
 }
@@ -68,15 +78,16 @@ beforeEach(() => {
 });
 
 describe("ScheduleEditor timezone", () => {
-  it("starts a new schedule in the organisation's timezone and sends it", () => {
+  it("starts a new schedule in the organisation's timezone and sends it", async () => {
     render(<ScheduleEditor initial="On-Demand" agentName="Ada" agentId="a1" />);
     fireEvent.click(screen.getByRole("button", { name: "Time scheduled" }));
     expect(zoneInput().value).toBe("Europe/Berlin");
     expect(screen.getByText(/\(Europe\/Berlin\)$/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect(m.create).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "a1", timezone: "Europe/Berlin" }),
-      expect.anything(),
+    await waitFor(() =>
+      expect(m.create).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "a1", timezone: "Europe/Berlin" }),
+      ),
     );
   });
 
@@ -87,7 +98,7 @@ describe("ScheduleEditor timezone", () => {
     expect(zoneInput().value).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
   });
 
-  it("shows a saved schedule's own zone and sends a newly picked one", () => {
+  it("shows a saved schedule's own zone and sends a newly picked one", async () => {
     m.triggers = [saved];
     render(<ScheduleEditor initial="" agentName="Ada" agentId="a1" />);
     expect(zoneInput().value).toBe("America/New_York");
@@ -95,13 +106,14 @@ describe("ScheduleEditor timezone", () => {
     fireEvent.change(zoneInput(), { target: { value: "Asia/Tokyo" } });
     expect(screen.getByText("Every weekday at 7:00 (Asia/Tokyo)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect(m.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        triggerId: "t1",
-        cronExpression: "0 7 * * 1-5",
-        timezone: "Asia/Tokyo",
-      }),
-      expect.anything(),
+    await waitFor(() =>
+      expect(m.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          triggerId: "t1",
+          cronExpression: "0 7 * * 1-5",
+          timezone: "Asia/Tokyo",
+        }),
+      ),
     );
   });
 
@@ -112,16 +124,17 @@ describe("ScheduleEditor timezone", () => {
     expect(screen.getByText("Every weekday at 7:00 (UTC)")).toBeInTheDocument();
   });
 
-  it("never sends a half-typed zone", () => {
+  it("never sends a half-typed zone", async () => {
     m.triggers = [saved];
     render(<ScheduleEditor initial="" agentName="Ada" agentId="a1" />);
     fireEvent.change(zoneInput(), { target: { value: "Europe/Ber" } });
     fireEvent.blur(zoneInput());
     expect(zoneInput().value).toBe("America/New_York");
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect(m.update).toHaveBeenCalledWith(
-      expect.objectContaining({ timezone: "America/New_York" }),
-      expect.anything(),
+    await waitFor(() =>
+      expect(m.update).toHaveBeenCalledWith(
+        expect.objectContaining({ timezone: "America/New_York" }),
+      ),
     );
   });
 
@@ -142,7 +155,7 @@ describe("ScheduleEditor timezone", () => {
 });
 
 describe("ScheduleEditor with a schedule that loads after mount", () => {
-  it("shows and saves the trigger's cron, not the agent's free-text value", () => {
+  it("shows and saves the trigger's cron, not the agent's free-text value", async () => {
     m.triggers = undefined;
     const view = render(<ScheduleEditor initial="Weekly schedule" agentName="Ada" agentId="a1" />);
     fireEvent.click(screen.getByRole("button", { name: "Time scheduled" }));
@@ -151,23 +164,24 @@ describe("ScheduleEditor with a schedule that loads after mount", () => {
     expect(screen.getByLabelText("Frequency")).toHaveValue("weekly");
     expect(screen.getByText("Every weekday at 7:00 (America/New_York)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect(m.update).toHaveBeenCalledWith(
-      expect.objectContaining({ triggerId: "t1", cronExpression: "0 7 * * 1-5" }),
-      expect.anything(),
+    await waitFor(() =>
+      expect(m.update).toHaveBeenCalledWith(
+        expect.objectContaining({ triggerId: "t1", cronExpression: "0 7 * * 1-5" }),
+      ),
     );
   });
 
-  it("names the server's reason when a save is refused", () => {
+  it("names the server's reason when a save is refused", async () => {
     m.triggers = [saved];
-    m.update.mockImplementation((_vars, opts: { onError: (e: unknown) => void }) =>
-      opts.onError(new Error("Bad Gateway")),
-    );
+    m.update.mockRejectedValue(new Error("Bad Gateway"));
     render(<ScheduleEditor initial="" agentName="Ada" agentId="a1" />);
     fireEvent.click(screen.getByRole("button", { name: "Time scheduled" }));
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect(m.toastError).toHaveBeenCalledWith(
-      "Couldn't update schedule",
-      expect.objectContaining({ description: "Bad Gateway" }),
+    await waitFor(() =>
+      expect(m.toastError).toHaveBeenCalledWith(
+        "Couldn't update schedule",
+        expect.objectContaining({ description: "Bad Gateway" }),
+      ),
     );
   });
 });
@@ -185,25 +199,27 @@ describe("ScheduleEditor task text", () => {
     expect(taskInput().value).toBe("Review every open opportunity and take the next step");
   });
 
-  it("sends an edited task when the schedule is saved", () => {
+  it("sends an edited task when the schedule is saved", async () => {
     m.triggers = [saved];
     render(<ScheduleEditor initial="" agentName="Ada" agentId="a1" />);
     fireEvent.change(taskInput(), { target: { value: "  Summarise leads that went quiet  " } });
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect(m.update).toHaveBeenCalledWith(
-      expect.objectContaining({ triggerId: "t1", taskText: "Summarise leads that went quiet" }),
-      expect.anything(),
+    await waitFor(() =>
+      expect(m.update).toHaveBeenCalledWith(
+        expect.objectContaining({ triggerId: "t1", taskText: "Summarise leads that went quiet" }),
+      ),
     );
   });
 
-  it("seeds a new schedule with a task rather than an empty one", () => {
+  it("seeds a new schedule with a task rather than an empty one", async () => {
     render(<ScheduleEditor initial="On-Demand" agentName="Ada" agentId="a1" />);
     fireEvent.click(screen.getByRole("button", { name: "Time scheduled" }));
     expect(taskInput().value).toBe("Scheduled run for Ada");
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect(m.create).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "a1", taskText: "Scheduled run for Ada" }),
-      expect.anything(),
+    await waitFor(() =>
+      expect(m.create).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "a1", taskText: "Scheduled run for Ada" }),
+      ),
     );
   });
 
