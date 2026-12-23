@@ -50,6 +50,7 @@ from mcp_bridge.properties import (
     without_names,
 )
 from mcp_bridge.related import readable_fields
+from mcp_bridge.stored import not_writable
 from mcp_bridge.tasks import together
 
 DEFAULT_RECORDS = 25
@@ -334,9 +335,12 @@ async def get_fields(
         described = as_definitions(await _ask(backend, model, "fields_get", [], query))
     rows = []
     cut = False
+    fixed = await not_writable(backend, model, names) if "readonly" in asked else set()
     for name in names:
         known = {k: v for k, v in described.get(name, {}).items() if k in asked}
         row = {"name": name, **dict.fromkeys(_SHOWN_ATTRIBUTES), **plain(known)}
+        if name in fixed:
+            row["readonly"] = True
         choices = row["selection"]
         # Asked for by name, a field is shown with all of its values.
         listed_only = everything and name not in (field_names or [])

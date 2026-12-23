@@ -104,6 +104,10 @@ ONLY_POINTS = frozenset(
     }
 )
 
+#: Links besides `res_id` with which a meeting is put on a record: Odoo logs it
+#: there. A list of those known, as other links to a record leave it alone.
+LOGGED_ON = frozenset({("calendar.event", "opportunity_id"), ("calendar.event", "applicant_id")})
+
 
 #: Fields that name the owner's model in a model that is not in the table. The
 #: technical name comes before `model_name`, which can be a label.

@@ -32,11 +32,15 @@ of any record that is changed. Every check that takes such a record as new
 gets that from `_behind`, and the link is then sent as false, since Odoo looks
 for a default only where a value is missing.
 
-Not checked: a delegated or related field writes to another record. `email`
-of `res.users` is stored at the contact, most fields of `product.product` at
-its template. Such a write is allowed when the model the call is made on is,
-as it always was; the module is in charge there. A backend with an allow-list
-of its own, as planned for the direct way, MUST check these models as well.
+A delegated or related field writes to another record. `email` of `res.users`
+is stored at the contact, most fields of `product.product` at its template.
+With the module such a write is allowed when the model the call is made on is,
+as it always was; the module is in charge there. On the direct way nothing else
+limits the models, so the one that stores the value is checked as well (see
+`stored`), and so is the one of a record that a create makes along.
+
+Not checked on either way: fields with their own save logic. `email_from` of a
+lead updates the contact, and nothing Odoo tells about the field says so.
 """
 
 from __future__ import annotations
@@ -71,6 +75,7 @@ from mcp_bridge.owners import (
     pointed_by,
 )
 from mcp_bridge.properties import ids_only, linked_model
+from mcp_bridge.stored import check_stored, names_a_model
 
 MAX_VALUE_DEPTH = 20
 #: Stands for the id of a record that is only being created.
@@ -239,6 +244,7 @@ class _Check:
         owned = await owned_by(self._backend, model)
         if owned:
             self.rows.setdefault(model, []).extend(change.ids)
+        given: dict[str, Any] = {}
         points = None if owned else await pointed_by(self._backend, model)
         if named := owned or points:
             given = await given_owner(
@@ -258,6 +264,7 @@ class _Check:
                     )
             if given:
                 self.given.setdefault(model, []).append((change.ids, given))
+        await self._check_other_models(model, change, defs, given)
         taken_as_new: set[str] = set()
         change = change._replace(taken_as_new=taken_as_new)
         sent = {
@@ -268,6 +275,43 @@ class _Check:
         # For the inherited fields Odoo then also skips the `ir.default` entries
         # saved on the child model.
         return sent | dict.fromkeys(sorted(taken_as_new - sent.keys()), False)
+
+    async def _check_other_models(
+        self, model: str, change: Change, defs: Definitions, given: Collection[str]
+    ) -> None:
+        """Raise unless the values may be stored where they end up. `given` are
+        the fields that say whose the row is; that owner has been checked."""
+        if not self._backend.guards_related:
+            return
+        for name, value in change.values.items():
+            if name not in given or not names_a_model(name, defs):
+                place = f"{change.where}.{name}"
+                await check_stored(self._backend, model, name, defs, value, place)
+        for child, link in _DELEGATING:
+            if child != model or change.ids or change.inverse == link or change.values.get(link):
+                continue
+            # A default can still name a record that exists, so the delegated
+            # fields need the right to change one besides.
+            place = f"{change.where} without {link}"
+            parent = defs.get(link, {}).get("relation")
+            if not isinstance(parent, str):
+                raise OdooAccessDenied(
+                    f"Access denied: {place} would create another record, and it cannot be told "
+                    "of which model. Which models are open, is set under the areas of the Odoo "
+                    "login in oc8."
+                )
+            await _check_allowed(self._backend, parent, _ALWAYS[CREATE], place)
+
+    async def _check_inverse(self, relation: str, inverse: str | None, place: str) -> None:
+        """Entries put into or taken out of a one2many get their link written,
+        which can be a related field too. A read-only one stays in the entry."""
+        if not self._backend.guards_related or not inverse:
+            return
+        await self._backend.check_access(relation, "read")
+        defs = await definitions(self._backend, relation)
+        if defs.get(inverse, {}).get("related") and not defs[inverse].get("readonly"):
+            place = f"{place}: '{inverse}' of '{relation}'"
+            await check_stored(self._backend, relation, inverse, defs, None, place)
 
     async def _value(
         self, model: str, name: str, value: Any, change: Change, defs: Definitions, depth: int
@@ -439,6 +483,8 @@ class _Check:
                     need = _IN_ONE2MANY[LINK] if command.ids else None
             if need is not None:
                 await _check_allowed(self._backend, relation, need, place)
+            if is_one2many and command.code not in (UPDATE, DELETE):
+                await self._check_inverse(relation, created.inverse, place)
             if is_one2many and command.code in (UNLINK, CLEAR, SET):
                 await self._check_points_nowhere_else(relation, created.inverse, place)
             if command.ids and (command.code == DELETE or is_one2many):
