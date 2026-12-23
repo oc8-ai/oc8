@@ -280,6 +280,20 @@ async def test_an_old_launch_refuses_a_direct_login(app_session: AppSessionFacto
     assert launch.env["ODOO_ACCESS"] == "direct"
 
 
+@pytest.mark.parametrize("key", [None, "gone"])
+async def test_a_row_that_names_no_connection_of_the_capa_is_refused_too(
+    app_session: AppSessionFactory, key: str | None
+) -> None:
+    """It gets the login's values all the same (`integration_for_connection`)."""
+    tenant = uuid.uuid4()
+    row = await _tool(app_session, tenant, launch={**OLD_LAUNCH, "_connection_key": key})
+    login = await _new_login(app_session, tenant, access="direct", models=AREAS)
+    run = await _department_run(app_session, tenant, login)
+    with pytest.raises(ConnectionRequired) as refused:
+        await _launch(app_session, tenant, row, run)
+    assert refused.value.reason == "update_required"
+
+
 async def test_an_old_launch_keeps_serving_logins_through_the_add_on(
     app_session: AppSessionFactory,
 ) -> None:

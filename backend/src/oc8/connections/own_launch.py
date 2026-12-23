@@ -36,8 +36,12 @@ def require_own_launch(cfg: Mapping[str, Any]) -> None:
     except ManifestError:
         return
     connections = manifest.tool_pack.connections if manifest.tool_pack is not None else []
-    declared = next((c for c in connections if c.key == cfg.get("_connection_key")), None)
-    if declared is None or not declared.credential_launch_values:
+    if not connections:
+        return
+    # A row that names none of them still gets the first one's login values
+    # (`integration_for_connection`).
+    declared = next((c for c in connections if c.key == cfg.get("_connection_key")), connections[0])
+    if not declared.credential_launch_values:
         return
     needed = any(
         str(env.get(env_name) or "").strip() in declared.credential_launch_values.get(field, [])

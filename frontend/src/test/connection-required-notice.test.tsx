@@ -141,14 +141,14 @@ describe("ConnectionRequiredNotice", () => {
 
   it("asks for the capa's update, without offering to connect again", () => {
     renderNotice({
-      integration: "odoo_mcp",
+      integration: "erp_pack",
       provider: null,
-      label: "Odoo",
+      label: "ERP",
       reason: "update_required",
     });
     expect(
       screen.getByText(
-        "The chosen Odoo login needs the new version of this capa. Ask an admin to update it under Capas, then try again.",
+        "The chosen ERP login needs the new version of this capa. Ask an admin to update it under Capas, then try again.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("link")).toBeNull();
