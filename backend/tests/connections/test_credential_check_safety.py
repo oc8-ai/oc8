@@ -159,7 +159,8 @@ async def test_a_public_host_passes_the_guard_and_the_validator_runs(
         await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
         r = await _check(c, headers(tenant, "anna@acme.test"), ODOO)
     assert r.json()["ok"] is True
-    assert spy.seen == [ODOO]
+    # A login without the switch means its default.
+    assert spy.seen == [{**ODOO, "access": "module"}]
 
 
 async def test_upstream_text_never_reaches_the_response(

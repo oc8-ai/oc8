@@ -124,6 +124,8 @@ async def test_catalogue_lists_shipped_systems_before_install(
         "database",
         "username",
         "password",
+        "access",
+        "models",
     ]
     assert odoo["scopes"] == {"agent": "no_department", "department": None, "org": None}
     assert odoo["connectedScope"] is None and odoo["connectedCredentialId"] is None
