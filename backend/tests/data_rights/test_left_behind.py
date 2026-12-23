@@ -373,6 +373,10 @@ async def test_a_handoff_without_a_source_shows_as_before(office: Office) -> Non
 # -------------------------------------------------------------- rule suggestions (R70)
 
 
+#: What `Suggested.make` stores unless told otherwise.
+ALL_CARDS = object()
+
+
 class Suggested:
     """One suggestion for `mail_draft`, from the decided cards of `runs`."""
 
@@ -435,7 +439,12 @@ class Suggested:
             )
 
     async def make(
-        self, pattern: str = "up_to", *, ids: bool = True, approved: int = 5, rejected: int = 1
+        self,
+        pattern: str = "up_to",
+        *,
+        approvals: Any = ALL_CARDS,
+        approved: int = 5,
+        rejected: int = 1,
     ) -> Suggested:
         w = self.office.world
         proposal: dict[str, Any] = {"change": "new_rule", "field": None, "target": None}
@@ -450,8 +459,10 @@ class Suggested:
         if pattern == "domains":
             proposal |= {"domains": ["partner.de"], "accepted": [], "irreversible_send": False}
             evidence |= {"domains": {"partner.de": approved}}
-        if ids:
-            evidence["approvals"] = [str(card) for card in self.cards]
+        if approvals is not None:
+            evidence["approvals"] = (
+                [str(card) for card in self.cards] if approvals is ALL_CARDS else approvals
+            )
         async with w.app_session(w.tenant) as db:
             row = m.RuleSuggestion(
                 tenant_id=w.tenant,
@@ -536,10 +547,11 @@ async def test_a_suggestion_from_a_hidden_run_is_nowhere(
 
 
 @pytest.mark.usefixtures("_hint_sessions")
-async def test_a_suggestion_to_always_allow_stays(office: Office) -> None:
+@pytest.mark.parametrize("approvals", [ALL_CARDS, None], ids=["stored", "older"])
+async def test_a_suggestion_to_always_allow_stays(office: Office, approvals: Any) -> None:
     suggested = Suggested(office)
     await suggested.card(await office.left(office.accounting))
-    await suggested.make("always")
+    await suggested.make("always", approvals=approvals)
     assert await suggested.shown("ben") == EVERYWHERE
 
 
@@ -553,60 +565,29 @@ async def test_a_suggestion_whose_run_is_gone_is_nobodys(office: Office) -> None
 
 
 @pytest.mark.usefixtures("_hint_sessions")
-@pytest.mark.parametrize("pattern", ["up_to", "domains"])
-@pytest.mark.parametrize("names_its_run", [True, False])
-async def test_an_older_suggestion_goes_by_the_signals_there_are(
-    office: Office, pattern: str, names_its_run: bool
-) -> None:
+async def test_a_card_that_names_no_run_is_told_by_its_task(office: Office) -> None:
     suggested = Suggested(office)
-    card = await suggested.card(await office.left(office.accounting), names_its_run=names_its_run)
-    await suggested.signal(card, **VALUES[pattern])
-    await suggested.make(pattern, ids=False, approved=1, rejected=0)
+    await suggested.card(await office.left(office.accounting), names_its_run=False)
+    await suggested.make()
     assert await suggested.shown("cleo") == EVERYWHERE
     assert await suggested.shown("ben") == NOWHERE
 
 
 @pytest.mark.usefixtures("_hint_sessions")
-@pytest.mark.parametrize("missing", ["approved", "rejected"])
+@pytest.mark.parametrize("stored", [None, [], {}, "x", ["x"], [7]], ids=str)
 @pytest.mark.parametrize("pattern", ["up_to", "domains"])
-async def test_an_older_suggestion_with_a_decision_missing_is_nobodys(
-    office: Office, pattern: str, missing: str
+async def test_a_suggestion_without_its_decisions_is_nobodys(
+    office: Office, pattern: str, stored: Any
 ) -> None:
-    """Whose run that was cannot be told. What else was decided on the same
-    action does not stand in for it."""
+    """R76: written before they were kept with it. The signals still there do
+    not say which it was made from."""
     suggested = Suggested(office)
-    await suggested.signal(await suggested.card(await office.left()), **VALUES[pattern])
-    same = VALUES[pattern]
-    others: list[dict[str, Any]] = [
-        {"value": 7, "value_field": {"source": "capa", "key": "quantity"}},
-        {"recipient_domains": {"domains": ["elsewhere.de"]}},
-        # Held by a rule the suggestion does not change; too old; decided since.
-        {**same, "hold": "condition", "rule_id": "another"},
-        {**same, "decided_at": in_days(-95)},
-        {**same, "decided_at": in_days(1)},
-        # No evidence for a bound.
-        {**VALUES["up_to"], "value": 0},
-    ]
-    for other in others:
-        await suggested.signal(await suggested.card(await office.left()), **other)
-    counts = {"approved": 1, "rejected": 0}
-    await suggested.make(pattern, ids=False, **{**counts, missing: counts[missing] + 1})
+    card = await suggested.card(await office.left())
+    for decision in ("approved", "rejected"):
+        await suggested.signal(card, decision=decision, **VALUES[pattern])
+        card = await suggested.card(await office.left())
+    await suggested.make(pattern, approvals=stored, approved=1, rejected=1)
     assert await suggested.shown("anna") == NOWHERE
-
-
-@pytest.mark.usefixtures("_hint_sessions")
-async def test_an_older_suggestion_goes_by_a_domain_it_leaves_out_too(office: Office) -> None:
-    """A rejection takes an accepted domain out, which is not counted."""
-    suggested = Suggested(office)
-    await suggested.signal(await suggested.card(await office.left()), **VALUES["domains"])
-    await suggested.signal(
-        await suggested.card(await office.left(office.accounting)),
-        decision="rejected",
-        recipient_domains={"domains": ["old.de"]},
-    )
-    await suggested.make("domains", ids=False, approved=1, rejected=0)
-    assert await suggested.shown("cleo") == EVERYWHERE
-    assert await suggested.shown("ben") == NOWHERE
 
 
 @pytest.mark.parametrize("pattern", ["up_to", "domains"])

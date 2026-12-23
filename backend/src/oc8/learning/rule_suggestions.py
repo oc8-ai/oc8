@@ -136,8 +136,6 @@ from oc8.guardrails.model import GuardrailSet, parse_guardrails, rule_hash
 from oc8.guardrails.recipients import is_recipient_name
 from oc8.ids import uuid_or_none
 from oc8.learning.rule_patterns import (
-    PATTERN2_WINDOW,
-    PATTERN3_WINDOW,
     SIGNAL_RETENTION,
     Declined,
     DomainContext,
@@ -268,52 +266,20 @@ async def _from_hidden_runs(
     db: AsyncSession, row: m.RuleSuggestion, *, member_id: uuid.UUID
 ) -> bool:
     """Whether a decision behind the suggestion is on a run whose content the
-    member may not see, or on one nobody can tell any more."""
+    member may not see, or on one nobody can tell any more. Nobody can for a row
+    written before its decisions were kept with it: the next one on the action
+    writes them (`refresh_suggestion`)."""
     from oc8.data_rights.results import hidden_among
     from oc8.runtime.approval_resume import runs_of_decided_approvals
 
     stored = (row.evidence or {}).get(_APPROVALS)
-    if isinstance(stored, list):
-        cards = {uuid_or_none(card) for card in stored}
-    else:
-        cards = set(await _cards_still_told(db, row))
+    cards = {uuid_or_none(card) for card in stored} if isinstance(stored, list) else set()
+    if not cards or None in cards:
+        return True
     runs = await runs_of_decided_approvals(db, {card for card in cards if card is not None})
-    if not cards or cards - runs.keys():
+    if cards - runs.keys():
         return True
     return bool(await hidden_among(db, runs.values(), member_id=member_id))
-
-
-async def _cards_still_told(db: AsyncSession, row: m.RuleSuggestion) -> list[uuid.UUID]:
-    """For a row written before the ids were kept with it: the cards of the
-    signals it was made from. None once one of them is pruned, as whose run that
-    was cannot be told: fewer are left than it counted. Only what `rule_patterns`
-    counts is counted here, or another decision would stand in for that one."""
-    up_to = row.pattern == "up_to"
-    # As old as they were when it was last refreshed.
-    signals = await _signals(db, suggestion_key(row), marker=row.marker, now=row.updated_at)
-    window = PATTERN2_WINDOW if up_to else PATTERN3_WINDOW
-    signals = [s for s in signals if dt.timedelta(0) <= row.updated_at - s.decided_at <= window]
-    proposal, evidence = row.proposal or {}, row.evidence or {}
-    new = set(evidence.get("domains") or {})
-    changed = (proposal.get("target") or {}).get("rule_id")
-
-    def counts(s: Signal) -> bool:
-        if s.hold == "condition" and (not up_to or changed is None or s.rule_id != changed):
-            return False
-        if not up_to:
-            return not s.unclear and bool(new.intersection(s.domains or ()))
-        if s.value is None or s.value_field != proposal.get("field"):
-            return False
-        return s.decision == "rejected" or s.value > 0
-
-    counted = [s for s in signals if counts(s)]
-    for decision in ("approved", "rejected"):
-        if sum(s.decision == decision for s in counted) < int(evidence.get(decision) or 0):
-            return []
-    if not up_to:
-        # Not counted, but what they took out of the rule shows (`_pattern3`).
-        counted += [s for s in signals if s.decision == "rejected" and s.domains]
-    return [s.approval_id for s in counted if s.approval_id is not None]
 
 
 def _recipients_of_row(stored: Any) -> tuple[tuple[str, ...] | None, bool]:
