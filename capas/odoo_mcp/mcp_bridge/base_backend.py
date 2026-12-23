@@ -212,7 +212,7 @@ def is_method_missing(reason: str, method: str) -> bool:
     return bool(
         re.fullmatch(
             rf"(?:(?:type object )?'[\w.]+'(?: object)? has no attribute '{method}'"
-            rf"|The method '[\w.]+\.{method}' does not exist)\.?",
+            rf"|[Tt]he method '[\w.]+\.{method}' does not exist)\.?",
             reason,
         )
     )

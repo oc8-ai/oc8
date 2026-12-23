@@ -13,12 +13,13 @@ class Backend(Protocol):
 
     `call` returns what the method returned, as Python values: Odoo's `false`
     stays `False`. With `start_by`, a time of `time.monotonic`, it raises
-    `OdooNotStarted` instead of sending the request any later. It leaves the
-    allow-list to the other side; tools ask `check_access` first, which
-    returns when the operation is allowed and raises in every other case, also
-    when it could not find out. `operations` answers the same question for all
-    four at once, without raising for a "no". `user_id` is the login's own
-    record in `res.users`. `record_url` is where a person opens a record,
+    `OdooNotStarted` instead of sending the request any later. Tools ask
+    `check_access` first, which returns when the operation is allowed and
+    raises in every other case, also when it could not find out; whoever has
+    the list, the module in Odoo or the backend itself, checks it again in
+    `call`. `operations` answers the same question for all four at once,
+    without raising for a "no". `user_id` is the login's own record in
+    `res.users`. `record_url` is where a person opens a record,
     `download_url` where they get a file: `path` is the id of an attachment or
     `model/id/field`.
     `check_sendable` raises for values `call` would refuse to send, so a
