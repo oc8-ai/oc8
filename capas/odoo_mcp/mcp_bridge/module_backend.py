@@ -111,7 +111,7 @@ class ModuleBackend:
 
     def __init__(self, config: BridgeConfig) -> None:
         self._config = config
-        self._transport = Transport(config)
+        self._transport = Transport(config, guard=None)
         self._login: _Login | None = None
         self._password_only = False
         self._login_refused_until = 0.0

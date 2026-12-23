@@ -10,6 +10,8 @@ What this layer promises to the backends above it:
   own; more of them wait. httpx itself repeats nothing here: its transport
   has no connect retries, redirects are off, and its pool picks another
   connection only before a byte was sent.
+* With a `Guard`, every new connection goes to an address that was checked for
+  it, and no proxy is used: a proxy would look the name up itself.
 * No address, database, login or key in an error or a log line.
 
 What an answer means, its HTTP status included, is up to the backend.
@@ -21,24 +23,28 @@ import asyncio
 import contextvars
 import json
 import logging
+import ssl
 import time
 import zlib
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
+import httpcore
 import httpx
 
 from mcp_bridge.config import BridgeConfig
 from mcp_bridge.errors import (
+    AddressRefused,
     OdooAnswerTooLarge,
     OdooError,
     OdooNotStarted,
     OdooUnreachable,
     WriteOutcomeUnknown,
 )
+from mcp_bridge.outbound import Guard, vetted_addresses
 
 MAX_REQUESTS = 8
 #: Firewalls and proxies drop idle connections silently. A write on such a
@@ -114,11 +120,66 @@ class _Progress:
             self.sent = True
 
 
-class Transport:
-    """The requests of one process to one Odoo."""
+class _CheckedNetwork(httpcore.AsyncNetworkBackend):
+    """Opens connections to checked addresses only. httpcore hands over the
+    host name here and uses it again for TLS; nothing looks it up in between."""
 
-    def __init__(self, config: BridgeConfig) -> None:
+    def __init__(self, guard: Guard) -> None:
+        self._guard = guard
+        self._tcp = httpcore.AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,  # noqa: ASYNC109 (httpcore's signature)
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        loop = asyncio.get_running_loop()
+        end = None if timeout is None else loop.time() + timeout
+        try:
+            async with asyncio.timeout_at(end):
+                addresses = await asyncio.to_thread(vetted_addresses, host, self._guard.allowed)
+        except TimeoutError:
+            raise httpcore.ConnectTimeout from None
+        except (OSError, UnicodeError):
+            raise httpcore.ConnectError from None
+        failure: Exception | None = None
+        for tried, address in enumerate(addresses):
+            # The time left is shared out, so a dead address leaves some of it.
+            left = None if end is None else (end - loop.time()) / (len(addresses) - tried)
+            try:
+                return await self._tcp.connect_tcp(
+                    address, port, left, local_address, socket_options
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                failure = exc
+        raise failure or httpcore.ConnectError
+
+
+class _CheckedTransport(httpx.AsyncHTTPTransport):
+    """httpx's transport over `_CheckedNetwork`. httpx has no setting for it, so
+    the pool is made here instead of in the base class. Should httpx ever keep
+    its pool elsewhere, requests fail rather than go out unchecked."""
+
+    def __init__(self, guard: Guard, tls: ssl.SSLContext, limits: httpx.Limits) -> None:
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=tls,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            network_backend=_CheckedNetwork(guard),
+        )
+
+
+class Transport:
+    """The requests of one process to one Odoo. Without a `guard` it goes
+    wherever the address leads, through a proxy if the environment names one."""
+
+    def __init__(self, config: BridgeConfig, *, guard: Guard | None) -> None:
         self._config = config
+        self._guard = guard
         self._slots = asyncio.Semaphore(MAX_REQUESTS)
         tls = httpx.create_ssl_context()
         self._http = self._client(tls, keep=MAX_REQUESTS)
@@ -130,16 +191,20 @@ class Transport:
         await self._http.aclose()
         await self._http_new.aclose()
 
-    def _client(self, tls: Any, *, keep: int) -> httpx.AsyncClient:
+    def _client(self, tls: ssl.SSLContext, *, keep: int) -> httpx.AsyncClient:
+        limits = httpx.Limits(
+            max_connections=None,  # `_slots` is the limit
+            max_keepalive_connections=keep,
+            keepalive_expiry=MAX_IDLE_SECONDS,
+        )
+        guard = self._guard
         return httpx.AsyncClient(
             verify=tls,
+            limits=limits,
+            # With a transport of its own the client ignores proxy variables.
+            transport=None if guard is None else _CheckedTransport(guard, tls, limits),
             follow_redirects=False,
             timeout=httpx.Timeout(REQUEST_SECONDS, connect=CONNECT_SECONDS),
-            limits=httpx.Limits(
-                max_connections=None,  # `_slots` is the limit
-                max_keepalive_connections=keep,
-                keepalive_expiry=MAX_IDLE_SECONDS,
-            ),
             # Odoo hands out cookies on many answers; only the session made for
             # a password login is ever sent back, and that explicitly.
             cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
@@ -197,6 +262,9 @@ class Transport:
                 failure = WriteOutcomeUnknown()
             elif isinstance(exc, TooLarge):
                 failure = OdooAnswerTooLarge(str(exc))
+        except AddressRefused:
+            # Only a new connection is checked, so nothing went out on it.
+            failure = AddressRefused()
         except Exception as exc:
             # Not only httpx's own: a damaged TLS record, for one, comes
             # through as a bare ssl.SSLError.

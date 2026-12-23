@@ -32,6 +32,7 @@ from oc8.agent.run_files import (
     render_content,
     resolve_file_arguments,
 )
+from oc8.config import get_settings
 from oc8.modelrouter.types import NeutralTool
 from oc8.net.outbound import USER_AGENT, OutboundBlocked
 
@@ -113,6 +114,9 @@ def _safe_env(overrides: dict[str, str] | None) -> dict[str, str]:
     env.update({k: v for k, v in os.environ.items() if k.startswith("OC8_MCP_")})
     env.update(overrides or {})
     env["OC8_USER_AGENT"] = USER_AGENT
+    # After the overrides: a tool server that checks addresses itself follows
+    # the operator's list, which a connection's own env must not widen.
+    env["OC8_OUTBOUND_ALLOWED_PRIVATE"] = get_settings().outbound_allowed_private
     # Prepended, not overwritten: a plugin (microsoft365, google_workspace)
     # may already need its own PYTHONPATH entry for its bridge package
     # (tool_pack.toml's env.PYTHONPATH) -- both must stay importable.
