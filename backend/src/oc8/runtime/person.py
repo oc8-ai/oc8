@@ -53,6 +53,17 @@ FOR_PERSON: Final = "for_person"
 #: writes one of those names. On a chat's run that is who WROTE the turn, which
 #: may be somebody else than the chat's member (`Whose.steered_by`).
 FOR_MEMBER: Final = "for_member"
+#: Three values of `acting_person_withheld`: the run was told to act for nobody
+#: because somebody else's OWN words went into it. Its person still sees it,
+#: unlike after any other reason (R61).
+SOMEONE_ELSES_WORDS: Final = "someone_elses_words"
+#: ... they went into an earlier stage of its flow, before it started: whose data
+#: rights it has says its stamp (`data_rights.asker`). Its person sees it too.
+WORDS_IN_AN_EARLIER_STAGE: Final = "someone_elses_words_in_an_earlier_stage"
+#: ... and it was nobody's before that, for a reason of its own: it stays so.
+NOBODYS_THEN_WORDS: Final = "nobodys_then_someone_elses_words"
+#: The reasons that leave the run its person's to see.
+STILL_THEIRS_TO_SEE: Final = (SOMEONE_ELSES_WORDS, WORDS_IN_AN_EARLIER_STAGE)
 #: `for_person` for work that continues SEVERAL people's runs (a task whose
 #: runs name different people): somebody's, so never autonomous, but nobody's
 #: own -- a colleague's run for everyone. Not a subject anyone can hold: the
@@ -107,6 +118,13 @@ def is_withheld(context: Mapping[str, Any] | None) -> bool:
     carries her id beside their words, and a wake-up carries the mark with
     another reason."""
     return present((context or {}).get("acting_person_withheld"))
+
+
+def words_ended_its_persons_part(context: Mapping[str, Any] | None) -> bool:
+    """Whether somebody else's own words went into the run itself: from then on
+    it has neither the account nor the data rights of its person (R61)."""
+    value = (context or {}).get("acting_person_withheld")
+    return value in (SOMEONE_ELSES_WORDS, NOBODYS_THEN_WORDS)
 
 
 def wrote_the_turn(context: Mapping[str, Any] | None, member_id: uuid.UUID) -> bool:
@@ -270,20 +288,21 @@ def _whose(
     of_schedule: ColumnElement[Any],
     nobody: ColumnElement[Any],
 ) -> ColumnElement[Any]:
-    """The rule for SEEING a run, strongest first (steering a chat's run asks
-    more: `Whose.steered_by`):
+    """The rule for SEEING a run, strongest first (steering it asks more:
+    `Whose.steered_by`):
 
     * a run that names a chat is that chat's member's, whoever wrote the turn
       -- and nobody's once the chat is deleted (R44);
     * else, when it was told to act for nobody (`connections.acting`), nobody's
-      (R56);
+      (R56) -- unless that is because somebody else wrote into it, which ends
+      what it may do as its person, not that it is theirs (R61);
     * else the member's whose id core stored on it;
     * else, when it names somebody by sign-in name only, nobody's (R45, R54);
     * else the creator's of the schedule it acts for."""
     return case(
         (_nobody_can_tell(cols), nobody),
         (ctx_text(cols, "chat_session_id") != "", of_chat),
-        (ctx_text(cols, "acting_person_withheld") != "", nobody),
+        (ctx_text(cols, "acting_person_withheld").not_in(("", *STILL_THEIRS_TO_SEE)), nobody),
         (_stored_id(cols).is_not(None), of_id),
         (_named(cols), nobody),
         else_=of_schedule,
@@ -370,12 +389,12 @@ def named_member_sql(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
 
 
 def _own_words_sql(cols: RunColumns, member: ColumnElement[Any]) -> ColumnElement[bool]:
-    """Not a chat's run, or one of a turn `member` wrote themselves, told by the
-    writer's id, that nobody's account was withheld from (R55)."""
-    return or_(
-        ctx_text(cols, "chat_session_id") == "",
-        and_(
-            ctx_text(cols, "acting_person_withheld") == "",
+    """Nobody's account was withheld from the run, and it is not a chat's, or
+    one of a turn `member` wrote themselves, told by the writer's id (R55)."""
+    return and_(
+        ctx_text(cols, "acting_person_withheld") == "",
+        or_(
+            ctx_text(cols, "chat_session_id") == "",
             func.coalesce(_as_uuid(ctx_text(cols, FOR_MEMBER)) == member, false()),
         ),
     )
@@ -422,7 +441,8 @@ class Whose:
 
     Seeing and steering are two questions (R55): `member_id` SEES the run;
     `steered_by`, the same member or nobody, may write to it and stop it. A
-    turn somebody else wrote in her chat carries their request, not hers."""
+    turn somebody else wrote in her chat carries their request, not hers; nor
+    does a run of hers go on as hers once somebody else wrote into it (R61)."""
 
     member_id: uuid.UUID | None
     autonomous: bool

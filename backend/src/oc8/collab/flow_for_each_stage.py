@@ -64,7 +64,7 @@ from oc8.collab.flow_context import (
 )
 from oc8.collab.flow_engine import FlowError, record_outcome
 from oc8.collab.flow_spec import ITEM, TASK_COLUMN, FlowSpec, FlowSpecError, Stage, parse_flow_spec
-from oc8.data_rights.asker import TEXT_AUTHORS_KEY, narrow_flow, resolve_asker
+from oc8.data_rights.asker import TEXT_AUTHORS_KEY, narrow_flow
 from oc8.realtime.emit import call_after_commit
 
 logger = logging.getLogger(__name__)
@@ -600,7 +600,7 @@ async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
         .where(m.AgentBatchRow.batch_id == batch.id, m.AgentRun.context.has_key(TEXT_AUTHORS_KEY))
         .order_by(m.AgentBatchRow.row_index)
     )
-    await narrow_flow(db, run, [await resolve_asker(db, item) for item in written.scalars().all()])
+    await narrow_flow(db, run, written.scalars().all())
     await record_outcome(
         db,
         flow_run_id=run.id,

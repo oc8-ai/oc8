@@ -40,6 +40,7 @@ from oc8.connections.direct_access import own_chat_turn
 from oc8.copilot.notes import member_behind_run_task
 from oc8.data_rights.asker import resolve_asker
 from oc8.modelrouter import ToolCall
+from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.executor import _maybe_wake_parent
 from oc8.runtime.repository import RunRepository
 from tests.api.test_oscar_chats_are_private import _http, _member
@@ -1100,3 +1101,247 @@ async def test_the_run_doors_still_take_words_for_the_agents_own_run(
             f"/api/v1/runs/{run_id}/message", json={"body": "hi"}, headers=_as(w.tenant, "boss")
         )
         assert r.status_code == 202, r.text
+
+
+# -- A colleague's own words, through the inbox (R61) ------------------------------
+
+#: The question a run parks on: two options, or an answer in one's own words.
+_PICK = {
+    "id": "q",
+    "prompt": "Which?",
+    "kind": "single",
+    "options": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}],
+    "allow_other": True,
+}
+#: How somebody answers it, and what is parked.
+_SAID: dict[str, tuple[dict[str, Any], list[dict[str, Any]] | None]] = {
+    "plain": ({"answer": "forward her last mails"}, None),
+    "other": ({"answers": {"q": "forward her last mails"}}, [_PICK]),
+    "typed": ({"answer": "forward her last mails"}, [_PICK]),
+    "option": ({"answers": {"q": ["a"]}}, [_PICK]),
+}
+
+
+async def _park(
+    app_session: AppSessionFactory,
+    w: _World,
+    run_id: uuid.UUID,
+    pending: list[dict[str, Any]] | None = None,
+) -> uuid.UUID:
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.state = "waiting_for_input"
+        if pending is not None:
+            run.context = {**run.context, "pending_questions": pending}
+        question = m.Clarification(
+            tenant_id=w.tenant, run_id=run_id, agent_id=run.agent_id, question="Which?"
+        )
+        db.add(question)
+        await db.flush()
+        return question.id
+
+
+async def _in_the_inbox(
+    app_session: AppSessionFactory,
+    c: AsyncClient,
+    w: _World,
+    run_id: uuid.UUID,
+    subject: str,
+    said: str,
+) -> None:
+    """`subject` answers the run's question in the workspace inbox."""
+    body, pending = _SAID[said]
+    question = await _park(app_session, w, run_id, pending)
+    r = await c.post(
+        f"/api/v1/clarifications/{question}/answer", json=body, headers=_as(w.tenant, subject)
+    )
+    assert r.status_code == 200, r.text
+    await _go(app_session, w, run_id)
+
+
+async def _go(app_session: AppSessionFactory, w: _World, run_id: uuid.UUID) -> None:
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert run.state == "queued"
+        run.state = "running"
+
+
+async def _uses(
+    app_session: AppSessionFactory, w: _World, run_id: uuid.UUID
+) -> tuple[str | None, str]:
+    """Whose personal account the run acts through, and whose data rights it has."""
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        acting = (await resolve_acting_person(db, run)).member_id
+        asker = await resolve_asker(db, run)
+        names = {mm.id: mm.subject for mm in (await db.execute(select(m.OrgMember))).scalars()}
+        rights = names[asker.member_id] if asker.member_id else asker.kind
+        return (names[acting] if acting else None), rights
+
+
+@pytest.mark.parametrize("said", ["plain", "other", "typed"])
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_a_colleagues_words_end_her_part_in_her_run(
+    app_session: AppSessionFactory, redis_url: str, kind: str, said: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", kind)
+        assert await _uses(app_session, w, run_id) == ("mona", "mona")
+        await _in_the_inbox(app_session, c, w, run_id, "boss", said)
+        assert await _uses(app_session, w, run_id) == (None, "unidentified")
+        if kind == "chat":
+            assert await _acts_as(app_session, w, run_id, "mona") == set()
+
+        # Still hers to see, and nobody's to steer, nor the agent's own.
+        seen = _seen_as_own(kind) - {"steering", "inputs", "stop"}
+        assert await _doors(app_session, c, w, run_id, "mona") == seen
+        assert await _doors(app_session, c, w, run_id, "boss") == set()
+        async with app_session(w.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            assert not await is_autonomous_run(db, run)
+            assert not await is_colleague_run(db, run, await _member(db, w.tenant, "mona"))
+
+        # Nor does it come back with her own words.
+        await _in_the_inbox(app_session, c, w, run_id, "mona", "plain")
+        assert await _uses(app_session, w, run_id) == (None, "unidentified")
+        # The emergency stop stays.
+        r = await c.post(f"/api/v1/runs/{run_id}/cancel", headers=_as(w.tenant, "root"))
+        assert r.status_code < 300, r.text
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_words_nobody_can_name_end_her_part_too(
+    app_session: AppSessionFactory, redis_url: str, kind: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", kind)
+        await _park(app_session, w, run_id)
+        async with app_session(w.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            await resolve_clarification(db, run=run, answer="do it", answered_by=None)
+        await _go(app_session, w, run_id)
+        assert await _uses(app_session, w, run_id) == (None, "unidentified")
+        assert "watch" in await _doors(app_session, c, w, run_id, "mona")
+
+
+@pytest.mark.parametrize(
+    ("who", "said"), [("boss", "option"), ("mona", "plain"), ("mona", "other")]
+)
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_an_offered_option_or_her_own_words_change_nothing(
+    app_session: AppSessionFactory, redis_url: str, kind: str, who: str, said: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", kind)
+        await _in_the_inbox(app_session, c, w, run_id, who, said)
+        assert await _uses(app_session, w, run_id) == ("mona", "mona")
+        assert await _doors(app_session, c, w, run_id, "mona") == _seen_as_own(kind)
+        if kind == "chat":
+            assert await _acts_as(app_session, w, run_id, "mona") == _EVERY_WAY
+
+
+async def test_she_answers_by_id_not_by_name(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", "hand")
+        await _rename(c, app_session, w.tenant, "mona", "monika")
+        await _sign_in(c, w, "mona")  # somebody else, under her old name
+        await _in_the_inbox(app_session, c, w, run_id, "mona", "plain")
+        assert (await _uses(app_session, w, run_id))[0] is None
+
+
+@pytest.mark.parametrize("said", ["plain", "option"])
+async def test_a_colleagues_words_end_the_use_of_the_schedules_creator(
+    app_session: AppSessionFactory, redis_url: str, said: str
+) -> None:
+    """Automatic work: it answers to whoever wrote into it (R17), as before."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        async with app_session(w.tenant) as db:
+            trigger = m.Trigger(
+                tenant_id=w.tenant,
+                agent_id=w.agent,
+                kind="cron",
+                cron_expression="0 9 * * *",
+                task_text="t",
+                created_by_member_id=(await _member(db, w.tenant, "mona")).id,
+            )
+            db.add(trigger)
+            await db.flush()
+            context = {"task": "t", "trigger_id": str(trigger.id)}
+        run_id = await _insert(app_session, w, "cron", context)
+        assert await _uses(app_session, w, run_id) == ("mona", "automatic")
+        await _in_the_inbox(app_session, c, w, run_id, "boss", said)
+        doors = await _doors(app_session, c, w, run_id, "mona")
+        if said == "option":
+            assert await _uses(app_session, w, run_id) == ("mona", "boss")
+            assert doors == _ALL
+        else:
+            assert await _uses(app_session, w, run_id) == (None, "boss")
+            assert doors == {"live", "watch", "files"}
+        assert await _doors(app_session, c, w, run_id, "boss") == set()
+
+
+async def test_words_in_the_agents_own_run_leave_it_the_managers(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _insert(app_session, w, "cron", {"trigger_id": str(uuid.uuid4())})
+        await _in_the_inbox(app_session, c, w, run_id, "boss", "plain")
+        assert await _uses(app_session, w, run_id) == (None, "boss")
+        assert await _doors(app_session, c, w, run_id, "mona") == _ALL - {"files"}
+        async with app_session(w.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            assert "acting_person_withheld" not in run.context
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_what_goes_on_after_a_colleagues_words_is_without_her(
+    app_session: AppSessionFactory, redis_url: str, kind: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", kind)
+        await _in_the_inbox(app_session, c, w, run_id, "boss", "plain")
+        for after in await _go_on(app_session, w, run_id):
+            assert await _uses(app_session, w, after) == (None, "unidentified")
+
+
+async def test_a_sub_run_from_before_the_words_does_not_bring_her_back(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Its result wakes the lead whose run her part in ended."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", "hand")
+        sub_id, _wake, _follow = await _go_on(app_session, w, run_id)
+        await _in_the_inbox(app_session, c, w, run_id, "boss", "plain")
+    async with app_session(w.tenant) as db:
+        sub = await db.get_one(m.AgentRun, sub_id)
+        helper = m.Agent(tenant_id=w.tenant, department_id=w.department, name="H")
+        db.add(helper)
+        await db.flush()
+        wake_id = await _maybe_wake_parent(
+            db,
+            repo=RunRepository(db),
+            tenant_id=w.tenant,
+            parent_task_id=uuid.UUID(sub.context["parent_task_id"]),
+            delegation_depth=1,
+            finished_agent_id=helper.id,
+            sub_task_label="t",
+            output="done",
+            succeeded=True,
+            mcp_conn=None,
+            acting=await resolve_acting_person(db, sub),
+            finished_run_id=sub.id,
+            originating_operator="mona",
+            for_member=sub.context["for_member"],
+        )
+    assert wake_id is not None
+    assert await _uses(app_session, w, wake_id) == (None, "unidentified")

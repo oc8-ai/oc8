@@ -73,7 +73,7 @@ from oc8.collab.flow_spec import (
     instruction_limit,
     parse_flow_spec,
 )
-from oc8.data_rights.asker import asker_stamp, flow_run_asker, narrow_flow, resolve_asker
+from oc8.data_rights.asker import flow_person_keys, narrow_flow
 from oc8.modelrouter.sampling import budget_exhausted_tokens, refusal_message
 from oc8.realtime.emit import call_after_commit
 from oc8.runtime.ended import NO_PROGRESS_OUTPUT, STEP_LIMIT_OUTPUT, TOKEN_LIMIT_OUTPUT
@@ -413,8 +413,9 @@ async def _run_context(
         # (`connections.access.schedule_confirmed`), never on the strength of
         # acting as its creator; and its chain depth travels on.
         context["trigger_id"] = trigger_id
-    # Last, so nothing above can stand in for it: whose data rights it has.
-    return {**context, **asker_stamp(await flow_run_asker(db, run))}
+    # Last, so nothing above can stand in for it: whose data rights it has, and
+    # whether it may use anybody's account.
+    return {**context, **await flow_person_keys(db, run)}
 
 
 async def _start_stage(
@@ -719,7 +720,7 @@ async def record_agent_run(db: AsyncSession, run: m.AgentRun) -> None:
             attempt_of(state),
         )
         return
-    await narrow_flow(db, flow_run, [await resolve_asker(db, fresh)])
+    await narrow_flow(db, flow_run, [fresh])
     outcome, result, error, failure = _outcome_of(fresh)
     await _settle_attempt(
         db,

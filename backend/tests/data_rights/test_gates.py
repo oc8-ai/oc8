@@ -16,6 +16,7 @@ from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.guardrails.runtime import context_from
 from oc8.modelrouter import ToolCall
 from oc8.runtime.approval_resume import live_decisions
+from oc8.runtime.clarification import resolve_clarification
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import credential_row
 from tests.data_rights.gates import (
@@ -132,6 +133,35 @@ async def test_the_persons_own_login_leaves_it_to_the_system(gate: Gate) -> None
     await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine")
     await gate.call("search_records", {"model": "account.move"})
     assert len(gate.bridge.calls) == 1
+
+
+@pytest.mark.parametrize("words", [True, False], ids=["own-words", "offered-option"])
+async def test_a_colleagues_words_in_her_run_end_the_use_of_her_login(
+    gate: Gate, words: bool
+) -> None:
+    """The run goes on after the answer with nothing it resolved before it
+    parked: neither her login nor her data rights."""
+    await gate.office()
+    await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine")
+    ben = await gate.world.person("ben@acme.test", gate.team)
+    await gate.call("search_records", READ_INVOICES)
+    assert len(gate.bridge.calls) == 1
+    options = [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}]
+    pick = {"id": "q", "prompt": "Which?", "kind": "single", "options": options}
+    async with gate.world.app_session(gate.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, gate.run_id)
+        run.state = "waiting_for_input"
+        if not words:
+            run.context = {**run.context, "pending_questions": [pick]}
+        answers = None if words else {"q": ["a"]}
+        await resolve_clarification(
+            db, run=run, answer="read them", answers=answers, answered_by=ben
+        )
+        kept = {k: v for k, v in run.context.items() if k != "isolated_result"}
+        run.context, run.state = kept, "running"
+    result = await gate.call("search_records", {**READ_INVOICES, "limit": 7})
+    assert len(gate.bridge.calls) == (1 if words else 2)
+    assert (REFUSAL in result.text) is words
 
 
 async def test_somebody_elses_own_login_is_no_right(gate: Gate) -> None:

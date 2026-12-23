@@ -3572,7 +3572,7 @@ async def _create_delegation(
                     context[FOR_MEMBER] = str(named)
             # The brief may quote what the delegating run read: a restricted
             # run's sub-run is restricted from its first call -- one-way, as
-            # on every leg (`executor._delegating_run_restricted` does the
+            # on every leg (`executor._delegating_context` does the
             # same for the wake-up) -- so its model stays local and it is
             # neither offered nor allowed a web search.
             if executing_run.context.get("contains_restricted"):

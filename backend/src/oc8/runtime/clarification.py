@@ -23,7 +23,7 @@ from oc8.chat.questions import (
     validate_answers,
 )
 from oc8.copilot.redaction import carries_secret_value
-from oc8.data_rights.asker import with_text_author
+from oc8.data_rights.asker import end_persons_part, with_text_author
 from oc8.models.run import AgentRun, Clarification
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import merge_context
@@ -147,7 +147,10 @@ async def resolve_clarification(
     model can use it. Returns the validated answers (None for a plain question).
 
     `answered_by` is the member who answered; None: nobody can name them, and
-    automatic work goes on with no data rights (`data_rights.asker`).
+    automatic work goes on with no data rights (`data_rights.asker`). Their own
+    words -- anything but options the agent offered -- in somebody else's run
+    end that person's part in it (`end_persons_part`, R61), whichever door they
+    came through: the run goes on without their account and data rights.
 
     Raises `QuestionError` (does not fit) or `AnswerRefused` (the secret gate)
     BEFORE changing anything.
@@ -191,6 +194,8 @@ async def resolve_clarification(
     new_ctx = {**run.context, "clarifications": entries}
     new_ctx.pop("pending_question", None)
     new_ctx.pop("pending_questions", None)
+    if structured is None or any(isinstance(value, str) for value in structured.values()):
+        new_ctx |= await end_persons_part(db, run, answered_by)
     run.context = with_text_author(new_ctx, answered_by)
     followup = (run.context or {}).get("followup")
     if run.source == "chat" and isinstance(followup, dict) and followup.get("responsibility_id"):

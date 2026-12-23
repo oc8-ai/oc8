@@ -20,12 +20,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.batches.context import BATCH_SOURCE
-from oc8.collab.flow_context import FLOW_ASKER_KEY, FLOW_SOURCE, TRIGGER_ID_KEY
-from oc8.connections.acting import _active
+from oc8.collab.flow_context import (
+    FLOW_ASKER_KEY,
+    FLOW_SOURCE,
+    FLOW_WITHHELD_KEY,
+    TRIGGER_ID_KEY,
+)
+from oc8.connections.acting import ACTING_PERSON_WITHHELD, _active, resolve_acting_person
 from oc8.connections.causal import causal_ancestors, causal_root, has_causal_link
 from oc8.ids import uuid_or_none
 from oc8.runtime.busy import is_conversation_key
-from oc8.runtime.person import PERSON_KEYS, present, wrote_the_turn
+from oc8.runtime.person import (
+    NOBODYS_THEN_WORDS,
+    PERSON_KEYS,
+    SOMEONE_ELSES_WORDS,
+    STILL_THEIRS_TO_SEE,
+    WORDS_IN_AN_EARLIER_STAGE,
+    present,
+    words_ended_its_persons_part,
+    wrote_the_turn,
+)
 from oc8.runtime.run_context import append_text_author
 
 #: The context key a run carries its asker under when nothing else on it can
@@ -76,15 +90,37 @@ async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
     """The person `run` answers to, `automatic`, or `unidentified`.
 
     Work nobody asked for answers to whoever wrote into it, or into a run it
-    comes from, since: one member, else nobody. Everybody else's run stays
-    theirs, whoever writes."""
+    comes from, since: one member, else nobody. A person's run stays theirs
+    until somebody else answers it, or a run it comes from, in their own words
+    (`end_persons_part`); then it answers to nobody. An outside one stays
+    outside, whoever writes."""
     asker = await _cause(db, run)
-    if asker.kind != "automatic":
+    if asker.kind == "unidentified":
         return asker
-    marks = [_context(run).get(TEXT_AUTHORS_KEY)]
+    contexts = [_context(run)]
     async for ancestor in causal_ancestors(db, run):
-        marks.append(_context(ancestor).get(TEXT_AUTHORS_KEY))
-    return await _written_by(db, run.tenant_id, marks)
+        contexts.append(_context(ancestor))
+    if asker.kind == "person":
+        return UNIDENTIFIED if any(map(words_ended_its_persons_part, contexts)) else asker
+    return await _written_by(db, run.tenant_id, [c.get(TEXT_AUTHORS_KEY) for c in contexts])
+
+
+async def end_persons_part(
+    db: AsyncSession, run: m.AgentRun, author: uuid.UUID | None
+) -> dict[str, Any]:
+    """The context keys that end what `run` may do as its person, now that
+    `author` (None: nobody can name them) wrote their own words into it: no
+    personal account and no data rights from here on, for whatever it starts
+    too (R61). Empty when it is for nobody else than `author`: automatic work
+    answers to them (`resolve_asker`), and only an account it borrowed, a
+    schedule's creator's, is withheld."""
+    asked = await _cause(db, run)
+    persons = {asked.member_id, (await resolve_acting_person(db, run)).member_id}
+    if not persons - {None, author}:
+        return {}
+    before = _context(run).get(ACTING_PERSON_WITHHELD)
+    theirs = not present(before) or before in STILL_THEIRS_TO_SEE
+    return {ACTING_PERSON_WITHHELD: SOMEONE_ELSES_WORDS if theirs else NOBODYS_THEN_WORDS}
 
 
 async def _written_by(db: AsyncSession, tenant_id: uuid.UUID, marks: Iterable[object]) -> Asker:
@@ -194,20 +230,38 @@ async def flow_run_asker(db: AsyncSession, run: m.FlowRun) -> Asker:
     return starter if stamped == starter else UNIDENTIFIED
 
 
-async def narrow_flow(db: AsyncSession, run: m.FlowRun, work: Iterable[Asker]) -> None:
-    """Let the rest of `run` answer to whoever `work` that fed it came to
-    answer to: a person wrote into an automatic flow's stage, and what the
-    stage made of it goes on to the later ones. Never widens. The caller holds
-    the run's lock."""
+async def flow_person_keys(db: AsyncSession, run: m.FlowRun) -> dict[str, Any]:
+    """The context keys that hand on to a run of flow `run` whose data rights it
+    has, and that it uses nobody's account once somebody else's own words went
+    into an earlier stage (`narrow_flow`)."""
+    withheld = (run.context or {}).get(FLOW_WITHHELD_KEY)
+    return {
+        **asker_stamp(await flow_run_asker(db, run)),
+        **({ACTING_PERSON_WITHHELD: WORDS_IN_AN_EARLIER_STAGE} if withheld else {}),
+    }
+
+
+async def narrow_flow(db: AsyncSession, run: m.FlowRun, work: Iterable[m.AgentRun]) -> None:
+    """Let the rest of `run` answer to whoever the runs in `work`, which fed it,
+    came to answer to: a person wrote into an automatic flow's stage, and what
+    the stage made of it goes on to the later ones. It uses no personal account
+    either once one of them may not (`end_persons_part`). Never widens. The
+    caller holds the run's lock."""
     before = asker = await flow_run_asker(db, run)
-    for other in work:
+    patch: dict[str, Any] = {}
+    for fed_by in work:
+        if words_ended_its_persons_part(_context(fed_by)):
+            patch[FLOW_WITHHELD_KEY] = True
+        other = await resolve_asker(db, fed_by)
         if asker.kind == "automatic":
             asker = other
         elif asker.kind == "person" and other not in (asker, AUTOMATIC):
             # `automatic`: work that started before the flow was narrowed.
             asker = UNIDENTIFIED
     if asker != before:
-        run.context = {**(run.context or {}), FLOW_ASKER_KEY: asker_stamp(asker)[ASKER_KEY]}
+        patch[FLOW_ASKER_KEY] = asker_stamp(asker)[ASKER_KEY]
+    if patch:
+        run.context = {**(run.context or {}), **patch}
         # The caller's next read of the row (`populate_existing`) would drop it.
         await db.flush()
 

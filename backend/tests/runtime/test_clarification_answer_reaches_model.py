@@ -12,6 +12,8 @@ import pytest
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.connections.acting import resolve_acting_person
+from oc8.data_rights.asker import resolve_asker
 from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.executor import execute_run
@@ -119,3 +121,54 @@ async def test_a_structured_answer_reaches_the_resumed_model(
     )
     assert router.seen, "the resumed leg never called the model"
     assert "EU" in router.seen[0]
+
+
+@pytest.mark.parametrize("colleague", [True, False])
+async def test_a_colleagues_words_end_the_persons_part_for_the_whole_resumed_leg(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, colleague: bool
+) -> None:
+    """Through the real executor: what the resumed run may use is told while its
+    model is called, and again once the leg's writes to the context are done."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        people = [
+            m.OrgMember(tenant_id=tenant, subject=s, subject_uuid=uuid.uuid4(), display_name=s)
+            for s in ("anna", "bob")
+        ]
+        agent = m.Agent(tenant_id=tenant, department_id=uuid.uuid4(), name="Rep")
+        db.add_all([*people, agent])
+        await db.flush()
+        anna, bob = (p.id for p in people)
+        context = {"task": "t", "originating_operator": "anna", "on_behalf_of": str(anna)}
+        run = await RunRepository(db).create(tenant_id=tenant, agent_id=agent.id, context=context)
+        run_id = run.id
+
+    told: list[tuple[uuid.UUID | None, uuid.UUID | None]] = []
+
+    async def tell() -> None:
+        async with app_session(tenant) as db:
+            row = await db.get_one(m.AgentRun, run_id)
+            acting = (await resolve_acting_person(db, row)).member_id
+            told.append((acting, (await resolve_asker(db, row)).member_id))
+
+    class _Tells(_AsksThenRecords):
+        async def complete(self, req: Any) -> CompletionResult:
+            await tell()
+            return await super().complete(req)
+
+    router = _Tells({"question": "Which order?"})
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: router)
+    monkeypatch.setattr(get_settings(), "agent_isolation", False, raising=False)
+    msg = RunMessage(run_id=str(run_id), tenant_id=str(tenant), entry_id="0-0", redelivered=False)
+    await execute_run(msg)
+    async with app_session(tenant) as db:
+        parked = await db.get_one(m.AgentRun, run_id)
+        assert parked.state == RunState.WAITING_FOR_INPUT.value
+        await resolve_clarification(
+            db, run=parked, answer="all", answered_by=bob if colleague else anna
+        )
+    await execute_run(msg)
+    await tell()
+    after = (None, None) if colleague else (anna, anna)
+    assert router.calls == 2
+    assert told == [(anna, anna), after, after]

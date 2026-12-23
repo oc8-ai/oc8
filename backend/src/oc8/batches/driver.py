@@ -35,7 +35,7 @@ from oc8.agent.run_limits import run_tokens
 from oc8.agents.pause import is_paused
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY, batch_context, batch_of
 from oc8.batches.template import unknown_placeholders
-from oc8.data_rights.asker import UNIDENTIFIED, asker_stamp, flow_run_asker
+from oc8.data_rights.asker import UNIDENTIFIED, asker_stamp, flow_person_keys
 from oc8.notifications.service import notify
 from oc8.realtime.bus import get_event_bus
 from oc8.realtime.emit import call_after_commit
@@ -443,7 +443,7 @@ async def _flow_trigger_keys(db: AsyncSession, batch: m.AgentBatch) -> dict[str,
     keys: dict[str, Any] = {
         FLOW_ROOT_KEY: str(flow_run.id),
         TRIGGER_DEPTH_KEY: context.get(TRIGGER_DEPTH_KEY, 0),
-        **asker_stamp(await flow_run_asker(db, flow_run)),
+        **await flow_person_keys(db, flow_run),
     }
     trigger_id = context.get(TRIGGER_ID_KEY)
     if isinstance(trigger_id, str) and trigger_id:

@@ -82,6 +82,7 @@ from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
     SEVERAL_PEOPLE,
+    is_withheld,
     named_member_sql,
     person_behind,
     run_columns,
@@ -1197,27 +1198,25 @@ async def agent_has_own_login_binding(db: AsyncSession, agent: m.Agent) -> bool:
     return bool(needs_login)
 
 
-async def _delegating_run_restricted(
+async def _delegating_context(
     db: AsyncSession, *, finished_run_id: uuid.UUID | None
-) -> bool:
-    """Whether the run that delegated the finishing sub-run (its
-    `parent_run_id`) carries restricted material. Only that run, not every run
-    of the lead's task: the Copilot's task is its chat's, and an earlier
+) -> Mapping[str, Any]:
+    """The context of the run that delegated the finishing sub-run (its
+    `parent_run_id`), for whether it carries restricted material and whether it
+    was told to act for nobody; empty when there is none. Only that run, not
+    every run of the lead's task: the Copilot's task is its chat's, and an earlier
     restricted turn's content never reaches a wake-up, which replays no
     transcript (`chat.replay.chat_replay_of`) and reads only the result."""
     if finished_run_id is None:
-        return False
+        return {}
     finished = await db.get(m.AgentRun, finished_run_id)
     raw = ((finished.context if finished is not None else None) or {}).get("parent_run_id")
-    if not raw:
-        return False
-    try:
-        delegating = await db.get(m.AgentRun, uuid.UUID(str(raw)))
-    except ValueError:
-        return False
-    return bool(
-        ((delegating.context if delegating is not None else None) or {}).get("contains_restricted")
-    )
+    parent_id = _uuid_or_none(raw)
+    if parent_id is None:
+        return {}
+    # As stored now: this session may have loaded the run before it was answered.
+    stored = await db.scalar(select(m.AgentRun.context).where(m.AgentRun.id == parent_id))
+    return stored or {}
 
 
 async def _person_of_task_runs(
@@ -1453,8 +1452,8 @@ async def _maybe_wake_parent(
     # like every leg -- so its model stays local and Web stays off. On the
     # failure paths the flag is still readable: the executor does not roll
     # its session back, so an engine's merge_context of it survives.
-    restricted = restricted or await _delegating_run_restricted(db, finished_run_id=finished_run_id)
-    if restricted:
+    delegating = await _delegating_context(db, finished_run_id=finished_run_id)
+    if restricted or delegating.get("contains_restricted"):
         context["contains_restricted"] = True
     if finished_run_id is not None:
         # The causal link back: wake-up -> the sub-run that finished -> its
@@ -1465,7 +1464,11 @@ async def _maybe_wake_parent(
     # The lead's wake-up acts for the same person as the sub-run (connections
     # design), whether or not the chain started in a chat -- and for nobody
     # when the sub-run acted for nobody, or the trigger and chat keys carried
-    # alongside would resolve someone the chain deliberately withheld.
+    # alongside would resolve someone the chain deliberately withheld. Nor for
+    # anybody when the run it goes on for was told so since it delegated
+    # (somebody else wrote into it, R61).
+    if is_withheld(delegating):
+        acting = ActingPerson(None, NO_ACTING_PERSON)
     if acting is not None:
         context.update(carried_person(acting))
     if trigger_id:

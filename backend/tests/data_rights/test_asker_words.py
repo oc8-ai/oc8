@@ -22,6 +22,7 @@ from oc8.collab.flow_finished import flow_run_finished
 from oc8.collab.flow_spec import parse_flow_spec
 from oc8.collab.intake import route_to_team_lead
 from oc8.config import get_settings
+from oc8.connections.acting import resolve_acting_person
 from oc8.data_rights.asker import (
     ASKER_KEY,
     AUTOMATIC,
@@ -35,6 +36,7 @@ from oc8.events.github import parse_github_event
 from oc8.events.sources import PolledEvent
 from oc8.runtime.approval_resume import resolve_tool_approval
 from oc8.runtime.intake import enqueue_run
+from oc8.runtime.person import whose_run
 from oc8.runtime.states import RunState
 from oc8.triggers.handler import handle_inbound_event
 from oc8.triggers.scheduler import fire_trigger
@@ -192,14 +194,19 @@ async def test_words_leave_a_persons_run_theirs(app_session: AppSessionFactory, 
     # Only the run's own person writes into it, but for the inbox (R59).
     who = "bob" if door in ("inbox", "reject") else "anna"
     await _says_through(app_session, run, door, who)
-    assert await _ask(app_session, run) == person(anna)
+    # Somebody else's own words at an answer door end the person's part (R61).
+    want = UNIDENTIFIED if door == "inbox" else person(anna)
+    assert await _ask(app_session, run) == want
 
 
-async def test_words_leave_an_outside_run_outside(app_session: AppSessionFactory) -> None:
+@pytest.mark.parametrize("door", ["answer", "inbox"])
+async def test_words_leave_an_outside_run_outside(
+    app_session: AppSessionFactory, door: str
+) -> None:
     agent = await _make_agent(app_session, status="idle")
     await member(app_session, agent.tenant_id, "bob")
     run = await _run(app_session, agent, "event", asker_stamp(OUTSIDE))
-    await _says_through(app_session, run, "answer", "bob")
+    await _says_through(app_session, run, door, "bob")
     assert await _ask(app_session, run) == OUTSIDE
 
 
@@ -277,6 +284,42 @@ async def test_words_count_for_the_runs_below(app_session: AppSessionFactory) ->
     assert await _ask(app_session, wake) == UNIDENTIFIED
 
 
+async def test_a_colleagues_words_count_for_the_runs_below_a_persons(
+    app_session: AppSessionFactory,
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    anna = await member(app_session, agent.tenant_id, "anna")
+    await member(app_session, agent.tenant_id, "bob")
+    worker = await _colleague(app_session, agent)
+    parent = await _of_anna(app_session, agent)
+    sub = await _delegate(app_session, parent, worker)
+    wake = await _wake(app_session, sub)
+    await _says_through(app_session, sub, "inbox", "bob")
+    assert await _ask(app_session, sub) == UNIDENTIFIED
+    assert await _ask(app_session, wake) == UNIDENTIFIED
+    assert await _ask(app_session, parent) == person(anna)
+
+
+async def test_words_end_the_part_of_a_person_whose_account_was_withheld_before(
+    app_session: AppSessionFactory,
+) -> None:
+    """A decider's words on automatic work: under their data rights, with
+    nobody's account. Then somebody else writes into it."""
+    agent = await _make_agent(app_session, status="idle")
+    bob = await member(app_session, agent.tenant_id, "bob")
+    await member(app_session, agent.tenant_id, "carol")
+    withheld = {"acting_person_withheld": "no_acting_person", "trigger_id": str(uuid.uuid4())}
+    run = await _run(app_session, agent, "decision", {**withheld, **asker_stamp(person(bob))})
+    assert await _ask(app_session, run) == person(bob)
+    await _says_through(app_session, run, "inbox", "bob")
+    assert await _ask(app_session, run) == person(bob)
+    await _says_through(app_session, run, "inbox", "carol")
+    assert await _ask(app_session, run) == UNIDENTIFIED
+    # Nobody's to see before, and nobody's now.
+    async with app_session(agent.tenant_id) as db:
+        assert (await whose_run(db, await db.get_one(m.AgentRun, run.id))).member_id is None
+
+
 async def _waiting_input(app_session: AppSessionFactory, run: m.AgentRun, bob: uuid.UUID) -> None:
     async with app_session(run.tenant_id) as db:
         db.add(m.RunInput(tenant_id=run.tenant_id, run_id=run.id, author_member_id=bob, text=WORDS))
@@ -316,6 +359,36 @@ async def test_an_input_in_an_isolated_step_names_its_author(
         )
         assert r.status_code == 200, r.text
     assert await _ask(app_session, run) == person(bob)
+
+
+async def test_a_colleagues_answer_survives_the_steps_of_the_resumed_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each step of the isolated runtime writes its copy of the context back."""
+
+    async def complete(*_args: object, **_kw: object) -> Any:
+        return _says("Done.")
+
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(complete)
+    )
+    agent = await _make_agent(app_session, status="idle")
+    await member(app_session, agent.tenant_id, "anna")
+    await member(app_session, agent.tenant_id, "bob")
+    run = await _of_anna(app_session, agent)
+    await _says_through(app_session, run, "inbox", "bob")
+    await _transition(app_session, run, RunState.RUNNING)
+    async with api() as client:
+        r = await client.post(
+            f"/api/v1/internal/agent/{run.id}/step",
+            headers={"Authorization": f"Bearer {_agent_token(run.tenant_id, agent.id, run.id)}"},
+        )
+        assert r.status_code == 200, r.text
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get_one(m.AgentRun, run.id)
+        assert row.context["transcript"]
+        assert (await resolve_acting_person(db, row)).member_id is None
+    assert await _ask(app_session, run) == UNIDENTIFIED
 
 
 async def test_an_input_an_earlier_leg_took_still_names_its_author(
@@ -547,7 +620,8 @@ async def test_words_in_one_stage_count_for_the_later_ones(
     if flow == "automatic":
         run = await _answers_to(app_session, run, AUTOMATIC)
     assert run.started_by is not None
-    want = person(bob if flow == "automatic" else run.started_by)
+    # Anna's part ends with a colleague's own words (R61).
+    want = person(bob) if flow == "automatic" else UNIDENTIFIED
     if where == "stage":
         draft = await _stage_run(app_session, run, "draft")
         await _says_through(app_session, draft, "inbox", "bob")
@@ -561,7 +635,21 @@ async def test_words_in_one_stage_count_for_the_later_ones(
         await _says_through(app_session, item, "inbox", "bob")
         run = await _finish_batch(app_session, run)
     run = await _decide_card(app_session, run, "approved", bob, None)
-    assert await _ask(app_session, await _stage_run(app_session, run, "last")) == want
+    last = await _stage_run(app_session, run, "last")
+    assert await _ask(app_session, last) == want
+    # Nor do the later stages act through her account; she still sees them.
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get_one(m.AgentRun, last.id)
+        assert (await resolve_acting_person(db, row)).member_id is None
+        if flow == "anna":
+            assert (await whose_run(db, row)).member_id == run.started_by
+    if flow == "automatic":
+        # The author keeps their part until yet another one writes.
+        await _says_through(app_session, last, "inbox", "bob")
+        assert await _ask(app_session, last) == want
+        await member(app_session, agent.tenant_id, "carol")
+        await _says_through(app_session, last, "inbox", "carol")
+        assert await _ask(app_session, last) == UNIDENTIFIED
 
 
 @pytest.mark.parametrize("kind", ["automatic", "person"])
