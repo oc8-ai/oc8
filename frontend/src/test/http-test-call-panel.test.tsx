@@ -211,4 +211,25 @@ describe("HttpTestCallPanel", () => {
     expect(screen.getByText("Give each endpoint a name first.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run test call" })).toBeDisabled();
   });
+
+  it("says that the call worked although its content is withheld", async () => {
+    const run = vi.fn().mockResolvedValue(result({ excerpt: "", contentWithheld: true }));
+    render(<HttpTestCallPanel tools={TOOLS} run={run} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run test call" }));
+    expect(await screen.findByText("The call worked.")).toBeInTheDocument();
+    expect(screen.getByText(/only with a release of "Everything" for this system/)).toBeVisible();
+  });
+
+  it("does not say that a refused call worked when its content is withheld", async () => {
+    const run = vi
+      .fn()
+      .mockResolvedValue(
+        result({ ok: false, status: 500, errorClass: "http", excerpt: "", contentWithheld: true }),
+      );
+    render(<HttpTestCallPanel tools={TOOLS} run={run} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run test call" }));
+    expect(await screen.findByText("The API answered with an error.")).toBeInTheDocument();
+    expect(screen.getByText(/only with a release of "Everything"/)).toBeVisible();
+    expect(screen.queryByText(/worked/)).toBeNull();
+  });
 });

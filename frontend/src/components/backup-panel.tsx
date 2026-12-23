@@ -2,6 +2,7 @@ import { AlertTriangle, Archive, Download, Loader2, ShieldAlert, Upload } from "
 import { useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { Warning } from "@/components/data-rights/states";
 import { exportBackup } from "@/lib/api";
 import { useOrganizationSettings, usePreviewBackup, useRestoreBackup } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -14,6 +15,12 @@ function manifestExcluded(manifest: Record<string, unknown> | undefined): string
   const value = manifest?.excluded;
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
+
+/** The manifest's entry for the members' chats with Oscar and what belongs to
+ * them (`oc8.backup.oscar`). An archive from before that rule has no such
+ * entry, and still carries them. */
+const OSCAR_CHATS = "oscar_chats";
+const tablesOf = (excluded: string[]) => excluded.filter((one) => one !== OSCAR_CHATS);
 
 export function BackupPanel() {
   const t = useT();
@@ -134,6 +141,12 @@ export function BackupPanel() {
           {t(
             "Downloads every agent, department, run history and knowledge item this company holds as one file.",
             "Lädt jeden Agenten, jede Abteilung, jeden Lauf-Verlauf und jeden Wissenseintrag dieses Unternehmens als eine Datei herunter.",
+          )}
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t(
+            'Chats with Oscar are not in the backup, nor are his notes, proposals, open cards, "always allow" answers and responsibilities, nor runs of other agents that quote an Oscar chat.',
+            "Chats mit Oscar sind nicht in der Sicherung, ebenso wenig seine Notizen, Vorschläge, offenen Karten, „Immer erlauben“-Antworten und Aufgaben, die er verfolgt, und Läufe anderer Agenten, die einen Oscar-Chat zitieren.",
           )}
         </p>
 
@@ -266,10 +279,20 @@ export function BackupPanel() {
               </table>
             </div>
 
-            {manifestExcluded(preview.data.manifest).length > 0 && (
+            {manifestExcluded(preview.data.manifest).includes(OSCAR_CHATS) && (
+              <div className="mt-2">
+                <Warning>
+                  {t(
+                    'This archive has no chats with Oscar. After restoring they are missing, also the ones you have now, along with his notes, proposals, open cards, "always allow" answers and responsibilities, and runs of other agents that quote an Oscar chat.',
+                    "Dieses Archiv enthält keine Chats mit Oscar. Nach dem Wiederherstellen fehlen sie, auch die jetzigen, ebenso seine Notizen, Vorschläge, offenen Karten, „Immer erlauben“-Antworten und Aufgaben, die er verfolgt, und Läufe anderer Agenten, die einen Oscar-Chat zitieren.",
+                  )}
+                </Warning>
+              </div>
+            )}
+            {tablesOf(manifestExcluded(preview.data.manifest)).length > 0 && (
               <p className="mt-2 text-[11px] text-muted-foreground">
                 {t("Not part of any backup:", "Nicht Teil einer Sicherung:")}{" "}
-                {manifestExcluded(preview.data.manifest).join(", ")}
+                {tablesOf(manifestExcluded(preview.data.manifest)).join(", ")}
               </p>
             )}
 
@@ -391,9 +414,18 @@ export function BackupPanel() {
               {t("Credentials restored:", "Wiederhergestellte Zugangsdaten:")}{" "}
               {restore.data.secrets_restored}
             </p>
-            {restore.data.excluded.length > 0 && (
+            {restore.data.excluded.includes(OSCAR_CHATS) && (
               <p className="mt-1 text-muted-foreground">
-                {t("Not restored:", "Nicht wiederhergestellt:")} {restore.data.excluded.join(", ")}
+                {t(
+                  "Chats with Oscar were not restored, nor what belongs to them.",
+                  "Chats mit Oscar und was dazugehört wurden nicht wiederhergestellt.",
+                )}
+              </p>
+            )}
+            {tablesOf(restore.data.excluded).length > 0 && (
+              <p className="mt-1 text-muted-foreground">
+                {t("Not restored:", "Nicht wiederhergestellt:")}{" "}
+                {tablesOf(restore.data.excluded).join(", ")}
               </p>
             )}
           </div>

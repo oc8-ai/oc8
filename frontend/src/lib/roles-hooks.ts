@@ -74,6 +74,8 @@ function useAuthorityInvalidator(): () => Promise<void> {
       // makes it stale in the one place an administrator reads it -- the picker
       // he is standing in front of. Prefix key, so `["members", limit]` matches.
       qc.invalidateQueries({ queryKey: ["members"] }),
+      // What a person reaches, and who can ask an agent, follow seats and roles.
+      qc.invalidateQueries({ queryKey: ["data-rights"] }),
     ]);
   };
 }

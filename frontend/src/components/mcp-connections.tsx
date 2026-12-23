@@ -15,6 +15,7 @@ import {
 import { useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { LostOnDelete } from "@/components/data-rights/lost-releases";
 import { EditHttpToolsDialog } from "@/components/edit-http-tools-dialog";
 import { McpTestLogDrawer } from "@/components/mcp-test-log-drawer";
 import { useCustomServerSources } from "@/edition/composition";
@@ -28,6 +29,7 @@ import {
   useUpdateMcpConnection,
   type McpConnection,
 } from "@/lib/hooks";
+import { useLostOnDelete } from "@/lib/data-rights-api";
 import { useMay } from "@/lib/governance-hooks";
 import { useHttpTools } from "@/lib/http-tools";
 import { useT } from "@/lib/i18n";
@@ -322,6 +324,8 @@ export function McpConnectionBody({ connection }: { connection: McpConnection })
   // exactly what its own doc comment asks for, no lifting to a shared parent
   // needed.
   const { confirm, ConfirmDialog } = useConfirm();
+  const lostOnDelete = useLostOnDelete();
+  const [checking, setChecking] = useState(false);
   // Collapsed by default -- a connection with 40+ discovered tools otherwise
   // dominates the page's scroll height before the reader even reaches the
   // Capas below it.
@@ -346,12 +350,16 @@ export function McpConnectionBody({ connection }: { connection: McpConnection })
   const error = typeof connection.health?.error === "string" ? connection.health.error : null;
 
   async function onDelete() {
+    setChecking(true);
+    const lost = await lostOnDelete(connection);
+    setChecking(false);
     const ok = await confirm({
       title: t("Delete connection?", "Verbindung löschen?"),
       description: t(
         `Delete "${connection.name}"? Any agent whose tools still reference it will simply find nothing to connect to.`,
         `„${connection.name}" löschen? Ein Agent, dessen Tools noch darauf verweisen, findet dann schlicht keine Verbindung mehr.`,
       ),
+      body: lost && <LostOnDelete lost={lost} />,
       confirmLabel: t("Delete", "Löschen"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });
@@ -391,7 +399,7 @@ export function McpConnectionBody({ connection }: { connection: McpConnection })
           <button
             type="button"
             onClick={onDelete}
-            disabled={deleteConnection.isPending}
+            disabled={checking || deleteConnection.isPending}
             title={t("Delete connection", "Verbindung löschen")}
             className="inline-flex items-center rounded-md border border-border p-1.5 text-muted-foreground hover:border-destructive/40 hover:text-destructive disabled:opacity-50"
           >

@@ -219,6 +219,46 @@ describe("switch and remove", () => {
   });
 });
 
+const MESSAGES = "Über diesen Webhook kommen Nachrichten von Personen";
+
+describe("a webhook that brings in messages", () => {
+  it("says what it is for, and switches it on", () => {
+    m.triggers = [hook({ carriesMessages: false })];
+    editor();
+    const one = screen.getByRole("switch", { name: MESSAGES });
+    expect(one).not.toBeChecked();
+    expect(screen.getByText(/nicht als Person von außen erkannt/)).toHaveTextContent(
+      "der Agent antwortet mit allem, was er erreicht.",
+    );
+    fireEvent.click(one);
+    expect(m.update).toHaveBeenCalledWith({
+      agentId: "a1",
+      triggerId: "w1",
+      carriesMessages: true,
+    });
+  });
+
+  it("keeps the warning before it is switched off, and says when a change failed", () => {
+    m.triggers = [hook({ carriesMessages: true })];
+    m.failUpdate = true;
+    editor();
+    expect(screen.getByText(/nicht als Person von außen erkannt/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: MESSAGES }));
+    expect(m.update).toHaveBeenCalledWith({
+      agentId: "a1",
+      triggerId: "w1",
+      carriesMessages: false,
+    });
+    expect(m.toastError).toHaveBeenCalled();
+  });
+
+  it("is not offered for a schedule", () => {
+    m.triggers = [cron()];
+    editor();
+    expect(screen.queryByRole("switch", { name: MESSAGES })).toBeNull();
+  });
+});
+
 describe("what starts the agent", () => {
   it.each([
     [[cron(), hook()], "Aktiv: Zeitplan + Webhook"],
@@ -267,6 +307,12 @@ describe("rights", () => {
     fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
     expect(screen.getByRole("switch", { name: "Webhook aktiv" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Webhook entfernen" })).toBeDisabled();
+  });
+
+  it("disables the switch for messages without write rights", () => {
+    m.triggers = [hook()];
+    editor(false);
+    expect(screen.getByRole("switch", { name: MESSAGES })).toBeDisabled();
   });
 
   it("disables creating a webhook without write rights", () => {

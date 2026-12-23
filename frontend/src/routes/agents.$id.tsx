@@ -163,6 +163,7 @@ import {
 } from "@/components/polled-event-trigger";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
+import { WebhookMessagesSwitch } from "@/components/webhook-messages-switch";
 import { cronWords } from "@/components/conversation/cron-words";
 import { RunStateBadge } from "@/components/run-state-badge";
 import { StatCard } from "@/components/stat-card";
@@ -2603,6 +2604,19 @@ function WebhookTriggerPanel({
     );
   }
 
+  function switchMessages(carriesMessages: boolean) {
+    if (!trigger || !mayManage) return;
+    updateTrigger.mutate(
+      { agentId, triggerId: trigger.id, carriesMessages },
+      {
+        onError: (error: unknown) =>
+          toast.error(t("Couldn't save the change", "Änderung konnte nicht gespeichert werden"), {
+            description: error instanceof Error ? error.message : String(error),
+          }),
+      },
+    );
+  }
+
   // Switching the webhook on next to a schedule that is on asks the same question.
   function switchWebhook(enabled: boolean) {
     if (!mayManage) return;
@@ -2762,6 +2776,11 @@ function WebhookTriggerPanel({
           {t("Remove webhook", "Webhook entfernen")}
         </button>
       </div>
+      <WebhookMessagesSwitch
+        checked={!!trigger.carriesMessages}
+        disabled={updateTrigger.isPending || !mayManage}
+        onChange={switchMessages}
+      />
       {askDialog}
       <TriggerOwner agentId={agentId} trigger={trigger} />
     </div>

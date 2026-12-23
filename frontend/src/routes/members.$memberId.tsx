@@ -29,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { MemberReachPanel } from "@/components/data-rights/member-reach-panel";
 import { ExternalSignInHint, UserIdLine } from "@/components/sign-in-identity";
 import { Switch } from "@/components/ui/switch";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -761,6 +762,8 @@ export function MemberDetailForm({ member }: { member: Member }) {
           </div>
         )}
       </Panel>
+
+      <MemberReachPanel memberId={member.id} name={member.displayName || signInEmail} />
 
       {localAuth && !isSelf && (
         <Panel className="p-6">

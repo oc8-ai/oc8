@@ -471,6 +471,33 @@ describe("FlowStarts", () => {
     ).toBeInTheDocument();
   });
 
+  it("says whether a webhook brings in messages, when it is added and later", async () => {
+    const MESSAGES = "Messages from people arrive through this webhook";
+    triggers = [
+      trigger({ kind: "webhook", cronExpression: null, carriesMessages: false }),
+      trigger({ id: "t-2" }),
+    ];
+    vi.mocked(api.patch).mockResolvedValue(trigger());
+    vi.mocked(api.post).mockResolvedValue(trigger({ kind: "webhook" }));
+    renderStarts();
+    // The webhook's card only, not the schedule's.
+    fireEvent.click(await screen.findByRole("switch", { name: MESSAGES }));
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith("/flow-triggers/t-1", { carriesMessages: true }),
+    );
+    await openAdd("Webhook");
+    const group = within(screen.getByRole("group", { name: "Add trigger" }));
+    expect(group.getByText(/not recognised as a person from outside/)).toBeInTheDocument();
+    fireEvent.click(group.getByRole("switch", { name: MESSAGES }));
+    fireEvent.click(group.getByRole("button", { name: "Add trigger" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(
+        `/flows/${FLOW}/triggers`,
+        expect.objectContaining({ kind: "webhook", carriesMessages: true }),
+      ),
+    );
+  });
+
   it("hints at New URL on a webhook card", async () => {
     triggers = [trigger({ kind: "webhook", cronExpression: null })];
     renderStarts();

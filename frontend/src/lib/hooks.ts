@@ -3441,6 +3441,9 @@ export interface TriggerDTO {
   createdByMemberId: string | null;
   createdByName: string | null;
   actsForCreator: boolean;
+  //: kind='webhook' only: it delivers what people outside wrote, so its runs
+  //: answer to an outsider instead of running as automatic work.
+  carriesMessages?: boolean;
   //: Set for its creator only: the agent changed since they last saved the
   //: trigger, so its runs no longer use their own accounts until they save
   //: it again.
@@ -3681,6 +3684,7 @@ export function useUpdateAgentTrigger() {
       timezone,
       taskText,
       actsForCreator,
+      carriesMessages,
       enabled,
       eventConfig,
       eventTargetCredentialId,
@@ -3703,6 +3707,8 @@ export function useUpdateAgentTrigger() {
       taskText?: string;
       //: Only the trigger's creator may switch this on (webhook/event).
       actsForCreator?: boolean;
+      //: A webhook only (`TriggerDTO.carriesMessages`).
+      carriesMessages?: boolean;
       enabled?: boolean;
       //: A polled event's settings, and the agent's current fixed login to
       //: listen on; a change to either starts from what is there now.
@@ -3715,6 +3721,7 @@ export function useUpdateAgentTrigger() {
         timezone,
         taskText,
         actsForCreator,
+        carriesMessages,
         enabled,
         eventConfig,
         eventTargetCredentialId,

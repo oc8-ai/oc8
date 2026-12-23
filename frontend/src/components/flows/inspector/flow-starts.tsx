@@ -20,6 +20,7 @@ import {
   type TriggerSettings,
 } from "@/components/trigger-settings";
 import { Switch } from "@/components/ui/switch";
+import { WebhookMessagesSwitch } from "@/components/webhook-messages-switch";
 import { describeSchedule } from "@/lib/describe-cron";
 import {
   AGENT_RUN_FINISHED,
@@ -362,6 +363,22 @@ function TriggerRow({
       </div>
       {trigger.kind === "webhook" && !urlShown && (
         <span className={HINT}>{t("Get a URL with New URL", "Hol dir eine URL mit Neue URL")}</span>
+      )}
+      {trigger.kind === "webhook" && (
+        <WebhookMessagesSwitch
+          checked={!!trigger.carriesMessages}
+          disabled={!canWrite || update.isPending}
+          onChange={(carriesMessages) =>
+            update.mutate(
+              { id: trigger.id, carriesMessages },
+              {
+                onError: fail(
+                  t("Could not save the trigger", "Der Auslöser konnte nicht gespeichert werden"),
+                ),
+              },
+            )
+          }
+        />
       )}
       <span className={HINT}>
         {trigger.lastRunAt
@@ -849,6 +866,7 @@ function AddTrigger({
   const [name, setName] = useState("");
   const [startData, setStartData] = useState<StartDataMapping>(EMPTY_START);
   const [startOk, setStartOk] = useState(true);
+  const [carriesMessages, setCarriesMessages] = useState(false);
   const create = useCreateFlowTrigger(flowId);
   // Set at the click, before the mutation's state renders: a double click
   // adds one trigger.
@@ -919,13 +937,22 @@ function AddTrigger({
       {choice === "cron" && <ScheduleForm common={common} pending={pending} onAdd={add} />}
       {choice === "webhook" && (
         <SimpleForm
-          common={common}
+          common={
+            <>
+              {common}
+              <WebhookMessagesSwitch
+                checked={carriesMessages}
+                disabled={pending}
+                onChange={setCarriesMessages}
+              />
+            </>
+          }
           pending={pending}
           hint={t(
             "You get a secret URL; anyone who has it can start the flow. It is shown once.",
             "Du bekommst eine geheime URL; wer sie hat, kann den Flow starten. Sie wird einmal angezeigt.",
           )}
-          onAdd={() => add({ kind: "webhook" })}
+          onAdd={() => add({ kind: "webhook", carriesMessages })}
         />
       )}
       {choice === "capa" && (

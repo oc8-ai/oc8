@@ -23,6 +23,7 @@ import { Panel, StatusPill } from "@/components/app-shell";
 import { InlineRename } from "@/components/inline-rename";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 import { FrameGuardrailsEditor } from "@/components/frame-guardrails-editor";
+import { DepartmentAreasPanel } from "@/components/data-rights/department-areas-panel";
 import { DepartmentConnectionsPanel } from "@/components/department-connections-panel";
 import { MemoryEditor } from "@/components/memory-editor";
 import { KnowledgeAssignment } from "@/components/knowledge-assignment";
@@ -314,6 +315,10 @@ function DepartmentDetail() {
       {tab === "guardrails" && (
         <div className="space-y-6">
           <DepartmentGuardrailsPanel departmentId={dept.id} personal={dept.kind === "personal"} />
+          {/* Areas are released to a live team department only. */}
+          {(dept.kind ?? "standard") === "standard" && !dept.deletedAt && (
+            <DepartmentAreasPanel departmentId={dept.id} />
+          )}
         </div>
       )}
 

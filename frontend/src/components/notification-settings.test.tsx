@@ -26,6 +26,7 @@ const settings = [
   { kind: "agent_lesson_proposed", pushEnabled: true, messengerEnabled: true },
   { kind: "agent_rule_suggested", pushEnabled: true, messengerEnabled: true },
   { kind: "trigger.paused", pushEnabled: true, messengerEnabled: true },
+  { kind: "data_rights.review", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -64,6 +65,18 @@ describe("NotificationSettings", () => {
     );
     expect(await screen.findByLabelText("Paused flow triggers: Push")).toBeTruthy();
     expect(screen.getByLabelText("Paused flow triggers: Messenger")).toBeTruthy();
+  });
+
+  it("lists the data_rights.review kind", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("Data access of agents: Push")).toBeTruthy();
+    expect(screen.getByLabelText("Data access of agents: Messenger")).toBeTruthy();
   });
 
   it("lists the flow.finished kind", async () => {
@@ -115,6 +128,7 @@ describe("NotificationSettings", () => {
       settings[9],
       settings[10],
       settings[11],
+      settings[12],
     ]);
   });
 

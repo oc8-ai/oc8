@@ -19,6 +19,8 @@ import {
   awaitsCertificate,
 } from "@/components/connections/certificate";
 import { fill } from "@/components/connections/texts";
+import { SetupReleasesWarning } from "@/components/data-rights/lost-releases";
+import { useSetupReleases } from "@/components/data-rights/use-setup-releases";
 import { incompleteFields } from "@/lib/connections";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 
@@ -37,6 +39,7 @@ export function CapaSetupDialog({
   const { lang } = useLang();
   const configure = useConfigurePlugin(plugin.databaseId ?? "");
   const test = useTestMcpConnectionById();
+  const releases = useSetupReleases(plugin);
   const defaults = useMemo(
     () =>
       Object.fromEntries(
@@ -192,6 +195,11 @@ export function CapaSetupDialog({
               <CertificateSwitchWarning />
             </div>
           )}
+          {releases.warning && (
+            <div className="mt-3">
+              <SetupReleasesWarning {...releases.warning} />
+            </div>
+          )}
           {pendingLogin && (
             <div className="mt-4">
               <CertificatePanel
@@ -208,7 +216,7 @@ export function CapaSetupDialog({
           </button>
           <button
             onClick={submit}
-            disabled={configure.isPending || test.isPending}
+            disabled={configure.isPending || test.isPending || releases.checking}
             className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
           >
             {resolveTranslation(setup.submit_label, setup.translations?.submit_label, lang)}

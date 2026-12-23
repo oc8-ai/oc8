@@ -83,6 +83,8 @@ export interface HttpTestCallResult {
   truncated: boolean;
   errorClass: "auth" | "token" | "blocked" | "unreachable" | "http" | null;
   message: string;
+  /** The API answered, and the caller may not see what. */
+  contentWithheld?: boolean;
 }
 
 export function postHttpTestCall(

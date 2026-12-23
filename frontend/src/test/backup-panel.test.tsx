@@ -194,6 +194,42 @@ describe("BackupPanel", () => {
     expect(restoreBackup).not.toHaveBeenCalled();
   });
 
+  it("says before the export that chats with Oscar are not in it", async () => {
+    getOrg.mockResolvedValue(ORG);
+    renderPanel();
+    expect(await screen.findByText(/chats with Oscar are not in the backup/i)).toHaveTextContent(
+      /notes, proposals, open cards, "always allow" answers and responsibilities/,
+    );
+  });
+
+  it("says before and after a restore that they are missing, in words", async () => {
+    getOrg.mockResolvedValue(ORG);
+    const excluded = ["audit_log", "oscar_chats"];
+    previewBackup.mockResolvedValue({ ...CLEAN_PREVIEW, manifest: { excluded } });
+    restoreBackup.mockResolvedValue({ ...RESTORE_RESULT, excluded });
+    renderPanel();
+    await downloadAFreshExport();
+    selectArchiveFile();
+    expect(await screen.findByText(/this archive has no chats with Oscar/i)).toHaveTextContent(
+      /also the ones you have now/,
+    );
+    fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
+      target: { value: ORG.name },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /restore company from backup/i }));
+    expect(await screen.findByText(/chats with Oscar were not restored/i)).toBeInTheDocument();
+    expect(screen.queryByText(/oscar_chats/)).toBeNull();
+  });
+
+  it("does not claim it for an archive that still has them", async () => {
+    getOrg.mockResolvedValue(ORG);
+    previewBackup.mockResolvedValue(CLEAN_PREVIEW);
+    renderPanel();
+    selectArchiveFile();
+    await screen.findByText("Currently in this company → in the archive");
+    expect(screen.queryByText(/this archive has no chats with Oscar/i)).toBeNull();
+  });
+
   it("renders the current-vs-archive table counts the confirmation is based on", async () => {
     getOrg.mockResolvedValue(ORG);
     previewBackup.mockResolvedValue(CLEAN_PREVIEW);
