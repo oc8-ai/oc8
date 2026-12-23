@@ -4328,7 +4328,6 @@ msgstr "Volgende run"
 msgid "Next step"
 msgstr "Volgende stap"
 
-#, fuzzy
 msgid "No access"
 msgstr "Geen toegang"
 

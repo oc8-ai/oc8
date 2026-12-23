@@ -3463,8 +3463,6 @@ msgstr "Nächster Lauf"
 msgid "Next step"
 msgstr "Nächster Schritt"
 
-#, fuzzy
-#| msgid "Your access"
 msgid "No access"
 msgstr "Kein Zugriff"
 

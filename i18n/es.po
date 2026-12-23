@@ -4464,7 +4464,6 @@ msgstr "Siguiente ejecución"
 msgid "Next step"
 msgstr "Siguiente paso"
 
-#, fuzzy
 msgid "No access"
 msgstr "Sin acceso"
 
