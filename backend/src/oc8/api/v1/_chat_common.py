@@ -18,10 +18,10 @@ from oc8.chat.projects import pinned_refs_for_viewer
 from oc8.chat.service import active_runs_for_session, get_session, parked_session_question
 from oc8.data_rights.results import may_see_content
 from oc8.modelrouter.levels import as_level
-from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
 from oc8.runtime.person import may_answer_its_question
 from oc8.schemas.dto import ActiveRunDTO, ChatSessionDTO, ContextRefViewDTO, PendingQuestionDTO
+from oc8.workspace.queue import asked_of_the_department
 
 
 def session_dto(
@@ -67,20 +67,6 @@ def may_answer_in_chat(session: m.ChatSession, run: m.AgentRun, member: m.OrgMem
     return session.member_id == member.id and may_answer_its_question(run.context or {}, member)
 
 
-async def _others_answer(db: AsyncSession, run: m.AgentRun) -> bool:
-    """Whether the run's question is in the inbox of whoever answers for the
-    agent's department (`workspace.queue`): not what Oscar or a personal agent
-    asks, which is its own member's alone."""
-    agent = await db.get(m.Agent, run.agent_id)
-    department = await db.get(m.Department, agent.department_id) if agent is not None else None
-    return (
-        agent is not None
-        and not agent.is_tenant_assistant
-        and department is not None
-        and department.kind != DEPARTMENT_KIND_PERSONAL
-    )
-
-
 async def pending_question(
     db: AsyncSession, session: m.ChatSession, runs: Sequence[m.AgentRun], member: m.OrgMember
 ) -> PendingQuestionDTO | None:
@@ -99,7 +85,7 @@ async def pending_question(
         questions=[] if hidden else question_dtos((run.context or {}).get("pending_questions")),
         content_hidden=hidden,
         may_answer=may_answer,
-        answered_in_inbox=await _others_answer(db, run),
+        answered_in_inbox=await asked_of_the_department(db, run.agent_id),
     )
 
 

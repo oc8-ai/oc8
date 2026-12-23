@@ -33,7 +33,7 @@ from sqlalchemy import func, not_, select
 from oc8.copilot.privacy import is_others_oscar_run, others_oscar_run
 from oc8.data_rights.asker import words_end_account
 from oc8.departments.repo import personal_content_hidden, private_department_ids
-from oc8.models.core import Agent, Department
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Agent, Department
 from oc8.models.run import AgentRun, Clarification
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.states import RunState
@@ -178,6 +178,22 @@ async def open_clarifications(
         )
         for row in (await db.execute(stmt)).all()
     ]
+
+
+async def asked_of_the_department(db: AsyncSession, agent_id: uuid.UUID) -> bool:
+    """Whether what the agent asks stands in the queue of whoever answers for its
+    department: not what Oscar or a personal agent asks, which is its own
+    member's alone."""
+    stmt = (
+        select(Agent.id)
+        .join(Department, Department.id == Agent.department_id)
+        .where(
+            Agent.id == agent_id,
+            Agent.is_tenant_assistant.is_(False),
+            Department.kind != DEPARTMENT_KIND_PERSONAL,
+        )
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
 
 
 async def answerable_department(
