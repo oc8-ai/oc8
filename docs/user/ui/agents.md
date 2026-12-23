@@ -267,6 +267,12 @@ push notification, and on every messenger you have connected (your profile,
   agent managers, with the agent's name before the title, links into oc8
   only, and at most 5 a day for all of them together. With nobody to tell,
   the agent puts it in its answer.
+- **Without access to the data.** Whoever may not see what the agent read in
+  that run is told only that the agent wrote to them and that they don't have
+  access to the data behind the message: no title, no text, no link of the
+  agent's, under the bell, by push and on every messenger alike. Of several
+  agent managers each gets what they may see. The agent is told that the
+  message went out without its content, not to whom.
 - **Links.** A link opens oc8, or exactly a record the agent opened in that
   run (for example the mail it read); nothing else. A title with a web
   address or any dot in it is refused; in messenger and push text every dot
@@ -280,7 +286,8 @@ push notification, and on every messenger you have connected (your profile,
   oc8." and a link to the bell. Telegram and WhatsApp show no link preview,
   and Teams shows replies as plain text, every link with its address.
 - **The record.** The audit log notes that a notification went out and its
-  title, never its text; for a personal agent not even the title.
+  title, never its text; for a personal agent not even the title. Whoever may
+  not see what the run read finds no title there either.
 
 ## Office documents
 

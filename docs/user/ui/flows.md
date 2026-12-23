@@ -554,7 +554,8 @@ in the flow panel of the editor (in the spec, `trigger.from_department_id`).
 - **Hidden stages:** a run shows each agent stage's result only to people who
   may see that agent's work. Everyone else sees the stage itself, but its
   result reads **This content isn't shared with you.** The same holds for the failure detail in
-  the "flow finished" notice.
+  the "flow finished" notice, which is also left out for a starter who may not
+  see the data any stage of the run read.
 - **Integration tokens:** a plugin or other non-member token gets 403 on the
   flow routes.
 - **Triggers:** only someone who manages the flow's department may create,

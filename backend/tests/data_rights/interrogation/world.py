@@ -410,13 +410,16 @@ class Org:
         self.begin()
         return run_id
 
-    async def scheduled(self, *turns: Any, agent: m.Agent | None = None) -> uuid.UUID:
-        """A run of a schedule Mara set up."""
+    async def scheduled(
+        self, *turns: Any, agent: m.Agent | None = None, by: str | None = "mara"
+    ) -> uuid.UUID:
+        """A run of a schedule Mara set up, or somebody who is known no more."""
         agent = agent or self.nora
         self.model.will(agent.id, *turns)
         trigger = await self.trigger("cron", agent=agent, cron_expression="0 5 * * *")
         async with self.db() as db:
             row = await db.get_one(m.Trigger, trigger.id)
+            row.created_by_member_id = self.people[by] if by is not None else None
             assert await fire_trigger(db, row, tenant_id=self.tenant)
         await self.work()
         async with self.db() as db:
@@ -514,6 +517,23 @@ class Org:
         assert r.status_code == 201, r.text
         await self.work()
         return str(r.json()["id"])
+
+    async def starts_by_itself(self, version: uuid.UUID) -> None:
+        """The flow, by a schedule of Adam's: his own row says what he may, as
+        nobody's token stands behind it."""
+        async with self.db() as db:
+            row = m.Trigger(
+                tenant_id=self.tenant,
+                flow_id=(await db.get_one(m.FlowVersion, version)).flow_id,
+                kind="cron",
+                cron_expression="0 5 * * *",
+                timezone="UTC",
+                created_by_member_id=self.people["adam"],
+            )
+            db.add(row)
+            await db.flush()
+            assert await fire_trigger(db, row, tenant_id=self.tenant), row.last_skip_reason
+        await self.work()
 
     async def in_a_container(self, who: str, conn: m.McpConnection | None = None) -> uuid.UUID:
         """A run `who` asked for in a chat, going on in a container."""

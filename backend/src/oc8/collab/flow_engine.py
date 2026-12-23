@@ -241,7 +241,8 @@ def _finished_reason(
 ) -> tuple[str, str] | None:
     """`(en, de)`: why the run ended failed or rejected, naming the stage;
     None for any other status. The failed stage's error only with
-    `show_error` (the reader may see that stage's agent's work)."""
+    `show_error` (the reader may see that stage's agent's work, and what the
+    flow run holds of the data its agents read)."""
     if run.status not in ("failed", "rejected"):
         return None
     stage_id = _ending_stage(run, spec)
@@ -306,6 +307,7 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
     ends on its own (never on a cancel: whoever cancelled knows already).
     Its subject is the flow run; the title names the flow and the status,
     the body the reason."""
+    from oc8.data_rights.results import flow_hidden
     from oc8.notifications.service import notify
 
     if run.started_by is None:
@@ -322,7 +324,11 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
         "rejected": ("rejected", "abgelehnt"),
     }[run.status]
     ending = _ending_stage(run, spec) if run.status == "failed" else None
-    show_error = ending is None or await _starter_sees_stage_work(db, run, spec, ending)
+    # What a stage failed on may quote any stage before it, and what started the run.
+    show_error = ending is None or (
+        await _starter_sees_stage_work(db, run, spec, ending)
+        and not await flow_hidden(db, run, member_id=run.started_by)
+    )
     reason = _finished_reason(run, spec, show_error=show_error) or (
         "Every stage has finished.",
         "Alle Stufen sind fertig.",

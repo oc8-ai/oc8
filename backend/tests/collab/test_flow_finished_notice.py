@@ -1,6 +1,7 @@
 """The `flow.finished` notice a run sends its starter names the stage that
 failed it, and quotes that stage's error only when the starter may see the
-work of the stage's agent (`agents_whose_work_is_visible`): an error is the
+work of the stage's agent (`agents_whose_work_is_visible`), and the data any
+stage of the flow run read (`data_rights.results.flow_hidden`): an error is the
 agent's output, like its result."""
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from oc8 import models as m
 from oc8.authz.permissions import SEAT_VIEWER
 from oc8.authz.scope import subject_uuid_for
 from oc8.collab import flow_engine
-from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY
+from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, set_stage
 from oc8.collab.flow_engine import record_outcome, start_flow_run
 from oc8.collab.flow_spec import FlowSpec, Stage, parse_flow_spec
 from tests.conftest import AppSessionFactory
@@ -45,11 +46,15 @@ def _agent_stage(stage_id: str, agent_id: uuid.UUID) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize(("failing", "quoted"), [("buy", False), ("ask", True)])
+@pytest.mark.parametrize(
+    ("failing", "read_by", "quoted"),
+    [("buy", None, False), ("ask", None, True), ("ask", "ask", False), ("ask", "buy", False)],
+)
 async def test_the_notice_quotes_an_error_only_from_an_agent_the_starter_sees(
-    app_session: AppSessionFactory, failing: str, quoted: bool
+    app_session: AppSessionFactory, failing: str, read_by: str | None, quoted: bool
 ) -> None:
-    """Anna sits in Vertrieb. `ask` ran Vertrieb's agent, `buy` Einkauf's."""
+    """Anna sits in Vertrieb. `ask` ran Vertrieb's agent, `buy` Einkauf's; the
+    run of `read_by` read data nobody released to her."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         vertrieb = m.Department(tenant_id=tenant, name="Vertrieb")
@@ -93,6 +98,16 @@ async def test_the_notice_quotes_an_error_only_from_an_agent_the_starter_sees(
             context={STARTER_TOKEN_ROLE_KEY: "member"},
             started_by=anna.id,
         )
+        if read_by is not None:
+            read = m.AgentRun(
+                tenant_id=tenant,
+                agent_id=seller.id if read_by == "ask" else buyer.id,
+                state="failed",
+                context={"data_areas": ["odoo_mcp/primary:accounting"]},
+            )
+            db.add(read)
+            await db.flush()
+            set_stage(run, read_by, run_id=str(read.id))
         await record_outcome(
             db, flow_run_id=run.id, stage_id=failing, outcome="failed", error=f"boom {SECRET}"
         )

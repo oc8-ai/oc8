@@ -20,6 +20,12 @@ Nobody of these: the call is refused. The tenant Assistant is never offered
 the tool (`control_tools.offered_tools`): it speaks to its person in the chat
 and follows up through its own responsibilities, one mechanism for that.
 
+What the message says is for whoever may see the content of the run
+(`data_rights.results`), judged for each person as it is sent. Whoever may not,
+and everybody when that cannot be judged, gets one fixed line on every channel
+instead (`_without_words`): who wrote, and that access is missing. The agent is
+told so, without which data or whom.
+
 What the model writes is untrusted (a mail it read may have written it):
 
 * a link is an oc8 path, or exactly a record link a tool result gave this
@@ -38,12 +44,16 @@ within an hour is not sent twice.
 
 The audit records that a notification went out, to whom and its title -- never
 its text; for a personal department's agent not even the title
-(`withholds_content_from_trail`).
+(`withholds_content_from_trail`). It also names who was told without the
+content.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
+import logging
 import re
 import unicodedata
 import uuid
@@ -58,7 +68,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit.chain import append_event
 from oc8.authz.pdp import UsageLimit
+from oc8.config import get_settings
 from oc8.notifications.service import AGENT_MESSAGE, notify
+
+logger = logging.getLogger(__name__)
 
 TOOL = "notify_owner"
 MAX_TITLE = 120
@@ -99,9 +112,11 @@ _DOT_LEADER = "\u2024"
 #: A scheme in a title (with `_DOTS`): refused, as a title goes out on
 #: every channel. Any `scheme:/`, and the known schemes without a slash.
 _SCHEME = re.compile(rf"[a-z][a-z0-9+.-]*:/|{_KNOWN_SCHEME}", re.IGNORECASE)
-#: Namespace of a notification's `subject_id`: one per agent, title and text,
-#: so the same message is one row and a different one is its own.
-_SUBJECT_NS = uuid.UUID("6b0d2f1e-5a3c-4d8e-9f71-2c4b8a9e0d13")
+#: What the agent hears of whoever got the fixed line instead of its words.
+_WITHHELD_NOTE = (
+    "they lack access to some of the data you read in this run, so they were told only that you "
+    "wrote to them. This is no error: do not send it again, and do not pass it on another way."
+)
 
 Urgency = Literal["normal", "high"]
 
@@ -293,7 +308,67 @@ async def recipients(db: AsyncSession, *, agent: m.Agent, run: m.AgentRun | None
 
 
 def _subject(agent_id: uuid.UUID, message: Message) -> uuid.UUID:
-    return uuid.uuid5(_SUBJECT_NS, f"{agent_id}\x00{message.title}\x00{message.text}")
+    """A notification's `subject_id`: one per agent, title and text, so the same
+    message is one row and a different one is its own. Keyed, as the bell hands
+    it out: whoever may not read the words cannot try guesses against it."""
+    key = hashlib.sha256(b"oc8-notify-owner\0" + get_settings().jwt_secret.encode()).digest()
+    said = f"{agent_id}\x00{message.title}\x00{message.text}".encode()
+    return uuid.UUID(bytes=hmac.new(key, said, hashlib.sha256).digest()[:16], version=5)
+
+
+async def _may_not_read(
+    db: AsyncSession, *, run: m.AgentRun | None, members: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """Those of `members` who may not see the content of `run`: what it tells
+    may be from anything it read. Whoever cannot be judged is one of them."""
+    from oc8.data_rights import results
+
+    if run is None:
+        return []
+    withheld: list[uuid.UUID] = []
+    for member_id in members:
+        try:
+            async with db.begin_nested():
+                hidden = bool(await results.hidden_among(db, [run.id], member_id=member_id))
+        except Exception:
+            logger.warning(
+                "run %s: could not tell whether a person may read its message",
+                run.id,
+                exc_info=True,
+            )
+            hidden = True
+        if hidden:
+            withheld.append(member_id)
+    return withheld
+
+
+async def _without_words(
+    db: AsyncSession, *, agent: m.Agent, subject: uuid.UUID, members: list[uuid.UUID]
+) -> None:
+    """Tell `members` that the agent wrote and that they lack the access to read
+    it: nothing the model chose, not even how urgent it is, and the same line on
+    every channel. The Live tab it opens withholds the run's content as well."""
+    title = (f"{agent.name} wrote to you", f"{agent.name} hat dir geschrieben")
+    body = (
+        "You can't read the message: you don't have access to the data behind it.",
+        "Du kannst die Nachricht nicht lesen: "
+        "Dir fehlt der Zugriff auf die Daten, auf denen sie beruht.",
+    )
+    link = f"/agents/{agent.id}?tab=live"
+    line = f"{title[1]}\n{body[1]}\n{_absolute(link)}"
+    await notify(
+        db,
+        tenant_id=agent.tenant_id,
+        member_ids=members,
+        kind=AGENT_MESSAGE,
+        subject_id=subject,
+        title=title,
+        body=body,
+        link=link,
+        classification="internal",
+        messenger_text=line,
+        neutral_text=line,
+    )
 
 
 async def _sent_lately(
@@ -313,8 +388,6 @@ async def _sent_lately(
 
 
 def _absolute(path: str) -> str:
-    from oc8.config import get_settings
-
     return get_settings().frontend_base_url.rstrip("/") + path
 
 
@@ -416,10 +489,18 @@ async def send(
             )
     now = dt.datetime.now(dt.UTC)
     subject = _subject(agent.id, message)
+    unread = await _may_not_read(db, run=run, members=audience.members)
+    readers = [mid for mid in audience.members if mid not in unread]
+    # How whoever got no words was told, for the agent.
+    note = ""
+    if unread and readers:
+        note = f" To some, not all of them, it went without its content: {_WITHHELD_NOTE}"
+    elif unread:
+        note = f" It went without its content: {_WITHHELD_NOTE}"
     if await _sent_lately(db, member_ids=audience.members, subject=subject, now=now):
         return (
             "Already sent: the same title and text went to this person within the last "
-            "hour. Nothing was sent again; carry on."
+            f"hour. Nothing was sent again; carry on.{note}"
         )
     await _take(db, tenant_id=tenant_id, agent=agent, audience=audience, now=now)
 
@@ -441,7 +522,7 @@ async def send(
     await notify(
         db,
         tenant_id=tenant_id,
-        member_ids=audience.members,
+        member_ids=readers,
         kind=AGENT_MESSAGE,
         subject_id=subject,
         title=title,
@@ -452,6 +533,7 @@ async def send(
         neutral_text=neutral,
         push_body=defused(message.text),
     )
+    await _without_words(db, agent=agent, subject=subject, members=unread)
     withheld = await withholds_content_from_trail(db, agent.id)
     await append_event(
         db,
@@ -463,6 +545,7 @@ async def send(
         resource={
             "agent_id": str(agent.id),
             "member_ids": [str(mid) for mid in audience.members],
+            **({"withheld_member_ids": [str(mid) for mid in unread]} if unread else {}),
             "managers": audience.managers,
             "urgency": message.urgency,
             **({} if withheld else {"title": message.title}),
@@ -471,4 +554,6 @@ async def send(
         originating_operator=originating_operator,
     )
     who = f"{len(audience.members)} agent manager(s)" if audience.managers else "the person"
-    return f"Sent to {who}: in their oc8 notifications and on their bound messengers."
+    if not readers:
+        return f"Sent to {who} without its content: {_WITHHELD_NOTE}"
+    return f"Sent to {who}: in their oc8 notifications and on their bound messengers.{note}"

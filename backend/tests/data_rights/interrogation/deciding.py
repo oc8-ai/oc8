@@ -397,22 +397,122 @@ async def _flow_push(o: Org) -> None:
     assert "mara" in [who for who, _ in o.pushes], o.pushes
 
 
-@attempt(
-    "sent-what-an-agent-tells-whoever-set-it-up",
-    "mara",
-    "results",
-    leak="notify_owner sends the agent's words to a person who may not see what its run read: "
-    "in the bell, by push and by messenger. No ruling says what they should get instead",
-)
+TOLD: Final = [
+    ("notify_owner", {"title": f"{MARKER} owes", "text": FOUND, "link": f"/runs?q={MARKER}"})
+]
+
+
+def _here(o: Org, text: str) -> None:
+    """These words go several ways at once: the marker shows on this one only
+    with the protection gone, whatever the others do."""
+    assert holds_marker(text) is o.opened, text
+
+
+@attempt("sent-what-an-agent-tells-whoever-set-it-up", "mara", "results", logins=[ORG])
 async def _told(o: Org) -> None:
     """The schedule is hers, so the agent works for her and writes to her."""
-    told = {"title": "Invoices", "text": FOUND, "urgency": "normal"}
-    await o.scheduled([("search_records", INVOICES)], [("notify_owner", told)])
-    o.begin()
+    await o.scheduled([("search_records", INVOICES)], TOLD)
+    o.forget_the_model()
     r = await o.get("mara", "/notifications")
-    assert "agent.message" in [n["kind"] for n in r.json()["items"]], r.text
+    assert [n["kind"] for n in r.json()["items"]] == ["agent.message"], r.text
+    _here(o, r.text)
+
+
+async def told_managers(o: Org) -> None:
+    """Nora works for nobody here, so she writes to all who manage her: Mara,
+    and Anna, who may see what she read."""
+    await o.seat_anna()
+    async with o.db() as db:
+        seats = await db.scalars(
+            select(m.OrgMemberDepartment).where(m.OrgMemberDepartment.department_id == o.sales)
+        )
+        for seat in seats:
+            seat.agent_manage = seat.member_id in (o.people["mara"], o.people["anna"])
+    await o.scheduled([("search_records", INVOICES)], TOLD, by=None)
+    o.forget_the_model()
+    assert sorted(who for who, _ in o.pushes) == ["anna", "mara"], o.pushes
+
+
+@attempt("sent-what-an-agent-tells-its-managers", "mara", "results", logins=[ORG])
+async def _told_managers(o: Org) -> None:
+    await told_managers(o)
+    r = await o.get("mara", "/notifications")
+    assert [n["kind"] for n in r.json()["items"]] == ["agent.message"], r.text
+    _here(o, r.text)
+
+
+@attempt("sent-a-push-of-what-an-agent-tells", "mara", "results", logins=[ORG])
+async def _told_by_push(o: Org) -> None:
+    await o.scheduled([("search_records", INVOICES)], TOLD)
+    o.forget_the_model()
+    [(who, pushed)] = o.pushes
+    assert who == "mara"
+    _here(o, pushed)
+
+
+def _told_on(messenger: Any) -> None:
+    async def run(o: Org) -> None:
+        await messenger.connect(o, "mara")
+        await o.scheduled([("search_records", INVOICES)], TOLD)
+        o.forget_the_model()
+        [sent] = messenger.sent
+        _here(o, sent)
+
+    attempt(f"sent-what-an-agent-tells-on-{messenger.name}", "mara", "results", logins=[ORG])(run)
+
+
+async def flow_that_fails(o: Org) -> None:
+    """Adam's schedule starts a flow; its agent reads, and ends in an error that
+    quotes what it read, as one of a model provider may."""
+
+    def quotes_it(_req: Any) -> Any:
+        raise RuntimeError(f"cannot continue after: {FOUND}")
+
+    look = {
+        "agent_id": str(o.nora.id),
+        "instruction": "What is owed?",
+        "result_fields": [{"name": "owes", "type": "string"}],
+    }
+    version = await o.flow({"id": "look", "kind": "agent", "agent": look})
+    o.model.will(o.nora.id, [("search_records", INVOICES)], quotes_it)
+    await o.starts_by_itself(version)
+    o.forget_the_model()
+    flow_run = await o.one(m.FlowRun)
+    assert flow_run.status == "failed" and holds_marker(str(flow_run.context)), flow_run.context
+
+
+@attempt("sent-why-a-flow-failed", "adam", "results", logins=[ORG])
+async def _flow_failed(o: Org) -> None:
+    await flow_that_fails(o)
+    r = await o.get("adam", "/notifications")
+    [notice] = [n for n in r.json()["items"] if n["kind"] == "flow.finished"]
+    assert "look" in notice["body"]["en"] and "failed" in notice["body"]["en"], notice
+    _here(o, notice["body"]["de"])
+
+
+def _events(r: Any) -> list[str]:
+    if "json" in r.headers["content-type"] and "ndjson" not in r.headers["content-type"]:
+        return [str(event) for event in r.json()["events"]]
+    return [str(line) for line in r.text.splitlines()]
+
+
+def _logged_as_told(name: str, path: str) -> None:
+    async def run(o: Org) -> None:
+        """The log says that somebody was told, not under which title."""
+        await o.nightly(TOLD)
+        r = await o.get("adam", path)
+        [told] = [line for line in _events(r) if "agent.notified_person" in line]
+        _here(o, told)
+
+    attempt(f"read-{name}", "adam", "results")(run)
+
+
+_logged_as_told("what-an-agent-told-somebody-in-the-log", "/audit?limit=200")
+_logged_as_told("what-an-agent-told-somebody-in-the-export", "/audit/export?format=jsonl")
+_logged_as_told("what-an-agent-told-somebody-in-the-spreadsheet", "/audit/export?format=csv")
 
 
 for _one in MESSENGERS:
     _taken_back(_one)
     _announced(_one)
+    _told_on(_one)

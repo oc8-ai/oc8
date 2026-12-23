@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from oc8 import models as m
 from oc8.agent import notify_owner
@@ -635,6 +635,127 @@ async def test_a_denied_call_sends_nothing(app_session: AppSessionFactory) -> No
         assert await _rows(db) == []
 
 
+# ------------------------------------------------------------------ who may not see it
+
+NOT_SHARED = {
+    "title": {
+        "en": "Mail assistant wrote to you",
+        "de": "Mail assistant hat dir geschrieben",
+    },
+    "body": {
+        "en": "You can't read the message: you don't have access to the data behind it.",
+        "de": "Du kannst die Nachricht nicht lesen: "
+        "Dir fehlt der Zugriff auf die Daten, auf denen sie beruht.",
+    },
+}
+
+
+def _reads(run: m.AgentRun, *entries: str) -> None:
+    run.context = {**(run.context or {}), "data_areas": list(entries)}
+
+
+@pytest.mark.asyncio
+async def test_a_manager_without_access_is_told_without_the_words(
+    app_session: AppSessionFactory,
+) -> None:
+    """Of three managers the first may see what the run read: she gets it as
+    ever. The others learn who wrote and that access is missing, and nothing the
+    model chose: no word, no link, no urgency."""
+    tenant = uuid.uuid4()
+    args = {**_ARGS, "link": "/runs?q=Weber", "urgency": "high"}
+    async with app_session(tenant) as db:
+        agent, task, run, managers = await _world(db, tenant, personal=False, managers=3)
+        _reads(run, f"odoo:member:{managers[0]}")
+        out = await _call(db, tenant, agent, task, run, **args)
+        assert out.startswith("Sent to 3 agent manager(s)"), out
+        assert "To some, not all of them, it went without its content" in out, out
+        assert "odoo" not in out and "M0" not in out and "1" not in out, out
+        rows = {r.member_id: r for r in await _rows(db)}
+        assert set(rows) == set(managers)
+        full = rows[managers[0]]
+        assert full.title["en"] == f"Urgent: Mail assistant: {_ARGS['title']}"
+        assert (full.body["en"], full.link) == (_ARGS["text"], "/runs?q=Weber")
+        for member_id in managers[1:]:
+            row = rows[member_id]
+            assert (row.title, row.body) == (NOT_SHARED["title"], NOT_SHARED["body"])
+            assert row.link == f"/agents/{agent.id}?tab=live"
+        again = await _call(db, tenant, agent, task, run, **args)
+        assert again.startswith("Already sent") and "without its content" in again, again
+        assert len(await _rows(db)) == 3
+        # One notification, whichever words each got: five a day for all.
+        for i in range(notify_owner.MANAGERS_PER_DAY - 1):
+            more = await _call(db, tenant, agent, task, run, **{**args, "text": f"n{i}"})
+            assert more.startswith("Sent"), more
+        over = await _call(db, tenant, agent, task, run, **{**args, "text": "one more"})
+        assert over.startswith("ERROR: Daily limit of 5"), over
+    async with app_session(tenant) as db:
+        events = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "agent.notified_person")
+        )
+        told = events.first()
+        assert told is not None
+        assert set(told.resource["member_ids"]) == {str(one) for one in managers}
+        assert set(told.resource["withheld_member_ids"]) == {str(one) for one in managers[1:]}
+    await _drain()
+
+
+@pytest.mark.asyncio
+async def test_the_agent_is_told_that_its_person_got_no_words(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, _ = await _world(db, tenant)
+        _reads(run, "odoo:accounting")
+        out = await _call(db, tenant, agent, task, run, **_ARGS)
+        assert out.startswith("Sent to the person without its content"), out
+        assert "access" in out and "odoo" not in out and "accounting" not in out, out
+        [row] = await _rows(db)
+        assert (row.title, row.body) == (NOT_SHARED["title"], NOT_SHARED["body"])
+        again = await _call(db, tenant, agent, task, run, **_ARGS)
+        assert again.startswith("Already sent") and "without its content" in again, again
+        other = await _call(db, tenant, agent, task, run, **{**_ARGS, "text": "Another one."})
+        assert other.startswith("Sent"), other
+        assert len(await _rows(db)) == 2
+    await _drain()
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_cannot_be_made_withholds(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even one that broke the statement it ran in: the rest still goes out."""
+
+    async def broken(db: Any, *_a: Any, **_kw: Any) -> frozenset[uuid.UUID]:
+        await db.execute(text("SELECT 1/0"))
+        return frozenset()
+
+    monkeypatch.setattr("oc8.data_rights.results.hidden_among", broken)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, _ = await _world(db, tenant)
+        out = await _call(db, tenant, agent, task, run, **_ARGS)
+        assert out.startswith("Sent to the person without its content"), out
+        [row] = await _rows(db)
+        assert (row.title, row.body) == (NOT_SHARED["title"], NOT_SHARED["body"])
+    await _drain()
+
+
+@pytest.mark.asyncio
+async def test_what_the_words_were_cannot_be_guessed_from_the_id(
+    app_session: AppSessionFactory,
+) -> None:
+    """The bell hands out the id a message is told apart by."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, _ = await _world(db, tenant)
+        await _call(db, tenant, agent, task, run, **_ARGS)
+        [row] = await _rows(db)
+        said = f"{agent.id}\x00{_ARGS['title']}\x00{_ARGS['text']}"
+        assert row.subject_id != uuid.uuid5(uuid.UUID("6b0d2f1e-5a3c-4d8e-9f71-2c4b8a9e0d13"), said)
+    await _drain()
+
+
 # ------------------------------------------------------------------ messengers and push
 
 
@@ -749,3 +870,24 @@ async def test_a_restricted_run_sends_only_the_neutral_line(
     [payload] = pushed
     assert payload["title"] == "Mail assistant: Eine Nachricht wartet in oc8."
     assert payload["body"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restricted", [False, True])
+async def test_push_and_every_messenger_say_only_that_access_is_missing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, restricted: bool
+) -> None:
+    """The same fixed line everywhere, whatever a channel is cleared for: that
+    a message waits in oc8 would not be true for them."""
+    context = {"data_areas": ["odoo:accounting"], "contains_restricted": restricted}
+    cleared, public, pushed = await _deliver_to_messengers(
+        app_session, monkeypatch, context=context, args={**_ARGS, "urgency": "high"}
+    )
+    title, body = NOT_SHARED["title"]["de"], NOT_SHARED["body"]["de"]
+    for channel in (cleared, public):
+        [(_, said)] = channel.said
+        assert said.startswith(f"{title}\n{body}\n"), said
+        assert said.endswith("?tab=live") and "outlook" not in said, said
+    [payload] = pushed
+    assert (payload["title"], payload["body"]) == (title, body)
+    assert payload["url"].startswith("/agents/")

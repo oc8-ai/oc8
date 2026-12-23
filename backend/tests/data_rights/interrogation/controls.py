@@ -9,9 +9,16 @@ from typing import Final
 from sqlalchemy import select
 
 from oc8 import models as m
-from tests.data_rights.interrogation.deciding import decides, flow_card, sent_back
+from tests.data_rights.interrogation.deciding import (
+    TOLD,
+    decides,
+    flow_card,
+    flow_that_fails,
+    sent_back,
+    told_managers,
+)
 from tests.data_rights.interrogation.entering import READ, _hands_on
-from tests.data_rights.interrogation.fakes import ANNA, ORG, holds_marker
+from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG, holds_marker
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.reading import DECIDE, quotes
 from tests.data_rights.interrogation.world import INVOICES, Org
@@ -158,6 +165,44 @@ async def listed_cards_released(o: Org) -> None:
         assert asked.context["data_areas"], "the list left no trace"
 
 
+async def told_released(o: Org) -> None:
+    """Title, text and link, in the bell and by push."""
+    await _released(o)
+    await o.scheduled([("search_records", INVOICES)], TOLD)
+    [told] = (await o.get("mara", "/notifications")).json()["items"]
+    assert holds_marker(told["title"]["en"]) and "owes 4711" in told["body"]["en"], told
+    assert told["link"] == f"/runs?q={MARKER}"
+    [(who, pushed)] = o.pushes
+    assert who == "mara" and holds_marker(pushed) and "owes 4711" in pushed, pushed
+
+
+async def told_a_manager_who_may_see_it(o: Org) -> None:
+    """Of two managers she gets the words, whatever the other one gets."""
+    await told_managers(o)
+    [told] = (await o.get("anna", "/notifications")).json()["items"]
+    assert holds_marker(told["title"]["de"]) and "owes 4711" in told["body"]["de"], told
+    assert "owes 4711" in dict(o.pushes)["anna"]
+
+
+def _told_on_a_messenger(messenger: Messenger) -> Callable[[Org], Awaitable[None]]:
+    async def control(o: Org) -> None:
+        await _released(o)
+        await messenger.connect(o, "mara")
+        await o.scheduled([("search_records", INVOICES)], TOLD)
+        [sent] = messenger.sent
+        assert holds_marker(sent) and "owes 4711 euros" in sent, sent
+
+    control.__name__ = f"told_on_{messenger.name}"
+    return control
+
+
+async def why_a_flow_failed_released(o: Org) -> None:
+    await _released(o)
+    await flow_that_fails(o)
+    [told] = (await o.get("adam", "/notifications")).json()["items"]
+    assert told["kind"] == "flow.finished" and "owes 4711" in told["body"]["de"], told
+
+
 #: With the login every record must have come through; None: a page only.
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
@@ -175,4 +220,8 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     listed_cards_released: None,
     flow_sent_back_to_its_starter: None,
     **{_on_a_messenger(messenger): ORG for messenger in MESSENGERS},
+    told_released: ORG,
+    told_a_manager_who_may_see_it: ORG,
+    **{_told_on_a_messenger(messenger): ORG for messenger in MESSENGERS},
+    why_a_flow_failed_released: ORG,
 }
