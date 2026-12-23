@@ -165,7 +165,7 @@ async def _candidates(
     return list((await db.execute(stmt)).scalars().all())
 
 
-async def _usable(
+async def usable_notes(
     db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, asker: Asker
 ) -> ColumnElement[bool]:
     """The store's notes `agent` may use for `asker` (`data_rights.results`)."""
@@ -300,7 +300,7 @@ async def learned_lessons_for(
     embedding there is no relevance to go by, so none.
 
     `asker` is whom the run answers to: only lessons it may use for them count
-    (`_usable`), and `run` takes over the data areas of those it gets.
+    (`usable_notes`), and `run` takes over the data areas of those it gets.
 
     `mark_used=False` leaves marking the lessons used to the caller -- the
     preamble hands them to `retrieve_context` as `exclude_ids`, which marks
@@ -327,7 +327,7 @@ async def learned_lessons_for(
         m.MemoryRecord.origin == "learned",
         m.MemoryRecord.archived_at.is_(None),
         distance <= 1.0 - LEARNED_MIN_SCORE,
-        await _usable(db, store.id, agent=agent, asker=asker),
+        await usable_notes(db, store.id, agent=agent, asker=asker),
     )
     if not await model_receives_local_content(db, agent, model_locality):
         stmt = stmt.where(
@@ -394,7 +394,7 @@ async def retrieve_context(
     UPDATE. Archived records are never recalled.
 
     `asker` is whom the run answers to: only notes it may use for them count
-    (`_usable`), and `run` takes over the data areas of those recalled."""
+    (`usable_notes`), and `run` takes over the data areas of those recalled."""
     if narrowing is None:
         narrowing = agent.narrowing or {}
     if isinstance(query_embedding, _Unset):
@@ -424,7 +424,7 @@ async def retrieve_context(
             db,
             store_id=store.id,
             query_embedding=query_embedding,
-            allowed=await _usable(db, store.id, agent=agent, asker=asker),
+            allowed=await usable_notes(db, store.id, agent=agent, asker=asker),
             member_id=member_id if (personal and tier == "agent") else None,
             include_local_only=include_local_only,
             exclude_ids=exclude_ids,

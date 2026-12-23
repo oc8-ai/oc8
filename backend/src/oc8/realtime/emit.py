@@ -73,13 +73,12 @@ async def _audience_for(
 async def _content_reach(
     db: AsyncSession | None, tenant_id: uuid.UUID, run_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID] | None:
-    """`audience.content_reach`, looked up like `_audience_for`; nobody when
-    the lookup fails. None: what the run read limits nobody."""
+    """`audience.content_reach`, on the session `_audience_for` would use, and
+    asked for every event: what the run read may have been noted by another
+    process a moment ago. Nobody when the lookup fails. None: what the run
+    read limits nobody."""
     if run_id is None:
         return None
-    hit = audience.cached_reach(run_id)
-    if hit is not None:
-        return hit[0]
     try:
         if db is not None and await _bound_to(db, tenant_id):
             return await audience.content_reach(db, run_id)
@@ -105,7 +104,8 @@ async def publish_run_content(
     agent the lookup cannot see, to nobody. What Oscar says in a chat goes to
     that chat's member alone (`copilot.privacy`), told by the event's `run_id`;
     without one, to nobody. Of all these only to who may see what the run read
-    (`_content_reach`); `run_id` names the run when the event does not. Status
+    (`_content_reach`), which lets nobody hear more than without it; `run_id`
+    names the run when the event does not. Status
     events are metadata (R2) and keep `publish_event`."""
     who = await _audience_for(db, tenant_id, agent_id, audience.personal_audience)
     if who.per_run:
@@ -120,14 +120,15 @@ async def publish_run_content(
         return
     reach = await _content_reach(db, tenant_id, run_id or uuid_or_none(data.get("run_id")))
     bus = get_event_bus()
-    if not who.personal and reach is None:
+    if who.owner_member_id is not None:
+        if reach is None or who.owner_member_id in reach:
+            await bus.publish_member_event(
+                tenant_id, [who.owner_member_id], type_, data, source=source
+            )
+    elif reach is None:
         await bus.publish_event(tenant_id, type_, data, source=source)
-        return
-    members = [who.owner_member_id] if who.owner_member_id is not None else sorted(reach or ())
-    if reach is not None:
-        members = [member_id for member_id in members if member_id in reach]
-    if members:
-        await bus.publish_member_event(tenant_id, members, type_, data, source=source)
+    elif reach:
+        await bus.publish_event(tenant_id, type_, data, source=source, limit=reach)
 
 
 async def publish_run_output_delta(
@@ -379,11 +380,8 @@ _WORKS_FOR_KEY = "oc8_works_for_run"
 
 def works_for_run(db: AsyncSession, run_id: uuid.UUID) -> None:
     """The feed lines `db` writes from here are the run's: whoever may not see
-    what it read gets none of them. Set by whoever loads a run to carry it on;
-    another process may have noted since what else it read, so what this one
-    remembers of its audience goes."""
+    what it read gets none of them. Set by whoever loads a run to carry it on."""
     db.info[_WORKS_FOR_KEY] = run_id
-    audience.forget_run(run_id)
 
 
 async def record_activity(

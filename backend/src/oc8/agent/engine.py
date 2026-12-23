@@ -3581,6 +3581,7 @@ async def run_agent(
                     and not isinstance(server, RoutedToolset)
                 ):
                     read_batch: list[ToolCall] = []
+                    read_checks: list[DataCheck] = []
                     for _pre_tc in result.tool_calls:
                         if _pre_tc.name in CONTROL_TOOL_NAMES or edition.claims(_pre_tc.name):
                             break
@@ -3679,6 +3680,17 @@ async def run_agent(
                             # Refused at its turn below, which checks again.
                             break
                         read_batch.append(_pre_tc)
+                        read_checks.append(pre_check)
+                    if len(read_batch) > 1:
+                        # Noted before any of them is sent: a file one returns
+                        # is kept at once, with what the run says it read.
+                        for index, pre_check in enumerate(read_checks):
+                            noted = await _apply_data_check(
+                                Decision(Effect.ALLOW, ""), pre_check, connection_key
+                            )
+                            if noted.effect is not Effect.ALLOW:
+                                del read_batch[index:]  # refused at its turn below
+                                break
                     if len(read_batch) > 1:
                         _read_batch_semaphore = asyncio.Semaphore(5)
 

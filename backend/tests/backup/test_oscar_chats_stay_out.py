@@ -1436,6 +1436,7 @@ _JSON_COLUMNS: dict[str, dict[str, str]] = {
     "department": dict.fromkeys(
         ("frame", "frame_capa_defaults", "presentation", "pending_frame_tools"), _SETTING
     ),
+    "file_attachment": {"data_rights": _WITH_ROW},
     "flow": {"layout": _SETTING},
     "flow_run": {
         "current_stages": _FIGURE,

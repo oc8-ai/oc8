@@ -2492,6 +2492,11 @@ async def _step(
                 run_id=run_id,
                 pinned=pinned,
             )
+            # The notes and lessons it recalled may have marked the run: the
+            # row must not be held while the tools are listed and the model
+            # thinks. Nothing of this step is stored yet that the transcript
+            # would have to come with; a retried step recalls again.
+            await store_notes(db, run)
         except BaseException:
             if tools_fetch is not None:
                 tools_fetch.cancel()
@@ -3915,6 +3920,14 @@ async def _precompute_leading_reads(
         leading.append((call, real, stripped))
     if len(leading) < 2:
         return {}
+    # Noted before any of them is sent: a file one returns is kept at once.
+    for data_check in checks:
+        noted = await apply_check(
+            db, run=run, conn=conn, decision=Decision(Effect.ALLOW, ""), check=data_check, ctx=ctx
+        )
+        if noted.effect is not Effect.ALLOW:
+            return {}  # refused at its dispatch, which notes again
+    await store_notes(db, run)
 
     access_started = time.perf_counter()
     try:

@@ -78,12 +78,13 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Final
 
-from sqlalchemy import select, text, update
+from sqlalchemy import ColumnElement, and_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.digest import build_work_digest
-from oc8.data_rights.touched import entries_of, run_entries
+from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.touched import holds_only, run_entries
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import agent_runs_locally
 from oc8.learning import background
@@ -102,7 +103,7 @@ from oc8.learning.reconcile import (
     similar_records,
     supersede_lesson,
 )
-from oc8.memory.router import LOCAL_ONLY_KEY
+from oc8.memory.router import LOCAL_ONLY_KEY, usable_notes
 from oc8.modelrouter.types import NeutralMessage
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.states import TERMINAL
@@ -656,17 +657,28 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     # The run's words are embedded where the run's model may read them: a
     # restricted run's (or a local agent's) on a local model or not at all.
     locality = await _embedding_locality(db, agent, run)
-    notes = (
-        await similar_records(
-            db, store=store, agent=agent, member_id=member_id, text=task, model_locality=locality
+    # Neither call is shown a note the run itself could not have recalled.
+    usable: ColumnElement[bool] = true()
+    if store is not None:
+        asker = await resolve_asker(db, run)
+        usable = await usable_notes(db, store.id, agent=agent, asker=asker)
+    notes: list[m.MemoryRecord] = []
+    if store is not None and task:
+        # And here none that holds what the run did not read: the lesson
+        # inherits the run's data areas, not theirs.
+        known = holds_only(
+            m.MemoryRecord.record_metadata.expression, await run_entries(db, [run.id])
         )
-        if store is not None and task
-        else []
-    )[:_NOTES_MAX]
-    # Only notes that hold nothing the run did not read: the lesson inherits
-    # the run's data areas, not theirs.
-    known = await run_entries(db, [run.id])
-    notes = [note for note in notes if entries_of(note.record_metadata) <= known]
+        notes = await similar_records(
+            db,
+            store=store,
+            agent=agent,
+            member_id=member_id,
+            text=task,
+            limit=_NOTES_MAX,
+            model_locality=locality,
+            allowed=and_(usable, known),
+        )
     result = await ask_learning_model(
         db, agent=agent, run=run, messages=reflection_prompt(run, outcomes, notes)
     )
@@ -700,6 +712,7 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
             text=lesson.text,
             model_locality=locality,
             include_pending=proposal,
+            allowed=usable,
         )
         decision, target = await reconcile(
             db,

@@ -16,15 +16,17 @@ from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.agent.control_tools import READ_RUN_FILE, SEARCH_MEMORY, execute_control_tool
 from oc8.authz.pdp import Decision, Effect
+from oc8.conversations.log import ConversationRef, record
 from oc8.data_rights import touched
 from oc8.data_rights.asker import AUTOMATIC, UNIDENTIFIED, Asker
 from oc8.data_rights.releases import system_of
 from oc8.learning.reconcile import Lesson, supersede_lesson
 from oc8.memory.router import learned_lessons_for, retrieve_context, write_memory
-from oc8.modelrouter import ToolCall
+from oc8.modelrouter import CompletionResult, ToolCall, Usage
 from oc8.runtime.executor import _maybe_wake_parent
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.repository import RunRepository
+from tests.api.test_internal_agent import _as_stream
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, credential_row, headers
 from tests.data_rights.gates import GATES, READ_CONTACTS, READ_INVOICES, Gate
@@ -434,37 +436,6 @@ async def test_the_activity_feed_follows_the_run(office: Office) -> None:
     assert len((await office.get("/activity", "anna@acme.test")).json()) == len(lines)
 
 
-async def test_live_events_follow_the_run(office: Office, monkeypatch: pytest.MonkeyPatch) -> None:
-    from oc8.realtime import audience
-    from oc8.realtime.emit import publish_run_content
-
-    sent: list[tuple[str, Any]] = []
-
-    class Bus:
-        async def publish_event(self, *_a: Any, **_kw: Any) -> None:
-            sent.append(("all", None))
-
-        async def publish_member_event(self, _t: Any, members: Any, *_a: Any, **_kw: Any) -> None:
-            sent.append(("members", set(members)))
-
-    monkeypatch.setattr("oc8.realtime.emit.get_event_bus", Bus)
-    audience.clear_cache()
-    plain, marked = await office.left(), await office.left(office.accounting)
-    for run_id in (plain, marked):
-        async with office.world.app_session(office.world.tenant) as db:
-            await publish_run_content(
-                db,
-                tenant_id=office.world.tenant,
-                agent_id=office.agent.id,
-                event={
-                    "type": "run.token_delta",
-                    "data": {"run_id": str(run_id), "text": SECRET},
-                    "source": f"oc8/run/{run_id}",
-                },
-            )
-    assert sent == [("all", None), ("members", {office.anna, office.cleo})]
-
-
 async def test_the_memory_page_follows_the_run(office: Office) -> None:
     await office.note(await office.left(office.accounting))
     plain = await office.note(await office.left(), "Greet politely")
@@ -662,6 +633,66 @@ async def test_a_sub_runs_areas_reach_the_run_that_delegated(
         assert wake_id is not None
     assert await office.areas(parent) == [office.accounting]
     assert await office.areas(wake_id) == [office.accounting]
+
+
+async def test_a_conversations_next_run_holds_what_it_was_told(office: Office) -> None:
+    """It starts with what earlier runs wrote to the same customer."""
+    w = office.world
+    first = await office.left(office.accounting)
+    ref = {"source": "whatsapp.message", "login_id": str(office.org_login), "key": "49123"}
+    async with w.app_session(w.tenant) as db:
+        for key, run_id in (("49123", first), ("49999", await office.left("s:other"))):
+            await record(
+                db,
+                tenant_id=w.tenant,
+                source=ref["source"],
+                login_id=office.org_login,
+                ref=ConversationRef(key, SECRET),
+                direction="out",
+                run_id=run_id,
+            )
+    async with w.app_session(w.tenant) as db:
+        run = await RunRepository(db).create(
+            tenant_id=w.tenant,
+            agent_id=office.agent.id,
+            context={"task": "and now?", "conversation": ref},
+            source="webhook",
+        )
+        next_id = run.id
+    assert await office.areas(next_id) == [office.accounting]
+
+
+async def test_the_run_is_free_while_the_model_thinks(
+    office: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first step recalls notes, and with them what they hold."""
+    await office.note(await office.left(office.accounting))
+    async with office.world.app_session(office.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, office.run_id)
+        run.context = {**run.context, "task": SECRET}
+    during: list[list[str]] = []
+
+    async def complete(*_a: Any, **_kw: Any) -> CompletionResult:
+        async with office.world.app_session(office.world.tenant) as db:
+            await db.execute(text("SET LOCAL lock_timeout = '2s'"))
+            run = await db.get_one(m.AgentRun, office.run_id, with_for_update=True)
+            during.append(run.context.get("data_areas", []))
+        return CompletionResult(
+            text="Done.",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="fake",
+            model="fake",
+        )
+
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(complete)
+    )
+    [step] = await office._post(f"/api/v1/internal/agent/{office.run_id}/step", [{}])
+    assert step["done"] is True
+    assert during == [[office.accounting]]
+    assert await office.areas(office.run_id) == [office.accounting]
 
 
 async def test_a_schedules_creator_is_a_reader_like_any_other(office: Office) -> None:

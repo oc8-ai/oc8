@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 import redis.asyncio as redis
@@ -40,9 +40,16 @@ class EventBus:
         self._client: redis.Redis = redis.from_url(url, decode_responses=True)
 
     async def publish_event(
-        self, tenant_id: uuid.UUID, type_: str, data: dict[str, Any], *, source: str
+        self,
+        tenant_id: uuid.UUID,
+        type_: str,
+        data: dict[str, Any],
+        *,
+        source: str,
+        limit: Collection[uuid.UUID] | None = None,
     ) -> None:
-        env = build_envelope(tenant_id, type_, data, source)
+        """`limit`: of the sockets that hear the event, only these members'."""
+        env = build_envelope(tenant_id, type_, data, source, limit=limit)
         try:
             await self._client.publish(channel_for(tenant_id), json.dumps(env))
         except Exception:

@@ -11,6 +11,8 @@
 - `agent_run.context.data_areas` is only ever added to: a trigger keeps the
   entries a write of the whole context leaves out (`oc8.data_rights.touched`).
 - `activity_event.run_id`: the run a feed line is about. Older lines have none.
+- `file_attachment.data_rights`: what a run had read when it kept the file.
+  Older files have none: their run says it.
 - The connections of custom capas get the mark new ones are created with
   (`_custom_capa`); without it their system belongs to no data area. A
   downgrade leaves it: nothing older reads it.
@@ -154,6 +156,7 @@ def upgrade() -> None:
         "WHERE context ? 'data_areas'"
     )
     op.execute("ALTER TABLE activity_event ADD COLUMN IF NOT EXISTS run_id uuid")
+    op.execute("ALTER TABLE file_attachment ADD COLUMN IF NOT EXISTS data_rights jsonb")
 
     op.execute("""
         UPDATE mcp_connection c
@@ -167,6 +170,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE file_attachment DROP COLUMN IF EXISTS data_rights")
     op.execute("ALTER TABLE activity_event DROP COLUMN IF EXISTS run_id")
     op.execute("DROP INDEX IF EXISTS ix_agent_run_data_areas")
     op.execute("DROP TRIGGER IF EXISTS trg_agent_run_keep_data_areas ON agent_run")

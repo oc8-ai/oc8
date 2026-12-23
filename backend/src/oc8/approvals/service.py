@@ -522,6 +522,25 @@ async def raise_approval(
     return approval
 
 
+async def _quotes_data(db: AsyncSession, approval: m.ApprovalRequest) -> bool:
+    """Whether the work that raised the card read anything released area by
+    area (`data_rights.touched`): the run it names, else any of its task's; for
+    a flow's card, what the flow holds."""
+    from oc8.data_rights.touched import flow_mark, run_entries
+    from oc8.ids import uuid_or_none
+
+    payload = approval.payload or {}
+    if (flow_run_id := uuid_or_none(payload.get("flow_run_id"))) is not None:
+        flow_run = await db.get(m.FlowRun, flow_run_id)
+        return flow_run is None or bool((await flow_mark(db, flow_run)).entries)
+    if (run_id := uuid_or_none(payload.get("run_id"))) is not None:
+        return bool(await run_entries(db, [run_id]))
+    if approval.task_id is None:
+        return False
+    of_task = select(m.AgentRun.id).where(m.AgentRun.task_id == approval.task_id)
+    return bool(await run_entries(db, await db.scalars(of_task)))
+
+
 async def publish_created(
     db: AsyncSession,
     approval: m.ApprovalRequest,
@@ -541,10 +560,10 @@ async def publish_created(
     left. Their title and detail are that person's (spec A4).
 
     `data` is the envelope when the caller's differs from the usual one.
-    `title`/`detail` travel in it -- never for a card of Oscar's, whichever
-    envelope. `after_commit` publishes once the caller's transaction commits
-    (`publish_after_commit`); the decision who hears of it is made now, on this
-    session.
+    `title`/`detail` travel in it -- never for a card of Oscar's, nor of work
+    that read data not everybody may see, whichever envelope. `after_commit`
+    publishes once the caller's transaction commits (`publish_after_commit`);
+    the decision who hears of it is made now, on this session.
     """
     if is_member_owned(approval):
         return
@@ -571,13 +590,16 @@ async def publish_created(
             "detail": approval.detail,
         }
     )
-    if approval.agent_id is not None:
-        raiser = await db.get(m.Agent, approval.agent_id)
-        if raiser is None or raiser.is_tenant_assistant:
-            # What Oscar asks quotes a member's chat (`copilot.privacy`), and
-            # the whole tenant hears this event: ids only. Who may see the
-            # card fetches it.
-            event = {"approval_id": str(approval_id), "agent_id": str(approval.agent_id)}
+    raiser = await db.get(m.Agent, approval.agent_id) if approval.agent_id is not None else None
+    if (
+        approval.agent_id is not None and (raiser is None or raiser.is_tenant_assistant)
+    ) or await _quotes_data(db, approval):
+        # What Oscar asks quotes a member's chat (`copilot.privacy`), what a
+        # run asks the data it read, and the whole tenant hears this event: ids
+        # only. Who may see the card fetches it.
+        event = {"approval_id": str(approval_id)}
+        if approval.agent_id is not None:
+            event["agent_id"] = str(approval.agent_id)
 
     async def _publish() -> None:
         from oc8.realtime.bus import get_event_bus

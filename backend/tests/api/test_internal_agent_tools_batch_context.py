@@ -249,6 +249,10 @@ AFTER = 17
 #: What the data rights check adds to a call of a run nobody asked for: one
 #: savepoint, so that an error in the check blocks the call and not the run.
 DATA_CHECK = 2
+#: What the call's live event adds: published after the commit, so on a session
+#: of its own, it asks every time what the run has read (`realtime.audience.
+#: content_reach`), as another process may have noted something just now.
+LIVE_EVENT = 3
 
 
 @pytest.mark.asyncio
@@ -298,7 +302,9 @@ async def test_a_tools_batch_runs_fewer_statements_per_call(
     assert [r["status"] for r in body["results"]] == ["ok"] * 3, body
     assert len(ends) == 3
     per_call = [ends[1] - ends[0], ends[2] - ends[1]]
-    assert max(per_call) - DATA_CHECK <= AFTER < BEFORE, "\n".join(statements[ends[0] :])
+    assert max(per_call) - DATA_CHECK - LIVE_EVENT <= AFTER < BEFORE, "\n".join(
+        statements[ends[0] :]
+    )
 
 
 # -------------------------------------------------------- built once a batch

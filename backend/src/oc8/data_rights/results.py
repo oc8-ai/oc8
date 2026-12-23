@@ -172,12 +172,33 @@ async def may_see_content(
     return not await hidden_runs(db, [run], member_id=member_id)
 
 
+async def may_see_file(
+    db: AsyncSession, run: m.AgentRun, file: m.FileAttachment, *, member_id: uuid.UUID | None
+) -> bool:
+    """Whether the member may see a file `run` made: what the run read, as far
+    as it says so yet, and what it had read when it kept the file."""
+    kept = m.AgentRun(
+        id=run.id,
+        tenant_id=run.tenant_id,
+        agent_id=run.agent_id,
+        source=run.source,
+        context=file.data_rights or {},
+    )
+    return await may_see_content(db, run, member_id=member_id) and await may_see_content(
+        db, kept, member_id=member_id
+    )
+
+
 async def readable_runs(
-    db: AsyncSession, *among: ColumnElement[bool], member_id: uuid.UUID | None
+    db: AsyncSession,
+    *among: ColumnElement[bool],
+    member_id: uuid.UUID | None,
+    stored: ColumnElement[Any] | None = None,
 ) -> ColumnElement[bool]:
     """`hidden_runs` as a condition on `m.AgentRun`, for a query over the runs
-    `among` admits, so that a limit is filled with visible ones."""
-    stored = m.AgentRun.context.expression
+    `among` admits, so that a limit is filled with visible ones. `stored`: the
+    entries of rows joined to their run, instead of the run's."""
+    stored = m.AgentRun.context.expression if stored is None else stored
     entries = await distinct_entries(db, stored, *among)
     if not entries:
         return true()
@@ -232,6 +253,23 @@ async def recallable(
     if asker.kind == "automatic" or await agent_in_review(db, agent):
         allowed |= shared(entries)
     return holds_only(stored, allowed)
+
+
+async def usable_files(
+    db: AsyncSession, *among: ColumnElement[bool], agent: m.Agent, asker: Asker
+) -> ColumnElement[bool]:
+    """The condition on `m.FileAttachment` for those runs made, of the ones
+    `among` admits, that `agent` may use for `asker`: `recallable` for what the
+    run read and for what the file carries."""
+    files = and_(m.FileAttachment.owner_type == "agent_run", *among)
+    of_file = await recallable(
+        db, m.FileAttachment.data_rights.expression, files, agent=agent, asker=asker
+    )
+    made_by = m.AgentRun.id.in_(select(m.FileAttachment.owner_id).where(files))
+    of_run = await recallable(db, m.AgentRun.context.expression, made_by, agent=agent, asker=asker)
+    return and_(
+        files, of_file, m.FileAttachment.owner_id.in_(select(m.AgentRun.id).where(made_by, of_run))
+    )
 
 
 async def content_audience(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uuid.UUID] | None:

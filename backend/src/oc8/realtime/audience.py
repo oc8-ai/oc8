@@ -28,6 +28,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -180,36 +181,48 @@ async def _resolve(
     return answer
 
 
-#: How long a run's `content_reach` is trusted. Another process may note what
-#: the run read; in this one `forget_run` drops the answer at once.
+#: How long the members a run's entries leave are trusted: a release may change.
 REACH_TTL_SECONDS = 2.0
-_reach: OrderedDict[uuid.UUID, tuple[float, frozenset[uuid.UUID] | None]] = OrderedDict()
 
 
-def cached_reach(run_id: uuid.UUID) -> tuple[frozenset[uuid.UUID] | None] | None:
-    """The cached `content_reach` in a tuple, or None without one."""
-    entry = _reach.get(run_id)
-    if entry is None or _clock() >= entry[0]:
-        _reach.pop(run_id, None)
-        return None
-    return (entry[1],)
+@dataclass(frozen=True)
+class _Reach:
+    #: What the run had read when it was answered (`touched.stored_mark`).
+    read: dict[str, Any]
+    members: frozenset[uuid.UUID] | None
+    expires_at: float
+
+
+_reach: OrderedDict[uuid.UUID, _Reach] = OrderedDict()
 
 
 async def content_reach(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uuid.UUID] | None:
     """The members who may see what the run read (`data_rights.results`), None
-    when that limits nobody. On top of whose sockets it reaches anyway."""
-    from oc8.data_rights.results import content_audience
+    when that limits nobody. On top of whose sockets it reaches anyway.
 
-    answer = await content_audience(db, run_id)
-    _reach[run_id] = (_clock() + REACH_TTL_SECONDS, answer)
+    What it read is looked up every time: whichever process noted it, the next
+    event knows. Only who may see exactly that is remembered."""
+    from oc8.data_rights.results import content_audience
+    from oc8.data_rights.touched import AREAS_KEY, UNASKED_KEY, stored_mark
+
+    # One read by the key, and only these two: it is made for every event.
+    context = m.AgentRun.context
+    row = (
+        await db.execute(
+            select(context[AREAS_KEY], context[UNASKED_KEY]).where(m.AgentRun.id == run_id)
+        )
+    ).one_or_none()
+    read = stored_mark({AREAS_KEY: row[0], UNASKED_KEY: row[1]}) if row is not None else None
+    if read is None:
+        return None
+    known = _reach.get(run_id)
+    if known is not None and known.read == read and _clock() < known.expires_at:
+        return known.members
+    members = await content_audience(db, run_id)
+    _reach[run_id] = _Reach(read, members, _clock() + REACH_TTL_SECONDS)
     if len(_reach) > _CACHE_MAXSIZE:
         _reach.popitem(last=False)
-    return answer
-
-
-def forget_run(run_id: uuid.UUID) -> None:
-    """The run read something else."""
-    _reach.pop(run_id, None)
+    return members
 
 
 def forget_owner(member_id: uuid.UUID) -> None:

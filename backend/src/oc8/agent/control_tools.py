@@ -69,7 +69,7 @@ from oc8.connections.causal import causal_ancestors
 from oc8.copilot.notes import member_behind_run_task
 from oc8.copilot.privacy import readable_by_run, run_member
 from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
-from oc8.data_rights.results import recallable
+from oc8.data_rights.results import usable_files
 from oc8.data_rights.touched import inherit_from_files
 from oc8.departments.personal import withholds_content_from_trail
 from oc8.departments.repo import (
@@ -5320,22 +5320,8 @@ async def execute_control_tool(
         )
         # Nor one of a run that read what this one may not use for whoever asked.
         reader = await resolve_asker(db, reading) if reading is not None else UNIDENTIFIED
-        named = select(m.FileAttachment.owner_id).where(*conditions[:3])
-        usable = await recallable(
-            db,
-            m.AgentRun.context.expression,
-            m.AgentRun.id.in_(named),
-            agent=agent,
-            asker=reader,
-        )
-        conditions.append(
-            or_(
-                m.FileAttachment.owner_id == run_id,
-                m.FileAttachment.owner_id.in_(
-                    select(m.AgentRun.id).where(m.AgentRun.id.in_(named), usable)
-                ),
-            )
-        )
+        usable = await usable_files(db, *conditions[:3], agent=agent, asker=reader)
+        conditions.append(or_(m.FileAttachment.owner_id == run_id, usable))
         ordering: list[Any] = []
         if not run_id_arg and run_id is not None:
             ordering.append(case((m.FileAttachment.owner_id == run_id, 0), else_=1))
@@ -5348,7 +5334,7 @@ async def execute_control_tool(
         if attachment is None:
             return ControlOutcome(output=f"ERROR: no such file: {filename}")
         if reading is not None:
-            await inherit_from_files(db, reading, [attachment.id], unasked=reader.unasked)
+            await inherit_from_files(db, reading, [attachment.id])
         if attachment.is_image:
             return ControlOutcome(
                 output=(

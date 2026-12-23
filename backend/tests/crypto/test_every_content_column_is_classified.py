@@ -180,6 +180,7 @@ EXEMPT: dict[str, str] = {
     "file_attachment.content_type": "MIME type string (e.g. 'application/pdf'), structural/identifier, not customer free text, design spec §6c",
     "file_attachment.filename": "content column to encrypt as-is, not yet migrated -- the user-supplied original filename, design spec §6a",
     "file_attachment.extracted_text": "content column to encrypt as-is, not yet migrated -- text extracted from an uploaded document, design spec §6a",
+    "file_attachment.data_rights": "names of data areas and member ids, compared in SQL (oc8.data_rights.results), not content",
     "file_attachment.index_status": "structural enum-like column, CHECK-constrained to 'queued'/'indexed'/'failed'/'inline'/'transcribing'/'done' (ck_file_attachment_index_status), not content",
     "flow.name": "dispatch-matched identifier, not customer content, design spec §6c",
     "flow_run.status": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",

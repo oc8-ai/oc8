@@ -1,7 +1,7 @@
 """Which data a run read, so that what it leaves behind can inherit it.
 
 A run keeps entries in `context["data_areas"]`, a note in its metadata under
-the same key:
+the same key, and a file in `data_rights` those its run had when it was kept:
 
 * `<system>:<area>`: read under a login everybody shares;
 * `<system>:?`: such a read whose area nobody can tell;
@@ -71,6 +71,14 @@ def is_unasked(stored: Mapping[str, Any] | None) -> bool:
     return (stored or {}).get(UNASKED_KEY) is True
 
 
+def stored_mark(stored: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What a run's context says of what it read, for a file to carry."""
+    entries = entries_of(stored)
+    if not entries:
+        return None
+    return {AREAS_KEY: sorted(entries), **({UNASKED_KEY: True} if is_unasked(stored) else {})}
+
+
 def member_of(entry: str) -> uuid.UUID | None:
     """The member on whose own login the entry was read."""
     found = _MEMBERS_OWN.fullmatch(entry)
@@ -116,7 +124,6 @@ async def take_over(
     db: AsyncSession, run: m.AgentRun, entries: Collection[str], *, unasked: bool = False
 ) -> None:
     """Add `entries` to the run's, in a savepoint."""
-    from oc8.realtime import audience
     from oc8.runtime.run_context import append_data_areas
 
     if set(entries) <= entries_of(run.context) and (not unasked or is_unasked(run.context)):
@@ -126,7 +133,6 @@ async def take_over(
     # object the caller holds.
     async with (await db.connection()).begin_nested():
         await append_data_areas(db, run, sorted(entries), unasked=unasked)
-    audience.forget_run(run.id)
 
 
 async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
@@ -237,9 +243,9 @@ async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
 
 async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     """Take over the mark of whatever `run` was told: the runs it goes on from,
-    the answers in its chat, the stages of its flow before it, the runs behind
-    the handoff it works on. Called when a run is made, as its task already
-    quotes them, and when a leg starts."""
+    the answers in its chat or messenger conversation, the stages of its flow
+    before it, the runs behind the handoff it works on. Called when a run is
+    made, as its task already quotes them, and when a leg starts."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY
     from oc8.connections.causal import causal_ancestors
 
@@ -257,6 +263,7 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
                 )
             )
         )
+    told_by |= await _runs_told_in_conversation(db, run)
     told = await runs_mark(db, told_by - {run.id})
     if (flow_run_id := uuid_or_none(ctx.get(FLOW_ROOT_KEY))) is not None:
         flow_run = await db.get(m.FlowRun, flow_run_id)
@@ -287,25 +294,30 @@ async def hand_up(db: AsyncSession, finished: m.AgentRun) -> None:
         await take_over(db, parent, mark.entries, unasked=mark.unasked)
 
 
-async def inherit_from_files(
-    db: AsyncSession, run: m.AgentRun, file_ids: Iterable[Any], *, unasked: bool = False
-) -> None:
-    """Take over the marks of the other runs that made these files, before
-    `run` reads or sends one."""
+async def inherit_from_files(db: AsyncSession, run: m.AgentRun, file_ids: Iterable[Any]) -> None:
+    """Take over the entries of these files, and of the other runs that made
+    them, before `run` reads or sends one. For whom those read does not count:
+    whoever `run` answers to was judged for the file (`results.recallable`)."""
+    from oc8.data_rights.asker import resolve_asker
+
     ids = {file_id for raw in file_ids if (file_id := uuid_or_none(raw)) is not None}
     if not ids:
         return
-    owners = await db.scalars(
-        select(m.FileAttachment.owner_id).where(
-            m.FileAttachment.id.in_(ids),
-            m.FileAttachment.tenant_id == run.tenant_id,
-            m.FileAttachment.owner_type == "agent_run",
-            m.FileAttachment.owner_id != run.id,
+    files = (
+        await db.execute(
+            select(m.FileAttachment.owner_id, m.FileAttachment.data_rights).where(
+                m.FileAttachment.id.in_(ids),
+                m.FileAttachment.tenant_id == run.tenant_id,
+                m.FileAttachment.owner_type == "agent_run",
+                m.FileAttachment.owner_id != run.id,
+            )
         )
-    )
-    mark = await runs_mark(db, set(owners))
-    if mark.entries:
-        await take_over(db, run, mark.entries, unasked=unasked or mark.unasked)
+    ).all()
+    entries = await run_entries(db, [owner_id for owner_id, _ in files])
+    entries = entries.union(*(entries_of(stored) for _, stored in files))
+    if entries:
+        asker = await resolve_asker(db, run)
+        await take_over(db, run, entries, unasked=asker.unasked)
 
 
 async def _runs_told_in_chat(
@@ -324,6 +336,24 @@ async def _runs_told_in_chat(
             if isinstance(ref, dict) and ref.get("kind") == "run":
                 found.add(uuid_or_none(ref.get("id")))
     return found
+
+
+async def _runs_told_in_conversation(db: AsyncSession, run: m.AgentRun) -> set[uuid.UUID | None]:
+    """The runs that wrote what `run` is shown of its messenger conversation
+    (`agent.preamble`)."""
+    from oc8.conversations.log import recent
+
+    ref = (run.context or {}).get("conversation")
+    if not isinstance(ref, dict) or (login_id := uuid_or_none(ref.get("login_id"))) is None:
+        return set()
+    rows = await recent(
+        db,
+        tenant_id=run.tenant_id,
+        source=str(ref.get("source")),
+        login_id=login_id,
+        key=str(ref.get("key")),
+    )
+    return {row.run_id for row in rows}
 
 
 async def flow_agent_runs(db: AsyncSession, flow_run: m.FlowRun) -> set[uuid.UUID | None]:

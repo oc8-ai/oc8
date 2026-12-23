@@ -490,7 +490,15 @@ async def list_workspace_files(
     if agent is None or agent.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
 
-    readable = await readable_runs(db, m.AgentRun.agent_id == agent_id, member_id=actor.member.id)
+    of_agent = m.AgentRun.agent_id == agent_id
+    readable = await readable_runs(db, of_agent, member_id=actor.member.id)
+    # A run still in its leg may not say yet what its file holds.
+    readable_file = await readable_runs(
+        db,
+        m.FileAttachment.owner_id.in_(select(m.AgentRun.id).where(of_agent)),
+        member_id=actor.member.id,
+        stored=m.FileAttachment.data_rights.expression,
+    )
     rows = (
         (
             await db.execute(
@@ -499,9 +507,10 @@ async def list_workspace_files(
                 .where(
                     m.FileAttachment.tenant_id == principal.tenant_id,
                     m.FileAttachment.owner_type == "agent_run",
-                    m.AgentRun.agent_id == agent_id,
+                    of_agent,
                     own_conversations(reach),
                     readable,
+                    readable_file,
                 )
                 .order_by(m.FileAttachment.created_at.desc(), m.FileAttachment.id.desc())
             )

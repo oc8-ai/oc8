@@ -38,7 +38,7 @@ from oc8.authz.authority import Authority, tenant_wide_read
 from oc8.authz.permissions import AGENT, RUN, VIEW, perm
 from oc8.authz.scope import DecisionActor, DepartmentScope
 from oc8.copilot.privacy import oscar_run_members
-from oc8.data_rights.results import may_see_content
+from oc8.data_rights.results import may_see_file
 
 _AGENT_VIEW = perm(AGENT, VIEW)
 
@@ -90,7 +90,7 @@ async def member_may_open_attachment(
         return False
     if row.owner_type == "agent_run":
         made_by = await db.get(m.AgentRun, row.owner_id)
-        if made_by is None or not await may_see_content(db, made_by, member_id=member.id):
+        if made_by is None or not await may_see_file(db, made_by, row, member_id=member.id):
             return False
         conversation = await oscar_run_members(db, [row.owner_id])
         if row.owner_id in conversation:

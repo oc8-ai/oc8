@@ -40,7 +40,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -96,11 +96,15 @@ async def similar_records(
     limit: int = RECONCILE_LIMIT,
     model_locality: str | None = None,
     include_pending: bool = False,
+    allowed: ColumnElement[bool] | None = None,
 ) -> list[m.MemoryRecord]:
     """The notes of `store` most similar to `text`: approved, not archived,
     the member's own for the Copilot (none without a member), local-only
     notes only when the agent's model may read them. Without an embedding
     the newest ones.
+
+    `allowed`: a condition on the notes to choose from, in the query, so that
+    the ones it leaves out take no place of others.
 
     `include_pending`: proposals waiting for a person, and ones a person
     rejected, count too (a control lesson is compared with them, so the same
@@ -122,6 +126,8 @@ async def similar_records(
         m.MemoryRecord.status.in_(_statuses(include_pending)),
         m.MemoryRecord.archived_at.is_(None),
     )
+    if allowed is not None:
+        stmt = stmt.where(allowed)
     if not await model_receives_local_content(db, agent, model_locality):
         stmt = stmt.where(
             m.MemoryRecord.record_metadata[LOCAL_ONLY_KEY].astext.is_distinct_from("true")

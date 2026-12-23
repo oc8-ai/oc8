@@ -81,6 +81,11 @@ def _route(conn: _Conn, raw: str) -> tuple[str | None, str | None]:
         return (raw if conn.feed else None), None
     if CONTROL_KEY in env:
         return None, None  # for the manager, never for a browser
+    if "limit" in env:
+        limit = env.pop("limit")
+        if not isinstance(limit, list) or conn.member_id is None or conn.member_id not in limit:
+            return None, None
+        raw = json.dumps(env)
     if "audience" in env:
         audience = env["audience"]
         if not isinstance(audience, list) or conn.member_id is None:
@@ -105,6 +110,9 @@ def _deliverable(conn: _Conn, raw: str) -> str | None:
     The isolation invariant per TENANT is the channel; this is the second one,
     per MEMBER:
 
+    0. an envelope with a `limit` reaches no socket of anybody else (what a run
+       read decides who may see its content); whether it reaches these members'
+       the rules below decide, as without it. The key is stripped;
     1. an envelope with an `audience` goes to those members' sockets only --
        feed sockets outside it included -- with the `audience` key stripped;
     2. otherwise a feed socket (`run:view`) gets everything, as before;

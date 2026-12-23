@@ -6,8 +6,10 @@ the extracted text, never the raw bytes themselves."""
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, Text, Uuid
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oc8.db.base import Base, TimestampMixin
@@ -35,6 +37,10 @@ class FileAttachment(Base, PkMixin, TenantMixin, TimestampMixin):
     #: The attachment whose indexed text this row shares -- an edited turn's
     #: copy of a file is not ingested again. None for the original itself.
     indexed_from_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: What its run had read when a tool result kept it (`data_rights.touched`,
+    #: the keys of a run's context): the in-process engine's run says so itself
+    #: only when its leg commits, the file is there at once.
+    data_rights: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
     __table_args__ = (
         CheckConstraint(
