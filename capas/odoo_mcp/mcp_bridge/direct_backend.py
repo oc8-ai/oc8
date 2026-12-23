@@ -36,7 +36,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Any
 
 from mcp_bridge.backend import OPERATIONS, Operation
 from mcp_bridge.base_backend import (
@@ -61,29 +61,14 @@ from mcp_bridge.errors import (
     stated_reason,
 )
 from mcp_bridge.outbound import Guard
+from mcp_bridge.policy import Level, Policy
 from mcp_bridge.transport import Answer, Unusable, json_of
-
-Level = Literal["read", "write", "delete"]
 
 _ALLOWED: Mapping[Level, frozenset[Operation]] = {
     "read": frozenset({"read"}),
     "write": frozenset({"read", "write", "create"}),
     "delete": frozenset(OPERATIONS),
 }
-
-
-class Policy(Protocol):
-    """What was chosen in the Odoo login in oc8."""
-
-    def level(self, model: str) -> Level | None:
-        """The most that may be done with it; None for a closed model."""
-
-    def models(self) -> list[str]:
-        """The open models, whether this Odoo has them or not."""
-
-    def reason(self, model: str) -> str:
-        """Why a closed model is closed, for the agent to read."""
-
 
 #: The only methods that are sent: what each needs, and the names JSON-2 has
 #: for the arguments the tools give by position.
@@ -211,6 +196,7 @@ class _Raised:
 class DirectBackend(BaseBackend[_Login]):
     """`Backend` over Odoo's own interface. One per process."""
 
+    guards_related = True
     not_found = _NOT_FOUND
     behind = "Odoo"
 
@@ -267,7 +253,7 @@ class DirectBackend(BaseBackend[_Login]):
     async def models(self) -> list[dict[str, Any]]:
         """The open models this Odoo has, `{"model", "name"}` each. An ordinary
         user may not read Odoo's list of models; then all open ones, with the
-        technical name for a name."""
+        technical name for a name and marked as `unconfirmed`."""
         chosen = self._policy.models()
         if not chosen:
             return []
@@ -279,7 +265,7 @@ class DirectBackend(BaseBackend[_Login]):
         except OdooLoginRefused:
             raise
         except OdooAccessDenied:
-            return [{"model": model, "name": model} for model in chosen]
+            return [{"model": m, "name": m, "unconfirmed": True} for m in chosen]
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise OdooUnreachable("Odoo's list of models is not readable.")
         names = {row.get("model"): row.get("name") for row in rows}
@@ -293,7 +279,8 @@ class DirectBackend(BaseBackend[_Login]):
             raise OdooAccessDenied(self._policy.reason(model))
         if operation not in _ALLOWED[level]:
             raise OdooAccessDenied(
-                f"Access denied: Operation '{operation}' not allowed on model '{model}'"
+                f"Access denied: Operation '{operation}' not allowed on model '{model}'. "
+                f"{self._policy.reason(model)}"
             )
 
     # ---- login ---------------------------------------------------------------

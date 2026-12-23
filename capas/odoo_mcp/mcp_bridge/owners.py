@@ -19,7 +19,6 @@ from mcp_bridge.fields import (
     Rows,
     definitions,
     outline,
-    readable_fields,
     related_path,
     rows_by_id,
     unexpected_answer,
@@ -27,9 +26,9 @@ from mcp_bridge.fields import (
 from mcp_bridge.groups import COUNT, read_groups
 from mcp_bridge.owned import ATTACHMENT, ONLY_POINTS, OWNED, OWNER_NAMES, UNTOLD, Owned, looks_owned
 from mcp_bridge.properties import is_known_form, is_link, linked_model
+from mcp_bridge.related import IR_MODEL, readable_fields
 from mcp_bridge.tasks import together
 
-IR_MODEL = "ir.model"
 #: So many different owners at most in what one query finds.
 MAX_OWNERS = 500
 #: An attachment that holds the content of a field names it here.

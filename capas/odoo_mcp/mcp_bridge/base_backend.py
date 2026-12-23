@@ -33,7 +33,7 @@ REFUSED_LOGIN_SECONDS = 60.0
 
 #: What a request header can carry, blanks excluded.
 HEADER_SAFE = re.compile(r"[\x21-\x7e]+")
-_MODEL_NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
+MODEL_NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 #: Characters XML 1.0 cannot carry, not even escaped.
 _NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
@@ -202,7 +202,7 @@ def sendable(value: Any, *, wide: bool = False) -> Any:
 
 def check_model_name(model: str) -> None:
     """Also keeps an invented name from becoming a different URL path."""
-    if not _MODEL_NAME.fullmatch(model):
+    if not MODEL_NAME.fullmatch(model):
         raise OdooRefused("This is not a valid Odoo model name, e.g. 'res.partner'.")
 
 

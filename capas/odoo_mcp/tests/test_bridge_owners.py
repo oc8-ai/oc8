@@ -329,6 +329,20 @@ VISIBLE = [OPEN_ROW, FREE_ROW, READ_ONLY_ROW]
 
 
 @pytest.mark.asyncio
+async def test_related_fields_are_left_to_the_module(odoo: Odoo, bridge: Any) -> None:
+    """Only the direct way closes them (see test_bridge_policy)."""
+    odoo.fields[PARTNER] |= {
+        "off_id": f("many2one", CLOSED),
+        "off_name": f("char", related="off_id.name", store=False),
+    }
+    odoo.rows[PARTNER][1]["off_name"] = "shown"
+    found = await _result(bridge, "get_record", model=PARTNER, record_id=1, fields=["off_name"])
+    assert found["record"]["off_name"] == "shown"
+    listed = await _result(bridge, "get_fields", model=PARTNER)
+    assert "off_name" in {row["name"] for row in listed["fields"]}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["datas", "raw"])
 async def test_a_field_of_an_attachment_needs_the_same_access_as_the_file(
     bridge: Any, odoo: Odoo, name: str

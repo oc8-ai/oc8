@@ -34,11 +34,11 @@ from mcp_bridge.fields import (
     Selection,
     as_definitions,
     default_fields,
-    readable_fields,
     unexpected_answer,
 )
 from mcp_bridge.owners import LEFT_OUT, owner_limits
 from mcp_bridge.reads import DEFAULT_RECORDS, MAX_SELECTION, read_record, search_records
+from mcp_bridge.related import readable_fields
 
 TEXT_TYPE = "text/plain"
 MAX_HELP = 100
@@ -217,6 +217,9 @@ async def _fields(backend: Backend, model: str) -> str:
     attributes = ["type", "string", "required", "readonly", "relation", "selection", "help"]
     query = {"attributes": attributes}
     defs = as_definitions(await backend.call(model, "fields_get", [], query, write=False))
+    if backend.guards_related:
+        shown = await readable_fields(backend, model)
+        defs = {name: entry for name, entry in defs.items() if name in shown}
     by_type: dict[str, list[str]] = {}
     for name in sorted(defs):
         by_type.setdefault(str(defs[name].get("type")), []).append(name)

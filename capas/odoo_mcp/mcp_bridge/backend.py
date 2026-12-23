@@ -24,7 +24,12 @@ class Backend(Protocol):
     `model/id/field`.
     `check_sendable` raises for values `call` would refuse to send, so a
     series of writes can be checked beforehand.
+
+    `guards_related` says that nothing behind the backend limits the models,
+    so a field that shows data of another model has to be closed with it.
     """
+
+    guards_related: bool
 
     async def call(
         self,

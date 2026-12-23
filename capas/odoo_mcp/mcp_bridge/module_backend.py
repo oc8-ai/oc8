@@ -92,6 +92,7 @@ class _Access:
 class ModuleBackend(BaseBackend[_Login]):
     """`Backend` over the "MCP Server" module. One per process."""
 
+    guards_related = False
     not_found = _MODULE_MISSING
     behind = "Odoo's MCP module"
 

@@ -21,13 +21,14 @@ from mcp_bridge.fields import (
     RELATIONAL,
     TO_MANY,
     Definitions,
+    check_not_closed,
     definitions,
     property_definitions,
-    readable_fields,
 )
 from mcp_bridge.groups import COUNT
 from mcp_bridge.owned import holds_only_own_rows
 from mcp_bridge.owners import is_open, owned_by
+from mcp_bridge.related import readable_fields
 from mcp_bridge.tasks import together
 
 MAX_DOMAIN_DEPTH = 20
@@ -118,6 +119,7 @@ async def _follow(backend: Backend, step: _Step, defs: Definitions) -> list[_Ste
         return []
     name, *rest = step.parts
     if name not in defs:
+        check_not_closed(step.model, defs, name)
         raise step.invalid()
     kind = defs[name].get("type")
     relation = str(defs[name].get("relation") or "")

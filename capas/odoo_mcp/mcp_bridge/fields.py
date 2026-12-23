@@ -17,7 +17,7 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from mcp_bridge.backend import Backend
-from mcp_bridge.errors import OdooRefused, OdooUnreachable
+from mcp_bridge.errors import OdooAccessDenied, OdooRefused, OdooUnreachable
 from mcp_bridge.properties import PROPERTY_TYPES, is_link, linked_model, without_names
 
 #: One model's fields as `fields_get` describes them. Shared: do not change it.
@@ -50,6 +50,33 @@ TO_MANY = frozenset({"one2many", "many2many"})
 RELATIONAL = TO_MANY | {"many2one"}
 #: Who changed a record when: on every model, and rarely what is asked for.
 BOOKKEEPING = frozenset({"create_uid", "create_date", "write_uid", "write_date"})
+
+
+class OpenFields(dict[str, dict[str, Any]]):
+    """The fields of a model without those in `closed`, which show data of a
+    model that is not open (see `related`). Each is there with that model."""
+
+    def __init__(self, fields: Definitions, closed: Mapping[str, str]) -> None:
+        super().__init__(fields)
+        self.closed = closed
+
+
+def closed_fields(defs: Definitions) -> Mapping[str, str]:
+    return defs.closed if isinstance(defs, OpenFields) else {}
+
+
+def check_not_closed(model: str, defs: Definitions, name: str) -> None:
+    """Say why the field is not in `defs`, if that is because it is closed."""
+    origin = closed_fields(defs).get(name)
+    if origin is None:
+        return
+    whose = f"'{origin}'" if origin else "a model that cannot be told"
+    raise OdooAccessDenied(
+        f"Access denied: Field '{name}' on '{model}' shows data of {whose}, which is not open or "
+        "can hold rows of closed models. Which models are open, is set under the areas of the "
+        "Odoo login in oc8."
+    )
+
 
 _VALUE_TYPES = frozenset(
     {
@@ -142,12 +169,6 @@ _outlines: _Caches = WeakKeyDictionary()
 async def definitions(backend: Backend, model: str) -> Definitions:
     """The fields of `model`. Check access to the model first."""
     return await _remembered(backend, model, lambda: _fetch_definitions(backend, model))
-
-
-async def readable_fields(backend: Backend, model: str) -> Definitions:
-    """`definitions` for a model that is only read, access check included."""
-    await backend.check_access(model, "read")
-    return await definitions(backend, model)
 
 
 async def _fetch_definitions(backend: Backend, model: str) -> Definitions:
@@ -339,8 +360,10 @@ def select_fields(model: str, defs: Definitions, requested: list[str] | None) ->
     return Selection(list(dict.fromkeys(["id", *names])), method, secret)
 
 
-def require_fields(model: str, defs: Definitions, names: Iterable[str]) -> None:
-    """Raise for names that are not fields of `model`."""
+def require_fields(model: str, defs: Definitions, names: Collection[str]) -> None:
+    """Raise for names that are not fields of `model`, or closed ones."""
+    for name in names:
+        check_not_closed(model, defs, name)
     unknown = [name for name in dict.fromkeys(names) if name not in defs]
     if unknown:
         one = len(unknown) == 1

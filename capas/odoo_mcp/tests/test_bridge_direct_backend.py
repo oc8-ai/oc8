@@ -178,6 +178,8 @@ async def _write(backend: Any) -> Any:
 # ---- the recorded contract, over every way -----------------------------------
 
 ALL = frozenset({"read", "write", "create", "unlink"})
+#: What only the direct way adds to a refused operation.
+HINT = "<where it is set>"
 
 
 class Source:
@@ -259,6 +261,8 @@ class Source:
         return [row["model"] for row in self.listed]
 
     def reason(self, model: str) -> str:
+        if self.level(model):
+            return HINT
         if model in self.data.off:
             return f"Access denied: Model '{model}' is not enabled for MCP access."
         return f"Model '{model}' not found in Odoo instance."
@@ -310,6 +314,7 @@ async def _outcome(source: Source, fake: Any, access: str) -> Any:
         finally:
             await bridge.aclose()
         text = json.dumps(seen).replace(fake.url, "https://odoo.example.com")
+        text = text.replace(f". {HINT}", "")
         return json.loads(text.replace("x" * 100_000, "xxx"))
 
 
@@ -435,7 +440,8 @@ async def test_a_model_that_is_not_open_is_never_asked(odoo: DirectOdoo) -> None
     for method, args in (("read", [[1]]), ("fields_get", []), ("message_post", [1])):
         with pytest.raises(OdooAccessDenied, match=r"'res\.bank' is closed"):
             await backend.call("res.bank", method, args, {}, write=True)
-    for method, args in (("write", [[1], {}]), ("create", [{}]), ("unlink", [[1]])):
+    changes = [("write", [[1], {}]), ("create", [{}]), ("unlink", [[1]]), ("message_post", [1])]
+    for method, args in changes:
         with pytest.raises(OdooAccessDenied, match=r"not allowed on model 'res\.users'"):
             await backend.call("res.users", method, args, {}, write=True)
     with pytest.raises(OdooAccessDenied, match="Operation 'write' not allowed"):
@@ -467,8 +473,8 @@ async def test_models_are_the_open_ones_that_are_installed(odoo: DirectOdoo, bac
 
     odoo.run = closed
     assert await backend.models() == [
-        {"model": "res.country", "name": "res.country"},
-        {"model": PARTNER, "name": PARTNER},
+        {"model": "res.country", "name": "res.country", "unconfirmed": True},
+        {"model": PARTNER, "name": PARTNER, "unconfirmed": True},
     ]
 
 
@@ -1238,24 +1244,6 @@ async def test_the_server_checks_the_address_of_a_direct_connection(
     answer = await bridge.call_tool("get_current_context", {})
     assert not answer.is_error
     assert odoo.services().count("authenticate") == 1
-    await bridge.aclose()
-
-
-@pytest.mark.asyncio
-async def test_no_model_is_open_until_the_choice_is_read(odoo: DirectOdoo) -> None:
-    bridge = server.Bridge(_env(odoo.url, ODOO_MODELS='{"res.partner":"delete"}'))
-    listed = await bridge.call_tool("list_models", {})
-    assert listed.structured_content["models"] == []
-    for tool, given in (
-        ("search_records", {}),
-        ("get_record", {"record_id": 1}),
-        ("create_record", {"values": {"name": "x"}}),
-        ("delete_record", {"record_id": 1}),
-    ):
-        answer = await bridge.call_tool(tool, {"model": PARTNER, **given})
-        assert answer.is_error
-        assert "the areas of the Odoo login in oc8" in answer.content[0].text
-    assert odoo.calls == []
     await bridge.aclose()
 
 

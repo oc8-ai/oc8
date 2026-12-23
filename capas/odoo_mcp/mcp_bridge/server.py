@@ -26,9 +26,10 @@ from mcp_bridge.arguments import holds_half_characters
 from mcp_bridge.attachments import FileAnswer
 from mcp_bridge.backend import Backend
 from mcp_bridge.config import BridgeConfig, from_env
-from mcp_bridge.direct_backend import DirectBackend, Level, Policy
+from mcp_bridge.direct_backend import DirectBackend
 from mcp_bridge.errors import OdooError, OdooRecordMissing, WriteOutcomeUnknown
 from mcp_bridge.module_backend import ModuleBackend
+from mcp_bridge.policy import Policy
 from mcp_bridge.tools import BY_NAME, TOOLS, checked_arguments
 
 INVALID_PARAMS = -32602
@@ -107,25 +108,8 @@ _Module = _traced(ModuleBackend)
 _Direct = _traced(DirectBackend)
 
 
-class _NothingOpen:
-    """The `Policy` of a direct connection for which no models are chosen."""
-
-    def level(self, model: str) -> Level | None:
-        return None
-
-    def models(self) -> list[str]:
-        return []
-
-    def reason(self, model: str) -> str:
-        return (
-            f"Access denied: Model '{model}' is not open. Which models are, is set under the "
-            "areas of the Odoo login in oc8."
-        )
-
-
 def _policy(config: BridgeConfig) -> Policy:
-    """Nothing is open until `config.models` is evaluated."""
-    return _NothingOpen()
+    return Policy.parse(config.models)
 
 
 class Bridge:

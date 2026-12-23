@@ -217,6 +217,8 @@ class FakeBackend:
     """A `Backend`. `answers` replaces what one method answers: a value, an
     error to raise, or a function of the call's arguments."""
 
+    guards_related = False
+
     def __init__(self) -> None:
         self.access: dict[str, frozenset[str]] = {
             PARTNER: KEEP,
