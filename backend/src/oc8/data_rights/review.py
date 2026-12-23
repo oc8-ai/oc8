@@ -22,7 +22,7 @@ from oc8.agents.repo import visible_agents
 from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.permissions import AGENT, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member
-from oc8.data_rights.reach import System, data_systems, ends_for_owner, shared_logins
+from oc8.data_rights.reach import Ending, System, data_systems, ends_for_owner, shared_logins
 from oc8.data_rights.releases import (
     ReleaseRefused,
     agent_set,
@@ -145,10 +145,10 @@ async def waiting_agents(
 
 async def waiting_personal_agents(
     db: AsyncSession, tenant_id: uuid.UUID, now: dt.datetime | None = None
-) -> list[tuple[m.OrgMember, list[tuple[m.Agent, dt.datetime, list[System]]]]]:
+) -> list[tuple[m.OrgMember, list[tuple[m.Agent, dt.datetime, Ending]]]]:
     """Per person who was not reminded yet, the agents of their personal
     department that the end of the review changes something for, the first to
-    end first, each with the systems they miss a login for (`ends_for_owner`).
+    end first, each with what it takes away (`ends_for_owner`).
     For their eyes only."""
     rows = await db.execute(
         select(m.Agent, m.OrgMember)
@@ -165,15 +165,15 @@ async def waiting_personal_agents(
         )
         .order_by(m.Agent.data_rights_review_until, m.Agent.name, m.Agent.id)
     )
-    found: dict[uuid.UUID, tuple[m.OrgMember, list[tuple[m.Agent, dt.datetime, list[System]]]]] = {}
+    found: dict[uuid.UUID, tuple[m.OrgMember, list[tuple[m.Agent, dt.datetime, Ending]]]] = {}
     systems: dict[str, System] | None = None
     for agent, owner in rows.tuples().all():
         if systems is None:
             systems = await data_systems(db, tenant_id)
-        missing = await ends_for_owner(db, agent, systems, owner)
-        if missing is not None and agent.data_rights_review_until is not None:
+        ending = await ends_for_owner(db, agent, systems, owner)
+        if ending is not None and agent.data_rights_review_until is not None:
             found.setdefault(owner.id, (owner, []))[1].append(
-                (agent, agent.data_rights_review_until, missing)
+                (agent, agent.data_rights_review_until, ending)
             )
     return list(found.values())
 

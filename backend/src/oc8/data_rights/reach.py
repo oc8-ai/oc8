@@ -33,6 +33,8 @@ from oc8.data_rights.releases import (
     Released,
     agents_in_review,
     areas_by_department,
+    areas_of_departments,
+    areas_through_agent,
     areas_through_agents,
     system_of,
 )
@@ -99,6 +101,27 @@ class SystemReach:
     #: The person's departments each area is released to.
     departments: dict[str, list[m.Department]]
     agents: list[AgentReach] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Loss:
+    """Data of a system somebody gets only as long as the review runs."""
+
+    system: System
+    #: Some of it stays released to them.
+    partly: bool
+
+
+@dataclass(frozen=True)
+class Ending:
+    """What the end of the review takes from a person's own agent."""
+
+    #: From the people outside its triggers answer.
+    others: list[Loss]
+    #: From its owner's chats, until they connect a login of their own.
+    needs_login: list[Loss]
+    #: From its owner's chats for good: nobody can connect one.
+    gone: list[Loss]
 
 
 async def data_systems(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, System]:
@@ -201,41 +224,53 @@ async def member_reach(
 
     for agent in agents:
         for conn, owner in await _logins(db, agent, systems, member):
-            system = systems[conn.name]
-            released = (
-                Released(
-                    frozenset(a for a, by in found[conn.name].departments.items() if by),
-                    by_agent.get((agent.id, conn.name), frozenset()),
-                )
-                if system.releases_apply_to(conn)
-                else Released()
+            released = _released(
+                systems[conn.name],
+                conn,
+                frozenset(a for a, by in found[conn.name].departments.items() if by),
+                by_agent.get((agent.id, conn.name), frozenset()),
             )
-
-            def reason(
-                placed: frozenset[str] | None,
-                *,
-                own: bool = owner == member.id,
-                released: Released = released,
-                review: bool = agent.id in in_review,
-            ) -> str | None:
-                verdict = judge(
-                    asker,
-                    placed,
-                    own_account=own,
-                    released=released.covers(placed),
-                    in_review=review,
-                )
-                return verdict.reason if verdict.allowed else None
-
-            declared = declared_areas(conn)
-            areas = {a: why for a in declared if (why := reason(frozenset({a})))}
-            # Without a mapping every call is of the one area.
-            everything = reason(None) if declared != [ALL_AREAS] else None
+            areas, everything = _reasons(
+                asker, conn, released, own=owner == member.id, in_review=agent.id in in_review
+            )
             if areas or everything:
                 found[conn.name].agents.append(AgentReach(agent, areas, everything))
     for entry in found.values():
         entry.agents.sort(key=lambda one: (one.agent.name.lower(), str(one.agent.id)))
     return list(found.values())
+
+
+def _released(
+    system: System,
+    conn: m.McpConnection,
+    to_departments: frozenset[str],
+    through_agent: frozenset[str],
+) -> Released:
+    if not system.releases_apply_to(conn):
+        return Released()
+    return Released(to_departments, through_agent)
+
+
+def _reasons(
+    asker: Asker, conn: m.McpConnection, released: Released, *, own: bool, in_review: bool
+) -> tuple[dict[str, str], str | None]:
+    """Why `asker` gets each area of the system, and what no area lists (None:
+    they do not). `own`: the call runs on their own login."""
+
+    def reason(placed: frozenset[str] | None) -> str | None:
+        verdict = judge(
+            asker,
+            placed,
+            own_account=own,
+            released=released.covers(placed),
+            in_review=in_review,
+        )
+        return verdict.reason if verdict.allowed else None
+
+    declared = declared_areas(conn)
+    areas = {area: why for area in declared if (why := reason(frozenset({area})))}
+    # Without a mapping every call is of the one area.
+    return areas, reason(None) if declared != [ALL_AREAS] else None
 
 
 async def _callable(db: AsyncSession, row: m.McpConnection) -> bool:
@@ -347,46 +382,86 @@ async def shared_logins(
         return []
     conns = await _connections(db, agent, systems)
     found = await _logins_of(db, agent, conns, live_chat(agent, None), UNIDENTIFIED)
-    return [conn for conn, _ in found + await _trigger_logins(db, agent, conns)]
+    triggered = await _trigger_logins(db, agent, conns)
+    return [conn for conn, _ in found] + [conn for conn, _ in triggered]
 
 
 async def ends_for_owner(
     db: AsyncSession, agent: m.Agent, systems: dict[str, System], owner: m.OrgMember
-) -> list[System] | None:
-    """What the end of the review changes for an agent of `owner`'s personal
-    department, which nothing is released for. None: nothing, as their chats
-    run on their own login and no trigger answers anybody else. Else the
-    systems it is felt in that they could connect a login of their own to, and
-    have not."""
+) -> Ending | None:
+    """What the end of the running review changes for an agent of `owner`'s
+    personal department: whatever the review alone allows now. None: nothing."""
     from oc8.connections.integrations import integration_for_connection
-    from oc8.connections.login import own_login
 
-    chats = await _logins(db, agent, systems, owner)
-    ending = [conn for conn, login_owner in chats if login_owner != owner.id]
+    teams = [team.id for team in await member_departments(db, member=owner)]
+    asker = Asker("person", owner.id)
+    needs_login: list[Loss] = []
+    gone: list[Loss] = []
+    for conn, login_owner in await _logins(db, agent, systems, owner):
+        if login_owner == owner.id:
+            continue
+        partly = await _partly_lost(db, agent, systems[conn.name], conn, asker, teams)
+        if partly is not None:
+            can_connect = integration_for_connection(conn) is not None
+            (needs_login if can_connect else gone).append(Loss(systems[conn.name], partly))
+
+    others: dict[str, bool] = {}
     conns = await _connections(db, agent, systems)
-    # Whoever a trigger answers, it is not the owner: whose login it uses does
-    # not matter.
-    ending += [conn for conn, _ in await _trigger_logins(db, agent, conns)]
-    if not ending:
+    for conn, asker in await _trigger_logins(db, agent, conns):
+        partly = await _partly_lost(db, agent, systems[conn.name], conn, asker, teams=())
+        if partly is not None:
+            others[conn.name] = partly and others.get(conn.name, True)
+    if not (others or needs_login or gone):
         return None
-    missing: set[str] = set()
-    for conn in {conn.name: conn for conn in ending}.values():
-        integration = integration_for_connection(conn)
-        if integration is not None and await own_login(db, integration, owner.id) is None:
-            missing.add(conn.name)
-    return [system for key, system in systems.items() if key in missing]
+    return Ending(
+        [Loss(system, others[key]) for key, system in systems.items() if key in others],
+        needs_login,
+        gone,
+    )
+
+
+async def _partly_lost(
+    db: AsyncSession,
+    agent: m.Agent,
+    system: System,
+    conn: m.McpConnection,
+    asker: Asker,
+    teams: Collection[uuid.UUID],
+) -> bool | None:
+    """Whether `asker`, on a login that is not theirs, loses only a part of the
+    system when the review ends. None: nothing of it."""
+    released = Released()
+    if teams or asker.outside:
+        released = _released(
+            system,
+            conn,
+            await areas_of_departments(
+                db, tenant_id=agent.tenant_id, department_ids=teams, tool_key=conn.name
+            ),
+            await areas_through_agent(
+                db,
+                tenant_id=agent.tenant_id,
+                agent_id=agent.id,
+                department_ids=None if asker.outside else teams,
+                tool_key=conn.name,
+            ),
+        )
+    areas, everything = _reasons(asker, conn, released, own=False, in_review=True)
+    reasons = {*areas.values(), everything} - {None}
+    return len(reasons) > 1 if "review" in reasons else None
 
 
 async def _trigger_logins(
     db: AsyncSession, agent: m.Agent, conns: list[m.McpConnection]
-) -> list[_Login]:
+) -> list[tuple[m.McpConnection, Asker]]:
     """What the runs of the agent's triggers reach that answer to somebody
-    outside, or to nobody known. In a flow only the agent its trigger listens
-    through uses its creator's login, and that is the trigger's agent, too."""
+    outside, or to nobody known, and to whom. In a flow only the agent its
+    trigger listens through uses its creator's login, and that is the trigger's
+    agent, too."""
     from oc8.connections.access import triggered_run
     from oc8.events.sources import trigger_asker
 
-    found: list[_Login] = []
+    found: list[tuple[m.McpConnection, Asker]] = []
     if not conns:
         return found
     for trigger in await db.scalars(
@@ -394,7 +469,8 @@ async def _trigger_logins(
     ):
         asker = await trigger_asker(db, trigger)
         if asker.kind != "automatic":
-            found += await _logins_of(db, agent, conns, triggered_run(agent, trigger), asker)
+            run = triggered_run(agent, trigger)
+            found += [(conn, asker) for conn, _ in await _logins_of(db, agent, conns, run, asker)]
     return found
 
 

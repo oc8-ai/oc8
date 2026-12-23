@@ -1293,13 +1293,15 @@ async def private(
     return office, bea, agent.id, until
 
 
-ENDS_EN = (
-    f"From 15 January 2099 your agent {SECRET} no longer answers other people with data from "
-    "connected systems. In your own chats it uses your own login."
+EN = f"From 15 January 2099 your agent {SECRET} "
+DE = f"Ab 15.01.2099 {{}} dein Agent {SECRET} "
+OTHERS = (
+    f"{EN}no longer gives other people data from Odoo.",
+    f"{DE.format('gibt')}anderen Personen keine Daten mehr aus Odoo.",
 )
-ENDS_DE = (
-    f"Ab 15.01.2099 antwortet dein Agent {SECRET} anderen Personen nicht mehr mit Daten aus "
-    "verbundenen Systemen. In deinen eigenen Chats nutzt er deinen eigenen Zugang."
+NEEDS_LOGIN = (
+    f"{EN}needs your own login for Odoo in your own chats.",
+    f"{DE.format('braucht')}in deinen eigenen Chats deinen eigenen Zugang für Odoo.",
 )
 
 
@@ -1315,10 +1317,7 @@ async def test_the_owner_alone_is_told_about_their_own_agent_once_and_reminded_o
         "data_rights.review",
         f"/agents/{agent}",
     )
-    assert told.body == {
-        "en": f"{ENDS_EN} Connect your login for Odoo so that it can.",
-        "de": f"{ENDS_DE} Verbinde dafür deinen Zugang für Odoo.",
-    }
+    assert (told.body["en"], told.body["de"]) == NEEDS_LOGIN
     for days in (3, 2, 1):
         await _upkeep(office, until - dt.timedelta(days=days))
     assert [call["member_ids"] for call in delivered] == [[bea], [bea]]
@@ -1407,7 +1406,7 @@ async def test_the_owner_is_told_when_their_agent_stops_answering_outside_people
     for days in (9, 8, 2, 1):
         await _upkeep(office, until - dt.timedelta(days=days))
     assert [call["member_ids"] for call in delivered] == [[bea]] * (2 if ends else 0)
-    assert all(call["body"] == (ENDS_EN, ENDS_DE) for call in delivered)
+    assert all(call["body"] == OTHERS for call in delivered)
     assert [call["title"][0].startswith("Reminder") for call in delivered] == (
         [False, True] if ends else []
     )
@@ -1415,20 +1414,153 @@ async def test_the_owner_is_told_when_their_agent_stops_answering_outside_people
     assert await office.get("/review") == []
 
 
+async def _server_of_its_own(office: Office, agent_id: uuid.UUID, frame: dict[str, Any]) -> None:
+    """The personal department gets the server added by hand."""
+    w = office.world
+    async with w.app_session(office.tenant) as db:
+        mine = (await db.get_one(m.Agent, agent_id)).department_id
+    await w.change(m.Department, mine, frame={"closed": True, "tools": frame})
+    await w.change(m.McpConnection, office.billing.id, department_id=mine)
+
+
 async def test_a_login_nobody_can_connect_is_not_asked_for(
     private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
 ) -> None:
     """A server added by hand has the one login it was set up with."""
     office, bea, agent_id, until = private
-    w = office.world
-    async with w.app_session(office.tenant) as db:
-        mine = (await db.get_one(m.Agent, agent_id)).department_id
-    await w.change(m.Department, mine, frame={"closed": True, "tools": {"billing": OPEN}})
-    await w.change(m.McpConnection, office.billing.id, department_id=mine)
+    await _server_of_its_own(office, agent_id, {"billing": OPEN})
     await _upkeep(office, until - dt.timedelta(days=9))
     assert [(call["member_ids"], call["body"]) for call in delivered] == [
-        ([bea], (ENDS_EN, ENDS_DE))
+        (
+            [bea],
+            (
+                f"{EN}no longer reaches billing in your own chats.",
+                f"{DE.format('erreicht')}billing in deinen eigenen Chats nicht mehr.",
+            ),
+        )
     ]
+
+
+async def test_every_change_is_told_in_one_notice(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    office, bea, agent_id, until = private
+    await _server_of_its_own(office, agent_id, {"billing": OPEN, "odoo": OPEN})
+    async with office.world.app_session(office.tenant) as db:
+        agent = await db.get_one(m.Agent, agent_id)
+    await _trigger(office, agent, bea, kind="webhook", carries_messages=True)
+    await _upkeep(office, until - dt.timedelta(days=9))
+    assert [call["body"] for call in delivered] == [
+        (
+            f"{EN}no longer gives other people data from billing, Odoo. "
+            "It needs your own login for Odoo in your own chats. "
+            "It no longer reaches billing in your own chats.",
+            f"{DE.format('gibt')}anderen Personen keine Daten mehr aus billing, Odoo. "
+            "Er braucht in deinen eigenen Chats deinen eigenen Zugang für Odoo. "
+            "Er erreicht billing in deinen eigenen Chats nicht mehr.",
+        )
+    ]
+
+
+@pytest.mark.parametrize("shared", [False, True])
+async def test_an_owner_whose_department_has_all_of_the_system_released_is_told_nothing(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    shared: bool,
+) -> None:
+    """GitHub has the one area `all`. Under a name two systems have, no
+    release counts, and the notice comes."""
+    office, _, _, until = private
+    w = office.world
+    await enable_plugin_row(w.app_session, office.tenant, "github_mcp")
+    row = odoo(office.tenant, "github_mcp")
+    row.connected = True
+    github = await w.system(row)
+    await credential_row(
+        w.app_session, office.tenant, owner=None, credential_type="github_pat", name="GitHub"
+    )
+    bea = await w.person("bea.two@acme.test", office.sales)
+    mine = await w.personal(bea)
+    await w.change(m.Department, mine, frame={"closed": True, "tools": {github.name: OPEN}})
+    await w.release(office.sales, github.name, {"all"})
+    if shared:
+        await w.system(custom(office.tenant, github.name))
+    async with w.app_session(office.tenant) as db:
+        for other in await db.scalars(select(m.Agent)):
+            other.data_rights_review_until = None
+    agent = await office.agent("Hub", mine, data_rights_review_until=until)
+    call = {"query": "x"}
+    assert await _gate_says(office, bea, agent, github, call)
+    await w.change(m.Agent, agent.id, data_rights_review_until=None)
+    assert await _gate_says(office, bea, agent, github, call) is not shared
+    await w.change(m.Agent, agent.id, data_rights_review_until=until)
+    for days in (9, 2):
+        await _upkeep(office, until - dt.timedelta(days=days))
+    assert [call["member_ids"] for call in delivered] == ([[bea], [bea]] if shared else [])
+
+
+async def test_calls_no_area_lists_are_lost_though_every_area_is_released(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime], delivered: list[dict[str, Any]]
+) -> None:
+    office, bea, agent_id, until = private
+    w = office.world
+    async with w.app_session(office.tenant) as db:
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=office.tenant,
+                member_id=bea,
+                department_id=office.sales,
+                seat_role="dept_viewer",
+            )
+        )
+        agent = await db.get_one(m.Agent, agent_id)
+    await w.release(office.sales, "odoo", ALL_ODOO)
+    await w.change(m.Agent, agent_id, data_rights_review_until=None)
+    assert await _gate_says(office, bea, agent, office.odoo, CALLS["sales"])
+    assert not await _gate_says(office, bea, agent, office.odoo, UNLISTED)
+    await w.change(m.Agent, agent_id, data_rights_review_until=until)
+    await _upkeep(office, until - dt.timedelta(days=9))
+    assert [call["body"] for call in delivered] == [
+        (
+            f"{EN}needs your own login for parts of Odoo in your own chats.",
+            f"{DE.format('braucht')}in deinen eigenen Chats deinen eigenen Zugang für "
+            "Teile von Odoo.",
+        )
+    ]
+
+
+@pytest.mark.usefixtures("_queue")
+@pytest.mark.parametrize("areas", [{"all"}, {"sales"}], ids=["everything", "some"])
+async def test_a_trigger_counts_only_for_what_its_runs_lose(
+    private: tuple[Office, uuid.UUID, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    areas: set[str],
+) -> None:
+    """A release for outside people from before the agent was somebody's own
+    still applies to it."""
+    office, bea, agent_id, until = private
+    w = office.world
+    await credential_row(w.app_session, office.tenant, owner=bea, name="Bea")
+    async with w.app_session(office.tenant) as db:
+        agent = await db.get_one(m.Agent, agent_id)
+    await w.release_agent(agent, "odoo", areas, None)
+    trigger = await _trigger(office, agent, bea, kind="webhook", carries_messages=True)
+    await w.change(m.Agent, agent_id, data_rights_review_until=None)
+    assert await _fired_gate_says(office, trigger, office.odoo, CALLS["sales"])
+    keeps_all = await _fired_gate_says(office, trigger, office.odoo, UNLISTED)
+    assert keeps_all is (areas == {"all"})
+    await w.change(m.Agent, agent_id, data_rights_review_until=until)
+    await _upkeep(office, until - dt.timedelta(days=9))
+    assert [call["body"] for call in delivered] == (
+        []
+        if keeps_all
+        else [
+            (
+                f"{EN}no longer gives other people data from parts of Odoo.",
+                f"{DE.format('gibt')}anderen Personen keine Daten mehr aus Teilen von Odoo.",
+            )
+        ]
+    )
 
 
 async def test_a_notice_to_an_owner_that_failed_is_sent_the_next_time(

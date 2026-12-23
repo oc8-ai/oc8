@@ -40,7 +40,7 @@ from oc8.runtime.ended import (
 )
 
 if TYPE_CHECKING:
-    from oc8.data_rights.reach import System
+    from oc8.data_rights.reach import Ending, Loss
 
 logger = logging.getLogger(__name__)
 
@@ -736,6 +736,40 @@ async def on_agents_wait_for_a_decision(
     )
 
 
+def _what_ends(name: str, day: dt.datetime, ending: Ending) -> Localized:
+    """One sentence per kind of change, only for what the agent really loses."""
+
+    def named(losses: list[Loss], part: str) -> str:
+        return ", ".join(part * loss.partly + loss.system.label for loss in losses)
+
+    en: list[str] = []
+    #: German puts the verb before the subject in the first sentence.
+    de: list[tuple[str, str]] = []
+    if ending.others:
+        en.append(f"no longer gives other people data from {named(ending.others, 'parts of ')}.")
+        lost = named(ending.others, "Teilen von ")
+        de.append(("gibt", f"anderen Personen keine Daten mehr aus {lost}."))
+    if ending.needs_login:
+        lost = named(ending.needs_login, "parts of ")
+        en.append(f"needs your own login for {lost} in your own chats.")
+        lost = named(ending.needs_login, "Teile von ")
+        de.append(("braucht", f"in deinen eigenen Chats deinen eigenen Zugang für {lost}."))
+    if ending.gone:
+        en.append(f"no longer reaches {named(ending.gone, 'parts of ')} in your own chats.")
+        lost = named(ending.gone, "Teile von ")
+        de.append(("erreicht", f"{lost} in deinen eigenen Chats nicht mehr."))
+    (verb, rest), *further = de
+    return (
+        f"From {day.day} {day:%B %Y} your agent {name} " + " It ".join(en),
+        " ".join(
+            [
+                f"Ab {day:%d.%m.%Y} {verb} dein Agent {name} {rest}",
+                *(f"Er {verb} {rest}" for verb, rest in further),
+            ]
+        ),
+    )
+
+
 async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime) -> None:
     from oc8.agent.harness.prompts import resolve_timezone
     from oc8.data_rights.review import waiting_personal_agents
@@ -752,7 +786,7 @@ async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.dateti
 
         async def _tell(
             owner_id: uuid.UUID = owner.id,
-            waiting: list[tuple[m.Agent, dt.datetime, list[System]]] = waiting,
+            waiting: list[tuple[m.Agent, dt.datetime, Ending]] = waiting,
             column: Any = column,
             remind: bool = remind,
         ) -> None:
@@ -766,11 +800,8 @@ async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.dateti
             )
             if mine is None:
                 return
-            for agent, until, missing in waiting:
+            for agent, until, ending in waiting:
                 day = until.astimezone(resolve_timezone(zone or "UTC")[1])
-                named = ", ".join(system.label for system in missing)
-                en_connect = f" Connect your login for {named} so that it can." if named else ""
-                de_connect = f" Verbinde dafür deinen Zugang für {named}." if named else ""
                 await notify(
                     db,
                     tenant_id=tenant_id,
@@ -788,14 +819,7 @@ async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.dateti
                             "Der Datenzugriff deines Agents ändert sich",
                         )
                     ),
-                    body=(
-                        f"From {day.day} {day:%B %Y} your agent {agent.name} no longer answers "
-                        "other people with data from connected systems. In your own chats it "
-                        f"uses your own login.{en_connect}",
-                        f"Ab {day:%d.%m.%Y} antwortet dein Agent {agent.name} anderen Personen "
-                        "nicht mehr mit Daten aus verbundenen Systemen. In deinen eigenen Chats "
-                        f"nutzt er deinen eigenen Zugang.{de_connect}",
-                    ),
+                    body=_what_ends(agent.name, day, ending),
                     link=f"/agents/{agent.id}",
                     classification="internal",
                 )
