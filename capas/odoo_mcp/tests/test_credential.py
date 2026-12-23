@@ -35,10 +35,12 @@ def _evict() -> None:
 _evict()
 sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
 
-from credential import validate_odoo_login  # noqa: E402
+import credential  # noqa: E402
+from credential import opens_something, validate_odoo_login  # noqa: E402
+from mcp_bridge import policy  # noqa: E402
 from mcp_bridge.policy import AREAS, Policy  # noqa: E402
 from odoo_direct_server import DB, KEY, LOGIN, PASSWORD, DirectOdoo, Raised  # noqa: E402
-from odoo_module_server import Reply  # noqa: E402
+from odoo_module_server import Reply, Request  # noqa: E402
 
 sys.path.remove(str(PLUGIN_ROOT))
 sys.path.remove(TESTS)
@@ -331,12 +333,69 @@ async def test_a_failure_inside_odoo_is_not_repeated(odoo: DirectOdoo) -> None:
     await _refused(_direct(odoo))
 
 
-@pytest.mark.parametrize("chosen", ["", "{}"])
+@pytest.mark.parametrize("chosen", ["", "{}", '{"res.groups":"read","ir.cron":"write"}'])
 async def test_a_direct_login_without_an_area_says_so(odoo: DirectOdoo, chosen: str) -> None:
     failed = await _refused(_direct(odoo, models=chosen))
-    assert "no area is chosen" in str(failed) and failed.reason == "invalid"
+    assert "no area is chosen" in str(failed) and failed.reason == "nothing_allowed"
     # Not before the login itself is known to work.
     assert "no area" not in str(await _refused(_direct(odoo, models=chosen, password="wrong")))
+
+
+_NAMES = (
+    *("res.partner", "x_custom", "sale.order", "a.b_c", "area_unknown", "area_", "irrigation.plan"),
+    *("ir.model", "ir.attachment", "ir.cron", "ir.model.fields", "ir", "base", "base.import"),
+    *("base_import.mapping", "res.users", "res.users.apikeys", "res.groups", "res.config.settings"),
+    *("res.company", "auth_totp.device", "authority.x", "ai.agent", "iap.account", "mcp.server"),
+    *("payment.provider", "fetchmail.server", "bus.bus", "business.x", "Sale Order", "a..b"),
+)
+
+
+@pytest.mark.parametrize("name", [*AREAS, *_NAMES])
+@pytest.mark.parametrize("level", ["read", "write", "delete", "admin"])
+async def test_what_counts_as_chosen_is_what_the_bridge_opens(name: str, level: str) -> None:
+    for chosen in ({name: level}, {"res.groups": "read", name: level}):
+        raw = json.dumps(chosen)
+        assert opens_something(raw) is bool(Policy.parse(raw).models()), raw
+
+
+async def test_the_rule_for_what_is_never_open_is_the_bridges_own() -> None:
+    """The names above cannot show a kind of model the bridge closes later."""
+    assert credential._NEVER.pattern == policy._NEVER.pattern
+    assert credential._NOT_NEVER == policy._NOT_NEVER
+    assert credential._MODEL_NAME.pattern == policy.MODEL_NAME.pattern
+    assert set(AREAS) == credential._AREAS
+
+
+@pytest.mark.parametrize("raw", ["", " ", "{}", "[]", "null", "{broken", '{"area_crm":1}'])
+async def test_a_list_that_cannot_be_read_opens_nothing(raw: str) -> None:
+    assert opens_something(raw) is False
+    assert Policy.parse(raw).models() == []
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_firewall_in_front_of_odoo_is_not_a_wrong_password(
+    odoo: DirectOdoo, status: int
+) -> None:
+    odoo.routes["/jsonrpc"] = lambda request: Reply(status, b"<html>blocked</html>")
+    failed = await _refused(_direct(odoo))
+    assert failed.reason == "unreachable" and "firewall or proxy" in str(failed)
+
+
+async def test_every_direct_request_names_the_database_and_brings_no_cookie_back(
+    odoo: DirectOdoo,
+) -> None:
+    jsonrpc = odoo.routes["/jsonrpc"]
+
+    async def with_cookie(request: Request) -> Reply:
+        answer = await jsonrpc(request)
+        return Reply(answer.status, answer.body, {"Set-Cookie": "session_id=someone; Path=/"})
+
+    odoo.routes["/jsonrpc"] = with_cookie
+    await validate_odoo_login(_direct(odoo))
+    assert len(odoo.requests) > 1
+    for request in odoo.requests:
+        assert request.headers["x-odoo-database"] == DB
+        assert "cookie" not in request.headers
 
 
 async def test_the_module_way_asks_what_it_always_asked(odoo: DirectOdoo) -> None:
@@ -388,9 +447,9 @@ async def test_a_new_login_starts_directly_with_nothing_to_delete() -> None:
     assert not switch.names_account and not areas.names_account and not areas.required
     chosen = json.loads(areas.preselect)
     assert chosen == {**dict.fromkeys(AREAS, "write"), "area_products": "read"}
-    policy = Policy.parse(areas.preselect)
-    assert policy.note() is None
-    assert "delete" not in {policy.level(model) for model in policy.models()}
+    suggested = Policy.parse(areas.preselect)
+    assert suggested.note() is None
+    assert "delete" not in {suggested.level(model) for model in suggested.models()}
 
 
 async def test_every_text_of_the_login_and_its_setup_is_there_in_german() -> None:

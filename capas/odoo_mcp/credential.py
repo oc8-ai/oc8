@@ -29,7 +29,9 @@ its first call.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import httpx
@@ -66,6 +68,44 @@ def _refused_address(values: dict[str, str]) -> CredentialCheckFailed:
         return CredentialCheckFailed(_ADDRESS_REFUSED, reason="address_refused")
     return CredentialCheckFailed(
         "The Odoo address is not reachable from here", reason="unreachable"
+    )
+
+
+#: What of the areas opens a model at all, in short. The bridge decides, in
+#: mcp_bridge/policy.py, which cannot be imported here: the core loads this
+#: file alone, and `mcp_bridge` is a name several capas use. A test compares.
+_AREAS = frozenset(
+    f"area_{name}"
+    for name in (
+        *("contacts", "crm", "sales", "helpdesk", "project"),
+        *("products", "calendar", "activities", "files"),
+    )
+)
+_LEVELS = ("read", "write", "delete")
+_MODEL_NAME = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
+_NEVER = re.compile(
+    r"(?:ir|base|base_import|res\.users|ai|iap|payment|fetchmail|mcp|bus)\..*"
+    r"|(?:auth|res\.groups|res\.config).*"
+)
+_NOT_NEVER = frozenset({"ir.attachment", "ir.model"})
+
+
+def _opens(name: str) -> bool:
+    if name in _AREAS or name in _NOT_NEVER:
+        return True
+    if name.startswith("area_") or not _MODEL_NAME.fullmatch(name):
+        return False
+    return not _NEVER.fullmatch(name)
+
+
+def opens_something(chosen: str) -> bool:
+    """Whether any entry of the login's areas opens a model on the direct way."""
+    try:
+        entries = json.loads(chosen)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(entries, dict) and any(
+        level in _LEVELS and _opens(name) for name, level in entries.items()
     )
 
 
@@ -107,17 +147,21 @@ async def validate_odoo_login(values: dict[str, str], *, address_refused: bool =
     except OutboundBlocked as exc:
         raise _refused_address(values) from exc
     async with httpx.AsyncClient(
-        timeout=_TIMEOUT, transport=PinnedTransport(ip), follow_redirects=False
+        timeout=_TIMEOUT,
+        transport=PinnedTransport(ip),
+        follow_redirects=False,
+        # As the bridge: nothing Odoo hands out is sent back.
+        cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
     ) as client:
         if _is_direct(values):
             # No trace of these requests: it would carry the address.
             with suppress_http_instrumentation():
                 await _DirectCheck(client, url, database, username).run(password)
-            if (values.get("models") or "").strip() in ("", "{}"):
+            if not opens_something(values.get("models") or ""):
                 raise CredentialCheckFailed(
-                    "The login works, but no area is chosen, so agents can do nothing with it. "
-                    "Choose at least one area.",
-                    reason="invalid",
+                    "The login works, but no area is chosen yet that agents can use. Choose at "
+                    "least one area.",
+                    reason="nothing_allowed",
                 )
             return username
         try:
@@ -265,7 +309,7 @@ class _DirectCheck:
         return _user_id(await self._jsonrpc("/jsonrpc", params))
 
     async def _json2(self, method: str, payload: dict[str, Any], key: str) -> httpx.Response:
-        headers = {"Authorization": f"bearer {key}", "X-Odoo-Database": self._database}
+        headers = {"Authorization": f"bearer {key}"}
         return await self._post(f"/json/2/res.users/{method}", payload, headers)
 
     async def _jsonrpc(self, path: str, params: dict[str, Any]) -> Any:
@@ -275,10 +319,16 @@ class _DirectCheck:
         answer = await self._post(path, payload, {})
         if answer.status_code == 404:
             raise _NotServed
+        if answer.status_code in (401, 403):
+            # Odoo itself answers 200 here, also to a wrong login.
+            raise CredentialCheckFailed(
+                "The request was refused before it reached Odoo (HTTP "
+                f"{answer.status_code}). Check the firewall or proxy in front of Odoo.",
+                reason="unreachable",
+            )
         if answer.status_code != 200:
             raise CredentialCheckFailed(
-                f"Odoo answered with HTTP {answer.status_code}",
-                reason="auth" if answer.status_code in (401, 403) else "invalid",
+                f"Odoo answered with HTTP {answer.status_code}", reason="invalid"
             )
         body = _json(answer)
         if not isinstance(body, dict):
@@ -297,6 +347,8 @@ class _DirectCheck:
     async def _post(
         self, path: str, payload: dict[str, Any], headers: dict[str, str]
     ) -> httpx.Response:
+        # Behind one address there may be several databases.
+        headers = {**headers, "X-Odoo-Database": self._database}
         try:
             return await self._client.post(f"{self._url}{path}", json=payload, headers=headers)
         except httpx.HTTPError as exc:

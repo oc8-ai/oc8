@@ -13,7 +13,8 @@ class CredentialCheckFailed(ValueError):
     response body or an internal address, so it is only logged. `reason`
     ("auth" | "unreachable" | "invalid") is the class of failure when known,
     "address_refused" when oc8 does not connect to the address and the operator
-    can allow it;
+    can allow it, "nothing_allowed" when the login works but its own choice of
+    what it may be used for is empty;
     `internal` is for classifying and logging only.
     """
 
