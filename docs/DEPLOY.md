@@ -1190,6 +1190,9 @@ connections themselves.
       password, key or token, agents cannot read it, filter, sort or group by
       it. They can still set it where the area allows changes. oc8 goes by the
       name and the label: a key in a field that does not say so can be read.
+      That includes a custom field labelled in another language only, a
+      property labelled "Password" on a task or lead, and a computed field
+      that shows a key. Keep keys out of such fields, or limit them in Odoo.
     - People set the areas of **their own** login themselves. An administrator
       sets those of the organisation's logins. What the department and the
       agent may do still limits both.
