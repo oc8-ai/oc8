@@ -11,10 +11,12 @@ How to work safely with Odoo:
 3. Keep domain filters simple -- one or two conditions cover almost every case. Sort with order, e.g. "expected_revenue desc".
 4. Before calling create_record or update_record: check with search_records or get_record whether the record doesn't already exist, or whether the values have genuinely changed. An extra check costs less time than cleaning up a duplicated record later.
 5. post_message is the only action a human sees directly in the chatter -- use it at most once per record and per run, otherwise it reads as spam.
+6. "Access denied" with a mention of "the areas of the Odoo login in oc8" is a decision somebody made in oc8, not an error in Odoo. Do not retry, and do not try another model or tool to get at the same data. Go on with what is open (list_models names it) and say in your answer which area or model was missing. The areas are changed in the Odoo login in oc8: by an administrator for a login of the organisation, by the person themselves for their own login.
 """
 
 guardrails = [
   "Never use dot notation on a linked field in domain, order, or fields -- direct field names only.",
   "Never call create_record without first checking with search_records whether the record already exists.",
   "Call post_message at most once per record and per run.",
+  "Never work around an area that is closed in the Odoo login in oc8 -- name it and who can open it instead.",
 ]

@@ -2,9 +2,11 @@
 # in core). The connection profile (URL, database, login) lives entirely in the
 # shared credentials store -- one credential = one Odoo system, reusable across
 # departments/connections, so a tenant can hold several different Odoo systems
-# side by side and just pick which one each connection uses.
+# side by side and just pick which one each connection uses. That includes how
+# oc8 reaches Odoo and which areas are open: "Create new" at the login field
+# asks for both, so they are not asked for again here.
 title = "Set up Odoo"
-description = "Connect your Odoo instance. The Odoo 'MCP Server' add-on must already be installed. If agents are to create activities, also enable the model 'Models' (ir.model) for reading in that add-on."
+description = "Connect your Odoo instance. The login says how oc8 reaches it: directly, with nothing to install in Odoo, or through the add-on 'MCP Server', which must then be installed in Odoo. If agents are to create activities through the add-on, also enable the model 'Models' (ir.model) for reading in it."
 submit_label = "Save & test"
 
 [[fields]]
@@ -25,4 +27,4 @@ key = "system"
 label = "Odoo system"
 kind = "credential"
 credential_type = "odoo_login"
-help = "The login is only chosen here, never copied: its URL, database and user are read from the login each time the bridge starts, so editing the login takes effect everywhere."
+help = "The login is only chosen here, never copied: its URL, database, user, access and areas are read from the login each time the bridge starts, so editing the login takes effect everywhere."

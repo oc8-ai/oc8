@@ -27,3 +27,87 @@ placeholder = "name@your-company.com"
 key = "password"
 label = "Password or API key"
 kind = "password"
+
+# How oc8 reaches this Odoo. A login saved before this field existed has no
+# value, which means `default`: it stays on the add-on until somebody switches
+# it. `preselect` is what a new login starts with.
+[[fields]]
+key = "access"
+label = "Access to Odoo"
+kind = "select"
+options = ["direct", "module"]
+option_labels = { direct = "Directly", module = "Through the add-on 'MCP Server'" }
+default = "module"
+preselect = "direct"
+names_account = false
+help = "Directly: nothing has to be installed in Odoo, and you choose here what agents may use. Through the add-on: 'MCP Server' must be installed in Odoo, and its settings say what agents may use."
+
+# What agents may do on the direct way. The keys of the entries and levels are
+# mcp_bridge/policy.py's `AREAS` and `Level` (a test compares them). The
+# bridge's refusals call this "the areas of the Odoo login in oc8".
+[[fields]]
+key = "models"
+label = "Areas"
+kind = "access_list"
+required = false
+names_account = false
+shown_when = { field = "access", any_of = ["direct"] }
+help = "What agents may use with this login. An area without access stays closed. The rights of the Odoo user apply as well."
+preselect = '{"area_contacts":"write","area_crm":"write","area_sales":"write","area_helpdesk":"write","area_project":"write","area_products":"read","area_calendar":"write","area_activities":"write","area_files":"write"}'
+
+[[fields.levels]]
+key = "read"
+label = "Read"
+
+[[fields.levels]]
+key = "write"
+label = "Read and change"
+
+[[fields.levels]]
+key = "delete"
+label = "Read, change and delete"
+
+[[fields.entries]]
+key = "area_contacts"
+label = "Contacts"
+help = "People and companies"
+
+[[fields.entries]]
+key = "area_crm"
+label = "CRM"
+help = "Leads and opportunities. Stages and teams can only be read."
+
+[[fields.entries]]
+key = "area_sales"
+label = "Sales"
+help = "Quotations and orders. Products, prices and taxes can only be read."
+
+[[fields.entries]]
+key = "area_helpdesk"
+label = "Helpdesk"
+help = "Tickets. Stages and teams can only be read."
+
+[[fields.entries]]
+key = "area_project"
+label = "Projects"
+help = "Projects and tasks. Stages and milestones can only be read."
+
+[[fields.entries]]
+key = "area_products"
+label = "Products"
+help = "Products and their categories. Units and taxes can only be read."
+
+[[fields.entries]]
+key = "area_calendar"
+label = "Calendar"
+help = "Meetings"
+
+[[fields.entries]]
+key = "area_activities"
+label = "Activities"
+help = "Planned activities, such as calls and reminders"
+
+[[fields.entries]]
+key = "area_files"
+label = "Files and messages"
+help = "Attachments. Messages can only be read. Both only on records of an area that is open."

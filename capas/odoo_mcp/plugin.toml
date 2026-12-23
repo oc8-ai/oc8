@@ -1,5 +1,7 @@
-# Odoo via this capa's own bridge (mcp_bridge/, stdio) talking to the Odoo
-# "MCP Server" add-on's HTTP/XML-RPC API. ALL Odoo-specifics live here, in this MCP plugin —
+# Odoo via this capa's own bridge (mcp_bridge/, stdio). Each Odoo login says
+# which way it takes (`access` in credential_types/odoo_login.toml): directly
+# over Odoo's own API, limited to the areas chosen on the login, or through the
+# HTTP/XML-RPC API of the "MCP Server" add-on. ALL Odoo-specifics live here, in this MCP plugin —
 # the oc8 core stays software-neutral. The password/API key is a reference only;
 # its value lives in oc8's encrypted tenant secret store and is resolved only
 # when the bridge starts.
@@ -22,7 +24,7 @@
 name = "odoo_mcp"
 category = "erp"
 label = "Odoo"
-version = "1.13.0"
+version = "1.14.0"
 type = "tool_pack"
 trust = "first_party"
 summary = "Connect Odoo — CRM, sales and contacts over the Model Context Protocol, and Odoo Documents and Knowledge as a knowledge source"

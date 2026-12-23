@@ -18,18 +18,32 @@ happened live 2026-08-26 immediately after this file's first version
 shipped. `common.authenticate` is what both the API-key AND the
 password auth paths this plugin supports actually succeed or fail
 against, so it is the one call whose verdict matches real usage.
+
+A login that reaches Odoo directly (`access`) is checked as the bridge logs
+in there (mcp_bridge/direct_backend.py): on Odoo 19 and later an API key acts
+as whoever it belongs to, so a key of another user is refused; and without an
+area the login is of no use to an agent, which is said here rather than at
+its first call.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
+from typing import Any
 
 import httpx
+from opentelemetry.instrumentation.utils import suppress_http_instrumentation
 
 # This plugin ships with the core and runs in its process, so it uses the
 # core's outbound guard rather than carrying a second copy of the block-list.
 from oc8.credentials.errors import CredentialCheckFailed
-from oc8.net.outbound import OutboundBlocked, PinnedTransport, guard_outbound_url
+from oc8.net.outbound import (
+    OutboundBlocked,
+    PinnedTransport,
+    base_url_has_login,
+    guard_outbound_url,
+)
 
 _TIMEOUT = 15.0
 
@@ -70,6 +84,17 @@ async def validate_odoo_login(values: dict[str, str]) -> str:
     async with httpx.AsyncClient(
         timeout=_TIMEOUT, transport=PinnedTransport(ip), follow_redirects=False
     ) as client:
+        if (values.get("access") or "").strip() == "direct":
+            # No trace of these requests: it would carry the address.
+            with suppress_http_instrumentation():
+                await _DirectCheck(client, url, database, username).run(password)
+            if (values.get("models") or "").strip() in ("", "{}"):
+                raise CredentialCheckFailed(
+                    "The login works, but no area is chosen, so agents can do nothing with it. "
+                    "Choose at least one area.",
+                    reason="invalid",
+                )
+            return username
         try:
             resp = await client.post(f"{url}/jsonrpc", json=payload)
         except httpx.HTTPError as exc:
@@ -106,3 +131,169 @@ async def validate_odoo_login(values: dict[str, str]) -> str:
             "Odoo rejected this login: invalid username, password, or API key", reason="auth"
         )
     return username
+
+
+#: What an HTTP header can carry: every API key, and any database name.
+_HEADER_SAFE = re.compile(r"[\x21-\x7e]+")
+_REFUSED = "Odoo rejected this login: invalid username, password, or API key"
+
+
+class _NotServed(Exception):
+    """This Odoo has no such address."""
+
+
+class _DirectCheck:
+    """The bridge's own way in, step by step, with the core's outbound guard.
+    A second copy because the bridge runs in a process without oc8."""
+
+    def __init__(self, client: httpx.AsyncClient, url: str, database: str, username: str) -> None:
+        self._client = client
+        self._url = url
+        self._database = database.strip()
+        self._username = username.strip()
+
+    async def run(self, secret: str) -> None:
+        if base_url_has_login(self._url):
+            raise CredentialCheckFailed(
+                "The Odoo address must not contain a login", reason="invalid"
+            )
+        if not _HEADER_SAFE.fullmatch(self._database):
+            raise CredentialCheckFailed("The database name is not valid", reason="invalid")
+        has_jsonrpc, major = await self._version()
+        if major >= 19 and await self._key_is_the_users(secret.strip(), has_jsonrpc):
+            return
+        if not has_jsonrpc:
+            if major < 19:
+                raise CredentialCheckFailed(
+                    "This Odoo does not answer at /jsonrpc, which is the only way to reach a "
+                    "version before 19 directly. Check the firewall or proxy in front of Odoo.",
+                    reason="unreachable",
+                )
+            raise CredentialCheckFailed(
+                "This Odoo does not take a password here. Enter an API key.", reason="auth"
+            )
+        # Pasted with a blank or a line break, it works in the bridge too.
+        for given in dict.fromkeys((secret, secret.strip())):
+            if await self._authenticate(given) is not None:
+                return
+        raise CredentialCheckFailed(_REFUSED, reason="auth")
+
+    async def _version(self) -> tuple[bool, int]:
+        """Whether there is `/jsonrpc`, and Odoo's major version."""
+        has_jsonrpc = True
+        try:
+            info = await self._jsonrpc("/jsonrpc", {"service": "common", "method": "version"})
+        except _NotServed:
+            has_jsonrpc = False
+            try:
+                info = await self._jsonrpc("/web/webclient/version_info", {})
+            except _NotServed:
+                info = None
+        version = info.get("server_version_info") if isinstance(info, dict) else None
+        first = str(version[0]) if isinstance(version, list) and version else ""
+        # Odoo Online has "saas~18" there.
+        major = re.fullmatch(r"(?:saas~)?([0-9]{1,4})", first)
+        if major is None:
+            raise CredentialCheckFailed("No Odoo answers at this address", reason="unreachable")
+        return has_jsonrpc, int(major[1])
+
+    async def _key_is_the_users(self, key: str, has_jsonrpc: bool) -> bool:
+        """False when JSON-2 does not take the secret: it may be a password."""
+        if not _HEADER_SAFE.fullmatch(key):
+            return False
+        answer = await self._json2("context_get", {}, key)
+        if answer.status_code in (401, 404):
+            return False
+        context = _json(answer) if answer.status_code == 200 else None
+        uid = _user_id(context.get("uid")) if isinstance(context, dict) else None
+        if uid is None:
+            raise _unclear()
+        if has_jsonrpc:
+            is_user = await self._authenticate(key) == uid
+        else:
+            is_user = await self._login_name(uid, key) == self._username
+        if not is_user:
+            raise CredentialCheckFailed(
+                "The API key belongs to another user than the user entered here. Enter the user "
+                "the key was made for.",
+                reason="auth",
+            )
+        return True
+
+    async def _login_name(self, uid: int, key: str) -> str:
+        answer = await self._json2("read", {"ids": [uid], "fields": ["login"]}, key)
+        rows = _json(answer) if answer.status_code == 200 else None
+        row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+        name = row.get("login") if isinstance(row, dict) and row.get("id") == uid else None
+        if not isinstance(name, str) or not name.strip():
+            raise CredentialCheckFailed(
+                "oc8 could not check which user the API key belongs to. In Odoo, the user needs "
+                "the right to read their own user record.",
+                reason="auth",
+            )
+        return name.strip()
+
+    async def _authenticate(self, secret: str) -> int | None:
+        """None when Odoo does not take the secret for this user."""
+        args = [self._database, self._username, secret, {}]
+        params = {"service": "common", "method": "authenticate", "args": args}
+        return _user_id(await self._jsonrpc("/jsonrpc", params))
+
+    async def _json2(self, method: str, payload: dict[str, Any], key: str) -> httpx.Response:
+        headers = {"Authorization": f"bearer {key}", "X-Odoo-Database": self._database}
+        return await self._post(f"/json/2/res.users/{method}", payload, headers)
+
+    async def _jsonrpc(self, path: str, params: dict[str, Any]) -> Any:
+        """The result; None also when Odoo denies access."""
+        params = {"args": [], **params} if params else {}
+        payload = {"jsonrpc": "2.0", "method": "call", "params": params}
+        answer = await self._post(path, payload, {})
+        if answer.status_code == 404:
+            raise _NotServed
+        if answer.status_code != 200:
+            raise CredentialCheckFailed(
+                f"Odoo answered with HTTP {answer.status_code}",
+                reason="auth" if answer.status_code in (401, 403) else "invalid",
+            )
+        body = _json(answer)
+        if not isinstance(body, dict):
+            raise CredentialCheckFailed(
+                "Odoo did not answer with a JSON-RPC response", reason="invalid"
+            )
+        error = body.get("error")
+        if error is None:
+            return body.get("result")
+        data = error.get("data") if isinstance(error, dict) else None
+        name = data.get("name") if isinstance(data, dict) else None
+        if isinstance(name, str) and name.rpartition(".")[2] == "AccessDenied":
+            return None
+        raise _unclear()
+
+    async def _post(
+        self, path: str, payload: dict[str, Any], headers: dict[str, str]
+    ) -> httpx.Response:
+        try:
+            return await self._client.post(f"{self._url}{path}", json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            raise CredentialCheckFailed(
+                "could not reach the Odoo server", reason="unreachable"
+            ) from exc
+
+
+def _unclear() -> CredentialCheckFailed:
+    return CredentialCheckFailed(
+        "Odoo could not check the login. Check the database name, and whether Odoo itself works.",
+        reason="invalid",
+    )
+
+
+def _json(answer: httpx.Response) -> Any:
+    try:
+        return answer.json()
+    except ValueError:
+        return None
+
+
+def _user_id(value: Any) -> int | None:
+    is_id = isinstance(value, int) and not isinstance(value, bool) and value > 0
+    return value if is_id else None

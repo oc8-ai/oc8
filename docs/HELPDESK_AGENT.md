@@ -26,9 +26,11 @@ stays software-neutral.
 
 ## Bring it up
 
-Odoo side, once: the Helpdesk models must be exposed through the Odoo "MCP
-Server" add-on — `helpdesk.ticket`, `helpdesk.stage`, `helpdesk.team` with read,
-create and write. Without this the agent sees no tools for them and cannot work.
+Odoo side, once: with an Odoo login that works directly, nothing — keep the areas
+Helpdesk and Contacts open on the login, Helpdesk at "Read and change". With a
+login through the Odoo "MCP Server" add-on, expose the Helpdesk models there —
+`helpdesk.ticket`, `helpdesk.stage`, `helpdesk.team` with read, create and write.
+Without that the agent sees no tickets and cannot work.
 
 oc8 side:
 
