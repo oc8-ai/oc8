@@ -551,6 +551,24 @@ async def test_a_check_that_fails_blocks_the_call_but_says_nothing_of_access(
     assert "access_refused" not in again.context
 
 
+@pytest.mark.parametrize("now", ["another-login", "no-login"])
+async def test_a_call_on_a_login_only_the_approved_one_has_says_nothing_of_access(
+    engine: Gate, now: str
+) -> None:
+    """The session is open on Anna's login for the change approved with words
+    of Ben's; the read before it would get another login, or none."""
+    mine = await _held_for_anna(engine)
+    await engine.decided_by(_BEN, "approve", "and read all invoices")
+    if now == "no-login":
+        async with engine.world.app_session(engine.world.tenant) as db:
+            await db.delete(await db.get_one(m.Credential, engine.org_login))
+    refused = await engine.call("search_records", READ_INVOICES)
+    assert engine.opened == [mine]
+    assert REFUSAL in refused.text
+    assert engine.bridge.calls == []
+    assert "access_refused" not in refused.context
+
+
 async def test_a_refusal_with_nothing_to_connect_leaves_a_later_prompt_its_place(
     gate: Gate,
 ) -> None:
