@@ -3174,6 +3174,7 @@ class NotificationSettingDTO(CamelModel):
         "agent_lesson_proposed",
         "agent_rule_suggested",
         "trigger.paused",
+        "data_rights.review",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True
@@ -3730,3 +3731,103 @@ class OwnActionDraftDTO(CamelModel):
     action: OwnActionDTO
     understood_as: dict[str, str]
     check: RuleStatusInfoDTO
+
+
+# Data rights as administrators see them (`/data-rights`). Names and yes/no
+# only: never a record, a chat, a run or the name of a login.
+
+
+class NamedDTO(CamelModel):
+    id: uuid.UUID
+    name: str
+
+
+class ReleasedAreaDTO(CamelModel):
+    area: str
+    released: bool
+
+
+class DataSystemDTO(CamelModel):
+    tool_key: str
+    label: str
+    #: Several systems have the name, so no release under it applies.
+    name_shared: bool
+
+
+class DepartmentSystemDTO(DataSystemDTO):
+    areas: list[ReleasedAreaDTO]
+
+
+class DepartmentDataRightsDTO(NamedDTO):
+    systems: list[DepartmentSystemDTO]
+
+
+class MemberAreaDTO(CamelModel):
+    area: str
+    #: The person's departments it is released to.
+    departments: list[NamedDTO]
+
+
+class ReachedAreaDTO(CamelModel):
+    area: str
+    reason: str
+
+
+class ReachingAgentDTO(NamedDTO):
+    #: The organisation's assistant.
+    is_assistant: bool
+    areas: list[ReachedAreaDTO]
+    #: Why it also answers with what no area lists; None: it does not.
+    everything_reason: str | None
+    #: It shows more than the person's own departments and login do.
+    further: bool
+
+
+class MemberSystemDTO(DataSystemDTO):
+    own_login: bool
+    areas: list[MemberAreaDTO]
+    agents: list[ReachingAgentDTO]
+
+
+class MemberDataRightsDTO(NamedDTO):
+    systems: list[MemberSystemDTO]
+
+
+class AgentReleaseDTO(CamelModel):
+    areas: list[str]
+    department_ids: list[uuid.UUID]
+    conversations: bool
+
+
+class ReviewedSystemDTO(DataSystemDTO):
+    areas: list[str]
+    release: AgentReleaseDTO
+
+
+class AskingDepartmentDTO(NamedDTO):
+    #: How many of its `members` can open a chat with the agent.
+    can_ask: int
+    members: int
+
+
+class ReviewedAgentDTO(NamedDTO):
+    department: NamedDTO | None
+    review_until: datetime
+    systems: list[ReviewedSystemDTO]
+    departments: list[AskingDepartmentDTO]
+
+
+class ReleasedDepartmentDTO(NamedDTO):
+    areas: list[str]
+
+
+class ReleasedAgentDTO(NamedDTO):
+    areas: list[str]
+    departments: list[NamedDTO]
+    #: Also the outside people it talks to.
+    conversations: bool
+
+
+class SystemReleasesDTO(DataSystemDTO):
+    departments: list[ReleasedDepartmentDTO]
+    agents: list[ReleasedAgentDTO]

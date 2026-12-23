@@ -1597,3 +1597,19 @@ class GuardrailRetestRequest(CamelModel):
 
     example_id: Any = None
     entity: Any = None
+
+
+class SetDepartmentAreasRequest(CamelModel):
+    """`PUT /data-rights/departments/{id}/{toolKey}`: the areas the
+    department's people see without a login of their own; empty withdraws."""
+
+    areas: list[str] = Field(max_length=100)
+
+
+class SetAgentReleaseRequest(CamelModel):
+    """`PUT /data-rights/agents/{id}/{toolKey}`: the areas the agent answers
+    with, and whom: departments and, with `conversations`, outside people."""
+
+    areas: list[str] = Field(max_length=100)
+    department_ids: list[uuid.UUID] = Field(max_length=1000)
+    conversations: bool

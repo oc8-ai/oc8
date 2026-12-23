@@ -8,11 +8,12 @@ never the reason a board apply, a run's ending or a decision fails.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import Final, Literal
 from urllib.parse import quote
 
 from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
@@ -23,6 +24,9 @@ from oc8.authz.permissions import (
     APPROVAL_DECIDE_ANY,
     BUILTIN_ROLE_PERMISSIONS,
     DELEGATABLE_PERMISSIONS,
+    DEPARTMENT,
+    MANAGE,
+    perm,
     permissions_for,
 )
 from oc8.connections.acting import resolve_acting_person
@@ -611,3 +615,112 @@ async def on_clarifications_answered(
         await _mark_read(db, tenant_id, "clarification.created", clarification_ids)
 
     await _guarded(db, "answered questions", _hook)
+
+
+#: How long before the first review ends the administrators are reminded.
+_REVIEW_REMINDER: Final = dt.timedelta(days=3)
+
+
+async def department_administrators(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
+    """The live members who hold `department:manage` tenant-wide, as the gate
+    of those routes decides it, by their stored row and last token."""
+    from oc8.authz.authority import authority_for_member
+
+    members = await db.scalars(
+        select(m.OrgMember)
+        .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
+        .order_by(m.OrgMember.id)
+    )
+    found = []
+    for member in list(members):
+        authority = await authority_for_member(db, member, token_role=member.last_token_role)
+        if perm(DEPARTMENT, MANAGE) in authority.tenant_wide:
+            found.append(member.id)
+    return found
+
+
+async def on_agents_wait_for_a_decision(
+    db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime | None = None
+) -> None:
+    """Tell the administrators that agents from before data rights wait for a
+    decision on who may ask them, and remind them shortly before the first
+    review ends: each once per organisation, and never while none waits.
+    Nobody told by then is only reminded. Called daily (`data_rights.review`)."""
+    from oc8.agent.harness.prompts import resolve_timezone
+    from oc8.data_rights.reach import data_systems
+    from oc8.data_rights.releases import in_review_sql
+    from oc8.data_rights.review import waiting_agents
+
+    now = now or dt.datetime.now(dt.UTC)
+    org = m.Organization
+
+    async def _hook() -> None:
+        told, reminded, zone = (
+            await db.execute(
+                select(
+                    org.data_rights_review_told_at,
+                    org.data_rights_review_reminded_at,
+                    org.timezone,
+                ).where(org.id == tenant_id)
+            )
+        ).one()
+        first_end = await db.scalar(
+            select(func.min(m.Agent.data_rights_review_until)).where(
+                m.Agent.tenant_id == tenant_id, in_review_sql(now)
+            )
+        )
+        if reminded or first_end is None or (told and first_end - now > _REVIEW_REMINDER):
+            return  # the common day, without looking at any agent
+        waiting = await waiting_agents(db, tenant_id, await data_systems(db, tenant_id), now)
+        if not waiting:
+            return
+        until = min(end for _, end, _ in waiting)
+        remind = until - now <= _REVIEW_REMINDER
+        if told and not remind:
+            return
+        administrators = await department_administrators(db, tenant_id)
+        if not administrators:
+            return
+        # Of several workers one gets the row. Undone with the savepoint when
+        # the notice cannot be written.
+        column = org.data_rights_review_reminded_at if remind else org.data_rights_review_told_at
+        mine = await db.scalar(
+            update(org)
+            .where(org.id == tenant_id, column.is_(None))
+            .values({column: now})
+            .returning(org.id)
+            .execution_options(synchronize_session=False)
+        )
+        if mine is None:
+            return
+        day = until.astimezone(resolve_timezone(zone)[1])
+        n = len(waiting)
+        en_day, de_day = f"{day.day} {day:%B %Y}", f"{day:%d.%m.%Y}"
+        en_who, de_who = f"{n} agent{'s' * (n != 1)}", f"{n} Agent{'s' * (n != 1)}"
+        still = " still" if remind else ""
+        await notify(
+            db,
+            tenant_id=tenant_id,
+            member_ids=administrators,
+            kind="data_rights.review",
+            # One unread row per person: the reminder takes the first one's place.
+            subject_id=tenant_id,
+            title=(
+                (
+                    "Reminder: agents need a decision",
+                    "Erinnerung: Agents brauchen eine Entscheidung",
+                )
+                if remind
+                else ("Agents need a decision", "Agents brauchen eine Entscheidung")
+            ),
+            body=(
+                f"{en_who}{still} need{'s' * (n == 1)} a decision on who may ask them, "
+                f"by {en_day}.",
+                f"{de_who} {'brauchen' if n != 1 else 'braucht'} bis {de_day} "
+                f"{'noch ' * remind}eine Entscheidung, wer sie fragen darf.",
+            ),
+            link="/governance",
+            classification="internal",
+        )
+
+    await _guarded(db, f"agents under review in {tenant_id}", _hook)

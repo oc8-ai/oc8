@@ -56,6 +56,12 @@ class Organization(Base, PkMixin, TimestampMixin):
     timezone: Mapped[str] = mapped_column(
         Text, nullable=False, default="UTC", server_default=text("'UTC'")
     )
+    #: When the administrators were told that agents wait for a decision on who
+    #: may ask them, and when they were reminded: each happens once.
+    data_rights_review_told_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    data_rights_review_reminded_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
     __table_args__ = (
         CheckConstraint("tier IN ('standard','enterprise','onprem')", name="ck_org_tier"),

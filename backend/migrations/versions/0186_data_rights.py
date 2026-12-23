@@ -5,6 +5,8 @@
 - `agent.data_rights_review_until`: every agent there is now keeps answering
   as before for 14 days, so that an administrator can decide. Oscar does not,
   and an agent made later has no date.
+- `organization.data_rights_review_told_at` and `_reminded_at`: when the
+  administrators were told of that review, and reminded, once each.
 - `trigger.carries_messages`: a webhook that delivers what people wrote.
 - `tool_invocation.account_id`: the login a stored result was made with. The
   ones there are stay without.
@@ -35,6 +37,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _TABLES = ("data_area_release", "agent_data_release")
+_TOLD = ("data_rights_review_told_at", "data_rights_review_reminded_at")
 
 
 def upgrade() -> None:
@@ -116,6 +119,9 @@ def upgrade() -> None:
     )
     op.execute("ALTER TABLE agent ENABLE TRIGGER trg_agent_copilot_config_revision")
 
+    for column in _TOLD:
+        op.execute(f"ALTER TABLE organization ADD COLUMN IF NOT EXISTS {column} timestamptz")
+
     op.execute(
         "ALTER TABLE trigger ADD COLUMN IF NOT EXISTS carries_messages boolean "
         "NOT NULL DEFAULT false"
@@ -182,6 +188,8 @@ def downgrade() -> None:
     op.execute("ALTER TABLE tool_invocation DROP COLUMN IF EXISTS account_id")
     op.execute("ALTER TABLE trigger DROP CONSTRAINT IF EXISTS ck_trigger_carries_messages")
     op.execute("ALTER TABLE trigger DROP COLUMN IF EXISTS carries_messages")
+    for column in _TOLD:
+        op.execute(f"ALTER TABLE organization DROP COLUMN IF EXISTS {column}")
     op.execute("ALTER TABLE agent DROP COLUMN IF EXISTS data_rights_review_until")
     for table in reversed(_TABLES):
         op.execute(f"DROP TABLE IF EXISTS {table}")

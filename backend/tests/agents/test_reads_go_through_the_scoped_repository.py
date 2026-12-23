@@ -103,6 +103,15 @@ ALLOWED: dict[str, str] = {
         "reads the approval's own agent for the rule-suggestion hint; only a recipient "
         "who may edit that agent is given it"
     ),
+    "data_rights/reach.py": (
+        "which of the agents `visible_agents` found are in a personal department, to "
+        "leave them out, and the department of an agent it found; behind tenant-wide "
+        "department:manage"
+    ),
+    "data_rights/review.py": (
+        "the agents and departments an administrator with tenant-wide department:manage "
+        "decides about, never those of a personal department (`_administered`)"
+    ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (
         "the judge loads the suite's own agent to grade a finished rehearsal; there "

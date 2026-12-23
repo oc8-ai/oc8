@@ -43,6 +43,7 @@ NotificationKind = Literal[
     "agent_lesson_proposed",
     "agent_rule_suggested",
     "trigger.paused",
+    "data_rights.review",
 ]
 #: What an agent tells its person itself (`oc8.agent.notify_owner`).
 AGENT_MESSAGE: NotificationKind = "agent.message"
