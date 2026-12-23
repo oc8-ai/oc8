@@ -50,7 +50,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         oscar_session_members,
         oscar_task_members,
     )
-    from oc8.data_rights.touched import entries_of
+    from oc8.data_rights.touched import entries_of, runs_behind
     from oc8.runtime.approval_resume import run_of_approval
 
     context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
@@ -105,17 +105,11 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
             )
         )
     )
-    pinned.runs |= {
-        answered
-        for answered in await db.scalars(
-            select(m.ChatMessage.run_id).where(
-                m.ChatMessage.session_id.in_(pins.get("chat_session", ())),
-                m.ChatMessage.tenant_id == tenant,
-                m.ChatMessage.run_id.is_not(None),
-            )
+    if sessions := pins.get("chat_session"):
+        behind = await runs_behind(
+            db, m.ChatMessage.session_id.in_(sessions), m.ChatMessage.tenant_id == tenant
         )
-        if answered is not None
-    }
+        pinned.runs |= set(behind.values())
     owners |= set((await oscar_run_members(db, pinned.runs)).values())
     owners |= set((await oscar_session_members(db, chats)).values())
     if run.agent_id not in oscar:

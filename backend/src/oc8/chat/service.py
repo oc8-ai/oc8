@@ -70,12 +70,13 @@ from oc8.chat.questions import (
 )
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.chat.titles import schedule_auto_title
-from oc8.chat.told import ASKED_BY_RUN, told_to
+from oc8.chat.told import told_to
 from oc8.chat.turn_context import turn_keys
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
 from oc8.copilot.agent_match import agent_fit_text, matching_agents
 from oc8.copilot.redaction import carries_secret_value, redact_text
 from oc8.copilot.responsibilities import close_responsibility
+from oc8.data_rights.touched import ASKED_BY_RUN
 from oc8.knowledge.embedding_policy import strictest
 from oc8.models.knowledge import KB_KIND_SHARED
 from oc8.realtime.bus import get_event_bus

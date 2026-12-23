@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from sqlalchemy import ColumnElement, cast, func, select, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -37,6 +37,9 @@ from oc8.ids import uuid_or_none
 
 AREAS_KEY: Final = "data_areas"
 UNASKED_KEY: Final = "data_areas_unasked"
+#: In an `answers` part of a chat message: the run whose questions it repeats.
+ASKED_BY_RUN: Final = "runId"
+_ASKED_BY: Final = f'$[*] ? (@.type == "answers").{ASKED_BY_RUN}'
 #: In a flow run's context: both keys of the run whose ending started it.
 FLOW_AREAS_KEY: Final = "__data_areas"
 #: The area of a read nobody could place.
@@ -330,23 +333,32 @@ async def inherit_from_files(db: AsyncSession, run: m.AgentRun, file_ids: Iterab
         await take_over(db, run, entries, unasked=asker.unasked)
 
 
+async def runs_behind(db: AsyncSession, *where: ColumnElement[bool]) -> dict[uuid.UUID, uuid.UUID]:
+    """By chat message `where` admits, the run whose content it holds: the one
+    that wrote it, or the one whose questions it answers."""
+    asked_by = func.jsonb_path_query_first(
+        m.ChatMessage.parts, cast(_ASKED_BY, JSONPATH), type_=JSONB
+    )
+    rows = await db.execute(select(m.ChatMessage.id, m.ChatMessage.run_id, asked_by).where(*where))
+    behind = {message_id: run_id or uuid_or_none(asked) for message_id, run_id, asked in rows}
+    return {message_id: run_id for message_id, run_id in behind.items() if run_id is not None}
+
+
 async def _runs_told_in_chat(
     db: AsyncSession, run: m.AgentRun, session_id: uuid.UUID
 ) -> set[uuid.UUID | None]:
-    """The runs that answered in the chat, and those pinned to a turn of it.
+    """The runs behind the chat's messages, and those pinned to a turn of it.
     Not those withheld from the model as somebody else than the chat's member
     wrote the turn `run` answers and may not see them (`chat.told`)."""
     from oc8.chat.told import turn_writer
     from oc8.data_rights.results import hidden_among
 
-    rows = await db.execute(
-        select(m.ChatMessage.run_id, m.ChatMessage.context_refs).where(
-            m.ChatMessage.tenant_id == run.tenant_id, m.ChatMessage.session_id == session_id
-        )
+    in_chat = (
+        m.ChatMessage.tenant_id == run.tenant_id,
+        m.ChatMessage.session_id == session_id,
     )
-    found: set[uuid.UUID | None] = set()
-    for run_id, refs in rows:
-        found.add(run_id)
+    found: set[uuid.UUID | None] = set((await runs_behind(db, *in_chat)).values())
+    for refs in await db.scalars(select(m.ChatMessage.context_refs).where(*in_chat)):
         for ref in refs if isinstance(refs, list) else []:
             if isinstance(ref, dict) and ref.get("kind") == "run":
                 found.add(uuid_or_none(ref.get("id")))

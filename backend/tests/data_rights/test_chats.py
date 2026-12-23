@@ -561,6 +561,35 @@ async def test_a_pinned_chat_or_card_hands_on_what_its_run_read(office: Office) 
         assert await office.areas(run_id) == [office.accounting], pin
 
 
+async def test_an_answered_question_hands_on_what_the_run_that_asked_read(office: Office) -> None:
+    """The one trace of that run in the chat: it wrote no answer yet."""
+    from oc8.chat.service import record_answer_turn
+
+    asking = await Chat(office).open()
+    waiting = await asking.turn(office.anna, "Remind them")
+    async with asking.db as db:
+        run = await db.get_one(m.AgentRun, waiting)
+        run.context = {**run.context, "data_areas": [office.accounting]}
+        run.state = "done"
+        await record_answer_turn(
+            db,
+            run=run,
+            question=f"Remind them? {SECRET}",
+            pending=None,
+            structured=None,
+            text="yes",
+            author_member_id=office.anna,
+        )
+    async with asking.db as db:
+        assert not await db.scalar(select(m.ChatMessage.id).where(m.ChatMessage.run_id == waiting))
+    again = await asking.turn(office.anna, "And now?")
+    assert await office.areas(again) == [office.accounting]
+    other = await Chat(office).open()
+    pin = {"kind": "chat_session", "id": str(asking.id)}
+    pinned = await other.turn(office.anna, "See this", context_refs=[pin])
+    assert await office.areas(pinned) == [office.accounting]
+
+
 async def test_oscars_own_and_delegated_work_gets_no_such_entry(office: Office) -> None:
     """R68: work he hands on is seen like any other of that agent; the areas go along."""
     oscar = await OscarChat(office).open(office.accounting)

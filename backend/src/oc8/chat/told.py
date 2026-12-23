@@ -21,12 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights.results import hidden_among
+from oc8.data_rights.touched import runs_behind
 from oc8.ids import uuid_or_none
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.person import FOR_MEMBER
 
-#: In an `answers` part: the run whose questions it repeats.
-ASKED_BY_RUN: Final = "runId"
 #: What the model is told in place of an answer the turn's writer may not see.
 HIDDEN_PLACEHOLDER: Final = (
     "[answer withheld: whoever wrote the current message may not see the data it was made from]"
@@ -62,22 +61,12 @@ class Told:
 AS_STORED: Final = Told()
 
 
-def run_behind(message: m.ChatMessage) -> uuid.UUID | None:
-    """The run whose content the message holds: the one that wrote it, or the
-    one whose questions it answers."""
-    if message.run_id is not None:
-        return message.run_id
-    for part in message.parts or []:
-        if isinstance(part, Mapping) and part.get("type") == "answers":
-            return uuid_or_none(part.get(ASKED_BY_RUN))
-    return None
-
-
 async def hidden_messages(
     db: AsyncSession, messages: Iterable[m.ChatMessage], *, member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
     """Those of `messages` whose content the member may not see."""
-    behind = {message.id: run_behind(message) for message in messages}
+    ids = [message.id for message in messages]
+    behind = await runs_behind(db, m.ChatMessage.id.in_(ids)) if ids else {}
     runs = await hidden_among(db, behind.values(), member_id=member_id)
     return frozenset(message_id for message_id, run_id in behind.items() if run_id in runs)
 
