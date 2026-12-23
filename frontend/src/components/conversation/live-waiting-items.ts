@@ -5,7 +5,7 @@ export interface WaitingItem {
   id: string;
   kind: "approval" | "question";
   title: string;
-  /** A question the reader may neither see nor answer; `title` is empty. */
+  /** A question or approval the reader may neither see nor answer; `title` is empty. */
   withheld?: boolean;
   createdAt: string;
 }
@@ -35,6 +35,7 @@ export function waitingItems(
           id: a.id,
           kind: "approval",
           title: a.title,
+          withheld: a.contentHidden,
           createdAt: a.createdAt ?? "",
         }),
       ),

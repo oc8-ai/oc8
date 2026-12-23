@@ -32,7 +32,7 @@ interface QueueRow {
   agentId?: string | null;
   /** Where the raising run comes from (a batch row), shown above the title. */
   contextLabel?: string | null;
-  /** A question the reader may neither see nor answer. */
+  /** A question or approval the reader may neither see nor answer. */
   withheld?: boolean;
   createdAt: string;
   /** Higher blocks more work. An item holding a run outranks one that holds
@@ -85,7 +85,8 @@ export function NeedsMeWidgetBody({
       out.push({
         kind: "approval",
         id: a.id,
-        title: a.title,
+        title: a.contentHidden ? withheld : a.title,
+        withheld: a.contentHidden,
         runId: a.runId ?? null,
         agentId: a.agentId,
         createdAt: a.createdAt ?? "",

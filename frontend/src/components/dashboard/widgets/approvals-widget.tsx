@@ -86,11 +86,11 @@ interface DecidedRow {
 
 const TENANT_WIDE = "__tenant_wide__";
 
-function approvalRow(a: Approval): Row {
+function approvalRow(a: Approval, withheld: string): Row {
   return {
     kind: "approval",
     id: a.id,
-    title: a.title,
+    title: a.contentHidden ? withheld : a.title,
     agentId: a.agentId,
     agentName: a.agentName || a.agentId || "",
     departmentId: a.departmentId ?? null,
@@ -225,7 +225,7 @@ export function ApprovalsWidgetBody({
 
   const rows = useMemo(() => {
     const all = [
-      ...approvals.map(approvalRow),
+      ...approvals.map((a) => approvalRow(a, withheld)),
       ...clarifications.map((c) => clarificationRow(c, withheld)),
     ].filter((r) => !decidedIds.has(r.id));
     return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
@@ -430,7 +430,9 @@ export function ApprovalsWidgetBody({
     );
   }
 
-  const pane = currentApproval ? (
+  const pane = currentApproval?.contentHidden ? (
+    <WithheldApprovalPane key={currentApproval.id} approval={currentApproval} />
+  ) : currentApproval ? (
     <ApprovalPane
       key={currentApproval.id}
       approval={currentApproval}
@@ -769,6 +771,50 @@ export function RecordLink({ href, children }: { href: string; children: ReactNo
   );
 }
 
+/** Who asks, and where. */
+function ApprovalAsker({ approval }: { approval: Approval }) {
+  const t = useT();
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      <AskerAvatar agentId={approval.agentId} size={20} />
+      <span className="font-medium text-foreground">
+        {approval.agentId ? approval.agentName || approval.agentId : t("Flow", "Flow")}
+      </span>
+      {approval.departmentName && (
+        <>
+          <ArrowRight className="h-3 w-3" />
+          <span>{approval.departmentName}</span>
+        </>
+      )}
+      {approval.taskTitle && (
+        <>
+          <ArrowRight className="h-3 w-3" />
+          <span className="truncate">{approval.taskTitle}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** An approval whose words are not for the reader, who may not decide it
+ *  either: that it waits, and for whom. */
+function WithheldApprovalPane({ approval }: { approval: Approval }) {
+  const t = useT();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-5">
+        <ApprovalAsker approval={approval} />
+        <ContentWithheld className="mt-2" />
+      </div>
+      <footer className="flex shrink-0 items-center border-t border-border bg-panel px-6 py-3">
+        <p className="text-xs text-muted-foreground">
+          {t("Waiting for an approver.", "Wartet auf eine Freigabe.")}
+        </p>
+      </footer>
+    </div>
+  );
+}
+
 export function ApprovalPane({
   approval,
   mayAct,
@@ -822,24 +868,7 @@ export function ApprovalPane({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 pb-8 pt-5">
         <section>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <AskerAvatar agentId={approval.agentId} size={20} />
-            <span className="font-medium text-foreground">
-              {approval.agentId ? approval.agentName || approval.agentId : t("Flow", "Flow")}
-            </span>
-            {approval.departmentName && (
-              <>
-                <ArrowRight className="h-3 w-3" />
-                <span>{approval.departmentName}</span>
-              </>
-            )}
-            {approval.taskTitle && (
-              <>
-                <ArrowRight className="h-3 w-3" />
-                <span className="truncate">{approval.taskTitle}</span>
-              </>
-            )}
-          </div>
+          <ApprovalAsker approval={approval} />
           <h2 className="mt-2 font-serif text-2xl leading-tight">{approval.title}</h2>
           <div className="mt-2">
             <DiscussWithCopilot kind="approval" id={approval.id} label={approval.title} />

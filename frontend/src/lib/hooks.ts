@@ -191,6 +191,9 @@ export interface Approval {
   directAccess?: DirectAccessInfo | null;
   // The person's own pending write-tier card: it may offer "Always allow for me".
   alwaysAllowOffered?: boolean;
+  // What the card says is not for this reader: title, detail, options and the
+  // rest are empty. Who asks, where and since when stay.
+  contentHidden?: boolean;
   // "Immer erlauben" adds a visible rule to the agent (the caller may edit
   // it, and a plain hold raised the card); false: a personal approval only.
   alwaysAllowAsRule?: boolean;

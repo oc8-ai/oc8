@@ -8,6 +8,7 @@ import { Check, Pencil, Send, ShieldQuestion, X } from "lucide-react";
 import { useState } from "react";
 
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -106,11 +107,10 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   // as the call's arguments; the server refuses any other change.
   const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null);
   const [sentEdit, setSentEdit] = useState<Record<string, unknown> | null>(null);
-  const mayDecide = mayActOn(
-    standing.seats,
-    standing.decidesEverywhere,
-    approval.departmentId ?? null,
-  );
+  const withheld = !!approval.contentHidden;
+  const mayDecide =
+    !withheld &&
+    mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
   const held = approval.toolArguments ?? {};
   const message = messageShape(held);
   // Once approved with an edit, the card shows what was actually approved.
@@ -187,7 +187,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
 
   return (
     <section
-      aria-label={title}
+      aria-label={withheld ? t("Allow this action?", "Diese Aktion erlauben?") : title}
       className="rounded-xl border border-status-warning/40 bg-status-warning/5 p-4 text-sm"
     >
       <div className="flex items-start gap-2">
@@ -272,6 +272,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
         )
       )}
 
+      {withheld && <ContentWithheld className="mt-3" />}
       <HeldFilePreview approval={approval} />
 
       {isHttpUrl(approval.recordUrl) && (
