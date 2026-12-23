@@ -158,6 +158,7 @@ async def chat_run(
         "chat_session_id": str(office.session_id),
         "door": door,
         "originating_operator": office.subject,
+        "for_member": str(office.member_id),
     }
     if on_behalf:
         ctx["on_behalf_of"] = str(office.member_id)

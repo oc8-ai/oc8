@@ -816,6 +816,7 @@ async def continue_free_text(
             # steer and stop it -- here and in the web chat.
             originating_operator=None,
             for_person=member.subject,
+            sender_id=member.id,
             chat_channel=channel,
             chat_channel_external_id=text.external_id,
         )
@@ -917,7 +918,7 @@ async def _steer_running_turn(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if run is None or not (await whose_run(db, run)).is_own(member.id):
+    if run is None or not (await whose_run(db, run)).is_steered_by(member.id):
         return False
     if text.text.strip().lower() in _ESCAPE_WORDS:
         await request_stop(db, run=run, actor_member_id=member.id, principal=None, door=channel)
@@ -978,7 +979,7 @@ async def _answer_parked_question(
     the one the sender was handed numbered options for (`executor.py`). A plain
     question keeps its old door (the sender was told to answer in oc8), so free
     text then starts a new turn as before. Only runs in the sender's OWN chat
-    sessions qualify: the run acts for them, nobody else answers it.
+    sessions qualify, and only for a turn they wrote (`person.wrote_the_turn`).
 
     Returns True when the message was consumed (answered, or refused with the
     questions repeated), False to let it start a new turn.
@@ -996,6 +997,7 @@ async def _answer_parked_question(
         return False
     from oc8.chat.service import QuestionNotAnswerable, answer_parked_question
     from oc8.runtime.clarification import AnswerRefused
+    from oc8.runtime.person import wrote_the_turn
 
     own_sessions = [
         str(sid)
@@ -1024,7 +1026,7 @@ async def _answer_parked_question(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if run is None:
+    if run is None or not wrote_the_turn(run.context, member):
         return False
     session = await db.get(m.ChatSession, uuid.UUID(str(run.context["chat_session_id"])))
     clarification = (

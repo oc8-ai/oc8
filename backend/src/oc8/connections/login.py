@@ -108,6 +108,7 @@ async def asker_with_own_login(
     from oc8.connections.causal import LIVE_ORIGIN_MAX_AGE, causal_root, has_causal_link
     from oc8.copilot.agent_match import member_may_run_agent
     from oc8.data_rights.asker import ASKER_KEY, resolve_asker
+    from oc8.runtime.person import claimed_role
 
     ctx = run.context if isinstance(run.context, dict) else {}
     if ctx.get(ACTING_PERSON_WITHHELD):
@@ -118,7 +119,7 @@ async def asker_with_own_login(
     if not await _consented(db, run, asker.member_id):
         return None
     started_with: uuid.UUID | None = None
-    claim: object = None
+    claim: str | None = None
     if has_causal_link(run, through_decisions=True):
         root = await causal_root(db, run, through_decisions=True)
         if root is None or root.created_at is None or root.source not in _BEGINS:
@@ -127,8 +128,7 @@ async def asker_with_own_login(
             return None
         if not await _consented(db, root, asker.member_id):
             return None
-        root_ctx = root.context if isinstance(root.context, dict) else {}
-        claim = root_ctx.get("operator_role")
+        claim = claimed_role(root, asker.member_id)
         if run.source not in _GOES_ON:
             started_with = root.agent_id  # it goes on with its own work
     elif run.source in _GOES_ON:
@@ -145,7 +145,7 @@ async def asker_with_own_login(
             db,
             member_id=asker.member_id,
             agent=agent,
-            token_role=claim if isinstance(claim, str) and claim else None,
+            token_role=claim,
         )
     ):
         return asker.member_id

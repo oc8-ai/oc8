@@ -932,16 +932,15 @@ async def execute_builder_tool(
     context: dict[str, Any] = (run.context or {}) if run is not None else {}
     if run is None or door_of(context) != "web":
         return ControlOutcome(
-            output=(
-                "ERROR: agents are set up in the web chat; tell the person to open "
-                "Oscar there"
-            )
+            output=("ERROR: agents are set up in the web chat; tell the person to open Oscar there")
         )
     session_id = uuid_or_none(context.get("chat_session_id"))
     session = await db.get(m.ChatSession, session_id) if session_id else None
     if session is None or session.tenant_id != tenant_id or session.member_id != actor.member.id:
         return ControlOutcome(output="ERROR: agents are set up in the person's own conversation")
-    token_role = await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
+    token_role = await _acting_token_role(
+        db, tenant_id=tenant_id, run_id=run_id, member=actor.member
+    )
     refused = mode_refusal(mode_from_context(context), tc.name, tool_scopes=None)
     if refused is not None:
         # The PEP decided the same already; the dispatch does not rely on it

@@ -488,6 +488,7 @@ def _build_turn_context(
     role: Literal["user", "followup"],
     mode: ChatMode | None,
     for_person: str | None = None,
+    sender_id: uuid.UUID | None = None,
     resolved_refs: list[dict[str, str]],
     extra_context: dict[str, object] | None,
     manifest: Manifest | None = None,
@@ -549,9 +550,10 @@ def _build_turn_context(
         # chat owner's). Grants nothing (`oc8.runtime.person`); only steering,
         # stopping and live watching ask for it.
         context[FOR_PERSON] = for_person
-    if originating_operator is not None or for_person is not None:
-        # The names above are for display; whose turn it is, is the chat's member.
-        context[FOR_MEMBER] = str(session.member_id)
+    if sender_id is not None:
+        # The names above are for display. Who wrote the turn, by id: whose the
+        # role claim below is, and who may steer the run (`oc8.runtime.person`).
+        context[FOR_MEMBER] = str(sender_id)
     if operator_role is not None:
         context["operator_role"] = operator_role
     if chat_channel is not None and chat_channel_external_id is not None:
@@ -783,6 +785,7 @@ async def send_message(
     chat_channel: str | None = None,
     chat_channel_external_id: str | None = None,
     for_person: str | None = None,
+    sender_id: uuid.UUID | None = None,
     role: Literal["user", "followup"] = "user",
     extra_context: dict[str, object] | None = None,
     followup: Mapping[str, str] | None = None,
@@ -834,6 +837,10 @@ async def send_message(
     `#` knowledge base was dropped searches all of the agent's grants, wider
     than the member asked for -- never wider than the agent may read anyway.
 
+    `sender_id` is the member `originating_operator` or `for_person` names, on
+    a door without `acting_member` (which says it itself). A turn with neither
+    is steered by nobody, and its role claim counts for nobody.
+
     `acting_member` is the authenticated member sending this turn, and
     `operator_role` then MUST be the role on that member's live token. With
     both, the turn gets its context manifest (`chat.context.manifest`): every
@@ -859,6 +866,8 @@ async def send_message(
     afterwards (e.g. `api/v1/chat.py`'s `_message_dto`, querying its
     attachments) does not have to know the trap exists.
     """
+    if acting_member is not None:
+        sender_id = acting_member.id
     if (
         attachment_ids
         and edit_of is None
@@ -1069,7 +1078,7 @@ async def send_message(
                 session=session,
                 message=announced,
                 run_id=None,
-                acting_subject=originating_operator,
+                acting_member_id=sender_id,
                 acting_role=operator_role,
             )
         await db.commit()
@@ -1127,6 +1136,7 @@ async def send_message(
             db, session=session, role=role, chat_channel=chat_channel, acting=acting
         ),
         for_person=for_person,
+        sender_id=sender_id,
         resolved_refs=resolved_refs,
         extra_context=extra_context,
         manifest=manifest,
@@ -1183,7 +1193,7 @@ async def send_message(
     accepted_run_id = _accepted_run(history) if own_turn and corrected_run_id is None else None
     # Resolved before `enqueue_run` commits, while the RLS binding still holds.
     audience = await session_audience_or_nobody(
-        db, session=session, acting_subject=originating_operator, acting_role=operator_role
+        db, session=session, acting_member_id=sender_id, acting_role=operator_role
     )
     run, _published = await enqueue_run(
         db,
@@ -1459,6 +1469,7 @@ async def regenerate_reply(
         or await _automatic_mode(
             db, session=session, role="user", chat_channel=None, acting=acting
         ),
+        sender_id=acting_member.id if acting_member is not None else None,
         resolved_refs=resolved_refs,
         extra_context={"regenerated": True},
         manifest=manifest,
@@ -1687,7 +1698,7 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
         session=session,
         message=reply,
         run_id=run.id,
-        acting_subject=(run.context or {}).get("originating_operator"),
+        acting_member_id=uuid_or_none((run.context or {}).get(FOR_MEMBER)),
         acting_role=(run.context or {}).get("operator_role"),
     )
     await _checkpoint_when_long(db, session=session, run=run, reply=reply)
@@ -1781,7 +1792,7 @@ async def record_answer_turn(
     structured: Answer | None,
     text: str,
     author_member_id: uuid.UUID | None,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
 ) -> m.ChatMessage | None:
     """The answered question as a USER turn of the chat the run belongs to
@@ -1835,7 +1846,7 @@ async def record_answer_turn(
         session=session,
         message=message,
         run_id=run.id,
-        acting_subject=acting_subject,
+        acting_member_id=acting_member_id,
         acting_role=acting_role,
     )
     return message
@@ -1889,7 +1900,7 @@ async def answer_parked_question(
         structured=structured,
         text=text,
         author_member_id=member.id,
-        acting_subject=principal.subject if principal is not None else None,
+        acting_member_id=member.id,
         acting_role=principal.role if principal is not None else None,
     )
 

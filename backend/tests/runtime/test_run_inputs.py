@@ -748,12 +748,12 @@ async def test_a_trigger_id_python_reads_but_sql_does_not_fails_closed(
         assert await _may(db, run, alice, "org_admin") is False
 
 
-async def test_a_session_run_naming_someone_else_is_still_its_members(
+async def test_a_session_run_naming_someone_else_than_its_member_is_steered_by_nobody(
     app_session: AppSessionFactory,
 ) -> None:
     """An oversight reply: Bob posted into Alice's session, so the run names
-    him while the session is hers. A chat's run is its member's, told by the
-    chat's id: she steers it, he does not. It acts for nobody either way."""
+    him while the session is hers. She sees it, but it carries his request:
+    neither steers it (R55)."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, alice, bob = await _world(db, tenant)
@@ -768,7 +768,7 @@ async def test_a_session_run_naming_someone_else_is_still_its_members(
             context={"chat_session_id": str(session.id), "originating_operator": "bob"},
         )
         assert await _may(db, reply, bob, "org_admin") is False
-        assert await _may(db, reply, alice, "org_admin") is True
+        assert await _may(db, reply, alice, "org_admin") is False
         hers = await _person_run(
             db,
             tenant,

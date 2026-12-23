@@ -536,7 +536,7 @@ async def answer_run(
         structured=structured,
         text=body.answer,
         author_member_id=None,
-        acting_subject=principal.subject,
+        acting_member_id=actor.member.id,
         acting_role=principal.role,
     )
     # Built BEFORE the commit: the commit expires the row, and reading it

@@ -318,6 +318,7 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
             message=f"Follow-up for “{r.title}”: {trigger.task_text}",
             originating_operator=member.subject,
             operator_role=None,
+            sender_id=member.id,
             chat_channel=channel,
             chat_channel_external_id=external_id,
             role="followup",

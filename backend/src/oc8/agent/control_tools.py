@@ -83,6 +83,7 @@ from oc8.edition.tools import (
     edition_tool_writes,
     registered_edition_tool,
 )
+from oc8.ids import uuid_or_none
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import OwnerClaim, retrieve_kb_context
 from oc8.kpis.aggregate import compute_kpis
@@ -91,7 +92,15 @@ from oc8.metering.budget import current_month_tokens, get_budget
 from oc8.modelrouter import NeutralTool, ToolCall, locality_for_provider
 from oc8.realtime.emit import record_activity
 from oc8.runtime.fencing import fence, one_line
-from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, person_behind, whose_run
+from oc8.runtime.person import (
+    FOR_MEMBER,
+    FOR_PERSON,
+    claimed_role,
+    named_member_sql,
+    person_behind,
+    run_literals,
+    wrote_the_turn,
+)
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import clean_suggestions
 from oc8.skills.files import SkillFileError, read_skill_file
@@ -2653,7 +2662,9 @@ async def _member_may_reach_department(
     if member is None:
         return False
     scope = await scope_for_member(
-        db, member, token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
+        db,
+        member,
+        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
     return scope.may_view(department_id)
 
@@ -2677,19 +2688,22 @@ async def _resolve_agent_actor(
     if run_id is not None:
         run = await db.get(m.AgentRun, run_id)
         if run is not None and run.tenant_id == tenant_id and run.source == "chat":
-            operator = (run.context or {}).get("originating_operator")
-            if isinstance(operator, str) and operator and operator != member.subject:
+            if not wrote_the_turn(run.context or {}, member):
                 return None
     scope = await scope_for_member(
-        db, member, token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
+        db,
+        member,
+        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
     return AgentActor(member=member, scope=scope)
 
 
 async def _acting_token_role(
-    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID | None
+    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID | None, member: m.OrgMember
 ) -> str | None:
-    """The role claim of the token that started this chat, if there was one.
+    """The role claim of the token that started this chat, if there was one and
+    it was `member`'s own, told by id (`runtime.person.claimed_role`): whoever
+    is being scoped never borrows the claim of a colleague who wrote the turn.
 
     A member with no ASSIGNED role resolves to `permissions_for(token.role)`
     everywhere else in the system (`authz.authority._authority_of_member`), and
@@ -2722,10 +2736,9 @@ async def _acting_token_role(
     # Tenant and origin still checked, not assumed from the id: the claim is
     # only ever written by `chat/service.send_message`, and a run from another
     # tenant or another door has no business supplying one.
-    if run is None or run.tenant_id != tenant_id or run.source != "chat":
+    if run is None or run.tenant_id != tenant_id:
         return None
-    role = (run.context or {}).get("operator_role")
-    return str(role) if isinstance(role, str) and role else None
+    return claimed_role(run, member.id)
 
 
 #: How old the person's web turn may be for a later turn of its causal chain
@@ -2750,29 +2763,28 @@ async def person_token_role(
     inherits the claim along its explicit causal chain only: wake-up ->
     `wake_of_run_id` (the sub-run that finished) -> `parent_run_id` (the run
     that delegated) -> ... up to the first run that carries a claim, which must
-    be that person's own web turn (`originating_operator`) and at most
+    be that person's own web turn (by id, `claimed_role`) and at most
     `INHERITED_ROLE_MAX_AGE` old. Nothing else in the conversation lends a
     claim: a follow-up, a messenger turn or any run with no causal web parent
     gets None, and the assigned role decides alone (fail closed). Never
     anything the model said.
     """
-    role = await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
-    if role is not None or run_id is None:
-        return role
-    start = await db.get(m.AgentRun, run_id)
+    start = await db.get(m.AgentRun, run_id) if run_id is not None else None
     if start is None or start.tenant_id != tenant_id:
         return None
+    if _carries_a_claim(start):
+        return claimed_role(start, person.id)
     async for current in causal_ancestors(db, start):
-        context = current.context or {}
-        claim = context.get("operator_role")
-        if current.source != "chat" or not isinstance(claim, str) or not claim:
+        if not _carries_a_claim(current):
             continue
-        if context.get("originating_operator") != person.subject:
-            return None
         if current.created_at < dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE:
             return None
-        return claim
+        return claimed_role(current, person.id)
     return None
+
+
+def _carries_a_claim(run: m.AgentRun) -> bool:
+    return run.source == "chat" and bool((run.context or {}).get("operator_role"))
 
 
 async def owner_token_role(
@@ -2784,17 +2796,9 @@ async def owner_token_role(
     `knowledge.retrieval.lending_departments` through `owner_claim`, once it
     has found the owner.
 
-    Only the OWNER's claim: the run's own claim counts when the run's
-    `originating_operator` is the owner (`chat.audience._role_for`'s shape),
-    otherwise the claim inherited along the causal chain (`person_token_role`,
-    which checks the subject itself). Anybody else's claim lends nothing."""
-    if run_id is None:
-        return None
-    claim = await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
-    if claim is not None:
-        run = await db.get(m.AgentRun, run_id)
-        acting = (run.context or {}).get("originating_operator") if run is not None else None
-        return claim if acting == owner.subject else None
+    Only the OWNER's claim, the run's own or the one inherited along the
+    causal chain: `person_token_role` tells whose it is by id. Anybody else's
+    claim lends nothing."""
     return await person_token_role(db, tenant_id=tenant_id, run_id=run_id, person=owner)
 
 
@@ -2887,8 +2891,8 @@ async def _run_locality(
 async def _chat_owner_of_run(
     db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun
 ) -> m.OrgMember | None:
-    """The member a chat turn acts for: the chat's OWNER, and only when the
-    turn's `originating_operator` is that same person. None (refuse) for
+    """The member a chat turn acts for: the chat's OWNER, and only when they
+    sent the turn themselves on a live request, told by id. None (refuse) for
     anything else -- no chat, another tenant's, a turn an overseer posted in a
     colleague's chat, or an offboarded or vanished member."""
     ctx = run.context or {}
@@ -2914,7 +2918,7 @@ async def _chat_owner_of_run(
         member is None
         or member.tenant_id != tenant_id
         or member.deleted_at is not None
-        or member.subject != operator
+        or uuid_or_none(ctx.get(FOR_MEMBER)) != member.id
     ):
         return None
     return member
@@ -3540,7 +3544,8 @@ async def _create_delegation(
             # further hop from it stays that person's run, never autonomous.
             # `temporary_chat`: a sub-run of a temporary chat keeps no notes
             # either (also re-derived from chat_session_id, `chat.temporary`).
-            # Whose it is goes along as an id, told now by the rule itself.
+            # The id that goes with the name goes along, told now: for a chat's
+            # run who wrote the turn, so a colleague's words stay theirs.
             for carried in (
                 "door",
                 "followup",
@@ -3551,9 +3556,9 @@ async def _create_delegation(
                 if executing_run.context.get(carried) is not None:
                     context[carried] = executing_run.context[carried]
             if person_behind(executing_run.context) is not None:
-                whose = await whose_run(db, executing_run)
-                if whose.member_id is not None:
-                    context[FOR_MEMBER] = str(whose.member_id)
+                named = await db.scalar(select(named_member_sql(run_literals(executing_run))))
+                if named is not None:
+                    context[FOR_MEMBER] = str(named)
             # The brief may quote what the delegating run read: a restricted
             # run's sub-run is restricted from its first call -- one-way, as
             # on every leg (`executor._delegating_run_restricted` does the
@@ -4306,7 +4311,9 @@ async def _may_view_budget(
     authority = await authority_for_member(
         db,
         agent_actor.member,
-        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+        token_role=await _acting_token_role(
+            db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+        ),
     )
     return perm(BUDGET, VIEW) in authority.tenant_wide
 
@@ -5854,7 +5861,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         view_perm = perm(APPROVAL, VIEW)
         admitted = view_perm in authority.tenant_wide or agent_actor.scope.holds_anywhere(view_perm)
@@ -5889,7 +5898,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         view_perm = perm(DEPARTMENT, VIEW)
         admitted = view_perm in authority.tenant_wide or agent_actor.scope.holds_anywhere(view_perm)
@@ -5927,7 +5938,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         view_perm = perm(AGENT, VIEW)
         admitted = view_perm in authority.tenant_wide or agent_actor.scope.holds_anywhere(view_perm)
@@ -5964,7 +5977,9 @@ async def execute_control_tool(
                 db,
                 target,
                 member_id=agent_actor.member.id,
-                token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+                token_role=await _acting_token_role(
+                    db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+                ),
             )
             if suggested:
                 output += "\n" + fence(
@@ -6003,7 +6018,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         # BUDGET_VIEW is not in SEAT_PERMISSIONS -- no department seat can ever
         # grant it, so there is deliberately no scope.holds_anywhere fallback
@@ -6051,7 +6068,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         date_from = _parse_iso(tc.arguments.get("date_from"))
         date_to = _parse_iso(tc.arguments.get("date_to"))

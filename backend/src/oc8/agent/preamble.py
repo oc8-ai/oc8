@@ -523,7 +523,7 @@ async def _acting_for(
         task is not None and task.parent_task_id is not None
     ):
         return "no acting person (delegated task)"
-    if actor is not None:
+    if actor is not None or (run is not None and run.source == "chat"):
         return "no acting person"
     return "scheduled run, no acting person"
 
@@ -588,7 +588,9 @@ async def _gated_copilot_permissions(
     authority = await authority_for_member(
         db,
         agent_actor.member,
-        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+        token_role=await _acting_token_role(
+            db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+        ),
     )
     granted = set()
     # Seat-grantable: a departmental seat alone is enough (SEAT_PERMISSIONS

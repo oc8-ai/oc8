@@ -82,7 +82,7 @@ async def _in_session_audience(
     audience = await session_audience(
         db,
         session=session,
-        acting_subject=member.subject,
+        acting_member_id=member.id,
         acting_role=token_role,
         readers=False,
     )

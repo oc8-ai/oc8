@@ -242,7 +242,8 @@ class RunFiles:
         runs that are the same person's -- or, for an autonomous run, the
         agent's other autonomous runs (Ruling 15). A run that is nobody's own
         and not autonomous either (several people, a deleted chat, a sign-in
-        name without an id) sees its own files only."""
+        name without an id), or a turn its chat's member did not write, sees
+        its own files only."""
         run = (
             await db.execute(
                 select(m.AgentRun).where(
@@ -254,8 +255,10 @@ class RunFiles:
             return None
         cols = run_columns()
         whose = await whose_run(db, run)
-        if whose.member_id is not None:
-            alike = is_conversation_of_sql(cols, whose.member_id)
+        if whose.steered_by is not None:
+            # Who SEES the run is not enough: a turn a colleague wrote in her
+            # chat would work with the files of her other runs (R55).
+            alike = is_conversation_of_sql(cols, whose.steered_by)
         elif whose.autonomous:
             # Of Oscar's, a run without a member shows nobody (`copilot.privacy`).
             alike = and_(autonomous_sql(cols), not_(others_oscar_run(None)))

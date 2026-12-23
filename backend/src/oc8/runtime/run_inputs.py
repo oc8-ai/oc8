@@ -115,14 +115,16 @@ async def may_steer_run(
         return False
     # One rule with Live and watch (Ruling 54): somebody's run is steered by
     # that person alone; only the agent's own autonomous run by its managers.
-    # A messenger chat turn is its chat owner's (Ruling 58), like any other. A
+    # A chat's turn is steered by its member only when they wrote it themselves
+    # (`Whose.steered_by`): a colleague's words in her chat are not hers to go on
+    # with. Her messenger turn is hers (Ruling 58), like any other. A
     # run that acts through a member's personal account (her schedule's chain,
     # a follow-up carrying `on_behalf_of`) is hers too: a manager's words would
     # run with her token. A run that is somebody's without saying whose by an
     # id (Ruling 54 of the rights work: an old one with a name only, or one of
     # a deleted chat) is steered by nobody.
     whose = await whose_run(db, run)
-    if whose.is_own(member.id):
+    if whose.is_steered_by(member.id):
         return True
     if whose.autonomous:
         # Steering, stopping or continuing the agent's own run controls a run
@@ -139,14 +141,14 @@ async def may_steer_run(
 
 
 def may_still_take(whose: Whose, author_id: uuid.UUID | None) -> bool:
-    """`may_steer_run`'s "whose run" half, asked again when an input is
+    """`may_steer_run`'s "who steers it" half, asked again when an input is
     consumed or carried over: the run may have become somebody's since the
     input was accepted (a schedule re-saved by its creator, a follow-up that
     now acts through a member's account). A manager's input to what WAS the
     agent's own run is then not delivered -- never run under her account."""
     if whose.autonomous:
         return True
-    return whose.is_own(author_id)
+    return whose.is_steered_by(author_id)
 
 
 async def _checked_text(db: AsyncSession, *, run: m.AgentRun, text: str) -> str:

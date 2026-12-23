@@ -377,6 +377,7 @@ async def test_the_roster_of_a_wake_up_uses_the_role_of_the_persons_chat_run(
             context={
                 "door": "web", "chat_session_id": str(session.id),
                 "originating_operator": member.subject, "operator_role": OPERATOR,
+                "for_member": str(member.id),
             },
         )
         db.add(web)

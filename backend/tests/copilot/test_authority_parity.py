@@ -76,6 +76,7 @@ async def _web_or_messenger_turn(
             tenant_id=tenant,
             message="hello",
             originating_operator=seat.subject,
+            sender_id=seat.member_id,
             **kw,
         )
         assert run is not None
@@ -158,7 +159,11 @@ async def test_followup_authority_equals_messenger_and_never_exceeds_web(
         # The follow-up carries no token claim and is attributed to the member.
         assert "operator_role" not in followup_runs[0].context
         assert followup_runs[0].context["originating_operator"] == seat.subject
-        assert await control_tools._acting_token_role(db, tenant_id=tenant, run_id=run_b) is None
+        member = await db.get_one(m.OrgMember, seat.member_id)
+        claim = await control_tools._acting_token_role(
+            db, tenant_id=tenant, run_id=run_b, member=member
+        )
+        assert claim is None
     await _settle(app_session, tenant, run_b)
     run_c = await _web_or_messenger_turn(app_session, tenant, seat, operator_role="org_admin")
 

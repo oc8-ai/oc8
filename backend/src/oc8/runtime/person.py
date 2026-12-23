@@ -46,9 +46,12 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.ids import uuid_or_none
+
 FOR_PERSON: Final = "for_person"
-#: The member id of whoever `PERSON_KEYS` name: whose run it is. Written by core
-#: only, wherever it writes one of those names.
+#: The member id of whoever `PERSON_KEYS` name, written by core only, wherever it
+#: writes one of those names. On a chat's run that is who WROTE the turn, which
+#: may be somebody else than the chat's member (`Whose.steered_by`).
 FOR_MEMBER: Final = "for_member"
 #: `for_person` for work that continues SEVERAL people's runs (a task whose
 #: runs name different people): somebody's, so never autonomous, but nobody's
@@ -97,6 +100,35 @@ def written_by_its_member(context: Mapping[str, Any] | None) -> bool:
         and not ctx.get(ACTING_PERSON_WITHHELD)
         and not present(ctx.get("chat_channel"))
     )
+
+
+def wrote_the_turn(context: Mapping[str, Any], member: Any) -> bool:
+    """Whether a question the chat's run asks is `member`'s to answer in their
+    own chat, and the run theirs to act through: not one of a turn somebody
+    else wrote, told by the writer's id. A turn from before it carried one is
+    told by the sign-in name, unless it says the words were somebody else's:
+    parked, it could else be neither answered nor stopped. It lends no role
+    claim (`claimed_role`)."""
+    from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
+
+    writer = context.get(FOR_MEMBER)
+    if present(writer):
+        return bool(uuid_or_none(writer) == member.id)
+    if context.get(ACTING_PERSON_WITHHELD) == SOMEONE_ELSES_WORDS:
+        return False
+    operator = context.get("originating_operator")
+    return not present(operator) or operator == member.subject
+
+
+def claimed_role(run: Any, member_id: uuid.UUID) -> str | None:
+    """The role claim of the token a chat turn was sent with, for the member who
+    sent it, told by id -- None for anybody else, and for a turn that does not
+    say by an id who wrote it: a claim is never lent."""
+    ctx = run.context if isinstance(run.context, Mapping) else {}
+    role = ctx.get("operator_role")
+    if run.source != "chat" or not isinstance(role, str) or not role:
+        return None
+    return role if uuid_or_none(ctx.get(FOR_MEMBER)) == member_id else None
 
 
 # -- Whose run ----------------------------------------------------------------
@@ -222,19 +254,22 @@ def _whose(
     of_schedule: ColumnElement[Any],
     nobody: ColumnElement[Any],
 ) -> ColumnElement[Any]:
-    """The rule, strongest first:
+    """The rule for SEEING a run, strongest first (steering a chat's run asks
+    more: `Whose.steered_by`):
 
     * a run that names a chat is that chat's member's, whoever wrote the turn
       -- and nobody's once the chat is deleted (R44);
+    * else, when it was told to act for nobody (`connections.acting`), nobody's
+      (R56);
     * else the member's whose id core stored on it;
     * else, when it names somebody by sign-in name only, nobody's (R45, R54);
-    * else the creator's of the schedule it acts for -- nobody's when it was
-      told to act for nobody (`connections.acting`)."""
+    * else the creator's of the schedule it acts for."""
     return case(
         (_nobody_can_tell(cols), nobody),
         (ctx_text(cols, "chat_session_id") != "", of_chat),
+        (ctx_text(cols, "acting_person_withheld") != "", nobody),
         (_stored_id(cols).is_not(None), of_id),
-        (or_(_named(cols), ctx_text(cols, "acting_person_withheld") != ""), nobody),
+        (_named(cols), nobody),
         else_=of_schedule,
     )
 
@@ -261,7 +296,8 @@ def conversation_member_sql(cols: RunColumns) -> ColumnElement[uuid.UUID | None]
             m.ChatSession.id == _as_uuid(ctx_text(cols, "chat_session_id")),
             m.ChatSession.tenant_id == tenant,
             # Never the chat's member's when it acts through somebody else.
-            m.ChatSession.member_id == func.coalesce(stored, m.ChatSession.member_id),
+            m.ChatSession.member_id
+            == func.coalesce(_as_uuid(ctx_text(cols, "on_behalf_of")), m.ChatSession.member_id),
         )
         .scalar_subquery(),
         of_id=select(m.OrgMember.id)
@@ -297,13 +333,35 @@ def is_conversation_of_sql(cols: RunColumns, member_id: uuid.UUID) -> ColumnElem
             cols,
             of_chat=and_(
                 _as_uuid(ctx_text(cols, "chat_session_id")).in_(chats),
-                func.coalesce(stored, member_id) == member_id,
+                func.coalesce(_as_uuid(ctx_text(cols, "on_behalf_of")), member_id) == member_id,
             ),
             of_id=and_(stored == member_id, _name_agrees(cols, subject)),
             of_schedule=_as_uuid(ctx_text(cols, "trigger_id")).in_(schedules),
             nobody=false(),
         ),
         false(),
+    )
+
+
+def named_member_sql(cols: RunColumns) -> ColumnElement[uuid.UUID | None]:
+    """The id that goes with the name a run carries, for work that goes on from
+    it: who wrote the turn for a chat's run (NULL when it does not say), whose
+    run it is for any other."""
+    return case(
+        (ctx_text(cols, "chat_session_id") != "", _as_uuid(ctx_text(cols, FOR_MEMBER))),
+        else_=conversation_member_sql(cols),
+    )
+
+
+def _own_words_sql(cols: RunColumns, member: ColumnElement[Any]) -> ColumnElement[bool]:
+    """Not a chat's run, or one of a turn `member` wrote themselves, told by the
+    writer's id, that nobody's account was withheld from (R55)."""
+    return or_(
+        ctx_text(cols, "chat_session_id") == "",
+        and_(
+            ctx_text(cols, "acting_person_withheld") == "",
+            func.coalesce(_as_uuid(ctx_text(cols, FOR_MEMBER)) == member, false()),
+        ),
     )
 
 
@@ -344,10 +402,18 @@ def autonomous_sql(cols: RunColumns) -> ColumnElement[bool]:
 @dataclass(frozen=True)
 class Whose:
     """Whose run it is, for one check. Without a member it is the agent's own
-    only when `autonomous`; else nobody's, a colleague's run for everyone."""
+    only when `autonomous`; else nobody's, a colleague's run for everyone.
+
+    Seeing and steering are two questions (R55): `member_id` SEES the run;
+    `steered_by`, the same member or nobody, may write to it and stop it. A
+    turn somebody else wrote in her chat carries their request, not hers."""
 
     member_id: uuid.UUID | None
     autonomous: bool
+    steered_by: uuid.UUID | None = None
+
+    def is_steered_by(self, member_id: uuid.UUID | None) -> bool:
+        return self.steered_by is not None and self.steered_by == member_id
 
     def is_own(self, member_id: uuid.UUID | None) -> bool:
         return self.member_id is not None and self.member_id == member_id
@@ -357,12 +423,16 @@ class Whose:
         return not self.autonomous and not self.is_own(member_id)
 
 
+def _whose_columns(cols: RunColumns) -> tuple[ColumnElement[Any], ...]:
+    member = conversation_member_sql(cols)
+    return member, autonomous_sql(cols), case((_own_words_sql(cols, member), member))
+
+
 async def whose_run(db: AsyncSession, run: Any) -> Whose:
-    """`conversation_member_sql` and `autonomous_sql` for `run` as it is in
-    memory, against the members and triggers as they are now."""
-    cols = run_literals(run)
-    row = (await db.execute(select(conversation_member_sql(cols), autonomous_sql(cols)))).one()
-    return Whose(member_id=row[0], autonomous=bool(row[1]))
+    """`conversation_member_sql`, `autonomous_sql` and who steers, for `run` as
+    it is in memory, against the members and triggers as they are now."""
+    row = (await db.execute(select(*_whose_columns(run_literals(run))))).one()
+    return Whose(member_id=row[0], autonomous=bool(row[1]), steered_by=row[2])
 
 
 async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Whose]:
@@ -372,10 +442,10 @@ async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uui
     ids = list(set(run_ids))
     if not ids:
         return {}
-    cols = run_columns()
     rows = await db.execute(
-        select(m.AgentRun.id, conversation_member_sql(cols), autonomous_sql(cols)).where(
-            m.AgentRun.id.in_(ids)
-        )
+        select(m.AgentRun.id, *_whose_columns(run_columns())).where(m.AgentRun.id.in_(ids))
     )
-    return {rid: Whose(member_id=member, autonomous=bool(a)) for rid, member, a in rows}
+    return {
+        rid: Whose(member_id=member, autonomous=bool(own), steered_by=steerer)
+        for rid, member, own, steerer in rows
+    }

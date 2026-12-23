@@ -17,12 +17,19 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.control_tools import _delegate
+from oc8.agent.control_tools import (
+    _delegate,
+    _member_may_reach_department,
+    owner_token_role,
+    person_token_role,
+)
 from oc8.agent.decision_followup import carry_out_decision
 from oc8.agent.run_files import RunFiles
 from oc8.channels.dispatch import continue_free_text
 from oc8.channels.notice import ChannelFreeText
+from oc8.chat import carry_over
 from oc8.chat.live import is_autonomous_run, is_colleague_run, trigger_names
+from oc8.chat.service import send_message
 from oc8.chat.watch import may_watch_run
 from oc8.connections.acting import resolve_acting_person
 from oc8.data_rights.asker import resolve_asker
@@ -395,11 +402,14 @@ async def test_work_that_goes_on_stays_its_persons_by_id(
 ) -> None:
     async with _http() as c:
         w = await _world(app_session, c)
-        work = await _go_on(app_session, w, await _start(app_session, c, w, "mona", kind))
+        *work, follow = await _go_on(app_session, w, await _start(app_session, c, w, "mona", kind))
         await _rename(c, app_session, w.tenant, "mona", "monika")
         for run_id in work:
             assert await _doors(app_session, c, w, run_id, "mona") == set()
             assert await _doors(app_session, c, w, run_id, "monika") == _ALL
+        # Told to act for nobody (the approver's own words): nobody's (R56).
+        await _nobodys(app_session, c, w, follow)
+        assert await _doors(app_session, c, w, follow, "monika") == set()
 
 
 async def test_a_messenger_turn_carries_its_members_id(
@@ -467,3 +477,268 @@ async def test_a_freed_name_lends_a_parked_run_neither_login_nor_data_rights(
             assert (await resolve_acting_person(db, run)).member_id is None
             asker = await resolve_asker(db, run)
             assert (asker.kind, asker.member_id) == ("unidentified", None)
+
+
+# -- Seeing a chat's run, and steering it (R55) ----------------------------------
+
+
+async def _colleagues_turn(
+    app_session: AppSessionFactory, c: AsyncClient, w: _World
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """(mona's own turn, a turn `boss`, an admin, wrote in the same chat), both
+    running. No door lets a colleague post there today: runs from before may."""
+    own = await _start(app_session, c, w, "mona", "chat")
+    async with app_session(w.tenant) as db:
+        ctx = (await db.get_one(m.AgentRun, own)).context
+        session = await db.get_one(m.ChatSession, uuid.UUID(ctx["chat_session_id"]))
+        boss = await _member(db, w.tenant, "boss")
+        _message, run = await send_message(
+            db,
+            session=session,
+            tenant_id=w.tenant,
+            message="do it",
+            originating_operator="boss",
+            operator_role="org_admin",
+            author_member_id=boss.id,
+            acting_member=boss,
+        )
+        assert run is not None
+        run_id = run.id
+    async with app_session(w.tenant) as db:
+        (await db.get_one(m.AgentRun, run_id)).state = "running"
+    return own, run_id
+
+
+@pytest.mark.parametrize("freed", [False, True])
+async def test_a_colleagues_turn_in_her_chat_is_seen_but_not_steered(
+    app_session: AppSessionFactory, redis_url: str, freed: bool
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        name = "mona"
+        if freed:
+            # Not even once she holds the writer's name.
+            await _remove(c, app_session, w, "boss")
+            await _rename(c, app_session, w.tenant, "mona", "boss")
+            name = "boss"
+        assert await _doors(app_session, c, w, own, name) == _seen_as_own("chat")
+        assert await _doors(app_session, c, w, theirs, name) == {"watch", "files"}
+        assert await _doors(app_session, c, w, theirs, "root") == set()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("for_member", None), ("acting_person_withheld", "someone_elses_words")]
+)
+async def test_her_turn_without_the_writers_id_or_withheld_is_not_steered(
+    app_session: AppSessionFactory, redis_url: str, key: str, value: str | None
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", "chat")
+        async with app_session(w.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            run.context = {**run.context, key: value}
+        assert await _doors(app_session, c, w, run_id, "mona") == {"watch", "files"}
+
+
+async def test_what_was_accepted_for_a_colleagues_turn_is_not_delivered(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    from oc8.runtime.run_inputs import consume_run_inputs, steering_went_stale
+
+    async with _http() as c:
+        w = await _world(app_session, c)
+        _own, theirs = await _colleagues_turn(app_session, c, w)
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, theirs)
+        mona = await _member(db, w.tenant, "mona")
+        row = m.RunInput(
+            tenant_id=w.tenant, run_id=theirs, author_member_id=mona.id, text="and pay it"
+        )
+        db.add(row)
+        await db.flush()
+        # Nor carried over into a turn of its own.
+        refused = await carry_over._refusal(
+            db, run=run, session_id=uuid.UUID(run.context["chat_session_id"]), rows=[row]
+        )
+        assert refused == "the run is not the chat owner's"
+        assert await consume_run_inputs(db, run_id=theirs, step=1) == []
+        # One a former release delivered stops the run.
+        row.consumed_step = 1
+        await db.flush()
+        assert await steering_went_stale(db, run) is True
+
+
+async def test_a_colleagues_turn_reads_no_file_of_her_other_runs(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+    async with app_session(w.tenant) as db:
+        file = m.FileAttachment(
+            tenant_id=w.tenant,
+            owner_type="agent_run",
+            owner_id=own,
+            filename="offer.pdf",
+            content_type="application/pdf",
+            size_bytes=3,
+            bucket_key=f"k/{uuid.uuid4()}",
+        )
+        db.add(file)
+        await db.flush()
+        files = RunFiles(tenant_id=w.tenant, agent_id=w.agent, run_id=theirs)
+        assert await files.find_by_id(db, str(file.id)) is None
+
+
+async def test_she_does_not_answer_the_question_of_a_colleagues_turn(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Not even once she holds the writer's name; her own turn's she does."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        await _remove(c, app_session, w, "boss")
+        await _rename(c, app_session, w.tenant, "mona", "boss")
+        codes = []
+        for run_id in (theirs, own):
+            async with app_session(w.tenant) as db:
+                run = await db.get_one(m.AgentRun, run_id)
+                run.state = "waiting_for_input"
+                question = m.Clarification(
+                    tenant_id=w.tenant, run_id=run_id, agent_id=w.agent, question="Which?"
+                )
+                db.add(question)
+                await db.flush()
+                path = f"/api/v1/chat/sessions/{run.context['chat_session_id']}/questions"
+                path += f"/{question.id}/answer"
+            r = await c.post(path, json={"text": "all"}, headers=_as(w.tenant, "boss"))
+            codes.append(r.status_code)
+    assert codes == [404, 200]
+
+
+async def test_a_question_parked_before_the_writers_id_is_still_answered(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Else it could be neither answered nor stopped, and would block the chat.
+    Never when the turn says the words were somebody else's."""
+    async with _http() as c:
+        w = await _world(app_session, c)
+        run_id = await _start(app_session, c, w, "mona", "chat")
+        codes = []
+        for withheld in ({"acting_person_withheld": "someone_elses_words"}, {}):
+            async with app_session(w.tenant) as db:
+                run = await db.get_one(m.AgentRun, run_id)
+                kept = {k: v for k, v in run.context.items() if k != "for_member"}
+                kept.pop("acting_person_withheld", None)
+                run.context, run.state = {**kept, **withheld}, "waiting_for_input"
+                question = m.Clarification(
+                    tenant_id=w.tenant, run_id=run_id, agent_id=w.agent, question="Which?"
+                )
+                db.add(question)
+                await db.flush()
+                path = f"/api/v1/chat/sessions/{run.context['chat_session_id']}/questions"
+                path += f"/{question.id}/answer"
+            r = await c.post(path, json={"text": "all"}, headers=_as(w.tenant, "mona"))
+            codes.append(r.status_code)
+    assert codes == [404, 200]
+
+
+# -- The recorded role claim (R55) -----------------------------------------------
+
+
+async def _claims(
+    app_session: AppSessionFactory, w: _World, run_id: uuid.UUID, subject: str
+) -> tuple[bool, str | None, str | None]:
+    """What the run's recorded claim gives `subject`, the chat's member: into
+    the department, for a run right, and for borrowing knowledge."""
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        person = await _member(db, w.tenant, subject)
+        session = await db.get_one(m.ChatSession, uuid.UUID(run.context["chat_session_id"]))
+        assert session.task_id is not None
+        reaches = await _member_may_reach_department(
+            db,
+            tenant_id=w.tenant,
+            task=await db.get_one(m.Task, session.task_id),
+            department_id=w.department,
+            run_id=run_id,
+        )
+        return (
+            reaches,
+            await person_token_role(db, tenant_id=w.tenant, run_id=run_id, person=person),
+            await owner_token_role(db, tenant_id=w.tenant, run_id=run_id, owner=person),
+        )
+
+
+async def test_a_claim_counts_for_the_member_who_made_it_alone(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        hers = (True, "org_admin", "org_admin")
+        nothing = (False, None, None)
+        assert await _claims(app_session, w, own, "mona") == hers
+        assert await _claims(app_session, w, theirs, "mona") == nothing
+        # By id: her new name keeps her claim, the writer's lends her none.
+        await _remove(c, app_session, w, "boss")
+        await _rename(c, app_session, w.tenant, "mona", "boss")
+        assert await _claims(app_session, w, own, "boss") == hers
+        assert await _claims(app_session, w, theirs, "boss") == nothing
+        async with app_session(w.tenant) as db:
+            run = await db.get_one(m.AgentRun, own)
+            run.context = {k: v for k, v in run.context.items() if k != "for_member"}
+        assert await _claims(app_session, w, own, "boss") == nothing
+
+
+async def test_a_wake_up_inherits_the_claim_of_the_same_members_turn_only(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        own, theirs = await _colleagues_turn(app_session, c, w)
+        woken = [(await _go_on(app_session, w, run_id))[1] for run_id in (own, theirs)]
+        await _remove(c, app_session, w, "boss")
+        await _rename(c, app_session, w.tenant, "mona", "boss")
+    async with app_session(w.tenant) as db:
+        mona = await _member(db, w.tenant, "boss")
+        assert [
+            await person_token_role(db, tenant_id=w.tenant, run_id=run_id, person=mona)
+            for run_id in woken
+        ] == ["org_admin", None]
+
+
+async def test_what_goes_on_from_a_colleagues_turn_is_not_hers_to_steer(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        _own, theirs = await _colleagues_turn(app_session, c, w)
+        sub, _wake, follow = await _go_on(app_session, w, theirs)
+        doors = await _doors(app_session, c, w, sub, "mona")
+        assert "watch" in doors and not doors & {"steering", "inputs", "stop"}
+        await _nobodys(app_session, c, w, follow)
+
+
+async def test_her_own_messenger_turn_stays_hers_to_steer(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        w = await _world(app_session, c)
+        async with app_session(w.tenant) as db:
+            await continue_free_text(
+                db,
+                FakeChannel(),
+                tenant_id=w.tenant,
+                channel="telegram",
+                member=await _member(db, w.tenant, "mona"),
+                text=ChannelFreeText(external_id="1", text="hello"),
+            )
+        async with app_session(w.tenant) as db:
+            run = (await db.execute(select(m.AgentRun))).scalar_one()
+            run.state = "running"
+            run_id, agent_id = run.id, run.agent_id
+        oscar = _World(w.tenant, agent_id, w.department)
+        assert {"steering", "inputs", "stop"} <= await _doors(app_session, c, oscar, run_id, "mona")

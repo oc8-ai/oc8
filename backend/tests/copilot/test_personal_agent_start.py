@@ -139,6 +139,7 @@ async def _turn(db: AsyncSession, o: _Office, person: m.OrgMember) -> tuple[m.Ta
             "chat_session_id": str(session.id),
             "operator_role": ORG_ADMIN,
             "originating_operator": person.subject,
+            "for_member": str(person.id),
         },
     )
     db.add(run)

@@ -70,11 +70,11 @@ async def with_person_id(
 ) -> dict[str, Any]:
     """`context` as core stores it: beside the sign-in name of a run's person,
     their member id -- the id it acts through, when it names whom it acts for.
-    Unchanged for a chat's run, whose member the chat tells, and when no live
-    member has the name, unless `mint` creates one (a member whose first request
+    For a chat's run it is who wrote the turn. Unchanged when no live member has
+    the name, unless `mint` creates one (a member whose first request
     comes later)."""
     name = person_behind(context)
-    if name is None or context.get("chat_session_id"):
+    if name is None:
         return context
     member_id = await db.scalar(
         select(m.OrgMember.id).where(
@@ -90,5 +90,6 @@ async def with_person_id(
         member_id = member.id
     if member_id is None:
         return context
-    key = "on_behalf_of" if context.get("originating_operator") else FOR_MEMBER
+    acts = context.get("originating_operator") and not context.get("chat_session_id")
+    key = "on_behalf_of" if acts else FOR_MEMBER
     return {key: str(member_id), **context}

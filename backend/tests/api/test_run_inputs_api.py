@@ -291,7 +291,11 @@ async def test_the_assistants_secret_gate_covers_run_inputs(
         chat = m.ChatSession(tenant_id=tenant, agent_id=run.agent_id, member_id=alice.id, title="")
         db.add(chat)
         await db.flush()
-        run.context = {**run.context, "chat_session_id": str(chat.id)}
+        run.context = {
+            **run.context,
+            "chat_session_id": str(chat.id),
+            "for_member": str(alice.id),
+        }
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
         r = await c.post(

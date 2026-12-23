@@ -82,7 +82,7 @@ from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
     SEVERAL_PEOPLE,
-    conversation_member_sql,
+    named_member_sql,
     person_behind,
     run_columns,
 )
@@ -1231,7 +1231,7 @@ async def _person_of_task_runs(
     gives no key."""
     people: dict[uuid.UUID | str, str] = {}
     rows = await db.execute(
-        select(m.AgentRun.context, conversation_member_sql(run_columns()))
+        select(m.AgentRun.context, named_member_sql(run_columns()))
         .where(m.AgentRun.tenant_id == tenant_id, m.AgentRun.task_id == task_id)
         .order_by(m.AgentRun.created_at.desc())
         .limit(50)

@@ -554,7 +554,7 @@ async def publish_chat_message_created(
     session: m.ChatSession,
     message: m.ChatMessage,
     run_id: uuid.UUID | None,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
 ) -> None:
     """Spec §2.4: `{session_id, message_id, role, run_id}` to every member who
@@ -564,7 +564,7 @@ async def publish_chat_message_created(
     from oc8.chat.audience import session_audience_or_nobody
 
     audience = await session_audience_or_nobody(
-        db, session=session, acting_subject=acting_subject, acting_role=acting_role
+        db, session=session, acting_member_id=acting_member_id, acting_role=acting_role
     )
     if not audience:
         return

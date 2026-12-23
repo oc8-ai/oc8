@@ -338,7 +338,7 @@ async def answer_clarification(
         structured=structured,
         text=answer,
         author_member_id=actor.member.id,
-        acting_subject=principal.subject if principal is not None else None,
+        acting_member_id=actor.member.id,
         acting_role=principal.role if principal is not None else None,
     )
 

@@ -183,6 +183,7 @@ async def _run(db: AsyncSession, office: BuilderOffice, **ctx: Any) -> tuple[m.A
             "chat_session_id": str(seat.session_id),
             "door": "web",
             "originating_operator": seat.subject,
+            "for_member": str(seat.member_id),
             "operator_role": "org_admin",
             "task": "Ich brauche jemanden, der Lieferantenrechnungen prüft",
             "chat_mode": "agent",

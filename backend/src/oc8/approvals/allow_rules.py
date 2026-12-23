@@ -50,6 +50,7 @@ from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member
 from oc8.db.base import uuid7
 from oc8.guardrails.card_rule import ELIGIBLE_SOURCES, WEB_SOURCE, card_source
+from oc8.runtime.person import claimed_role
 
 logger = logging.getLogger(__name__)
 
@@ -224,16 +225,7 @@ async def _deciding_member(
     member = await db.get(m.OrgMember, rule.member_id, populate_existing=True)
     if member is None or member.deleted_at is not None or member.tenant_id != run.tenant_id:
         return None
-    ctx = run.context if isinstance(run.context, dict) else {}
-    claim = ctx.get("operator_role")
-    token_role = (
-        claim
-        if run.source == "chat"
-        and isinstance(claim, str)
-        and claim
-        and ctx.get("originating_operator") == member.subject
-        else None
-    )
+    token_role = claimed_role(run, member.id)
     authority = await authority_for_member(db, member, token_role=token_role)
     scope = await scope_for_member(db, member, token_role=token_role)
     if not (

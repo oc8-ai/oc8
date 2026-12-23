@@ -75,7 +75,7 @@ async def session_access(
         # Not kept, so never shared (`chat.temporary`).
         return None
     audience = await session_audience(
-        db, session=session, acting_subject=member.subject, acting_role=token_role
+        db, session=session, acting_member_id=member.id, acting_role=token_role
     )
     return "reader" if member.id in audience else None
 

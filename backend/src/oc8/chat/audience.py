@@ -89,7 +89,7 @@ async def session_audience(
     db: AsyncSession,
     *,
     session: m.ChatSession,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
     readers: bool = True,
 ) -> list[uuid.UUID]:
@@ -99,7 +99,7 @@ async def session_audience(
     An owner who lost the agent (seat revoked, role taken away, offboarded)
     hears nothing more about it. `acting_role` is the token role of whoever
     caused this (the run's `operator_role`); it is used for the owner only when
-    `acting_subject` IS the owner (likewise for a reader), never to lend one
+    `acting_member_id` IS the owner (likewise for a reader), never to lend one
     person's role to another. `readers=False` is the owner alone, for the
     authority-like questions a reader must not answer (run watching)."""
     audience: list[uuid.UUID] = []
@@ -109,7 +109,7 @@ async def session_audience(
             db,
             member=owner,
             agent_id=session.agent_id,
-            token_role=_role_for(owner, acting_subject, acting_role),
+            token_role=_role_for(owner, acting_member_id, acting_role),
         ):
             audience.append(owner.id)
     for reader_id in await extra_readers(db, session=session) if readers else []:
@@ -118,23 +118,23 @@ async def session_audience(
             db,
             member=reader,
             agent_id=session.agent_id,
-            token_role=_role_for(reader, acting_subject, acting_role),
+            token_role=_role_for(reader, acting_member_id, acting_role),
         ):
             audience.append(reader.id)
     return audience
 
 
 def _role_for(
-    member: m.OrgMember, acting_subject: str | None, acting_role: str | None
+    member: m.OrgMember, acting_member_id: uuid.UUID | None, acting_role: str | None
 ) -> str | None:
-    return acting_role if acting_subject is not None and acting_subject == member.subject else None
+    return acting_role if acting_member_id == member.id else None
 
 
 async def session_audience_or_nobody(
     db: AsyncSession,
     *,
     session: m.ChatSession,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
 ) -> list[uuid.UUID]:
     """`session_audience` for an event publisher: realtime never breaks a domain
@@ -144,7 +144,7 @@ async def session_audience_or_nobody(
     try:
         async with db.begin_nested():
             return await session_audience(
-                db, session=session, acting_subject=acting_subject, acting_role=acting_role
+                db, session=session, acting_member_id=acting_member_id, acting_role=acting_role
             )
     except Exception:
         logger.warning(
