@@ -1208,11 +1208,13 @@ async def list_triggers_for_agent(db: AsyncSession, *, agent_id: uuid.UUID) -> l
     # Copilot follow-ups are a member's own and never listed here (get_trigger),
     # nor is a flow's trigger listening through the agent: it is the flow's.
     result = await db.execute(
-        select(Trigger).where(
+        select(Trigger)
+        .where(
             Trigger.agent_id == agent_id,
             Trigger.chat_session_id.is_(None),
             Trigger.flow_id.is_(None),
         )
+        .order_by(Trigger.created_at, Trigger.id)
     )
     return list(result.scalars().all())
 
