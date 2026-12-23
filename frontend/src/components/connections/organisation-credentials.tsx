@@ -1,5 +1,11 @@
 import { LoginFieldInput } from "@/components/connections/login-field-input";
-import { shownFields } from "@/components/connections/login-fields";
+import {
+  editedLoginValues,
+  initialLoginValues,
+  isFieldGroup,
+  loginFieldLabelOf,
+  shownFields,
+} from "@/components/connections/login-fields";
 import { KeyRound, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -429,15 +435,23 @@ export function CreateCredentialDialog({
   const createCredential = useCreateCredential();
   const [name, setName] = useState("");
   const [credentialType, setCredentialType] = useState(initialType ?? types[0]?.name ?? "");
+  // What was typed; the rest is what the type's form starts with.
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  // Another type starts over: its fields may share a key, not the meaning.
+  const chooseType = (next: string) => {
+    setCredentialType(next);
+    setTyped({});
+  };
   useEffect(() => {
-    if (open && initialType) setCredentialType(initialType);
+    if (open && initialType) chooseType(initialType);
   }, [open, initialType]);
-  const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const selectedType = types.find((ty) => ty.name === credentialType);
+  const fields = selectedType?.fields ?? [];
+  const fieldValues = { ...initialLoginValues(fields), ...typed };
 
   const reset = () => {
     setName("");
-    setFieldValues({});
+    setTyped({});
   };
 
   const submit = () => {
@@ -450,7 +464,8 @@ export function CreateCredentialDialog({
           reset();
           onOpenChange(false);
         },
-        onError: (e: unknown) => toast.error(saveErrorText(e, t)),
+        onError: (e: unknown) =>
+          toast.error(saveErrorText(e, t, "save", loginFieldLabelOf(fields, lang))),
       },
     );
   };
@@ -472,7 +487,7 @@ export function CreateCredentialDialog({
             <span>{t("Type", "Typ")}</span>
             <select
               value={credentialType}
-              onChange={(e) => setCredentialType(e.target.value)}
+              onChange={(e) => chooseType(e.target.value)}
               className="rounded-md border border-input bg-background px-3 py-2"
             >
               {types.map((ty) => (
@@ -491,17 +506,20 @@ export function CreateCredentialDialog({
               autoFocus
             />
           </label>
-          {shownFields(selectedType?.fields ?? [], fieldValues).map((field) => (
-            <label key={field.key} className="grid gap-1.5">
-              <span>{resolveTranslation(field.label, field.label_translations, lang)}</span>
-              <LoginFieldInput
-                field={field}
-                value={fieldValues[field.key] ?? field.default ?? ""}
-                onChange={(next) => setFieldValues((cur) => ({ ...cur, [field.key]: next }))}
-                className="rounded-md border border-input bg-background px-3 py-2"
-              />
-            </label>
-          ))}
+          {shownFields(fields, fieldValues).map((field) => {
+            const Box = isFieldGroup(field) ? "div" : "label";
+            return (
+              <Box key={field.key} className="grid gap-1.5">
+                <span>{resolveTranslation(field.label, field.label_translations, lang)}</span>
+                <LoginFieldInput
+                  field={field}
+                  value={fieldValues[field.key] ?? ""}
+                  onChange={(next) => setTyped((cur) => ({ ...cur, [field.key]: next }))}
+                  className="rounded-md border border-input bg-background px-3 py-2"
+                />
+              </Box>
+            );
+          })}
         </div>
         <div className="flex justify-end gap-2">
           <button
@@ -520,6 +538,13 @@ export function CreateCredentialDialog({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** A login's stored plain values as a form holds them. */
+function storedValues(credential: CredentialDTO): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(credential.fieldValues ?? {}).map(([k, v]) => [k, String(v ?? "")]),
   );
 }
 
@@ -543,6 +568,7 @@ function EditCredentialDialog({
   const [name, setName] = useState("");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const selectedType = types.find((ty) => ty.name === credential?.credentialType);
+  const fields = selectedType?.fields ?? [];
 
   // Re-seed local state whenever a different credential is opened for
   // editing -- non-secret fields prefill from what's already stored,
@@ -551,11 +577,7 @@ function EditCredentialDialog({
   useEffect(() => {
     if (!credential) return;
     setName(credential.name);
-    setFieldValues(
-      Object.fromEntries(
-        Object.entries(credential.fieldValues ?? {}).map(([k, v]) => [k, String(v ?? "")]),
-      ),
-    );
+    setFieldValues(storedValues(credential));
   }, [credential]);
 
   if (!credential) return null;
@@ -567,14 +589,15 @@ function EditCredentialDialog({
       {
         credentialId: credential.id,
         ...(trimmedName !== credential.name ? { name: trimmedName } : {}),
-        fieldValues,
+        fieldValues: editedLoginValues(fields, fieldValues, storedValues(credential)),
       },
       {
         onSuccess: () => {
           toast.success(t("Credential updated", "Zugangsdaten aktualisiert"));
           onOpenChange(false);
         },
-        onError: (e: unknown) => toast.error(saveErrorText(e, t)),
+        onError: (e: unknown) =>
+          toast.error(saveErrorText(e, t, "save", loginFieldLabelOf(fields, lang))),
       },
     );
   };
@@ -611,22 +634,28 @@ function EditCredentialDialog({
               autoFocus
             />
           </label>
-          {shownFields(selectedType?.fields ?? [], fieldValues).map((field) => (
-            <label key={field.key} className="grid gap-1.5">
-              <span>{resolveTranslation(field.label, field.label_translations, lang)}</span>
-              <LoginFieldInput
-                field={field}
-                value={fieldValues[field.key] ?? ""}
-                onChange={(next) => setFieldValues((cur) => ({ ...cur, [field.key]: next }))}
-                placeholder={
-                  field.kind === "password"
-                    ? t("Leave blank to keep unchanged", "Leer lassen, um es unverändert zu lassen")
-                    : resolveTranslation(field.placeholder, field.placeholder_translations, lang)
-                }
-                className="rounded-md border border-input bg-background px-3 py-2"
-              />
-            </label>
-          ))}
+          {shownFields(fields, fieldValues).map((field) => {
+            const Box = isFieldGroup(field) ? "div" : "label";
+            return (
+              <Box key={field.key} className="grid gap-1.5">
+                <span>{resolveTranslation(field.label, field.label_translations, lang)}</span>
+                <LoginFieldInput
+                  field={field}
+                  value={fieldValues[field.key] ?? ""}
+                  onChange={(next) => setFieldValues((cur) => ({ ...cur, [field.key]: next }))}
+                  placeholder={
+                    field.kind === "password"
+                      ? t(
+                          "Leave blank to keep unchanged",
+                          "Leer lassen, um es unverändert zu lassen",
+                        )
+                      : resolveTranslation(field.placeholder, field.placeholder_translations, lang)
+                  }
+                  className="rounded-md border border-input bg-background px-3 py-2"
+                />
+              </Box>
+            );
+          })}
         </div>
         <div className="flex justify-end gap-2">
           <button

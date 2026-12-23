@@ -10,7 +10,9 @@ import { LoginFieldInput } from "@/components/connections/login-field-input";
 import {
   emptyRequiredFields,
   initialLoginValues,
+  isFieldGroup,
   loginFieldLabel,
+  loginFieldLabelOf,
   loginFieldPlaceholder,
   shownFields,
   urlFieldsWithoutScheme,
@@ -314,6 +316,7 @@ function ConnectForm({
   const check = useCheckSystem();
   const connect = useConnectSystem();
 
+  const labelOf = loginFieldLabelOf(fields, lang);
   const current = valuesKey(values);
   const result = tested?.key === current ? tested.check : null;
   const passed = result?.ok === true;
@@ -360,7 +363,7 @@ function ConnectForm({
       setTested({ key, check: outcome });
     } catch (err) {
       setTested(null);
-      setCheckError(saveErrorText(err, t, "check"));
+      setCheckError(saveErrorText(err, t, "check", labelOf));
     }
   };
 
@@ -398,7 +401,7 @@ function ConnectForm({
       const failed = connectTestFailure(err);
       // The server's own test failed: these values no longer count as tested.
       if (failed) setTested({ key: current, check: failed });
-      else setSubmitError(connectErrorText(err, t));
+      else setSubmitError(connectErrorText(err, t, labelOf));
     }
   };
 
@@ -440,10 +443,14 @@ function ConnectForm({
           const invalid = noScheme.includes(field);
           return (
             <div key={field.key} className="space-y-1">
-              <label htmlFor={id} className="block text-sm font-medium">
-                {loginFieldLabel(field, lang)}
-                {field.required && <RequiredMark className="ml-0.5" />}
-              </label>
+              {isFieldGroup(field) ? (
+                <p className="text-sm font-medium">{loginFieldLabel(field, lang)}</p>
+              ) : (
+                <label htmlFor={id} className="block text-sm font-medium">
+                  {loginFieldLabel(field, lang)}
+                  {field.required && <RequiredMark className="ml-0.5" />}
+                </label>
+              )}
               <LoginFieldInput
                 id={id}
                 field={field}

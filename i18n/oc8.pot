@@ -116,6 +116,12 @@ msgstr ""
 msgid "{field} must start with https:// (for example https://api.example.com/v1)."
 msgstr ""
 
+msgid "{field}: a name or a level in this list is not allowed. Please check the list."
+msgstr ""
+
+msgid "{field}: this choice is not available. Please choose another one."
+msgstr ""
+
 msgid "{from}–{to} of {total}"
 msgstr ""
 
@@ -126,6 +132,9 @@ msgid "{knowledge} knowledge sources, {skills} skills not carried over — no ac
 msgstr ""
 
 msgid "{label} may write content to knowledge bases"
+msgstr ""
+
+msgid "{level} (no longer offered)"
 msgstr ""
 
 msgid "{max} per {per}: {tools}"
@@ -390,6 +399,9 @@ msgid "A message for after the answer is text only. Remove the attachments, or s
 msgstr ""
 
 msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
+msgstr ""
+
+msgid "A name may have at most {count} characters."
 msgstr ""
 
 msgid "A new agent of the flow still waits for its hiring approval; publish the flow once it is approved."
@@ -1344,6 +1356,9 @@ msgid "at most … per day"
 msgstr ""
 
 msgid "At most (times)"
+msgstr ""
+
+msgid "At most {count} entries can have access."
 msgstr ""
 
 msgid "At most {n} entries."
@@ -3686,6 +3701,9 @@ msgstr ""
 msgid "Enter ↵ adds the rule"
 msgstr ""
 
+msgid "Enter a name first."
+msgstr ""
+
 msgid "Enter a positive number (at most 28 digits before the decimal point)."
 msgstr ""
 
@@ -4857,6 +4875,9 @@ msgid "Lets an external tool use oc8 over MCP as you, with your own permissions.
 msgstr ""
 
 msgid "Lets them sign in immediately. Min. 8 characters."
+msgstr ""
+
+msgid "Level for the new name"
 msgstr ""
 
 msgid "Limit"
@@ -8765,6 +8786,9 @@ msgstr ""
 msgid "Teams, goals, and workload at a glance."
 msgstr ""
 
+msgid "Technical name"
+msgstr ""
+
 msgid "Technical view"
 msgstr ""
 
@@ -9434,6 +9458,9 @@ msgstr ""
 msgid "The status of an agent handoff changed."
 msgstr ""
 
+msgid "The stored choice could not be read, so no access is shown. Choose again to replace it."
+msgstr ""
+
 msgid "The stored values could not be loaded. Please try again later."
 msgstr ""
 
@@ -9852,6 +9879,12 @@ msgid "this month"
 msgstr ""
 
 msgid "This month"
+msgstr ""
+
+msgid "This name is already in the list."
+msgstr ""
+
+msgid "This name is not in the list yet. Choose “Add” to include it."
 msgstr ""
 
 msgid "This one call changes 1 record."
@@ -10452,6 +10485,9 @@ msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose 
 msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
+msgstr ""
+
+msgid "Use only lower-case letters, digits and underscores, with single dots between the parts."
 msgstr ""
 
 msgid "Use passkey"

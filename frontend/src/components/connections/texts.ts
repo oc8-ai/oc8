@@ -7,6 +7,7 @@ import type {
   Integration,
   OAuthErrorCode,
 } from "@/lib/connections";
+import { refusedChoice } from "@/lib/connections";
 
 type T = (en: string, de: string) => string;
 
@@ -167,8 +168,39 @@ export function startErrorText(err: unknown, t: T): string {
   );
 }
 
-/** A failed save or check, in plain words; never the backend's own text. */
-export function saveErrorText(err: unknown, t: T, action: "save" | "check" = "save"): string {
+/** The choice a login was refused for, naming its field by `label`; null for
+ *  any other error. */
+export function refusedChoiceText(
+  err: unknown,
+  t: T,
+  label: (key: string) => string,
+): string | null {
+  const refused = refusedChoice(err);
+  if (!refused) return null;
+  return fill(
+    refused.kind === "list"
+      ? t(
+          "{field}: a name or a level in this list is not allowed. Please check the list.",
+          "{field}: Ein Name oder eine Stufe in dieser Liste ist nicht erlaubt. Bitte prüf die Liste.",
+        )
+      : t(
+          "{field}: this choice is not available. Please choose another one.",
+          "{field}: Diese Auswahl ist nicht verfügbar. Bitte wähle eine andere.",
+        ),
+    { field: label(refused.field) },
+  );
+}
+
+/** A failed save or check, in plain words; never the backend's own text.
+ *  `label` turns a login field's key into its label. */
+export function saveErrorText(
+  err: unknown,
+  t: T,
+  action: "save" | "check" = "save",
+  label?: (key: string) => string,
+): string {
+  const refused = label && refusedChoiceText(err, t, label);
+  if (refused) return refused;
   if (err instanceof ApiError) {
     if (err.status === 403) {
       return t("You are not allowed to do this.", "Du hast dafür keine Berechtigung.");

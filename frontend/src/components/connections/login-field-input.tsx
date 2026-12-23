@@ -1,7 +1,10 @@
 import { useEffect, type InputHTMLAttributes } from "react";
+import { resolveTranslation, useLang } from "@/lib/i18n";
+import { AccessListInput } from "./access-list-input";
+import type { LoginField } from "./login-fields";
 
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type"> & {
-  field: { kind: string; default?: string; options?: string[] };
+  field: Pick<LoginField, "kind"> & Partial<LoginField>;
   value: string;
   onChange: (value: string) => void;
 };
@@ -28,10 +31,11 @@ export function optionLabel(option: string): string {
 }
 
 /** One login field's control: a `select` field (a login type's fixed
- *  choices, e.g. a mailbox's protocol) as a select, everything else as an
- *  input of its kind. Every form that edits a login renders its fields
+ *  choices, e.g. a mailbox's protocol) as a select, an `access_list` as rows
+ *  of entries with a level each, everything else as an input of its kind. Every form that edits a login renders its fields
  *  through this, so a field kind is not a text box in one of them. */
 export function LoginFieldInput({ field, value, onChange, placeholder, ...rest }: Props) {
+  const { lang } = useLang();
   const isSelect = field.kind === "select";
   const seed = isSelect && !value && field.default ? field.default : null;
   // A select shows its default as chosen: put it into the form's state too,
@@ -41,7 +45,25 @@ export function LoginFieldInput({ field, value, onChange, placeholder, ...rest }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- seed once per value
   }, [seed]);
 
+  if (field.kind === "access_list") {
+    return (
+      <AccessListInput
+        field={{ ...field, label: field.label ?? "" }}
+        value={value}
+        onChange={onChange}
+        disabled={rest.disabled}
+        className={rest.className}
+        aria-describedby={rest["aria-describedby"]}
+      />
+    );
+  }
   if (isSelect) {
+    const labelOf = (option: string) => {
+      const label = field.option_labels?.[option];
+      return label
+        ? resolveTranslation(label, field.option_labels_translations?.[option], lang)
+        : optionLabel(option);
+    };
     const options = field.options ?? [];
     const current = value || field.default || "";
     return (
@@ -58,10 +80,10 @@ export function LoginFieldInput({ field, value, onChange, placeholder, ...rest }
         value={current}
         onChange={(event) => onChange(event.target.value)}
       >
-        {!options.includes(current) && <option value={current}>{optionLabel(current)}</option>}
+        {!options.includes(current) && <option value={current}>{labelOf(current)}</option>}
         {options.map((option) => (
           <option key={option} value={option}>
-            {optionLabel(option)}
+            {labelOf(option)}
           </option>
         ))}
       </select>
