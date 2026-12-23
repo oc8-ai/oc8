@@ -32,8 +32,9 @@ export function optionLabel(option: string): string {
 
 /** One login field's control: a `select` field (a login type's fixed
  *  choices, e.g. a mailbox's protocol) as a select, an `access_list` as rows
- *  of entries with a level each, everything else as an input of its kind. Every form that edits a login renders its fields
- *  through this, so a field kind is not a text box in one of them. */
+ *  of entries with a level each, everything else as an input of its kind.
+ *  Every form that edits a login renders its fields through this, so a field
+ *  kind is not a text box in one of them. */
 export function LoginFieldInput({ field, value, onChange, placeholder, ...rest }: Props) {
   const { lang } = useLang();
   const isSelect = field.kind === "select";

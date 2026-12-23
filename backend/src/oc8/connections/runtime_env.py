@@ -525,9 +525,10 @@ async def listing_notice(
     db: AsyncSession, *, run: m.AgentRun, conn: m.McpConnection
 ) -> ConnectionRequired | None:
     """The configuration notice a listing of `conn` would record (an
-    incomplete or ambiguous login, a capa that needs its update), recorded now -- without starting a
-    bridge or minting a token. None when the login resolves, or when what
-    is missing is nobody's configuration error (no login at all)."""
+    incomplete or ambiguous login, a capa that needs its update), recorded
+    now -- without starting a bridge or minting a token. None when the login
+    resolves, or when what is missing is nobody's configuration error (no
+    login at all)."""
     integration = integration_for_connection(conn)
     if integration is None or integration.kind != "credential":
         return None
