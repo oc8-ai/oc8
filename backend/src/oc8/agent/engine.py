@@ -1823,9 +1823,9 @@ async def run_agent(
                     try:
                         login = await login_now(db, run=run_row, agent=agent, conn=conn, tool=real)
                     except (ConnectionRequired, PermissionError):
-                        return DataCheck(refusal=no_access_text(conn))
+                        return DataCheck(refusal=no_access_text(conn), unjudged=True)
                     if login != session.login:
-                        return DataCheck(refusal=no_access_text(conn))
+                        return DataCheck(refusal=no_access_text(conn), unjudged=True)
                 with as_asked(run_row, asked):
                     return await check_data(
                         db,

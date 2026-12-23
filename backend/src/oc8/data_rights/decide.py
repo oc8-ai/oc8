@@ -260,6 +260,9 @@ class DataCheck:
     #: to be allowed to see it. None for an area released to the asker, whatever
     #: login it is read on.
     login_owner: uuid.UUID | None = None
+    #: The call is blocked because nobody could judge it (an error, a login gone
+    #: in between), not because access is missing: the next one may go through.
+    unjudged: bool = False
 
     @property
     def may_answer(self) -> bool:
@@ -302,7 +305,7 @@ async def check_data(
     except Exception as exc:
         # The type only: a message may quote what the call asked for.
         logger.warning("data rights check on %s failed: %s", conn.name, type(exc).__name__)
-        return DataCheck(refusal=no_access_text(conn))
+        return DataCheck(refusal=no_access_text(conn), unjudged=True)
 
 
 @asynccontextmanager
@@ -438,7 +441,7 @@ async def apply_check(
     if decision.effect is Effect.DENY:
         return decision
     try:
-        if check.refusal is not None:
+        if check.refusal is not None and not check.unjudged:
             async with _contained(db):
                 await _show_refusal(db, run, conn, check.asker, ctx)
         if check.refusal is None and check.reads_data:

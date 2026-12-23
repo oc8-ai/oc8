@@ -528,6 +528,29 @@ async def test_an_outsider_is_offered_nothing(gate: Gate) -> None:
     assert result.context["access_refused"] is True
 
 
+async def test_a_check_that_fails_blocks_the_call_but_says_nothing_of_access(
+    gate: Gate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody was refused: the retry goes through, and the run keeps no word
+    of access that is missing."""
+    await gate.office()
+    await gate.world.release(gate.team, "odoo", {"contacts"})
+
+    async def broken(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("connection lost")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("oc8.data_rights.decide.decide_data", broken)
+        failed = await gate.call("search_records", READ_CONTACTS)
+    assert gate.bridge.calls == []
+    assert REFUSAL in failed.text
+    assert "access_refused" not in failed.context
+    assert not failed.context.get("connection_required")
+    again = await gate.call("search_records", READ_CONTACTS)
+    assert len(gate.bridge.calls) == 1
+    assert "access_refused" not in again.context
+
+
 async def test_a_refusal_with_nothing_to_connect_leaves_a_later_prompt_its_place(
     gate: Gate,
 ) -> None:
