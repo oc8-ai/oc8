@@ -45,8 +45,8 @@ function noticeText(t: ReturnType<typeof useT>, notice: ToolNoticeInfo): string 
     return (
       head +
       t(
-        "the chosen login needs the new version of this capa. Ask an admin to update it under Capas.",
-        "Der gewählte Zugang braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren.",
+        "the chosen login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand.",
+        "Der gewählte Zugang braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde.",
       )
     );
   }

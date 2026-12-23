@@ -11,6 +11,8 @@ import { type LoginField, loginFieldLabel } from "./login-fields";
 import { fill } from "./texts";
 
 const HINT = "text-xs text-amber-600 dark:text-amber-400";
+const BUTTON =
+  "rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const ROW = "grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)] items-center gap-2";
 
 type Problem = "empty" | "too_long" | "pattern" | "listed" | "full";
@@ -26,7 +28,7 @@ export function AccessListInput({
   className = "",
   "aria-describedby": describedBy,
 }: {
-  field: Pick<LoginField, "label" | "label_translations" | "levels" | "entries">;
+  field: Pick<LoginField, "label" | "label_translations" | "levels" | "entries" | "preselect">;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
@@ -37,6 +39,7 @@ export function AccessListInput({
   const t = useT();
   const { lang } = useLang();
   const id = useId();
+  const group = useRef<HTMLDivElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const levels = field.levels ?? [];
   const entries = field.entries ?? [];
@@ -54,6 +57,16 @@ export function AccessListInput({
   const [name, setName] = useState("");
   const [newLevel, setNewLevel] = useState("");
   const [problem, setProblem] = useState<Problem | null>(null);
+
+  // An edit never applies the preselection by itself; here a person asks for it.
+  const nothingChosen = list.size === 0 && !disabled;
+  const suggestion = (nothingChosen && parseAccessList(field.preselect ?? "")) || null;
+  const fillIn = (suggested: ReadonlyMap<string, string>) => {
+    setProblem(null);
+    onChange(formatAccessList(suggested));
+    // The button goes away with the empty list.
+    group.current?.querySelector("select")?.focus();
+  };
 
   const setLevel = (entry: string, level: string): boolean => {
     if (level && !list.has(entry) && list.size >= MAX_ENTRIES) {
@@ -160,9 +173,12 @@ export function AccessListInput({
 
   return (
     <div
+      ref={group}
       role="group"
       aria-label={loginFieldLabel(field, lang)}
-      aria-describedby={describedBy}
+      aria-describedby={
+        [describedBy, nothingChosen && `${id}-nothing`].filter(Boolean).join(" ") || undefined
+      }
       className="space-y-2 rounded-md border border-border p-3"
     >
       {parsed === null && (
@@ -172,6 +188,21 @@ export function AccessListInput({
             "Die gespeicherte Auswahl konnte nicht gelesen werden, deshalb wird kein Zugriff angezeigt. Wähle neu, um sie zu ersetzen.",
           )}
         </p>
+      )}
+      {nothingChosen && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p id={`${id}-nothing`} className={HINT}>
+            {t(
+              "Nothing is allowed until you choose something here.",
+              "Solange du hier nichts wählst, ist nichts erlaubt.",
+            )}
+          </p>
+          {suggestion !== null && suggestion.size > 0 && (
+            <button type="button" onClick={() => fillIn(suggestion)} className={BUTTON}>
+              {t("Use the suggested selection", "Vorschlag übernehmen")}
+            </button>
+          )}
+        </div>
       )}
       {entries.map((entry, index) =>
         row(
@@ -241,12 +272,7 @@ export function AccessListInput({
             </p>
           )
         )}
-        <button
-          type="button"
-          onClick={add}
-          disabled={disabled}
-          className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-        >
+        <button type="button" onClick={add} disabled={disabled} className={BUTTON}>
           {t("Add", "Hinzufügen")}
         </button>
       </div>

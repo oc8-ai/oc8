@@ -53,7 +53,7 @@ describe("ToolNotices", () => {
       },
     ]);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "ERP war in diesem Lauf nicht verfügbar: Der gewählte Zugang braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren.",
+      "ERP war in diesem Lauf nicht verfügbar: Der gewählte Zugang braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde.",
     );
   });
 

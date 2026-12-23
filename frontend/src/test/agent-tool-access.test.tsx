@@ -417,7 +417,7 @@ describe("AgentToolAccessPanel", () => {
     }));
     renderPanel(true, ["odoo"]);
     expect(await screen.findByTestId("effective-login-odoo")).toHaveTextContent(
-      "Vertrieb braucht die neue Version dieser Capa – bitte unter Capas aktualisieren",
+      "Vertrieb braucht die neue Version dieser Capa – bitte unter Capas aktualisieren, oder den von Hand gesetzten Startbefehl ändern",
     );
   });
 

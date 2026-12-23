@@ -34,3 +34,16 @@ describe("a refused address", () => {
     );
   });
 });
+
+describe("a login that works but allows nothing", () => {
+  const check = { ok: false, reason: "nothing_allowed", detail: null } as const;
+
+  it("says that it works and what is missing", () => {
+    expect(checkErrorText(check, en)).toBe(
+      "The login works, but no area is chosen yet that agents can use. Choose at least one area.",
+    );
+    expect(checkErrorText(check, de)).toBe(
+      "Der Zugang funktioniert, aber es ist noch kein Bereich gewählt, den Agenten nutzen können. Wähle mindestens einen Bereich.",
+    );
+  });
+});

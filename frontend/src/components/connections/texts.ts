@@ -82,6 +82,12 @@ export function checkErrorText(check: CredentialCheck, t: T): string {
       "oc8 verbindet sich nicht mit dieser Adresse: Sie ist nicht zu finden, oder sie ist intern. Eine interne Adresse kann der Betreiber von oc8 mit OC8_OUTBOUND_ALLOWED_PRIVATE erlauben.",
     );
   }
+  if (check.reason === "nothing_allowed") {
+    return t(
+      "The login works, but no area is chosen yet that agents can use. Choose at least one area.",
+      "Der Zugang funktioniert, aber es ist noch kein Bereich gewählt, den Agenten nutzen können. Wähle mindestens einen Bereich.",
+    );
+  }
   if (check.reason === "unreachable") {
     return t(
       "The server cannot be reached. Please check the address.",
@@ -292,8 +298,8 @@ export function effectiveLoginText(
   if (login.reason === "update_required") {
     return fill(
       t(
-        "{name} needs the new version of this capa — update it under Capas",
-        "{name} braucht die neue Version dieser Capa – bitte unter Capas aktualisieren",
+        "{name} needs the new version of this capa — update it under Capas, or change the start command if it was set by hand",
+        "{name} braucht die neue Version dieser Capa – bitte unter Capas aktualisieren, oder den von Hand gesetzten Startbefehl ändern",
       ),
       { name },
     );

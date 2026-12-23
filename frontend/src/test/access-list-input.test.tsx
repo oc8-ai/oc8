@@ -159,7 +159,9 @@ describe("AccessListInput", () => {
     initial = "",
     onValue = () => {},
     disabled,
+    field = AREAS,
   }: {
+    field?: CredentialTypeFieldDTO;
     initial?: string;
     onValue?: (value: string) => void;
     disabled?: boolean;
@@ -168,7 +170,7 @@ describe("AccessListInput", () => {
     return (
       <LanguageProvider>
         <AccessListInput
-          field={AREAS}
+          field={field}
           value={value}
           disabled={disabled}
           onChange={(next) => {
@@ -303,6 +305,57 @@ describe("AccessListInput", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     },
   );
+
+  describe("while nothing is chosen", () => {
+    const suggest = () => screen.queryByRole("button", { name: "Use the suggested selection" });
+    const hint = () => screen.queryByText(/nothing is allowed until/i);
+
+    it("says so and fills in the suggestion only when asked", () => {
+      const onValue = vi.fn();
+      render(<Harness onValue={onValue} />);
+      expect(hint()).toBeInTheDocument();
+      expect(screen.getByRole("group", { name: "Areas" })).toHaveAccessibleDescription(
+        /nothing is allowed until/i,
+      );
+      expect(onValue).not.toHaveBeenCalled();
+      // A plain button: reached by Tab, and it does not send the form.
+      expect(suggest()).toHaveAttribute("type", "button");
+      suggest()!.focus();
+      fireEvent.click(suggest()!);
+      expect(onValue).toHaveBeenCalledExactlyOnceWith('{"contacts":"read"}');
+      expect(select("Contacts").value).toBe("read");
+      expect(hint()).toBeNull();
+      expect(suggest()).toBeNull();
+      // The button is gone: the focus goes to what it filled in.
+      expect(select("Contacts")).toHaveFocus();
+    });
+
+    it("comes back when the last entry is taken away", () => {
+      render(<Harness initial='{"contacts":"read"}' />);
+      expect(hint()).toBeNull();
+      choose("Contacts", "");
+      expect(hint()).toBeInTheDocument();
+    });
+
+    it.each(["", undefined, "{broken", "{}"])("offers no button for preselect %s", (preselect) => {
+      render(<Harness field={{ ...AREAS, preselect }} />);
+      expect(hint()).toBeInTheDocument();
+      expect(suggest()).toBeNull();
+    });
+
+    it("stays quiet while disabled", () => {
+      render(<Harness disabled />);
+      expect(hint()).toBeNull();
+      expect(suggest()).toBeNull();
+    });
+
+    it("speaks German", () => {
+      window.localStorage.setItem("oc8-lang", "de");
+      render(<Harness />);
+      expect(screen.getByText(/ist nichts erlaubt/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Vorschlag übernehmen" })).toBeInTheDocument();
+    });
+  });
 
   it("disables every control", () => {
     render(<Harness disabled initial='{"x_a":"read"}' />);

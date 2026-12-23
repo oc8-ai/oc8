@@ -185,7 +185,7 @@ msgstr ""
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
 msgstr ""
 
-msgid "{name} needs the new version of this capa — update it under Capas"
+msgid "{name} needs the new version of this capa — update it under Capas, or change the start command if it was set by hand"
 msgstr ""
 
 msgid "{rules} rules not carried over — they do not fit this department."
@@ -6122,6 +6122,9 @@ msgstr ""
 msgid "Nothing installed matches this view yet. Install a Capa from the Available tab first."
 msgstr ""
 
+msgid "Nothing is allowed until you choose something here."
+msgstr ""
+
 msgid "Nothing is granted for it now."
 msgstr ""
 
@@ -9104,7 +9107,7 @@ msgstr ""
 msgid "The chosen login is incomplete. Complete it first."
 msgstr ""
 
-msgid "the chosen login needs the new version of this capa. Ask an admin to update it under Capas."
+msgid "the chosen login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand."
 msgstr ""
 
 msgid "The code expired before it was confirmed. Start again to get a new one."
@@ -9276,6 +9279,9 @@ msgid "The login chosen for this agent is not confirmed — runs refuse it"
 msgstr ""
 
 msgid "The login is incomplete: fill in every field and the secret."
+msgstr ""
+
+msgid "The login works, but no area is chosen yet that agents can use. Choose at least one area."
 msgstr ""
 
 msgid "The mode could not be changed."
@@ -10512,6 +10518,9 @@ msgid "Use the code by email instead"
 msgstr ""
 
 msgid "use the department's"
+msgstr ""
+
+msgid "Use the suggested selection"
 msgstr ""
 
 msgid "Use this model for decisions"
