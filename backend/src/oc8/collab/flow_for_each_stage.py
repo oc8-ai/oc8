@@ -35,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.batches.runs import runs_of_rows
 from oc8.batches.template import ResultColumnsInvalid, parse_result_columns
 from oc8.collab.flow_agent_stage import (
     NO_STARTER,
@@ -594,10 +595,12 @@ async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
     )
     outcome, error = _outcome(batch, table)
     # Only an item run somebody wrote into can answer to anybody new.
+    items = runs_of_rows(m.AgentBatchRow.batch_id == batch.id)
     written = await db.execute(
         select(m.AgentRun)
-        .join(m.AgentBatchRow, m.AgentBatchRow.agent_run_id == m.AgentRun.id)
-        .where(m.AgentBatchRow.batch_id == batch.id, m.AgentRun.context.has_key(TEXT_AUTHORS_KEY))
+        .join(items, items.c.run_id == m.AgentRun.id)
+        .join(m.AgentBatchRow, m.AgentBatchRow.id == items.c.row_id)
+        .where(m.AgentRun.context.has_key(TEXT_AUTHORS_KEY))
         .order_by(m.AgentBatchRow.row_index)
     )
     await narrow_flow(db, run, written.scalars().all())

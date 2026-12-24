@@ -51,6 +51,7 @@ from oc8.authz.permissions import RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.batches import driver
 from oc8.batches.export import ExportRow, export_rows
+from oc8.batches.runs import runs_of_rows
 from oc8.batches.sheet import MAX_FILE_BYTES, SheetRejected, parse_sheet
 from oc8.batches.template import (
     ResultColumnsInvalid,
@@ -784,11 +785,10 @@ async def _withheld_rows(
     """The rows whose result is from data the member may not see. The items of a
     flow's batch come from its earlier stages: before a run took one over, what
     the flow holds decides."""
-    earlier = await driver.earlier_runs(db, rows)
-    named = {r.agent_run_id for r in rows} | set(earlier)
-    hidden = await hidden_among(db, named, member_id=member_id)
-    withheld = {r.id for r in rows if r.agent_run_id in hidden}
-    withheld |= {row_id for run_id, row_id in earlier.items() if run_id in hidden}
+    had = runs_of_rows(m.AgentBatchRow.id.in_([r.id for r in rows]))
+    runs = (await db.execute(select(had.c.row_id, had.c.run_id))).all()
+    hidden = await hidden_among(db, (run_id for _, run_id in runs), member_id=member_id)
+    withheld = {row_id for row_id, run_id in runs if run_id in hidden}
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
     if flow_run is not None and await flow_hidden(db, flow_run, member_id=member_id):
         withheld |= {r.id for r in rows if r.agent_run_id is None}

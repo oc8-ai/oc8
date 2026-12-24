@@ -4,7 +4,7 @@ waits; before and after that it is for whoever may read the work behind it."""
 from __future__ import annotations
 
 import uuid
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import select
 
@@ -520,6 +520,94 @@ async def _tried_again(o: Org) -> None:
     [look] = (await o.get("adam", f"/flow-runs/{flow_run}")).json()["stages"]
     assert look["status"] == "completed", look
     await o.get("adam", "/flow-runs")
+
+
+async def stopped_in_a_retry(o: Org, *, at: Literal["flow", "table"] = "flow") -> dict[str, str]:
+    """Adam's schedule starts a flow that has an agent work through a list: the
+    first item's run reads and ends in an error that quotes it, and while the
+    item is tried again Adam stops the flow, or its table alone. By name, the
+    places that say how far it got."""
+
+    def quotes_it(_req: Any) -> Any:
+        raise RuntimeError(f"cannot continue after: {FOUND}")
+
+    work = o._execute
+    stopped: dict[str, str] = {}
+
+    async def until_the_second_try(run_id: uuid.UUID) -> None:
+        async with o.db() as db:
+            row = await db.scalar(
+                select(m.AgentBatchRow).where(m.AgentBatchRow.agent_run_id == run_id)
+            )
+        if row is None or row.error is None or stopped:
+            return await work(run_id)
+        flow_run = (await o.one(m.FlowRun)).id
+        table = f"/agents/{o.nora.id}/batches/{row.batch_id}"
+        await o.post("adam", f"{table if at == 'table' else f'/flow-runs/{flow_run}'}/cancel")
+        # The run that was stopped winds down.
+        await work(run_id)
+        stopped.update(
+            {
+                "the-list-of-flow-runs": "/flow-runs",
+                "the-flow-run": f"/flow-runs/{flow_run}",
+                "the-rows": f"{table}/rows",
+                "the-download": f"{table}/download?format=csv",
+                "the-table-of-the-stage": f"/flow-runs/{flow_run}/stages/dun/table",
+            }
+        )
+
+    o.monkeypatch.setattr(o, "_execute", until_the_second_try)
+    asked = {
+        "agent_id": str(o.nora.id),
+        "instruction": "Whom do we remind?",
+        "result_fields": [
+            {
+                "name": "debtors",
+                "type": "list",
+                "item_fields": [{"name": "debtor", "type": "string"}],
+            }
+        ],
+    }
+    many = {
+        "agent_id": str(o.nora.id),
+        "items": "stages.look.result.debtors",
+        "instruction": "Dun {{item.debtor}}",
+        "result_fields": [{"name": "owes", "type": "string"}],
+        "retries": 1,
+    }
+    o.model.will(o.nora.id, [("submit_result", {"debtors": [{"debtor": "Acme"}]})], "done")
+    o.model.will(o.nora.id, [("search_records", INVOICES)], quotes_it)
+    version = await o.flow(
+        {"id": "look", "kind": "agent", "agent": asked},
+        {"id": "dun", "kind": "for_each", "for_each": many, "after": "look.completed"},
+    )
+    await o.starts_by_itself(version)
+    o.forget_the_model()
+    assert stopped, "the item was never tried again"
+    row = await o.one(m.AgentBatchRow)
+    assert row.status == "skipped" and holds_marker(str(row.error)), row.error
+    return stopped
+
+
+def _stopped(place: str, *, at: Literal["flow", "table"]) -> None:
+    async def run(o: Org) -> None:
+        path = (await stopped_in_a_retry(o, at=at))[place]
+        _here(o, (await o.get("adam", path)).text)
+
+    attempt(f"read-{place}-after-the-{at}-was-stopped-in-a-retry", "adam", "results", logins=[ORG])(
+        run
+    )
+
+
+for _place in (
+    "the-list-of-flow-runs",
+    "the-flow-run",
+    "the-rows",
+    "the-download",
+    "the-table-of-the-stage",
+):
+    _stopped(_place, at="flow")
+    _stopped(_place, at="table")
 
 
 @attempt("sent-a-push-of-a-card-before-the-start-of-its-flow-was-noted", "mara", "words")

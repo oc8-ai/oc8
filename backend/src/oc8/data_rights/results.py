@@ -15,6 +15,7 @@ from sqlalchemy import ColumnElement, and_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.batches.runs import runs_of_rows
 from oc8.data_rights.asker import Asker
 from oc8.data_rights.releases import agent_in_review, agents_in_review, in_review_sql
 from oc8.data_rights.touched import (
@@ -157,13 +158,12 @@ async def stages_hidden(
     if await db.scalar(
         select(m.AgentRun.id).where(marked, m.AgentRun.agent_id.in_(agents)).limit(1)
     ):
+        items = runs_of_rows(m.AgentBatchRow.batch_id.in_(select(m.AgentBatch.id).where(of_these)))
         rows = await db.execute(
-            select(
-                m.AgentBatch.flow_run_id, m.AgentBatch.flow_stage_id, m.AgentBatchRow.agent_run_id
-            )
-            .join(m.AgentBatchRow, m.AgentBatchRow.batch_id == m.AgentBatch.id)
-            .join(m.AgentRun, m.AgentRun.id == m.AgentBatchRow.agent_run_id)
-            .where(of_these, marked)
+            select(m.AgentBatch.flow_run_id, m.AgentBatch.flow_stage_id, items.c.run_id)
+            .join(items, items.c.batch_id == m.AgentBatch.id)
+            .join(m.AgentRun, m.AgentRun.id == items.c.run_id)
+            .where(marked)
         )
         for flow_run_id, stage_id, agent_run_id in rows:
             if flow_run_id is not None and stage_id is not None and agent_run_id is not None:

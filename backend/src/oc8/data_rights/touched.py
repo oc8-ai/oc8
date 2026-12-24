@@ -33,6 +33,7 @@ from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.batches.runs import runs_of_rows
 from oc8.data_rights.releases import live_member, release_for, system_of, team_departments
 from oc8.ids import uuid_or_none
 
@@ -405,7 +406,13 @@ async def _runs_told_in_conversation(db: AsyncSession, run: m.AgentRun) -> set[u
 
 
 async def flow_agent_runs(db: AsyncSession, flow_run: m.FlowRun) -> set[uuid.UUID | None]:
-    """The agent runs whose results the flow run holds, its items' included."""
+    """The agent runs whose results the flow run holds, every try of its items
+    included."""
+    items = runs_of_rows(
+        m.AgentBatchRow.batch_id.in_(
+            select(m.AgentBatch.id).where(m.AgentBatch.flow_run_id == flow_run.id)
+        )
+    )
     return set(
         await db.scalars(
             select(m.AgentRun.id).where(
@@ -413,16 +420,7 @@ async def flow_agent_runs(db: AsyncSession, flow_run: m.FlowRun) -> set[uuid.UUI
                 m.AgentRun.id.in_(named_runs(flow_run.context or {})),
             )
         )
-    ) | set(
-        await db.scalars(
-            select(m.AgentBatchRow.agent_run_id)
-            .join(m.AgentBatch, m.AgentBatch.id == m.AgentBatchRow.batch_id)
-            .where(
-                m.AgentBatch.flow_run_id == flow_run.id,
-                m.AgentBatchRow.agent_run_id.is_not(None),
-            )
-        )
-    )
+    ) | set(await db.scalars(select(items.c.run_id)))
 
 
 def named_runs(value: Any) -> set[uuid.UUID]:

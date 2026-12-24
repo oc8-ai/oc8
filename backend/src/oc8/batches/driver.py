@@ -34,6 +34,7 @@ from oc8.agent.rehearsal import REHEARSAL_SOURCE
 from oc8.agent.run_limits import run_tokens
 from oc8.agents.pause import is_paused
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY, batch_context, batch_of
+from oc8.batches.runs import key_of_start
 from oc8.batches.template import unknown_placeholders
 from oc8.data_rights.asker import UNIDENTIFIED, asker_stamp, flow_person_keys
 from oc8.notifications.service import notify
@@ -163,32 +164,7 @@ def _run_key(batch: m.AgentBatch, row: m.AgentBatchRow) -> str:
     recorders racing) reuses the first run. Counted by `runs_started`, not
     `attempts`: a run the budget stopped gives its attempt back, and its
     successor must not be taken for it."""
-    return _key_of_start(row, row.runs_started)
-
-
-def _key_of_start(row: m.AgentBatchRow, start: int) -> str:
-    return f"batch:{row.batch_id}:{row.id}:{start}"
-
-
-async def earlier_runs(
-    db: AsyncSession, rows: Collection[m.AgentBatchRow]
-) -> dict[uuid.UUID, uuid.UUID]:
-    """By run, the row it was an earlier start of: those of the `rows` that are
-    tried again and still show why the last try failed."""
-    keys = {
-        _key_of_start(row, start): row.id
-        for row in rows
-        if row.error and row.status in ("queued", "running", "waiting")
-        for start in range(1, row.runs_started + 1)
-    }
-    if not keys:
-        return {}
-    found = await db.execute(
-        select(m.AgentRun.id, m.AgentRun.idempotency_key).where(
-            m.AgentRun.idempotency_key.in_(keys)
-        )
-    )
-    return {run_id: keys[key] for run_id, key in found}
+    return key_of_start(row.batch_id, row.id, row.runs_started)
 
 
 async def _counts(db: AsyncSession, batch_id: uuid.UUID, *, rehearsal: bool) -> dict[str, int]:

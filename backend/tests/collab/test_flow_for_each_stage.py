@@ -311,7 +311,38 @@ async def test_an_item_tried_again_keeps_its_last_error_from_who_may_not_see_it(
         rows = await _rows(app_session, agent.tenant_id, batch.id, rehearsal=False)
         assert (rows[0].status, rows[0].error) == ("running", "owes 4711")
         assert rows[0].agent_run_id not in (None, first.id)
-        assert await _withheld_rows(db, batch, rows, member_id=member.id) == {rows[0].id}
+        # The second item has no run yet: what its flow holds decides.
+        hidden = await _withheld_rows(db, batch, rows, member_id=member.id)
+        assert hidden == {rows[0].id, rows[1].id}
+
+
+async def test_a_stage_after_a_failed_one_inherits_what_the_items_earlier_tries_read(
+    app_session: AppSessionFactory,
+) -> None:
+    """It is told the table, whose error is the first try's."""
+    agent, member, run = await _start(
+        app_session,
+        _check(retries=1),
+        lambda agent_id: _agent_stage("handle", agent_id, after="check.failed"),
+        leads=["a"],
+    )
+    batch = await _batch_of(app_session, run, "check")
+    (first,) = await _runs(app_session, agent.tenant_id)
+    read = {"data_areas": ["odoo_mcp/primary:accounting"], "data_areas_unasked": True}
+    await _end_and_settle(
+        app_session, first, state=RunState.FAILED, extra={"error": "owes 4711", **read}
+    )
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get_one(m.AgentBatch, batch.id)
+        await driver.cancel(db, live, member_id=member.id, principal=None)
+    await _idle()
+    run = await _reload(app_session, run)
+    check = stage_state(run, "check")
+    assert check["status"] == "failed"
+    assert check["result"]["rows"][0]["error"] == "owes 4711"
+    handle = await _stage_run(app_session, run, "handle")
+    assert handle.context.get("data_areas") == read["data_areas"]
+    assert handle.context["data_areas_unasked"] is True
 
 
 async def test_manual_batch_rows_never_retry_by_themselves(app_session: AppSessionFactory) -> None:

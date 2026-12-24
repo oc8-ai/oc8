@@ -15,6 +15,7 @@ from tests.data_rights.interrogation.deciding import (
     flow_card,
     flow_that_fails,
     sent_back,
+    stopped_in_a_retry,
     told_managers,
 )
 from tests.data_rights.interrogation.entering import READ, _hands_on
@@ -208,6 +209,13 @@ async def why_a_flow_failed_released(o: Org) -> None:
     assert told["kind"] == "flow.finished" and "owes 4711" in told["body"]["de"], told
 
 
+async def why_an_item_failed_before_its_flow_was_stopped(o: Org) -> None:
+    """Whoever may see what the first try read still reads why it failed."""
+    await _released(o)
+    for place, path in (await stopped_in_a_retry(o)).items():
+        assert "owes 4711" in (await o.get("adam", path)).text, place
+
+
 #: With the login every record must have come through; None: a page only.
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
@@ -230,4 +238,5 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     **{_told_on_a_messenger(messenger): ORG for messenger in MESSENGERS},
     why_a_flow_failed_released: ORG,
     why_a_flow_failed_before_its_start_was_noted: ORG,
+    why_an_item_failed_before_its_flow_was_stopped: ORG,
 }

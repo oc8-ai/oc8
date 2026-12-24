@@ -12,10 +12,11 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import event, func, select, text, update
 
 from oc8 import models as m
 from oc8.agents.versioning import publish_version
+from oc8.api.v1.agent_batches import _withheld_rows
 from oc8.batches import driver
 from oc8.batches.context import RESULT_KEY
 from oc8.batches.driver import (
@@ -518,6 +519,94 @@ async def test_retry_failed_respects_three_attempts(app_session: AppSessionFacto
     assert len(runs) == 3
     assert runs[-1].idempotency_key == f"batch:{batch_id}:{rows[1].id}:2"
     assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "running"
+
+
+async def test_a_row_stays_withheld_for_what_any_try_of_it_read(
+    app_session: AppSessionFactory,
+) -> None:
+    """Tried again by hand, stopped, and given back by the budget: the row
+    counts every run it had, whatever became of it, and no other row's."""
+    agent, member_id, batch_id = await _setup(app_session, 2)
+    tenant = agent.tenant_id
+    await _start(app_session, agent, batch_id)
+    (first,) = await _runs(app_session, tenant)
+    read = {"data_areas": ["odoo_mcp/primary:accounting"], "data_areas_unasked": True}
+    await _end(app_session, first, state=RunState.FAILED, extra={"error": "owes 4711", **read})
+
+    async def withheld() -> list[bool]:
+        async with app_session(tenant) as db:
+            batch = await db.get_one(m.AgentBatch, batch_id)
+            rows = await _rows(app_session, tenant, batch_id, rehearsal=False)
+            hidden = await _withheld_rows(db, batch, rows, member_id=member_id)
+            return [row.id in hidden for row in rows]
+
+    assert await withheld() == [True, False]
+    async with app_session(tenant) as db:
+        assert await retry_failed(db, await db.get_one(m.AgentBatch, batch_id)) == 1
+    assert await withheld() == [True, False]
+    other = (await _runs(app_session, tenant))[1]
+    await _end(app_session, other, result={"Score": 1})
+    rows = await _rows(app_session, tenant, batch_id, rehearsal=False)
+    assert rows[0].status == "running" and rows[0].agent_run_id not in (None, first.id)
+    async with app_session(tenant) as db:
+        batch = await db.get_one(m.AgentBatch, batch_id)
+        await driver.cancel(db, batch, member_id=member_id, principal=None)
+    rows = await _rows(app_session, tenant, batch_id, rehearsal=False)
+    assert [row.status for row in rows] == ["skipped", "done"]
+    assert await withheld() == [True, False]
+
+
+async def test_a_trial_rows_run_is_found_however_the_row_ended(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, member_id, batch_id = await _setup(app_session, 1)
+    tenant = agent.tenant_id
+    async with app_session(tenant) as db:
+        batch = await db.get_one(m.AgentBatch, batch_id)
+        await rehearse(db, batch=batch, agent=await db.get_one(m.Agent, agent.id))
+    (trial,) = await _runs(app_session, tenant, "rehearsal")
+    read = {"data_areas": ["odoo_mcp/primary:accounting"], "data_areas_unasked": True}
+    await _end(app_session, trial, state=RunState.FAILED, extra={"error": "owes", **read})
+    async with app_session(tenant) as db:
+        # As a run enqueued a moment ago, not noted on its row yet.
+        await db.execute(update(m.AgentBatchRow).values(agent_run_id=None))
+    async with app_session(tenant) as db:
+        batch = await db.get_one(m.AgentBatch, batch_id)
+        rows = await _rows(app_session, tenant, batch_id, rehearsal=True)
+        assert await _withheld_rows(db, batch, rows, member_id=member_id) == {rows[0].id}
+
+
+async def test_a_long_batch_asks_no_more_than_a_short_one(app_session: AppSessionFactory) -> None:
+    async def asked(count: int) -> int:
+        agent, member_id, batch_id = await _setup(app_session, count)
+        read = {"data_areas": ["odoo_mcp/primary:accounting"], "data_areas_unasked": True}
+        async with app_session(agent.tenant_id) as db:
+            for row in await db.scalars(select(m.AgentBatchRow)):
+                row.status, row.error, row.runs_started = "skipped", "owes", 3
+                db.add(
+                    m.AgentRun(
+                        tenant_id=agent.tenant_id,
+                        agent_id=agent.id,
+                        state="failed",
+                        source="batch",
+                        idempotency_key=f"batch:{batch_id}:{row.id}:2",
+                        context=dict(read),
+                    )
+                )
+        rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+        statements: list[str] = []
+        async with app_session(agent.tenant_id) as db:
+            batch = await db.get_one(m.AgentBatch, batch_id)
+            connection = (await db.connection()).sync_connection
+            assert connection is not None
+            event.listen(
+                connection, "before_cursor_execute", lambda *a: statements.append(str(a[2]))
+            )
+            hidden = await _withheld_rows(db, batch, rows, member_id=member_id)
+        assert hidden == {row.id for row in rows}
+        return len(statements)
+
+    assert await asked(1000) == await asked(1)
 
 
 async def test_rehearsal_then_ready_then_version_changed(app_session: AppSessionFactory) -> None:
