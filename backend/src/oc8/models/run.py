@@ -181,6 +181,10 @@ class ToolInvocation(Base, PkMixin, TenantMixin, TimestampMixin):
     #: The login the call ran on (`data_rights.decide.login_key`): only for it
     #: is the result given back. None: not known, or not a call.
     account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    #: The connection the call ran on. None: from before it was kept, or not a
+    #: call on one. No foreign key: one that is gone still says that the call
+    #: ran (`agent.tool_idempotency`).
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(

@@ -51,7 +51,7 @@ async def test_a_tool_that_reaches_nobody_has_no_target_and_no_refusal(
         tc = ToolCall(id="1", name="search_records", arguments={"q": "x"})
         check = await check_outward(
             db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
     assert check.target is None and check.refusal is None
 
@@ -65,15 +65,16 @@ async def test_the_second_message_to_one_recipient_is_refused(
         tc = ToolCall(id="1", name="send_reply", arguments={"ticket_id": 7, "body": "hi"})
         first = await check_outward(
             db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
         assert first.target is not None and first.refusal is None
         await remember_outward(
-            db, tenant_id=tenant, task_id=task_id, target=first.target, output="sent"
+            db, tenant_id=tenant, task_id=task_id, target=first.target, output="sent",
+            connection_id=None,
         )
         second = await check_outward(
             db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
     assert second.refusal == refusal_for(first.target or "")
 
@@ -85,14 +86,15 @@ async def test_a_failed_send_is_not_remembered(app_session: AppSessionFactory) -
         tc = ToolCall(id="1", name="send_reply", arguments={"ticket_id": 7})
         first = await check_outward(
             db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
         await remember_outward(
-            db, tenant_id=tenant, task_id=task_id, target=first.target, output="ERROR: boom"
+            db, tenant_id=tenant, task_id=task_id, target=first.target, output="ERROR: boom",
+            connection_id=None,
         )
         again = await check_outward(
             db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
     assert again.refusal is None
 
@@ -105,10 +107,13 @@ async def test_without_a_task_nothing_is_checked_or_remembered(
         tc = ToolCall(id="1", name="send_reply", arguments={"ticket_id": 7})
         check = await check_outward(
             db, tenant_id=tenant, task_id=None, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
         assert check.target is not None and check.refusal is None
-        await remember_outward(db, tenant_id=tenant, task_id=None, target=check.target, output="ok")
+        await remember_outward(
+            db, tenant_id=tenant, task_id=None, target=check.target, output="ok",
+            connection_id=None,
+        )
 
 
 async def test_outward_skip_spec_lets_an_internal_note_through(
@@ -156,6 +161,6 @@ async def test_outward_skip_spec_lets_an_internal_note_through(
             focus_spec=focus,
             outward_tools=["post_message"],
             skip_spec=skip,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
     assert check.target is None and check.refusal is None

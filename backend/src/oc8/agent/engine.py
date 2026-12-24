@@ -984,6 +984,10 @@ async def run_agent(
             """The run's connection under that key."""
             return next((c for c in extra_conns if c.name == key), None)
 
+        def _conn_id(key: str | None) -> uuid.UUID | None:
+            conn = _conn_named(key)
+            return conn.id if conn is not None else None
+
         def _call_target(
             server: Toolset | None, owner: m.McpConnection | None, tool: str, *, core: bool
         ) -> CallTarget:
@@ -2541,6 +2545,7 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 task_id=task.id,
                                 tc=held_tc,
+                                connection_id=_conn_id(held_route[0]),
                                 # Without a login nothing was judged: no
                                 # earlier answer either.
                                 writes=held_writes and held_check.may_answer,
@@ -2637,6 +2642,7 @@ async def run_agent(
                                     tenant_id=tenant_id,
                                     task_id=task.id,
                                     tc=held_tc,
+                                    connection_id=_conn_id(held_route[0]),
                                     writes=held_writes,
                                     output=finished,
                                     idempotent=held_idempotent,
@@ -4991,6 +4997,7 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 task_id=task.id,
                                 tc=auth_tc,
+                                connection_id=_conn_id(call_key),
                                 focus_spec=call_focus,
                                 outward_tools=call_outward,
                                 skip_spec=(
@@ -5038,6 +5045,7 @@ async def run_agent(
                                             tenant_id=tenant_id,
                                             task_id=task.id,
                                             tc=tc,
+                                            connection_id=_conn_id(call_key),
                                             writes=writes and may_answer,
                                             reader=reader,
                                             idempotent=idempotent,
@@ -5205,6 +5213,7 @@ async def run_agent(
                                     tenant_id=tenant_id,
                                     task_id=task.id,
                                     target=outward.target,
+                                    connection_id=_conn_id(call_key),
                                     output=output,
                                     account=_ran_on(call_key),
                                 )
@@ -5213,6 +5222,7 @@ async def run_agent(
                                     tenant_id=tenant_id,
                                     task_id=task.id,
                                     tc=tc,
+                                    connection_id=_conn_id(call_key),
                                     writes=writes,
                                     output=output,
                                     idempotent=idempotent,

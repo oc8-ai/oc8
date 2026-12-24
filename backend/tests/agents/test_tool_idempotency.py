@@ -16,9 +16,12 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from oc8 import models as m
 from oc8.agent.tool_idempotency import (
+    SYSTEM_UNKNOWN,
     args_fingerprint,
     record_invocation,
     replayed_result,
@@ -152,3 +155,97 @@ async def test_recording_the_same_call_twice_does_not_explode(
     assert got is not None
     # The FIRST result is what actually happened; the loser must not overwrite it.
     assert "first" in got
+
+
+class _Systems:
+    """One call of one task, on two connections of the agent."""
+
+    def __init__(self, db: Any, tenant: uuid.UUID, task: m.Task) -> None:
+        self.db = db
+        self.call: dict[str, Any] = {
+            "tenant_id": tenant,
+            "task_id": task.id,
+            "tool": "create_record",
+            "arguments": {"a": 1},
+        }
+
+    async def connection(self) -> uuid.UUID:
+        row = m.McpConnection(tenant_id=self.call["tenant_id"], name="odoo", server_url="")
+        self.db.add(row)
+        await self.db.flush()
+        return row.id
+
+    async def ran(self, on: uuid.UUID | None, result: str) -> None:
+        await record_invocation(self.db, **self.call, result=result, connection_id=on)
+
+    async def told(self, on: uuid.UUID | None) -> str | None:
+        return await replayed_result(self.db, **self.call, reader=ANYONE, connection_id=on)
+
+
+async def _systems(db: Any) -> _Systems:
+    tenant = uuid.UUID(str(await db.scalar(select(func.current_setting("app.tenant_id")))))
+    return _Systems(db, tenant, await _task(db, tenant))
+
+
+async def test_each_connection_has_its_own_result(app_session: AppSessionFactory) -> None:
+    async with app_session(uuid.uuid4()) as db:
+        call = await _systems(db)
+        # Two of one name: the id tells them apart.
+        a, b = await call.connection(), await call.connection()
+        await call.ran(a, "on a")
+        assert await call.told(b) is None
+        await call.ran(b, "on b")
+        await call.ran(b, "on b again")
+        await call.ran(a, "on a again")
+        for on, result in ((a, "on a"), (b, "on b")):
+            told = await call.told(on)
+            assert told is not None and told.startswith(f"{result}\n") and "NO second" in told
+            assert SYSTEM_UNKNOWN not in told
+        # Nobody knows which one is asked for: it ran somewhere.
+        assert await call.told(None) is not None
+
+
+async def test_a_result_of_no_known_connection_stands_for_every_one(
+    app_session: AppSessionFactory,
+) -> None:
+    """From before the connection was kept: rather refused than done twice."""
+    async with app_session(uuid.uuid4()) as db:
+        call = await _systems(db)
+        await call.ran(None, "somewhere")
+        for on in (await call.connection(), await call.connection()):
+            told = await call.told(on)
+            assert told is not None and "somewhere" in told and SYSTEM_UNKNOWN in told
+
+
+async def test_a_connection_made_anew_does_not_write_again(app_session: AppSessionFactory) -> None:
+    async with app_session(uuid.uuid4()) as db:
+        call = await _systems(db)
+        old = await call.connection()
+        await call.ran(old, "done")
+        await db.delete(await db.get_one(m.McpConnection, old))
+        await db.flush()
+        told = await call.told(await call.connection())
+        assert told is not None and SYSTEM_UNKNOWN in told
+
+
+async def test_the_version_before_still_records_beside_this_one(
+    app_session: AppSessionFactory,
+) -> None:
+    """A process still running during an update writes with the four columns it
+    knows, and must find that a call ran wherever it did."""
+    async with app_session(uuid.uuid4()) as db:
+        call = await _systems(db)
+        a, b = await call.connection(), await call.connection()
+        await call.ran(a, "on a")
+        await call.ran(b, "on b")
+        row = m.ToolInvocation
+        key = {k: v for k, v in call.call.items() if k != "arguments"}
+        args_hash = args_fingerprint(call.call["arguments"])
+        statement = insert(row).values(id=uuid.uuid4(), **key, args_hash=args_hash, result="old")
+        await db.execute(
+            statement.on_conflict_do_nothing(
+                index_elements=["tenant_id", "task_id", "tool", "args_hash"]
+            )
+        )
+        found = list(await db.scalars(select(row.result).where(row.args_hash == args_hash)))
+        assert found == ["on a"]

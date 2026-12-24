@@ -554,3 +554,71 @@ def test_resume_instruction_names_the_edited_call_not_the_held_one() -> None:
         "APPROVED — carry out exactly this action now: "
         'mail_reply with {"to": ["a@b.de"], "body": "Servus"}'
     ) in text
+
+
+async def _card(
+    db: Any, tenant: uuid.UUID, task_id: uuid.UUID, arguments: dict[str, Any], on: uuid.UUID
+) -> m.ApprovalRequest:
+    """`send_note`, held on the connection `on`."""
+    card = m.ApprovalRequest(
+        tenant_id=tenant,
+        agent_id=uuid.uuid4(),
+        task_id=task_id,
+        action_type="tool_send",
+        status="approved",
+        payload={"tool": "send_note", "arguments": arguments, "connection_id": str(on)},
+    )
+    db.add(card)
+    await db.flush()
+    return card
+
+
+@pytest.mark.parametrize("on", [0, 1])
+@pytest.mark.parametrize("decision", ["approve", "reject", "edit"])
+async def test_the_resumed_leg_is_told_which_of_two_systems(
+    app_session: AppSessionFactory, decision: str, on: int
+) -> None:
+    """The bare tool name would send the call to whichever system the model
+    picks (it only knows `north__send_note` and `south__send_note`)."""
+    tenant = uuid.uuid4()
+    run_id, task_id = await _suspended_run(app_session, tenant)
+    names = ["north", "south"]
+    routes = {f"{name}__send_note": [name, "send_note"] for name in names}
+    async with app_session(tenant) as db:
+        rows = [
+            m.McpConnection(tenant_id=tenant, name=name, server_url="", connected=True)
+            for name in names
+        ]
+        db.add_all(rows)
+        await db.flush()
+        run = await db.get_one(m.AgentRun, run_id)
+        await merge_context(db, run, {"tool_routes": {**routes, "only_south": ["south", "only"]}})
+        approval = await _card(db, tenant, task_id, {"body": "Hi"}, rows[on].id)
+        await resolve_tool_approval(
+            db,
+            approval=approval,
+            decision="reject" if decision == "reject" else "approve",
+            edited_arguments={"body": "Hello"} if decision == "edit" else None,
+        )
+        entries = run.context["resolved_tool_approvals"]
+        told = resume_instruction(entries)
+        assert told.count(f'send_note on the system "{names[on]}" with') == len(entries)
+        assert f'"{names[1 - on]}"' not in told
+        if decision == "edit":
+            assert f'send_note on the system "{names[on]}" with' in rejection_text(entries[0])
+
+
+async def test_a_tool_only_one_system_offers_is_named_alone(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    run_id, task_id = await _suspended_run(app_session, tenant)
+    async with app_session(tenant) as db:
+        conn = m.McpConnection(tenant_id=tenant, name="north", server_url="", connected=True)
+        db.add(conn)
+        await db.flush()
+        run = await db.get_one(m.AgentRun, run_id)
+        routes = {"send_note": ["north", "send_note"], "read_note": ["south", "read_note"]}
+        await merge_context(db, run, {"tool_routes": routes})
+        approval = await _card(db, tenant, task_id, {}, conn.id)
+        await resolve_tool_approval(db, approval=approval, decision="approve")
+        told = resume_instruction(run.context["resolved_tool_approvals"])
+    assert "send_note with {}" in told

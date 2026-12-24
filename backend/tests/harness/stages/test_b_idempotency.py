@@ -36,15 +36,33 @@ async def test_a_recorded_write_is_replayed(app_session: AppSessionFactory) -> N
         task_id = await _task(db, tenant)
         assert (
             await replay_for(
-                db, tenant_id=tenant, task_id=task_id, tc=tc, writes=True, reader=ANYONE
+                db,
+                tenant_id=tenant,
+                task_id=task_id,
+                tc=tc,
+                writes=True,
+                reader=ANYONE,
+                connection_id=None,
             )
             is None
         )
         await record_for(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, writes=True, output="created id=1"
+            db,
+            tenant_id=tenant,
+            task_id=task_id,
+            tc=tc,
+            writes=True,
+            output="created id=1",
+            connection_id=None,
         )
         replay = await replay_for(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, writes=True, reader=ANYONE
+            db,
+            tenant_id=tenant,
+            task_id=task_id,
+            tc=tc,
+            writes=True,
+            reader=ANYONE,
+            connection_id=None,
         )
     assert replay is not None
     assert "created id=1" in replay
@@ -56,10 +74,24 @@ async def test_reads_are_never_replayed(app_session: AppSessionFactory) -> None:
     tc = ToolCall(id="1", name="search_records", arguments={"model": "x"})
     async with app_session(tenant) as db:
         task_id = await _task(db, tenant)
-        await record_for(db, tenant_id=tenant, task_id=task_id, tc=tc, writes=False, output="r")
+        await record_for(
+            db,
+            tenant_id=tenant,
+            task_id=task_id,
+            tc=tc,
+            writes=False,
+            output="r",
+            connection_id=None,
+        )
         assert (
             await replay_for(
-                db, tenant_id=tenant, task_id=task_id, tc=tc, writes=False, reader=ANYONE
+                db,
+                tenant_id=tenant,
+                task_id=task_id,
+                tc=tc,
+                writes=False,
+                reader=ANYONE,
+                connection_id=None,
             )
             is None
         )
@@ -71,11 +103,23 @@ async def test_a_failure_is_not_recorded(app_session: AppSessionFactory) -> None
     async with app_session(tenant) as db:
         task_id = await _task(db, tenant)
         await record_for(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, writes=True, output="ERROR: boom"
+            db,
+            tenant_id=tenant,
+            task_id=task_id,
+            tc=tc,
+            writes=True,
+            output="ERROR: boom",
+            connection_id=None,
         )
         assert (
             await replay_for(
-                db, tenant_id=tenant, task_id=task_id, tc=tc, writes=True, reader=ANYONE
+                db,
+                tenant_id=tenant,
+                task_id=task_id,
+                tc=tc,
+                writes=True,
+                reader=ANYONE,
+                connection_id=None,
             )
             is None
         )
@@ -85,9 +129,19 @@ async def test_without_a_task_nothing_happens(app_session: AppSessionFactory) ->
     tenant = uuid.uuid4()
     tc = ToolCall(id="1", name="create_record", arguments={"model": "x"})
     async with app_session(tenant) as db:
-        await record_for(db, tenant_id=tenant, task_id=None, tc=tc, writes=True, output="ok")
+        await record_for(
+            db, tenant_id=tenant, task_id=None, tc=tc, writes=True, output="ok", connection_id=None
+        )
         assert (
-            await replay_for(db, tenant_id=tenant, task_id=None, tc=tc, writes=True, reader=ANYONE)
+            await replay_for(
+                db,
+                tenant_id=tenant,
+                task_id=None,
+                tc=tc,
+                writes=True,
+                reader=ANYONE,
+                connection_id=None,
+            )
             is None
         )
 
@@ -107,6 +161,7 @@ async def test_idempotent_writes_are_not_recorded_or_replayed(
             writes=True,
             output="ok",
             idempotent=True,
+            connection_id=None,
         )
         assert (
             await replay_for(
@@ -117,6 +172,7 @@ async def test_idempotent_writes_are_not_recorded_or_replayed(
                 writes=True,
                 idempotent=True,
                 reader=ANYONE,
+                connection_id=None,
             )
             is None
         )

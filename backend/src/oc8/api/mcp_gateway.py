@@ -1888,6 +1888,7 @@ async def _call_tool(
             tool=tc.name,
             arguments=tc.arguments,
             reader=reader,
+            connection_id=conn.id,
         )
         if replay is not None:
             # Enriched like the first result, so a resumed harness sees the
@@ -1931,7 +1932,12 @@ async def _call_tool(
     # guard stops unattended repeats, never a human's "yes" (E2E N1).
     if target is not None and may_answer and not approved_call:
         sent_before = await delivery_refusal(
-            db, tenant_id=run.tenant_id, task_id=run.task_id, target=target, reader=reader
+            db,
+            tenant_id=run.tenant_id,
+            task_id=run.task_id,
+            target=target,
+            reader=reader,
+            connection_id=conn.id,
         )
         if sent_before is not None:
             await _created_nothing()
@@ -2106,6 +2112,7 @@ async def _call_tool(
             task_id=run.task_id,
             target=target,
             account=login_key(conn, launch.identity.login),
+            connection_id=conn.id,
         )
     if writes and run.task_id is not None:
         # Only a SUCCESSFUL side effect is worth replaying; recording a failure
@@ -2118,6 +2125,7 @@ async def _call_tool(
             arguments=tc.arguments,
             result=output,
             account=login_key(conn, launch.identity.login),
+            connection_id=conn.id,
         )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.

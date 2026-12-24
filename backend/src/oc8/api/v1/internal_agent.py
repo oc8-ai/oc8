@@ -1888,6 +1888,7 @@ async def _finish_elicitation(
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             tc=held_tc,
+            connection_id=conn.id,
             # Without a login nothing was judged: no earlier answer either.
             writes=held_writes and held_check.may_answer,
             reader=(
@@ -1972,6 +1973,7 @@ async def _finish_elicitation(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=held_tc,
+                    connection_id=conn.id,
                     writes=held_writes,
                     output=output,
                     idempotent=held_idempotent,
@@ -5457,6 +5459,7 @@ async def _dispatch_one_tool(
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             tc=tc,
+            connection_id=conn.id,
             focus_spec=focus_spec,
             outward_tools=outward_tools,
             skip_spec=cfg.get("outward_skip_spec") if isinstance(cfg, dict) else None,
@@ -5495,6 +5498,7 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=tc,
+                    connection_id=conn.id,
                     writes=writes and may_answer,
                     reader=reader,
                     idempotent=idempotent,
@@ -5663,6 +5667,7 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     target=outward.target,
+                    connection_id=conn.id,
                     output=output,
                     account=ran_on,
                 )
@@ -5671,6 +5676,7 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=tc,
+                    connection_id=conn.id,
                     writes=writes,
                     output=output,
                     idempotent=idempotent,

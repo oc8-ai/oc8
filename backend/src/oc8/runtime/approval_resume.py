@@ -21,6 +21,7 @@ from oc8.data_rights.asker import end_persons_part, record_text_author
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.identity import OrgMember
+from oc8.models.knowledge import McpConnection
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
 from oc8.runtime.fencing import one_line
@@ -147,6 +148,32 @@ def call_target(
         str(connection_id) if connection_id is not None else UNRESOLVED,
         alone=alone and tool not in core_names,
     )
+
+
+async def _system_told(
+    db: AsyncSession, run: AgentRun, approval: ApprovalRequest, tool: str
+) -> dict[str, str]:
+    """The name of the system the call was held for, when the run was offered
+    the tool on more than one: its bare name would then point at either. A
+    runtime that keeps no routes names the call as the model knows it."""
+    routes = (run.context or {}).get("tool_routes")
+    offered = [
+        pair
+        for pair in (routes.values() if isinstance(routes, Mapping) else ())
+        if isinstance(pair, list) and len(pair) == 2 and pair[1] == tool
+    ]
+    held_on = uuid_or_none(approval.payload.get("connection_id"))
+    if len(offered) < 2 or held_on is None:
+        return {}
+    conn = await db.get(McpConnection, held_on)
+    return {"system": conn.name} if conn is not None else {}
+
+
+def _called(entry: Mapping[str, Any]) -> str:
+    """The tool of a decided call as the model is told it."""
+    system = one_line(str(entry.get("system") or ""), 120)
+    tool = str(entry.get("tool"))
+    return f"{tool} on the system {json.dumps(system, ensure_ascii=False)}" if system else tool
 
 
 async def _decider_name(db: AsyncSession, approval: ApprovalRequest) -> str:
@@ -303,7 +330,7 @@ async def resolve_tool_approval(
         {"connection_id": approval.payload["connection_id"]}
         if "connection_id" in approval.payload
         else {}
-    )
+    ) | await _system_told(db, run, approval, tool)
     decider = await _decider_name(db, approval)
     if decision == "approve" and edited_arguments is not None:
         await append_resolved_approval(
@@ -395,7 +422,7 @@ def rejection_text(entry: Mapping[str, Any]) -> str:
         return (
             f"{name} edited this before approving it -- do NOT run this version. "
             "Run exactly this call instead, it is approved: "
-            f"{entry.get('tool')} with {json.dumps(edited, ensure_ascii=False)}"
+            f"{_called(entry)} with {json.dumps(edited, ensure_ascii=False)}"
         )
     reason = one_line(str(entry.get("reason") or ""), REASON_LIMIT)
     if not reason:
@@ -420,19 +447,19 @@ def resume_instruction(entries: list[dict[str, Any]]) -> str:
     for e in approved:
         lines.append(
             "APPROVED — carry out exactly this action now: "
-            f"{e['tool']} with {json.dumps(e['arguments'], ensure_ascii=False)}"
+            f"{_called(e)} with {json.dumps(e['arguments'], ensure_ascii=False)}"
         )
     for e in rejected:
         if isinstance(e.get("edited_to"), dict):
             lines.append(
                 "REPLACED — the person edited this action before approving it; do NOT "
-                f"carry out this version: {e['tool']} with "
+                f"carry out this version: {_called(e)} with "
                 f"{json.dumps(e['arguments'], ensure_ascii=False)}"
             )
             continue
         line = (
             "REJECTED — do NOT carry out this action: "
-            f"{e['tool']} with {json.dumps(e['arguments'], ensure_ascii=False)}"
+            f"{_called(e)} with {json.dumps(e['arguments'], ensure_ascii=False)}"
         )
         why = rejection_text(e)
         lines.append(line if why == REJECTED else f"{line} — {why}")

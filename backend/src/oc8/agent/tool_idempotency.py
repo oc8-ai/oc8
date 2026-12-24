@@ -22,6 +22,12 @@ Two deliberate limits:
 - **A result belongs to the login it was made with.** A call on another login,
   automatic work included, is told only that it was already done
   (`ALREADY_DONE`): what that login saw is not theirs to read.
+- **A result belongs to the connection it was made on**, by its id: the same
+  call on another system is another call. A row that names none (from before it
+  was kept) or one that is gone (perhaps connected anew since) stands for every
+  connection of its task: a refused write can be asked for again, a second one
+  cannot be taken back. The agent is told that the system is not known
+  (`SYSTEM_UNKNOWN`).
 
 The trade-off this accepts: two *intentionally* identical writes inside one task
 collapse into one. That is rare and usually a bug, and the announcement makes it
@@ -37,7 +43,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,6 +61,12 @@ REPLAY_NOTE = (
 ALREADY_DONE = (
     "[already carried out in this task: an identical call ran before and NO second "
     "action was taken. It ran on another login, so its result is not shown]"
+)
+
+#: Added when nobody can tell which system the earlier call ran on.
+SYSTEM_UNKNOWN = (
+    "[which system that call ran on is not known. If this one was meant for another "
+    "system, it has NOT been carried out there: say so instead of reporting it as done]"
 )
 
 #: Connections already complained about, so the warning below is one line per
@@ -105,6 +117,12 @@ def args_fingerprint(arguments: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _own_fingerprint(arguments: Mapping[str, Any], connection_id: uuid.UUID) -> str:
+    """What a call is kept under when the same one on another connection holds
+    `args_fingerprint` already."""
+    return f"{args_fingerprint(arguments)}:{connection_id}"
+
+
 async def replayed_result(
     db: AsyncSession,
     *,
@@ -113,17 +131,22 @@ async def replayed_result(
     tool: str,
     arguments: Mapping[str, Any],
     reader: Reader,
+    connection_id: uuid.UUID | None = None,
 ) -> str | None:
-    """The earlier result for this exact call, or None if it has not run yet;
-    `ALREADY_DONE` when `reader` may not see it."""
+    """The earlier result for this exact call on this connection, or None if it
+    has not run yet; `ALREADY_DONE` when `reader` may not see it."""
     row = await earlier_invocation(
-        db, tenant_id=tenant_id, task_id=task_id, tool=tool, arguments=arguments
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        arguments=arguments,
+        connection_id=connection_id,
     )
     if row is None:
         return None
-    if not reader.may_read(row.account_id):
-        return ALREADY_DONE
-    return f"{row.result}\n\n{REPLAY_NOTE}"
+    told = f"{row.result}\n\n{REPLAY_NOTE}" if reader.may_read(row.account_id) else ALREADY_DONE
+    return told if row.connection_id == connection_id else f"{told}\n{SYSTEM_UNKNOWN}"
 
 
 async def earlier_invocation(
@@ -133,19 +156,31 @@ async def earlier_invocation(
     task_id: uuid.UUID,
     tool: str,
     arguments: Mapping[str, Any],
+    connection_id: uuid.UUID | None = None,
 ) -> m.ToolInvocation | None:
-    """What is stored for this exact call, whoever asks."""
-    row: m.ToolInvocation | None = (
-        await db.execute(
-            select(m.ToolInvocation).where(
-                m.ToolInvocation.tenant_id == tenant_id,
-                m.ToolInvocation.task_id == task_id,
-                m.ToolInvocation.tool == tool,
-                m.ToolInvocation.args_hash == args_fingerprint(arguments),
+    """What is stored for this exact call on this connection, whoever asks; a
+    row whose connection is not known or gone counts for each. Without a
+    connection: what is stored for the call on any."""
+    row = m.ToolInvocation
+    keys = [args_fingerprint(arguments)]
+    where = [row.tenant_id == tenant_id, row.task_id == task_id, row.tool == tool]
+    if connection_id is not None:
+        keys.append(_own_fingerprint(arguments, connection_id))
+        where.append(
+            or_(
+                row.connection_id == connection_id,
+                row.connection_id.is_(None),
+                ~exists().where(m.McpConnection.id == row.connection_id),
             )
         )
-    ).scalar_one_or_none()
-    return row
+    found: m.ToolInvocation | None = await db.scalar(
+        select(row)
+        .where(*where, row.args_hash.in_(keys))
+        # Its own before one that only may be.
+        .order_by(row.connection_id.is_not_distinct_from(connection_id).desc())
+        .limit(1)
+    )
+    return found
 
 
 async def record_invocation(
@@ -157,10 +192,18 @@ async def record_invocation(
     arguments: Mapping[str, Any],
     result: str,
     account: uuid.UUID | None = None,
+    connection_id: uuid.UUID | None = None,
 ) -> None:
     """Remember that this call ran, so a repeat can be answered from it.
     `account`: the login it ran on (`data_rights.decide.login_key`); without
-    one, only automatic work gets the result back.
+    one, only automatic work gets the result back. `connection_id`: the system
+    it ran on.
+
+    The first connection a call runs on takes its plain fingerprint, a further
+    one a fingerprint of its own. So the unique key keeps its four columns: a
+    process of the version before, still at work during an update or after going
+    back, names exactly those when it records a write, and still finds that the
+    call ran.
 
     A losing race is swallowed: two containers can attempt the same call after a
     restart, and the second writer must not fail the run with a unique violation.
@@ -171,19 +214,31 @@ async def record_invocation(
     # dies with PendingRollbackError -- turning a harmless race into a failed run,
     # the exact opposite of the point. Letting the database decide keeps
     # "first writer wins" without any exception crossing the session at all.
-    await db.execute(
-        pg_insert(m.ToolInvocation)
-        .values(
-            id=uuid.uuid4(),
-            tenant_id=tenant_id,
-            task_id=task_id,
-            tool=tool,
-            args_hash=args_fingerprint(arguments),
-            result=result,
-            account_id=account,
-        )
-        .on_conflict_do_nothing(index_elements=["tenant_id", "task_id", "tool", "args_hash"])
+    call = {"tenant_id": tenant_id, "task_id": task_id, "tool": tool}
+    kept = {**call, "result": result, "account_id": account, "connection_id": connection_id}
+    if await _insert(db, args_hash=args_fingerprint(arguments), **kept) or connection_id is None:
+        return
+    ran = await earlier_invocation(
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        arguments=arguments,
+        connection_id=connection_id,
     )
+    if ran is None or ran.connection_id != connection_id:
+        await _insert(db, args_hash=_own_fingerprint(arguments, connection_id), **kept)
+
+
+async def _insert(db: AsyncSession, **values: Any) -> bool:
+    """Whether THIS request wrote the row."""
+    won = await db.scalar(
+        pg_insert(m.ToolInvocation)
+        .values(id=uuid.uuid4(), **values)
+        .on_conflict_do_nothing(index_elements=["tenant_id", "task_id", "tool", "args_hash"])
+        .returning(m.ToolInvocation.id)
+    )
+    return won is not None
 
 
 async def claim_invocation(
@@ -199,19 +254,11 @@ async def claim_invocation(
     `INSERT ... ON CONFLICT DO NOTHING RETURNING`. A concurrent insert of the
     same key blocks on the unique index until the first transaction ends,
     then returns nothing -- so exactly one claimant wins."""
-    won = (
-        await db.execute(
-            pg_insert(m.ToolInvocation)
-            .values(
-                id=uuid.uuid4(),
-                tenant_id=tenant_id,
-                task_id=task_id,
-                tool=tool,
-                args_hash=args_fingerprint(arguments),
-                result=result,
-            )
-            .on_conflict_do_nothing(index_elements=["tenant_id", "task_id", "tool", "args_hash"])
-            .returning(m.ToolInvocation.id)
-        )
-    ).scalar_one_or_none()
-    return won is not None
+    return await _insert(
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        args_hash=args_fingerprint(arguments),
+        result=result,
+    )

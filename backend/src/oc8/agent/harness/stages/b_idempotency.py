@@ -27,6 +27,7 @@ async def replay_for(
     tc: ToolCall,
     writes: bool,
     reader: Reader,
+    connection_id: uuid.UUID | None,
     idempotent: bool = False,
 ) -> str | None:
     if not writes or idempotent or task_id is None:
@@ -38,6 +39,7 @@ async def replay_for(
         tool=tc.name,
         arguments=tc.arguments,
         reader=reader,
+        connection_id=connection_id,
     )
 
 
@@ -49,6 +51,7 @@ async def record_for(
     tc: ToolCall,
     writes: bool,
     output: str,
+    connection_id: uuid.UUID | None,
     idempotent: bool = False,
     account: uuid.UUID | None = None,
 ) -> None:
@@ -62,4 +65,5 @@ async def record_for(
         arguments=tc.arguments,
         result=output,
         account=account,
+        connection_id=connection_id,
     )

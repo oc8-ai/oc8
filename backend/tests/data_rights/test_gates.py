@@ -416,6 +416,56 @@ async def test_the_same_call_on_the_other_system_is_asked_of_its_own(gate: Gate)
     assert gate.bridge.systems == [off.name]
 
 
+async def _approved_on(gate: Gate, conn: m.McpConnection, tool: str, args: dict[str, Any]) -> str:
+    """Held on `conn`, approved by Ben, and made; what the run was told."""
+    await gate.call(gate.named(conn, tool), args)
+    await gate.decided_by(_BEN, "approve")
+    told = (await gate.call(gate.named(conn, tool), args)).text
+    await gate.goes_on()
+    return told
+
+
+async def test_the_same_write_approved_for_two_systems_reaches_both_once(gate: Gate) -> None:
+    """F5. What ran on one system says nothing of the other."""
+    await _anna_with_a_login(gate)
+    second = await _attach(gate)
+    for conn in (gate.conn, second):
+        assert "NO second action" not in await _approved_on(
+            gate, conn, "create_record", WRITE_INVOICE
+        )
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+    # A repeat of either is still answered from the first.
+    for conn in (gate.conn, second):
+        await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
+        if (await gate.cards())[-1].status == "pending":
+            await gate.decided_by(_BEN, "approve")
+            again = await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
+            assert "NO second action" in again.text
+        await gate.goes_on()
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+
+
+async def test_the_same_record_on_another_system_is_another_recipient(gate: Gate) -> None:
+    """The once-per-task message guard, unattended: record 5 of one company is
+    not record 5 of the other."""
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.writes_unread()
+    await gate.world.release(gate.team, "odoo", {"accounting", "sales"})
+    second = await _attach(gate)
+    await gate.world.release(gate.team, "odoo_b", {"sales"})
+    message = {"model": "sale.order", "record_id": 5, "body": "Hello"}
+    for conn in (gate.conn, second):
+        await gate.call(gate.named(conn, "post_message"), message)
+        await gate.goes_on()
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+    reworded = {**message, "body": "Hello again"}
+    for conn in (gate.conn, second):
+        told = await gate.call(gate.named(conn, "post_message"), reworded)
+        assert "a message was already sent" in told.text
+        await gate.goes_on()
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+
+
 @pytest.mark.parametrize("held_on", [0, 1])
 @pytest.mark.parametrize("reason", ["", "not this quarter"], ids=["no-words", "words"])
 async def test_a_rejection_counts_only_for_the_system_it_was_asked_for(
