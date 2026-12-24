@@ -84,7 +84,7 @@ async def test_without_a_run_nobody_can_have_asked(engine: Gate, released: bool)
         await w.release(engine.team, "odoo", {"all"})
     call = ToolCall(id="1", name="search_records", arguments=READ_INVOICES)
     [text], _ = await engine.run_engine([[call]], with_run=False)
-    assert REFUSAL in text
+    assert _refused_nobody(text)
     read = {"connection": "odoo", "uri": "odoo://account.move/7"}
     async with w.app_session(w.tenant) as db:
         out = await _execute_read_resource(
@@ -94,7 +94,7 @@ async def test_without_a_run_nobody_can_have_asked(engine: Gate, released: bool)
             tc=ToolCall(id="2", name=READ_RESOURCE.name, arguments=read),
             run_id=None,
         )
-    assert out.output == f"ERROR: {REFUSAL}"
+    assert out.output == "ERROR: You don't have access to this."
     assert engine.bridge.calls == [] and engine.opened == []
 
 
@@ -611,7 +611,7 @@ async def test_a_check_that_fails_blocks_the_call_but_says_nothing_of_access(
         patched.setattr("oc8.data_rights.decide.decide_data", broken)
         failed = await gate.call("search_records", READ_CONTACTS)
     assert gate.bridge.calls == []
-    assert REFUSAL in failed.text
+    assert _refused_nobody(failed.text)
     assert "access_refused" not in failed.context
     assert not failed.context.get("connection_required")
     again = await gate.call("search_records", READ_CONTACTS)
@@ -632,7 +632,7 @@ async def test_a_call_on_a_login_only_the_approved_one_has_says_nothing_of_acces
             await db.delete(await db.get_one(m.Credential, engine.org_login))
     refused = await engine.call("search_records", READ_INVOICES)
     assert engine.opened == [mine]
-    assert REFUSAL in refused.text
+    assert _refused_nobody(refused.text)
     assert engine.bridge.calls == []
     assert "access_refused" not in refused.context
 

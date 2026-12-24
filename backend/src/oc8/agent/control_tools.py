@@ -3886,7 +3886,7 @@ async def _execute_read_resource(
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     if run is None:
         # Nobody can say who asked, so it may not (`oc8.data_rights`).
-        return ControlOutcome(output=f"ERROR: {no_access_text(row)}")
+        return ControlOutcome(output=f"ERROR: {no_access_text()}")
     check = await check_data(
         db,
         run=run,
@@ -3909,7 +3909,7 @@ async def _execute_read_resource(
     except ConnectionRequired as exc:
         return ControlOutcome(output=str(exc))
     if not check.covers(launch.identity.login):
-        return ControlOutcome(output=f"ERROR: {no_access_text(row)}")
+        return ControlOutcome(output=f"ERROR: {no_access_text(row, check.asker)}")
     try:
         # The whole launch, as a tool call builds it (`pool_launch`): the
         # read lands on the call's session instead of evicting it.

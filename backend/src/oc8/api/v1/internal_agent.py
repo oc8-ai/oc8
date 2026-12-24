@@ -1948,7 +1948,7 @@ async def _finish_elicitation(
                 # `ctx` is written back whole below: the call to action goes in too.
                 launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx, asked=held_asked)
                 if not held_check.covers(launch.identity.login):
-                    raise PermissionError(no_access_text(conn))
+                    raise PermissionError(no_access_text(conn, held_check.asker))
                 pool = pool_launch(conn, launch)
                 held_reached = True
                 with collect_kept_files() as held_kept:
@@ -5582,7 +5582,7 @@ async def _dispatch_one_tool(
                     # replayed write needs no bridge and now mints nothing.
                     launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx, asked=asked)
                     if not data_check.covers(launch.identity.login):
-                        raise PermissionError(no_access_text(conn))
+                        raise PermissionError(no_access_text(conn, data_check.asker))
                     ran_on = login_key(conn, launch.identity.login)
                     clock.mark("access")
                     in_pool = True

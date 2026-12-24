@@ -1983,7 +1983,7 @@ async def _call_tool(
         env = launch.env
         clock.mark("access")
         if not data_check.covers(launch.identity.login):
-            raise PermissionError(no_access_text(conn))
+            raise PermissionError(no_access_text(conn, data_check.asker))
     except ConnectionRequired as exc:
         # Already recorded on the run for the "connect" call to action; the
         # model gets the reason verbatim (it starts `connection_required:`).

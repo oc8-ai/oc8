@@ -1866,15 +1866,15 @@ async def run_agent(
                 if conn is None or toolset is not None:
                     return DataCheck()
                 if run_row is None:
-                    return DataCheck(refusal=no_access_text(conn), unjudged=True)
+                    return DataCheck(refusal=no_access_text(), unjudged=True)
                 session = session_logins.get(conn.id)
                 if ready_as_asked and not asked and session is not None:
                     try:
                         login = await login_now(db, run=run_row, agent=agent, conn=conn, tool=real)
                     except (ConnectionRequired, PermissionError):
-                        return DataCheck(refusal=no_access_text(conn), unjudged=True)
+                        return DataCheck(refusal=no_access_text(), unjudged=True)
                     if login != session.login:
-                        return DataCheck(refusal=no_access_text(conn), unjudged=True)
+                        return DataCheck(refusal=no_access_text(), unjudged=True)
                 with as_asked(run_row, asked):
                     return await check_data(
                         db,
@@ -1933,7 +1933,7 @@ async def run_agent(
                     return
                 # A test run asks nobody.
                 await run_mcp_env(db, run=run_row, conn=conn, tool=real, record=not rehearsal)
-                raise PermissionError(no_access_text(conn))  # connected since
+                raise PermissionError(no_access_text(conn, check.asker))  # connected since
 
             async def _record_values(
                 real: str,

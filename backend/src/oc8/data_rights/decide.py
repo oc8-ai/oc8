@@ -312,7 +312,7 @@ async def check_data(
     except Exception as exc:
         # The type only: a message may quote what the call asked for.
         logger.warning("data rights check on %s failed: %s", conn.name, type(exc).__name__)
-        return DataCheck(refusal=no_access_text(conn), unjudged=True)
+        return DataCheck(refusal=no_access_text(), unjudged=True)
 
 
 @asynccontextmanager
@@ -401,9 +401,7 @@ async def _check(
             login_owner=owner,
             conversation=within,
         )
-    # Only a person has a login to connect; what an agent is told, it may pass
-    # on to whoever wrote from outside.
-    refusal = no_access_text(conn) if asker.kind == "person" else _NO_ACCESS
+    refusal = no_access_text(conn, asker)
     area = entity_area(conn, tool, arguments) if verdict.reason == "unplaced" else None
     if area is not None:
         # Whoever may see the entity is told how to ask for it. Nobody else
@@ -494,18 +492,22 @@ async def apply_check(
             )
     except Exception as exc:
         logger.warning("data rights note on %s failed: %s", conn.name, type(exc).__name__)
-        refusal = check.refusal or no_access_text(conn)
+        refusal = check.refusal or no_access_text(conn, check.asker)
         return Decision(Effect.DENY, refusal, reason_code=DATA_RIGHTS)
     if check.refusal is None:
         return decision
     return Decision(Effect.DENY, check.refusal, reason_code=DATA_RIGHTS)
 
 
-def no_access_text(conn: m.McpConnection) -> str:
+def no_access_text(conn: m.McpConnection | None = None, asker: Asker | None = None) -> str:
     """What the model is told instead of a result. It never says whether
-    there is anything to see."""
+    there is anything to see. Only a person known to ask has a login to
+    connect: what an agent is told, it may pass on to whoever wrote from
+    outside, so everybody else learns neither that nor the system's name."""
     from oc8.connections.integrations import integration_for_connection
 
+    if conn is None or asker is None or asker.kind != "person":
+        return _NO_ACCESS
     integration = integration_for_connection(conn)
     return _REFUSAL.format(system=integration.label if integration else conn.name)
 
