@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -164,6 +164,32 @@ def rule_offered(approval: m.ApprovalRequest) -> bool:
     return card_action(approval) is not None
 
 
+async def cards_of_another(
+    db: AsyncSession, cards: Collection[uuid.UUID], *, name: str
+) -> set[uuid.UUID]:
+    """Those of `cards` held on a connection that is not the one system of
+    `name` now: renamed, gone, or beside another system with the name. A rule
+    made from them would name whichever has it. The card keeps the id."""
+    from oc8.connections.tool_connection import connection_for_context
+    from oc8.data_rights.releases import shares_name
+
+    held_on: dict[str, set[uuid.UUID]] = {}
+    for card_id, payload in (
+        await db.execute(
+            select(m.ApprovalRequest.id, m.ApprovalRequest.payload).where(
+                m.ApprovalRequest.id.in_(cards)
+            )
+        )
+    ).tuples():
+        held_on.setdefault(str((payload or {}).get("connection_id")), set()).add(card_id)
+    other: set[uuid.UUID] = set()
+    for connection_id, held in held_on.items():
+        conn = await connection_for_context(db, connection_id)
+        if conn is None or conn.name != name or await shares_name(db, conn):
+            other |= held
+    return other
+
+
 async def may_edit_agent(
     db: AsyncSession, *, member_id: uuid.UUID, agent: m.Agent, token_role: str | None = None
 ) -> bool:
@@ -238,6 +264,8 @@ async def _plan(
         # Rewriting a broken set would persist what lenient parsing dropped.
         raise _not_eligible("the agent's rules could not be read")
     connection, tool = action
+    if await cards_of_another(db, {approval.id}, name=connection):
+        raise _not_eligible("the card's system is not the only one with its name")
     rule = GuardrailRule(
         id=card_rule_id(connection, tool),
         scope=RuleScope(connection=connection, tool=tool, kind=CARD_TIER),

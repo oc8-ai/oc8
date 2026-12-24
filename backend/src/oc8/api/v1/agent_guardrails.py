@@ -113,6 +113,7 @@ from oc8.copilot.guardrail_interpret import (
     interpret_own_action,
     interpret_rule_text,
 )
+from oc8.data_rights.releases import shared_names
 from oc8.departments.repo import personal_content_hidden
 from oc8.guardrails.catalog import (
     ActionEntry,
@@ -303,6 +304,7 @@ def _action_dto(
     entry: ActionEntry,
     own_action: OwnAction | None = None,
     single: ActionEntry | None = None,
+    name_shared: bool = False,
 ) -> ActionDTO:
     """The row of `entry`'s tool, or of `own_action` (a call of that tool):
     its state, and the rules that speak for it -- an own action's rules
@@ -318,6 +320,7 @@ def _action_dto(
         tier=entry.tier,
         right=entry.right,
         own_action=own_id,
+        name_shared=name_shared,
     )
     state: State = verdict.state
     source = _STATE_SOURCE.get(verdict.source, "rule")
@@ -326,7 +329,9 @@ def _action_dto(
         state, source = stricter(state, admin), "admin"
     locked = admin == "never"
     if single is not None:
-        of_single = _action_dto(gs, statuses, admin_frame, connection, single)
+        of_single = _action_dto(
+            gs, statuses, admin_frame, connection, single, name_shared=name_shared
+        )
         locked = locked or of_single.locked
         theirs = cast(State, of_single.state)
         if STATE_RANK[theirs] > STATE_RANK[state]:
@@ -369,12 +374,22 @@ def _own_action_rows(
     gs: GuardrailSet,
     statuses: Mapping[str, RuleStatus],
     admin_frame: Mapping[str, Any] | None,
+    *,
+    name_shared: bool,
 ) -> list[ActionDTO]:
     """A row per own action of `gs` on this connection whose tool the
     catalog lists, with that tool's kind, tier and right."""
     tools = {a.tool: a for a in catalog.actions}
     return [
-        _action_dto(gs, statuses, admin_frame, catalog.connection, tools[action.tool], action)
+        _action_dto(
+            gs,
+            statuses,
+            admin_frame,
+            catalog.connection,
+            tools[action.tool],
+            action,
+            name_shared=name_shared,
+        )
         for action in gs.own_actions
         if action.connection == catalog.connection and action.tool in tools
     ]
@@ -385,6 +400,8 @@ def _connection_dto(
     gs: GuardrailSet,
     statuses: Mapping[str, RuleStatus],
     admin_frame: Mapping[str, Any] | None,
+    *,
+    name_shared: bool = False,
 ) -> ConnectionActionsDTO:
     by_tool = {a.tool: a for a in catalog.actions}
     return ConnectionActionsDTO(
@@ -399,10 +416,11 @@ def _connection_dto(
                     catalog.connection,
                     a,
                     single=by_tool.get(a.single or ""),
+                    name_shared=name_shared,
                 )
                 for a in catalog.actions
             ),
-            *_own_action_rows(catalog, gs, statuses, admin_frame),
+            *_own_action_rows(catalog, gs, statuses, admin_frame, name_shared=name_shared),
         ],
         connection_fields=[_field_dto(f) for f in catalog.connection_fields],
         schema_known=catalog.schema_known,
@@ -631,6 +649,7 @@ async def guardrails_dto(
     published = await _published(db, agent)
     connections = sorted(await _assigned_connections(db, agent))
     catalog = await action_catalog(db, tenant_id=agent.tenant_id, connections=connections)
+    shared = await shared_names(db, agent.tenant_id, connections)
     return AgentGuardrailsDTO(
         basic=gs.basic,
         own_actions=[
@@ -654,7 +673,10 @@ async def guardrails_dto(
             )
             for r in gs.rules
         ],
-        actions=[_connection_dto(c, gs, statuses, admin_frame) for c in catalog],
+        actions=[
+            _connection_dto(c, gs, statuses, admin_frame, name_shared=c.connection in shared)
+            for c in catalog
+        ],
         admin_rows=[_admin_row_dto(row) for row in admin_rows(admin_frame)],
         may_edit=may_edit,
         internal_domains=await internal_domains(db, tenant_id=agent.tenant_id),

@@ -109,22 +109,43 @@ def _system(conn_id: uuid.UUID, capa: Any, key: Any) -> tuple[str, str]:
 async def shares_name(db: AsyncSession, conn: m.McpConnection) -> bool:
     """Whether another system has the connection's name too. A release names
     nothing but the name, so it applies to neither."""
+    stored = await _systems_named(db, conn.tenant_id, {conn.name})
+    return bool(stored.get(conn.name, set()) - {system_of(conn)})
+
+
+async def shared_names(
+    db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]
+) -> frozenset[str]:
+    """Those of `names` that more than one system of the organisation has."""
+    if not names:
+        return frozenset()
+    stored = await _systems_named(db, tenant_id, names)
+    return frozenset(name for name, systems in stored.items() if len(systems) > 1)
+
+
+async def _systems_named(
+    db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]
+) -> dict[str, set[tuple[str, str]]]:
     from oc8.connections.tool_connection import not_retired
 
-    stored = (
+    rows = (
         await db.execute(
             select(
+                m.McpConnection.name,
                 m.McpConnection.id,
                 m.McpConnection.config["_plugin_name"].astext,
                 m.McpConnection.config["_connection_key"].astext,
             ).where(
-                m.McpConnection.tenant_id == conn.tenant_id,
-                m.McpConnection.name == conn.name,
+                m.McpConnection.tenant_id == tenant_id,
+                m.McpConnection.name.in_(names),
                 not_retired(),
             )
         )
     ).tuples()
-    return bool({_system(*row) for row in stored} - {system_of(conn)})
+    found: dict[str, set[tuple[str, str]]] = {}
+    for name, *system in rows:
+        found.setdefault(name, set()).add(_system(*system))
+    return found
 
 
 async def set_department_areas(

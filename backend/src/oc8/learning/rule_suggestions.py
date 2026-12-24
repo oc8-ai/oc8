@@ -110,6 +110,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit.chain import append_event
+from oc8.guardrails.card_rule import cards_of_another
 from oc8.guardrails.catalog import (
     RECIPIENTS_FIELD,
     ActionEntry,
@@ -220,17 +221,21 @@ async def lock_action(db: AsyncSession, key: ActionKey) -> None:
 async def _signals(
     db: AsyncSession, key: ActionKey, *, marker: str, now: dt.datetime
 ) -> list[Signal]:
-    rows = (
-        await db.execute(
+    rows = list(
+        await db.scalars(
             select(m.RuleSignal).where(
                 *_key_filter(m.RuleSignal, key),
                 m.RuleSignal.marker == marker,
                 m.RuleSignal.decided_at >= now - SIGNAL_RETENTION,
             )
         )
-    ).scalars()
+    )
+    # A signal names its system by name, its card by id.
+    others = await cards_of_another(db, {row.approval_id for row in rows}, name=key.connection)
     out: list[Signal] = []
     for row in rows:
+        if row.approval_id in others:
+            continue
         domains, unclear = _recipients_of_row(row.recipient_domains)
         out.append(
             Signal(
@@ -260,6 +265,15 @@ async def visible_to(
         for row in rows
         if row.pattern == "always" or not await _from_hidden_runs(db, row, member_id=member_id)
     ]
+
+
+async def of_another_system(db: AsyncSession, row: m.RuleSuggestion) -> bool:
+    """Whether a decision behind the suggestion was made on another system
+    than the one that has its connection's name now (`cards_of_another`)."""
+    stored = (row.evidence or {}).get(_APPROVALS)
+    cards = {uuid_or_none(card) for card in stored} if isinstance(stored, list) else set()
+    known = {card for card in cards if card is not None}
+    return bool(await cards_of_another(db, known, name=row.connection))
 
 
 async def _from_hidden_runs(
@@ -846,6 +860,7 @@ __all__ = [
     "catalog_tier",
     "guarded_refresh",
     "lock_action",
+    "of_another_system",
     "open_suggestions",
     "refresh_suggestion",
     "suggestion_key",

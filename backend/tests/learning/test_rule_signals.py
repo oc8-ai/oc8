@@ -280,6 +280,32 @@ async def test_an_expired_card_is_no_signal(app_session: AppSessionFactory, _job
     assert await _signals(app_session, tenant, _jobs) == []
 
 
+@pytest.mark.parametrize("renamed", [True, False])
+async def test_a_card_of_another_system_with_the_name_is_no_signal(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, renamed: bool
+) -> None:
+    """A suggestion counts under the name, which is not the card's alone."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        o = await office(db, tenant)
+        run = await held_run(db, o)
+        row = await held_card(db, o, run)
+        if renamed:
+            o.connection.name = "old mail"
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="email",
+                server_url="",
+                transport="stdio",
+                scopes={"modify": ["mail_draft"]},
+            )
+        )
+        await db.flush()
+        await _decide(db, o, row)
+    assert await _signals(app_session, tenant, _jobs) == []
+
+
 async def test_core_tools_without_a_connection_are_no_signal(
     app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
 ) -> None:

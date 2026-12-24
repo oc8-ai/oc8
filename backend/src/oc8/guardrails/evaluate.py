@@ -91,6 +91,7 @@ Source = Literal[
     "skill",
     "risk_floor",
     "broken",
+    "shared_name",
 ]
 
 _RISKY: frozenset[str] = frozenset({"destructive", "irreversible"})
@@ -293,6 +294,7 @@ _SOURCE_ORDER: dict[str, int] = {
     "doubt": 1,
     "strict": 2,
     "risk_floor": 3,
+    "shared_name": 3,
     "row": 4,
     "own_action": 4,
     "rule": 5,
@@ -325,6 +327,15 @@ def _cap_risk(c: _Candidate) -> _Candidate:
     return _Candidate(c.spec, c.matched, "approval", c.rule, "risk_floor", c.floor)
 
 
+def _hold_shared(c: _Candidate) -> _Candidate:
+    """The verdict of a rule naming a connection whose name another system
+    has too: which of them the person meant nobody can tell, so it never
+    allows, whatever else says so."""
+    if c.state != "auto":
+        return c
+    return _Candidate(c.spec, c.matched, "approval", c.rule, "shared_name", floor=True)
+
+
 def known_own(gs: GuardrailSet, rule: GuardrailRule) -> frozenset[str]:
     """The rule's own action, when the set has it on the rule's own
     connection and tool; empty otherwise (the rule dangles)."""
@@ -347,6 +358,7 @@ def _resolve(
     right: str,
     judge: _Judge,
     own_actions: frozenset[str] | None,
+    name_shared: bool,
 ) -> Verdict:
     kinds = kinds_of(tier, right)
     cands: list[_Candidate] = []
@@ -369,6 +381,8 @@ def _resolve(
             dangling=rule.scope.own_action is not None and (not known or own_actions is None),
         )
         if cand is not None:
+            if name_shared and rule.scope.connection is not None:
+                cand = _hold_shared(cand)
             cands.append(cand)
 
     never = [c for c in cands if c.state == "never"]
@@ -394,8 +408,8 @@ def _resolve(
     if best.rule.yields_to_conditions:
         for c in matched:
             best = _pick(best, c)
-    # Pending tightening rules and dangling own-action rules hold whatever
-    # their scope.
+    # Pending tightening rules, dangling own-action rules and rules on a
+    # shared name hold whatever their scope.
     for c in cands:
         if c.floor:
             best = _pick(best, c)
@@ -409,9 +423,11 @@ def evaluate_rules(
     *,
     today: dt.date,
     tz: dt.tzinfo | None = None,
+    name_shared: bool = False,
 ) -> Verdict:
     """The rules' verdict on one call; see the module docstring. `today` and
-    `tz` are the tenant's date and timezone, for date conditions."""
+    `tz` are the tenant's date and timezone, for date conditions;
+    `name_shared`: another system has the connection's name too."""
 
     def judge(cond: RuleCondition, loosens: bool) -> Outcome:
         fv = facts.values.get(field_key(cond.field), _DOUBT)
@@ -426,6 +442,7 @@ def evaluate_rules(
         right=facts.right,
         judge=judge,
         own_actions=facts.own_actions,
+        name_shared=name_shared,
     )
 
 
@@ -438,6 +455,7 @@ def static_state(
     tier: RiskTier,
     right: str,
     own_action: str | None = None,
+    name_shared: bool = False,
 ) -> Verdict:
     """The verdict from the unconditional parts only, for offering a tool
     and showing its row: conditions are ignored, so a `never` that depends
@@ -454,6 +472,7 @@ def static_state(
         right=right,
         judge=lambda _cond, _loosens: None,
         own_actions=frozenset() if own_action is None else frozenset({own_action}),
+        name_shared=name_shared,
     )
 
 

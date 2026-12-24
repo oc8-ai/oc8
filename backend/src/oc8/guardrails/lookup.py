@@ -442,7 +442,13 @@ def lookup_permitted(
     gs = ctx.rules
     statuses = ctx.statuses
     static = static_state(
-        gs, statuses, connection=connection, tool=read_tool, tier="read", right="read"
+        gs,
+        statuses,
+        connection=connection,
+        tool=read_tool,
+        tier="read",
+        right="read",
+        name_shared=connection in ctx.shared_names,
     )
     if static.state != "auto":
         return False

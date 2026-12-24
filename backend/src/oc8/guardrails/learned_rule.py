@@ -712,6 +712,7 @@ async def _still_fits(
     from oc8.learning.rule_suggestions import (
         catalog_offers_recipients,
         catalog_tier,
+        of_another_system,
         supersede,
     )
 
@@ -722,6 +723,8 @@ async def _still_fits(
     domains = row.pattern == "domains"
     if published is None or action_marker(published, key) != row.marker:
         reason = "rules_changed"
+    elif await of_another_system(db, row):
+        reason = "evidence"
     else:
         tenant_id = agent.tenant_id
         tiers = await tool_tiers(db, tenant_id=tenant_id, connection=key.connection, tool=key.tool)
