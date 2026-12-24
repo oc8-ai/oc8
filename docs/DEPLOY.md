@@ -1167,10 +1167,11 @@ connections themselves.
     hands to an agent that is still in its 14 days is answered as before.
   - **Before you upgrade:** back up the database, and let running work finish
     if you can (see *Work that is open during the upgrade*). The migration
-    adds two tables and some columns, and builds an index on `agent_run`
-    without `CONCURRENTLY`: with a very large run history, writes to it wait
-    meanwhile. It gives up after waiting five seconds for a lock and can be run
-    again. A development database that already ran an earlier state of 0186 has
+    first builds an index on `agent_run`, `CONCURRENTLY` in a step of its own:
+    with a very large run history it takes a while, but runs can be written
+    meanwhile, and what a failed build left behind is replaced. Then it adds two
+    tables and some columns. That part gives up after waiting five seconds for
+    a lock; run the migration again then. A development database that already ran an earlier state of 0186 has
     to go down to 0185 and up again.
   - **Update the app and the capas tree together.** The rules are read from the
     capas on disk, so they hold at once: nobody has to click **Update** under

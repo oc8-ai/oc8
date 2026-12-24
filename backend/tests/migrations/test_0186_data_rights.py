@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import json
+import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -214,6 +216,99 @@ def test_0186_rerun_extends_no_review(pg_url: str) -> None:
     command.upgrade(cfg, "head")
     with psycopg.connect(dsn) as conn:
         assert _one(conn, "SELECT data_rights_review_until FROM agent WHERE id = %s", new) is None
+
+
+_INDEX = "ix_agent_run_data_areas"
+_VALID = (
+    "SELECT bool_and(i.indisvalid) FROM pg_index i "
+    f"JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = '{_INDEX}'"
+)
+
+
+def _run(conn: psycopg.Connection, tenant: uuid.UUID, agent: uuid.UUID) -> uuid.UUID:
+    run = uuid.uuid4()
+    conn.execute(
+        "INSERT INTO agent_run (id, tenant_id, agent_id, state, cursor, messages, context, "
+        "source, created_at, updated_at) VALUES (%s, %s, %s, 'done', '{}', '[]', "
+        """'{"data_areas": ["x:sales"], "output": "o"}', 'manual', now(), now())""",
+        (run, tenant, agent),
+    )
+    return run
+
+
+def test_0186_goes_up_down_and_up_on_a_filled_database(pg_url: str) -> None:
+    """The second time over an index a build that broke off left behind, which
+    `IF NOT EXISTS` alone would keep, never used."""
+    dsn, cfg = _dsn(pg_url), _cfg()
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    command.upgrade(cfg, "0186")
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        runs = [_run(conn, tenant, agent) for _ in range(2)]
+        assert _one(conn, _VALID) is True
+    command.downgrade(cfg, "0185")
+    try:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            assert _one(conn, _VALID) is None
+            assert _one(conn, "SELECT count(*) FROM agent_run WHERE id = ANY(%s)", runs) == 2
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute(
+                    f"CREATE UNIQUE INDEX CONCURRENTLY {_INDEX} ON agent_run (tenant_id, agent_id)"
+                )
+            assert _one(conn, _VALID) is False
+        command.upgrade(cfg, "0186")
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            assert _one(conn, _VALID) is True
+            built = _one(conn, "SELECT indexdef FROM pg_indexes WHERE indexname = %s", _INDEX)
+            assert "UNIQUE" not in built and "data_areas" in built
+            assert _one(conn, _KEEPERS) == 1
+            assert _one(conn, "SELECT count(*) FROM agent_run WHERE id = ANY(%s)", runs) == 2
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            if _one(conn, _VALID) is False:
+                conn.execute(f"DROP INDEX {_INDEX}")
+        command.upgrade(cfg, "head")
+
+
+def test_0186_lets_runs_be_written_while_it_builds_its_index(pg_url: str) -> None:
+    """One long transaction that wrote a run: the build waits for it, and nobody
+    else waits for the build."""
+    dsn, cfg = _dsn(pg_url), _cfg()
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    command.downgrade(cfg, "0185")
+    failed: list[BaseException] = []
+
+    def upgrade() -> None:
+        try:
+            command.upgrade(cfg, "0186")
+        except BaseException as exc:
+            failed.append(exc)
+
+    building = threading.Thread(target=upgrade)
+    touch = "UPDATE agent_run SET cursor = '{}' WHERE id = %s"
+    try:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            first, second = (_run(conn, tenant, agent) for _ in range(2))
+            with psycopg.connect(dsn) as long:
+                long.execute(touch, (first,))
+                building.start()
+                waiting = (
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE query LIKE 'CREATE INDEX%%agent_run%%' AND wait_event_type = 'Lock'"
+                )
+                deadline = time.monotonic() + 30
+                while not _one(conn, waiting) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert _one(conn, waiting) == 1
+                conn.execute("SET lock_timeout = '1s'")
+                conn.execute(touch, (second,))
+                long.commit()
+            building.join(60)
+            assert not failed and not building.is_alive()
+            assert _one(conn, _VALID) is True
+    finally:
+        if building.ident is not None:
+            building.join(60)
+        command.upgrade(cfg, "head")
 
 
 def test_0186_follows_0185_and_bounds_its_lock_wait() -> None:

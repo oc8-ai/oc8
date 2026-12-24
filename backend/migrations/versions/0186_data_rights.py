@@ -11,8 +11,11 @@
 - `trigger.carries_messages`: a webhook that delivers what people wrote.
 - `tool_invocation.account_id`: the login a stored result was made with. The
   ones there are stay without.
+- `ix_agent_run_data_areas` is built CONCURRENTLY, in a step of its own before
+  everything else, so nobody who writes a run waits for it -- as in 0179.
 - `agent_run.context.data_areas` and `data_areas_read_by` are only ever added
-  to: a trigger keeps the entries a write of the whole context leaves out (`oc8.data_rights.touched`).
+  to: a trigger keeps the entries a write of the whole context leaves out
+  (`oc8.data_rights.touched`).
 - `activity_event.run_id`: the run a feed line is about. Older lines have none.
 - `file_attachment.data_rights`: what a run had read when it kept the file.
   Older files have none: their run says it.
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0186"
@@ -42,7 +46,38 @@ _TOLD = ("data_rights_review_told_at", "data_rights_review_reminded_at")
 _TOLD_TABLES = ("organization", "org_member")
 
 
+_INDEX = "ix_agent_run_data_areas"
+
+
+def _build_index() -> None:
+    """Outside the transaction, which this ends. An INVALID leftover of a build
+    that failed is dropped: `IF NOT EXISTS` would keep it for good."""
+    with op.get_context().autocommit_block():
+        op.execute("SET statement_timeout = 0")
+        try:
+            invalid = (
+                op.get_bind()
+                .execute(
+                    sa.text(
+                        "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                        "WHERE c.relname = :name AND NOT i.indisvalid"
+                    ),
+                    {"name": _INDEX},
+                )
+                .first()
+            )
+            if invalid is not None:
+                op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {_INDEX}")
+            op.execute(
+                f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {_INDEX} "
+                "ON agent_run (tenant_id, agent_id) WHERE context ? 'data_areas'"
+            )
+        finally:
+            op.execute("RESET statement_timeout")
+
+
 def upgrade() -> None:
+    _build_index()
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("""
         CREATE TABLE IF NOT EXISTS data_area_release (
@@ -166,10 +201,6 @@ def upgrade() -> None:
         "CREATE TRIGGER trg_agent_run_keep_data_areas BEFORE UPDATE OF context ON agent_run "
         "FOR EACH ROW WHEN (OLD.context ? 'data_areas') EXECUTE FUNCTION oc8_keep_data_areas()"
     )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_agent_run_data_areas ON agent_run (tenant_id, agent_id) "
-        "WHERE context ? 'data_areas'"
-    )
     op.execute("ALTER TABLE activity_event ADD COLUMN IF NOT EXISTS run_id uuid")
     op.execute("ALTER TABLE file_attachment ADD COLUMN IF NOT EXISTS data_rights jsonb")
     op.execute("ALTER TABLE data_board_batch ADD COLUMN IF NOT EXISTS data_rights jsonb")
@@ -185,11 +216,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    with op.get_context().autocommit_block():
+        op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {_INDEX}")
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("ALTER TABLE data_board_batch DROP COLUMN IF EXISTS data_rights")
     op.execute("ALTER TABLE file_attachment DROP COLUMN IF EXISTS data_rights")
     op.execute("ALTER TABLE activity_event DROP COLUMN IF EXISTS run_id")
-    op.execute("DROP INDEX IF EXISTS ix_agent_run_data_areas")
     op.execute("DROP TRIGGER IF EXISTS trg_agent_run_keep_data_areas ON agent_run")
     op.execute("DROP FUNCTION IF EXISTS oc8_keep_data_areas()")
     op.execute("ALTER TABLE tool_invocation DROP COLUMN IF EXISTS account_id")
