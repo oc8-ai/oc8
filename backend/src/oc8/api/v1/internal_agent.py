@@ -3644,7 +3644,7 @@ class _ToolsBatch:
         """Every system the run may reach (`mcp_gateway._connections`), by the
         department, its frame and the connections the run's context pins: the
         list a call is routed by. A routed row is read again for every call
-        (`still_reachable`)."""
+        (`taken_up`)."""
         from oc8.api.mcp_gateway import _connections
 
         key = (
@@ -3668,15 +3668,24 @@ class _ToolsBatch:
         `not_retired`). Listing it again would have left it out
         (`department_connections` lists connected rows only); a row listed
         unconnected (an integration's materialised row) keeps the listing's
-        verdict."""
+        verdict. Leaves `conn` as it is: a call checked on it may be waiting
+        to be sent."""
         from oc8.connections.tool_connection import RETIRED_KEY
 
-        fresh = await db.get(m.McpConnection, conn.id, populate_existing=True)
-        if fresh is None:
+        row = m.McpConnection
+        stored = (
+            await db.execute(select(row.config, row.connected).where(row.id == conn.id))
+        ).one_or_none()
+        if stored is None or (isinstance(stored.config, dict) and RETIRED_KEY in stored.config):
             return False
-        if isinstance(fresh.config, dict) and RETIRED_KEY in fresh.config:
+        return stored.connected or conn.id not in self._connected_when_listed
+
+    async def taken_up(self, db: DbSession, conn: m.McpConnection) -> bool:
+        """`still_reachable`, before anything is checked for a call on `conn`:
+        which is then the row as stored now, and stays so until it is sent."""
+        if not await self.still_reachable(db, conn):
             return False
-        return fresh.connected or conn.id not in self._connected_when_listed
+        return await db.get(m.McpConnection, conn.id, populate_existing=True) is not None
 
     async def relisted(
         self,
@@ -3819,7 +3828,7 @@ async def _precompute_leading_reads(
         # system is a shared row reached through `tool_routes`. The batch's
         # system is the first call's, resolved as its dispatch resolves it.
         routed = _routed_connection(routed_systems, ctx, calls[0].name)
-        if routed is None or not await batch.still_reachable(db, routed[0]):
+        if routed is None or not await batch.taken_up(db, routed[0]):
             return {}
         conn = routed[0]
         via_routes = True
@@ -4543,7 +4552,7 @@ async def _dispatch_one_tool(
         if real_tool != tc.name:
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
-        if not await batch.still_reachable(db, conn):
+        if not await batch.taken_up(db, conn):
             unreachable = no_access_text()
 
     assigned_skills = await batch.skills(db, agent, skills_mark)

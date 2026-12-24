@@ -568,6 +568,30 @@ async def test_a_call_goes_to_the_system_it_was_checked_for(
     assert gate.bridge.systems == ["odoo", "odoo_b"]
 
 
+async def test_reads_sent_together_go_to_the_system_they_were_checked_for(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each is checked, then all are sent. The system is pointed elsewhere
+    after the first check."""
+    gate = Gate("internal_agent", World(app_session), monkeypatch)
+    second = await _two_companies(gate)
+    check, checked = decide.check_data, []
+
+    async def and_then_moved(*args: Any, **kw: Any) -> DataCheck:
+        found = await check(*args, **kw)
+        checked.append(len(gate.bridge.calls))
+        if len(checked) == 1:
+            config = {**second.config, "args": ["elsewhere"]}
+            await gate.world.change(m.McpConnection, second.id, config=config)
+        return found
+
+    monkeypatch.setattr(internal_agent, "check_data", and_then_moved)
+    read = gate.named(second, "search_records")
+    await gate.calls([(read, READ_INVOICES), (read, {**READ_INVOICES, "limit": 5})])
+    assert checked[:2] == [0, 0]
+    assert gate.bridge.systems == ["odoo_b", "odoo_b"]
+
+
 _REMEMBER = ("memory_write", {"tier": "agent", "content": "Anna likes short answers"})
 
 
