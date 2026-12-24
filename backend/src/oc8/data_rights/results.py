@@ -81,20 +81,30 @@ async def hidden_among(
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
-    # Only what the rule reads: a run's context also holds its transcript.
+    return await hidden_runs(db, await _marked(db, m.AgentRun.id.in_(ids)), member_id=member_id)
+
+
+async def _marked(db: AsyncSession, *where: ColumnElement[bool]) -> list[m.AgentRun]:
+    """The runs `where` admits that read anything, with only what the rule
+    reads: a run's context also holds its transcript."""
     keys = (AREAS_KEY, UNASKED_KEY)
     rows = await db.execute(
         select(
             m.AgentRun.id,
             m.AgentRun.agent_id,
+            m.AgentRun.task_id,
             *(m.AgentRun.context[key].label(key) for key in keys),
-        ).where(m.AgentRun.context.has_key(AREAS_KEY), m.AgentRun.id.in_(ids))
+        ).where(m.AgentRun.context.has_key(AREAS_KEY), *where)
     )
-    marked = [
-        m.AgentRun(id=row.id, agent_id=row.agent_id, context={k: getattr(row, k) for k in keys})
+    return [
+        m.AgentRun(
+            id=row.id,
+            agent_id=row.agent_id,
+            task_id=row.task_id,
+            context={key: getattr(row, key) for key in keys},
+        )
         for row in rows
     ]
-    return await hidden_runs(db, marked, member_id=member_id)
 
 
 async def flow_start_hidden(
@@ -191,13 +201,7 @@ async def tasks_hidden(
     db: AsyncSession, *where: ColumnElement[bool], member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
     """Those of the tasks `where` admits with a run hidden from the member."""
-    marked = list(
-        await db.scalars(
-            select(m.AgentRun)
-            .join(m.Task, m.Task.id == m.AgentRun.task_id)
-            .where(m.AgentRun.context.has_key(AREAS_KEY), *where)
-        )
-    )
+    marked = await _marked(db, m.AgentRun.task_id.in_(select(m.Task.id).where(*where)))
     hidden = await hidden_runs(db, marked, member_id=member_id)
     return frozenset(run.task_id for run in marked if run.id in hidden and run.task_id)
 

@@ -127,3 +127,18 @@ async def test_a_long_board_asks_no_more_than_a_short_one(office: Office) -> Non
     for _ in range(4):
         await _task(office, office.accounting)
     assert await asked(5) == short
+
+
+async def test_a_board_reads_no_transcript(office: Office) -> None:
+    """Of a run it takes what the rule asks for, not all its context."""
+    await _task(office, office.accounting)
+    reader = await office.world.actor(office.ben)
+    statements: list[str] = []
+    async with office.world.app_session(office.world.tenant) as db:
+        connection = (await db.connection()).sync_connection
+        assert connection is not None
+        event.listen(connection, "before_cursor_execute", lambda *a: statements.append(str(a[2])))
+        rows = await visible_tasks(db, actor=reader)
+    assert [row.content_hidden for row in rows].count(True) == 1
+    asked = [s.split("FROM")[0] for s in statements if "agent_run.context" in s.split("FROM")[0]]
+    assert asked and not any("agent_run.context," in columns for columns in asked), asked
