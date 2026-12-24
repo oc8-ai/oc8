@@ -52,6 +52,7 @@ from oc8.connections.acting import (
 from oc8.connections.login import login_chosen
 from oc8.connections.tool_connection import (
     connection_for_context,
+    note_connected,
     tool_connections,
     unconsolidated_connection,
 )
@@ -2238,6 +2239,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         "mcp_connection_ids": [str(c.id) for c in pinned_rows],
                     }
                     await merge_context(db, run, stamp)
+            await note_connected(db, run)
 
             # Raw {bucket_key, content_type} pointers only (Task 6) -- the actual
             # bytes are fetched one layer down, at run-preamble time, so this

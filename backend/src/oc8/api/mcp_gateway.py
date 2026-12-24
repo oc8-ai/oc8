@@ -126,7 +126,12 @@ from oc8.connections.runtime_env import (
     pool_launch,
     run_mcp_env,
 )
-from oc8.connections.tool_connection import connection_for_context
+from oc8.connections.tool_connection import (
+    CONNECTED_KEY,
+    connections_of_context,
+    disconnected_since,
+    with_listed,
+)
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
@@ -253,6 +258,15 @@ async def _caller(
 async def _connections(
     db: DbSession, run: m.AgentRun, dept: m.Department | None
 ) -> list[m.McpConnection]:
+    """Every system this run may reach now: without one disconnected since the
+    run had it, which its id finds all the same (`note_connected`)."""
+    found = await _reachable(db, run, dept)
+    return [conn for conn in found if not disconnected_since(run.context, conn)]
+
+
+async def _reachable(
+    db: DbSession, run: m.AgentRun, dept: m.Department | None
+) -> list[m.McpConnection]:
     """Every system this run may reach, not merely the first one.
 
     A list of pinned `mcp_connection_ids` wins: two (or more) logins the
@@ -265,19 +279,10 @@ async def _connections(
     """
     raw_ids = run.context.get("mcp_connection_ids")
     if isinstance(raw_ids, list) and raw_ids:
-        pinned_found: list[m.McpConnection] = []
-        pinned_seen: set[uuid.UUID] = set()
-        for raw in raw_ids:
-            pinned = await connection_for_context(db, raw)
-            if pinned is None or pinned.id in pinned_seen:
-                continue
-            pinned_found.append(pinned)
-            pinned_seen.add(pinned.id)
-        return await _with_integrations(db, run, dept, pinned_found)
-    mcp_id = run.context.get("mcp_connection_id")
-    if mcp_id:
-        pinned = await connection_for_context(db, mcp_id)
-        return [pinned] if pinned is not None else []
+        bound = await connections_of_context(db, run.context)
+        return await _with_integrations(db, run, dept, bound)
+    if run.context.get("mcp_connection_id"):
+        return await connections_of_context(db, run.context)
     if dept is None:
         return []
     # The same query `connections.usable` reports a system usable from: what
@@ -298,6 +303,15 @@ async def _connections(
             continue
         seen[conn.name] = conn
     return await _with_integrations(db, run, dept, list(seen.values()))
+
+
+async def _lost_its_own(db: DbSession, run: m.AgentRun, conns: Sequence[m.McpConnection]) -> bool:
+    """Whether the run has no system left because the one it is bound to was
+    disconnected: a tool no route names would have gone to that one."""
+    if conns:
+        return False
+    bound = await connections_of_context(db, run.context)
+    return any(disconnected_since(run.context, conn) for conn in bound)
 
 
 async def _guardrails(
@@ -339,6 +353,7 @@ async def _remember_routes(
     routes: dict[str, Route],
     file_arguments: dict[str, list[Any]] | None = None,
     gate_specs: dict[str, dict[str, Any]] | None = None,
+    conns: Sequence[m.McpConnection] = (),
 ) -> None:
     """Keep the routing table on the run, so a CALL need not rediscover it.
 
@@ -363,6 +378,7 @@ async def _remember_routes(
             # Which systems that record covers: a system down while listing
             # took no part in it, and its tools' files are not "none".
             "tool_file_connections": listed_connections(routes),
+            CONNECTED_KEY: with_listed(run.context, conns),
         },
     )
 
@@ -726,6 +742,7 @@ async def _list_tools(
             for conn_name, tools in allowed.items()
             for tool in tools
         },
+        conns=conns,
     )
 
     out: list[dict[str, Any]] = []
@@ -1563,7 +1580,8 @@ async def _call_tool(
             if conn is not None and not is_core_call(tc.name, routed=routed)
             # Offered by a system the run can no longer find.
             else no_connection()
-            if route is not None and not is_core_call(tc.name, routed=routed)
+            if not is_core_call(tc.name, routed=routed)
+            and (route is not None or await _lost_its_own(db, run, conns))
             else DataCheck()
         )
     # The record the rules compare is read first, on the arguments decided

@@ -647,9 +647,6 @@ async def test_a_system_deleted_mid_leg_is_not_called_any_more(gate: Gate) -> No
 async def test_a_system_disconnected_mid_leg_is_not_called_any_more(gate: Gate) -> None:
     """Withdrawn rights take effect at once, for whoever asks: the schedule
     here, which may see all. The core and the other system work on."""
-    if gate.kind == "gateway":
-        # A run bound to its connections by id, as here, keeps them there.
-        pytest.skip("a request of its own per call: no leg, and no batch to end")
     second = await _two_companies(gate)
     gate.run_id = await gate.scheduled()
     await gate.offers()
@@ -675,10 +672,39 @@ async def test_a_system_disconnected_mid_leg_is_not_called_any_more(gate: Gate) 
 async def test_a_system_the_run_began_with_unconnected_is_still_called(gate: Gate) -> None:
     """A shipped tool's row starts unconnected, and is used all the same."""
     await gate.office()
-    gate.run_id = await gate.scheduled()
     await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    gate.run_id = await gate.scheduled()
     result = await gate.call("search_records", READ_INVOICES)
     assert "INV-1" in result.text
+
+
+@pytest.mark.parametrize("routed", [True, False], ids=["listed", "not_listed"])
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [("search_records", READ_INVOICES), ("create_record", WRITE_INVOICE)],
+    ids=["read", "write"],
+)
+async def test_a_system_disconnected_between_two_requests_is_not_called(
+    gate: Gate, routed: bool, tool: str, args: dict[str, Any]
+) -> None:
+    """The run names its connections by id, which finds a disconnected one too."""
+    if gate.kind == "engine":
+        pytest.skip("a leg of the engine makes no requests")
+    await gate.office()
+    gate.run_id = await gate.scheduled()
+    if routed:
+        await gate.offers()
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    result = await gate.call(tool, args)
+    assert gate.bridge.calls == []
+    assert "You don't have access to this." in result.text
+    assert await gate.cards() == []
+    core = await gate.call(*_REMEMBER)
+    assert not core.text.startswith("ERROR")
+    # Connected again, it is called again.
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=True)
+    again = await gate.call("search_records", READ_INVOICES)
+    assert "INV-1" in again.text
 
 
 async def test_a_system_retired_mid_leg_is_still_checked(gate: Gate) -> None:

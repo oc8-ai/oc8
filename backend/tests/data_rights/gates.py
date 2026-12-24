@@ -23,6 +23,7 @@ from oc8.agent.harness.calls import call_sig
 from oc8.agent.tool_idempotency import record_invocation
 from oc8.agent.tool_routing import build_routes, qualified
 from oc8.auth import get_identity_provider
+from oc8.connections.tool_connection import note_connected
 from oc8.data_rights.decide import SessionLogin
 from oc8.main import create_app
 from oc8.modelrouter import (
@@ -223,6 +224,7 @@ class Gate:
             )
             db.add(run)
             await db.flush()
+            await note_connected(db, run)
             return run.id
 
     def _bound(self) -> dict[str, Any]:
@@ -346,6 +348,8 @@ class Gate:
                 "tool_file_arguments": {},
                 "tool_file_connections": [c.name for c in systems],
             }
+            await db.flush()
+            await note_connected(db, run)
 
     def named(self, conn: m.McpConnection, tool: str) -> str:
         """What the model calls `tool` of `conn`."""

@@ -197,6 +197,7 @@ from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
+from oc8.connections.tool_connection import CONNECTED_KEY, disconnected_since, with_listed
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
@@ -2608,6 +2609,7 @@ async def _step(
             # before file references has none, and is listed again at /tools.
             ctx["tool_file_arguments"] = _file_arguments_of(tool_schemas_raw)
             ctx["tool_file_connections"] = listed_connections(ctx["tool_routes"])
+            ctx[CONNECTED_KEY] = with_listed(ctx, conns)
 
     # A resumed leg's first step: the images the run viewed before the pause
     # (`oc8.runtime.isolated`), as one user message after the resume
@@ -3844,7 +3846,7 @@ async def _precompute_leading_reads(
             return {}
         conn = routed[0]
         via_routes = True
-    if conn is None or len(calls) < 2:
+    if conn is None or len(calls) < 2 or disconnected_since(ctx, conn):
         return {}
     if is_rehearsal(run):
         # A rehearsal runs a call only once the rehearsal module allowed it,
@@ -4592,6 +4594,14 @@ async def _dispatch_one_tool(
     # A core-owned tool (remember/ask/delegate/invoke a skill) is executed by the
     # control plane itself and needs no MCP connection. Requiring one here made
     # every one of them unusable on a run without a connection.
+    if (
+        routed is None
+        and not is_control_call
+        and conn is not None
+        and disconnected_since(run.context, conn)
+    ):
+        # No route names it: the run's own connection, which its id still finds.
+        conn, unreachable = None, no_access_text()
     if conn is None and not is_control_call and unreachable is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no tool connection bound to this run")
 

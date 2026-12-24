@@ -958,6 +958,38 @@ async def test_two_resolved_pins_are_both_stamped_onto_the_run_context(
         assert {c.id for c in conns} == set(pinned_ids.values())
 
 
+async def test_a_leg_notes_which_of_its_connections_are_connected(
+    app_session: AppSessionFactory,
+) -> None:
+    """What the gateways tell a system disconnected since from one the leg
+    began with unconnected by; noted again with every leg."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        on, off = await _pin(db, tenant, "Aardvark"), await _pin(db, tenant, "Zulip")
+        on.connected, off.connected = True, False
+        tools = {c.name: {"enabled": True, "connection_id": str(c.id)} for c in (on, off)}
+        agent = await _agent(db, tenant, dept_id=uuid.uuid4(), narrowing={"tools": tools})
+        run_id = (
+            await RunRepository(db).create(
+                tenant_id=tenant,
+                agent_id=agent.id,
+                context={"task": "do it", "connected_systems": [str(off.id)]},
+            )
+        ).id
+        connected = str(on.id)
+
+    async def ok(db: Any, **kw: Any) -> RunResult:
+        return RunResult(uuid.uuid4(), kw["agent"].id, "done", "ok", [], 1)
+
+    await execute_run(
+        RunMessage(run_id=str(run_id), tenant_id=str(tenant), entry_id="0-0", redelivered=False),
+        runtime=_FnRuntime(ok),
+    )
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert run.context["connected_systems"] == [connected]
+
+
 async def test_the_department_fallback_is_not_stamped(app_session: AppSessionFactory) -> None:
     """Only a pin is stamped. Stamping a department connection would collapse
     the gateway's multi-connection list back to one."""

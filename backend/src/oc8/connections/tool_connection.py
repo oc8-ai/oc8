@@ -19,7 +19,7 @@ agent's path check that.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import ColumnElement, select
@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
 from oc8.ids import uuid_or_none
+from oc8.runtime.run_context import merge_context
 
 #: Config key of a row consolidation took out of use while a run still named
 #: it: the id of the tool row that replaced it. Such a row is never a tool
@@ -35,6 +36,9 @@ from oc8.ids import uuid_or_none
 RETIRED_KEY = "_retired_into"
 #: Config key on a tool row: the ids of the rows folded into it.
 FOLDED_KEY = "_consolidated_from"
+#: Run-context key: the ids of the run's connections that were connected when
+#: its leg began, or were listed connected since (`note_connected`).
+CONNECTED_KEY = "connected_systems"
 
 
 def not_retired() -> ColumnElement[bool]:
@@ -282,3 +286,56 @@ async def connection_for_context(
         db, name=candidate.name, department_id=None, connected_only=False
     )
     return candidate if tool_row is not None and tool_row.id == candidate.id else None
+
+
+async def connections_of_context(
+    db: AsyncSession, context: Mapping[str, Any]
+) -> list[m.McpConnection]:
+    """The rows a run's context binds it to by id (`connection_for_context`),
+    each once: its `mcp_connection_ids`, else its `mcp_connection_id`."""
+    ids = context.get("mcp_connection_ids")
+    if not (isinstance(ids, list) and ids):
+        single = context.get("mcp_connection_id")
+        ids = [single] if single else []
+    found: dict[uuid.UUID, m.McpConnection] = {}
+    for raw in ids:
+        row = await connection_for_context(db, raw)
+        if row is not None:
+            found.setdefault(row.id, row)
+    return list(found.values())
+
+
+def _noted(context: Mapping[str, Any]) -> list[str]:
+    noted = context.get(CONNECTED_KEY)
+    return [str(each) for each in noted] if isinstance(noted, list) else []
+
+
+async def note_connected(db: AsyncSession, run: m.AgentRun) -> None:
+    """At the start of a leg: which of the run's connections are connected.
+
+    The tool gateway and the isolated runtime have no leg of their own, each
+    request loads the run's connections again, and an id finds a disconnected
+    row too. Not connected now, a row is one the leg begins with unconnected,
+    also when an earlier leg had it connected: the engine's rule."""
+    bound = {row.id for row in await connections_of_context(db, run.context)}
+    asked = bound | {each for raw in _noted(run.context) if (each := uuid_or_none(raw))}
+    row = m.McpConnection
+    connected = (
+        await db.scalars(select(row.id).where(row.id.in_(asked), row.connected.is_(True)))
+        if asked
+        else ()
+    )
+    now = sorted(str(each) for each in connected)
+    if now != _noted(run.context):
+        await merge_context(db, run, {CONNECTED_KEY: now})
+
+
+def with_listed(context: Mapping[str, Any], listed: Iterable[m.McpConnection]) -> list[str]:
+    """What `CONNECTED_KEY` holds once `listed` were offered to the run."""
+    return sorted({*_noted(context), *(str(c.id) for c in listed if c.connected)})
+
+
+def disconnected_since(context: Mapping[str, Any], conn: m.McpConnection) -> bool:
+    """Whether the run had `conn` connected, and it is so no more: then it is
+    not called. A row the run began with unconnected (a shipped tool's) is."""
+    return not conn.connected and str(conn.id) in _noted(context)

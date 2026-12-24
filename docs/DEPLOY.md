@@ -1180,8 +1180,9 @@ connections themselves.
   - Nor do entries of the audit log. What was lost before cannot be told
     afterwards: the chain stayed valid without it.
   - **A system that is disconnected while an agent works** is no longer called
-    from the next call on, reads included. So is one whose settings are saved
-    or whose test fails meanwhile, until it is connected again.
+    from the next call on, reads included, in every runtime. So is one whose
+    settings are saved or whose test fails meanwhile, until it is connected
+    again.
   - **An approved action whose system was renamed or removed since** is not
     sent and not asked for again. The run and the approval say so, and that the
     task has to be started again. For a rename this holds for approvals asked
