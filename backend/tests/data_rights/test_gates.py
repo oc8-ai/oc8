@@ -36,6 +36,11 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "red
 REFUSAL = "You don't have access to this. Connect your own login to Odoo."
 
 
+def _refused_nobody(text: str) -> bool:
+    """Refused, and as nobody known asks, without a login to connect."""
+    return "You don't have access to this." in text and "Connect your own login" not in text
+
+
 @pytest.fixture(params=GATES)
 async def gate(
     request: pytest.FixtureRequest,
@@ -224,7 +229,7 @@ async def test_a_colleagues_words_in_her_run_end_the_use_of_her_login(
         run.context, run.state = kept, "running"
     result = await gate.call("search_records", {**READ_INVOICES, "limit": 7})
     assert len(gate.bridge.calls) == (1 if words else 2)
-    assert (REFUSAL in result.text) is words
+    assert _refused_nobody(result.text) is words
     assert result.context.get("access_refused", False) is words
 
 
@@ -270,7 +275,7 @@ async def test_an_approvers_words_let_the_approved_call_run_and_nothing_after_it
         assert [name for name, _ in gate.bridge.calls[1:]] == ["search_records", "list_models"]
         assert set(gate.bridge.logins) == {mine}
     else:
-        assert REFUSAL in after[0].text
+        assert _refused_nobody(after[0].text)
         assert "search_records" not in [name for name, _ in gate.bridge.calls]
         assert mine not in gate.bridge.logins[1:]
 
@@ -283,7 +288,7 @@ async def test_an_approvers_words_lend_nothing_to_a_call_before_the_approved_one
     read, approved = await gate.calls(
         [("search_records", READ_INVOICES), ("create_record", WRITE_INVOICE)]
     )
-    assert REFUSAL in read.text
+    assert _refused_nobody(read.text)
     assert "INV-1" in approved.text
     assert (gate.bridge.calls, gate.bridge.logins) == ([("create_record", WRITE_INVOICE)], [mine])
 
@@ -323,7 +328,7 @@ async def test_a_retry_after_the_approved_call_failed_is_not_hers(gate: Gate) ->
     assert gate.bridge.logins == [mine]
     gate.bridge.call = works  # type: ignore[method-assign]
     again = await gate.call("create_record", WRITE_INVOICE)
-    assert REFUSAL in again.text
+    assert _refused_nobody(again.text)
     assert gate.bridge.logins == [mine]
 
 
@@ -335,7 +340,7 @@ async def test_a_rejecters_words_end_her_part_at_once(gate: Gate) -> None:
     )
     # Told why, not that she has no access.
     assert "read all invoices instead" in rejected.text
-    assert REFUSAL in read.text
+    assert _refused_nobody(read.text)
     assert mine not in gate.bridge.logins
 
 
@@ -586,7 +591,7 @@ async def test_an_outsider_is_offered_nothing(gate: Gate) -> None:
     gate.run_id = await gate.outsider()
     result = await gate.call("search_records", READ_INVOICES)
     assert gate.bridge.calls == []
-    assert REFUSAL in result.text
+    assert _refused_nobody(result.text)
     assert not result.context.get("connection_required")
     assert result.context["access_refused"] is True
 
@@ -1139,7 +1144,7 @@ async def test_a_customer_on_a_messenger_is_not_told_whose_login_it_is(
         )
     result = await gate.call(*WHOSE_LOGIN)
     assert gate.bridge.calls == []
-    assert REFUSAL in result.text
+    assert _refused_nobody(result.text)
 
 
 @pytest.mark.parametrize("through", ["own-login", "schedule", "review", "agent-released-for-all"])

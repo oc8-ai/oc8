@@ -352,6 +352,8 @@ async def test_the_started_flow_holds_what_the_run_read(app_session: AppSessionF
     assert started.context[FLOW_AREAS_KEY] == {
         **mark,
         "data_areas": held,
+        # The run above does not say which agent read it.
+        "data_areas_read_by": [f"{uuid.UUID(int=0)} {entry}" for entry in mark["data_areas"]],
         "agents": [str(agent.id)],
     }
 
