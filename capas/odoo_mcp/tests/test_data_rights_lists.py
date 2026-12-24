@@ -12,6 +12,10 @@ from typing import Any
 
 import pytest
 
+from oc8 import models as m
+from oc8.capas import discovery
+from oc8.data_rights.areas import call_areas
+
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -24,6 +28,7 @@ def _evict() -> None:
 _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 
+from mcp_bridge.policy import AREAS  # noqa: E402
 from mcp_bridge.tools import TOOLS  # noqa: E402
 
 sys.path.remove(str(PLUGIN_ROOT))
@@ -64,3 +69,23 @@ def test_no_tool_takes_a_context() -> None:
     taking = {name for name, arguments in ARGUMENTS.items() if "context" in arguments}
     assert taking and not taking & set(WHOLE)
     assert taking == {t for t, names in PACK["refused_arguments"].items() if "context" in names}
+
+
+#: What an area of a login opens (`mcp_bridge/policy.py`).
+OPENED = sorted({model for models in AREAS.values() for model in models})
+
+
+@pytest.mark.parametrize("model", OPENED)
+def test_a_logins_area_places_no_model(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model it opens and `data_areas` does not know belongs to no area a
+    person could be released for, so the call stays blocked for them."""
+    monkeypatch.setenv("OC8_CAPAS_PATH", str(PLUGIN_ROOT.parent))
+    real = discovery.find_plugin
+    monkeypatch.setattr(
+        discovery, "find_plugin", lambda name, paths=None: real(name, [str(PLUGIN_ROOT.parent)])
+    )
+    config = {"_plugin_name": "odoo_mcp", "_connection_key": PACK["key"]}
+    conn = m.McpConnection(name="odoo", transport="stdio", server_url="", config=config)
+    placed = PACK["data_areas"].get(model)
+    found = call_areas(conn, "search_records", {"model": model, "fields": ["id"]})
+    assert found == ({placed} if placed else None)

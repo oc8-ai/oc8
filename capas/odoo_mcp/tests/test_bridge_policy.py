@@ -2031,6 +2031,24 @@ async def test_list_models_shows_what_is_open_and_installed(bridge: Any) -> None
 
 
 @pytest.mark.asyncio
+async def test_describing_models_and_fields_reads_no_record(odoo: Odoo) -> None:
+    """oc8 lets everybody have both answers (`metadata_tools`), so whatever
+    they say comes from Odoo's description of itself and from the login."""
+    async with _bridge(odoo, **{LEAD: "read"}) as bridge:
+        await _result(bridge, "list_models")
+        notes = [
+            (await _result(bridge, "get_fields", model=model))["note"] or ""
+            for model in (LEAD, EVENT, ATTACHMENT, MESSAGE, ACTIVITY, TEAM, VARIANT)
+        ]
+    # Fields of closed models, and links that can only be emptied, were told.
+    assert any("partner_vat" in note for note in notes)
+    assert any("Can be emptied" in note for note in notes)
+    asked = {(call.model, call.method) for call in odoo.calls}
+    records = {pair for pair in asked if pair[1] != "fields_get"}
+    assert records == {(MODELS, "search"), (MODELS, "read")}
+
+
+@pytest.mark.asyncio
 async def test_list_models_says_when_names_could_not_be_read(odoo: Odoo, bridge: Any) -> None:
     def closed(call: Call) -> Any:
         raise Raised("odoo.exceptions.AccessError", "Not for you")
