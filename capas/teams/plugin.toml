@@ -136,21 +136,9 @@ does = "read"
 match = { message_id = "message_id", chat_id = "chat_id" }
 absent = ["team_id", "channel_id", "thread_id"]
 
-# The bridge fetches only a file of that very message.
-[[plugin.triggers.conversation.calls]]
-tool = "teams_get_attachment"
-does = "read"
-match = { message_id = "message_id", team_id = "team_id", channel_id = "channel_id", thread_id = "thread_id" }
-free = ["file_id"]
-absent = ["chat_id"]
-
-[[plugin.triggers.conversation.calls]]
-tool = "teams_get_attachment"
-does = "read"
-match = { message_id = "message_id", team_id = "team_id", channel_id = "channel_id" }
-free = ["file_id"]
-absent = ["thread_id", "chat_id"]
-
+# In a chat only, where the file comes from the sender's own OneDrive. In a
+# channel a message can link any file of the channel's folder, also one its
+# writer may not open: that stays under the release.
 [[plugin.triggers.conversation.calls]]
 tool = "teams_get_attachment"
 does = "read"

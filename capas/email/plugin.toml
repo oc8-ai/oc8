@@ -120,13 +120,14 @@ help = "Only mail whose subject contains this text. Several values, separated by
 # it. Compared with the event letter for letter; an argument listed nowhere
 # makes the call an ordinary one (docs/developer/manifest-reference.md).
 [plugin.triggers.conversation]
-fields = ["id", "attachments.id"]
+fields = ["id", "reply_id", "attachments.id"]
 
-# To the sender alone, quoting nothing but their own mail.
+# To the sender alone, quoting nothing but their own mail. The bridge takes the
+# recipients from the mail, so one that names anybody else has no `reply_id`.
 [[plugin.triggers.conversation.calls]]
 tool = "mail_reply"
 does = "reply"
-match = { id = "id" }
+match = { id = "reply_id" }
 free = ["body"]
 absent = ["reply_all", "attachments"]
 

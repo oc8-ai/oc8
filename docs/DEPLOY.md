@@ -1188,7 +1188,8 @@ connections themselves.
        and answer it in the same conversation. The messenger or mailbox
        itself needs a release only if the agent does more there: search the
        mailbox, read earlier messages, write to others, send files or
-       WhatsApp templates, or answer from a flow or through another agent.
+       WhatsApp templates, open files attached in a Teams channel, or answer
+       from a flow or through another agent.
     3. Check every webhook that carries messages from people (a contact form,
        forwarded mail) and switch on **Messages from people arrive through this
        webhook**. It is off everywhere after the upgrade, and while it is off

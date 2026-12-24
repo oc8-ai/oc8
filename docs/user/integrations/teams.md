@@ -237,11 +237,12 @@ files out of the folders of teams the bot works in.
 ## Who gets which data
 
 Whoever writes to the agent counts as a person from outside, also a colleague.
-When a message starts the agent, it may read that message with its attachments
-and answer it in the same conversation. It needs a release for **People from
-outside** to do more in Teams (read earlier messages, write in other
-conversations, mention people, or send files or cards) and for every other
-system it answers from. Agents from before 0.86.0 have 14 days. See [Data
+When a message starts the agent, it may read that message and answer it in the
+same conversation, and open files attached in a group chat. It needs a release
+for **People from outside** to do more in Teams (open files attached in a
+channel, read earlier messages, write in other conversations, mention people,
+or send files or cards) and for every other system it answers from. Agents
+from before 0.86.0 have 14 days. See [Data
 rights](../data-rights.md#answering-the-message-that-came-in).
 
 ## Guardrails

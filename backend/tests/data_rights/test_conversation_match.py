@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from oc8 import models as m
 from oc8.capas.manifest import ConversationCall
 from oc8.data_rights.asker import OUTSIDE
-from oc8.data_rights.conversation import _is_of, message_values
+from oc8.data_rights.conversation import ORIGIN_KEY, _is_of, conversation_call, message_values
 from oc8.data_rights.decide import DataCheck, lookups_allowed
 from tests.conftest import AppSessionFactory
 from tests.data_rights.rights import World, odoo
@@ -89,6 +90,35 @@ def test_only_texts_of_the_event_are_kept() -> None:
         "a": ["x"],
         "files.id": ["1"],
     }
+
+
+@pytest.mark.usefixtures("shipped_capas")
+@pytest.mark.parametrize(
+    ("capa", "tenant", "expected"),
+    [("discord", "own", "reply"), ("slack", "own", None), ("discord", "other", None)],
+)
+def test_the_system_is_the_one_the_message_came_through(
+    capa: str, tenant: str, expected: str | None
+) -> None:
+    """A tool of the same name elsewhere is another tool."""
+    ours, login = uuid.uuid4(), uuid.uuid4()
+    conn = m.McpConnection(
+        tenant_id=ours if tenant == "own" else uuid.uuid4(),
+        name="discord",
+        config={"_plugin_name": capa},
+    )
+    origin = {
+        "source": "discord",
+        "type": "discord.message_received",
+        "login_id": str(login),
+        "messages": [{"channel_id": ["11"], "message_id": ["22"], "attachments.id": []}],
+    }
+    run = m.AgentRun(tenant_id=ours, source="event", context={ORIGIN_KEY: origin})
+    call = {"channel_id": "11", "message_id": "22", "text": "Hi"}
+    found = conversation_call(
+        run, asker=OUTSIDE, conn=conn, login=login, tool="discord_reply", arguments=call
+    )
+    assert found == expected
 
 
 @pytest.mark.asyncio

@@ -704,6 +704,7 @@ async def test_jmap_two_new_mails_are_two_events_oldest_first(
     assert first.delivery_id == "E3"
     assert first.payload == {
         "id": "E3",
+        "reply_id": "E3",
         "folder": "Inbox",
         "message_id": "<a@x>",
         "from": "Alice <alice@example.com>",
@@ -759,7 +760,7 @@ async def test_jmap_events_have_exactly_the_imap_payload_and_summary(
 
     assert set(event.payload) == set(imap.payload)
     for key in imap.payload:
-        if key not in ("id", "folder"):
+        if key not in ("id", "reply_id", "folder"):
             assert event.payload[key] == imap.payload[key], key
     assert event.payload["folder"] == "Inbox"
 
@@ -1267,3 +1268,25 @@ async def test_jmap_folder_options_list_the_mailbox_names(
         {"value": name, "label": name}
         for name in ("Inbox", "Projects", "Projects/Alpha", "Sent", "Trash")
     ]
+
+
+@pytest.mark.parametrize(
+    ("headers", "alone"),
+    [
+        (["From: Alice <alice@example.com>"], True),
+        (["From: Alice <alice@example.com>", "Reply-To: ALICE@example.com"], True),
+        (["From: alice@example.com", "Reply-To: bob@example.com"], False),
+        (["From: alice@example.com", "Reply-To: alice@example.com, bob@example.com"], False),
+        (["From: alice@example.com", "Reply-To: eve@evil.test"], False),
+        (["From: alice@example.com, bob@partner.test"], False),
+        (["From: alice@example.com", "From: bob@partner.test"], False),
+        (["From: alice@example.com", "Reply-To: alice@example.com", "Reply-To: b@x.test"], False),
+        (["Subject: nobody"], False),
+    ],
+)
+def test_a_mail_names_its_reply_id_only_when_the_answer_reaches_its_sender_alone(
+    source: ModuleType, headers: list[str], alone: bool
+) -> None:
+    raw = "\r\n".join([*headers, "", "Hi"]).encode()
+    for parse in (source.mailbox.parse, source.mailbox.parse_headers):
+        assert source.mailbox._answers_its_sender(parse(raw)) is alone

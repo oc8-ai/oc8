@@ -165,12 +165,14 @@ outside**, for the mailbox or messenger too:
 - writing to anybody else: another address or channel, a copy (Cc or Bcc),
   reply to all, forwarding, mentioning others in Teams
 - sending files, cards or WhatsApp templates
+- opening a file attached in a Teams channel (one attached in a Teams group
+  chat needs none)
 - contacts and calendars
 - answering from another agent it hands the work to, from a flow, from a
   schedule, or in the work that follows a decision it asked for (an answer
   held for approval does go out once approved)
-- a mail in Microsoft 365 or Google Workspace that does not name one plain
-  sender, and in Microsoft 365 one that asks for answers at another address
+- answering a mail that does not name one plain sender, or in Email and
+  Microsoft 365 one that asks for answers at another address (Reply-To)
 
 So an agent that must look up earlier mails before it answers still needs the
 mailbox released. Its rules and approvals hold for every answer as before.

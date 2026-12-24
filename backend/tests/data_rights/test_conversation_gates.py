@@ -13,6 +13,7 @@ from oc8.agent import mcp_pool
 from oc8.conversations.log import ConversationRef
 from oc8.data_rights.conversation import ORIGIN_KEY
 from oc8.data_rights.touched import system_key
+from oc8.modelrouter import ToolCall
 from tests.conftest import AppSessionFactory
 from tests.data_rights.gates import GATES, Gate
 from tests.data_rights.messages import (
@@ -78,6 +79,36 @@ async def test_it_answers_and_reads_the_message_that_started_it(
     read = await gate.calls(messenger.reads)
     assert gate.bridge.calls == messenger.reads, [r.text for r in read]
     assert set(read[-1].context["data_areas"]) == {f"{system_key(gate.conn)}:all"}
+
+
+@pytest.mark.parametrize("name", ["email", "microsoft365", "google_workspace"])
+async def test_a_mail_is_read_and_then_answered_as_the_capa_is_shipped(
+    gate: Gate, name: str
+) -> None:
+    mail = BY_CAPA[name]
+    login = await open_office(gate, mail, reads_first=True)
+    assert gate.conn.config["read_before_write"] is True
+    gate.run_id = await arrives(gate, mail, login)
+    calls = [mail.reads[0], mail.replies[0]]
+    if gate.kind == "engine":  # what was read is remembered within one pass
+        turns = [[ToolCall(id=name, name=name, arguments=args)] for name, args in calls]
+        texts, _status = await gate.run_engine(turns)
+    else:
+        texts = [(await gate.call(*call)).text for call in calls]
+    assert gate.bridge.calls == calls, texts
+
+
+async def test_a_mail_whose_answer_would_reach_others_is_only_read(gate: Gate) -> None:
+    """Its writer named somebody else in From or Reply-To, and the bridge
+    takes the recipients from there."""
+    mail = BY_CAPA["email"]
+    login = await open_office(gate, mail)
+    gate.run_id = await arrives(gate, mail, login, {**mail.payload, "reply_id": ""})
+    for to_answer in (mail.replies[0], ("mail_reply", {"id": "", "body": "Hi"})):
+        assert REFUSAL in (await gate.call(*to_answer)).text
+        await gate.goes_on()
+    await gate.call(*mail.reads[0])
+    assert gate.bridge.calls == [mail.reads[0]]
 
 
 @each

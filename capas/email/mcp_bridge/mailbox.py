@@ -2894,9 +2894,25 @@ def _header_event(
     }
 
 
+def _answers_its_sender(msg: Message) -> bool:
+    """Whether a reply to this mail goes to the one address it is from. Its
+    writer can name several people in From, or somebody else on the same domain
+    in Reply-To (`_reply_target`), and would choose who else gets the answer."""
+
+    def named(header: str) -> set[str]:
+        # Every such header, and the one as a reply reads it (cut to a length).
+        found = getaddresses([*_headers(msg, header), _header(msg, header)])
+        return {addr.lower() for _, addr in found if addr}
+
+    senders = named("From")
+    return len(senders) == 1 and named("Reply-To") <= senders
+
+
 def _payload(fetched: Fetched, msg: Message, listed: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "id": fetched.id,
+        # What an answer without a release is compared with (`plugin.toml`).
+        "reply_id": fetched.id if _answers_its_sender(msg) else "",
         "folder": fetched.folder,
         "message_id": _header(msg, "Message-ID"),
         "from": _header(msg, "From"),

@@ -117,10 +117,6 @@ MESSENGERS = [
         replies=[("teams_reply", {**_CHANNEL, "message_id": "101", "text": "Hi"})],
         reads=[
             ("teams_get_message", {**_IN_CHANNEL, "message_id": "101", "thread_id": "100"}),
-            (
-                "teams_get_attachment",
-                {**_IN_CHANNEL, "message_id": "101", "thread_id": "100", "file_id": "f1"},
-            ),
         ],
         others=[
             ("teams_reply", {**_CHANNEL, "message_id": "102", "text": "Hi"}),
@@ -129,9 +125,10 @@ MESSENGERS = [
                 {**_CHANNEL, "message_id": "101", "text": "Hi", "mention_user_ids": ["29:x"]},
             ),
             ("teams_get_message", {**_IN_CHANNEL, "message_id": "102", "thread_id": "100"}),
+            # May link a file of the channel its writer cannot open.
             (
                 "teams_get_attachment",
-                {**_IN_CHANNEL, "message_id": "102", "thread_id": "100", "file_id": "f1"},
+                {**_IN_CHANNEL, "message_id": "101", "thread_id": "100", "file_id": "f1"},
             ),
             ("teams_read_messages", _IN_CHANNEL),
         ],
@@ -162,6 +159,7 @@ MESSENGERS = [
         "mail.received",
         {
             "id": "INBOX:1:7",
+            "reply_id": "INBOX:1:7",
             "folder": "INBOX",
             "from": "Carl <carl@customer.test>",
             "subject": "Hello",
@@ -337,13 +335,16 @@ MESSENGERS = [
 BY_CAPA = {one.capa: one for one in MESSENGERS}
 
 
-async def open_office(gate: Gate, messenger: Messenger, **frame: Any) -> uuid.UUID:
-    """Nora in Sales on a login of this capa. The login."""
+async def open_office(
+    gate: Gate, messenger: Messenger, *, reads_first: bool = False, **frame: Any
+) -> uuid.UUID:
+    """Nora in Sales on a login of this capa. The login. `reads_first`: a mail is
+    read before it is answered, where the capa asks for it."""
     world = gate.world
     await _install(gate, messenger.capa)
     conn = odoo(world.tenant, capa=messenger.capa)
-    config = {**(conn.config or {}), "read_before_write": False}
-    conn.config = config
+    if not reads_first:
+        conn.config = {**(conn.config or {}), "read_before_write": False}
     gate.tools = sorted(
         {name for name, _ in [*messenger.replies, *messenger.reads, *messenger.others]}
     )
