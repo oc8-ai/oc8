@@ -1740,3 +1740,32 @@ async def test_a_system_folded_into_another_row_and_disconnected_is_not_called(
     result = await gate.call("search_records", READ_INVOICES)
     assert gate.bridge.calls == []
     assert "You don't have access to this." in result.text
+
+
+async def test_an_agent_reads_no_resource_of_a_system_disconnected_since(gate: Gate) -> None:
+    await gate.office()
+    await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna)
+    await gate.offers()
+    assert "INV-1" in (await gate.call("search_records", READ_INVOICES)).text
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    result = await gate.call("read_resource", RESOURCE)
+    assert "ERROR" in result.text
+    assert len(gate.bridge.calls) == 1
+
+
+@pytest.mark.parametrize("how", ["disconnected", "deleted"])
+async def test_a_run_goes_on_with_the_system_that_is_left(gate: Gate, how: str) -> None:
+    """Once its tools are offered anew, also without the system's name."""
+    second = await _bound_to_two(gate)
+    if how == "disconnected":
+        await gate.world.change(m.McpConnection, second.id, connected=False)
+    else:
+        async with gate.world.app_session(gate.world.tenant) as db:
+            await db.delete(await db.get_one(m.McpConnection, second.id))
+    if gate.kind != "engine":  # which is handed what is left at the next leg
+        by_name = await gate.call(gate.named(gate.conn, "search_records"), READ_INVOICES)
+        assert "INV-1" in by_name.text
+    gate.also = []
+    await gate.offers()
+    again = await gate.call("search_records", {**READ_INVOICES, "limit": 3})
+    assert "INV-1" in again.text
