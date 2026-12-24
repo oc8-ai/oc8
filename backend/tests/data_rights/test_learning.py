@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.data_rights.touched import read_by
 from oc8.learning.outcomes import write_signal
 from oc8.learning.reflect import reflect_on_run
 from tests.data_rights.test_touched import Office, _embedder, office
@@ -52,6 +53,30 @@ async def test_hidden_notes_leave_the_reflection_the_usable_ones(
     reflection, _ = await _reflects(office, await office.asked_by(office.ben), monkeypatch)
     assert "ring the front desk" in reflection
     assert "overdue 1" not in reflection
+
+
+@pytest.mark.parametrize("read", ["herself", "by another", "by both", "by nobody knows whom"])
+async def test_a_lesson_is_not_drawn_from_what_another_agent_read(
+    office: Office, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """It says who read what its run holds, not what the notes shown with it
+    hold: a release of the one would open what the other read (R135)."""
+    entry, bob = office.accounting, await office.new_agent(office.team)
+    hers = read_by(office.agent.id, [entry])
+    readers = {
+        "herself": hers,
+        "by another": read_by(bob.id, [entry]),
+        "by both": hers | read_by(bob.id, [entry]),
+        "by nobody knows whom": frozenset(),
+    }[read]
+    source = await office.left(entry, data_areas_read_by=sorted(readers))
+    await office.note(source, "Acme invoice overdue means ring the front desk")
+    run_id = await office.asked_by(office.anna)
+    async with office.world.app_session(office.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.context = {**run.context, "data_areas": [entry], "data_areas_read_by": sorted(hers)}
+    reflection = (await _reflects(office, run_id, monkeypatch))[0]
+    assert ("ring the front desk" in reflection) is (read == "herself")
 
 
 async def test_a_note_from_a_personal_login_reaches_only_that_members_learning(

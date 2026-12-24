@@ -35,6 +35,7 @@ from oc8.data_rights.touched import (
     entries_of,
     flow_mark,
     inherit_from_files,
+    read_by,
     system_key,
 )
 from oc8.events.sources import PolledEvent
@@ -200,7 +201,12 @@ async def test_a_flow_a_message_started_holds_it(desk: Desk) -> None:
     assert started["asker"] == OUTSIDE
     # That it holds an outsider's words, `start_flow_from_trigger` adds itself.
     entries = frozenset({f"{desk.system}:all"})
-    assert started["mark"] == Mark(entries, unasked=True, agents=frozenset({desk.agent.id}))
+    assert started["mark"] == Mark(
+        entries,
+        unasked=True,
+        agents=frozenset({desk.agent.id}),
+        readers=read_by(desk.agent.id, entries),
+    )
 
 
 async def test_a_delegated_run_inherits_the_message(desk: Desk) -> None:

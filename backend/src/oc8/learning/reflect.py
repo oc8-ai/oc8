@@ -85,7 +85,13 @@ from oc8 import models as m
 from oc8.chat.digest import build_work_digest
 from oc8.data_rights.asker import resolve_asker
 from oc8.data_rights.results import from_inside
-from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS, holds_only, run_entries
+from oc8.data_rights.touched import (
+    AREAS_KEY,
+    OUTSIDE_WORDS,
+    holds_no_more,
+    run_entries,
+    run_readers,
+)
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import agent_runs_locally
 from oc8.learning import background
@@ -666,10 +672,11 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         usable = await usable_notes(db, store.id, agent=agent, asker=asker, run=run)
     notes: list[m.MemoryRecord] = []
     if store is not None and task:
-        # And here none that holds what the run did not read: the lesson
-        # inherits the run's data areas, not theirs.
+        # And here none that holds what the run does not, or that another agent
+        # read: the lesson inherits what the run holds, not what they do.
         read = await run_entries(db, [run.id])
-        known = holds_only(m.MemoryRecord.record_metadata.expression, read)
+        readers = await run_readers(db, [run.id], read)
+        known = holds_no_more(m.MemoryRecord.record_metadata.expression, read, readers)
         if OUTSIDE_WORDS not in read:
             # A marked note is judged above; an older one says nothing of it.
             marked = m.MemoryRecord.record_metadata.has_key(AREAS_KEY)

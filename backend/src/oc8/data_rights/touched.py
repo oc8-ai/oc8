@@ -121,9 +121,11 @@ def of_systems(entries: Collection[str]) -> frozenset[str]:
 
 
 def readers_of(stored: Mapping[str, Any] | None) -> frozenset[str]:
-    """What `READ_BY_KEY` says in a run's context or a note's metadata."""
-    readers = (stored or {}).get(READ_BY_KEY)
-    return frozenset(map(str, readers)) if isinstance(readers, list) else frozenset()
+    """What `READ_BY_KEY` says in a run's context or a note's metadata; of an
+    entry it says nothing of, that no known agent read it."""
+    listed = (stored or {}).get(READ_BY_KEY)
+    readers = frozenset(map(str, listed)) if isinstance(listed, list) else frozenset()
+    return readers | read_by(None, entries_of(stored) - {reader_and_entry(r)[1] for r in readers})
 
 
 def read_by(agent_id: uuid.UUID | None, entries: Iterable[str]) -> frozenset[str]:
@@ -217,10 +219,11 @@ async def take_over(
 
     entries = await less_oscars_own(db, run, entries)
     known = {said for said in readers if reader_and_entry(said)[1] in entries}
-    said = known | read_by(None, set(entries) - {reader_and_entry(one)[1] for one in known})
+    said = readers_of({AREAS_KEY: list(entries), READ_BY_KEY: list(known)})
+    held = readers_of(run.context)
     if (
         set(entries) <= entries_of(run.context)
-        and said <= readers_of(run.context)
+        and said <= held
         and (not unasked or is_unasked(run.context))
     ):
         return
@@ -228,6 +231,8 @@ async def take_over(
     # On the connection: rolling back one of the session's would expire every
     # object the caller holds.
     async with (await db.connection()).begin_nested():
+        # `held` too: what the run says no reader of gets none of the new ones.
+        said |= held
         await append_data_areas(db, run, sorted(entries), readers=sorted(said), unasked=unasked)
 
 
@@ -318,11 +323,10 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
 
 
 async def distinct_entries(
-    db: AsyncSession, stored: ColumnElement[Any], *where: ColumnElement[bool], key: str = AREAS_KEY
+    db: AsyncSession, stored: ColumnElement[Any], *where: ColumnElement[bool]
 ) -> frozenset[str]:
-    """Every entry in the JSON column `stored` of the rows `where` admits, or
-    every item under another `key` beside them."""
-    entries = stored[key]
+    """Every entry in the JSON column `stored` of the rows `where` admits."""
+    entries = stored[AREAS_KEY]
     return frozenset(
         await db.scalars(
             select(func.jsonb_array_elements_text(entries))
@@ -337,6 +341,31 @@ def holds_only(stored: ColumnElement[Any], allowed: Collection[str]) -> ColumnEl
     """The queried row has no entry beside `allowed`."""
     entries = func.coalesce(stored[AREAS_KEY], cast([], JSONB))
     return entries.op("<@")(cast(sorted(allowed), JSONB)).is_(True)
+
+
+def holds_no_more(
+    stored: ColumnElement[Any], entries: Collection[str], readers: Collection[str]
+) -> ColumnElement[bool]:
+    """The queried row holds nothing beside `entries`, and says of each that
+    only `readers` (`READ_BY_KEY`) read it: work that holds these may use it
+    without taking over what it holds."""
+    none = cast([], JSONB)
+    held = func.coalesce(stored[AREAS_KEY], none)
+    said = func.coalesce(stored[READ_BY_KEY], none)
+    by: dict[str, list[ColumnElement[bool]]] = {
+        entry: [] for entry in filter(of_a_release, entries)
+    }
+    for reader in sorted(readers):
+        if (entry := reader_and_entry(reader)[1]) in by:
+            by[entry].append(said.op("?", return_type=Boolean)(reader))
+    return and_(
+        holds_only(stored, entries),
+        said.op("<@")(cast(sorted(readers), JSONB)).is_(True),
+        *(
+            or_(not_(held.op("?", return_type=Boolean)(entry)), *known)
+            for entry, known in by.items()
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -415,8 +444,15 @@ async def run_readers(
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids or not any(map(of_a_release, entries)):
         return frozenset()
-    these = one_of(m.AgentRun.id, ids)
-    return await distinct_entries(db, m.AgentRun.context.expression, these, key=READ_BY_KEY)
+    keys = (AREAS_KEY, READ_BY_KEY)
+    # By run: one that says no reader of an entry another run names one of
+    # still holds it with none.
+    rows = await db.execute(
+        select(*(m.AgentRun.context[key] for key in keys))
+        .where(one_of(m.AgentRun.id, ids), m.AgentRun.context.has_key(AREAS_KEY))
+        .distinct()
+    )
+    return frozenset().union(*(readers_of(dict(zip(keys, row, strict=True))) for row in rows))
 
 
 async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
