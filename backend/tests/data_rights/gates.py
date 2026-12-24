@@ -468,7 +468,9 @@ class Gate:
         texts, _status = await self.run_engine([turn])
         return texts
 
-    async def run_engine(self, turns: list[list[ToolCall]]) -> tuple[list[str], str]:
+    async def run_engine(
+        self, turns: list[list[ToolCall]], *, with_run: bool = True
+    ) -> tuple[list[str], str]:
         """The tool results the model was sent, and how the run ended."""
         self.opened.clear()
         script = list(turns)
@@ -511,7 +513,7 @@ class Gate:
                 tenant_id=self.world.tenant,
                 mcp_conn=conn,
                 mcp_conns=[conn, *also] if also else None,
-                run_id=run.id,
+                run_id=run.id if with_run else None,
                 pre_decided=Decisions(run.context),
             )
         await mcp_warm.close_all()

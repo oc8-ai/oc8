@@ -21,10 +21,10 @@ from typing import Any
 import pytest
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
 from oc8.authz.pdp import Decision, Effect
 from oc8.capas.claude_hooks.runner import DispatchResult
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio

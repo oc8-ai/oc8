@@ -13,10 +13,10 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result
 
 

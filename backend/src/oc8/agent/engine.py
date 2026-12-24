@@ -221,6 +221,7 @@ from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
+    DATA_RIGHTS,
     DataCheck,
     Reader,
     SessionLogin,
@@ -1858,12 +1859,14 @@ async def run_agent(
                 """Whether a connection call's data may reach whoever asked
                 (`oc8.data_rights`), judged per call and on what would be
                 sent, with the login its open session runs on. Without a run
-                nobody can have asked: only a direct `run_agent` call.
+                nobody can say who asked, so it may not.
                 `asked`: the call `runs_as_asked`; any other may not use a
                 session opened for that one on a login it would not get."""
                 conn = _conn_named(call_key)
-                if conn is None or run_row is None or toolset is not None:
+                if conn is None or toolset is not None:
                     return DataCheck()
+                if run_row is None:
+                    return DataCheck(refusal=no_access_text(conn), unjudged=True)
                 session = session_logins.get(conn.id)
                 if ready_as_asked and not asked and session is not None:
                     try:
@@ -1884,11 +1887,13 @@ async def run_agent(
                     )
 
             async def _stored_reader(check: DataCheck, real: str, call_key: str | None) -> Reader:
-                """Who would read an earlier result of the checked call.
-                Without a run or a connection nobody asked for it."""
+                """Who would read an earlier result of the checked call: nobody
+                known without a run, and anybody without a connection."""
                 conn = _conn_named(call_key)
-                if conn is None or run_row is None or toolset is not None:
+                if conn is None or toolset is not None:
                     return Reader(_ran_on(call_key), automatic=True)
+                if run_row is None:
+                    return Reader()
                 return await stored_reader(
                     db,
                     check,
@@ -1911,8 +1916,12 @@ async def run_agent(
                 decision: Decision, check: DataCheck, call_key: str | None
             ) -> Decision:
                 conn = _conn_named(call_key)
-                if conn is None or run_row is None:
+                if conn is None:
                     return decision
+                if run_row is None:
+                    if check.refusal is None or decision.effect is Effect.DENY:
+                        return decision
+                    return Decision(Effect.DENY, check.refusal, reason_code=DATA_RIGHTS)
                 return await apply_check(db, run=run_row, conn=conn, decision=decision, check=check)
 
             async def _require_login(check: DataCheck, real: str, call_key: str | None) -> None:

@@ -50,7 +50,8 @@ OWN_LOGIN_NEEDED: Final = "own_login_needed"
 #: for it. Not a `connection_required` without a system: that is cleared by the
 #: system's name, and whoever reads one takes a connection to be missing.
 ACCESS_REFUSED: Final = "access_refused"
-_REFUSAL: Final = "You don't have access to this. Connect your own login to {system}."
+_NO_ACCESS: Final = "You don't have access to this."
+_REFUSAL: Final = _NO_ACCESS + " Connect your own login to {system}."
 
 
 @dataclass(frozen=True)
@@ -235,10 +236,10 @@ async def stored_reader(
             found = access.oauth_connection or access.credential
             return Reader(login_key(conn, found.id if found is not None else None), automatic)
     except ConnectionRequired:
-        pass
+        return Reader(automatic=automatic)
     except Exception as exc:
         logger.warning("login of %s not resolved: %s", conn.name, type(exc).__name__)
-    return Reader(automatic=automatic)
+        return Reader()
 
 
 @dataclass(frozen=True)
@@ -400,7 +401,9 @@ async def _check(
             login_owner=owner,
             conversation=within,
         )
-    refusal = no_access_text(conn)
+    # Only a person has a login to connect; what an agent is told, it may pass
+    # on to whoever wrote from outside.
+    refusal = no_access_text(conn) if asker.kind == "person" else _NO_ACCESS
     area = entity_area(conn, tool, arguments) if verdict.reason == "unplaced" else None
     if area is not None:
         # Whoever may see the entity is told how to ask for it. Nobody else

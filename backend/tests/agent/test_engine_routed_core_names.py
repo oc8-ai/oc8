@@ -17,9 +17,9 @@ from tests.agent.test_engine_parallel_reads import (
     _session_factory,
     _turn,
 )
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 
-from oc8.agent.engine import run_agent
 from oc8.modelrouter import ToolCall
 
 pytestmark = pytest.mark.asyncio

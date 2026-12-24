@@ -13,11 +13,11 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
 from oc8.agent.harness.calls import call_sig
 from oc8.modelrouter import (
     CompletionResult,
@@ -216,6 +216,7 @@ async def test_destructive_gate_parks_with_preview_and_stripped_justification(
                 select(m.ApprovalRequest).where(m.ApprovalRequest.task_id == result.task_id)
             )
         ).scalar_one()
+        run_id = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.agent_id == agent.id))
 
     assert result.status == "waiting_for_approval"
     assert recorder.windows == []
@@ -230,6 +231,7 @@ async def test_destructive_gate_parks_with_preview_and_stripped_justification(
         # An always-allow rule is keyed on these and refuses a destructive tier.
         "risk_tier": "destructive",
         "connection_id": str(conn.id),
+        "run_id": str(run_id),
         # Why it is held (`guardrails.card_rule`): the basic setting's plain
         # hold -- which still offers no always-allow on a destructive tier.
         "guardrail": {

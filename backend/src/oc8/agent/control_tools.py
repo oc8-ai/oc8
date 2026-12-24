@@ -3849,14 +3849,8 @@ async def _execute_read_resource(
     (`narrowing`: the run's pinned version; None reads the live row) reach
     the tool -- the row's department does not decide that."""
     from oc8.agent import mcp_pool
-    from oc8.agent.mcp_env import resolve_mcp_env
     from oc8.connections.access import ConnectionRequired
-    from oc8.connections.runtime_env import (
-        McpLaunchEnv,
-        pool_launch,
-        require_enabled,
-        run_mcp_env,
-    )
+    from oc8.connections.runtime_env import pool_launch, run_mcp_env
     from oc8.data_rights.decide import apply_check, check_data, no_access_text
 
     connection = str(tc.arguments.get("connection", "")).strip()
@@ -3889,40 +3883,33 @@ async def _execute_read_resource(
             row = None
     if row is None:
         return ControlOutcome(output=f"ERROR: no connected system named {connection}")
-    cfg = row.config if isinstance(row.config, dict) else {}
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
-    if run is not None:
-        check = await check_data(
-            db,
-            run=run,
-            agent=agent,
-            conn=row,
-            tool=READ_RESOURCE.name,
-            arguments=tc.arguments,
-            right="read",
-        )
-        guarded = await apply_check(
-            db, run=run, conn=row, decision=Decision(Effect.ALLOW), check=check, ctx=None
-        )
-        if guarded.effect is Effect.DENY:
-            return ControlOutcome(output=f"ERROR: {guarded.reason}")
-        # The run decides whose account the bridge gets (connections/access.py).
-        try:
-            # Reading a resource: a read-only login suffices (the core tool is
-            # no tool of the connection's own classification).
-            launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
-        except ConnectionRequired as exc:
-            return ControlOutcome(output=str(exc))
-        if not check.covers(launch.identity.login):
-            return ControlOutcome(output=f"ERROR: {no_access_text(row)}")
-    else:
-        try:
-            await require_enabled(db, row)
-        except ConnectionRequired as exc:
-            return ControlOutcome(output=str(exc))
-        env = await resolve_mcp_env(db, tenant_id=tenant_id, cfg=cfg, connection_name=row.name)
-        # No run: the connection's own account, nobody acting (`NOBODY`).
-        launch = McpLaunchEnv(env, reusable=True)
+    if run is None:
+        # Nobody can say who asked, so it may not (`oc8.data_rights`).
+        return ControlOutcome(output=f"ERROR: {no_access_text(row)}")
+    check = await check_data(
+        db,
+        run=run,
+        agent=agent,
+        conn=row,
+        tool=READ_RESOURCE.name,
+        arguments=tc.arguments,
+        right="read",
+    )
+    guarded = await apply_check(
+        db, run=run, conn=row, decision=Decision(Effect.ALLOW), check=check, ctx=None
+    )
+    if guarded.effect is Effect.DENY:
+        return ControlOutcome(output=f"ERROR: {guarded.reason}")
+    # The run decides whose account the bridge gets (connections/access.py).
+    try:
+        # Reading a resource: a read-only login suffices (the core tool is
+        # no tool of the connection's own classification).
+        launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
+    except ConnectionRequired as exc:
+        return ControlOutcome(output=str(exc))
+    if not check.covers(launch.identity.login):
+        return ControlOutcome(output=f"ERROR: {no_access_text(row)}")
     try:
         # The whole launch, as a tool call builds it (`pool_launch`): the
         # read lands on the call's session instead of evicting it.

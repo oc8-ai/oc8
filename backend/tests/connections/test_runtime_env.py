@@ -483,7 +483,7 @@ async def test_a_disabled_plugin_is_refused_on_every_launch_path(
                 tc=ToolCall(id="1", name="read_resource", arguments={"connection": conn.name}),
                 run_id=rid,
             )
-            assert "connection_required" in out.output
+            assert ("connection_required" if rid else "You don't have access") in out.output
         assert run.context["connection_required"]["reason"] == "not_configured"
         await db.delete(agent)
         await db.flush()

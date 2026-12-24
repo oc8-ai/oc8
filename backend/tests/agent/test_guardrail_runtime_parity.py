@@ -19,11 +19,11 @@ import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
 from oc8.data_rights.decide import DataCheck
 from oc8.guardrails.model import GuardrailRule, own_action_id, rule_hash
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result

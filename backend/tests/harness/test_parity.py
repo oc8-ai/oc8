@@ -25,7 +25,6 @@ from oc8.agent.control_tools import (
 from oc8.agent.control_tools import (
     execute_control_tool as _real_execute_control_tool,
 )
-from oc8.agent.engine import run_agent
 from oc8.agent.harness.stages.a_masking import mask_observations as _real_mask_observations
 from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.api.v1.internal_agent import _to_messages
@@ -37,6 +36,7 @@ from oc8.modelrouter import (
     Usage,
     chunk_from_result,
 )
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 from tests.data_rights.rights import NOBODY_ASKED
 

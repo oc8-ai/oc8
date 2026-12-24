@@ -17,12 +17,13 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
+from oc8.connections.runtime_env import run_mcp_env
 from oc8.modelrouter import NeutralTool, ToolCall
 from oc8.records.registry import issued_links
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
 from tests.api.test_mcp_gateway import _rpc, _seed, _token
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 from tests.data_rights.rights import NOBODY_ASKED, released_chat, turn_in
 
@@ -185,8 +186,10 @@ async def test_a_failing_env_lookup_leaves_the_call_s_output_intact(
     async def _open(*_a: Any, **_kw: Any) -> _OdooSession:
         return _OdooSession()
 
-    async def _no_env(*_a: Any, **_kw: Any) -> dict[str, str]:
-        raise RuntimeError("secret store unreachable")
+    async def _no_env(*a: Any, tool: str | None = None, **kw: Any) -> Any:
+        if tool is None:  # for the link; a call names its tool
+            raise RuntimeError("secret store unreachable")
+        return await run_mcp_env(*a, tool=tool, **kw)
 
     stream = _SeeingStream(
         [
@@ -195,7 +198,7 @@ async def test_a_failing_env_lookup_leaves_the_call_s_output_intact(
         ]
     )
     monkeypatch.setattr("oc8.agent.engine._open_mcp_session", _open)
-    monkeypatch.setattr("oc8.agent.engine.resolve_mcp_env", _no_env)
+    monkeypatch.setattr("oc8.agent.engine.run_mcp_env", _no_env)
     monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
 
     tenant = uuid.uuid4()

@@ -247,16 +247,15 @@ async def test_the_audit_chain_still_verifies(
         assert await verify_chain(db, tenant)
 
 
-async def test_a_call_outside_any_run_still_audits_its_result(
+async def test_a_call_outside_any_run_is_refused_and_audited(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tenant, _run_id, _s, status = await _run(app_session, monkeypatch, _one_read(), with_run=False)
     assert status == "done"
     (call,) = await _tool_events(app_session, tenant, "tool.call:read_a")
     assert "run_id" not in call.resource
-    (result,) = await _tool_events(app_session, tenant, "tool.result:read_a")
-    assert result.resource["outcome"] == "ok"
-    assert "run_id" not in result.resource
+    assert call.decision == "deny"
+    assert await _tool_events(app_session, tenant, "tool.result:read_a") == []
 
 
 async def test_isolated_and_gateway_calls_are_audited_the_same_way(

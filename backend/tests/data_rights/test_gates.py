@@ -9,9 +9,11 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
+from oc8.agent.control_tools import READ_RESOURCE, _execute_read_resource
 from oc8.agent.harness.calls import call_sig
 from oc8.agent.outward import outward_target, remember_delivery
-from oc8.data_rights.decide import DataCheck
+from oc8.data_rights.asker import OUTSIDE, asker_stamp
+from oc8.data_rights.decide import DataCheck, Reader, stored_reader
 from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.guardrails.runtime import context_from
 from oc8.modelrouter import ToolCall
@@ -27,7 +29,7 @@ from tests.data_rights.gates import (
     Gate,
     custom,
 )
-from tests.data_rights.rights import ALL_ODOO, World, in_days, odoo
+from tests.data_rights.rights import ALL_ODOO, NOBODY_ASKED, World, in_days, odoo
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
 
@@ -56,6 +58,67 @@ async def test_a_blocked_read_never_reaches_the_bridge(gate: Gate) -> None:
     assert gate.bridge.calls == []
     assert "Connect your own login to" in result.text
     assert "account.move" not in result.text
+
+
+async def test_a_run_nobody_can_log_in_to_is_not_told_to(gate: Gate) -> None:
+    """She might pass it on to the customer who wrote."""
+    await gate.office()
+    gate.run_id = await gate.new_run(source="event", context=asker_stamp(OUTSIDE))
+    result = await gate.call("search_records", READ_INVOICES)
+    assert "You don't have access to this." in result.text
+    assert "login" not in result.text and "Odoo" not in result.text
+    assert "connection_required" not in result.context
+
+
+@pytest.mark.parametrize("released", [False, True])
+async def test_without_a_run_nobody_can_have_asked(engine: Gate, released: bool) -> None:
+    """Whoever calls the engine or reads a resource without one."""
+    await engine.office()
+    w = engine.world
+    if released:
+        await w.release(engine.team, "odoo", {"all"})
+    call = ToolCall(id="1", name="search_records", arguments=READ_INVOICES)
+    [text], _ = await engine.run_engine([[call]], with_run=False)
+    assert REFUSAL in text
+    read = {"connection": "odoo", "uri": "odoo://account.move/7"}
+    async with w.app_session(w.tenant) as db:
+        out = await _execute_read_resource(
+            db,
+            tenant_id=w.tenant,
+            agent=await db.get_one(m.Agent, engine.agent.id),
+            tc=ToolCall(id="2", name=READ_RESOURCE.name, arguments=read),
+            run_id=None,
+        )
+    assert out.output == f"ERROR: {REFUSAL}"
+    assert engine.bridge.calls == [] and engine.opened == []
+
+
+@pytest.mark.parametrize("breaks", ["login", "asker"])
+async def test_an_earlier_result_is_nobodys_when_the_login_cannot_be_told(
+    engine: Gate, monkeypatch: pytest.MonkeyPatch, breaks: str
+) -> None:
+    async def fails(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("no")
+
+    await engine.office()
+    w = engine.world
+    where = {
+        "login": "oc8.connections.access.resolve_tool_access",
+        "asker": "oc8.data_rights.decide.resolve_asker",
+    }[breaks]
+    run_id = await engine.new_run(source="cron", context=NOBODY_ASKED)
+    monkeypatch.setattr(where, fails)
+    async with w.app_session(w.tenant) as db:
+        reader = await stored_reader(
+            db,
+            DataCheck(),
+            run=await db.get_one(m.AgentRun, run_id),
+            agent=await db.get_one(m.Agent, engine.agent.id),
+            conn=await db.get_one(m.McpConnection, engine.conn.id),
+            tool="search_records",
+        )
+    assert reader == Reader()
+    assert not reader.may_read(None) and not reader.may_read(engine.conn.id)
 
 
 async def test_the_refusal_is_the_same_whatever_was_asked_for(gate: Gate) -> None:
