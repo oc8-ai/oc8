@@ -157,7 +157,9 @@ colleague**.
 **Without any release**, the agent may read that message and the files attached
 to it, answer it in the same conversation, and react to it or mark it as read.
 A mail it may also move, but not to the trash, and it may keep its answer to
-the sender as a draft.
+the sender as a draft. **The sender can therefore have their own mail filed** into
+any folder that exists, except the trash, and learn in this way whether a folder
+of that name exists.
 **Everything else needs a release for People from outside**, for the mailbox or
 messenger too:
 
