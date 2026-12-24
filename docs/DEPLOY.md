@@ -1155,6 +1155,23 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.86.1:** four older faults. **One migration** (0187: one
+  nullable column on `tool_invocation`, no rewrite; it gives up after waiting
+  five seconds for a lock, run it again then), no new environment variables,
+  Helm chart 0.35.1.
+  - **The same write on two systems now reaches both.** Within one task a call
+    counts as already made per connection, no longer for all of them. Tasks
+    that are open during the upgrade stay careful: what they did before it
+    counts for every system, so a repeat is refused rather than sent twice.
+    One message per person and task stays, whichever mailbox sends it.
+  - **A webhook call that arrives while the last one still waits keeps its
+    body.** It joins the waiting run, or gets a run of its own; a busy webhook
+    may start more runs than before.
+  - **Two systems with the same name:** an agent's rule that names it asks for
+    approval instead of allowing, until one of them has another name. "Never"
+    stays "never".
+  - Push and messenger notifications no longer get lost when a step inside the
+    same transaction fails and is skipped.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**
