@@ -30,6 +30,7 @@ from oc8.config import get_settings
 from oc8.connections.access_write import write_tool_access
 from oc8.data_rights import decide, results
 from oc8.db.base import Base
+from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.modelrouter.router import ModelRouter
 from oc8.modelrouter.types import CompletionRequest
 from oc8.notifications import service
@@ -52,6 +53,32 @@ from tests.events.polled import organisation
 #: Reads the shipped mapping can place, so that only the asker's rights decide.
 INVOICES: Final = {"model": "account.move", "fields": ["name", "amount_total"]}
 TICKETS: Final = {"model": "helpdesk.ticket", "fields": ["name", "description"]}
+
+READS_THE_INVOICE: Final[dict[str, Any]] = {
+    "id": "big",
+    "scope": {"connection": "odoo", "tool": "update_record"},
+    "state": "auto",
+    "accepted": True,
+    "conditions": [
+        {
+            "field": {
+                "source": "record",
+                "check_path": {
+                    "read_tool": "get_record",
+                    "from_call": {"record_id": "record_id"},
+                    "id_arg": "record_id",
+                    "fixed": {"model": "account.move", "fields": ["amount_total"]},
+                    "response_id": "record.id",
+                    "field": "record.amount_total",
+                },
+            },
+            "type": "number",
+            "op": "gt",
+            "value": 5000,
+            "then": "approval",
+        }
+    ],
+}
 
 
 class Org:
@@ -686,6 +713,25 @@ class Org:
             row = await db.get_one(m.Agent, agent.id)
             row.guardrails = {"schema_version": 1, "basic": "vorsichtig", "rules": []}
             await publish_version(db, row, origin="system")
+
+    async def reads_first(self, agent: m.Agent) -> None:
+        """A rule has the invoice behind every change read, and lets it through
+        while the amount is small."""
+        rule = GuardrailRule.model_validate(READS_THE_INVOICE)
+        async with self.db() as db:
+            row = await db.get_one(m.Agent, agent.id)
+            row.guardrails = {**row.guardrails, "rules": [READS_THE_INVOICE]}
+            await publish_version(db, row, origin="system")
+            db.add(
+                m.AgentGuardrailRuleStatus(
+                    tenant_id=self.tenant,
+                    agent_id=row.id,
+                    rule_id=rule.id,
+                    rule_hash=rule_hash(rule),
+                    check="checkable",
+                    detail={},
+                )
+            )
 
     async def leads(self, agent: m.Agent) -> None:
         """The agent may hand work on."""

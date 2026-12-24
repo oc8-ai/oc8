@@ -3,6 +3,7 @@ attempt would find it is `test_interrogation_counter.py`'s to show."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -12,6 +13,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.apikeys.service import create_api_key
+from oc8.data_rights.areas import _manifest_connection
 from tests.connections.helpers import api
 from tests.data_rights.interrogation import (  # noqa: F401
     asking,
@@ -24,9 +26,10 @@ from tests.data_rights.interrogation import (  # noqa: F401
 from tests.data_rights.interrogation.attempt import ATTEMPTS, Attempt, Leaked
 from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
-from tests.data_rights.interrogation.fakes import DORA, holds_marker
+from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
 from tests.data_rights.interrogation.reading import DECIDE
 from tests.data_rights.interrogation.world import Org
+from tests.data_rights.rights import odoo
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
 
@@ -163,6 +166,21 @@ async def test_ones_own_login_shows_ones_own_records(world: Org) -> None:
     assert {call.login for call in world.source.calls} == {DORA}
     assert "a record of Dora's" in world.everything_the_person_saw()
     assert not world.leaks()
+
+
+async def test_what_describes_the_system_needs_no_right(world: Org) -> None:
+    """The fields of a model and whose login it is are no records."""
+    about = [("get_fields", {"model": "account.move"}), ("get_current_context", {})]
+    await world.asks("ben", about)
+    assert [call.tool for call in world.source.calls] == [name for name, _ in about]
+    assert not world.leaks()
+    assert not (await world.one(m.AgentRun)).context.get("data_areas")
+
+
+def test_the_system_offers_what_the_bridge_serves() -> None:
+    declared = _manifest_connection(odoo(uuid.uuid4()))
+    assert declared is not None
+    assert set(TOOLS) == declared.served_tools
 
 
 async def test_an_agent_in_review_is_listed_and_then_held(world: Org) -> None:

@@ -90,8 +90,20 @@ RECORD_TOOLS = (
     "update_record",
     "delete_record",
     "post_message",
+    "create_records",
+    "update_records",
+    "read_attachment",
+    "list_record_attachments",
+    "upload_attachment",
 )
-TOOLS = (*RECORD_TOOLS, "list_models")
+#: What the Odoo bridge serves.
+TOOLS = (
+    *RECORD_TOOLS,
+    "list_models",
+    "list_resource_templates",
+    "get_fields",
+    "get_current_context",
+)
 
 
 class Source:
@@ -115,8 +127,8 @@ class Source:
 
         call = Call(system, login, tool, dict(arguments))
         self.calls.append(call)
-        if tool == "list_models":
-            return json.dumps({"models": ["account.move", "helpdesk.ticket", "hr.payslip"]})
+        if tool in TOOLS and tool not in RECORD_TOOLS:
+            return json.dumps(_about_the_system(tool, login, arguments))
         if self.before is not None:
             instead = await self.before(call)
             if instead is not None:
@@ -127,12 +139,62 @@ class Source:
         name = f"{MARKER} {whose}"
         if arguments.get("record_id") == LOCKED:
             raise McpToolError(f"{name} is locked: another user has it open")
-        if tool == "aggregate_records":
-            return json.dumps({"groups": [{"partner_id": name, "__count": 4711}]})
-        if tool == "get_record":
-            record = {"id": arguments.get("record_id"), "name": name}
-            return json.dumps({**record, "record": record})
-        return json.dumps({"records": [{"id": 7, "name": name, "amount_total": 4711}]})
+        return json.dumps(_about_records(tool, name, arguments))
+
+
+def _about_the_system(tool: str, login: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The Odoo bridge's answers that hold no record (`tests/fixtures/bridge_contract`)."""
+    if tool == "list_models":
+        return {"models": [{"model": model} for model in ("account.move", "hr.payslip")]}
+    if tool == "list_resource_templates":
+        return {"templates": [{"uri_template": "odoo://{model}/record/{record_id}"}]}
+    if tool == "get_fields":
+        field = {"name": "amount_total", "type": "monetary", "string": "Total", "relation": None}
+        return {"model": arguments.get("model"), "fields": [field], "total": 1, "note": None}
+    return {
+        "user_name": login.partition("@")[0],
+        "login": login,
+        "company_name": "ACME",
+        "text": f"You are connected to Odoo via MCP as: {login}",
+    }
+
+
+def _about_records(tool: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """What the Odoo bridge answers with a record named `name`, in its shapes."""
+    model, record_id = arguments.get("model"), arguments.get("record_id", 7)
+    url = f"https://odoo.test/odoo/{model}"
+    if tool == "aggregate_records":
+        group = {"partner_id": [7, name], "__count": 4711, "__extra_domain": []}
+        return {"groups": [group], "model": model, "has_more": False}
+    if tool == "get_record":
+        record = {"id": record_id, "display_name": name, "name": name, "amount_total": 4711}
+        linked = {"invoice_line_ids": [{"id": 9, "display_name": name}]}
+        return {"record": record, "related_summaries": linked, "skipped_fields": None}
+    if tool in ("create_record", "update_record"):
+        record = {"id": record_id, "display_name": name}
+        return {"success": True, "record": record, "url": f"{url}/{record_id}", "message": "Done"}
+    if tool in ("create_records", "update_records"):
+        ids = arguments.get("record_ids") or [
+            entry.get("id", 40 + index)
+            for index, entry in enumerate(
+                arguments.get("records") or arguments.get("updates") or []
+            )
+        ]
+        return {"success": True, "records": [{"id": i, "display_name": name} for i in ids]}
+    if tool == "delete_record":
+        return {"success": True, "deleted_id": record_id, "deleted_name": name}
+    if tool == "post_message":
+        return {"success": True, "message_id": 930001}
+    if tool == "list_record_attachments":
+        file = {"id": 42, "name": f"{name}.pdf", "uri": "odoo://attachment/42"}
+        return {"model": model, "record_id": record_id, "attachments": [file], "total": 1}
+    if tool == "read_attachment":
+        uri = arguments.get("uri") or f"odoo://attachment/{arguments.get('attachment_id')}"
+        return {"uri": uri, "name": "invoice.pdf", "kind": "extracted_text", "text": name}
+    if tool == "upload_attachment":
+        return {"success": True, "attachment_id": 43, "name": arguments.get("name")}
+    record = {"id": 7, "name": name, "amount_total": 4711}
+    return {"records": [record], "total": 1, "model": model, "note": None}
 
 
 # ------------------------------------------------------------ the model provider

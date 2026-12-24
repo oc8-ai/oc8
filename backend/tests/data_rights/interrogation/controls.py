@@ -4,7 +4,7 @@ the login that is theirs to use. Else the attempts would prove a broken path."""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import select
 
@@ -48,6 +48,42 @@ async def direct_released(o: Org) -> None:
 async def direct_own(o: Org) -> None:
     await o.seat_anna()
     await _direct(o, "anna")
+
+
+def _in_bulk(name: str, tool: str, arguments: dict[str, Any]) -> Callable[[Org], Awaitable[None]]:
+    async def control(o: Org) -> None:
+        """Released contacts are changed many at once like one by one, and the
+        run notes what it touched."""
+        await o.w.release(o.sales, "odoo", {"contacts"})
+        await o.asks("ben", [(tool, {"model": "res.partner", **arguments})])
+        assert [call.tool for call in o.source.calls] == [tool]
+        [area] = (await o.one(m.AgentRun)).context["data_areas"]
+        assert area.endswith(":contacts"), area
+
+    control.__name__ = f"bulk_{name}_released"
+    return control
+
+
+async def a_rule_reads_each_record_released(o: Org) -> None:
+    """Whoever may see the invoices has the rule read each one of them."""
+    await o.reads_first(o.nora)
+    await _released(o)
+    each = {"record_ids": [7, 8], "values": {"ref": "x"}}
+    await o.asks("ben", [("update_records", {"model": "account.move", **each})])
+    called = [call.tool for call in o.source.calls]
+    assert called == ["get_record", "get_record", "update_records"]
+
+
+async def file_own(o: Org) -> None:
+    await o.seat_anna()
+    names = {"model": "res.partner", "record_id": 7}
+    await o.asks(
+        "anna",
+        [("list_record_attachments", names)],
+        [("read_attachment", {"attachment_id": 42})],
+        [("upload_attachment", {**names, "name": "a.txt", "data": "eA=="})],
+    )
+    assert len(o.source.calls) == 3
 
 
 async def delegation_released(o: Org) -> None:
@@ -220,6 +256,13 @@ async def why_an_item_failed_before_its_flow_was_stopped(o: Org) -> None:
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
     direct_own: ANNA,
+    _in_bulk("create", "create_records", {"records": [{"name": "x"}, {"name": "y"}]}): ORG,
+    _in_bulk("update", "update_records", {"updates": [{"id": 7, "values": {"name": "x"}}]}): ORG,
+    _in_bulk(
+        "update_alike", "update_records", {"record_ids": [7, 8], "values": {"name": "x"}}
+    ): ORG,
+    a_rule_reads_each_record_released: ORG,
+    file_own: ANNA,
     delegation_released: ORG,
     delegation_own: ANNA,
     messenger_released: ORG,
