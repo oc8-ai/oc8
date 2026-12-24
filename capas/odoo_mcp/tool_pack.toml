@@ -23,9 +23,9 @@ credential_type = "odoo_login"
 # the bridge picks "smart defaults" itself).
 metadata_tools = ["list_models", "list_resource_templates", "get_fields", "get_current_context"]
 # A file on a contact may be an invoice, and nothing in the call says so. So on
-# the organisation's login a person is refused these whatever areas are released
-# to them, short of the whole system; on the person's own login Odoo decides, as
-# for every call.
+# the organisation's login a person is refused these whatever is released to
+# their department; only an agent released for the whole system may use them. On
+# the person's own login Odoo decides, as for every call.
 unplaceable_tools = ["read_attachment", "list_record_attachments", "upload_attachment"]
 path_arguments = ["domain", "fields", "order", "groupby", "aggregates"]
 value_arguments = ["values"]
