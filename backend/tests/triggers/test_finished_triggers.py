@@ -33,7 +33,7 @@ from oc8.collab.flow_triggers import (
     TOO_DEEP,
     TRIGGER_PAUSED_KIND,
 )
-from oc8.data_rights.touched import FLOW_AREAS_KEY
+from oc8.data_rights.touched import FLOW_AREAS_KEY, OUTSIDE_WORDS
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
 from oc8.triggers.service import InvalidTriggerConfig, add_flow_trigger, create_trigger
@@ -347,7 +347,13 @@ async def test_the_started_flow_holds_what_the_run_read(app_session: AppSessionF
         parent = str(told_by.id)
     await _agent_run(app_session, agent, result={"amount": 3}, parent_run_id=parent)
     [started] = await _started(app_session, trigger)
-    assert started.context[FLOW_AREAS_KEY] == {**mark, "agents": [str(agent.id)]}
+    # And, as nobody is known to have asked for it, maybe an outsider's words.
+    held = [OUTSIDE_WORDS, *mark["data_areas"]]
+    assert started.context[FLOW_AREAS_KEY] == {
+        **mark,
+        "data_areas": held,
+        "agents": [str(agent.id)],
+    }
 
 
 async def test_without_a_result_the_payload_names_the_run_and_its_text(
