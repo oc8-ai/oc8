@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://res.partner/record/999999999"
+  },
+  "result": {
+    "code": -32602,
+    "message": "Record not found: res.partner with ID 999999999",
+    "data": {
+      "uri": "odoo://res.partner/record/999999999"
+    }
+  },
+  "is_error": true
+}

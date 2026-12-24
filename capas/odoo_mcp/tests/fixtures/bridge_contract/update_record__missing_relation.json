@@ -1,0 +1,12 @@
+{
+  "tool": "update_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "values": {
+      "parent_id": 999999999
+    }
+  },
+  "result": "Error executing tool update_record: Odoo error: Record does not exist or has been deleted. (Record: res.partner(999999999,), User: 800001)",
+  "is_error": true
+}

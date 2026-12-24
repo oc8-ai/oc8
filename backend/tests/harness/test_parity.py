@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent.bulk_calls import record_identities as _real_record_identities
 from oc8.agent.control_tools import (
     ControlOutcome,
 )
@@ -27,7 +28,6 @@ from oc8.agent.control_tools import (
 from oc8.agent.engine import run_agent
 from oc8.agent.harness.stages.a_masking import mask_observations as _real_mask_observations
 from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
-from oc8.agent.tool_semantics import record_identity as _real_record_identity
 from oc8.api.v1.internal_agent import _to_messages
 from oc8.modelrouter import (
     CompletionResult,
@@ -96,15 +96,18 @@ def _output_file(call_id: str) -> ToolCall:
     )
 
 
-def _record_identity(
-    tool: str, arguments: dict[str, Any], focus_spec: dict[str, Any] | None
-) -> tuple[str, str] | None:
+def _record_identities(
+    tool: str,
+    arguments: dict[str, Any],
+    focus_spec: dict[str, Any] | None,
+    config: dict[str, Any] | None,
+) -> tuple[tuple[str, str], ...]:
     # `todo_write` is a successful control-tool call whose frame decision is
     # not ALLOW, so no gate verdict/tier exists. Giving it an identity ensures
     # both runtimes exercise the guarded note_access call site.
     if tool == "todo_write":
-        return ("todo", "synthetic")
-    return _real_record_identity(tool, arguments, focus_spec)
+        return (("todo", "synthetic"),)
+    return _real_record_identities(tool, arguments, focus_spec, config)
 
 
 async def _execute_control_tool(*args: Any, **kwargs: Any) -> Any:
@@ -325,7 +328,7 @@ async def _run_in_process(
     # The engine opens tools through open_tool_session (2b1ea0b2), which builds
     # the session in mcp_client -- the same seam the isolated side patches.
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _StubSession)
-    monkeypatch.setattr("oc8.agent.engine.record_identity", _record_identity)
+    monkeypatch.setattr("oc8.agent.engine.record_identities", _record_identities)
     monkeypatch.setattr("oc8.agent.engine.execute_control_tool", _execute_control_tool)
     monkeypatch.setattr(
         "oc8.agent.engine.mask_observations",
@@ -381,7 +384,7 @@ async def _run_isolated(
     mask_calls: list[tuple[list[NeutralMessage], list[NeutralMessage]]] = []
     monkeypatch.setattr("oc8.api.v1.internal_agent.stream_completion_with_fallback", stream)
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _StubSession)
-    monkeypatch.setattr("oc8.api.v1.internal_agent.record_identity", _record_identity)
+    monkeypatch.setattr("oc8.api.v1.internal_agent.record_identities", _record_identities)
     monkeypatch.setattr(
         "oc8.api.v1.internal_agent.execute_control_tool",
         _execute_control_tool,

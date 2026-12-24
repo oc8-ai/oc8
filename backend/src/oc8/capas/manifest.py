@@ -107,6 +107,15 @@ def check_policy_limits(policies: dict[str, Any]) -> dict[str, Any]:
     (`check_manifest_limits`), never on every parse of a stored version: a
     stored manifest must keep parsing, and the runtime closes a bad policy
     for its own tool key (`ToolPolicy.from_json`)."""
+    # Deferred: `oc8.agent` imports the capas.
+    from oc8.agent.blast_radius import LIMITS_KEY, RECORDS_PER_RUN, own_records_per_run
+
+    if isinstance(policies, dict) and LIMITS_KEY in policies:
+        limits = policies[LIMITS_KEY]
+        if not isinstance(limits, dict) or (
+            RECORDS_PER_RUN in limits and own_records_per_run(policies) is None
+        ):
+            raise ValueError(f"{LIMITS_KEY}.{RECORDS_PER_RUN} must be a whole number from 0")
     tools = policies.get("tools") if isinstance(policies, dict) else None
     if not isinstance(tools, dict):
         return policies
@@ -702,6 +711,69 @@ class ConversationToolSpec(BaseModel):
     text: str = Field(min_length=1)
 
 
+#: The connection config keys the next two classes describe
+#: (`agent.bulk_calls` reads them).
+BULK_TOOLS: Final = "bulk_tools"
+LINKED_DELETES: Final = "linked_deletes"
+
+
+class BulkTool(BaseModel):
+    """`bulk_tools.<tool>`: the single tool it stands for, and how one of its
+    records becomes that tool's arguments. `items` is the argument holding
+    the list. An item is either one argument of the single tool (`item_as`)
+    or an object whose keys are (`item_fields`: item key -> argument).
+    `ids`, where the tool takes it, is the other form: a list of ids, each
+    of them `id_as` beside the call's remaining arguments."""
+
+    model_config = ConfigDict(extra="forbid")
+    single: str = Field(min_length=1)
+    items: str = Field(min_length=1)
+    item_as: str = ""
+    item_fields: dict[str, str] = {}
+    ids: str = ""
+    id_as: str = ""
+
+    @model_validator(mode="after")
+    def _says_how_to_read_a_record(self) -> BulkTool:
+        if bool(self.item_as) == bool(self.item_fields):
+            raise ValueError("a bulk tool needs either item_as or item_fields")
+        if bool(self.ids) != bool(self.id_as):
+            raise ValueError("a bulk tool's ids and id_as go together")
+        return self
+
+
+class LinkedDeletes(BaseModel):
+    """`linked_deletes`: how values delete linked records, and the tool whose
+    rules that meets.
+
+    `arguments` names the argument holding the values, per tool. A linked
+    list is changed by commands, `[code, id, extra]`: the codes in `delete`
+    delete, the ones in `unlink` take a record out of the list (which deletes
+    it where it cannot exist alone), the ones in `nested` carry values of
+    their own as their third part, and the ones in `plain` do neither. Any
+    other code counts as a delete, and so does a plain list of ids, which
+    replaces the list. `names_one`: the codes that delete exactly the record
+    they name, so that a person can be told how many a call deletes.
+
+    Nothing in a call says what kind a field is. `list_fields` are the name
+    patterns of fields that hold linked records, where an empty value empties
+    the list, per entity (`*`: every one). Values nested in a command belong
+    to an entity the call does not name: every pattern counts there.
+    `link_only` are the fields, per entity and as dotted paths from it, whose
+    records are only linked: taking one out deletes nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+    tool: str = Field(min_length=1)
+    arguments: dict[str, str] = Field(min_length=1)
+    delete: list[int]
+    unlink: list[int]
+    nested: list[int]
+    plain: list[int]
+    names_one: list[int] = []
+    list_fields: dict[str, list[str]] = {}
+    link_only: dict[str, list[str]] = {}
+
+
 class ToolPackConnection(BaseModel):
     """An MCP server a tool pack describes. It is materialised DISCONNECTED --
     a manifest may describe a server, but only an operator may declare it
@@ -730,6 +802,8 @@ class ToolPackConnection(BaseModel):
     #: each request in a task of its own, so a server that shares no unsafe
     #: client or state between calls may take several. 1 (the default) keeps
     #: one call per session; declare more only for a server checked for it.
+    #: Holds for the launch in `config`: a stdio connection with another
+    #: command or arguments gets 1.
     concurrent_calls: int = Field(default=1, ge=1, le=16)
     #: Named permission sets this connection's plugin author recommends.
     #: Offered as a choice by the picker; free configuration stays available.
@@ -862,6 +936,41 @@ class ToolPackConnection(BaseModel):
                     f"connection '{self.key}' field_list_arguments '{tool}' = '{argument}' needs "
                     "a tool it serves and one of its path_arguments"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _calls_that_stand_for_others(self) -> ToolPackConnection:
+        """`bulk_tools` and `linked_deletes` (`agent.bulk_calls`) are read in
+        full and name only tools this connection serves: a typo would
+        otherwise leave a bulk call unreadable, or a delete unnoticed."""
+        served = self.served_tools
+        outward = self.config.get("outward_tools") or []
+        named: set[str] = set()
+        bulk = self.config.get(BULK_TOOLS, {})
+        if not isinstance(bulk, Mapping):
+            raise ValueError(f"connection '{self.key}' {BULK_TOOLS} must be a table of tools")
+        for tool, raw in bulk.items():
+            single = BulkTool.model_validate(raw).single
+            named |= {str(tool), single}
+            if single in bulk:
+                raise ValueError(
+                    f"connection '{self.key}' {BULK_TOOLS} entry '{tool}' stands for "
+                    f"'{single}', which is a bulk tool itself"
+                )
+            if single in outward and tool not in outward:
+                raise ValueError(
+                    f"connection '{self.key}' {BULK_TOOLS} entry '{tool}' must be one of "
+                    f"outward_tools, as '{single}' is"
+                )
+        if LINKED_DELETES in self.config:
+            deletes = LinkedDeletes.model_validate(self.config[LINKED_DELETES])
+            named |= {deletes.tool, *deletes.arguments}
+        unknown = sorted(named - served)
+        if unknown:
+            raise ValueError(
+                f"connection '{self.key}' declares {BULK_TOOLS} or {LINKED_DELETES} for "
+                f"tool(s) it does not serve: {', '.join(unknown)}"
+            )
         return self
 
     @model_validator(mode="after")

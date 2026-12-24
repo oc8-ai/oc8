@@ -1,0 +1,20 @@
+{
+  "tool": "create_record",
+  "arguments": {
+    "model": "res.partner.category",
+    "values": {
+      "name": "oc8 contract 20260101-000000 tag",
+      "color": 5
+    }
+  },
+  "result": {
+    "success": true,
+    "record": {
+      "id": 910001,
+      "display_name": "oc8 contract 20260101-000000 tag"
+    },
+    "url": "https://odoo.example.com/odoo/res.partner.category/910001",
+    "message": "Successfully created res.partner.category record with ID 910001"
+  },
+  "is_error": false
+}

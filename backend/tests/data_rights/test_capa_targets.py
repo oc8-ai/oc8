@@ -741,7 +741,7 @@ async def test_a_shipped_capas_setup_keeps_its_releases(
     for address in ("https://a.example", "https://b.example"):
         await _setup(client, world, capa_id, url=address)
         (row,) = await _rows(world, "demo")
-        assert (row.config["args"], row.config["env"]) == (["other"], {"URL": address})
+        assert (row.config["args"], row.config["env"]["URL"]) == (["other"], address)
     assert await _released(world, "demo")
     assert await _events(world) == []
 

@@ -1,0 +1,9 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "updates": []
+  },
+  "result": "Error executing tool update_records: No updates provided",
+  "is_error": true
+}

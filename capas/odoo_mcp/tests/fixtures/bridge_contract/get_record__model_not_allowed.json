@@ -1,0 +1,12 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "ir.ui.menu",
+    "record_id": 999999999,
+    "fields": [
+      "id"
+    ]
+  },
+  "result": "Error executing tool get_record: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

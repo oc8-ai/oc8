@@ -1,0 +1,6 @@
+{
+  "tool": "read_attachment",
+  "arguments": {},
+  "result": "Error executing tool read_attachment: Pass exactly one of uri or attachment_id",
+  "is_error": true
+}

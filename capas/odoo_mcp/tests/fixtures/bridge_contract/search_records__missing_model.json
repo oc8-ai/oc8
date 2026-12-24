@@ -1,0 +1,10 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "fields": [
+      "code"
+    ]
+  },
+  "result": "Error executing tool search_records: 1 validation error for search_recordsArguments\nmodel\n  Field required [type=missing]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing",
+  "is_error": true
+}

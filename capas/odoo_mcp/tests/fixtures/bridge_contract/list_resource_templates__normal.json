@@ -1,0 +1,81 @@
+{
+  "tool": "list_resource_templates",
+  "arguments": {},
+  "result": {
+    "templates": [
+      {
+        "uri_template": "odoo://{model}/record/{record_id}",
+        "description": "<description>",
+        "parameters": {
+          "model": "<description>",
+          "record_id": "<description>"
+        },
+        "example": "odoo://res.partner/record/10",
+        "note": null
+      },
+      {
+        "uri_template": "odoo://{model}/search",
+        "description": "<description>",
+        "parameters": {
+          "model": "<description>"
+        },
+        "example": "odoo://res.partner/search",
+        "note": "<note>"
+      },
+      {
+        "uri_template": "odoo://{model}/count",
+        "description": "<description>",
+        "parameters": {
+          "model": "<description>"
+        },
+        "example": "odoo://res.partner/count",
+        "note": "<note>"
+      },
+      {
+        "uri_template": "odoo://{model}/fields",
+        "description": "<description>",
+        "parameters": {
+          "model": "<description>"
+        },
+        "example": "odoo://res.partner/fields",
+        "note": null
+      },
+      {
+        "uri_template": "odoo://{model}/record/{record_id}/{field}",
+        "description": "<description>",
+        "parameters": {
+          "model": "<description>",
+          "record_id": "<description>",
+          "field": "<description>"
+        },
+        "example": "odoo://res.partner/record/10/image_128",
+        "note": null
+      },
+      {
+        "uri_template": "odoo://attachment/{attachment_id}",
+        "description": "<description>",
+        "parameters": {
+          "attachment_id": "<description>"
+        },
+        "example": "odoo://attachment/42",
+        "note": null
+      }
+    ],
+    "enabled_models": [
+      "account.account",
+      "account.return",
+      "account.return.type",
+      "account.analytic.account",
+      "knowledge.article.thread",
+      "account.asset",
+      "res.partner.bank",
+      "account.online.link",
+      "account.bank.statement",
+      "account.bank.statement.line"
+    ],
+    "total_models": 543,
+    "note": "<note>"
+  },
+  "is_error": false,
+  "normalised": "descriptions and notes replaced"
+}

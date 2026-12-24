@@ -1,0 +1,8 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "uri": "odoo://res.partner/record/900001/no_such_field"
+  },
+  "result": "Error executing tool read_attachment: Unknown field 'no_such_field' on model 'res.partner'",
+  "is_error": true
+}

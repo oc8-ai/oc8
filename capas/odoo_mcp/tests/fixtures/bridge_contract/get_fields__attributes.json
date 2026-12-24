@@ -1,0 +1,35 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "res.country",
+    "field_names": [
+      "code"
+    ],
+    "attributes": [
+      "type",
+      "help",
+      "store"
+    ]
+  },
+  "result": {
+    "model": "res.country",
+    "fields": [
+      {
+        "name": "code",
+        "type": "char",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null,
+        "help": "The ISO country code in two chars. \nYou can use this field for quick search.",
+        "store": true
+      }
+    ],
+    "total": 1,
+    "omitted": null,
+    "note": null
+  },
+  "is_error": false
+}

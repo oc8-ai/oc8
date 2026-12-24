@@ -1,0 +1,13 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code"
+      ]
+    ]
+  },
+  "result": "Error executing tool aggregate_records: Invalid domain condition ['code'] at domain[0]: a condition has three parts, ['field', 'operator', value]",
+  "is_error": true
+}

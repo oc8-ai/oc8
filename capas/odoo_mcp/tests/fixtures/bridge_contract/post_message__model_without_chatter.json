@@ -1,0 +1,11 @@
+{
+  "tool": "post_message",
+  "arguments": {
+    "model": "res.partner.category",
+    "record_id": 910001,
+    "body": "oc8 contract",
+    "subtype": "note"
+  },
+  "result": "Error executing tool post_message: Model 'res.partner.category' does not support chatter (no mail.thread inheritance).",
+  "is_error": true
+}

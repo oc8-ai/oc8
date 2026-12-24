@@ -1,0 +1,57 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "domain": [
+      [
+        "name",
+        "=like",
+        "oc8 contract 20260101-000000%"
+      ]
+    ],
+    "model": "res.partner",
+    "fields": [
+      "name",
+      "active",
+      "ref"
+    ],
+    "order": "id",
+    "context": {
+      "active_test": false
+    }
+  },
+  "result": {
+    "records": [
+      {
+        "id": 900001,
+        "name": "oc8 contract 20260101-000000",
+        "active": true,
+        "ref": false
+      },
+      {
+        "id": 900002,
+        "name": "oc8 contract 20260101-000000 archived",
+        "active": false,
+        "ref": false
+      },
+      {
+        "id": 900003,
+        "name": "oc8 contract 20260101-000000 child 1",
+        "active": true,
+        "ref": false
+      },
+      {
+        "id": 900004,
+        "name": "oc8 contract 20260101-000000 child 2",
+        "active": true,
+        "ref": false
+      }
+    ],
+    "total": 4,
+    "limit": 25,
+    "offset": 0,
+    "model": "res.partner",
+    "note": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

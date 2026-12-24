@@ -1,0 +1,12 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "ir.ui.menu",
+    "fields": [
+      "id"
+    ],
+    "limit": 1
+  },
+  "result": "Error executing tool search_records: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

@@ -1,6 +1,6 @@
 # Curated use-case library entry (design doc §7) -- one of odoo_mcp's 28
 # documented ERP scenarios, written as documentation by example for anyone
-# building an oc8 tool-pack plugin. Every entry is built from the SAME 9
+# building an oc8 tool-pack plugin. Every entry is built from the SAME
 # generic tools (tool_pack.toml's connection scopes); none of them can restrict
 # a call to one Odoo model, so entries differ in prose and in the specific
 # approval_eur/approval_actions/only chosen, not in a deeper technical
@@ -10,7 +10,7 @@
 kind = "library"
 key = "helpdesk_full_autonomy_with_approval_gate"
 label = "Full autonomy, except deleting and customer contact"
-summary = "Can freely create, update, search and assign tickets; only delete_record and post_message need approval. Does not cover how often approval gets requested -- on very active tickets this can fill the approval queue."
+summary = "Can freely create, update, search and assign tickets; only delete_record, post_message and a change that deletes linked records need approval. Does not cover how often approval gets requested -- on very active tickets this can fill the approval queue."
 use_case = "helpdesk"
 read = true
 modify = true

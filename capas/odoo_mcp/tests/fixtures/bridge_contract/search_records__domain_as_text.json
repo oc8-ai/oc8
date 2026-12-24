@@ -1,0 +1,25 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": "[[\"code\", \"=\", \"DE\"]]",
+    "fields": [
+      "code"
+    ]
+  },
+  "result": {
+    "records": [
+      {
+        "id": 57,
+        "code": "DE"
+      }
+    ],
+    "total": 1,
+    "limit": 25,
+    "offset": 0,
+    "model": "res.country",
+    "note": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

@@ -73,6 +73,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.bulk_calls import stands_for
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.authz import pdp
 from oc8.guardrails.addresses import is_free_mail
@@ -143,6 +144,8 @@ class ActionEntry:
     #: The tool's input schema from the warm listing; None without one. A
     #: record condition's check path is checked against it (`status`).
     input_schema: Mapping[str, Any] | None = field(default=None, hash=False)
+    #: The single-record tool a bulk tool stands for: its rules hold too.
+    single: str | None = None
 
 
 @dataclass(frozen=True)
@@ -354,6 +357,7 @@ def build_connection_actions(
                 right=pdp.required_right(tool, scopes),
                 fields=tuple(fields),
                 input_schema=schema,
+                single=stands_for(config, tool),
             )
         )
     connection_fields = [f for f in capa_fields if not capa_tools.get(f.ref.key or "")]

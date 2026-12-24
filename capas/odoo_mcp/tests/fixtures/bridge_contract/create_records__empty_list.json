@@ -1,0 +1,9 @@
+{
+  "tool": "create_records",
+  "arguments": {
+    "model": "res.partner",
+    "records": []
+  },
+  "result": "Error executing tool create_records: No records provided",
+  "is_error": true
+}

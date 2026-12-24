@@ -1,0 +1,13 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "fields": [
+      "code"
+    ],
+    "order": "code sideways",
+    "limit": 1
+  },
+  "result": "Error executing tool search_records: Odoo error: Invalid \"order\" specified (code sideways). A valid \"order\" specification is a comma-separated list of valid field names (optionally followed by asc/desc for the direction)",
+  "is_error": true
+}

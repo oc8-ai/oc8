@@ -1,0 +1,55 @@
+{
+  "tool": "list_models",
+  "arguments": {},
+  "result": {
+    "models": [
+      {
+        "model": "account.account",
+        "name": "Account",
+        "operations": {
+          "read": true,
+          "write": false,
+          "create": true,
+          "unlink": false
+        }
+      },
+      {
+        "model": "res.country",
+        "name": "Country",
+        "operations": {
+          "read": true,
+          "write": true,
+          "create": true,
+          "unlink": false
+        }
+      },
+      {
+        "model": "res.partner.category",
+        "name": "Partner Tags",
+        "operations": {
+          "read": true,
+          "write": true,
+          "create": true,
+          "unlink": false
+        }
+      },
+      {
+        "model": "res.partner",
+        "name": "Contact",
+        "operations": {
+          "read": true,
+          "write": true,
+          "create": true,
+          "unlink": false
+        }
+      }
+    ],
+    "yolo_mode": null,
+    "total": 4,
+    "total_available": 4,
+    "note": null,
+    "error": null
+  },
+  "is_error": false,
+  "normalised": "models cut to res.partner, res.partner.category, res.country, account.account; both totals set to match"
+}

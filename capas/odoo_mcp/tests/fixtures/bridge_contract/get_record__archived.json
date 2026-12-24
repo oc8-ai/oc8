@@ -1,0 +1,22 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900002,
+    "fields": [
+      "name",
+      "active"
+    ]
+  },
+  "result": {
+    "record": {
+      "id": 900002,
+      "name": "oc8 contract 20260101-000000 archived",
+      "active": false
+    },
+    "metadata": null,
+    "related_summaries": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

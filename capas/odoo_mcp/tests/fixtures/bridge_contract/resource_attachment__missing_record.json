@@ -1,0 +1,14 @@
+{
+  "tool": "resources/read",
+  "arguments": {
+    "uri": "odoo://attachment/999999999"
+  },
+  "result": {
+    "code": -32602,
+    "message": "Attachment not found: 999999999",
+    "data": {
+      "uri": "odoo://attachment/999999999"
+    }
+  },
+  "is_error": true
+}

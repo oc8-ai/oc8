@@ -1,0 +1,54 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "fields": [
+      "name",
+      "ref",
+      "active",
+      "comment",
+      "parent_id",
+      "category_id",
+      "child_ids"
+    ]
+  },
+  "result": {
+    "record": {
+      "id": 900001,
+      "name": "oc8 contract 20260101-000000",
+      "ref": false,
+      "active": true,
+      "comment": false,
+      "parent_id": false,
+      "category_id": [
+        910001
+      ],
+      "child_ids": [
+        900003,
+        900004
+      ]
+    },
+    "metadata": null,
+    "related_summaries": {
+      "category_id": [
+        {
+          "id": 910001,
+          "display_name": "oc8 contract 20260101-000000 tag"
+        }
+      ],
+      "child_ids": [
+        {
+          "id": 900003,
+          "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 1"
+        },
+        {
+          "id": 900004,
+          "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 2"
+        }
+      ]
+    },
+    "skipped_fields": null
+  },
+  "is_error": false
+}

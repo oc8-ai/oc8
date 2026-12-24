@@ -47,7 +47,7 @@ _CONTAINER_KEYS = (
     "objects",
 )
 #: Where a SINGLE record sits inside a result that has no id of its own:
-#: mcp-server-odoo answers create/update/get with {success, record: {...},
+#: the Odoo bridge answers create/update/get with {success, record: {...},
 #: url, message}. Also one level only.
 _WRAPPER_KEYS = ("record", "result", "data", "item", "object")
 

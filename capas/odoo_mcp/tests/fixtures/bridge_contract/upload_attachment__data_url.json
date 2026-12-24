@@ -1,0 +1,11 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "data": "data:text/plain;base64,b2M4",
+    "name": "oc8 contract 20260101-000000 data_url"
+  },
+  "result": "Error executing tool upload_attachment: Send the file as plain base64, without the 'data:...;base64,' prefix",
+  "is_error": true
+}

@@ -27,6 +27,13 @@ _TOOLS = {
     "update_record",
     "delete_record",
     "post_message",
+    "get_fields",
+    "get_current_context",
+    "read_attachment",
+    "list_record_attachments",
+    "create_records",
+    "update_records",
+    "upload_attachment",
 }
 
 
@@ -47,7 +54,7 @@ def _connection() -> ToolPackConnection:
 
 def test_every_tool_the_pack_offers_has_a_label() -> None:
     """A tool without one falls back to "Read from odoo", which is correct but
-    is not what this pack promised. All nine, or the promise is partial."""
+    is not what this pack promised. All of them, or the promise is partial."""
     assert set(_connection().tool_labels) == _TOOLS
 
 

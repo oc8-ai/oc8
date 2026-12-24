@@ -1,0 +1,19 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "data": "JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgMjAwIDIwMF0vQ29udGVudHMgNCAwIFIKL1Jlc291cmNlczw8L0ZvbnQ8PC9GMTw8L1R5cGUvRm9udC9TdWJ0eXBlL1R5cGUxL0Jhc2VGb250L0hlbHZldGljYT4+Pj4+Pj4+ZW5kb2JqCjQgMCBvYmo8PC9MZW5ndGggNDY+PnN0cmVhbQpCVCAvRjEgMTIgVGYgMjAgMTAwIFRkIChvYzggY29udHJhY3QgcGRmKSBUaiBFVAplbmRzdHJlYW0gZW5kb2JqCnRyYWlsZXI8PC9Sb290IDEgMCBSPj4KJSVFT0YK",
+    "name": "oc8 contract 20260101-000000 pdf",
+    "mimetype": "application/pdf"
+  },
+  "result": {
+    "success": true,
+    "attachment_id": 920004,
+    "uri": "odoo://attachment/920004",
+    "name": "oc8 contract 20260101-000000 pdf",
+    "size": 375,
+    "message": "Attached oc8 contract 20260101-000000 pdf to res.partner record 900001"
+  },
+  "is_error": false
+}

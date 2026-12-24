@@ -1,0 +1,11 @@
+{
+  "tool": "post_message",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "body": "",
+    "subtype": "note"
+  },
+  "result": "Error executing tool post_message: body must not be empty",
+  "is_error": true
+}

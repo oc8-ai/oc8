@@ -1,0 +1,12 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 0,
+    "fields": [
+      "name"
+    ]
+  },
+  "result": "Error executing tool get_record: Invalid record ID 0: must be between 1 and 2147483647",
+  "is_error": true
+}

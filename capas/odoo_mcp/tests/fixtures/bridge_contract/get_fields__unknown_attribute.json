@@ -1,0 +1,32 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "res.country",
+    "field_names": [
+      "code"
+    ],
+    "attributes": [
+      "type",
+      "no_such_attribute"
+    ]
+  },
+  "result": {
+    "model": "res.country",
+    "fields": [
+      {
+        "name": "code",
+        "type": "char",
+        "string": null,
+        "required": null,
+        "readonly": null,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      }
+    ],
+    "total": 1,
+    "omitted": null,
+    "note": "No field has the attribute no_such_attribute."
+  },
+  "is_error": false
+}

@@ -1,0 +1,19 @@
+{
+  "tool": "upload_attachment",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "data": "b2M4IGNvbnRyYWN0IHRleHQ=",
+    "name": "oc8 contract 20260101-000000 text",
+    "mimetype": "text/plain"
+  },
+  "result": {
+    "success": true,
+    "attachment_id": 920001,
+    "uri": "odoo://attachment/920001",
+    "name": "oc8 contract 20260101-000000 text",
+    "size": 17,
+    "message": "Attached oc8 contract 20260101-000000 text to res.partner record 900001"
+  },
+  "is_error": false
+}

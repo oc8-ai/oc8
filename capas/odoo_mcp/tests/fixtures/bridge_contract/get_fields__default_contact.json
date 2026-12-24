@@ -1,0 +1,177 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "res.partner"
+  },
+  "result": {
+    "model": "res.partner",
+    "fields": [
+      {
+        "name": "active",
+        "type": "boolean",
+        "string": "Active",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "category_id",
+        "type": "many2many",
+        "string": "Tags",
+        "required": false,
+        "readonly": false,
+        "relation": "res.partner.category",
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "child_ids",
+        "type": "one2many",
+        "string": "Contact",
+        "required": false,
+        "readonly": false,
+        "relation": "res.partner",
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "email",
+        "type": "char",
+        "string": "Email",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "id",
+        "type": "integer",
+        "string": "ID",
+        "required": false,
+        "readonly": true,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "image_1920",
+        "type": "binary",
+        "string": "Image",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "name",
+        "type": "char",
+        "string": "Name",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "peppol_eas",
+        "type": "selection",
+        "string": "Peppol e-address (EAS)",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": [
+          [
+            "9923",
+            "Albania VAT"
+          ],
+          [
+            "9922",
+            "Andorra VAT"
+          ],
+          [
+            "0151",
+            "Australia ABN"
+          ],
+          [
+            "9914",
+            "Austria UID"
+          ],
+          [
+            "9915",
+            "Austria VOKZ"
+          ],
+          [
+            "0208",
+            "Belgian Company Registry"
+          ],
+          [
+            "9925",
+            "Belgian VAT"
+          ],
+          [
+            "9924",
+            "Bosnia and Herzegovina VAT"
+          ],
+          [
+            "9926",
+            "Bulgaria VAT"
+          ],
+          [
+            "9934",
+            "Croatia VAT"
+          ],
+          [
+            "9928",
+            "Cyprus VAT"
+          ],
+          [
+            "9929",
+            "Czech Republic VAT"
+          ],
+          [
+            "0096",
+            "Denmark P"
+          ],
+          [
+            "0184",
+            "Denmark CVR"
+          ],
+          [
+            "0198",
+            "Denmark SE"
+          ],
+          [
+            "0191",
+            "Estonia Company code"
+          ],
+          [
+            "9931",
+            "Estonia VAT"
+          ],
+          [
+            "0037",
+            "Finland LY-tunnus"
+          ],
+          [
+            "0216",
+            "Finland OVT code"
+          ],
+          [
+            "0213",
+            "Finland VAT"
+          ]
+        ],
+        "selection_more": 70
+      }
+    ],
+    "total": 102,
+    "omitted": 129,
+    "note": "Showing 102 of 231 fields. Pass field_names=[...] for specific fields or [\"__all__\"] for the complete schema. Selection lists over 20 values are cut (see selection_more); name the field in field_names to get every value."
+  },
+  "is_error": false,
+  "normalised": "fields cut to a few standard ones; total, omitted and note as answered"
+}

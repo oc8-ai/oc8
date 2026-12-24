@@ -1,0 +1,8 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "uri": "odoo://res.partner/record/900001/image_1920"
+  },
+  "result": "Error executing tool read_attachment: Field 'image_1920' on res.partner/900001 holds no data",
+  "is_error": true
+}

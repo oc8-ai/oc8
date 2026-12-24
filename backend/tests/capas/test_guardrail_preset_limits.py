@@ -133,6 +133,28 @@ def test_a_stored_manifest_with_a_malformed_limit_still_parses_and_stays_listed(
     assert integration_from_manifest(manifest) is not None
 
 
+@pytest.mark.parametrize(
+    ("limits", "fits"),
+    [
+        *(({"records_per_run": v}, True) for v in (0, 20)),
+        ({"other": 1}, True),
+        *(({"records_per_run": v}, False) for v in (-1, False, 0.5, "0", None)),
+        ("none", False),
+    ],
+)
+def test_a_department_template_with_a_damaged_record_limit_is_refused(
+    limits: Any, fits: bool
+) -> None:
+    from oc8.capas.manifest import check_policy_limits
+
+    frame = {"limits": limits}
+    if fits:
+        assert check_policy_limits(frame) == frame
+        return
+    with pytest.raises(ValueError, match="records_per_run"):
+        check_policy_limits(frame)
+
+
 def test_install_and_discovery_refuse_a_malformed_template_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

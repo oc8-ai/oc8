@@ -1,0 +1,59 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "res.country",
+    "field_names": [
+      "code",
+      "currency_id",
+      "name_position"
+    ]
+  },
+  "result": {
+    "model": "res.country",
+    "fields": [
+      {
+        "name": "code",
+        "type": "char",
+        "string": "Country Code",
+        "required": true,
+        "readonly": false,
+        "relation": null,
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "currency_id",
+        "type": "many2one",
+        "string": "Currency",
+        "required": false,
+        "readonly": false,
+        "relation": "res.currency",
+        "selection": null,
+        "selection_more": null
+      },
+      {
+        "name": "name_position",
+        "type": "selection",
+        "string": "Customer Name Position",
+        "required": false,
+        "readonly": false,
+        "relation": null,
+        "selection": [
+          [
+            "before",
+            "Before Address"
+          ],
+          [
+            "after",
+            "After Address"
+          ]
+        ],
+        "selection_more": null
+      }
+    ],
+    "total": 3,
+    "omitted": null,
+    "note": null
+  },
+  "is_error": false
+}

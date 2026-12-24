@@ -1,0 +1,11 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "res.country",
+    "aggregates": [
+      "no_such_field:sum"
+    ]
+  },
+  "result": "Error executing tool aggregate_records: Invalid field 'no_such_field' in request",
+  "is_error": true
+}

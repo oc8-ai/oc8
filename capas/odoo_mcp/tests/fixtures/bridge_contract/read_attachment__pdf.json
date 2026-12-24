@@ -1,0 +1,24 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "attachment_id": 920004
+  },
+  "result": {
+    "uri": "odoo://attachment/920004",
+    "name": "oc8 contract 20260101-000000 pdf",
+    "mimetype": "application/pdf",
+    "size": 375,
+    "kind": "extracted_text",
+    "text": "oc8 contract pdf",
+    "truncated": false,
+    "download_url": "https://odoo.example.com/web/content/920004?download=true",
+    "note": null
+  },
+  "is_error": false,
+  "content": [
+    {
+      "text": "{\n  \"uri\": \"odoo://attachment/920004\",\n  \"name\": \"oc8 contract 20260101-000000 pdf\",\n  \"mimetype\": \"application/pdf\",\n  \"size\": 375,\n  \"kind\": \"extracted_text\",\n  \"truncated\": false,\n  \"download_url\": \"https://odoo.example.com/web/content/920004?download=true\"\n}\n\noc8 contract pdf",
+      "type": "text"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "tool": "aggregate_records",
+  "arguments": {
+    "model": "ir.ui.menu"
+  },
+  "result": "Error executing tool aggregate_records: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

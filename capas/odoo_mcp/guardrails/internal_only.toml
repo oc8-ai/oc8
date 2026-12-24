@@ -19,5 +19,7 @@ approval_eur = ""
 # erasing records either.
 only = [
   "search_records", "get_record", "list_models", "list_resource_templates",
-  "aggregate_records", "create_record", "update_record",
+  "aggregate_records", "get_fields", "get_current_context", "read_attachment",
+  "list_record_attachments",
+  "create_record", "update_record", "create_records", "update_records",
 ]

@@ -1,0 +1,8 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "ir.ui.menu"
+  },
+  "result": "Error executing tool get_fields: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

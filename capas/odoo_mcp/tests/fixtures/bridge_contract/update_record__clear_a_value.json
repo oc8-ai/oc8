@@ -1,0 +1,20 @@
+{
+  "tool": "update_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "values": {
+      "ref": false
+    }
+  },
+  "result": {
+    "success": true,
+    "record": {
+      "id": 900001,
+      "display_name": "oc8 contract 20260101-000000"
+    },
+    "url": "https://odoo.example.com/odoo/res.partner/900001",
+    "message": "Successfully updated res.partner record with ID 900001"
+  },
+  "is_error": false
+}

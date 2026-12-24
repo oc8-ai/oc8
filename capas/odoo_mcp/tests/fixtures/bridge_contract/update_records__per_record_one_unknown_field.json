@@ -1,0 +1,23 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "updates": [
+      {
+        "id": 900003,
+        "values": {
+          "ref": "oc8 contract must not be written"
+        }
+      },
+      {
+        "id": 900004,
+        "values": {
+          "no_such_field": 1
+        }
+      }
+    ]
+  },
+  "result": "Error executing tool update_records: Invalid field 'no_such_field' on res.partner: it does not exist, or this user cannot see it",
+  "is_error": true,
+  "records_written": 0
+}

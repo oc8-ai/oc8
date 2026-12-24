@@ -32,13 +32,25 @@ _GUARDRAILS_DIR = _PLUGINS_DIR / "odoo_mcp" / "guardrails"
 
 # odoo_mcp's real tool classification (tool_pack.toml scopes): no tool is
 # `write`, so every guardrail's `write` must be False.
-_SEND_TOOLS = {"create_record", "update_record", "delete_record", "post_message"}
+_SEND_TOOLS = {
+    "create_record",
+    "update_record",
+    "create_records",
+    "update_records",
+    "delete_record",
+    "post_message",
+    "upload_attachment",
+}
 _READ_TOOLS = {
     "search_records",
     "get_record",
     "list_models",
     "list_resource_templates",
     "aggregate_records",
+    "get_fields",
+    "get_current_context",
+    "read_attachment",
+    "list_record_attachments",
 }
 
 
@@ -93,7 +105,7 @@ def test_all_keys_are_unique() -> None:
 
 
 def test_no_tool_is_write_so_guardrails_reflect_send_only_capability() -> None:
-    # odoo_mcp's connection scopes classify every one of its 9 tools as
+    # odoo_mcp's connection scopes classify every one of its tools as
     # read or send, never write (tool_pack.toml). After collapsing write/send
     # into modify, guardrails that allowed send should now allow modify;
     # read-only guardrails should have modify=false.
@@ -230,7 +242,43 @@ def test_sales_autonomous_with_limit_excludes_delete_record() -> None:
     assert g.modify is True
     assert g.approval_eur == 1000
     assert "delete_record" not in g.only
-    assert set(g.only) == _READ_TOOLS | {"create_record", "update_record", "post_message"}
+    assert set(g.only) == _READ_TOOLS | {
+        "create_record",
+        "update_record",
+        "create_records",
+        "update_records",
+        "post_message",
+    }
+
+
+def test_a_guardrail_that_allows_a_single_write_allows_its_bulk_tool() -> None:
+    """The core judges a bulk call as the single calls it stands for, so an
+    entry that lists one without the other would only withhold a tool."""
+    for g in _library().guardrail:
+        for single, bulk in (
+            ("create_record", "create_records"),
+            ("update_record", "update_records"),
+        ):
+            assert (single in g.only) == (bulk in g.only), g.key
+
+
+def test_a_tool_list_that_allows_reading_allows_every_read_tool() -> None:
+    """The bridge's own texts send an agent to these tools (`get_fields` for a
+    field name, `read_attachment` for a file); a list without them would only
+    make it guess."""
+    lists = {e.key: set(e.only) for e in [*_library().guardrail, *_presets()] if e.only}
+    assert len(lists) > 15
+    for key, only in lists.items():
+        assert _READ_TOOLS <= only, f"{key} withholds {sorted(_READ_TOOLS - only)}"
+
+
+def test_the_read_tools_named_here_are_the_ones_the_connection_serves() -> None:
+    raw = _discovered().manifest
+    assert raw is not None
+    pack = parse_manifest(raw).tool_pack
+    assert pack is not None
+    scopes = pack.connections[0].scopes
+    assert isinstance(scopes, dict) and set(scopes["read"]) == _READ_TOOLS
 
 
 def test_helpdesk_reply_needs_approval_exact_values() -> None:

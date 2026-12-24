@@ -1,0 +1,25 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "attachment_id": 920005
+  },
+  "result": {
+    "uri": "odoo://attachment/920005",
+    "name": "oc8 contract 20260101-000000 long_text",
+    "mimetype": "text/plain",
+    "size": 100001,
+    "kind": "text",
+    "text": "xxx",
+    "truncated": true,
+    "download_url": "https://odoo.example.com/web/content/920005?download=true",
+    "note": "Only the first 100,000 of 100,001 characters are returned. The download_url serves the whole file."
+  },
+  "is_error": false,
+  "content": [
+    {
+      "text": "{\n  \"uri\": \"odoo://attachment/920005\",\n  \"name\": \"oc8 contract 20260101-000000 long_text\",\n  \"mimetype\": \"text/plain\",\n  \"size\": 100001,\n  \"kind\": \"text\",\n  \"truncated\": true,\n  \"download_url\": \"https://odoo.example.com/web/content/920005?download=true\",\n  \"note\": \"Only the first 100,000 of 100,001 characters are returned. The download_url serves the whole file.\"\n}\n\nxxx",
+      "type": "text"
+    }
+  ],
+  "normalised": "text cut from 100000 characters to 3"
+}

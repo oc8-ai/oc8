@@ -1,0 +1,8 @@
+{
+  "tool": "get_fields",
+  "arguments": {
+    "model": "x_oc8.no_such_model"
+  },
+  "result": "Error executing tool get_fields: Model 'x_oc8.no_such_model' not found in Odoo instance.",
+  "is_error": true
+}

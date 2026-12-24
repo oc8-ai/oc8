@@ -1,0 +1,15 @@
+{
+  "tool": "create_records",
+  "arguments": {
+    "model": "res.partner",
+    "records": [
+      {
+        "name": "oc8 contract 20260101-000000 bulk 0"
+      }
+    ]
+  },
+  "result": "Error executing tool create_records: Too many records: 101 provided, maximum 100 per call",
+  "is_error": true,
+  "records_created": 0,
+  "normalised": "101 records were sent, named 'bulk 0' to 'bulk 100'; the first is shown"
+}

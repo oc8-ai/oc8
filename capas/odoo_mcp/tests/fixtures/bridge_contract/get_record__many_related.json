@@ -1,0 +1,34 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900001,
+    "fields": [
+      "child_ids"
+    ]
+  },
+  "result": {
+    "record": {
+      "id": 900001,
+      "child_ids": [
+        900003,
+        900004
+      ]
+    },
+    "metadata": null,
+    "related_summaries": {
+      "child_ids": [
+        {
+          "id": 900003,
+          "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 1"
+        },
+        {
+          "id": 900004,
+          "display_name": "oc8 contract 20260101-000000, oc8 contract 20260101-000000 child 2"
+        }
+      ]
+    },
+    "skipped_fields": null
+  },
+  "is_error": false
+}

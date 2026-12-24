@@ -1,0 +1,15 @@
+{
+  "tool": "list_record_attachments",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900003
+  },
+  "result": {
+    "model": "res.partner",
+    "record_id": 900003,
+    "attachments": [],
+    "total": 0,
+    "note": null
+  },
+  "is_error": false
+}

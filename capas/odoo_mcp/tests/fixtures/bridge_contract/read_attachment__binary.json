@@ -1,0 +1,24 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "attachment_id": 920003
+  },
+  "result": {
+    "uri": "odoo://attachment/920003",
+    "name": "oc8 contract 20260101-000000 binary",
+    "mimetype": "application/octet-stream",
+    "size": 16,
+    "kind": "link",
+    "text": null,
+    "truncated": false,
+    "download_url": "https://odoo.example.com/web/content/920003?download=true",
+    "note": "application/octet-stream files are returned as a link."
+  },
+  "is_error": false,
+  "content": [
+    {
+      "text": "{\n  \"uri\": \"odoo://attachment/920003\",\n  \"name\": \"oc8 contract 20260101-000000 binary\",\n  \"mimetype\": \"application/octet-stream\",\n  \"size\": 16,\n  \"kind\": \"link\",\n  \"truncated\": false,\n  \"download_url\": \"https://odoo.example.com/web/content/920003?download=true\",\n  \"note\": \"application/octet-stream files are returned as a link.\"\n}",
+      "type": "text"
+    }
+  ]
+}

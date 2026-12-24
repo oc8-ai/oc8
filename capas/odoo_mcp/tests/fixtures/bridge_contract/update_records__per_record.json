@@ -1,0 +1,22 @@
+{
+  "tool": "update_records",
+  "arguments": {
+    "model": "res.partner",
+    "updates": [
+      {
+        "id": 900003,
+        "values": {
+          "ref": "oc8 contract one"
+        }
+      },
+      {
+        "id": 900004,
+        "values": {
+          "ref": "oc8 contract two"
+        }
+      }
+    ]
+  },
+  "result": "Error executing tool update_records: Access denied by MCP for model 'res.partner' method 'web_save_multi'. The Odoo MCP module on this server does not allow per-record values. Use update_record per record, or record_ids with values for shared values.",
+  "is_error": true
+}

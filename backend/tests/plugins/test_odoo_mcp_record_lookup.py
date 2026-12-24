@@ -2,11 +2,11 @@
 record rule reads the record an Odoo call acts on (`guardrails.record_source`).
 
 The response shapes under `capas/odoo_mcp/tests/fixtures/record_lookup/` are
-derived from the mcp-server-odoo 0.9.0 source, not recorded live:
+written by hand, in the form the bridge answers in:
 `get_record` returns `RecordResult` (`{"record": {...}, "metadata", ...}`;
 Odoo's `read` always carries `id`), `search_records` returns `SearchResult`
 (`{"records": [...], "total", ...}`), and the `odoo://{model}/fields`
-resource is formatted text (`_format_fields_result`), not JSON -- so the seam
+resource is formatted text, not JSON -- so the seam
 declares no `schema_resource` and the picker falls back to the sample's keys.
 Live verification is an E2E follow-up.
 """
@@ -25,7 +25,7 @@ from oc8.guardrails.record_source import lookup_spec, proposed_check_path
 _PLUGINS_DIR = Path(__file__).resolve().parents[3] / "capas"
 _FIXTURES = _PLUGINS_DIR / "odoo_mcp" / "tests" / "fixtures" / "record_lookup"
 
-#: update_record's arguments (mcp-server-odoo 0.9.0).
+#: update_record's arguments.
 _UPDATE_SCHEMA = {
     "type": "object",
     "properties": {"model": {}, "record_id": {}, "values": {}, "context": {}},
@@ -106,4 +106,4 @@ def test_odoo_seam_reads_the_recorded_shapes() -> None:
 
 
 def test_odoo_plugin_version_bumped() -> None:
-    assert manifest_version("odoo_mcp") == "1.12.2"
+    assert manifest_version("odoo_mcp") == "1.13.0"

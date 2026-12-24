@@ -134,7 +134,7 @@ def test_enrich_walks_one_container_level_only() -> None:
 
 
 def test_enrich_links_a_single_record_wrapped_under_a_known_key() -> None:
-    """mcp-server-odoo answers create/update/get with {success, record: {...},
+    """The Odoo bridge answers create/update/get with {success, record: {...},
     url, message}: the top level has no id, the record sits under "record"."""
     out = json.dumps(
         {

@@ -1,0 +1,8 @@
+{
+  "tool": "read_attachment",
+  "arguments": {
+    "uri": "odoo://ir.ui.menu/record/999999999/web_icon_data"
+  },
+  "result": "Error executing tool read_attachment: Access denied: Model 'ir.ui.menu' is not enabled for MCP access.",
+  "is_error": true
+}

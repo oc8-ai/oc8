@@ -90,6 +90,7 @@ from typing import Any, Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.agent.bulk_calls import stands_for
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import UsageHold, reserve_usage
 from oc8.agent.mcp_auth import declared_recipient_fields
@@ -104,7 +105,7 @@ from oc8.guardrails.evaluate import (
     rule_applies,
     static_state,
 )
-from oc8.guardrails.facts import call_facts, dig, field_key
+from oc8.guardrails.facts import call_facts, dig, field_key, nth_record_key
 from oc8.guardrails.model import CheckPath, FieldRef, RuleStatus
 from oc8.guardrails.own_actions import matching
 from oc8.guardrails.runtime import (
@@ -113,6 +114,7 @@ from oc8.guardrails.runtime import (
     offers,
     usage_limits,
 )
+from oc8.guardrails.subjects import bulk_records
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +228,7 @@ def planned(
     tier: RiskTier,
     right: str,
     arguments: Mapping[str, Any],
+    called_as: str | None = None,
 ) -> list[tuple[CheckPath, tuple[str, ...], bool]]:
     """The check paths of every applicable rule's record conditions, in rule
     order, deduplicated: each with the ids of the rules that read it and
@@ -235,10 +238,15 @@ def planned(
     one whose own action dangles (a doubt floor whose conditions are never
     judged). A check path whose entity comes from the call is left out when
     a rule reading it was not tested on the call's entity (`_entity_tested`):
-    its field stays doubt, unread."""
+    its field stays doubt, unread. `called_as`: the bulk tool this call is
+    one record of (`planned_reads`); a rule on either tool applies."""
     gs = ctx.rules
     kinds = kinds_of(tier, right)
-    own = matching(gs.own_actions, connection=connection, tool=tool, arguments=arguments)
+    names = [tool] if called_as is None else [tool, called_as]
+    own = {
+        name: matching(gs.own_actions, connection=connection, tool=name, arguments=arguments)
+        for name in names
+    }
     order: list[tuple[str, str]] = []
     paths: dict[tuple[str, str], CheckPath] = {}
     rules: dict[tuple[str, str], list[str]] = {}
@@ -251,8 +259,16 @@ def planned(
         known = known_own(gs, rule) if rule.scope.own_action is not None else frozenset()
         if rule.scope.own_action is not None and not known:
             continue
-        if not rule_applies(
-            rule, connection=connection, tool=tool, kinds=kinds, own_actions=own, known_own=known
+        if not any(
+            rule_applies(
+                rule,
+                connection=connection,
+                tool=name,
+                kinds=kinds,
+                own_actions=own[name],
+                known_own=known,
+            )
+            for name in names
         ):
             continue
         for cond in rule.conditions:
@@ -271,6 +287,56 @@ def planned(
             if not _entity_tested(cp, status, arguments):
                 untested.add(key)
     return [(paths[k], tuple(rules[k]), boolean[k]) for k in order if k not in untested]
+
+
+@dataclass(frozen=True)
+class PlannedRead:
+    """One check path of one record the call acts on."""
+
+    path: CheckPath
+    rule_ids: tuple[str, ...]
+    boolean: bool
+    #: What the read's arguments come from.
+    arguments: Mapping[str, Any]
+    #: Which record of a bulk call; None for a call on one record.
+    index: int | None = None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return nth_record_key(field_key(_record_ref(self.path)), self.index)
+
+
+def planned_reads(
+    ctx: GuardrailContext,
+    *,
+    connection: str,
+    tool: str,
+    tier: RiskTier,
+    right: str,
+    arguments: Mapping[str, Any],
+    config: Mapping[str, Any] | None,
+) -> list[PlannedRead]:
+    """`planned` for every record the call acts on: a bulk call
+    (`agent.bulk_calls`) is read record by record, for the rules on the bulk
+    tool and on the single tool it stands for."""
+    records = bulk_records(config, tool, arguments)
+    single = stands_for(config, tool)
+    calls: list[tuple[int | None, Mapping[str, Any]]] = (
+        [(None, arguments)] if records is None else list(enumerate(records))
+    )
+    return [
+        PlannedRead(cp, rule_ids, boolean, call, index)
+        for index, call in calls
+        for cp, rule_ids, boolean in planned(
+            ctx,
+            connection=connection,
+            tool=single or tool,
+            tier=tier,
+            right=right,
+            arguments=call,
+            called_as=tool if single is not None else None,
+        )
+    ]
 
 
 def read_request(cp: CheckPath, arguments: Mapping[str, Any]) -> ReadRequest | LookupStatus:
@@ -301,11 +367,10 @@ def read_request(cp: CheckPath, arguments: Mapping[str, Any]) -> ReadRequest | L
     return ReadRequest(read_tool=cp.read_tool, arguments=read_args, record_id=record_id)
 
 
-def planned_reads(
-    plan: Sequence[tuple[CheckPath, Any, bool]], arguments: Mapping[str, Any]
-) -> list[tuple[str, dict[str, Any]]]:
-    """The reads a plan makes for a call: the tool and its arguments."""
-    requests = [read_request(cp, arguments) for cp, _rule_ids, _boolean in plan]
+def read_requests(plan: Sequence[PlannedRead]) -> list[tuple[str, dict[str, Any]]]:
+    """The reads a plan makes, for every record of the call: the tool and its
+    arguments."""
+    requests = [read_request(item.path, item.arguments) for item in plan]
     return [(r.read_tool, r.arguments) for r in requests if isinstance(r, ReadRequest)]
 
 
@@ -418,12 +483,11 @@ class _Read:
     """One distinct read and the check paths it answers."""
 
     request: ReadRequest
-    paths: list[tuple[CheckPath, tuple[str, ...], bool]]
+    paths: list[PlannedRead]
 
 
 def _result(
-    cp: CheckPath,
-    rule_ids: tuple[str, ...],
+    plan: PlannedRead,
     value: FieldValue,
     status: LookupStatus,
     *,
@@ -431,13 +495,13 @@ def _result(
     duration_ms: int = 0,
 ) -> LookupResult:
     return LookupResult(
-        key=field_key(_record_ref(cp)),
+        key=plan.key,
         value=value,
         status=status,
-        read_tool=cp.read_tool,
+        read_tool=plan.path.read_tool,
         record_id=record_id,
         duration_ms=duration_ms,
-        rule_ids=rule_ids,
+        rule_ids=plan.rule_ids,
     )
 
 
@@ -575,13 +639,24 @@ async def resolve_record_facts(
     """Look up every record field the call's applicable rules compare; see
     the module docstring. Returns the values by `field_key` (for
     `call_facts(record_values=...)`) and one result per check path, in plan
-    order. Never raises: anything unexpected is doubt."""
+    order. Never raises: anything unexpected is doubt.
+
+    A bulk call's records are read one after the other within the same
+    limits: the records past them are doubt, so a rule that would loosen
+    does not, and one that holds a call holds it. Their skipped reads are
+    not among the results."""
     deadline = time.monotonic() + LOOKUP_BUDGET_S
     values: dict[tuple[str, str], FieldValue] = {}
     results: list[LookupResult] = []
     try:
-        plan = planned(
-            ctx, connection=connection, tool=tool, tier=tier, right=right, arguments=arguments
+        plan = planned_reads(
+            ctx,
+            connection=connection,
+            tool=tool,
+            tier=tier,
+            right=right,
+            arguments=arguments,
+            config=config,
         )
     except Exception:
         return values, results
@@ -589,17 +664,17 @@ async def resolve_record_facts(
     # Results per check path, filled in plan order at the end.
     by_key: dict[tuple[str, str], LookupResult] = {}
     reads: dict[str, _Read] = {}
-    for cp, rule_ids, boolean in plan:
+    for item in plan:
         try:
-            req = read_request(cp, arguments)
+            req = read_request(item.path, item.arguments)
         except Exception:
             req = "error"
         if isinstance(req, ReadRequest):
             same = json.dumps([req.read_tool, req.arguments], sort_keys=True, default=repr)
-            reads.setdefault(same, _Read(req, [])).paths.append((cp, rule_ids, boolean))
+            reads.setdefault(same, _Read(req, [])).paths.append(item)
             continue
         value = _NOT_APPLICABLE if req == "not_applicable" else _DOUBT
-        by_key[field_key(_record_ref(cp))] = _result(cp, rule_ids, value, req)
+        by_key[item.key] = _result(item, value, req)
 
     made = 0
     for read in reads.values():
@@ -625,22 +700,22 @@ async def resolve_record_facts(
             )
             if status in ("ok", "timeout", "error", "unparseable"):
                 made += 1
-        for cp, rule_ids, boolean in read.paths:
+        for item in read.paths:
             value, got = _DOUBT, status
             if status == "ok" and output is not None:
                 try:
-                    value, got = read_value(cp, output, req.record_id, boolean=boolean)
+                    value, got = read_value(item.path, output, req.record_id, boolean=item.boolean)
                 except Exception:
                     value, got = _DOUBT, "error"
-            by_key[field_key(_record_ref(cp))] = _result(
-                cp, rule_ids, value, got, record_id=req.record_id, duration_ms=duration
+            by_key[item.key] = _result(
+                item, value, got, record_id=req.record_id, duration_ms=duration
             )
 
-    for cp, _rule_ids, _boolean in plan:
-        key = field_key(_record_ref(cp))
-        result = by_key[key]
-        values[key] = result.value
-        results.append(result)
+    for item in plan:
+        result = by_key[item.key]
+        values[item.key] = result.value
+        if item.index is None or result.status != "skipped":
+            results.append(result)
     return values, results
 
 

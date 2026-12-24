@@ -1,0 +1,23 @@
+{
+  "tool": "search_records",
+  "arguments": {
+    "model": "res.country",
+    "domain": [
+      [
+        "code",
+        "in",
+        [
+          "AT",
+          "CH",
+          "DE"
+        ]
+      ]
+    ],
+    "fields": [
+      "code"
+    ],
+    "limit": -1
+  },
+  "result": "Error executing tool search_records: limit must be 0 or more, got -1",
+  "is_error": true
+}

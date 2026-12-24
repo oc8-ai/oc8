@@ -1,0 +1,28 @@
+{
+  "tool": "get_record",
+  "arguments": {
+    "model": "res.partner",
+    "record_id": 900003,
+    "fields": [
+      "name",
+      "ref",
+      "comment",
+      "category_id",
+      "color"
+    ]
+  },
+  "result": {
+    "record": {
+      "id": 900003,
+      "name": "oc8 contract 20260101-000000 child 1",
+      "ref": false,
+      "comment": false,
+      "category_id": [],
+      "color": 0
+    },
+    "metadata": null,
+    "related_summaries": null,
+    "skipped_fields": null
+  },
+  "is_error": false
+}

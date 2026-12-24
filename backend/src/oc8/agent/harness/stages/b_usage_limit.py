@@ -165,7 +165,8 @@ async def usage_full(
                     limit=limit,
                     now=now,
                 )
-                >= limit.max
+                + limit.cost
+                > limit.max
             ):
                 return limit_refusal(limit, now)
     return None
