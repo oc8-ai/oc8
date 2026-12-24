@@ -663,7 +663,7 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     usable: ColumnElement[bool] = true()
     if store is not None:
         asker = await resolve_asker(db, run)
-        usable = await usable_notes(db, store.id, agent=agent, asker=asker)
+        usable = await usable_notes(db, store.id, agent=agent, asker=asker, run=run)
     notes: list[m.MemoryRecord] = []
     if store is not None and task:
         # And here none that holds what the run did not read: the lesson
@@ -673,7 +673,7 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         if OUTSIDE_WORDS not in read:
             # A marked note is judged above; an older one says nothing of it.
             marked = m.MemoryRecord.record_metadata.has_key(AREAS_KEY)
-            known = and_(known, or_(marked, from_inside()))
+            known = and_(known, or_(marked, from_inside(m.MemoryRecord.store_id == store.id)))
         notes = await similar_records(
             db,
             store=store,

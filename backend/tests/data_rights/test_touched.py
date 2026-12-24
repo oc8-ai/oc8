@@ -20,6 +20,7 @@ from oc8.conversations.log import ConversationRef, record
 from oc8.data_rights import touched
 from oc8.data_rights.asker import AUTOMATIC, UNIDENTIFIED, Asker
 from oc8.data_rights.releases import system_of
+from oc8.data_rights.touched import OUTSIDE_WORDS
 from oc8.learning.reconcile import Lesson, supersede_lesson
 from oc8.memory.router import learned_lessons_for, retrieve_context, write_memory
 from oc8.modelrouter import CompletionResult, ToolCall, Usage
@@ -659,7 +660,8 @@ async def test_a_conversations_next_run_holds_what_it_was_told(office: Office) -
             source="webhook",
         )
         next_id = run.id
-    assert await office.areas(next_id) == [office.accounting]
+    # And that somebody outside wrote it.
+    assert set(await office.areas(next_id)) == {office.accounting, OUTSIDE_WORDS}
 
 
 async def test_the_run_is_free_while_the_model_thinks(

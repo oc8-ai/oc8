@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from oc8 import models as m
+from oc8.data_rights.asker import AUTOMATIC
 from oc8.knowledge.retrieval import retrieve_kb_context
 from oc8.knowledge.vector_indexes.base import VectorHit
 from oc8.memory.router import retrieve_context, write_memory
@@ -263,10 +264,20 @@ async def test_a_local_model_agents_shared_memory_is_not_recalled_into_a_cloud_m
             db, tenant_id=tenant, agent=cloud_agent, tier="department", content="opening hours 9-17"
         )
         cloud_recall = await retrieve_context(
-            db, agent=cloud_agent, tenant_id=tenant, frame=frame, query_text="salary"
+            db,
+            agent=cloud_agent,
+            tenant_id=tenant,
+            frame=frame,
+            query_text="salary",
+            asker=AUTOMATIC,
         )
         local_recall = await retrieve_context(
-            db, agent=local_agent, tenant_id=tenant, frame=frame, query_text="salary"
+            db,
+            agent=local_agent,
+            tenant_id=tenant,
+            frame=frame,
+            query_text="salary",
+            asker=AUTOMATIC,
         )
     assert SECRET not in cloud_recall
     assert "opening hours" in cloud_recall

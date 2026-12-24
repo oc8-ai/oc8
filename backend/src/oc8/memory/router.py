@@ -26,9 +26,9 @@ from oc8.data_rights.touched import (
     AREAS_KEY,
     OUTSIDE_WORDS,
     entries_of,
+    may_be_outside,
     run_entries,
     take_over,
-    told_from_outside,
 )
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import (
@@ -174,11 +174,11 @@ async def _candidates(
 
 
 async def usable_notes(
-    db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, asker: Asker
+    db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, asker: Asker, run: m.AgentRun | None
 ) -> ColumnElement[bool]:
     """The store's notes `agent` may use for `asker` (`data_rights.results`).
-    One outsider never gets what another one wrote; an agent in review works as
-    before."""
+    One outsider never gets what another one wrote, nor does a `run` that may
+    answer to one (`may_be_outside`); an agent in review works as before."""
     usable = await recallable(
         db,
         m.MemoryRecord.record_metadata.expression,
@@ -186,8 +186,8 @@ async def usable_notes(
         agent=agent,
         asker=asker,
     )
-    if asker.outside and not await agent_in_review(db, agent):
-        return and_(usable, from_inside())
+    if await may_be_outside(db, asker, run) and not await agent_in_review(db, agent):
+        return and_(usable, from_inside(m.MemoryRecord.store_id == store_id))
     return usable
 
 
@@ -197,7 +197,7 @@ async def _may_be_from_outside(db: AsyncSession, notes: Collection[m.MemoryRecor
     silent = [note.id for note in notes if not entries_of(note.record_metadata)]
     if not silent:
         return False
-    known = select(m.MemoryRecord.id).where(m.MemoryRecord.id.in_(silent), from_inside())
+    known = select(m.MemoryRecord.id).where(from_inside(m.MemoryRecord.id.in_(silent)))
     return bool(set(silent) - set(await db.scalars(known)))
 
 
@@ -352,7 +352,7 @@ async def learned_lessons_for(
         m.MemoryRecord.origin == "learned",
         m.MemoryRecord.archived_at.is_(None),
         distance <= 1.0 - LEARNED_MIN_SCORE,
-        await usable_notes(db, store.id, agent=agent, asker=asker),
+        await usable_notes(db, store.id, agent=agent, asker=asker, run=run),
     )
     if not await model_receives_local_content(db, agent, model_locality):
         stmt = stmt.where(
@@ -449,7 +449,7 @@ async def retrieve_context(
             db,
             store_id=store.id,
             query_embedding=query_embedding,
-            allowed=await usable_notes(db, store.id, agent=agent, asker=asker),
+            allowed=await usable_notes(db, store.id, agent=agent, asker=asker, run=run),
             member_id=member_id if (personal and tier == "agent") else None,
             include_local_only=include_local_only,
             exclude_ids=exclude_ids,
@@ -525,10 +525,6 @@ async def write_memory(
     if replaces is not None:
         entries |= entries_of(replaces.record_metadata)
         if await _may_be_from_outside(db, [replaces]):
-            entries |= {OUTSIDE_WORDS}
-    for source_id in {source_run_id, *also_from} - {None}:
-        source = await db.get(m.AgentRun, source_id)
-        if source is not None and await told_from_outside(db, source):
             entries |= {OUTSIDE_WORDS}
     if entries:
         metadata[AREAS_KEY] = sorted(entries)

@@ -17,7 +17,7 @@ from oc8.backup.oscar import left_out
 from oc8.chat.told import hidden_messages
 from oc8.copilot.privacy import oscar_run_members
 from oc8.data_rights.results import flows_hidden, hidden_among, stages_hidden
-from oc8.data_rights.touched import run_entries, runs_mark
+from oc8.data_rights.touched import OUTSIDE_WORDS, run_entries, runs_mark
 from oc8.runtime.approval_resume import runs_of_decided_approvals
 from oc8.runtime.person import whose_runs
 from tests.data_rights.test_touched import Office, office
@@ -109,5 +109,7 @@ async def test_the_mark_of_a_run_is_found_among_many(office: Office) -> None:
     run_id = await office.left(office.accounting)
     async with office.world.app_session(office.world.tenant) as db:
         assert await hidden_among(db, _ids() | {run_id}, member_id=office.ben) == {run_id}
-        assert await run_entries(db, _ids() | {run_id}) == {office.accounting}
+        # The others are gone, so nobody knows that they were told nothing.
+        held = {office.accounting, OUTSIDE_WORDS}
+        assert await run_entries(db, _ids() | {run_id}) == held
         assert set(await whose_runs(db, _ids() | {run_id})) == {run_id}

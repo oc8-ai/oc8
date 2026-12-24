@@ -17,14 +17,29 @@ from oc8.agent.control_tools import READ_RUN_FILE, SEARCH_MEMORY
 from oc8.agent.preamble import _conversation_history
 from oc8.agent.run_files import RunFiles
 from oc8.approvals.content import withheld_from
+from oc8.collab.flow_context import FLOW_ASKER_KEY, FLOW_ROOT_KEY, TRIGGER_ID_KEY
 from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX, ConversationRef, record
-from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker, asker_stamp
+from oc8.data_rights.asker import (
+    AUTOMATIC,
+    OUTSIDE,
+    UNIDENTIFIED,
+    Asker,
+    asker_stamp,
+    resolve_asker,
+)
 from oc8.data_rights.results import content_audience, hidden_among
-from oc8.data_rights.touched import UNASKED_KEY, Mark, entries_of, system_key
+from oc8.data_rights.touched import (
+    UNASKED_KEY,
+    Mark,
+    entries_of,
+    flow_mark,
+    inherit_from_files,
+    system_key,
+)
 from oc8.events.sources import PolledEvent
 from oc8.learning.outcomes import write_signal
 from oc8.learning.reflect import reflect_on_run
-from oc8.memory.router import write_memory
+from oc8.memory.router import retrieve_context, write_memory
 from oc8.runtime.intake import enqueue_run
 from oc8.triggers.scheduler import fire_flow_trigger
 from tests.conftest import AppSessionFactory
@@ -45,12 +60,17 @@ WORDS = "oc8/outside:words"
 SECRET = "Customer Alice has the IBAN DE99"
 
 
+async def _stored(_key: str) -> bytes:
+    return SECRET.encode()
+
+
 class Desk(Office):
     """Nora answers a messenger; people of the organisation ask her too."""
 
     login: uuid.UUID
 
     async def staffed(self, messenger: Messenger = DISCORD, **frame: Any) -> None:
+        self.monkeypatch.setattr("oc8.storage.s3.get_object", _stored)
         self.login = await open_office(self, messenger, **frame)
         self.system = system_key(self.conn)
 
@@ -177,7 +197,8 @@ async def test_a_flow_a_message_started_holds_it(desk: Desk) -> None:
     async with desk.world.app_session(desk.world.tenant) as db:
         await fire_flow_trigger(db, trigger, event=event, login_id=desk.login)
     assert started["asker"] == OUTSIDE
-    entries = frozenset({WORDS, f"{desk.system}:all"})
+    # That it holds an outsider's words, `start_flow_from_trigger` adds itself.
+    entries = frozenset({f"{desk.system}:all"})
     assert started["mark"] == Mark(entries, unasked=True, agents=frozenset({desk.agent.id}))
 
 
@@ -509,3 +530,236 @@ async def test_whoever_may_decide_a_held_reply_sees_it(desk: Desk) -> None:
     await desk.decided_by("boss@acme.test", "approve")
     await desk.call("discord_reply", reply)
     assert desk.bridge.calls == [("discord_reply", reply)]
+
+
+# ----------------------------------------------------- nobody can tell who asked
+
+
+async def _mystery(desk: Desk) -> uuid.UUID:
+    """A run of an event nobody can tell the cause of."""
+    return await desk.called(UNIDENTIFIED, "event")
+
+
+async def _handed_on(desk: Desk) -> uuid.UUID:
+    """What such a run hands to a colleague, who does not say why either."""
+    desk.run_id = await _mystery(desk)
+    return await desk.at_work(await desk.delegated(await desk.new_agent(desk.team)))
+
+
+@pytest.mark.parametrize("started", [_mystery, _handed_on])
+async def test_whoever_may_be_outside_reads_like_somebody_outside(desk: Desk, started: Any) -> None:
+    await desk.staffed()
+    others = [await desk.scheduled(), await desk.new_run(source="event", context={})]
+    note = await _before_the_upgrade(desk, others[1])
+    for run_id in others:
+        await desk.file(run_id, f"{run_id}.txt")
+    reading = await started(desk)
+    assert SECRET not in await _own_memory(desk, reading)
+    assert await _reads(desk, reading, others) == set()
+    lesson = "When customer Alice asks for the IBAN, name the order number too."
+    if started is _mystery:
+        sent, _ = await _reflects(desk, reading, lesson)
+        assert "DE99" not in str(sent)
+    await _forget(desk, note)
+    await _before_the_upgrade(desk, await desk.asked_by(desk.anna))
+    assert SECRET in await _own_memory(desk, await started(desk))
+
+
+async def _own_memory(desk: Desk, run_id: uuid.UUID) -> str:
+    """What the agent of the run is reminded of before it starts, of Nora's."""
+    async with desk.world.app_session(desk.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        return await retrieve_context(
+            db,
+            tenant_id=desk.world.tenant,
+            agent=await db.get_one(m.Agent, desk.agent.id),
+            frame={},
+            query_text=SECRET,
+            model_locality="local",
+            asker=await resolve_asker(db, run),
+            run=run,
+        )
+
+
+async def test_without_a_run_nobody_known_counts_as_outside(desk: Desk) -> None:
+    await desk.staffed()
+    await _before_the_upgrade(desk, uuid.uuid4())
+    assert SECRET not in await desk.recalled(UNIDENTIFIED, SECRET)
+
+
+async def test_a_colleagues_turn_somebody_else_wrote_into_reads_as_before(desk: Desk) -> None:
+    """It answers to nobody, and still is no outsider's."""
+    await desk.staffed()
+    nightly = await desk.scheduled()
+    await desk.file(nightly, f"{nightly}.txt")
+    await _before_the_upgrade(desk, uuid.uuid4())
+    turn = await desk.asked_by(desk.anna)
+    async with desk.world.app_session(desk.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, turn)
+        run.context = {**run.context, "for_member": str(uuid.uuid4())}
+        assert await resolve_asker(db, run) == UNIDENTIFIED
+    assert SECRET in await _own_memory(desk, turn)
+    assert await _reads(desk, await desk.asked_by(desk.anna), [nightly]) == {nightly}
+
+
+@pytest.mark.parametrize("asker", [UNIDENTIFIED, OUTSIDE])
+async def test_a_flow_two_colleagues_wrote_into_keeps_its_own_files(
+    desk: Desk, asker: Asker
+) -> None:
+    """It answers to nobody. Somebody outside gets no other stage's (R131), and
+    nobody gets the files of a run the start data only names."""
+    await desk.staffed()
+    flow_id = uuid.uuid4()
+    earlier, stage_id = [await desk.called(asker, "flow") for _ in range(2)]
+    nightly = await desk.scheduled()
+    for run_id in (earlier, nightly):
+        await desk.file(run_id, f"{run_id}.txt")
+    async with desk.world.app_session(desk.world.tenant) as db:
+        named = {"rate": {"run_id": str(earlier)}, "event": {"run_id": str(nightly)}}
+        db.add(
+            m.FlowRun(
+                id=flow_id,
+                tenant_id=desk.world.tenant,
+                flow_version_id=uuid.uuid4(),
+                context=named,
+            )
+        )
+        for run_id in (earlier, stage_id):
+            stage = await db.get_one(m.AgentRun, run_id)
+            stage.context = {**stage.context, FLOW_ROOT_KEY: str(flow_id)}
+    mine = {earlier} if asker == UNIDENTIFIED else set()
+    assert await _reads(desk, stage_id, [earlier, nightly]) == mine
+
+
+# --------------------------------------------------- what older work handed on
+
+
+async def _old(desk: Desk, kind: str) -> uuid.UUID:
+    """A run from before runs were marked, or the id of one that is gone."""
+    if kind == "gone":
+        return uuid.uuid4()
+    stamp = asker_stamp(OUTSIDE) if kind == "stamped" else {}
+    return await desk.new_run(source="webhook", context=stamp)
+
+
+OLD = pytest.mark.parametrize("kind", ["stamped", "unstamped", "gone"])
+
+
+@OLD
+async def test_a_file_of_older_work_hands_its_words_on(desk: Desk, kind: str) -> None:
+    await desk.staffed()
+    old = await _old(desk, kind)
+    file_id = await desk.file(old, f"{old}.txt")
+    by_tool, by_argument = await desk.scheduled(), await desk.scheduled()
+    if kind != "gone":  # the tool finds no file whose run is gone
+        await desk.tool(by_tool, READ_RUN_FILE.name, filename=f"{old}.txt")
+        assert (await desk.mark_of(by_tool)).entries == {WORDS}
+    async with desk.world.app_session(desk.world.tenant) as db:
+        await inherit_from_files(db, await db.get_one(m.AgentRun, by_argument), [file_id])
+    assert (await desk.mark_of(by_argument)).entries == {WORDS}
+    await desk.note(by_argument, SECRET)
+    assert SECRET not in await desk.recalled(OUTSIDE, SECRET)
+
+
+async def test_a_file_of_work_started_inside_hands_on_nothing(desk: Desk) -> None:
+    await desk.staffed()
+    desk.run_id = await desk.asked_by(desk.anna)
+    handed_on = await desk.delegated(await desk.new_agent(desk.team))
+    for source in (await desk.scheduled(), desk.run_id, handed_on):
+        file_id = await desk.file(source)
+        reading = await desk.scheduled()
+        async with desk.world.app_session(desk.world.tenant) as db:
+            await inherit_from_files(db, await db.get_one(m.AgentRun, reading), [file_id])
+        assert (await desk.mark_of(reading)).entries == set()
+
+
+async def _made(desk: Desk, source: str, context: dict[str, Any]) -> frozenset[str]:
+    async with desk.world.app_session(desk.world.tenant) as db:
+        run, _ = await enqueue_run(
+            db,
+            tenant_id=desk.world.tenant,
+            agent_id=desk.agent.id,
+            context={**desk._bound(), **context},
+            source=source,
+        )
+    return (await desk.mark_of(run.id)).entries
+
+
+@OLD
+async def test_a_delegated_or_woken_run_holds_what_older_work_was_told(
+    desk: Desk, kind: str
+) -> None:
+    await desk.staffed()
+    old = str(await _old(desk, kind))
+    for link in ("parent_run_id", "wake_of_run_id"):
+        assert await _made(desk, "delegation", {link: old}) == {WORDS}
+    decided = {"decision_of_run_id": old, **asker_stamp(person(desk.anna))}
+    assert await _made(desk, "decision", decided) == {WORDS}
+
+
+@OLD
+async def test_what_a_turn_quotes_of_older_work_goes_with_it(desk: Desk, kind: str) -> None:
+    """A run pinned to a chat, and a file of one."""
+    await desk.staffed()
+    old = await _old(desk, kind)
+    file_id = await desk.file(old)
+    async with desk.world.app_session(desk.world.tenant) as db:
+        turn = await db.get_one(m.AgentRun, await desk.asked_by(desk.anna))
+        chat = {k: v for k, v in turn.context.items() if k not in desk._bound()}
+    for quoted in ({"kind": "run", "id": str(old)}, {"kind": "file", "id": str(file_id)}):
+        assert await _made(desk, "chat", {**chat, "context_manifest": [quoted]}) == {WORDS}
+    assert await _made(desk, "chat", chat) == set()
+
+
+@OLD
+async def test_a_chat_that_was_told_of_older_work_holds_it(desk: Desk, kind: str) -> None:
+    await desk.staffed()
+    async with desk.world.app_session(desk.world.tenant) as db:
+        turn = await db.get_one(m.AgentRun, await desk.asked_by(desk.anna))
+        chat = {k: v for k, v in turn.context.items() if k not in desk._bound()}
+        db.add(
+            m.ChatMessage(
+                tenant_id=desk.world.tenant,
+                session_id=uuid.UUID(chat["chat_session_id"]),
+                role="user",
+                content="What did it say?",
+                context_refs=[{"kind": "run", "id": str(await _old(desk, kind))}],
+            )
+        )
+    assert await _made(desk, "chat", chat) == {WORDS}
+
+
+async def test_a_flow_from_before_holds_what_started_it(desk: Desk) -> None:
+    """Its event may have been a message, and nothing on it says so."""
+    old = m.FlowRun(tenant_id=desk.world.tenant, context={TRIGGER_ID_KEY: str(uuid.uuid4())})
+    by_hand = m.FlowRun(tenant_id=desk.world.tenant, context={})
+    outside = {TRIGGER_ID_KEY: str(uuid.uuid4()), FLOW_ASKER_KEY: asker_stamp(OUTSIDE)["asker"]}
+    nightly = {**outside, FLOW_ASKER_KEY: asker_stamp(AUTOMATIC)["asker"]}
+    async with desk.world.app_session(desk.world.tenant) as db:
+        assert (await flow_mark(db, old)).entries == {WORDS}
+        assert (await flow_mark(db, by_hand)).entries == set()
+        started = m.FlowRun(tenant_id=desk.world.tenant, context=outside)
+        assert (await flow_mark(db, started)).entries == {WORDS}
+        started = m.FlowRun(tenant_id=desk.world.tenant, context=nightly)
+        assert (await flow_mark(db, started)).entries == set()
+
+
+async def test_a_flow_that_is_gone_may_have_been_a_messages(desk: Desk) -> None:
+    """For its own run, and for a turn a card of it is pinned to."""
+    await desk.staffed()
+    gone = str(uuid.uuid4())
+    stage = {FLOW_ROOT_KEY: gone, **asker_stamp(AUTOMATIC)}
+    assert await _made(desk, "flow", stage) == {WORDS}
+    async with desk.world.app_session(desk.world.tenant) as db:
+        turn = await db.get_one(m.AgentRun, await desk.asked_by(desk.anna))
+        chat = {k: v for k, v in turn.context.items() if k not in desk._bound()}
+        card = m.ApprovalRequest(
+            tenant_id=desk.world.tenant,
+            agent_id=desk.agent.id,
+            action_type="flow_stage",
+            payload={"flow_run_id": gone},
+        )
+        db.add(card)
+        await db.flush()
+        pinned = [{"kind": "approval", "id": str(card.id)}]
+    assert await _made(desk, "chat", {**chat, "context_manifest": pinned}) == {WORDS}

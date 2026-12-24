@@ -14,13 +14,9 @@ from typing import Any
 from sqlalchemy import (
     ColumnElement,
     Select,
-    Uuid,
     and_,
-    case,
     cast,
     false,
-    func,
-    literal,
     or_,
     select,
     true,
@@ -30,9 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.batches.runs import runs_of_rows
-from oc8.connections.causal import DECISION_OF_KEY, causal_ancestors
+from oc8.connections.causal import causal_ancestors
 from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
-from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES, Asker
+from oc8.data_rights.asker import Asker
 from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
 from oc8.data_rights.releases import agent_in_review, agents_in_review, in_review_sql
 from oc8.data_rights.touched import (
@@ -40,17 +36,21 @@ from oc8.data_rights.touched import (
     FLOW_AREAS_KEY,
     OUTSIDE_WORDS,
     UNASKED_KEY,
+    chain_up,
     distinct_entries,
     entries_of,
     flow_agent_runs,
+    handed_to,
     holds_only,
     is_unasked,
     mark_of,
+    may_be_outside,
     member_of,
     named_runs,
     of_systems,
     run_entries,
     seen_entries,
+    started_inside,
 )
 from oc8.db.lists import one_of
 from oc8.departments.repo import teams_of_members
@@ -335,58 +335,53 @@ async def recallable(
     return holds_only(stored, allowed)
 
 
-def from_inside() -> ColumnElement[bool]:
-    """The condition on `m.MemoryRecord` for the notes that surely hold no words
-    of somebody outside, among those without an entry, as one written before runs
-    had `OUTSIDE_WORDS` says nothing of it: a person wrote it, or a run that
-    shows it was started inside. Not one whose run is gone or was started by
-    another, nor when a person only corrected it (`learning.proposals`)."""
-    stamp = m.AgentRun.context[ASKER_KEY]
-    inside = select(m.AgentRun.id).where(
-        or_(
-            m.AgentRun.source.in_(("chat", "manual", "cron")),
-            and_(
-                m.AgentRun.source.in_(STAMPED_SOURCES),
-                stamp["kind"].astext.in_(("person", "automatic")),
-            ),
-        )
-    )
+def from_inside(*among: ColumnElement[bool]) -> ColumnElement[bool]:
+    """The condition on `m.MemoryRecord` for the notes, of those `among` admits,
+    that surely hold no words of somebody outside, among those without an entry,
+    as one written before runs had `OUTSIDE_WORDS` says nothing of it: a person
+    wrote it, or a run that shows it was started inside (`started_inside`). Not
+    one whose run is gone, nor when a person only corrected it
+    (`learning.proposals`)."""
     source = m.MemoryRecord.source_run_id
-    return or_(and_(m.MemoryRecord.origin == "manual", source.is_(None)), source.in_(inside))
-
-
-#: How far up from the run that made a file its request is looked for.
-_MAX_LINKS = 12
-_A_UUID = "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+    runs = select(source).where(source.is_not(None), *among).correlate(None)
+    by_person = and_(m.MemoryRecord.origin == "manual", source.is_(None))
+    return and_(*among, or_(by_person, source.in_(started_inside(m.AgentRun.id.in_(runs)))))
 
 
 async def _of_the_same_outsider(
-    db: AsyncSession, run: m.AgentRun, files: ColumnElement[bool], *, agent: m.Agent
+    db: AsyncSession,
+    run: m.AgentRun,
+    files: ColumnElement[bool],
+    *,
+    agent: m.Agent,
+    asker: Asker,
 ) -> ColumnElement[bool]:
     """Those of `files` that are of the request `run` works on (its own, its
     delegated runs' and those of the runs it goes on from), or of its messenger
     conversation. Of the first it may use what holds no more than it does, of
-    the others only what holds no more than a message of theirs."""
-    made_by = select(
-        m.FileAttachment.owner_id.label("owner"), m.FileAttachment.owner_id.label("at")
-    )
-    up = made_by.where(files).distinct().add_columns(literal(0).label("hops")).cte(recursive=True)
+    the others only what holds no more than a message of theirs. Where nobody
+    is known to be outside (two colleagues wrote into one flow), the request is
+    also the flow's earlier stages and the runs behind a handoff."""
+    from oc8.collab.flow_context import FLOW_ROOT_KEY
+
     context = m.AgentRun.context
-    link = func.coalesce(
-        func.nullif(context["wake_of_run_id"].astext, ""),
-        func.nullif(context["parent_run_id"].astext, ""),
-        case((m.AgentRun.source == "decision", context[DECISION_OF_KEY].astext)),
-    )
-    # A `CASE`, as a condition may be tested after the cast.
-    linked = cast(case((link.regexp_match(_A_UUID), link)), Uuid)
-    up = up.union(
-        select(up.c.owner, linked, up.c.hops + 1)
-        .join(m.AgentRun, m.AgentRun.id == up.c.at)
-        .where(up.c.hops < _MAX_LINKS, linked.is_not(None))
-    )
+    up = chain_up(m.AgentRun.id.in_(select(m.FileAttachment.owner_id).where(files)))
     request = [run]
     async for ancestor in causal_ancestors(db, run, through_decisions=True):
         request.append(ancestor)
+    of_request = {part.id for part in request}
+    if not asker.outside:
+        for part in request:
+            runs, flows = await handed_to(db, part)
+            of_request |= runs
+            for flow_id in flows:
+                flow_run = await db.get(m.FlowRun, flow_id)
+                if flow_run is None or flow_run.tenant_id != run.tenant_id:
+                    continue
+                # Only what says so itself: start data may name any run.
+                stages = m.AgentRun.id.in_(await flow_agent_runs(db, flow_run) - {None})
+                in_flow = context[FLOW_ROOT_KEY].astext == str(flow_id)
+                of_request |= set(await db.scalars(select(m.AgentRun.id).where(stages, in_flow)))
     in_review = await agent_in_review(db, agent)
 
     async def holding(owners: Select[Any], known: Collection[str]) -> ColumnElement[bool]:
@@ -406,7 +401,7 @@ async def _of_the_same_outsider(
 
     usable = [
         await holding(
-            select(up.c.owner).where(up.c.at.in_([r.id for r in request])),
+            select(up.c.owner).where(up.c.at.in_(of_request)),
             await run_entries(db, [run.id]),
         )
     ]
@@ -439,12 +434,13 @@ async def usable_files(
     `among` admits, that `agent` may use for `asker`: `recallable` for what the
     run read and for what the file carries. Somebody outside gets only what is
     of the same request as `run` or of their own conversation, also while the
-    agent is in review: they name any file of the organisation otherwise."""
+    agent is in review: they name any file of the organisation otherwise. So
+    does whoever may be somebody outside (`may_be_outside`)."""
     files = and_(m.FileAttachment.owner_type == "agent_run", *among)
-    if asker.outside:
+    if await may_be_outside(db, asker, run):
         if run is None:
             return false()
-        return and_(files, await _of_the_same_outsider(db, run, files, agent=agent))
+        return and_(files, await _of_the_same_outsider(db, run, files, agent=agent, asker=asker))
     of_file = await recallable(
         db, m.FileAttachment.data_rights.expression, files, agent=agent, asker=asker
     )

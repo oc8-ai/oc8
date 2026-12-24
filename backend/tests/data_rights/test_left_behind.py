@@ -342,6 +342,7 @@ async def test_whoever_works_on_a_flows_handoff_holds_what_the_flow_holds(office
             tenant_id=w.tenant,
             flow_version_id=uuid.uuid4(),
             status="running",
+            started_by=office.anna,
             context={FLOW_AREAS_KEY: {"data_areas": [office.accounting], "agents": []}},
         )
         db.add(flow_run)

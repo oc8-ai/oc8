@@ -30,17 +30,34 @@ import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import ColumnElement, cast, func, select, text
+from sqlalchemy import (
+    CTE,
+    ColumnElement,
+    Select,
+    Uuid,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.batches.runs import runs_of_rows
+from oc8.connections.causal import DECISION_OF_KEY
 from oc8.data_rights.releases import live_member, release_for, system_of, team_departments
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
+
+if TYPE_CHECKING:
+    from oc8.data_rights.asker import Asker
 
 AREAS_KEY: Final = "data_areas"
 UNASKED_KEY: Final = "data_areas_unasked"
@@ -173,12 +190,72 @@ async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
     )
 
 
+#: How far up from a run the one that started its work is looked for.
+_MAX_LINKS: Final = 12
+_A_UUID: Final = "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+#: Work of these is started by a member or the clock, whoever it answers to.
+_INSIDE_SOURCES: Final = ("chat", "manual", "cron", "rehearsal")
+
+
+def _link() -> ColumnElement[Any]:
+    """The run `m.AgentRun` goes on from (`connections.causal`), as text."""
+    context = m.AgentRun.context
+    return func.coalesce(
+        func.nullif(context["wake_of_run_id"].astext, ""),
+        func.nullif(context["parent_run_id"].astext, ""),
+        case((m.AgentRun.source == "decision", context[DECISION_OF_KEY].astext)),
+    )
+
+
+def chain_up(*where: ColumnElement[bool]) -> CTE:
+    """Each run `where` admits (`owner`) with itself and every run it goes on
+    from (`at`), decisions included."""
+    first = select(m.AgentRun.id.label("owner"), m.AgentRun.id.label("at"))
+    up = first.where(*where).add_columns(literal(0).label("hops")).cte(recursive=True)
+    link = _link()
+    # A `CASE`, as a condition may be tested after the cast.
+    linked = cast(case((link.regexp_match(_A_UUID), link)), Uuid)
+    return up.union(
+        select(up.c.owner, linked, up.c.hops + 1)
+        .join(m.AgentRun, m.AgentRun.id == up.c.at)
+        .where(up.c.hops < _MAX_LINKS, linked.is_not(None))
+    )
+
+
+def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
+    """The ids of the runs `where` admits whose work surely was not started by
+    somebody outside, as the run at the top of their chain shows. Not one whose
+    chain ends in a run that is gone, nor one from before runs said who asked."""
+    from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES
+
+    up = chain_up(*where)
+    return (
+        select(up.c.owner)
+        .join(m.AgentRun, m.AgentRun.id == up.c.at)
+        .where(
+            _link().is_(None),
+            or_(
+                m.AgentRun.source.in_(_INSIDE_SOURCES),
+                and_(
+                    m.AgentRun.source.in_(STAMPED_SOURCES),
+                    m.AgentRun.context[ASKER_KEY]["kind"].astext.in_(("person", "automatic")),
+                ),
+            ),
+        )
+    )
+
+
 async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> frozenset[str]:
-    """The entries of these runs together, as stored now."""
+    """The entries of these runs together, as stored now. One that is older than
+    `OUTSIDE_WORDS`, or gone, counts by who started it (`started_inside`)."""
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
-    return await distinct_entries(db, m.AgentRun.context.expression, one_of(m.AgentRun.id, ids))
+    these = one_of(m.AgentRun.id, ids)
+    entries = await distinct_entries(db, m.AgentRun.context.expression, these)
+    if OUTSIDE_WORDS not in entries and ids - set(await db.scalars(started_inside(these))):
+        entries |= {OUTSIDE_WORDS}
+    return entries
 
 
 async def distinct_entries(
@@ -260,9 +337,18 @@ async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Ma
 
 
 async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
-    """The mark of a flow run: the event that started it, and its stages."""
-    begun = mark_of((flow_run.context or {}).get(FLOW_AREAS_KEY))
-    return begun | await runs_mark(db, await flow_agent_runs(db, flow_run))
+    """The mark of a flow run: the event that started it, and its stages. One
+    from before events were marked goes by who was behind it."""
+    from oc8.collab.flow_context import TRIGGER_ID_KEY
+    from oc8.data_rights.asker import flow_run_asker
+
+    ctx = flow_run.context or {}
+    mark = mark_of(ctx.get(FLOW_AREAS_KEY))
+    by_event = flow_run.started_by_trigger_id is not None or TRIGGER_ID_KEY in ctx
+    if by_event and (await flow_run_asker(db, flow_run)).kind == "unidentified":
+        mark |= Mark(frozenset({OUTSIDE_WORDS}))
+    # The named ones too: `flow_agent_runs` leaves out one that is gone.
+    return mark | await runs_mark(db, await flow_agent_runs(db, flow_run) | named_runs(ctx))
 
 
 async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
@@ -271,7 +357,6 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     messenger conversation, what is pinned to its turn, the stages of its flow
     before it, the runs or the flow behind the handoff it works on. Called when
     a run is made, as its task already quotes them, and when a leg starts."""
-    from oc8.collab.flow_context import FLOW_ROOT_KEY
     from oc8.connections.causal import causal_ancestors
     from oc8.data_rights.pins import handed_on_in_chat, less_oscars_own, told_by_pins
 
@@ -290,23 +375,15 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
         agent = await db.get(m.Agent, ancestor.agent_id)
         if agent is not None and agent.is_tenant_assistant:
             oscars = ancestor
-    flows = {uuid_or_none(ctx.get(FLOW_ROOT_KEY))}
-    if run.task_id is not None and run.source == "handoff":
-        handed = m.Handoff.tenant_id == run.tenant_id, m.Handoff.target_task_id == run.task_id
-        told_by |= set(
-            await db.scalars(
-                select(m.AgentRun.id)
-                .join(m.Handoff, m.Handoff.source_task_id == m.AgentRun.task_id)
-                .where(*handed)
-            )
-        )
-        flows |= set(await db.scalars(select(m.Handoff.flow_run_id).where(*handed)))
-    told_by |= await _runs_told_in_conversation(db, run)
+    handed_by, flows = await handed_to(db, run)
+    told_by |= handed_by | await _runs_told_in_conversation(db, run)
     told = through_oscar | await runs_mark(db, told_by - {run.id})
-    for flow_run_id in flows - {None}:
+    for flow_run_id in flows:
         flow_run = await db.get(m.FlowRun, flow_run_id)
         if flow_run is not None and flow_run.tenant_id == run.tenant_id:
             told |= await flow_mark(db, flow_run)
+        else:  # gone, with whatever started it
+            told |= Mark(frozenset({OUTSIDE_WORDS}))
     if (session_id := uuid_or_none(ctx.get("chat_session_id"))) is not None:
         pinned = await told_by_pins(db, run)
         in_chat = await _runs_told_in_chat(db, run, session_id) | pinned.runs
@@ -316,6 +393,29 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     told |= await _told_from_outside(db, run)
     if told.entries:
         await take_over(db, run, told.entries, unasked=told.unasked)
+
+
+async def handed_to(
+    db: AsyncSession, run: m.AgentRun
+) -> tuple[frozenset[uuid.UUID], frozenset[uuid.UUID]]:
+    """The runs behind the handoff `run` works on, and the flow runs it is a
+    stage of or was handed its work by."""
+    from oc8.collab.flow_context import FLOW_ROOT_KEY
+
+    ctx = run.context if isinstance(run.context, dict) else {}
+    runs: set[uuid.UUID] = set()
+    flows = {uuid_or_none(ctx.get(FLOW_ROOT_KEY))}
+    if run.task_id is not None and run.source == "handoff":
+        handed = m.Handoff.tenant_id == run.tenant_id, m.Handoff.target_task_id == run.task_id
+        runs |= set(
+            await db.scalars(
+                select(m.AgentRun.id)
+                .join(m.Handoff, m.Handoff.source_task_id == m.AgentRun.task_id)
+                .where(*handed)
+            )
+        )
+        flows |= set(await db.scalars(select(m.Handoff.flow_run_id).where(*handed)))
+    return frozenset(runs), frozenset(flow for flow in flows if flow is not None)
 
 
 async def _told_from_outside(db: AsyncSession, run: m.AgentRun) -> Mark:
@@ -330,12 +430,16 @@ async def _told_from_outside(db: AsyncSession, run: m.AgentRun) -> Mark:
 
 
 async def told_from_outside(db: AsyncSession, run: m.AgentRun) -> bool:
-    """Whether the work of `run` is what somebody outside asked for, or may be:
-    an event or a webhook nobody can tell the cause of."""
-    from oc8.data_rights.asker import resolve_asker
+    """Whether the work of `run` is what somebody outside asked for, or may be."""
+    return run.id not in set(await db.scalars(started_inside(one_of(m.AgentRun.id, [run.id]))))
 
-    asker = await resolve_asker(db, run)
-    return asker.outside or (asker.kind == "unidentified" and run.source in ("event", "webhook"))
+
+async def may_be_outside(db: AsyncSession, asker: Asker, run: m.AgentRun | None) -> bool:
+    """Whether what `run` reads for `asker` may reach somebody outside: the
+    same doubt as when it writes (`told_from_outside`)."""
+    if asker.kind != "unidentified":
+        return False
+    return asker.outside or run is None or await told_from_outside(db, run)
 
 
 async def hand_up(db: AsyncSession, finished: m.AgentRun) -> None:
