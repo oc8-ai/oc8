@@ -1373,6 +1373,31 @@ def test_an_ordinary_sender_can_still_be_answered(source: ModuleType, sender: st
     assert _reached(source, raw) == ["a@x.example"]
 
 
+@pytest.mark.parametrize(("filler", "whole"), [(3_000, True), (5_000, False)])
+def test_a_header_block_that_was_cut_has_no_reply_id(
+    source: ModuleType, monkeypatch: pytest.MonkeyPatch, filler: int, whole: bool
+) -> None:
+    """Of a large mail only the start of the headers is read, but the answer
+    reads them all: a Reply-To behind the cut would name somebody else."""
+    mailbox = source.mailbox
+    monkeypatch.setattr(mailbox, "MAX_EVENT_FETCH_BYTES", 4_000)
+    fold = "".join(f"\r\n {'x' * 70}" for _ in range(filler // 73))
+    headers = f"From: a@x.example\r\nTo: bot@y.example\r\nX-Filler:{fold}\r\n"
+    if not whole:
+        headers += "Reply-To: b@x.example\r\n"
+    block = f"{headers}\r\n".encode()
+    monkeypatch.setattr(mailbox, "_imap_size", lambda conn, uid: 50_000)
+    monkeypatch.setattr(mailbox, "_imap_structure", lambda conn, uid: None)
+    monkeypatch.setattr(
+        mailbox, "_imap_raw", lambda conn, uid, section="", partial=None: block[:partial]
+    )
+    fetched = mailbox._imap_event_mail(None, mailbox.ImapId("INBOX", 1, 7))
+    event = mailbox._safe_event(fetched, mailbox.Account.from_fields(_BOT))
+    assert event["payload"]["from"] == "a@x.example"
+    assert event["payload"]["reply_id"] == ("INBOX:1:7" if whole else "")
+    assert _reached(source, block + b"Hi") == ["a@x.example" if whole else "b@x.example"]
+
+
 def test_a_reply_id_never_promises_another_recipient(source: ModuleType) -> None:
     """Seeded headers put together from what mail parsers disagree about: where
     the reply really goes is asked of the code that addresses it."""

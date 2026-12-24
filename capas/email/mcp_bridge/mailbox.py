@@ -2944,10 +2944,13 @@ def _answers_its_sender(msg: EmailMessage, account: Account) -> bool:
 def _payload(
     fetched: Fetched, msg: EmailMessage, listed: list[dict[str, Any]], account: Account
 ) -> dict[str, Any]:
+    # Headers read up to the limit may have been cut: the answer reads the whole
+    # mail, and what is missing here may name somebody else.
+    cut = not fetched.complete and len(fetched.raw) >= MAX_EVENT_FETCH_BYTES
     return {
         "id": fetched.id,
         # What an answer without a release is compared with (`plugin.toml`).
-        "reply_id": fetched.id if _answers_its_sender(msg, account) else "",
+        "reply_id": fetched.id if not cut and _answers_its_sender(msg, account) else "",
         "folder": fetched.folder,
         "message_id": _header(msg, "Message-ID"),
         "from": _header(msg, "From"),
