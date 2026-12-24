@@ -614,17 +614,17 @@ async def test_a_rule_on_a_name_two_systems_have_shows_as_approval(
             )
         )
 
-    async def shown() -> str:
+    async def shown() -> tuple[str, str]:
         async with _http() as c:
             got = await c.get(f"/api/v1/agents/{agent_id}/guardrails", headers=_h(tenant))
         [email] = got.json()["actions"]
         [send] = [a for a in email["actions"] if a["tool"] == "mail_send"]
-        return str(send["state"])
+        return send["state"], send["stateSource"]
 
-    assert await shown() == "auto"
+    assert await shown() == ("auto", "row")
     async with app_session(tenant) as db:
         db.add(m.McpConnection(tenant_id=tenant, name="email", server_url="", transport="stdio"))
-    assert await shown() == "approval"
+    assert await shown() == ("approval", "shared_name")
 
 
 async def test_check_is_stateless(app_session: AppSessionFactory, _capas: None) -> None:

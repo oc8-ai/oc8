@@ -3661,7 +3661,8 @@ class FieldOptionDTO(CamelModel):
 
 class ActionDTO(CamelModel):
     """One action of a connection and the state it has now. `state_source`:
-    `basic`, `row`, `rule`, `admin` or `strict`. An own action's row carries
+    `basic`, `row`, `rule`, `admin`, `strict`, or `shared_name` (a rule allows
+    it, but another system has the connection's name too). An own action's row carries
     its id (`own_action_id`) and label, with its tool's kind, tier and
     right."""
 

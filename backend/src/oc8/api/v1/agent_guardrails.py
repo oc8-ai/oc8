@@ -229,6 +229,7 @@ _STATE_SOURCE: dict[str, str] = {
     "strict": "strict",
     "broken": "strict",
     "risk_floor": "strict",
+    "shared_name": "shared_name",
 }
 
 

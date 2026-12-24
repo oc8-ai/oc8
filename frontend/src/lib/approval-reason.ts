@@ -149,6 +149,12 @@ function formatReason(reasonContext: Approval["reasonContext"], t: Translate): s
           "Löschende oder unumkehrbare Aktionen brauchen immer eine Freigabe.",
         );
       }
+      if (source === "shared_name") {
+        return t(
+          "Another system has the same name as the one the agent's guardrails allow this for, so it needs approval. Once one of them has another name, the rule applies again.",
+          "Ein anderes System heißt genauso wie das, für das die Guardrails des Agenten dies erlauben – deshalb ist eine Freigabe nötig. Sobald eines der beiden anders heißt, gilt die Regel wieder.",
+        );
+      }
       return t(
         "The agent's guardrails require approval for this action.",
         "Die Guardrails des Agenten verlangen für diese Aktion eine Freigabe.",

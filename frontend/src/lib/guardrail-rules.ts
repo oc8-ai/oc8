@@ -191,7 +191,8 @@ export interface ActionEntry {
   tier: RiskTier;
   right: string;
   fields: FieldOption[];
-  /** From the API: the state the action has now, and why. */
+  /** From the API: the state the action has now, and why. `shared_name`: a
+   *  rule allows it, but another system has the connection's name too. */
   state?: State;
   stateSource?: string;
   ruleCount?: number;

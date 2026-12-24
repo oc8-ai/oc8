@@ -259,6 +259,8 @@ function ActionRow({
   const locked = Boolean(action.locked);
   const state: State = locked ? "never" : row.state;
   const followsBasic = !locked && row.source === "basic";
+  // A rule allows it, and the run asks all the same: the page has to say so.
+  const nameShared = !locked && state !== "never" && action.stateSource === "shared_name";
   const isRead = action.kind === "read";
   const offered: readonly State[] = isRead ? ["never"] : STATES;
 
@@ -293,6 +295,14 @@ function ActionRow({
             {t("from the starting point", "aus Grundeinstellung")}
           </div>
         )}
+        {nameShared && (
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            {t(
+              "Asks for approval: another system is called “{name}” too. The rule applies once one of them has another name.",
+              "Fragt nach Freigabe: Ein anderes System heißt ebenfalls „{name}“. Die Regel gilt, sobald eines der beiden anders heißt.",
+            ).replace("{name}", connection)}
+          </div>
+        )}
         {locked && (
           <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-muted-foreground">
             <Lock className="h-3 w-3" aria-hidden />
@@ -301,7 +311,9 @@ function ActionRow({
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {(readonly || locked || isRead) && <StatePill state={state} muted={followsBasic} />}
+        {(readonly || locked || isRead) && (
+          <StatePill state={nameShared ? "approval" : state} muted={followsBasic} />
+        )}
         {!readonly && !locked && (
           <ToggleGroup
             type="single"

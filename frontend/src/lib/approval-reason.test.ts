@@ -40,6 +40,15 @@ describe("formatReasonContext", () => {
     expect(told(3, de)).toMatch(/Dabei werden auch 3 verknüpfte Datensätze gelöscht\.$/);
   });
 
+  it("says that a rule was held because another system has the name too", () => {
+    const context = { ...rule, guardrail: { source: "shared_name", rule_id: "r1" } };
+    expect(formatReasonContext(context, en)).toBe(
+      "Another system has the same name as the one the agent's guardrails allow this for, " +
+        "so it needs approval. Once one of them has another name, the rule applies again.",
+    );
+    expect(formatReasonContext(context, de)).toContain("Ein anderes System heißt genauso");
+  });
+
   it("leaves every other call's reason as it was, and an unknown one to the detail", () => {
     expect(formatReasonContext(rule, en)).toBe(
       "The agent's guardrails require approval for this action.",

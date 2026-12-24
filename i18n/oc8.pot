@@ -1094,6 +1094,9 @@ msgstr ""
 msgid "Another stage already has this id."
 msgstr ""
 
+msgid "Another system has the same name as the one the agent's guardrails allow this for, so it needs approval. Once one of them has another name, the rule applies again."
+msgstr ""
+
 msgid "Another tool already has this name."
 msgstr ""
 
@@ -1347,6 +1350,9 @@ msgid "Asking for a decision"
 msgstr ""
 
 msgid "Asks before every change."
+msgstr ""
+
+msgid "Asks for approval: another system is called “{name}” too. The rule applies once one of them has another name."
 msgstr ""
 
 msgid "Assign"
