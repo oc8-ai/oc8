@@ -97,7 +97,15 @@ async def resolve_mcp_env(
     The self `oauth:` token is NOT treated this way: it is the identity
     everything non-delegated authenticates as, so a bridge launched without it
     has no working tools to degrade to and should fail loudly here instead.
+
+    A login only the capa's own server understands is refused here, before
+    any secret is read, when `cfg` starts another one (`ConnectionRequired`,
+    connections/own_launch.py): every launch comes through this function.
     """
+    # Deferred: connections imports this module.
+    from oc8.connections.own_launch import require_own_launch
+
+    require_own_launch(cfg)
     env = {str(name): str(value) for name, value in dict(cfg.get("env", {})).items()}
     #: A plain ref decrypted once in this resolution: Odoo's bridge reads one
     #: password under two names. Never kept past this call, so a rotated

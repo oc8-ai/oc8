@@ -3,6 +3,7 @@
 // the two cannot drift: what a field shows is what is sent, a `url` field
 // never shows an address that could pass for a value, and a required field
 // is marked and blocks saving while empty.
+import type { LoginFieldChoices } from "@/lib/connections";
 import { resolveTranslation } from "@/lib/i18n";
 
 /** A `url` field's placeholder: an address that cannot be mistaken for a
@@ -17,7 +18,7 @@ export interface ShownWhen {
   any_of: string[];
 }
 
-export interface LoginField {
+export interface LoginField extends LoginFieldChoices {
   key: string;
   label: string;
   kind: string;
@@ -60,15 +61,57 @@ export function loginFieldPlaceholder(field: LoginField, lang: string): string |
 }
 
 /** The field's label in the viewer's language. */
-export function loginFieldLabel(field: LoginField, lang: string): string {
+export function loginFieldLabel(
+  field: Pick<LoginField, "label" | "label_translations">,
+  lang: string,
+): string {
   return resolveTranslation(field.label, field.label_translations, lang);
 }
 
-/** The defaults a new login starts with, put into the form's state. */
+/** Whether a field's control is a group of controls: a form names it by its
+ *  own label and must not wrap it in a `<label>`, which would name and focus
+ *  only the first control inside. */
+export function isFieldGroup(field: { kind: string }): boolean {
+  return field.kind === "access_list";
+}
+
+/** What a NEW login starts with, put into the form's state: the preselection,
+ *  else the default. An edit shows what is stored instead; there a missing
+ *  value means the default, never the preselection. */
 export function initialLoginValues(fields: readonly LoginField[]): Record<string, string> {
   return Object.fromEntries(
-    fields.filter((f) => f.default).map((f) => [f.key, String(f.default)] as const),
+    fields.flatMap((f) => {
+      const start = f.preselect || f.default;
+      return start ? [[f.key, String(start)] as const] : [];
+    }),
   );
+}
+
+/** The values an edit sends: all but the access lists nobody changed. The
+ *  server judges every list it is sent, so one it no longer accepts would
+ *  block a rename or a new password; left out, it stays as it is stored. */
+export function editedLoginValues(
+  fields: readonly LoginField[],
+  values: Readonly<Record<string, string>>,
+  stored: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const untouched = new Set(
+    fields
+      .filter((f) => f.kind === "access_list" && (values[f.key] ?? "") === (stored[f.key] ?? ""))
+      .map((f) => f.key),
+  );
+  return Object.fromEntries(Object.entries(values).filter(([key]) => !untouched.has(key)));
+}
+
+/** A field key as its label, for messages; an unknown key stays as it is. */
+export function loginFieldLabelOf(
+  fields: readonly LoginField[],
+  lang: string,
+): (key: string) => string {
+  return (key) => {
+    const field = fields.find((f) => f.key === key);
+    return field ? loginFieldLabel(field, lang) : key;
+  };
 }
 
 /** The required fields left empty. `keepSecrets`: editing a stored login,

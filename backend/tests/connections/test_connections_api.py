@@ -185,6 +185,8 @@ async def test_integrations_lists_connectable_installed_capas(
         "database",
         "username",
         "password",
+        "access",
+        "models",
     }
     assert all(row["available"] for row in r.json())
 

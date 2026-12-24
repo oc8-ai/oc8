@@ -15,6 +15,7 @@ import {
   fill,
   incompleteText,
   noSchemeText,
+  refusedChoiceText,
   usedByAgentsText,
 } from "@/components/connections/texts";
 import {
@@ -22,7 +23,9 @@ import {
   emptyRequiredFields,
   urlFieldsWithoutScheme,
   initialLoginValues,
+  isFieldGroup,
   loginFieldLabel,
+  loginFieldLabelOf,
   loginFieldPlaceholder,
   shownFields,
 } from "@/components/connections/login-fields";
@@ -43,6 +46,7 @@ export function CredentialPicker({
   value,
   onChange,
   missing,
+  label,
   createOnly = false,
   onCancelCreate,
 }: {
@@ -50,6 +54,9 @@ export function CredentialPicker({
   value: string;
   onChange: (credentialId: string) => void;
   missing?: readonly string[];
+  /** Names the list of logins. For a form that shows its label itself: the
+   *  picker holds a whole form, so it must not sit inside a `<label>`. */
+  label?: string;
   /** Open straight in the create form (the caller has its own list of
    *  logins); Cancel then calls `onCancelCreate`. */
   createOnly?: boolean;
@@ -80,10 +87,7 @@ export function CredentialPicker({
   // Fields the server refused as empty on the last save.
   const [refused, setRefused] = useState<string[]>([]);
 
-  const labelOf = (key: string) => {
-    const field = fields.find((f) => f.key === key);
-    return field ? loginFieldLabel(field, lang) : key;
-  };
+  const labelOf = loginFieldLabelOf(fields, lang);
   const isEmpty = (field: CredentialTypeFieldDTO) => !(fieldValues[field.key] ?? "").trim();
   const emptyRequired = emptyRequiredFields(fields, fieldValues);
   const noScheme = urlFieldsWithoutScheme(fields, fieldValues);
@@ -114,7 +118,8 @@ export function CredentialPicker({
         return;
       }
       toast.error(t("Could not create credential", "Anmeldedaten konnten nicht erstellt werden"), {
-        description: err instanceof Error ? err.message : String(err),
+        description:
+          refusedChoiceText(err, t, labelOf) ?? (err instanceof Error ? err.message : String(err)),
       });
     }
   };
@@ -146,8 +151,9 @@ export function CredentialPicker({
             (isEmpty(field) && field.required) ||
             refused.includes(field.key) ||
             noScheme.includes(field);
+          const Box = isFieldGroup(field) ? "div" : "label";
           return (
-            <label key={field.key} className="block text-xs text-muted-foreground">
+            <Box key={field.key} className="block text-xs text-muted-foreground">
               <span className="mb-1 flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
                 {field.kind === "password" && <KeyRound className="h-3 w-3 text-primary" />}
                 {label}
@@ -170,7 +176,7 @@ export function CredentialPicker({
               {help && (
                 <span className="mt-1 block text-[11px] text-muted-foreground/80">{help}</span>
               )}
-            </label>
+            </Box>
           );
         })}
         {noScheme.map((field) => (
@@ -239,6 +245,7 @@ export function CredentialPicker({
         <select
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          aria-label={label}
           aria-invalid={chosenMissing.length > 0 || undefined}
           // `min-w-0` overrides the flex item default of `min-width: auto`,
           // which otherwise refuses to shrink a <select> below its widest

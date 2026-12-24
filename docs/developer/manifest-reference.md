@@ -346,6 +346,82 @@ shown_when = { field = "mode", any_of = ["token"] }
 - A value stored for a hidden field is kept, so switching back restores it.
 - The forms render only the shown fields; hidden ones are not sent as empty.
 
+### A list of entries with a level each: `access_list`
+
+A credential type (not a setup form) can let a person choose what a login may
+use, and how far:
+
+```toml
+[[fields]]
+key = "access"
+label = "Access"
+kind = "select"
+options = ["direct", "gateway"]
+option_labels = { direct = "Directly", gateway = "Through the gateway" }
+default = "gateway"
+preselect = "direct"
+names_account = false
+
+[[fields]]
+key = "areas"
+label = "Allowed areas"
+kind = "access_list"
+required = false
+names_account = false
+shown_when = { field = "access", any_of = ["direct"] }
+levels = [{ key = "read", label = "Read" }, { key = "write", label = "Read and change" }]
+entries = [{ key = "contacts", label = "Contacts", help = "People and companies" }]
+preselect = '{"contacts":"read"}'
+```
+
+- The value is a JSON object as text, `{"<entry>":"<level>"}`, stored with its
+  keys sorted; empty means no entry. Besides the declared entries a person may
+  add others by technical name (`a.b_c`), 200 in all, each name at most 128
+  characters. Anything else is refused
+  with 422 `credential_access_list`.
+- An `access_list` is never required and takes no `default`: an empty list
+  allows nothing.
+- `preselect` is what a form for a **new** login starts with. `default` stays
+  the meaning of a missing value: a select with both is complete without a
+  stored value, so a login saved before the field existed keeps working.
+- `names_account = false` says the field does not decide which account the
+  login reaches. Changing it neither asks for the stored password again nor
+  restarts the triggers that listen on the login. Refused for a `password` or
+  `url` field and for a field whose key is `host` or ends in `_host`. Nothing
+  else is recognised as an address: never set it on any other field that
+  decides where the login goes.
+- A select with `names_account = false` may only control (`shown_when`) fields
+  that set it too. Otherwise the choice alone could bring up another stored
+  address and send the stored password there.
+- A select's value must be one of its `options`; a new or changed value that is
+  not is refused with 422 `credential_select_option`.
+- `label` and `help` of levels and entries, and every `option_labels` text, are
+  looked up in the capa's `i18n/<locale>.po`.
+
+### A login only the capa's newest server understands: `credential_launch_values`
+
+`credential_env_fields` of a `tool_pack.toml` connection is read from the capa
+on disk, so a new login field reaches every connection at once. The server a
+connection starts changes only when the capa is updated, and never where the
+launch was set by hand. If an older server would ignore the new value, say so:
+
+```toml
+[connections.credential_env_fields]
+EXAMPLE_ACCESS = "access"
+
+[connections.credential_launch_values]
+access = ["direct"]
+```
+
+- A connection whose `command` or `args` differ from the declared `config` is
+  refused with a login that has one of these values: in runs, tool listings,
+  lookups and the connection test. The message asks for the update of the capa.
+  Logins with other values keep working there.
+- The comparison is exact. The same command by its full path counts as another
+  launch.
+- Each field must be mapped in `credential_env_fields`, and the connection must
+  be `stdio` with `command` and `args` in `config`.
+
 ## Next
 
 - [Guardrails & Permissions](guardrails-and-permissions.md) for `guardrails/*.toml`.

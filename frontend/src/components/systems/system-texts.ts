@@ -69,8 +69,8 @@ export function refusalText(reason: ScopeRefusal | string | null | undefined, t:
 }
 
 /** Every refusal of `POST /systems/connect` and of a hire's `connect` list,
- *  in plain words. */
-export function connectErrorText(err: unknown, t: T): string {
+ *  in plain words. `label` turns a login field's key into its label. */
+export function connectErrorText(err: unknown, t: T, label?: (key: string) => string): string {
   const failed = connectTestFailure(err);
   if (failed) return checkErrorText(failed, t);
   if (err instanceof ApiError) {
@@ -113,5 +113,5 @@ export function connectErrorText(err: unknown, t: T): string {
       );
     }
   }
-  return saveErrorText(err, t);
+  return saveErrorText(err, t, "save", label);
 }

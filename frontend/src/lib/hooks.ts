@@ -2,7 +2,12 @@
 // existing TypeScript interfaces so screens swap mock imports for these hooks.
 
 import { errorCode } from "@/lib/hire-error";
-import type { ConnectionRequiredInfo, ToolDeniedInfo, ToolNoticeInfo } from "@/lib/connections";
+import type {
+  ConnectionRequiredInfo,
+  LoginFieldChoices,
+  ToolDeniedInfo,
+  ToolNoticeInfo,
+} from "@/lib/connections";
 import type { BuilderOwnActionDTO, BuilderRuleDTO } from "@/lib/agent-builder-api";
 import {
   keepPreviousData,
@@ -3877,6 +3882,8 @@ export interface PluginSetupField {
   // Only present (and only meaningful) when kind === "select": the fixed
   // choices, in order. Same snake_case-passthrough reasoning as above.
   options?: string[];
+  // The text shown for an option instead of its raw value.
+  option_labels?: Record<string, string>;
   // Shown only while the select field `field` holds one of `any_of`.
   shown_when?: { field: string; any_of: string[] } | null;
 }
@@ -3915,7 +3922,15 @@ export interface PluginSetupSpec {
     title?: Record<string, string>;
     description?: Record<string, string>;
     submit_label?: Record<string, string>;
-    fields?: Record<string, { label?: Record<string, string>; help?: Record<string, string> }>;
+    fields?: Record<
+      string,
+      {
+        label?: Record<string, string>;
+        help?: Record<string, string>;
+        /** Per option: locale -> text. */
+        option_labels?: Record<string, Record<string, string>>;
+      }
+    >;
   };
 }
 
@@ -4249,16 +4264,14 @@ export function useUnassignSkill() {
 
 // ---- Credentials framework --------------------------------------------------
 
-export interface CredentialTypeFieldDTO {
+export interface CredentialTypeFieldDTO extends LoginFieldChoices {
   key: string;
   label: string;
-  kind: "text" | "url" | "password" | "department" | "credential" | "select";
+  kind: "text" | "url" | "password" | "department" | "credential" | "select" | "access_list";
   required: boolean;
   default: string;
   placeholder: string;
   help: string;
-  /** The fixed choices of a `select` field, in order. */
-  options?: string[];
   /** Shown only while the select field `field` holds one of `any_of`. */
   shown_when?: { field: string; any_of: string[] } | null;
   // Each field is passed through from the owning capa's manifest as a raw

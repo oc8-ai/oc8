@@ -2,7 +2,7 @@
 
 The core resolves the login before launch and passes it in the environment.
 It sets ODOO_API_KEY and ODOO_PASSWORD to the same secret, because it does not
-know which of the two the operator entered; `module_backend` finds out.
+know which of the two the operator entered; the backends find out.
 """
 
 from __future__ import annotations
@@ -10,17 +10,23 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 
 from mcp_bridge.errors import OdooNotConfigured
+from mcp_bridge.outbound import ALLOWED_ENV
 
 URL_ENV = "ODOO_URL"
 DATABASE_ENV = "ODOO_DB"
 LOGIN_ENV = "ODOO_USER"
 PASSWORD_ENV = "ODOO_PASSWORD"
 API_KEY_ENV = "ODOO_API_KEY"
+ACCESS_ENV = "ODOO_ACCESS"
+MODELS_ENV = "ODOO_MODELS"
+
+Access = Literal["module", "direct"]
 
 #: The database name also travels in a request header.
 _DATABASE = re.compile(r"[\x21-\x7e]+")
@@ -35,6 +41,12 @@ class BridgeConfig:
     login: str
     password: str
     api_key: str
+    #: Through the "MCP Server" module, or directly.
+    access: Access = "module"
+    #: What may be done with which models on the direct way, as it was stored.
+    models: str = ""
+    #: The operator's list for `outbound.Guard`. The module way does not use it.
+    allowed_private: str = ""
 
 
 def from_env(env: Mapping[str, str]) -> BridgeConfig:
@@ -56,7 +68,20 @@ def from_env(env: Mapping[str, str]) -> BridgeConfig:
         login=env.get(LOGIN_ENV, "").strip(),
         password=password,
         api_key=api_key,
+        access=_access(env.get(ACCESS_ENV, "")),
+        models=env.get(MODELS_ENV, ""),
+        allowed_private=env.get(ALLOWED_ENV, ""),
     )
+
+
+def _access(raw: str) -> Access:
+    """A login from before the switch has no value and stays on the module."""
+    match raw.strip():
+        case "" | "module":
+            return "module"
+        case "direct":
+            return "direct"
+    raise _not_configured("The setting for how oc8 reaches this Odoo is not valid.")
 
 
 def _address(raw: str) -> str:

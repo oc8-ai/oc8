@@ -5,7 +5,9 @@ them one write can create, change and delete records of other models. The
 module checks only the model the call is made on, so every linked model is
 checked here, however deep the commands are nested. Rows of files, messages
 and the like are changed only with the right to change the record they belong
-to, and none is given to a record that may not be changed (see `owners`).
+to, and none is given to a record that may not be changed (see `owners`). On
+the direct way that holds for a meeting as well when a call sets the record it
+is for, and a reference may lead only to an open model.
 
 Which commands delete is Odoo's rule. 2 always does. 3 takes a record out of
 the list, 5 empties the list and 6 replaces it; in a many2many that removes
@@ -30,11 +32,17 @@ of any record that is changed. Every check that takes such a record as new
 gets that from `_behind`, and the link is then sent as false, since Odoo looks
 for a default only where a value is missing.
 
-Not checked: a delegated or related field writes to another record. `email`
-of `res.users` is stored at the contact, most fields of `product.product` at
-its template. Such a write is allowed when the model the call is made on is,
-as it always was; the module is in charge there. A backend with an allow-list
-of its own, as planned for the direct way, MUST check these models as well.
+A delegated or related field writes to another record. `email` of `res.users`
+is stored at the contact, most fields of `product.product` at its template.
+With the module such a write is allowed when the model the call is made on is,
+as it always was; the module is in charge there. On the direct way nothing else
+limits the models, so the one that stores the value is checked as well (see
+`stored`), and so is the one of a business record that a create makes along.
+Technical ones that come with a record, such as `resource.resource`,
+`mail.alias` and `utm.source`, are not asked about.
+
+Not checked on either way: fields with their own save logic. `email_from` of a
+lead updates the contact, and nothing Odoo tells about the field says so.
 """
 
 from __future__ import annotations
@@ -43,6 +51,7 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import Any, NamedTuple
 
 from mcp_bridge.arguments import is_record_id
+from mcp_bridge.backend import Backend, Operation
 from mcp_bridge.errors import OdooAccessDenied, OdooLoginRefused, OdooRefused
 from mcp_bridge.fields import (
     BOOKKEEPING,
@@ -57,7 +66,6 @@ from mcp_bridge.fields import (
     unexpected_answer,
     writable_time,
 )
-from mcp_bridge.module_backend import Backend, Operation
 from mcp_bridge.owned import ATTACHMENT, holds_only_own_rows
 from mcp_bridge.owners import (
     check_changes,
@@ -66,8 +74,10 @@ from mcp_bridge.owners import (
     check_rows,
     given_owner,
     owned_by,
+    pointed_by,
 )
 from mcp_bridge.properties import ids_only, linked_model
+from mcp_bridge.stored import check_inverse, check_stored, names_a_model
 
 MAX_VALUE_DEPTH = 20
 #: Stands for the id of a record that is only being created.
@@ -79,6 +89,12 @@ CREATE, UPDATE, DELETE, UNLINK, LINK, CLEAR, SET = range(7)
 #: a create without one makes that record too. `fields_get` shows the fields as
 #: related ones, just like others, so only links that are known count.
 _DELEGATING = frozenset({("product.product", "product_tmpl_id"), ("res.users", "partner_id")})
+#: The links whose parent a create needs the right to create, on the direct way:
+#: these and the ones to a journal entry, a business record as well.
+_CREATED_ALONG = _DELEGATING | {
+    ("account.bank.statement.line", "move_id"),
+    ("account.payment", "move_id"),
+}
 
 #: Kept by Odoo itself; it drops them from a write without a word.
 _ODOOS_OWN = BOOKKEEPING | {"id", "parent_path"}
@@ -233,19 +249,30 @@ class _Check:
         require_fields(model, defs, change.values)
         for name in change.values:
             await self._check_can_be_set(model, name, defs)
-        if owned := await owned_by(self._backend, model):
+        owned = await owned_by(self._backend, model)
+        if owned:
             self.rows.setdefault(model, []).extend(change.ids)
+        given: dict[str, Any] = {}
+        points = None if owned else await pointed_by(self._backend, model)
+        if named := owned or points:
             given = await given_owner(
                 self._backend,
                 model,
-                owned,
+                named,
                 change.values,
                 change.where,
                 change.inverse,
                 change.parent,
             )
+            if points and not change.ids and given.get("res_id"):
+                if not any(given.get(name) for name, _ in points.owners):
+                    raise OdooRefused(
+                        f"Invalid value for {change.where}: res_id alone does not tell which "
+                        "model the record is of. Pass the model as well"
+                    )
             if given:
                 self.given.setdefault(model, []).append((change.ids, given))
+        await self._check_other_models(model, change, defs, given)
         taken_as_new: set[str] = set()
         change = change._replace(taken_as_new=taken_as_new)
         sent = {
@@ -256,6 +283,36 @@ class _Check:
         # For the inherited fields Odoo then also skips the `ir.default` entries
         # saved on the child model.
         return sent | dict.fromkeys(sorted(taken_as_new - sent.keys()), False)
+
+    async def _check_other_models(
+        self, model: str, change: Change, defs: Definitions, given: Collection[str]
+    ) -> None:
+        """Raise unless the values may be stored where they end up. `given` are
+        the fields that say whose the row is; that owner has been checked."""
+        if not self._backend.guards_related:
+            return
+        for name, value in change.values.items():
+            if name not in given or not names_a_model(name, defs):
+                place = f"{change.where}.{name}"
+                await check_stored(self._backend, model, name, defs, value, place)
+        for child, link in _CREATED_ALONG:
+            if child != model or change.ids or change.inverse == link or change.values.get(link):
+                continue
+            # Newer versions make a payment without an entry. A link that
+            # delegates is always required, and there it is not.
+            if child == "account.payment" and defs.get(link, {}).get("required") is False:
+                continue
+            # A default can still name a record that exists, so the delegated
+            # fields need the right to change one besides.
+            place = f"{change.where} without {link}"
+            parent = defs.get(link, {}).get("relation")
+            if not isinstance(parent, str):
+                raise OdooAccessDenied(
+                    f"Access denied: {place} would create another record, and it cannot be told "
+                    "of which model. Which models are open, is set under the areas of the Odoo "
+                    "login in oc8."
+                )
+            await _check_allowed(self._backend, parent, _ALWAYS[CREATE], place)
 
     async def _value(
         self, model: str, name: str, value: Any, change: Change, defs: Definitions, depth: int
@@ -278,6 +335,18 @@ class _Check:
                         f"{_short(value)}"
                     )
                 self.files.append(int(record_id))
+            elif value and self._backend.guards_related:
+                if not record_id.isascii() or not record_id.isdigit():
+                    raise OdooRefused(
+                        f"Invalid value for {place}: write it as '<model>,<record id>', got "
+                        f"{_short(value)}"
+                    )
+                await check_owner(self._backend, linked, f"{place} would link to")
+        elif kind == "reference" and value and self._backend.guards_related:
+            # Where it leads could not be checked.
+            raise OdooRefused(
+                f"Invalid value for {place}: write it as '<model>,<record id>', got {_short(value)}"
+            )
         elif kind == "properties":
             if not isinstance(value, Mapping):
                 # In its other form, a list, Odoo also takes changes to the
@@ -314,12 +383,29 @@ class _Check:
                     owners = None  # the list of another record, or by an unknown link
                 inner = Change({}, place, (), inverse, owners, "" if is_related else model)
             has_no_list = nothing_yet and is_related
-            return await self._records(relation, value, inner, is_one2many, has_no_list, depth)
+            sent = await self._records(relation, value, inner, is_one2many, has_no_list, depth)
+            if self._backend.guards_related and is_one2many:
+                codes = {command.code for command in _commands(value, relation, place)}
+                if codes - {UPDATE, DELETE}:
+                    await check_inverse(self._backend, model, name, defs, place)
+            return sent
         return value
 
     async def _changed(self, model: str, ids: Iterable[int]) -> None:
         if await owned_by(self._backend, model):
             self.rows.setdefault(model, []).extend(ids)
+
+    async def _check_points_nowhere_else(
+        self, relation: str, inverse: str | None, place: str
+    ) -> None:
+        """A list by the id of the record a meeting is for has those of other
+        models with the same id as well."""
+        points = await pointed_by(self._backend, relation)
+        if points and inverse in (None, *(id_name for _, id_name in points.owners)):
+            raise OdooRefused(
+                f"Invalid value for {place}: this list can hold {relation} records that are for "
+                "other models. Change the record they are for on each of them instead"
+            )
 
     async def _check_may_be_emptied(
         self, model: str, relation: str, definition: Mapping[str, Any], place: str
@@ -408,6 +494,8 @@ class _Check:
                     need = _IN_ONE2MANY[LINK] if command.ids else None
             if need is not None:
                 await _check_allowed(self._backend, relation, need, place)
+            if is_one2many and command.code in (UNLINK, CLEAR, SET):
+                await self._check_points_nowhere_else(relation, created.inverse, place)
             if command.ids and (command.code == DELETE or is_one2many):
                 await self._changed(relation, command.ids)
             if command.code in (LINK, SET):

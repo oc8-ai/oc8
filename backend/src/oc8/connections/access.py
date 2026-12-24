@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 
 #: Reasons a listing reports as a notice (`ConnectionRequired.is_notice`).
-NOTICE_REASONS: frozenset[str] = frozenset({"incomplete", "ambiguous"})
+NOTICE_REASONS: frozenset[str] = frozenset({"incomplete", "ambiguous", "update_required"})
 
 
 class ConnectionRequired(Exception):
@@ -111,6 +111,14 @@ class ConnectionRequired(Exception):
                 f"{', '.join(self.missing)} missing. "
                 "Ask an admin to complete it under Settings → Connections."
             )
+        if self.reason == "update_required":
+            return (
+                f"connection_required: The {self.integration.label} connection still starts "
+                "another tool server than its capa ships, and that one does not support the "
+                f"chosen login. Ask an admin to update {self.integration.label} under Capas, "
+                "then try again. If the start command was set by hand, it must be changed to "
+                "the capa's own."
+            )
         if self.reason == "read_only":
             return (
                 f"connection_required: the {self.integration.label} login this conversation "
@@ -135,8 +143,9 @@ class ConnectionRequired(Exception):
     @property
     def is_notice(self) -> bool:
         """An admin's configuration error (an incomplete login, several
-        logins and none chosen): stable for the run, so a listing reports
-        it as a quiet notice instead of a connect prompt."""
+        logins and none chosen, a capa that needs its update): stable for
+        the run, so a listing reports it as a quiet notice instead of a
+        connect prompt."""
         return self.reason in NOTICE_REASONS
 
     def as_notice(self, tool: str) -> dict[str, Any]:

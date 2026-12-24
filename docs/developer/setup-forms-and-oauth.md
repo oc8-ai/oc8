@@ -79,6 +79,14 @@ covered by the same rules: only `first_party`/`verified` capas get
 theirs called, and a dotted path pointing at a nonexistent module fails
 loudly at discovery time, not silently at first submission.
 
+The check of a **credential type** never reaches your function when oc8 does
+not connect to the address in a `url` or `host` field (it is internal, or its
+name does not exist). If your capa has something useful to say then, give the
+function a keyword `address_refused: bool = False`. oc8 calls it with `True`
+in that case only: raise `CredentialCheckFailed` with your text and make no
+connection. You are not told why the address was refused; use one wording for
+both cases, so that nobody can find out which internal names exist.
+
 ## Credentials, again
 
 As with a connector's config (see

@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.capas.manifest import CredentialTypeSpec
 from oc8.credentials.errors import CredentialCheckFailed
 from oc8.net.outbound import guard_outbound_url
 from tests.conftest import AppSessionFactory
@@ -132,6 +133,79 @@ async def test_a_hostname_that_resolves_to_a_private_address_is_refused(
     assert spy.seen == []
 
 
+async def test_the_direct_way_says_how_an_internal_address_is_allowed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the same words for a name that leads inside and one that does not
+    exist: the check must not tell which internal names there are."""
+
+    def resolve(host: str) -> list[str]:
+        if host == "inside.acme.test":
+            return ["10.1.2.3"]
+        raise OSError("nodename nor servname provided")
+
+    async def boom(*args: object, **kwargs: object) -> httpx.Response:
+        raise AssertionError("no request may be made")
+
+    monkeypatch.setattr("oc8.net.outbound.resolve_ips", resolve)
+    monkeypatch.setattr("oc8.net.outbound.PinnedTransport.handle_async_request", boom)
+    tenant = uuid.uuid4()
+    anna = headers(tenant, "anna@acme.test")
+    direct = {**ODOO, "access": "direct", "models": '{"area_crm":"read"}'}
+    urls = ["https://inside.acme.test", "https://missing.acme.test", "http://169.254.169.254"]
+    async with api() as c:
+        await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
+        answers = [(await _check(c, anna, {**direct, "url": url})).json() for url in urls]
+        through = [(await _check(c, anna, {**ODOO, "url": url})).json() for url in urls]
+    assert answers[0] == answers[1] == answers[2]
+    assert answers[0]["ok"] is False and answers[0]["reason"] == "address_refused"
+    assert "OC8_OUTBOUND_ALLOWED_PRIVATE" in answers[0]["detail"]
+    assert "internal" in answers[0]["detail"] and "acme" not in answers[0]["detail"]
+    # The way through the add-on is told as before.
+    unreachable = {"ok": False, "reason": "unreachable", "detail": None, "label": None}
+    assert through == [unreachable] * 3
+
+
+async def test_a_validator_asked_about_a_refused_address_cannot_pass_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.credentials import service
+
+    asked: list[bool] = []
+
+    async def validate(values: dict[str, str], *, address_refused: bool = False) -> str:
+        asked.append(address_refused)
+        return "signed in"
+
+    async def load(*args: Any, **kwargs: Any) -> Any:
+        return validate
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("no such module")
+
+    cred_type = CredentialTypeSpec.model_validate(
+        {
+            "name": "example_login",
+            "display_name": "Example",
+            "fields": [{"key": "url", "label": "Address", "kind": "url"}],
+            "validate_entry_point": "example:validate",
+        }
+    )
+    monkeypatch.setattr("oc8.net.outbound.resolve_ips", lambda host: ["10.1.2.3"])
+    for loader in (load, broken):
+        monkeypatch.setattr("oc8.credentials.service._load_validator", loader)
+        with pytest.raises(CredentialCheckFailed) as failed:
+            await service._run_validate(
+                None,  # type: ignore[arg-type]
+                tenant_id=uuid.uuid4(),
+                credential_type="example_login",
+                cred_type=cred_type,
+                values={"url": "https://inside.acme.test"},
+            )
+        assert (failed.value.reason, failed.value.detail) == ("unreachable", None)
+    assert asked == [True]
+
+
 async def test_saving_a_blocked_url_never_runs_the_validator_and_is_marked_failed(
     app_session: AppSessionFactory, spy: Spy
 ) -> None:
@@ -159,7 +233,8 @@ async def test_a_public_host_passes_the_guard_and_the_validator_runs(
         await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
         r = await _check(c, headers(tenant, "anna@acme.test"), ODOO)
     assert r.json()["ok"] is True
-    assert spy.seen == [ODOO]
+    # A login without the switch means its default.
+    assert spy.seen == [{**ODOO, "access": "module"}]
 
 
 async def test_upstream_text_never_reaches_the_response(

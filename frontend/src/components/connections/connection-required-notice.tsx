@@ -106,6 +106,13 @@ export function ConnectionRequiredNotice({
       );
       linkLabel = t("Set up now →", "Jetzt einrichten →");
       break;
+    case "update_required":
+      text = t(
+        `The chosen ${value.label} login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand, then try again.`,
+        `Der gewählte Zugang zu ${value.label} braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde, und versuch es dann noch einmal.`,
+      );
+      target = null;
+      break;
     default:
       text = t(
         `For this task the agent needs ${account.en}.`,

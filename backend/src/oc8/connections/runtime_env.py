@@ -57,6 +57,7 @@ from oc8.connections.integrations import (
     integration_for_connection,
 )
 from oc8.connections.login import asker_with_own_login, holds_copied_login, offer_problem
+from oc8.connections.own_launch import require_own_launch
 from oc8.connections.tool_connection import tool_connections
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required
@@ -410,14 +411,17 @@ async def run_mcp_env(
             db, run=run, agent=agent, conn=conn, tool=tool, right=right
         )
         await _require_complete(db, access, run.tenant_id, conn)
+        effective = await _effective(db, cfg, access, run.tenant_id)
+        # `resolve_mcp_env` refuses it too; here it is recorded on the run.
+        require_own_launch(effective)
     except ConnectionRequired as exc:
         if listing and exc.integration.kind == "credential":
             # A login integration's bridge cannot start without its login (it
             # would only report "Connection closed"): the tool is skipped. No
             # connect prompt -- an agent that merely has the tool enabled
             # must not ask for a connection on every run. An admin's
-            # configuration error (incomplete, ambiguous) is recorded as a
-            # quiet notice, so the tool does not vanish without a word.
+            # configuration error (`is_notice`) is recorded as a quiet notice,
+            # so the tool does not vanish without a word.
             if exc.is_notice:
                 await record_tool_notice(db, run, exc, tool=conn.name, ctx=ctx)
             raise
@@ -443,7 +447,6 @@ async def run_mcp_env(
             if ctx is not None:
                 ctx.update(patch)
         raise
-    effective = await _effective(db, cfg, access, run.tenant_id)
     try:
         # A personal OAuth connection is minted only here, after
         # resolve_tool_access chose it for this run -- never from a stored config.
@@ -541,9 +544,10 @@ async def listing_notice(
     db: AsyncSession, *, run: m.AgentRun, conn: m.McpConnection
 ) -> ConnectionRequired | None:
     """The configuration notice a listing of `conn` would record (an
-    incomplete or ambiguous login), recorded now -- without starting a
-    bridge or minting a token. None when the login resolves, or when what
-    is missing is nobody's configuration error (no login at all)."""
+    incomplete or ambiguous login, a capa that needs its update), recorded
+    now -- without starting a bridge or minting a token. None when the login
+    resolves, or when what is missing is nobody's configuration error (no
+    login at all)."""
     integration = integration_for_connection(conn)
     if integration is None or integration.kind != "credential":
         return None
@@ -554,6 +558,7 @@ async def listing_notice(
         await require_enabled(db, conn)
         access = await resolve_tool_access(db, run=run, agent=agent, conn=conn)
         await _require_complete(db, access, run.tenant_id, conn)
+        require_own_launch(await _effective(db, _cfg(conn), access, run.tenant_id))
     except ConnectionRequired as exc:
         if exc.is_notice:
             await record_tool_notice(db, run, exc, tool=conn.name)
