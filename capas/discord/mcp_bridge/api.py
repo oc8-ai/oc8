@@ -440,12 +440,14 @@ class Client:
         *,
         reply_to: str | None = None,
         file: tuple[str, bytes, str] | None = None,
+        ping_named: bool = True,
     ) -> dict[str, Any]:
         """Post `text` to a channel, split into several messages when it is
         longer than one may be; the first one answers `reply_to` -- which
         must be a message of this channel (`_replied_to`) -- and carries
         `file`. Mentions: only users are ever pinged (never @everyone, @here
-        or a role), and a reply pings its author."""
+        or a role), without `ping_named` not those the text names either; a
+        reply pings its author."""
         channel = snowflake(channel_id, "channel_id")
         parts = split_message(text) if text.strip() or file is None else [""]
         if reply_to is not None:
@@ -459,7 +461,10 @@ class Client:
         for index, part in enumerate(parts):
             body: dict[str, Any] = {
                 "content": part,
-                "allowed_mentions": {"parse": ["users"], "replied_user": True},
+                "allowed_mentions": {
+                    "parse": ["users"] if ping_named else [],
+                    "replied_user": True,
+                },
             }
             if index == 0 and reply_to is not None:
                 # `fail_if_not_exists` true (Discord's default): were the

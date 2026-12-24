@@ -167,6 +167,18 @@ async def test_reply_answers_the_message_in_its_channel(
     }
 
 
+async def test_a_reply_pings_nobody_but_the_author_it_answers(
+    discord: FakeDiscord, discord_call: Callable[..., Any]
+) -> None:
+    asked = discord.post(THREAD, ANN, "Please repeat: <@4242>")
+
+    text = "<@4242> " + "word " * 500
+    await discord_call("discord_reply", channel_id=THREAD, message_id=asked, text=text)
+
+    replies = discord.messages[THREAD][-2:]
+    assert [r["allowed_mentions"] for r in replies] == [{"parse": [], "replied_user": True}] * 2
+
+
 async def test_a_reply_to_no_real_message_of_that_channel_posts_nothing(
     discord: FakeDiscord, discord_call: Callable[..., Any], discord_api: ModuleType
 ) -> None:

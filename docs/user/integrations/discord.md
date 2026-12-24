@@ -133,7 +133,8 @@ oc8 copied them into its rules.
 oc8 also refuses a second reply to the same message within one task, and a
 long answer is split into several messages (Discord allows 2000 characters
 each) instead of failing. The bot only ever pings users — never `@everyone`,
-`@here` or a role, whatever its text says.
+`@here` or a role, whatever its text says. A reply pings nobody but the author
+of the message it answers, even when its text names other members.
 
 ## Privacy and safety
 
