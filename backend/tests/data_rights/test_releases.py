@@ -222,10 +222,13 @@ async def test_a_release_is_invisible_in_another_organisation(world: World) -> N
 async def test_only_a_live_member_of_a_team_has_its_areas(world: World) -> None:
     team = await world.team()
     anna, boss = await world.person("anna", team), await world.person("boss", all_departments=True)
+    both = await world.person("both", team, all_departments=True)
     await world.release(team, ODOO, {"sales"})
     await world.release(await world.personal(anna), ODOO, {"accounting"})
     assert await _areas(world, anna) == {"sales"}
-    assert await _areas(world, boss) == {"sales"}
+    # The switch "all departments" is no seat in one (R138).
+    assert await _areas(world, boss) == frozenset()
+    assert await _areas(world, both) == {"sales"}
     assert await _areas(world, uuid.uuid4()) == frozenset()
     await world.change(m.OrgMember, anna, deleted_at=in_days(0))
     assert await _areas(world, anna) == frozenset()

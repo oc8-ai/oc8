@@ -1207,7 +1207,9 @@ connections themselves.
        webhook**. It is off everywhere after the upgrade, and while it is off
        such a call counts as automatic work, which nothing limits.
     6. Tell people to connect their own logins, and release areas to
-       departments that work without one.
+       departments that work without one. **Only a seat in the department
+       counts:** the switch **All departments** on a person gives no released
+       data. Add such people to the departments whose data they need.
   - **What stops after the 14 days**, unless released:
     - Agents started by a mail, a message or a GitHub issue, comment or review
       get nothing from connected systems but the mail or message itself, which

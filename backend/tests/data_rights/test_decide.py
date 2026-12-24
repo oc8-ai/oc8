@@ -98,8 +98,9 @@ async def test_decide_data(world: World, setup: str, allowed: bool, reason: str)
         anna = await world.person("anna")
         await world.release(await world.personal(anna), ODOO, ALL_ODOO)
     elif setup == "admin_without_release":
-        # Belongs to every team; none of them has a release.
+        # Sees every team, which is no seat in one that has a release (R138).
         anna = await world.person("anna", all_departments=True)
+        await world.release(team, ODOO, ALL_ODOO)
     else:
         anna = await world.person("anna", team)
     asker = person(anna)

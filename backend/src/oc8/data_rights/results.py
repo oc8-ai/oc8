@@ -57,7 +57,7 @@ from oc8.data_rights.touched import (
     started_inside,
 )
 from oc8.db.lists import one_of
-from oc8.departments.repo import teams_of_members
+from oc8.departments.repo import seats_of_members
 from oc8.runtime.busy import is_conversation_key
 from oc8.runtime.person import is_conversation_of_sql, run_columns, whose_run, whose_runs
 from oc8.runtime.states import RunState
@@ -515,7 +515,7 @@ async def content_audience(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uui
             )
         )
     )
-    teams = await teams_of_members(db, tenant_id=run.tenant_id, members=members)
+    teams = await seats_of_members(db, tenant_id=run.tenant_id, members=members)
     # Somebody of the same teams sees the same.
     answers: dict[tuple[uuid.UUID | None, frozenset[uuid.UUID]], bool] = {}
     audience: set[uuid.UUID] = set()

@@ -604,8 +604,8 @@ export function MemberDetailForm({ member }: { member: Member }) {
             <p className="text-sm font-medium">{t("All departments", "Alle Departments")}</p>
             <p className="text-xs text-muted-foreground">
               {t(
-                "Sees and decides in every department, including ones created later.",
-                "Sieht und entscheidet in jedem Department, auch in später erstellten.",
+                "Sees and decides in every department, including ones created later. Data released to a department needs a seat there.",
+                "Sieht und entscheidet in jedem Department, auch in später erstellten. Daten, die für ein Department freigegeben sind, brauchen dort einen Sitz.",
               )}
             </p>
           </div>

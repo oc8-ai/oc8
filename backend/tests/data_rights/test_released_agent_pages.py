@@ -13,6 +13,7 @@ from sqlalchemy import event, select
 
 from oc8 import models as m
 from oc8.connections.confirmation import stamp_binding
+from oc8.connections.login import _released_to
 from oc8.data_rights import touched
 from oc8.data_rights.asker import AUTOMATIC
 from oc8.data_rights.results import (
@@ -371,3 +372,19 @@ async def test_the_system_it_was_made_for_only(office: Office) -> None:
     await office.world.release_agent(office.agent, "billing", {"all"}, office.team)
     assert await _hidden(office, await _schedule_read(office))
     assert odoo(office.world.tenant).name == "odoo"
+
+
+async def test_all_departments_opens_no_page(office: Office) -> None:
+    """R138: neither what is released to a department nor through an agent,
+    also for the live page and the login an agent uses for them."""
+    w = office.world
+    boss = await w.person("boss@acme.test", all_departments=True)
+    await w.release(office.team, "odoo", {"accounting"})
+    await _whole(office)
+    for arguments in (READ_INVOICES, UNPLACED):
+        assert await _hidden(office, await _schedule_read(office, arguments), "boss@acme.test")
+    async with w.app_session(w.tenant) as db:
+        agent = await db.get_one(m.Agent, office.agent.id)
+        conn = await db.get_one(m.McpConnection, office.conn.id)
+        assert not await _released_to(db, agent, conn, boss)
+        assert await _released_to(db, agent, conn, office.ben)

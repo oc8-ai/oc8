@@ -289,7 +289,9 @@ async def live_member(db: AsyncSession, member_id: uuid.UUID) -> m.OrgMember | N
 
 
 async def team_departments(db: AsyncSession, member: m.OrgMember) -> frozenset[uuid.UUID]:
-    return frozenset(d.id for d in await member_departments(db, member=member))
+    """The departments whose releases the member has: those with a seat of
+    theirs. `all_departments` lets them see and decide there, and gives no data."""
+    return frozenset(d.id for d in await member_departments(db, member=member, seats_only=True))
 
 
 async def areas_by_department(

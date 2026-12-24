@@ -37,6 +37,7 @@ from oc8.data_rights.releases import (
     areas_through_agent,
     areas_through_agents,
     system_of,
+    team_departments,
 )
 from oc8.departments.repo import member_departments
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -200,7 +201,8 @@ async def member_reach(
         for key, system in (await data_systems(db, member.tenant_id)).items()
         if await _in_use(db, system)
     }
-    teams = {team.id: team for team in await member_departments(db, member=member)}
+    seats = await member_departments(db, member=member, seats_only=True)
+    teams = {team.id: team for team in seats}
     agents = await askable_agents(db, member, for_themselves=for_themselves)
     ids = [agent.id for agent in agents]
     by_team = await areas_by_department(db, tenant_id=member.tenant_id, department_ids=teams)
@@ -393,7 +395,7 @@ async def ends_for_owner(
     personal department: whatever the review alone allows now. None: nothing."""
     from oc8.connections.integrations import integration_for_connection
 
-    teams = [team.id for team in await member_departments(db, member=owner)]
+    teams = await team_departments(db, owner)
     asker = Asker("person", owner.id)
     needs_login: list[Loss] = []
     gone: list[Loss] = []

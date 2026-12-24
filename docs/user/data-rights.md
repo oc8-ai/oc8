@@ -70,7 +70,10 @@ and every one you take back, is written to the [Audit log](ui/audit.md).
    off at first.
 3. Switch on an area and confirm with **Release**. To withdraw, switch it off.
 
-Personal departments cannot get releases.
+Only people with a seat in the department get the data. The switch **All
+departments** on a person's page lets them see and decide everywhere, but gives
+no released data: add them to the department for that. Personal departments
+cannot get releases.
 
 ### An agent
 

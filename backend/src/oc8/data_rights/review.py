@@ -30,7 +30,7 @@ from oc8.data_rights.releases import (
     audit_change,
     in_review_sql,
 )
-from oc8.departments.repo import teams_of_members
+from oc8.departments.repo import seats_of_members
 from oc8.modelrouter.subscription_guard import spec_agent_ids
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 
@@ -363,7 +363,7 @@ async def _who_can_ask(
             )
         )
     )
-    teams = await teams_of_members(db, tenant_id=tenant_id, members=people)
+    teams = await seats_of_members(db, tenant_id=tenant_id, members=people)
     visible: dict[tuple[bool, frozenset[uuid.UUID]], frozenset[uuid.UUID]] = {}
     members: dict[uuid.UUID, int] = {}
     asking: dict[tuple[uuid.UUID, uuid.UUID | None], int] = {}

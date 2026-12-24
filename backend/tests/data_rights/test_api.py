@@ -583,6 +583,25 @@ async def test_each_reason_is_told_and_what_goes_further_is_marked(office: Offic
     }
 
 
+async def test_all_departments_reaches_no_released_data(office: Office) -> None:
+    """R138: only a seat does. The page says what the gate does."""
+    w = office.world
+    boss = await w.person("boss@acme.test", all_departments=True)
+    seated = await w.person("seated@acme.test", office.sales, all_departments=True)
+    await w.release(office.sales, "odoo", {"sales"})
+    nora = await office.agent("Nora")
+    await w.release_agent(nora, "odoo", {"accounting"}, office.sales)
+    for member, reached in ((boss, False), (seated, True)):
+        system = (await office.reach(member))["odoo"]
+        listed = {a["area"] for a in system["areas"] if a["departments"]}
+        assert listed == ({"sales"} if reached else set())
+        assert set(_agents(system).get("Nora", {})) == (
+            {"sales", "accounting"} if reached else set()
+        )
+        for area in ("sales", "accounting"):
+            assert await _gate_says(office, member, nora, office.odoo, CALLS[area]) is reached
+
+
 async def test_an_agent_without_the_system_or_a_login_for_it_reaches_nothing(
     office: Office,
 ) -> None:
