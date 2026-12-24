@@ -48,6 +48,7 @@ from oc8.collab.flow_engine import (
 )
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.connections.access import lent_account
+from oc8.db.savepoints import rolled_back_by, staged_inside
 
 logger = logging.getLogger(__name__)
 
@@ -278,12 +279,14 @@ def after_commit_record(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Record `approval`'s answer on its stage once `db`'s transaction
     commits, in a session of its own (`schedule_decided`): the deciding
     transaction must not take the flow run's lock, nor settle a flow it may
-    still roll back. A released savepoint is not the commit.
+    still roll back. A released savepoint is not the commit, and one rolled
+    back takes the decisions made in it along (`db.savepoints`).
 
     Both listeners are removed once one of them settled it, so a long-lived
     session does not collect a pair per card it decided."""
     tenant_id, approval_id = approval.tenant_id, approval.id
     sync = db.sync_session
+    scope = sync.get_nested_transaction()
     done = False
 
     def _detach() -> None:
@@ -311,7 +314,7 @@ def after_commit_record(db: AsyncSession, approval: m.ApprovalRequest) -> None:
             logger.warning("flow approval %s: could not schedule its recording", approval_id)
 
     def _after_rollback(_session: Any, previous: Any) -> None:
-        if not done and previous.parent is None:
+        if not done and staged_inside(scope, rolled_back_by(previous)):
             _finish()  # the decision never happened
 
     event.listen(sync, "after_commit", _after_commit)

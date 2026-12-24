@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -487,6 +488,48 @@ async def test_recording_listeners_are_removed_once_they_fired(
         await asyncio.sleep(0)
         assert _listeners(db) == before
     await flow_approval_stage.wait_idle()
+
+
+@pytest.mark.parametrize("released", [False, True])
+@pytest.mark.parametrize("failing_flush", [False, True])
+async def test_a_decision_rolled_back_in_a_savepoint_is_not_recorded(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_flush: bool,
+    released: bool,
+) -> None:
+    """The transaction commits, the decision made in the savepoint did not
+    happen; one made before it did. `released`: the decision's own savepoint
+    was released into the one that is rolled back."""
+    import asyncio
+
+    recorded: list[uuid.UUID] = []
+    monkeypatch.setattr(
+        flow_approval_stage, "schedule_decided", lambda _tenant, card_id: recorded.append(card_id)
+    )
+    tenant = uuid.uuid4()
+    kept, undone = (
+        m.ApprovalRequest(id=uuid.uuid4(), tenant_id=tenant, action_type="flow_approval")
+        for _ in range(2)
+    )
+    async with app_session(tenant) as db:
+        before = _listeners(db)
+        flow_approval_stage.after_commit_record(db, kept)
+        savepoint = await db.begin_nested()
+        if released:
+            async with db.begin_nested():
+                flow_approval_stage.after_commit_record(db, undone)
+        else:
+            flow_approval_stage.after_commit_record(db, undone)
+        if failing_flush:
+            db.add(m.Department(tenant_id=uuid.uuid4(), name="Of another organisation"))
+            with pytest.raises(DBAPIError):
+                await db.flush()
+        await savepoint.rollback()
+        await db.commit()
+        await asyncio.sleep(0)
+        assert _listeners(db) == before
+    assert recorded == [kept.id]
 
 
 async def test_deciding_a_flow_card_through_the_api_reports_no_run_to_resume(
