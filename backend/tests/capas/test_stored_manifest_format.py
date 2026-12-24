@@ -41,6 +41,7 @@ NEWER = {
     "refused_arguments",
     "plain_arguments",
     "person_message",
+    "conversation",
 }
 
 EXAMPLE: dict[str, Any] = {

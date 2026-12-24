@@ -56,7 +56,7 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 from pathlib import Path
 from types import ModuleType
@@ -484,6 +484,14 @@ def _first(headers: Mapping[str, list[str]], name: str) -> str:
     return _one_line(values[0], 1_000) if values else ""
 
 
+def _reply_address(headers: Mapping[str, list[str]]) -> str:
+    """The sender's bare address, whom an answer goes to; empty when the mail
+    does not plainly name one. Core compares a reply's recipient with it."""
+    senders = getaddresses(headers.get("from", []))
+    address = senders[0][1] if len(senders) == 1 else ""
+    return address if _ADDRESS.fullmatch(address) else ""
+
+
 def skip_reason(msg: Mapping[str, Any], mailbox: str) -> str | None:
     """Why the poller must not start the agent for this mail (loop
     protection), or None."""
@@ -594,6 +602,7 @@ def _payload(
         "label": label,
         "message_id": _first(headers, "message-id"),
         "from": _first(headers, "from"),
+        "from_address": _reply_address(headers),
         "to": _first(headers, "to"),
         "cc": _first(headers, "cc"),
         "date": _first(headers, "date"),
@@ -687,6 +696,11 @@ def _render(payload: Mapping[str, Any], text: str | None, notes: Sequence[str]) 
         f"Mail id: {flat(payload['id'], 200)} (pass it as messageId to gmail_get, "
         "gmail_modify_labels or gmail_reply)",
         f"Mailbox: {flat(payload['mailbox'])} (pass it as mailbox)",
+        *(
+            [f"Answer to: {flat(payload['from_address'])} (the to of gmail_reply)"]
+            if payload.get("from_address")
+            else []
+        ),
         *([f"Thread id: {flat(payload['thread_id'], 200)}"] if payload.get("thread_id") else []),
         f"Label: {flat(payload['label'])}",
     ]

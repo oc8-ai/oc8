@@ -94,3 +94,66 @@ label = "Ignore messages from"
 kind = "list"
 max_items = 20
 help = "Optional: Teams user ids (29:...) or Entra object ids whose messages never start the agent. Other bots and the bot itself are always ignored."
+
+# What an agent may do in the conversation of the message that started it while
+# nobody released the bot to people from outside: answer that message and read
+# it. Compared with the event letter for letter; an argument listed nowhere
+# makes the call an ordinary one (docs/developer/manifest-reference.md).
+[plugin.triggers.conversation]
+fields = ["conversation_id", "message_id", "team_id", "channel_id", "thread_id", "chat_id"]
+
+# In a channel, then in a chat.
+[[plugin.triggers.conversation.calls]]
+tool = "teams_reply"
+does = "reply"
+match = { conversation_id = "conversation_id", message_id = "message_id", team_id = "team_id" }
+free = ["text"]
+absent = ["mention_user_ids"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "teams_reply"
+does = "reply"
+match = { conversation_id = "conversation_id", message_id = "message_id" }
+free = ["text"]
+absent = ["team_id", "mention_user_ids"]
+
+# The message in a channel's thread, a channel's first message, one in a group chat.
+[[plugin.triggers.conversation.calls]]
+tool = "teams_get_message"
+does = "read"
+match = { message_id = "message_id", team_id = "team_id", channel_id = "channel_id", thread_id = "thread_id" }
+absent = ["chat_id"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "teams_get_message"
+does = "read"
+match = { message_id = "message_id", team_id = "team_id", channel_id = "channel_id" }
+absent = ["thread_id", "chat_id"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "teams_get_message"
+does = "read"
+match = { message_id = "message_id", chat_id = "chat_id" }
+absent = ["team_id", "channel_id", "thread_id"]
+
+# The bridge fetches only a file of that very message.
+[[plugin.triggers.conversation.calls]]
+tool = "teams_get_attachment"
+does = "read"
+match = { message_id = "message_id", team_id = "team_id", channel_id = "channel_id", thread_id = "thread_id" }
+free = ["file_id"]
+absent = ["chat_id"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "teams_get_attachment"
+does = "read"
+match = { message_id = "message_id", team_id = "team_id", channel_id = "channel_id" }
+free = ["file_id"]
+absent = ["thread_id", "chat_id"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "teams_get_attachment"
+does = "read"
+match = { message_id = "message_id", chat_id = "chat_id" }
+free = ["file_id"]
+absent = ["team_id", "channel_id", "thread_id"]

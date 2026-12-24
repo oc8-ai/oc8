@@ -15,10 +15,12 @@ from sqlalchemy.orm.attributes import set_committed_value
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
 from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES, TEXT_AUTHORS_KEY
+from oc8.data_rights.conversation import ORIGIN_KEY
 from oc8.models.run import AgentRun
 from oc8.runtime.busy import has_started, is_conversation_key
 from oc8.runtime.queue import get_run_queue
 from oc8.runtime.repository import RunRepository
+from oc8.runtime.run_context import append_event_messages
 from oc8.runtime.states import RunState
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
@@ -106,6 +108,9 @@ async def enqueue_run(
         # Who asked, stamped where a run cannot show it otherwise: a forged
         # stamp would lend a person's data rights or lift the limit.
         context = {k: v for k, v in context.items() if k != ASKER_KEY}
+    if source != "event":
+        # Which message started the run: it may answer there without a release.
+        context = {k: v for k, v in context.items() if k != ORIGIN_KEY}
     if source != "decision":
         from oc8.connections.causal import DECISION_OF_KEY
 
@@ -183,6 +188,8 @@ async def enqueue_run(
                 )
             ).scalar_one()
             set_committed_value(existing, "coalesced_count", count)
+            if conversation and isinstance(origin := context.get(ORIGIN_KEY), dict):
+                await append_event_messages(db, existing, origin)
             await db.commit()
             return existing, False
 

@@ -26,6 +26,7 @@ from oc8.data_rights.asker import (
     asker_stamp,
     webhook_asker,
 )
+from oc8.data_rights.conversation import ORIGIN_KEY, event_origin
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
@@ -93,6 +94,7 @@ async def fire_trigger(
     payload: dict[str, Any] | None = None,
     event: PolledEvent | None = None,
     event_label: str = "",
+    login_id: uuid.UUID | None = None,
     conversation_login_id: uuid.UUID | None = None,
     cause: Asker = UNIDENTIFIED,
 ) -> bool:
@@ -117,7 +119,9 @@ async def fire_trigger(
     to the task text inside a block that marks it as data from outside, never
     instructions, labelled `event_label`; its payload is stored on the run as
     `context["event_payload"]` for the agent to look things up by id with the
-    capa's tools. Core reads neither.
+    capa's tools. Core reads neither. `login_id` is the login the event came in
+    on: with it the run keeps which message started it, so that it may answer
+    there (`oc8.data_rights.conversation`).
 
     `cause` is who is behind an event the caller has no `event` for
     (`triggers.handler`); left out, nobody can tell. An event or webhook run
@@ -188,6 +192,15 @@ async def fire_trigger(
         label = event_label or trigger.event_type or "event"
         context["task"] = f"{task}\n\n{event_block(label, event.summary)}"
         context["event_payload"] = event.payload
+        origin = (
+            event_origin(
+                trigger.event_source or "", trigger.event_type or "", login_id, event.payload
+            )
+            if login_id is not None
+            else None
+        )
+        if origin is not None:
+            context[ORIGIN_KEY] = origin
     coalesce_key = f"trigger:{trigger.id}"
     conversation = event.conversation if event is not None else None
     if conversation is not None and conversation_login_id is not None:

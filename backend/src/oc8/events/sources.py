@@ -1254,6 +1254,7 @@ async def _fire(
     label: str,
     *,
     screen: bool = True,
+    login_id: uuid.UUID,
     conversation_login_id: uuid.UUID | None = None,
 ) -> Fired | None:
     """None, firing nothing, when the trigger is gone or was switched off
@@ -1263,6 +1264,7 @@ async def _fire(
     hold (`precondition_holds`): the event is handled, and the caller, which
     may hold the trigger's cursor row, records the skip. `screen=False`: the
     precondition was judged already (`_routes`), or ran out of time; fire.
+    `login_id`: the login the event came in on.
     `conversation_login_id`: the login a pushed conversation message came in
     on (`scheduler.fire_trigger`)."""
     from oc8.triggers import scheduler
@@ -1279,6 +1281,7 @@ async def _fire(
                 idempotency_key=key,
                 event=event,
                 event_label=label,
+                login_id=login_id,
                 conversation_login_id=conversation_login_id,
             )
             return Fired.STARTED if started else Fired.NOT_STARTED
@@ -1295,6 +1298,7 @@ async def _fire(
             idempotency_key=key,
             event=event,
             event_label=label,
+            login_id=login_id,
             conversation_login_id=conversation_login_id,
         )
         return Fired.STARTED if started else Fired.NOT_STARTED
@@ -1486,7 +1490,10 @@ async def _fire_events(
             continue
         # Each fire in its own session: fire_trigger commits (enqueue_run),
         # which ends the transaction-local tenant binding.
-        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is None:
+        fired = await _fire(
+            tenant_id, route.chosen, key, event, label, screen=False, login_id=target.id
+        )
+        if fired is None:
             return False  # switched off meanwhile; re-enabling takes a baseline
     return not capped
 
@@ -1931,10 +1938,16 @@ async def _poll_group(
                         record_condition_skip(rows_of[skipped_id], key, datetime.now(tz=UTC))
                     if route.chosen is None:
                         continue
-                    if (
-                        await _fire(tenant_id, route.chosen, key, event, label, screen=False)
-                        is None
-                    ):
+                    fired = await _fire(
+                        tenant_id,
+                        route.chosen,
+                        key,
+                        event,
+                        label,
+                        screen=False,
+                        login_id=target.id,
+                    )
+                    if fired is None:
                         done = False
                         break
         except TenantInactive:

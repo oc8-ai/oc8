@@ -82,3 +82,33 @@ label = "Ignore messages from"
 kind = "list"
 max_items = 20
 help = "Optional: customer numbers in international form (such as +49 170 1234567) whose messages never start the agent."
+
+# What an agent may do in the conversation of the message that started it while
+# nobody released the business number to people from outside: answer that message and read
+# it. Compared with the event letter for letter; an argument listed nowhere
+# makes the call an ordinary one (docs/developer/manifest-reference.md).
+[plugin.triggers.conversation]
+fields = ["from", "message_id", "media_id"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "whatsapp_send_message"
+does = "reply"
+match = { to = "from" }
+free = ["text"]
+absent = ["files"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "whatsapp_react"
+does = "reply"
+match = { to = "from", message_id = "message_id" }
+free = ["emoji"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "whatsapp_mark_read"
+does = "reply"
+match = { message_id = "message_id" }
+
+[[plugin.triggers.conversation.calls]]
+tool = "whatsapp_get_media"
+does = "read"
+match = { media_id = "media_id" }

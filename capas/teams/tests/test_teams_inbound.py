@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import json
 import time
+import tomllib
 import uuid
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+
+from oc8.data_rights.conversation import message_values
 
 from .conftest import (
     ANN,
@@ -204,6 +208,15 @@ async def test_route_reads_the_claimed_app_id_without_verifying(
 # --- parse -------------------------------------------------------------------
 
 
+def without_a_value(payload: dict[str, Any]) -> set[str]:
+    """The fields a call of the run is compared with (`plugin.toml`,
+    `[plugin.triggers.conversation]`) that this event says nothing in."""
+    manifest = tomllib.loads((Path(__file__).parents[1] / "plugin.toml").read_text())
+    [trigger] = manifest["plugin"]["triggers"]
+    fields = trigger["conversation"]["fields"]
+    return {name for name in fields if not message_values(payload, name)}
+
+
 async def _parse(source: ModuleType, value: dict[str, Any]) -> list[Any]:
     events: list[Any] = await source.parse(body(value), dict(FIELDS), tenant_id=ORG)
     return events
@@ -220,6 +233,7 @@ async def test_a_channel_mention_is_one_event_without_the_bot_mention(
     assert payload["is_dm"] is False
     assert payload["conversation_id"] == f"{CHANNEL};messageid=1700000000123"
     assert (payload["team_id"], payload["channel_id"]) == (GROUP, CHANNEL)
+    assert without_a_value(payload) == {"chat_id"}
     assert (payload["author_id"], payload["author_object_id"]) == (ANN, ANN_OBJECT)
     assert "Helper" not in payload["text"]
     assert "teams_reply" in event.summary
@@ -277,6 +291,8 @@ async def test_a_group_chat_mention_is_an_event(
     (event,) = await _parse(teams_source, activity("groupChat", **mention("<at>Helper</at> hi")))
     assert (event.payload["chat_id"], event.payload["mentions_bot"]) == (CHAT, True)
     assert event.payload["conversation_type"] == "groupChat"
+    channels_only = {"team_id", "channel_id"}
+    assert without_a_value(event.payload) - {"thread_id"} == channels_only
 
 
 @pytest.mark.parametrize(

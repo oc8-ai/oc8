@@ -268,6 +268,11 @@ async def test_a_signed_mention_starts_one_run_and_a_forgery_starts_none(
     assert payload["text"] == "where is my order?"
     assert payload["conversation_id"] == f"{CHANNEL};messageid=1700000000123"
     assert "teams_reply" in str(run.context["task"])
+    origin = run.context["event_origin"]
+    assert (origin["source"], origin["login_id"]) == (CAPA, str(credential_id))
+    [message] = origin["messages"]
+    assert message["conversation_id"] == [payload["conversation_id"]]
+    assert message["message_id"] == [payload["message_id"]]
     assert SECRET not in json.dumps(run.context, default=str)
 
 

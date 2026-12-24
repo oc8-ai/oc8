@@ -24,6 +24,7 @@ from tests.events.polled import (
     FakePoller,
     Polled,
     baseline_then,
+    declares_a_conversation,
     event,
     install_capa,
     login,
@@ -265,8 +266,9 @@ async def _shared(app_session: AppSessionFactory) -> tuple[Polled, _Shared]:
 
 
 async def test_a_shared_poll_is_made_once_and_each_event_goes_to_the_first_match(
-    app_session: AppSessionFactory,
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    declares_a_conversation(monkeypatch, "text")
     polled, poller = await _shared(app_session)
     support = await _trigger(app_session, polled, task="Support", config={"channels": ["a"]})
     urgent = await _trigger(
@@ -290,6 +292,12 @@ async def test_a_shared_poll_is_made_once_and_each_event_goes_to_the_first_match
         (str(support), "urgent: printer"),
         (str(urgent), "urgent: door"),
     ]
+    origins = [run.context["event_origin"] for run in runs]
+    assert [origin["messages"] for origin in origins] == [
+        [{"text": ["urgent: printer"]}],
+        [{"text": ["urgent: door"]}],
+    ]
+    assert {origin["login_id"] for origin in origins} == {str(polled.credential_id)}
     assert str(runs[1].context["task"]).startswith("Urgent\n\n")
     rows = await _cursors(app_session, polled)
     assert rows[support].cursor == rows[urgent].cursor == {"seen": {"a": 1, "b": 3}}

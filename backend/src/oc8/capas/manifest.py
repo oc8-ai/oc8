@@ -1851,6 +1851,63 @@ class TriggerConfigField(BaseModel):
 MAX_TRIGGER_CONFIG_FIELDS = 16
 
 
+class ConversationCall(BaseModel):
+    """One call that stays within the message an event delivered
+    (`MessageConversation.calls`). Every argument the tool takes belongs in one
+    of the lists; a call with one that is in none is an ordinary call."""
+
+    model_config = ConfigDict(extra="forbid")
+    tool: str = Field(min_length=1)
+    #: `reply` answers the message or marks it, and returns nothing of it.
+    #: `read` returns the message or something attached to it: the run is noted
+    #: as having read the system.
+    does: Literal["reply", "read"]
+    #: Argument -> the event field it must equal, all of one message.
+    match: dict[str, str] = Field(min_length=1)
+    #: Arguments that may say anything, being text or a plain value.
+    free: list[str] = []
+    #: Arguments that must be left out, empty or false: a further recipient, a
+    #: file, an id nothing can be compared with.
+    absent: list[str] = []
+
+    @model_validator(mode="after")
+    def _lists_each_argument_once(self) -> ConversationCall:
+        listed = [*self.match, *self.free, *self.absent]
+        if len(listed) != len(set(listed)):
+            raise ValueError(f"conversation call {self.tool!r} lists an argument twice")
+        return self
+
+
+#: A field of an event's payload, or `list.field` of the objects in a list.
+_EVENT_FIELD = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?")
+
+
+class MessageConversation(BaseModel):
+    """What an agent may do in the conversation of the message that started it
+    without anybody releasing the system to people outside: answer the message
+    and read it (`oc8.data_rights.conversation`). Narrow on purpose: no other
+    recipient, no other message, no search."""
+
+    model_config = ConfigDict(extra="forbid")
+    #: The payload fields calls are compared with; core keeps them on the run.
+    fields: list[str] = Field(min_length=1)
+    #: One tool may be listed more than once, for messages of different shapes.
+    calls: list[ConversationCall] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _calls_name_listed_fields(self) -> MessageConversation:
+        for name in self.fields:
+            if not _EVENT_FIELD.fullmatch(name):
+                raise ValueError(f"conversation field {name!r} is no payload field")
+        used = {name for call in self.calls for name in call.match.values()}
+        if used != set(self.fields) or len(self.fields) != len(set(self.fields)):
+            raise ValueError(
+                "conversation fields must be exactly the ones its calls match, each once; "
+                f"differing: {sorted(used ^ set(self.fields))}"
+            )
+        return self
+
+
 class TriggerDecl(BaseModel):
     """An event a capa declares as a table: how it is shown in the trigger
     editor and whether core polls for it. `polled` events need a poller the
@@ -1874,6 +1931,8 @@ class TriggerDecl(BaseModel):
     #: so the runs it starts answer to somebody outside, never to nobody
     #: (`oc8.data_rights`). False for a record change or a technical event.
     person_message: bool = False
+    #: The calls that stay in the conversation of that message.
+    conversation: MessageConversation | None = None
     config: list[TriggerConfigField] = Field(
         default_factory=list, max_length=MAX_TRIGGER_CONFIG_FIELDS
     )
@@ -1887,13 +1946,15 @@ class TriggerDecl(BaseModel):
     @model_serializer(mode="wrap")
     def _dump_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         out: dict[str, Any] = handler(self)
-        _omit_defaults(self, out, ("person_message",))
+        _omit_defaults(self, out, ("person_message", "conversation"))
         return out
 
     @model_validator(mode="after")
     def _unique_config_keys(self) -> TriggerDecl:
         if self.polled and self.webhook:
             raise ValueError(f"trigger {self.type!r} is either polled or a webhook, not both")
+        if self.conversation is not None and not self.person_message:
+            raise ValueError(f"trigger {self.type!r}: conversation needs person_message")
         keys = [field.key for field in self.config]
         if len(keys) != len(set(keys)):
             raise ValueError(f"trigger {self.type!r} declares a setting twice")
@@ -2048,6 +2109,20 @@ class Manifest(BaseModel):
                             "field the connection keeps in its env (env_fields, or the OAuth "
                             "setup's delegated identities) and not in secret_env_fields"
                         )
+        return self
+
+    @model_validator(mode="after")
+    def _conversation_calls_are_served(self) -> Manifest:
+        connections = self.tool_pack.connections if self.tool_pack is not None else []
+        served = {tool for connection in connections for tool in connection.served_tools}
+        for decl in self.triggers:
+            if isinstance(decl, TriggerDecl) and decl.conversation is not None:
+                missing = sorted({call.tool for call in decl.conversation.calls} - served)
+                if missing:
+                    raise ValueError(
+                        f"trigger {decl.type!r}: conversation calls {', '.join(missing)}, "
+                        "which no connection of the capa serves"
+                    )
         return self
 
     @model_validator(mode="after")

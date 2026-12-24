@@ -27,6 +27,7 @@ from oc8.data_rights.areas import (
     unplaced_hint,
 )
 from oc8.data_rights.asker import UNIDENTIFIED, Asker, resolve_asker
+from oc8.data_rights.conversation import conversation_call
 from oc8.data_rights.releases import (
     agent_in_review,
     live_member,
@@ -260,6 +261,9 @@ class DataCheck:
     #: to be allowed to see it. None for an area released to the asker, whatever
     #: login it is read on.
     login_owner: uuid.UUID | None = None
+    #: Allowed only as part of the conversation that started the run: an answer
+    #: into it, or a read of the message itself.
+    conversation: Literal["reply", "read"] | None = None
     #: The call is blocked because nobody could judge it (an error, a login gone
     #: in between), not because access is missing: the next one may go through.
     unjudged: bool = False
@@ -372,6 +376,27 @@ async def _check(
             login=login,
             login_owner=None if verdict.reason in ("released", "agent_released") else owner,
         )
+    within = conversation_call(
+        run,
+        asker=asker,
+        conn=conn,
+        login=login_key(conn, login),
+        tool=tool,
+        arguments=arguments,
+    )
+    if within is not None:
+        # `reads_data` stays set for an answer too: what a rule wants to look
+        # up for it is judged on its own (`lookups_allowed`).
+        return DataCheck(
+            None,
+            verdict.areas,
+            asker,
+            own_account,
+            reads_data=True,
+            login=login,
+            login_owner=owner,
+            conversation=within,
+        )
     refusal = no_access_text(conn)
     area = entity_area(conn, tool, arguments) if verdict.reason == "unplaced" else None
     if area is not None:
@@ -444,7 +469,8 @@ async def apply_check(
         if check.refusal is not None and not check.unjudged:
             async with _contained(db):
                 await _show_refusal(db, run, conn, check.asker, ctx)
-        if check.refusal is None and check.reads_data:
+        # An answer tells the run nothing of the system it goes through.
+        if check.refusal is None and check.reads_data and check.conversation != "reply":
             await note_areas(
                 db,
                 run,

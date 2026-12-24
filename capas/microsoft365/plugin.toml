@@ -68,3 +68,44 @@ default_from = "default_user"
 key = "folder"
 label = "Folder"
 default = "inbox"
+
+# What an agent may do in the conversation of the message that started it while
+# nobody released the mailbox to people from outside: answer that message and read
+# it. Compared with the event letter for letter; an argument listed nowhere
+# makes the call an ordinary one (docs/developer/manifest-reference.md).
+[plugin.triggers.conversation]
+fields = ["id", "mailbox", "from_address"]
+
+# To the sender alone, quoting nothing but their own mail. userId is required:
+# without it the call goes to the connection's default mailbox.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_reply"
+does = "reply"
+match = { messageId = "id", userId = "mailbox", recipients = "from_address" }
+free = ["body", "html", "importance"]
+absent = ["cc", "bcc", "attachments"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_get"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["format"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_list_attachments"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+
+# Graph looks the attachment up inside the mail.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_get_attachment"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["attachmentId"]
+
+# Graph answers this one with the mail, so it counts as reading it.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_mark_read"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["isRead"]

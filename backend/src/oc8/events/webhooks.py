@@ -968,6 +968,7 @@ async def _dispatch(
             event,
             label,
             screen=False,
+            login_id=verified.credential_id,
             conversation_login_id=verified.credential_id if event.conversation else None,
         )
         if fired is Fired.STARTED:

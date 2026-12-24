@@ -90,6 +90,28 @@ def holds_run_row(db: AsyncSession) -> bool:
     return written_in is not None and written_in() is db.sync_session.get_transaction()
 
 
+#: Only onto the same event of the same login: the trigger may have been changed
+#: since the run was queued. One from before the key existed stays without it.
+_APPEND_MESSAGES = text(
+    "UPDATE agent_run SET context = jsonb_set("
+    "  context, '{event_origin,messages}', (context->'event_origin'->'messages') || :messages"
+    ") WHERE id = :id AND (context->'event_origin') - 'messages' = :origin RETURNING context"
+).bindparams(bindparam("messages", type_=JSONB), bindparam("origin", type_=JSONB))
+
+
+async def append_event_messages(db: AsyncSession, run: AgentRun, origin: dict[str, Any]) -> None:
+    """A message folded onto the waiting `run` counts as one that started it
+    (`data_rights.conversation`): add those of `origin` to the run's own."""
+    same = {key: value for key, value in origin.items() if key != "messages"}
+    stored = (
+        await db.execute(
+            _APPEND_MESSAGES, {"messages": origin["messages"], "origin": same, "id": run.id}
+        )
+    ).scalar_one_or_none()
+    if stored is not None:
+        _adopt(run, stored)
+
+
 async def merge_context(db: AsyncSession, run: AgentRun, patch: dict[str, Any]) -> dict[str, Any]:
     """Merge `patch` into the run's context, keeping every key it does not name."""
     stored = (await db.execute(_MERGE, {"patch": patch, "id": run.id})).scalar_one()

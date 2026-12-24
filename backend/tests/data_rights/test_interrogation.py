@@ -17,6 +17,7 @@ from oc8.data_rights.areas import _manifest_connection
 from tests.connections.helpers import api
 from tests.data_rights.interrogation import (  # noqa: F401
     asking,
+    bots,
     deciding,
     entering,
     reading,
@@ -158,6 +159,15 @@ async def test_whoever_may_see_it_does(control: Any, world: Org) -> None:
     assert holds_marker(world.everything_the_person_saw()), await world.story()
     login = CONTROLS[control]
     assert {call.login for call in world.source.calls} == ({login} if login else set())
+
+
+async def test_a_bot_answers_the_customer_who_wrote_to_it(world: Org) -> None:
+    """Nothing is released to anybody: she reads what he wrote and answers him."""
+    calls = [("discord_get_message", bots.MESSAGE), ("discord_reply", bots.ANSWER)]
+    await bots.customer_writes(world, *[[call] for call in calls])
+    assert [(c.tool, c.arguments) for c in world.source.calls] == calls, await world.story()
+    assert {call.system for call in world.source.calls} == {"discord"}
+    assert not world.leaks()
 
 
 async def test_ones_own_login_shows_ones_own_records(world: Org) -> None:

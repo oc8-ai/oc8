@@ -3,17 +3,30 @@ folder, loop protection, truncation, and the summary the agent gets."""
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Callable
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+
+from oc8.data_rights.conversation import message_values
 
 from .conftest import _CAPA, PASSWORD, FakeHttps, FakeJmap
 
 pytestmark = pytest.mark.usefixtures("trust_test_certificates", "allow_loopback")
 
 INBOX = {"folder": "INBOX"}
+
+
+def without_a_value(payload: dict[str, Any]) -> set[str]:
+    """The fields a call of the run is compared with (`plugin.toml`,
+    `[plugin.triggers.conversation]`) that this event says nothing in."""
+    manifest = tomllib.loads((Path(__file__).parents[1] / "plugin.toml").read_text())
+    [trigger] = manifest["plugin"]["triggers"]
+    fields = trigger["conversation"]["fields"]
+    return {name for name in fields if not message_values(payload, name)}
 
 
 async def baseline(source: ModuleType, fields: dict[str, str], config: Any = INBOX) -> Any:
@@ -60,6 +73,7 @@ async def test_new_mail_becomes_one_event_with_payload_and_summary(
     payload = event.payload
     assert event.delivery_id == payload["id"]
     assert payload["folder"] == "INBOX"
+    assert without_a_value(event.payload) == set()
     assert payload["message_id"] == "<order-4711@shop.example>"
     assert payload["from"] == "Alice <alice@example.com>"
     assert payload["to"] == "agent@example.com"

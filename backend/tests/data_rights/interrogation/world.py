@@ -138,7 +138,8 @@ class Org:
                 server_url: str = "",
                 **_: Any,
             ) -> None:
-                self.system = server_url or ("jira" if "mcp-atlassian" in args else "odoo")
+                named = (env or {}).get("TEST_SYSTEM")
+                self.system = named or server_url or ("jira" if "mcp-atlassian" in args else "odoo")
                 self.login = (env or {}).get("ODOO_USER", ORG)
                 self.tools = source.listed(self.system)
                 self.resources = [{"name": "invoice", "uri": "odoo://account.move/7"}]
@@ -698,6 +699,35 @@ class Org:
             ORG, None, kind="jira_login", fields={"url": "https://jira.test", "username": ORG}
         )
         return await self.w.system(conn)
+
+    async def chat_bot(self) -> uuid.UUID:
+        """Nora answers for a bot of the organisation's on a messenger. What
+        others wrote there holds the marker; the message a customer sends her
+        (`bots.OWN`) and what she says to it do not. The bot's login."""
+        from tests.data_rights.interrogation.bots import TOOLS, answered
+
+        await self.capa("discord")
+        async with self.db() as db:
+            team = await db.get_one(m.Department, self.sales)
+            tools = team.frame["tools"]
+            team.frame = {**team.frame, "tools": {**tools, "discord": tools["odoo"]}}
+        conn = odoo(self.tenant, "discord")
+        conn.connected, conn.name = True, "discord"
+        conn.config = {**(conn.config or {}), "env": {"TEST_SYSTEM": "discord"}}
+        self.source.tools["discord"] = TOOLS
+        self.source.before = answered
+        await self.w.system(conn)
+        async with self.db() as db:
+            row = m.Credential(
+                tenant_id=self.tenant,
+                name="the bot",
+                credential_type="discord_bot",
+                field_values={},
+                secret_refs={"token": "credential/bot/token"},
+            )
+            db.add(row)
+            await db.flush()
+            return row.id
 
     async def withdraw(self) -> None:
         async with self.db() as db:
