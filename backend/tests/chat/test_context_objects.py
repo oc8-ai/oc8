@@ -321,7 +321,8 @@ async def test_run_refs_follow_the_live_tab_rule(app_session: AppSessionFactory)
         sams_chat = m.ChatSession(tenant_id=tenant, agent_id=w.seller.id, member_id=w.sam.member.id)
         db.add(sams_chat)
         await db.flush()
-        own = _run(tenant, w.seller, source="manual", originating_operator="sam")
+        sam = str(w.sam.member.id)
+        own = _run(tenant, w.seller, source="manual", originating_operator="sam", on_behalf_of=sam)
         autonomous = _run(tenant, w.seller, source="cron")
         in_own_chat = _run(tenant, w.seller, source="chat", chat_session_id=str(sams_chat.id))
         colleagues = _run(tenant, w.seller, source="chat", originating_operator="alice")
@@ -620,7 +621,13 @@ async def test_owners_without_the_door_are_dropped(app_session: AppSessionFactor
             title="Mine",
             goal="g",
         )
-        run = _run(tenant, w.seller, source="manual", originating_operator="nobody")
+        run = _run(
+            tenant,
+            w.seller,
+            source="manual",
+            originating_operator="nobody",
+            on_behalf_of=str(nobody.member.id),
+        )
         db.add_all([resp, run])
         await db.flush()
         owned = {"responsibility": resp.id, "run": run.id, "chat_session": session.id}

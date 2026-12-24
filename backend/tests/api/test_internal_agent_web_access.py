@@ -16,6 +16,7 @@ from oc8.agent.harness.calls import call_sig
 from oc8.modelrouter import ToolCall
 from tests.api.test_internal_agent import _plain_agent_run, _post_tool
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 pytestmark = pytest.mark.asyncio
 
@@ -183,6 +184,7 @@ async def _member_chat_run(
         "turn_message": "Was steht da Neues?",
         "turn_role": "user",
         "originating_operator": "anna",
+        "for_member": str(member.id),
         "chat_session_id": str(session.id),
         "door": "web",
     }
@@ -545,6 +547,7 @@ async def test_a_connections_own_fetch_url_is_not_web_gated(
             task_id=task.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "task": "x",
                 "mcp_connection_id": str(conn.id),
                 "tool_routes": {"web.fetch_url": ["web", "fetch_url"]},

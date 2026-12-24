@@ -290,6 +290,7 @@ async def tell_copilot(
         message=message,
         originating_operator=member.subject,
         operator_role=operator_role,
+        sender_id=member.id,
         role="followup",
         notice={"builder_proposal_id": str(proposal.id), "refusal": signature},
     )

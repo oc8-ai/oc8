@@ -113,7 +113,7 @@ process restart.
 ```text
 Capas → install & enable (accept consent)
      → finish connection setup (OAuth, URL, secrets)
-Departments → Integrations & Permissions → switch on connections for the team
+Departments → Connections → switch on connections for the team
 Agents → Tools & Access → "Was darf er?": what it may do alone, with approval, never
 Run a task → risky steps land in My work (or a messenger capa)
 ```

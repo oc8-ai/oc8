@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
+  Loader2,
   ArrowLeft,
   AlertTriangle,
   BookOpen,
@@ -35,10 +36,13 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { LineChart, Line, XAxis, CartesianGrid } from "recharts";
 import {
+  mayActOn,
+  useClarifications,
+  useStanding,
   useActivity,
   useAgentKpis,
   useAgentMemory,
@@ -141,6 +145,8 @@ import { AgentTestsTab } from "@/components/agent-tests-tab";
 import { AgentRuntimePanel } from "@/components/agent-runtime-panel";
 import { LiveTimeline } from "@/components/conversation/live-timeline";
 import { urlId } from "@/lib/ids";
+import { useScheduleWork } from "@/lib/schedule-work";
+import { webhookLabels } from "@/lib/webhook-labels";
 import { InlineRename } from "@/components/inline-rename";
 import { AgentInstructionsPanel } from "@/components/agent-instructions-panel";
 import { KnowledgeAssignment } from "@/components/knowledge-assignment";
@@ -150,6 +156,7 @@ import { RunComponents } from "@/components/run-record-card";
 import { RunFailureReason, RunModelSteps } from "@/components/run-reasoning";
 import { EffortField } from "@/components/effort-field";
 import { AgentToolAccessPanel } from "@/components/connections/agent-tool-access";
+import { AccessRefusedNotice } from "@/components/connections/access-refused-notice";
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
@@ -163,6 +170,9 @@ import {
 } from "@/components/polled-event-trigger";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { TriggerAlsoRunsDialog } from "@/components/trigger-also-runs-dialog";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
+import { AgentReleasesPanel } from "@/components/data-rights/agent-releases-panel";
+import { WebhookMessagesSwitch } from "@/components/webhook-messages-switch";
 import { cronWords } from "@/components/conversation/cron-words";
 import { RunStateBadge } from "@/components/run-state-badge";
 import { StatCard } from "@/components/stat-card";
@@ -207,6 +217,8 @@ export interface AgentSearch {
   runId?: string;
   /** A batch open on the Batch tab. */
   batchId?: string;
+  /** A webhook the settings open at. */
+  trigger?: string;
 }
 
 export const Route = createFileRoute("/agents/$id")({
@@ -215,10 +227,12 @@ export const Route = createFileRoute("/agents/$id")({
     const tab = TAB_IDS.find((id) => id === raw);
     const runId = urlId(search.runId);
     const batchId = urlId(search.batchId);
+    const trigger = urlId(search.trigger);
     return {
       ...(tab ? { tab } : {}),
       ...(runId ? { runId } : {}),
       ...(batchId ? { batchId } : {}),
+      ...(trigger ? { trigger } : {}),
     };
   },
   component: AgentDetail,
@@ -645,7 +659,7 @@ function AgentDetail() {
             runtimeRef={agent.runtimeRef}
             mayManage={mayManage}
           />
-          <AgentTriggerPanel agent={agent} mayManage={mayManage} />
+          <AgentTriggerPanel agent={agent} mayManage={mayManage} linkedTrigger={search.trigger} />
           <div className="md:col-span-2">
             <AgentKnowledgeSection
               agentId={agent.id}
@@ -683,6 +697,8 @@ function AgentDetail() {
               .map(([key]) => key)}
             mayManage={mayManage}
           />
+          {/* Nobody decides about somebody else's personal agent. */}
+          {!agent.contentHidden && <AgentReleasesPanel agentId={agent.id} />}
         </>
       )}
       {tab === "guardrails" && !agent.departmentId && (
@@ -758,9 +774,11 @@ export function PrivateContentNotice({ inline = false }: { inline?: boolean }) {
 export function AgentTriggerPanel({
   agent,
   mayManage = true,
+  linkedTrigger,
 }: {
   agent: AgentDetailData;
   mayManage?: boolean;
+  linkedTrigger?: string;
 }) {
   const t = useT();
   return (
@@ -778,6 +796,7 @@ export function AgentTriggerPanel({
           agentName={agent.name}
           agentId={agent.id}
           mayManage={mayManage}
+          linkedTrigger={linkedTrigger}
         />
       )}
     </Panel>
@@ -2384,11 +2403,14 @@ export function TriggerEditor({
   agentName,
   agentId,
   mayManage = true,
+  linkedTrigger,
 }: {
   initial: string;
   agentName: string;
   agentId: string;
   mayManage?: boolean;
+  /** A webhook a link leads to: the editor opens there, whatever else is on. */
+  linkedTrigger?: string;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -2396,7 +2418,10 @@ export function TriggerEditor({
   const { data: events } = useTriggerEvents();
   const { data: access } = useAgentToolAccess(agentId);
   const polledEvents = (events ?? []).filter((event) => event.polled && event.toolKey);
-  const webhookTrigger = triggers?.find((tr) => tr.kind === "webhook");
+  const { sign: scheduleWork } = useScheduleWork(agentId);
+  // One is made here; Oscar or the API may have added more.
+  const webhookTriggers = (triggers ?? []).filter((tr) => tr.kind === "webhook");
+  const linked = webhookTriggers.find((tr) => tr.id === linkedTrigger)?.id;
   const eventTab = (source: string | null, type: string | null) => `event:${source}:${type}`;
   const triggersOf = (event: { source: string; type: string }) =>
     (triggers ?? []).filter(
@@ -2409,11 +2434,13 @@ export function TriggerEditor({
   );
   const cronTrigger = triggers?.find((tr) => tr.kind === "cron");
   const cronOn = !!cronTrigger?.enabled;
-  const webhookOn = !!webhookTrigger?.enabled;
+  const webhookOn = webhookTriggers.some((tr) => tr.enabled);
   // Opens on the first kind that is on, so an enabled schedule is never hidden
   // behind the webhook tab; picked again once, when the triggers have loaded.
   const firstTab = () =>
-    cronOn ? "cron" : webhookOn ? "webhook" : !cronTrigger && webhookTrigger ? "webhook" : "cron";
+    linked || (!cronOn && (webhookOn || (!cronTrigger && webhookTriggers.length > 0)))
+      ? "webhook"
+      : "cron";
   const [tab, setTab] = useState<string>(firstTab);
   const opened = useRef(triggers !== undefined);
   useEffect(() => {
@@ -2422,8 +2449,12 @@ export function TriggerEditor({
     setTab(firstTab());
   }, [triggers]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (polledTrigger) setTab(eventTab(polledTrigger.eventSource, polledTrigger.eventType));
+    if (polledTrigger && !linked)
+      setTab(eventTab(polledTrigger.eventSource, polledTrigger.eventType));
   }, [polledTrigger?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (linked) setTab("webhook");
+  }, [linked]);
 
   const tabClass = (active: boolean, muted = false) =>
     cn(
@@ -2462,6 +2493,12 @@ export function TriggerEditor({
   return (
     <div className="space-y-3">
       <div className="text-xs text-muted-foreground">{activeLine}</div>
+      {scheduleWork && (
+        <p role="status" className="flex items-center gap-1.5 text-xs">
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+          {scheduleWork}
+        </p>
+      )}
       <div className="flex flex-wrap gap-1.5">
         <button
           type="button"
@@ -2539,12 +2576,33 @@ export function TriggerEditor({
           triggers={triggersOf(openEvent)}
         />
       ) : tab === "webhook" ? (
-        <WebhookTriggerPanel
-          agentId={agentId}
-          agentName={agentName}
-          trigger={webhookTrigger}
-          mayManage={mayManage}
-        />
+        webhookTriggers.length > 1 ? (
+          <div className="space-y-4">
+            {webhookLabels(webhookTriggers).map(({ webhook, label }) => (
+              <LinkedWebhook key={webhook.id} label={label} titled linked={webhook.id === linked}>
+                <WebhookTriggerPanel
+                  agentId={agentId}
+                  agentName={agentName}
+                  trigger={webhook}
+                  mayManage={mayManage}
+                />
+              </LinkedWebhook>
+            ))}
+          </div>
+        ) : (
+          <LinkedWebhook
+            label={webhookTriggers[0]?.name?.trim() || "Webhook"}
+            titled={!!webhookTriggers[0]?.name?.trim()}
+            linked={linked !== undefined}
+          >
+            <WebhookTriggerPanel
+              agentId={agentId}
+              agentName={agentName}
+              trigger={webhookTriggers[0]}
+              mayManage={mayManage}
+            />
+          </LinkedWebhook>
+        )
       ) : (
         <ScheduleEditor
           initial={initial}
@@ -2553,6 +2611,36 @@ export function TriggerEditor({
           mayManage={mayManage}
         />
       )}
+    </div>
+  );
+}
+
+/** One webhook, scrolled to when a link led to it. */
+function LinkedWebhook({
+  label,
+  titled,
+  linked,
+  children,
+}: {
+  label: string;
+  /** Whether the label is shown too, not only read out. */
+  titled: boolean;
+  linked: boolean;
+  children: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (linked) box.current?.scrollIntoView?.({ block: "center" });
+  }, [linked]);
+  return (
+    <div
+      ref={box}
+      role="group"
+      aria-label={label}
+      className={cn(linked && "rounded-md ring-2 ring-primary/40 ring-offset-8 ring-offset-panel")}
+    >
+      {titled && <div className="mb-1.5 text-xs font-medium">{label}</div>}
+      {children}
     </div>
   );
 }
@@ -2578,6 +2666,8 @@ function WebhookTriggerPanel({
   const createTrigger = useCreateAgentTrigger();
   const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
+  // The schedule starts once the webhooks are off: none changes meanwhile.
+  const scheduleStarts = useScheduleWork(agentId).sign !== undefined;
   const [copied, setCopied] = useState(false);
   const [ask, setAsk] = useState<"create" | "enable" | null>(null);
   const cron = triggers?.find((tr) => tr.kind === "cron");
@@ -2599,6 +2689,19 @@ function WebhookTriggerPanel({
             t("Couldn't switch the webhook on", "Webhook konnte nicht eingeschaltet werden"),
             { description: error instanceof Error ? error.message : String(error) },
           ),
+      },
+    );
+  }
+
+  function switchMessages(carriesMessages: boolean) {
+    if (!trigger || !mayManage) return;
+    updateTrigger.mutate(
+      { agentId, triggerId: trigger.id, carriesMessages },
+      {
+        onError: (error: unknown) =>
+          toast.error(t("Couldn't save the change", "Änderung konnte nicht gespeichert werden"), {
+            description: error instanceof Error ? error.message : String(error),
+          }),
       },
     );
   }
@@ -2744,7 +2847,7 @@ function WebhookTriggerPanel({
         <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
           <Switch
             checked={trigger.enabled}
-            disabled={updateTrigger.isPending || !mayManage}
+            disabled={updateTrigger.isPending || scheduleStarts || !mayManage}
             aria-label={t("Webhook active", "Webhook aktiv")}
             onCheckedChange={switchWebhook}
           />
@@ -2755,13 +2858,19 @@ function WebhookTriggerPanel({
         <button
           type="button"
           onClick={remove}
-          disabled={deleteTrigger.isPending || !mayManage}
+          disabled={deleteTrigger.isPending || scheduleStarts || !mayManage}
           className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
         >
           <Trash2 className="h-3 w-3" />
           {t("Remove webhook", "Webhook entfernen")}
         </button>
       </div>
+      <WebhookMessagesSwitch
+        checked={!!trigger.carriesMessages}
+        trigger={trigger}
+        disabled={updateTrigger.isPending || !mayManage}
+        onChange={switchMessages}
+      />
       {askDialog}
       <TriggerOwner agentId={agentId} trigger={trigger} />
     </div>
@@ -3081,7 +3190,8 @@ export function LiveLog({
   const agentActivity = activity.data ?? [];
   const mayHaveMore = agentActivity.length >= feedLimit;
   const live = !!runId && !!run.data && !isTerminalRunState(run.data.state);
-  const cancelRun = useCancelRun(runId ?? "");
+  const stopVia = run.data?.stopVia ?? null;
+  const cancelRun = useCancelRun(runId ?? "", stopVia);
   // Cancel is cooperative (§7.2): a successful call doesn't flip `run.state`
   // itself, it only records intent -- the run stops at its next step
   // boundary and `state` eventually reads "interrupted" on its own. So the
@@ -3134,7 +3244,7 @@ export function LiveLog({
           <div className="flex items-center gap-2">
             {live && stopping.stopping && (
               <StoppingNotice
-                forceable={stopping.forceable}
+                forceable={stopping.forceable && !!stopVia}
                 forcing={cancelRun.isPending}
                 onForce={() =>
                   cancelRun.mutate(
@@ -3149,7 +3259,7 @@ export function LiveLog({
                 }
               />
             )}
-            {live && !stopping.stopping && (
+            {live && !!stopVia && !stopping.stopping && (
               <button
                 type="button"
                 onClick={() =>
@@ -3231,9 +3341,52 @@ function RunTranscript({ run, pending }: { run: RunDTO | undefined; pending: boo
         )}
       </div>
       <RunStartPhase phase={run.phase} state={run.state} />
-      {run.state === "waiting_for_input" && <WaitingForInputCallout run={run} />}
+      {run.contentHidden ? (
+        <>
+          <ContentWithheld />
+          {run.state === "waiting_for_input" && <QuestionInMyWork runId={run.id} />}
+        </>
+      ) : (
+        <RunTranscriptContent run={run} />
+      )}
+    </div>
+  );
+}
+
+/** A run whose content is withheld asks something this reader answers in My
+ *  work: said only while My work offers it to them, by the list and the rule My
+ *  work itself uses. */
+function QuestionInMyWork({ runId }: { runId: string }) {
+  const t = useT();
+  const { data: open = [] } = useClarifications();
+  const { seats, decidesEverywhere } = useStanding();
+  const theirs = open.some(
+    (c) => c.runId === runId && mayActOn(seats, decidesEverywhere, c.departmentId),
+  );
+  if (!theirs) return null;
+  return (
+    <p className="text-sm">
+      {t(
+        "A question is open. You answer it in My work.",
+        "Eine Frage ist offen. Du beantwortest sie in „Meine Arbeit“.",
+      )}
+    </p>
+  );
+}
+
+function RunTranscriptContent({ run }: { run: RunDTO }) {
+  const t = useT();
+  return (
+    <>
+      {run.state === "waiting_for_input" &&
+        (run.mayAnswer ? <WaitingForInputCallout run={run} /> : <OthersQuestion run={run} />)}
       {run.state === "failed" && <RunFailureReason reason={run.failureReason ?? run.output} />}
-      <ConnectionRequiredNotice value={run.connectionRequired} agentId={run.agentId} />
+      <ConnectionRequiredNotice
+        value={run.connectionRequired}
+        agentId={run.agentId}
+        yours={run.loginIsYours}
+      />
+      <AccessRefusedNotice run={run} />
       <ToolNotices value={run.toolNotices} />
       <ToolDeniedNotice value={run.toolDenied} />
       <RunModelSteps
@@ -3263,7 +3416,7 @@ function RunTranscript({ run, pending }: { run: RunDTO | undefined; pending: boo
           run.toolCalls.map((call, i) => <ToolCallRow key={i} call={call} />)
         )}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -3410,6 +3563,23 @@ function WaitingForInputCallout({ run }: { run: RunDTO }) {
             : t("Send answer", "Antwort senden")}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** The question of a run whose answer the server would not take from this
+ *  reader here (`mayAnswer`). My work lists what they may answer. */
+function OthersQuestion({ run }: { run: RunDTO }) {
+  const t = useT();
+  return (
+    <div className="space-y-1 rounded-md border border-[color:var(--status-warning)]/40 bg-[color:var(--status-warning)]/10 p-3 text-sm">
+      {run.question && <p className="text-foreground/90">{run.question}</p>}
+      <p className="text-xs text-muted-foreground">
+        {t(
+          "You can't answer this question here. The questions you may answer are in My work.",
+          "Du kannst diese Frage hier nicht beantworten. Fragen, die du beantworten darfst, stehen in „Meine Arbeit“.",
+        )}
+      </p>
     </div>
   );
 }
@@ -3822,6 +3992,7 @@ function RunHistoryRow({
         {excerpt && (
           <span className="min-w-0 flex-1 basis-48 truncate text-muted-foreground">{excerpt}</span>
         )}
+        {run.contentHidden && <ContentWithheld className="min-w-0 flex-1 basis-48 text-xs" />}
       </button>
       {open && (
         <div className="border-t border-border bg-background/30 p-3">

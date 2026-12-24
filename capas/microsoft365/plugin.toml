@@ -12,7 +12,7 @@
 name = "microsoft365"
 category = "office"
 label = "Microsoft 365"
-version = "1.12.2"
+version = "1.12.3"
 type = "tool_pack"
 trust = "first_party"
 summary = "Connect Microsoft 365 — SharePoint/OneDrive knowledge base, plus Outlook, Calendar, Teams, Word, Excel and PowerPoint tools"
@@ -32,6 +32,7 @@ type = "mail.received"
 label = "New email"
 description = "Starts the agent when a new mail arrives in a Microsoft 365 mailbox. The mail is handed to the run as data, never as instructions. An account signed in for the organisation always watches its own mailbox."
 polled = true
+person_message = true
 # The trigger editor's tab.
 editor_label = "On new email"
 # What a new trigger's task starts with in the editor.
@@ -67,3 +68,62 @@ default_from = "default_user"
 key = "folder"
 label = "Folder"
 default = "inbox"
+
+# What an agent may do in the conversation of the message that started it while
+# nobody released the mailbox to people from outside: answer that message and read
+# it. Compared with the event letter for letter; an argument listed nowhere
+# makes the call an ordinary one (docs/developer/manifest-reference.md).
+[plugin.triggers.conversation]
+fields = ["id", "mailbox", "from_address"]
+
+# To the sender alone, quoting nothing but their own mail. userId is required:
+# without it the call goes to the connection's default mailbox.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_reply"
+does = "reply"
+match = { messageId = "id", userId = "mailbox", recipients = "from_address" }
+lists = ["recipients"]
+free = ["body", "html", "importance"]
+absent = ["cc", "bcc", "attachments"]
+
+# The same answer kept as a draft: returns its id and link.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_create_reply_draft"
+does = "reply"
+match = { messageId = "id", userId = "mailbox", recipients = "from_address" }
+lists = ["recipients"]
+free = ["body", "html", "importance"]
+absent = ["replyAll", "cc", "bcc", "attachments"]
+
+# Graph answers this one with the mail, so it counts as reading it. An error
+# names no folder but the one the call names.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_move"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["destinationFolderId"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_get"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["format"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_list_attachments"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+
+# Graph looks the attachment up inside the mail.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_get_attachment"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["attachmentId"]
+
+# Graph answers this one with the mail, so it counts as reading it.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_mark_read"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["isRead"]

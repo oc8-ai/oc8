@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.db.session import tenant_session
+from oc8.ids import uuid_or_none
 from oc8.realtime import audience
 from oc8.realtime.bus import get_event_bus
 
@@ -30,39 +31,86 @@ async def publish_agent_status(agent: m.Agent) -> None:
     )
 
 
-async def _bound_to(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
-    """Whether `db`'s transaction carries this tenant's RLS binding. It is
+async def _binding(db: AsyncSession) -> str:
+    """The tenant `db`'s transaction is bound to; "" for none. The binding is
     transaction-local (`tenant_session`), so a caller that committed mid-way
     (the isolated control plane publishes right after its commits) holds a
     session that would see nothing -- and, on some tables, raise."""
-    setting = await db.scalar(text("SELECT current_setting('app.tenant_id', true)"))
-    return bool(setting == str(tenant_id))
+    return str(await db.scalar(text("SELECT current_setting('app.tenant_id', true)")) or "")
+
+
+async def _bound_to(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Whether `db`'s transaction carries this tenant's RLS binding."""
+    return await _binding(db) == str(tenant_id)
+
+
+async def _look_up[T](
+    db: AsyncSession | None,
+    tenant_id: uuid.UUID,
+    key: uuid.UUID,
+    lookup: Callable[[AsyncSession, uuid.UUID], Awaitable[T]],
+) -> T:
+    """`lookup` for `key` on the caller's session while its transaction is open
+    (it may hold the agent uncommitted: the in-process engine publishes inside
+    its own transaction), bound again when a commit ended the binding: one
+    request never takes a second connection while it holds one. Between two
+    transactions, without a session, or on another tenant's, a fresh tenant
+    session -- the same pattern as `EventBus._send_push` for the emitters that
+    run with no session (the containerized runtimes' poll loops).
+
+    In a savepoint, so that a failure leaves the caller's transaction usable;
+    on the connection, as rolling back one of the session's would expire every
+    object the caller holds."""
+    if db is not None and db.in_transaction():
+        async with (await db.connection()).begin_nested():
+            bound = await _binding(db)
+            if not bound:
+                await db.execute(
+                    text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+                )
+            if bound in ("", str(tenant_id)):
+                return await lookup(db, key)
+    async with tenant_session(tenant_id) as fresh:
+        return await lookup(fresh, key)
 
 
 async def _audience_for(
-    db: AsyncSession | None, tenant_id: uuid.UUID, agent_id: uuid.UUID
+    db: AsyncSession | None,
+    tenant_id: uuid.UUID,
+    key: uuid.UUID,
+    lookup: Callable[[AsyncSession, uuid.UUID], Awaitable[audience.PersonalAudience]],
 ) -> audience.PersonalAudience:
-    """`audience.personal_audience`, from the cache when it can, else from the
-    caller's session when that is bound to the tenant (it may hold the agent
-    uncommitted: the in-process engine publishes inside its own transaction),
-    else from a fresh tenant session -- the same pattern as `EventBus._send_push`
-    for the emitters that run with no session (the containerized runtimes'
-    poll loops). A lookup that fails publishes nothing."""
-    hit = audience.cached(agent_id)
+    """`lookup` (`audience.personal_audience` of an agent, `audience.
+    run_audience` of a run) for `key`, from the cache when it can, else as
+    `_look_up` does. A lookup that fails publishes nothing."""
+    hit = audience.cached(key)
     if hit is not None:
         return hit
     try:
-        if db is not None and await _bound_to(db, tenant_id):
-            return await audience.personal_audience(db, agent_id)
-        async with tenant_session(tenant_id) as fresh:
-            return await audience.personal_audience(fresh, agent_id)
+        return await _look_up(db, tenant_id, key, lookup)
     except Exception:
         logger.warning(
-            "could not resolve the live audience of agent %s; publishing nothing",
-            agent_id,
+            "could not resolve the live audience of %s; publishing nothing",
+            key,
             exc_info=True,
         )
         return audience.UNKNOWN
+
+
+async def _content_reach(
+    db: AsyncSession | None, tenant_id: uuid.UUID, run_id: uuid.UUID | None
+) -> frozenset[uuid.UUID] | None:
+    """`audience.content_reach`, looked up as `_look_up` does and asked for
+    every event: what the run read may have been noted by another process a
+    moment ago. Nobody when the lookup fails. None: what the run read limits
+    nobody."""
+    if run_id is None:
+        return None
+    try:
+        return await _look_up(db, tenant_id, run_id, audience.content_reach)
+    except Exception:
+        logger.warning("could not resolve who may see run %s", run_id, exc_info=True)
+        return frozenset()
 
 
 async def publish_run_content(
@@ -71,20 +119,40 @@ async def publish_run_content(
     tenant_id: uuid.UUID,
     agent_id: uuid.UUID,
     event: dict[str, Any],
+    run_id: uuid.UUID | None = None,
 ) -> None:
     """The one door for what an agent's run SAYS (spec A4): `event` is
     `{"type", "data", "source"}`. A standard agent's goes tenant-wide as it
     always did; a personal agent's to its department's owner alone
     (`publish_member_event`); a personal agent's whose owner has left, or an
-    agent the lookup cannot see, to nobody. Status events are metadata (R2)
-    and keep `publish_event`."""
-    who = await _audience_for(db, tenant_id, agent_id)
+    agent the lookup cannot see, to nobody. What Oscar says in a chat goes to
+    that chat's member alone (`copilot.privacy`), told by the event's `run_id`;
+    without one, to nobody. Of all these only to who may see what the run read
+    (`_content_reach`), which lets nobody hear more than without it; `run_id`
+    names the run when the event does not. Status
+    events are metadata (R2) and keep `publish_event`."""
+    who = await _audience_for(db, tenant_id, agent_id, audience.personal_audience)
+    if who.per_run:
+        run_id = uuid_or_none(event["data"].get("run_id"))
+        who = (
+            await _audience_for(db, tenant_id, run_id, audience.run_audience)
+            if run_id is not None
+            else audience.UNKNOWN
+        )
     type_, data, source = str(event["type"]), dict(event["data"]), str(event["source"])
+    if who.personal and who.owner_member_id is None:
+        return
+    reach = await _content_reach(db, tenant_id, run_id or uuid_or_none(data.get("run_id")))
     bus = get_event_bus()
-    if not who.personal:
+    if who.owner_member_id is not None:
+        if reach is None or who.owner_member_id in reach:
+            await bus.publish_member_event(
+                tenant_id, [who.owner_member_id], type_, data, source=source
+            )
+    elif reach is None:
         await bus.publish_event(tenant_id, type_, data, source=source)
-    elif who.owner_member_id is not None:
-        await bus.publish_member_event(tenant_id, [who.owner_member_id], type_, data, source=source)
+    elif reach:
+        await bus.publish_event(tenant_id, type_, data, source=source, limit=reach)
 
 
 async def publish_run_output_delta(
@@ -330,6 +398,16 @@ def _off_the_feed(db: AsyncSession) -> bool:
     return bool(db.info.get(_OFF_THE_FEED_KEY))
 
 
+#: `session.info` key: the run this session works for.
+_WORKS_FOR_KEY = "oc8_works_for_run"
+
+
+def works_for_run(db: AsyncSession, run_id: uuid.UUID) -> None:
+    """The feed lines `db` writes from here are the run's: whoever may not see
+    what it read gets none of them. Set by whoever loads a run to carry it on."""
+    db.info[_WORKS_FOR_KEY] = run_id
+
+
 async def record_activity(
     db: AsyncSession,
     *,
@@ -343,9 +421,11 @@ async def record_activity(
     """One feed line; None when `db` is kept off the feed (`keep_off_the_feed`)."""
     if _off_the_feed(db):
         return None
+    run_id: uuid.UUID | None = db.info.get(_WORKS_FOR_KEY)
     row = m.ActivityEvent(
         tenant_id=tenant_id,
         agent_id=agent_id,
+        run_id=run_id,
         status=status,
         message=message,
         detail=detail,
@@ -371,7 +451,9 @@ async def record_activity(
             tenant_id, event["type"], event["data"], source=event["source"]
         )
     else:
-        await publish_run_content(db, tenant_id=tenant_id, agent_id=agent_id, event=event)
+        await publish_run_content(
+            db, tenant_id=tenant_id, agent_id=agent_id, event=event, run_id=run_id
+        )
     return row
 
 
@@ -453,9 +535,6 @@ def _run_pending(session: Any) -> None:
         return
     session.info.pop(_SAVEPOINT_MARKS_KEY, None)
     pending = session.info.pop(_AFTER_COMMIT_KEY, [])
-    if not pending:
-        return
-    loop = asyncio.get_running_loop()
     for factory in pending:
         if isinstance(factory, _Call):
             try:
@@ -463,7 +542,8 @@ def _run_pending(session: Any) -> None:
             except Exception:
                 logger.warning("after-commit callback failed", exc_info=True)
             continue
-        task = loop.create_task(factory())
+        # Only a publish needs a running event loop; a callback sees to its own.
+        task = asyncio.get_running_loop().create_task(factory())
         _after_commit_tasks.add(task)
         task.add_done_callback(_after_commit_tasks.discard)
 
@@ -473,7 +553,11 @@ def _drop_pending(session: Any, previous_transaction: Any) -> None:
     # transaction's rollback means none of the rows ever existed; a savepoint's
     # means only the ones written inside it did not, so only the events queued
     # inside it go. A savepoint rolled back inside a transaction that then
-    # commits keeps every event queued before it.
+    # commits keeps every event queued before it. A failed flush names its own
+    # transaction, having rolled back the savepoint (or root) around it, which
+    # may then end without another event.
+    while not previous_transaction.nested and previous_transaction.parent is not None:
+        previous_transaction = previous_transaction.parent
     if previous_transaction.parent is None:
         session.info.pop(_AFTER_COMMIT_KEY, None)
         session.info.pop(_SAVEPOINT_MARKS_KEY, None)
@@ -538,7 +622,7 @@ async def publish_chat_message_created(
     session: m.ChatSession,
     message: m.ChatMessage,
     run_id: uuid.UUID | None,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
 ) -> None:
     """Spec §2.4: `{session_id, message_id, role, run_id}` to every member who
@@ -548,7 +632,7 @@ async def publish_chat_message_created(
     from oc8.chat.audience import session_audience_or_nobody
 
     audience = await session_audience_or_nobody(
-        db, session=session, acting_subject=acting_subject, acting_role=acting_role
+        db, session=session, acting_member_id=acting_member_id, acting_role=acting_role
     )
     if not audience:
         return

@@ -115,6 +115,31 @@ async def test_update_trigger_recomputes_next_run_on_cron_change(
         assert updated.next_run_at != original_next_run
 
 
+async def test_an_agents_triggers_keep_their_order_when_one_changes(
+    app_session: AppSessionFactory,
+) -> None:
+    """A page that tells two webhooks apart by their place must not swap them
+    after saving one."""
+    tenant, agent_id = uuid.uuid4(), uuid.uuid4()
+    async with app_session(tenant) as db:
+        made = [
+            await create_trigger(
+                db, tenant_id=tenant, agent_id=agent_id, kind="webhook", task_text=str(n)
+            )
+            for n in range(4)
+        ]
+        # The first three at one time, so their ids decide; the last is older.
+        made[3].created_at = made[0].created_at - timedelta(days=1)
+        await db.flush()
+        order = [made[3].id, *sorted(t.id for t in made[:3])]
+        assert [t.id for t in await list_triggers_for_agent(db, agent_id=agent_id)] == order
+        for trigger in made:
+            await update_trigger(db, trigger, carries_messages=True)
+            await db.flush()
+            listed = await list_triggers_for_agent(db, agent_id=agent_id)
+            assert [t.id for t in listed] == order
+
+
 async def test_list_and_delete_trigger(app_session: AppSessionFactory) -> None:
     tenant = uuid.UUID(str(ACME_TENANT_ID))
     agent_id = uuid.uuid4()

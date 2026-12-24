@@ -331,7 +331,7 @@ async def rule_from_approval(
     catalog = await action_catalog(
         db, tenant_id=agent.tenant_id, connections=[rule.scope.connection or ""]
     )
-    await upsert_statuses(db, agent=agent, gs=plan.after, catalog=catalog)
+    await upsert_statuses(db, agent=agent, gs=plan.after, catalog=catalog, member_id=member_id)
     published = (
         clean
         and may_publish

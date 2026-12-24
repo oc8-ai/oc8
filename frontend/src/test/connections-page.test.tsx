@@ -93,6 +93,8 @@ vi.mock("@/components/connections/connect-dialog", () => ({
     open ? <div role="dialog">dialog:{integration}</div> : null,
 }));
 
+import { toast } from "sonner";
+import { ApiError } from "@/lib/api";
 import {
   ConnectionsPage,
   type ConnectionsSearch,
@@ -267,6 +269,30 @@ describe("ConnectionsPage", () => {
       expect(enable).toHaveBeenCalledWith({ pluginId: "c2", grantedPermissions: ["mcp:connect"] }),
     );
     expect(await screen.findByRole("dialog")).toHaveTextContent("dialog:odoo_mcp");
+  });
+
+  it("says in the person's language that the name is taken", async () => {
+    may.mockReturnValue(true);
+    integrations.mockReturnValue({
+      data: [{ ...ODOO, available: false, permissions: [] }],
+      isLoading: false,
+    });
+    enable.mockRejectedValue(
+      new ApiError("data of another system is released", 409, {
+        detail: "data of another system is released",
+        code: "system_name_taken",
+        name: "odoo",
+      }),
+    );
+    const error = vi.spyOn(toast, "error");
+    renderPage();
+    const picker = await openPicker();
+    fireEvent.click(within(picker).getByRole("button", { name: /Bereitstellen.*Odoo/ }));
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        expect.stringMatching(/^Unter dem Namen „odoo“ sind schon Daten/),
+      ),
+    );
   });
 
   it("offers making it available only to whoever may enable plugins", async () => {

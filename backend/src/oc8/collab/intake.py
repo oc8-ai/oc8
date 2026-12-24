@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import uuid
 from functools import partial
+from typing import Any
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
@@ -31,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.pause import is_paused
+from oc8.data_rights.asker import UNIDENTIFIED, Asker, asker_stamp, flow_run_asker
 from oc8.realtime.emit import publish_after_commit, record_activity
 from oc8.runtime.intake import enqueue_run, publish_run
 from oc8.runtime.repository import RunRepository
@@ -64,6 +66,31 @@ def brief(handoff: m.Handoff, type_name: str) -> str:
     if not (handoff.payload or {}):
         lines.append("- (leer)")
     return "\n".join(lines)
+
+
+async def _handoff_asker(db: AsyncSession, handoff: m.Handoff) -> Asker:
+    """Who is behind a handoff: the flow run that made it, else the person who
+    raised it -- never the one who accepts it, nor anything in its payload."""
+    if handoff.flow_run_id is not None:
+        flow_run = await db.get(m.FlowRun, handoff.flow_run_id)
+        if flow_run is None or flow_run.tenant_id != handoff.tenant_id:
+            return UNIDENTIFIED
+        return await flow_run_asker(db, flow_run)
+    member_id = await db.scalar(
+        select(m.OrgMember.id).where(
+            m.OrgMember.tenant_id == handoff.tenant_id,
+            m.OrgMember.subject_uuid == handoff.created_by,
+            m.OrgMember.deleted_at.is_(None),
+        )
+    )
+    return Asker("person", member_id) if member_id is not None else UNIDENTIFIED
+
+
+async def _run_context(db: AsyncSession, handoff: m.Handoff, type_name: str) -> dict[str, Any]:
+    return {
+        "task": brief(handoff, type_name),
+        **asker_stamp(await _handoff_asker(db, handoff)),
+    }
 
 
 async def route_to_team_lead(
@@ -130,7 +157,7 @@ async def route_to_team_lead(
             db,
             tenant_id=tenant_id,
             agent_id=lead.id,
-            context={"task": brief(handoff, type_name)},
+            context=await _run_context(db, handoff, type_name),
             source="handoff",
             idempotency_key=f"handoff:{handoff.id}",
             task_id=task.id,
@@ -256,7 +283,7 @@ async def start_parked_handoffs(
                 run = await repo.create(
                     tenant_id=lead.tenant_id,
                     agent_id=lead.id,
-                    context={"task": brief(handoff, type_name)},
+                    context=await _run_context(db, handoff, type_name),
                     source="handoff",
                     idempotency_key=await _handoff_run_key(db, handoff.id),
                     task_id=task.id,

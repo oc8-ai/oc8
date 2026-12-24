@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Annotated, get_args
+from collections.abc import Mapping
+from typing import Annotated, Final, get_args
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import ColumnElement, and_, func, or_, select, update
@@ -16,12 +17,14 @@ from sqlalchemy.dialects.postgresql import insert
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
+from oc8.approvals.content import hidden_of_told
 from oc8.auth import Principal
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, VIEW, perm
-from oc8.authz.scope import DepartmentScope, scope_for_principal
+from oc8.authz.scope import DepartmentScope, HumanActor, scope_for_principal
 from oc8.boards.repo import board_notice_visible
 from oc8.config import get_settings
+from oc8.notifications.events import WITHHELD, withheld_title
 from oc8.notifications.service import NotificationKind
 from oc8.schemas.dto import (
     LocalizedTextDTO,
@@ -144,18 +147,28 @@ async def unsubscribe(endpoint: str, principal: CurrentPrincipal, db: DbSession)
 # --- the member's inbox ----------------------------------------------------
 
 _KINDS: tuple[str, ...] = get_args(NotificationKind)
+#: The kinds that quote an approval card.
+_OF_APPROVALS: Final = ("approval.created", "approval.decided")
 _CURSOR_SEP = "_"
 #: URL-safe (no `+` of an ISO offset), microsecond-exact.
 _CURSOR_TS = "%Y%m%dT%H%M%S.%fZ"
 
 
-def _dto(n: m.MemberNotification) -> NotificationDTO:
+def _dto(n: m.MemberNotification, *, hidden: Mapping[uuid.UUID, str]) -> NotificationDTO:
+    """`hidden`: the approvals whose words are not the member's, by status."""
+    title = LocalizedTextDTO(en=n.title.get("en", ""), de=n.title.get("de", ""))
+    body = LocalizedTextDTO(en=n.body.get("en", ""), de=n.body.get("de", ""))
+    if n.kind in _OF_APPROVALS and n.subject_id is not None and n.subject_id in hidden:
+        en, de = withheld_title(n.kind, hidden[n.subject_id])
+        title = LocalizedTextDTO(en=en, de=de)
+        if n.kind == "approval.created":  # the other's body is who decided it
+            body = LocalizedTextDTO(en=WITHHELD[0], de=WITHHELD[1])
     return NotificationDTO(
         id=n.id,
         kind=n.kind,
         subject_id=n.subject_id,
-        title=LocalizedTextDTO(en=n.title.get("en", ""), de=n.title.get("de", "")),
-        body=LocalizedTextDTO(en=n.body.get("en", ""), de=n.body.get("de", "")),
+        title=title,
+        body=body,
         link=n.link,
         created_at=n.created_at,
         read=n.read_at is not None,
@@ -176,17 +189,21 @@ def _parse_cursor(raw: str) -> tuple[dt.datetime, uuid.UUID]:
 
 async def _visible(
     request: Request, db: DbSession, principal: Principal
-) -> tuple[m.OrgMember, ColumnElement[bool]]:
-    """The caller's member row and the one place a notification's subject can
+) -> tuple[m.OrgMember, DepartmentScope, ColumnElement[bool]]:
+    """The caller's member row, where they stand, and the one place a notification's subject can
     veto its listing: a `board.available` item whose board the member can no
     longer see (`boards.repo`). A SQL predicate, so total, unread count and
     cursor pages agree with the items listed."""
     member, scope = await _member_and_scope(db, principal)
     authority = await authority_for_principal(request, db, principal)
-    return member, board_notice_visible(
-        scope=scope,
-        tenant_wide=tenant_wide_read(authority, perm(AGENT, VIEW)),
-        member_id=member.id,
+    return (
+        member,
+        scope,
+        board_notice_visible(
+            scope=scope,
+            tenant_wide=tenant_wide_read(authority, perm(AGENT, VIEW)),
+            member_id=member.id,
+        ),
     )
 
 
@@ -204,7 +221,7 @@ async def list_notifications(
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> NotificationPageDTO:
-    member, visible = await _visible(request, db, principal)
+    member, scope, visible = await _visible(request, db, principal)
     n = m.MemberNotification
     base = [n.member_id == member.id, visible]
     if unread:
@@ -227,8 +244,12 @@ async def list_notifications(
     )
     has_more = len(rows) > limit
     page = rows[:limit]
+    # A notice is kept as it was written; the card has since been decided.
+    told_of = {r.subject_id for r in page if r.kind in _OF_APPROVALS and r.subject_id}
+    actor = HumanActor(principal=principal, member=member, scope=scope)
+    hidden = await hidden_of_told(db, told_of, tenant_id=member.tenant_id, reader=actor)
     return NotificationPageDTO(
-        items=[_dto(r) for r in page],
+        items=[_dto(r, hidden=hidden) for r in page],
         total_count=total,
         next_cursor=_cursor(page[-1]) if has_more and page else None,
     )
@@ -242,7 +263,7 @@ async def list_notifications(
 async def unread_count(
     request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> UnreadCountDTO:
-    member, visible = await _visible(request, db, principal)
+    member, _scope, visible = await _visible(request, db, principal)
     n = m.MemberNotification
     count = (
         await db.execute(

@@ -16,7 +16,7 @@ import logging
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -41,7 +41,12 @@ from oc8.config import get_settings
 from oc8.db.session import tenant_session
 from oc8.guardrails.card_rule import may_edit_agent
 from oc8.learning.rule_signals import card_key
-from oc8.learning.rule_suggestions import open_suggestions, suggestion_key, suggestion_row_words
+from oc8.learning.rule_suggestions import (
+    open_suggestions,
+    suggestion_key,
+    suggestion_row_words,
+    visible_to,
+)
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -169,6 +174,31 @@ def _audience(approval: m.ApprovalRequest) -> tuple[bool, uuid.UUID | None]:
     return True, owner
 
 
+#: All a notice says to somebody who may not read the card.
+_WAITS: Final = "Eine Entscheidung wartet"
+_WAS_ASKED: Final = "Eine Freigabe"
+
+
+async def _may_not_read(
+    db: AsyncSession, approval: m.ApprovalRequest, people: list[m.ApprovalChannelBinding]
+) -> set[uuid.UUID]:
+    """The bindings of those who may not read what the card says
+    (`approvals.content`): a seat that only looks on is told of it too, and a
+    decided card is no longer its deciders'."""
+    from oc8.approvals.content import withheld_from
+    from oc8.notifications.events import approval_deciders
+
+    unread = {
+        person.id
+        for person in people
+        if await withheld_from(db, [approval], member_id=person.member_id)
+    }
+    if unread and approval.status == "pending":
+        deciders = set(await approval_deciders(db, approval))
+        unread -= {person.id for person in people if person.member_id in deciders}
+    return unread
+
+
 async def _messenger_muted(
     db: AsyncSession, tenant_id: uuid.UUID, member_ids: list[uuid.UUID | None]
 ) -> set[uuid.UUID]:
@@ -203,6 +233,7 @@ class _Hints:
         self._stack = AsyncExitStack()
         self._db: AsyncSession | None = None
         self._agent: m.Agent | None = None
+        self._row: m.RuleSuggestion | None = None
         self._hint: tuple[str, str] | None = None
         self._loaded = False
         self._broken = False
@@ -222,6 +253,7 @@ class _Hints:
             return
         base = get_settings().frontend_base_url.rstrip("/")
         self._agent = agent
+        self._row = row
         self._hint = (
             "💡 Vorschlag aus deinen Freigaben: " + suggestion_row_words(row)["de"],
             f"{base}/agents/{agent.id}?tab=guardrails",
@@ -229,19 +261,22 @@ class _Hints:
 
     async def for_member(self, member_id: uuid.UUID) -> tuple[str, str] | None:
         """The hint and link for one recipient, or None: only someone who may
-        edit the agent is told, and the text carries the suggested bound at
-        most, never approved or rejected values or names."""
+        edit the agent and see what the suggestion is from is told, and the
+        text carries the suggested bound at most, never approved or rejected
+        values or names."""
         if self._broken:
             return None
         try:
             if not self._loaded:
                 await self._load()
-            if self._hint is None or self._agent is None or self._db is None:
+            if self._hint is None or self._agent is None or self._row is None or self._db is None:
                 return None
             member = await self._db.get(m.OrgMember, member_id)
             if member is None or not await may_edit_agent(
                 self._db, member_id=member_id, agent=self._agent, token_role=member.last_token_role
             ):
+                return None
+            if not await visible_to(self._db, [self._row], member_id=member_id):
                 return None
             return self._hint
         except Exception:
@@ -333,13 +368,16 @@ async def _announce_to(
                 # A person's own web card: their phone, nobody else's.
                 only_member=allowed_only,
             )
+            unread = await _may_not_read(db, approval, people)
             muted = await _messenger_muted(db, approval.tenant_id, [p.member_id for p in people])
             sent: dict[str, str] = {}
             for person in people:
                 if person.external_id is None or person.member_id in muted:
                     continue
                 personal = outgoing
-                if (
+                if person.id in unread:
+                    personal = notice.without_content(_WAITS)
+                elif (
                     caps.renders_hint
                     and not outgoing.content_withheld
                     and person.member_id is not None
@@ -416,12 +454,13 @@ async def close_out(
                 action_type=approval.action_type,
                 only_member=only_member,
             )
+            unread = await _may_not_read(db, approval, people)
             known = by_channel.get(channel_id) or {}
             for person in people:
                 if person.external_id is None:
                     continue
                 await channel.withdraw(
-                    notice,
+                    notice.without_content(_WAS_ASKED) if person.id in unread else notice,
                     external_id=person.external_id,
                     handle=known.get(person.external_id),
                     outcome=outcome,
@@ -816,6 +855,7 @@ async def continue_free_text(
             # steer and stop it -- here and in the web chat.
             originating_operator=None,
             for_person=member.subject,
+            sender_id=member.id,
             chat_channel=channel,
             chat_channel_external_id=text.external_id,
         )
@@ -892,8 +932,10 @@ async def _steer_running_turn(
 
     Only the sender's own run (Ruling 58: the same "whose run" rule as Live,
     watch and the web's steer, `whose_run`) in the chat this message would
-    otherwise go to. Returns True when the message was consumed; False lets it
-    start a new turn (nothing is running, or the run is somebody else's)."""
+    otherwise go to; one that somebody else wrote into takes the stop word
+    only, parked on a question too: it is their way out (R63). Returns True
+    when the message was consumed; False lets it start a new turn (nothing is
+    running, or the run is somebody else's)."""
     from sqlalchemy import select
 
     from oc8.runtime.person import whose_run
@@ -911,19 +953,25 @@ async def _steer_running_turn(
                 m.AgentRun.tenant_id == session.tenant_id,
                 m.AgentRun.source == "chat",
                 m.AgentRun.context["chat_session_id"].astext == str(session.id),
-                m.AgentRun.state.in_(_STEERABLE_STATES),
+                m.AgentRun.state.in_((*_STEERABLE_STATES, "waiting_for_input")),
             )
-            .order_by(m.AgentRun.created_at.desc())
+            # A parked one only when nothing is being answered.
+            .order_by(m.AgentRun.state == "waiting_for_input", m.AgentRun.created_at.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
-    if run is None or not (await whose_run(db, run)).is_own(member.subject):
+    whose = await whose_run(db, run) if run is not None else None
+    if run is None or whose is None or not whose.is_own(member.id):
         return False
+    if run.state not in _STEERABLE_STATES and whose.is_steered_by(member.id):
+        return False  # their own parked question: a new turn, as before
     if text.text.strip().lower() in _ESCAPE_WORDS:
         await request_stop(db, run=run, actor_member_id=member.id, principal=None, door=channel)
         await db.commit()
         await tell_sender_gated(impl, text.external_id, _STOPPED)
         return True
+    if not whose.is_steered_by(member.id):
+        return False
     if not await run_accepts_inputs(db, run):
         await tell_sender_gated(impl, text.external_id, _NOT_STEERABLE)
         return True
@@ -978,7 +1026,8 @@ async def _answer_parked_question(
     the one the sender was handed numbered options for (`executor.py`). A plain
     question keeps its old door (the sender was told to answer in oc8), so free
     text then starts a new turn as before. Only runs in the sender's OWN chat
-    sessions qualify: the run acts for them, nobody else answers it.
+    sessions qualify, and only for a turn they wrote
+    (`person.may_answer_its_question`).
 
     Returns True when the message was consumed (answered, or refused with the
     questions repeated), False to let it start a new turn.
@@ -996,6 +1045,7 @@ async def _answer_parked_question(
         return False
     from oc8.chat.service import QuestionNotAnswerable, answer_parked_question
     from oc8.runtime.clarification import AnswerRefused
+    from oc8.runtime.person import may_answer_its_question
 
     own_sessions = [
         str(sid)
@@ -1024,7 +1074,7 @@ async def _answer_parked_question(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if run is None:
+    if run is None or not may_answer_its_question(run.context, member):
         return False
     session = await db.get(m.ChatSession, uuid.UUID(str(run.context["chat_session_id"])))
     clarification = (

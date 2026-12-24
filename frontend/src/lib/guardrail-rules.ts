@@ -91,6 +91,7 @@ export interface RecordValue {
 export interface RecordTestEvidence {
   index: number;
   readTool: string;
+  /** Null, like `value`, for somebody who may not see the record. */
   exampleId?: string | number | null;
   /** The kind of record the example was read as. */
   entity?: string | null;
@@ -853,7 +854,10 @@ export function formatTestEvidence(
 ): string {
   const value = formatValue(e.value, lang, money && type === "number");
   const example = String(e.exampleId ?? "");
-  return lang === "de" ? `Test an ${example}: ${value}` : `Tested on ${example}: ${value}`;
+  if (!example) return lang === "de" ? "Getestet" : "Tested";
+  const tested = lang === "de" ? `Test an ${example}` : `Tested on ${example}`;
+  // No value: the record's was empty.
+  return value ? `${tested}: ${value}` : tested;
 }
 
 /** Whether a condition's field holds money: the capa's amount (`value_eur`)

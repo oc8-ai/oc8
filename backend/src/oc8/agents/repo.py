@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, Select, and_, false, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, false, func, not_, or_, select, true
 
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import (
@@ -34,8 +34,10 @@ from oc8.authz.permissions import (
     VIEW,
     perm,
 )
+from oc8.copilot.privacy import oscar_agent_ids, others_oscar_run
 from oc8.departments.repo import personal_reachable, private_department_ids
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Agent, Department
+from oc8.models.run import AgentRun
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Collection
@@ -402,6 +404,13 @@ class RunReach:
     #: `private`; kept apart so `agent_runnable_in` can refuse a reach that
     #: was not built to start. None on a reach built to read or control runs.
     personal_refused: frozenset[uuid.UUID] | None = None
+    #: The subject of the person reading. Of the tenant Assistant's runs a
+    #: reach admits only this member's own (`copilot.privacy`), whatever else
+    #: it admits; None admits none of them.
+    reader: uuid.UUID | None = None
+    #: Only on the emergency-stop reach (`cancel_reach`): every member's
+    #: Assistant run may be stopped. Its route answers without content.
+    every_conversation: bool = False
 
 
 #: The permissions a run door asks for. None of them is a seat permission, and
@@ -439,13 +448,19 @@ def _base_reach(*, authority: Authority, scope: DepartmentScope, permission: str
     """`run_reach` before the private departments are taken out (`private`
     empty). Only `run_reach` and `cancel_reach` build on it."""
     if reads_every_run(authority, permission):
-        return RunReach(every_agent=True, departments=frozenset(), private=frozenset())
+        return RunReach(
+            every_agent=True,
+            departments=frozenset(),
+            private=frozenset(),
+            reader=scope.member_id,
+        )
     held = permission in authority.tenant_wide
     departments = scope.viewable if held else frozenset()
     return RunReach(
         every_agent=False,
         departments=departments | scope.owner_departments_for(permission),
         private=frozenset(),
+        reader=scope.member_id,
     )
 
 
@@ -454,9 +469,9 @@ async def run_reach(
 ) -> RunReach:
     """Whose runs this caller may reach with `permission`.
 
-    Every agent's (`reads_every_run`): including the tenant Assistant's and
-    those of deleted agents, exactly as before this funnel existed -- but
-    never a personal department's the caller does not own (`private`).
+    Every agent's (`reads_every_run`): including those of deleted agents --
+    but never a personal department's the caller does not own (`private`), and
+    of the tenant Assistant's only the caller's own (`reader`).
 
     Departmental: the caller holds `permission` (always tenant-wide, see
     `RUN_PERMISSIONS`) but does not read agents tenant-wide -- a composed role,
@@ -484,11 +499,12 @@ async def run_reach(
 
 def cancel_reach(*, authority: Authority, scope: DepartmentScope) -> RunReach:
     """The `run:control` reach of the emergency stop (ruling U1): `run_reach`
-    WITHOUT the private departments, so an admin may still cancel a runaway
-    run of a personal agent. Only `POST /runs/{id}/cancel` builds it, and that
-    route answers a private run with no content and audits who stopped it.
-    Never a reach to read from."""
-    return _base_reach(authority=authority, scope=scope, permission=RUN_CONTROL)
+    WITHOUT the private departments and with every member's Assistant runs, so
+    an admin may still cancel a runaway run of either. Only `POST
+    /runs/{id}/cancel` builds it, and that route answers a private run with no
+    content and audits who stopped it. Never a reach to read from."""
+    base = _base_reach(authority=authority, scope=scope, permission=RUN_CONTROL)
+    return replace(base, every_conversation=True)
 
 
 async def start_reach(
@@ -579,6 +595,21 @@ async def resolve_start_reach(request: Request, db: AsyncSession, actor: HumanAc
     return await start_reach(db, authority=authority, scope=actor.scope)
 
 
+def own_conversations(reach: RunReach) -> ColumnElement[bool]:
+    """The queried `AgentRun` is no colleague's run with the tenant Assistant.
+    `run_reachable_agent` admits an AGENT; a listing of that agent's runs or
+    their files needs this too."""
+    if reach.every_conversation:
+        return true()
+    return not_(others_oscar_run(reach.reader))
+
+
+def restrict_runs_to_reach[TP: tuple[Any, ...]](stmt: Select[TP], reach: RunReach) -> Select[TP]:
+    """`stmt` over `AgentRun`, narrowed to the runs `reach` admits: of the
+    agents it admits, and never a colleague's conversation."""
+    return _restrict_to_agents(stmt, AgentRun.agent_id, reach).where(own_conversations(reach))
+
+
 def restrict_to_run_reach[TP: tuple[Any, ...]](
     stmt: Select[TP], agent_id: Any, reach: RunReach
 ) -> Select[TP]:
@@ -593,7 +624,18 @@ def restrict_to_run_reach[TP: tuple[Any, ...]](
     a row is not shown, nor one of a private department. An empty department
     set short-circuits to `WHERE false`, never to a skipped filter -- the
     `IN ()` trap `visible_agents` documents.
+
+    For rows that name an agent and no run (the activity feed). None of them
+    says which member's conversation it is from, so the tenant Assistant's are
+    shown to nobody. Rows that ARE runs go through `restrict_runs_to_reach`.
     """
+    stmt = _restrict_to_agents(stmt, agent_id, reach)
+    return stmt.where(or_(agent_id.is_(None), agent_id.not_in(oscar_agent_ids())))
+
+
+def _restrict_to_agents[TP: tuple[Any, ...]](
+    stmt: Select[TP], agent_id: Any, reach: RunReach
+) -> Select[TP]:
     if reach.every_agent:
         if not reach.private:
             return stmt

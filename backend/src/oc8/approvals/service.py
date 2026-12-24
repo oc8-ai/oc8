@@ -541,7 +541,8 @@ async def publish_created(
     left. Their title and detail are that person's (spec A4).
 
     `data` is the envelope when the caller's differs from the usual one.
-    `title`/`detail` travel in it. `after_commit`
+    `title`/`detail` travel in it -- never for a card of Oscar's, nor of work
+    that read data not everybody may see, whichever envelope. `after_commit`
     publishes once the caller's transaction commits (`publish_after_commit`);
     the decision who hears of it is made now, on this session.
     """
@@ -570,6 +571,19 @@ async def publish_created(
             "detail": approval.detail,
         }
     )
+    # Imported here: it reads what runs touched, which reaches back here.
+    from oc8.approvals.content import read_data, yes_if_unknown
+
+    raiser = await db.get(m.Agent, approval.agent_id) if approval.agent_id is not None else None
+    if (
+        approval.agent_id is not None and (raiser is None or raiser.is_tenant_assistant)
+    ) or await yes_if_unknown(db, approval, lambda: read_data(db, approval)):
+        # What Oscar asks quotes a member's chat (`copilot.privacy`), what a
+        # run asks the data it read, and the whole tenant hears this event: ids
+        # only. Who may see the card fetches it.
+        event = {"approval_id": str(approval_id)}
+        if approval.agent_id is not None:
+            event["agent_id"] = str(approval.agent_id)
 
     async def _publish() -> None:
         from oc8.realtime.bus import get_event_bus
@@ -947,7 +961,7 @@ async def decision_refusal(
     # not see.
     if is_member_owned(approval):
         # The person decides for themselves, and only they do: no seat, no
-        # `decide_any`, no copilot:manage carve-out -- and not the department
+        # `decide_any` -- and not the department
         # the card happens to be filed in (R21). Same sentence as a missing row
         # for anybody else. An owned card whose member cannot be read is
         # nobody's: fail closed.

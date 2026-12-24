@@ -145,8 +145,8 @@ audited (`AUDIT_ACCEPTED`), a "domains" one with its domains suggested and
 kept (domains only, never an address).
 
 A decline (`AUDIT_DECLINED`) needs the same: an open row of the agent's,
-then learning switched on (`learning_off`). It keeps the row with its
-pattern and bound: that
+then learning switched on (`learning_off`). Its audit names neither the bound
+nor the domains. It keeps the row with its pattern and bound: that
 is the stored decline `rule_patterns.blocked` reads, so the suggestion is not
 offered again, an "up to" only at a bound at least a factor of 2 away.
 Refusals raise `NotEligible`, `SuggestionRefused` or `RuleRefused` and write
@@ -646,8 +646,8 @@ async def _decidable(
 ) -> tuple[m.RuleSuggestion, m.Agent]:
     """The agent row and then the suggestion row, both locked until the
     transaction ends; raises `NotEligible` unless the member may edit the
-    agent, `SuggestionRefused("not_open")` unless the row is the agent's and
-    open.
+    agent, `SuggestionRefused("not_open")` unless the row is the agent's,
+    open and one the member may be told of (`visible_to`).
 
     The agent first, as every writer of the agent's rules locks it (the card
     rule, a publish): a publish holding the agent supersedes suggestion rows
@@ -660,7 +660,7 @@ async def _decidable(
     Its action is read without a lock first: those columns never change."""
     from oc8.approvals.allow_rules import NotEligible
     from oc8.guardrails.card_rule import may_edit_agent
-    from oc8.learning.rule_suggestions import lock_action, suggestion_key
+    from oc8.learning.rule_suggestions import lock_action, suggestion_key, visible_to
 
     mine = (
         m.RuleSuggestion.id == suggestion_id,
@@ -695,6 +695,7 @@ async def _decidable(
         or row.agent_id != locked.id
         or row.tenant_id != locked.tenant_id
         or row.state != "open"
+        or not await visible_to(db, [row], member_id=member_id)
     ):
         raise SuggestionRefused("not_open")
     return row, locked
@@ -888,7 +889,7 @@ async def accept_suggestion(
     clean = not (await draft_status(db, agent)).dirty
     agent.guardrails = guardrails_json(after)
     catalog = await action_catalog(db, tenant_id=tenant_id, connections=[key.connection])
-    await upsert_statuses(db, agent=agent, gs=after, catalog=catalog)
+    await upsert_statuses(db, agent=agent, gs=after, catalog=catalog, member_id=member_id)
     now = dt.datetime.now(dt.UTC)
     resource: dict[str, Any] = {
         "agent_id": str(agent_id),
@@ -999,7 +1000,7 @@ async def decline_suggestion(
             "own_action": row.own_action or None,
             "tier": row.tier,
             "pattern": row.pattern,
-            "bound": _plain(row.bound),
+            # No bound, no domain: what its runs read, as when it was made.
             "shown": _shown(row),
             "by": member.subject if member is not None else None,
         },

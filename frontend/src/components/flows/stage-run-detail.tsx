@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Download } from "lucide-react";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { DEFAULT_TOKENS_PER_ITEM, displayName, kindLabel } from "@/components/flows/flow-draft";
 import { downloadFlowStageTable } from "@/lib/api";
@@ -483,11 +484,7 @@ export function StageRunDetail({
           )}
         </div>
       )}
-      {hidden && (
-        <p data-testid="stage-hidden" className="mt-1 text-[11px] text-muted-foreground">
-          {t("Result not visible", "Ergebnis nicht sichtbar")}
-        </p>
-      )}
+      {hidden && <ContentWithheld className="mt-1 text-[11px]" />}
       {!hidden && result.length > 0 && (
         <table className="mt-2 w-full text-left text-[11px]">
           <tbody>

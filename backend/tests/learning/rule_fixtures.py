@@ -130,6 +130,37 @@ async def held_run(
     return run
 
 
+async def decided_card(db: AsyncSession, agent: m.Agent) -> str:
+    """An approved call of a run of the agent's that read nothing marked, as a
+    suggestion's evidence names it (`"approvals"`)."""
+    task = m.Task(
+        tenant_id=agent.tenant_id,
+        department_id=agent.department_id,
+        assigned_agent_id=agent.id,
+        title="Angebot",
+    )
+    db.add(task)
+    await db.flush()
+    run = m.AgentRun(
+        tenant_id=agent.tenant_id, agent_id=agent.id, task_id=task.id, state="done", context={}
+    )
+    db.add(run)
+    await db.flush()
+    card = m.ApprovalRequest(
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        task_id=task.id,
+        department_id=agent.department_id,
+        action_type="tool_send",
+        title="Draft",
+        status="approved",
+        payload={"run_id": str(run.id)},
+    )
+    db.add(card)
+    await db.flush()
+    return str(card.id)
+
+
 async def held_card(
     db: AsyncSession,
     office: Office,

@@ -311,9 +311,10 @@ async def decided_flow_cards(
     db: AsyncSession, approval_ids: Collection[uuid.UUID], *, actor: DecisionActor
 ) -> list[tuple[uuid.UUID, str, dt.datetime | None, str | None, str | None]]:
     """How each of these closed cards was decided, for a flow run's view:
-    `(id, status, decided_at, reason, decider's display name)`, in one query,
-    only for the cards this actor may see (`visible_to`). Nothing else of a
-    card is read out.
+    `(id, status, decided_at, reason, decider's display name)`, only for the
+    cards this actor may see (`visible_to`), and the reason only where they may
+    read what the card says (`approvals.content`). Nothing else of a card is
+    read out.
 
     `visible_to`'s `mine` branch applies here as in the inbox: the owner of a
     member-owned card sees its decision even without `approval:view`, which
@@ -321,14 +322,12 @@ async def decided_flow_cards(
     left to RLS, as defence in depth."""
     if not approval_ids:
         return []
-    rows = await db.execute(
-        select(
-            ApprovalRequest.id,
-            ApprovalRequest.status,
-            ApprovalRequest.decided_at,
-            ApprovalRequest.reason,
-            OrgMember.display_name,
-        )
+    # Imported here: it reads what the runs behind the cards touched, which
+    # reaches back into this module.
+    from oc8.approvals.content import hidden_cards
+
+    found = await db.execute(
+        select(ApprovalRequest, OrgMember.display_name)
         .outerjoin(OrgMember, OrgMember.id == ApprovalRequest.decided_by)
         .where(
             ApprovalRequest.tenant_id == actor.member.tenant_id,
@@ -337,7 +336,28 @@ async def decided_flow_cards(
             visible_to(actor),
         )
     )
-    return [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+    rows = [(row[0], row[1]) for row in found]
+    hidden = await hidden_cards(db, [card for card, _ in rows], reader=actor)
+    return [
+        (card.id, card.status, card.decided_at, None if card.id in hidden else card.reason, name)
+        for card, name in rows
+    ]
+
+
+async def cards_told_of(
+    db: AsyncSession, approval_ids: Collection[uuid.UUID], *, tenant_id: uuid.UUID
+) -> list[ApprovalRequest]:
+    """The cards somebody's notifications or the audit log are about, to ask
+    which of their words are for the reader (`approvals.content`). Never shown
+    from here."""
+    if not approval_ids:
+        return []
+    rows = await db.scalars(
+        select(ApprovalRequest).where(
+            ApprovalRequest.id.in_(approval_ids), ApprovalRequest.tenant_id == tenant_id
+        )
+    )
+    return list(rows)
 
 
 async def visible_flow_cards(
@@ -643,6 +663,28 @@ async def lists_preview(
         )
     ).scalar_one_or_none()
     return found is not None
+
+
+async def cards_listing_file(
+    db: AsyncSession, *, actor: DecisionActor, file_id: uuid.UUID
+) -> list[ApprovalRequest]:
+    """The held calls `actor` may see (`visible_to`) that name this file: as
+    one the call sends, or as a page oc8 rendered of one. The caller still
+    asks whether the actor may decide one, and whether it LISTS the file
+    (`previews.card.listed_file_ids`)."""
+    rows = await db.execute(
+        select(ApprovalRequest).where(
+            ApprovalRequest.tenant_id == actor.member.tenant_id,
+            ApprovalRequest.action_type == "tool_send",
+            func.jsonb_path_exists(
+                ApprovalRequest.payload,
+                cast("$ ? (@.files[*].file_id == $id || @.previews.*[*] == $id)", JSONPATH),
+                func.jsonb_build_object("id", str(file_id)),
+            ),
+            visible_to(actor),
+        )
+    )
+    return list(rows.scalars())
 
 
 async def pending_card_locked(

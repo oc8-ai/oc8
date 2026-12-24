@@ -23,6 +23,8 @@ A draft the owner has to rewrite saves them nothing. Mails that already sound li
    - phrases they use often
 3. Keep it as one style note in your memory, at most ten lines. Replace an older note instead of adding another. Write it in general terms ("customers he knows: du", not a person's name); how the owner addresses one particular person you find again in the mails to them, so it never needs to be stored.
 
+When you were started by one new mail, the sent folder and this note may be closed to you. Do not learn the style then: use your instructions and the steps below that need no search, and keep the text short and neutral.
+
 ## Write
 
 Decide the register in this order; the first one that applies wins:

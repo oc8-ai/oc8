@@ -17,6 +17,7 @@ from tests.agent import test_bulk_guardrails as bulk
 from tests.agent import test_guardrail_runtime_parity as parity
 from tests.agent.test_guardrail_runtime_parity import OPEN, Case
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
 from oc8.agent.blast_radius import LIMITS_KEY, RECORDS_PER_RUN
@@ -89,7 +90,9 @@ async def _in_one_run(
         monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", model)
         async with app_session(tenant) as db:
             agent, conn = await parity._seed(db, tenant, case)
-            run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+            run = m.AgentRun(
+                tenant_id=tenant, agent_id=agent.id, state="running", context=dict(NOBODY_ASKED)
+            )
             db.add(run)
             await db.flush()
             result = await parity.run_agent(

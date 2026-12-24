@@ -24,7 +24,7 @@ A known contact with new bank details is a warning on its own, even when everyth
 
 ## Steps
 
-1. Check the signs above. Compare with earlier mails from the same sender.
+1. Check the signs above. Compare with earlier mails from the same sender if you may search; if not, say that you could not.
 2. Do nothing with the mail: no answer, no link, no forward, no move.
 3. Warn the owner: what the mail claims, which signs you saw, and how to check it, for example by calling the sender on a number they already know.
 

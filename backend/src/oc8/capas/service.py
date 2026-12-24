@@ -31,11 +31,12 @@ from oc8.capas.manifest import (
     SetupFieldSpec,
     check_manifest_limits,
     field_shown,
-    http_api_login_in_base_url,
     parse_manifest,
+    server_address_problem,
 )
 from oc8.capas.registry import enabled_capability_registry
 from oc8.constants import CORE_VERSION
+from oc8.data_rights.systems import claim_capa_names, withdraw_for_new_version
 from oc8.departments.frames import fit_narrowing_to_frame, typed_frame
 from oc8.departments.personal import (
     PersonalFrameViolation,
@@ -297,11 +298,13 @@ async def install_plugin(
     author: str = "",
     origin: str = "local",
     trust_level: str | None = None,
+    principal: Principal | None = None,
 ) -> CapaVersion:
+    """`principal`: who installs it, for the audit of what that withdraws."""
     manifest = parse_manifest(manifest_data)
     check_manifest_limits(manifest)
     _check_core_compat(manifest.core_compat)
-    if (problem := http_api_login_in_base_url(manifest)) is not None:
+    if (problem := server_address_problem(manifest)) is not None:
         raise PluginError(problem)
     # Asked of the database, per install: what is enabled right now is the only
     # thing that can satisfy a dependency, and it outlives this process.
@@ -310,10 +313,11 @@ async def install_plugin(
         raise DependencyError(f"unmet capabilities: {missing}")
 
     effective_trust = trust_level or manifest.trust
-    if origin == "custom" and find_plugin(manifest.name) is not None:
-        # A connection is classified by the shipped plugin of its capa's name
-        # (`resolve_tool_pack_connection`), so a custom capa under that name
-        # would be judged by someone else's manifest.
+    shipped = find_plugin(manifest.name)
+    if shipped is not None and (origin == "custom" or not _is_manifest_of(shipped, manifest)):
+        # A connection is classified, and its releases are kept, by the shipped
+        # plugin of its capa's name (`resolve_tool_pack_connection`), so any
+        # other manifest under that name would be trusted as someone else's.
         raise PluginError(f"{manifest.name!r} is the name of a shipped capa; choose another name")
     plugin = (
         await db.execute(
@@ -322,6 +326,9 @@ async def install_plugin(
     ).scalar_one_or_none()
     if plugin is not None and (origin == "custom") != (plugin.origin == "custom"):
         raise PluginError(f"{manifest.name!r} is already installed from elsewhere")
+    await claim_capa_names(
+        db, tenant_id=tenant_id, capa=manifest.name, manifest=manifest.model_dump(mode="json")
+    )
     if plugin is None:
         plugin = Capa(
             tenant_id=tenant_id,
@@ -346,13 +353,30 @@ async def install_plugin(
     if dup is not None:
         raise DuplicateVersionError(f"{manifest.name}@{manifest.version} already installed")
 
+    current = (
+        await db.get(CapaVersion, plugin.current_version_id) if plugin.current_version_id else None
+    )
     version = CapaVersion(tenant_id=tenant_id, capa_id=plugin.id, semver=manifest.version)
     _fill_version(version, manifest)
+    if shipped is None and current is not None:
+        await withdraw_for_new_version(
+            db,
+            tenant_id=tenant_id,
+            principal=principal,
+            before=current.manifest,
+            after=version.manifest,
+        )
     db.add(version)
     await db.flush()
     plugin.current_version_id = version.id
     await db.flush()
     return version
+
+
+def _is_manifest_of(shipped: DiscoveredPlugin, manifest: Manifest) -> bool:
+    if not shipped.valid or shipped.manifest is None:
+        return False
+    return _artifact_hash(parse_manifest(shipped.manifest)) == _artifact_hash(manifest)
 
 
 def _fill_version(version: CapaVersion, manifest: Manifest) -> None:
@@ -667,8 +691,8 @@ async def _create_template_triggers(
 
     A copy of an agent (`agents.hire_copy`) passes its source's triggers in
     the same shape, and two things a template's never carry (its manifest
-    forbids them): a `webhook` trigger, created with a fresh URL token
-    `create_trigger` mints, and a trigger's `name`, `precondition` and
+    forbids them): a `webhook` trigger (`carries_messages` with it), created
+    with a fresh URL token `create_trigger` mints, and a trigger's `name`, `precondition` and
     cron `timezone`."""
     from oc8.triggers.service import polled_event_target
 
@@ -707,6 +731,7 @@ async def _create_template_triggers(
                         task_text=task_text,
                         name=name,
                         created_by_member_id=hired_by,
+                        carries_messages=trig.get("carries_messages") is True,
                     )
                 )
                 continue
@@ -870,10 +895,12 @@ async def add_hired_agent(
     *,
     gated: bool,
     copy_from: GuardrailSet | None = None,
+    hired_by: uuid.UUID | None = None,
 ) -> int:
     """Add a just-built hired agent: its rules before its v1 (its department's
     and its narrowing's, `start_template_rules`; for a copy of an agent also
-    the source's published rules `copy_from`, `copy_rules`), its hire request
+    the source's published rules `copy_from`, `copy_rules`, tested for the
+    member `hired_by`), its hire request
     when the hire gate holds it, and its own fresh, empty memory store.
     Returns how many of `copy_from`'s rules were left out (0 for a template
     hire)."""
@@ -883,7 +910,7 @@ async def add_hired_agent(
     if copy_from is None:
         await start_template_rules(db, agent, dept)
     else:
-        dropped = await copy_rules(db, agent, dept, source_rules=copy_from)
+        dropped = await copy_rules(db, agent, dept, source_rules=copy_from, member_id=hired_by)
     if gated:
         await create_hire_request(db, agent=agent)
     db.add(MemoryStore(tenant_id=agent.tenant_id, tier="agent", owner_id=agent.id))

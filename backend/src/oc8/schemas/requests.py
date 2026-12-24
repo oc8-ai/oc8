@@ -756,6 +756,9 @@ class CreateTriggerRequest(CamelModel):
     event_source: str | None = None
     event_type: str | None = None
     acts_for_creator: bool = False
+    #: A webhook only: it delivers what people outside wrote, so its runs
+    #: answer to an outsider instead of running as automatic work.
+    carries_messages: bool = False
     #: A polled event only: the login it listens on, which must be the agent's
     #: fixed login for the event capa's tools -- filled in from it when omitted.
     event_target_credential_id: uuid.UUID | None = None
@@ -779,6 +782,7 @@ class UpdateTriggerRequest(CamelModel):
     #: A new zone for the schedule; omitted keeps the one it has.
     timezone: str | None = Field(default=None, max_length=64)
     acts_for_creator: bool | None = None
+    carries_messages: bool | None = None
     #: A polled event only: new settings, or the agent's new fixed login.
     #: Either change starts a fresh baseline.
     event_config: dict[str, Any] | None = Field(default=None, max_length=16)
@@ -1593,3 +1597,33 @@ class GuardrailRetestRequest(CamelModel):
 
     example_id: Any = None
     entity: Any = None
+
+
+class SetDepartmentAreasRequest(CamelModel):
+    """`PUT /data-rights/departments/{id}/{toolKey}`: the areas the
+    department's people see without a login of their own; empty withdraws. `seen`: those switched
+    on when the person looked; 409 `changed` when others are by now."""
+
+    areas: list[str] = Field(max_length=100)
+    seen: list[str] = Field(max_length=100)
+
+
+class SeenAgentRelease(CamelModel):
+    """The agent's release for the system, and whether its review ran, when
+    the person looked."""
+
+    areas: list[str] = Field(max_length=100)
+    department_ids: list[uuid.UUID] = Field(max_length=1000)
+    conversations: bool
+    in_review: bool
+
+
+class SetAgentReleaseRequest(CamelModel):
+    """`PUT /data-rights/agents/{id}/{toolKey}`: the areas the agent answers
+    with, and whom: departments and, with `conversations`, outside people.
+    409 `changed` or `review_ended` when `seen` is not how it is by now."""
+
+    areas: list[str] = Field(max_length=100)
+    department_ids: list[uuid.UUID] = Field(max_length=1000)
+    conversations: bool
+    seen: SeenAgentRelease

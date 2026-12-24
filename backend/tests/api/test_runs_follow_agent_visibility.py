@@ -121,7 +121,7 @@ async def _run(db: object, tenant: uuid.UUID, agent: uuid.UUID, task: str) -> uu
         tenant_id=tenant,
         agent_id=agent,
         state="waiting_for_input",
-        source="manual",
+        source="cron",
         context={"task": task, "pending_question": "Which customer?", "steps": 1},
         created_at=T0,
     )
@@ -361,7 +361,7 @@ async def test_a_controller_cannot_act_on_runs_of_agents_she_cannot_see(
 @pytest.mark.parametrize(
     ("role", "subject"), [("org_admin", "admin"), ("dept_manager", _Office.lead)]
 )
-async def test_org_admin_and_department_lead_still_see_everything(
+async def test_org_admin_and_department_lead_see_everything_but_oscars_chats(
     app_session: AppSessionFactory, role: str, subject: str
 ) -> None:
     office = await _office(app_session)
@@ -370,7 +370,6 @@ async def test_org_admin_and_department_lead_still_see_everything(
         str(office.sales_run),
         str(office.engineering_run),
         str(office.archived_sales_run),
-        str(office.assistant_run),
         str(office.archived_engineering_run),
         str(office.orphan_run),
     }
@@ -381,7 +380,6 @@ async def test_org_admin_and_department_lead_still_see_everything(
 
         for run_id, agent_id in [
             (office.engineering_run, office.engineering_agent),
-            (office.assistant_run, office.assistant),
             (office.archived_sales_run, office.archived_sales_agent),
         ]:
             history = await http.get(f"/api/v1/agents/{agent_id}/runs", headers=h)
@@ -391,8 +389,15 @@ async def test_org_admin_and_department_lead_still_see_everything(
 
         feed = await http.get("/api/v1/activity", headers=h)
         assert feed.status_code == 200, feed.text
-        # Six runs' events (the orphan's included) plus the agentless one.
-        assert len(feed.json()) == 7
+        # Five runs' events (the orphan's included) plus the agentless one.
+        assert len(feed.json()) == 6
+
+        # What Oscar did for somebody is that member's (`copilot.privacy`).
+        assert (
+            await http.get(f"/api/v1/runs/{office.assistant_run}", headers=h)
+        ).status_code == 404
+        oscar = await http.get(f"/api/v1/agents/{office.assistant}/runs", headers=h)
+        assert (oscar.json()["items"], oscar.json()["totalCount"]) == ([], 0)
 
         cancel = await http.post(f"/api/v1/runs/{office.engineering_run}/cancel", headers=h)
         assert cancel.status_code == 200, cancel.text

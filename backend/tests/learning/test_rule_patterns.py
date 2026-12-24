@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import uuid
 from decimal import Decimal
@@ -612,3 +613,36 @@ def test_the_kept_union_drops_an_accepted_domain_in_a_rejection() -> None:
     assert p is not None
     assert p.domains == ("kunde.de", "partner.de")
     assert p.accepted == ("partner.de",)
+
+
+def _from_card(signal: Signal) -> tuple[Signal, uuid.UUID]:
+    card = uuid.uuid4()
+    return dataclasses.replace(signal, approval_id=card), card
+
+
+def test_an_up_to_names_every_decision_it_counts() -> None:
+    counted = [_from_card(s) for s in [*_valued(300, 400, 500), _sig("rejected", 9000)]]
+    other_field, _ = _from_card(_sig(value=7, field=OTHER_FIELD, days=5))
+    found = find_pattern([*(s for s, _ in counted), other_field], now=NOW, targets={})
+    assert found is not None and found.pattern == "up_to"
+    assert set(found.evidence.approvals) == {card for _, card in counted}
+
+
+def test_a_domains_proposal_names_every_decision_that_shaped_it() -> None:
+    """The approvals of its new domains, and the rejection that took an accepted
+    domain out of it: what is missing tells of that call."""
+
+    def to(domain: str, decision: str = "approved") -> tuple[Signal, uuid.UUID]:
+        return _from_card(dataclasses.replace(_sig(decision), domains=(domain,)))
+
+    used = [to("partner.de") for _ in range(PATTERN3_MIN_APPROVALS)]
+    taken_out = to("old.de", "rejected")
+    unrelated = [to("once.de"), to("never.de", "rejected")]
+    found = find_pattern(
+        [s for s, _ in [*used, taken_out, *unrelated]],
+        now=NOW,
+        targets={},
+        domains=DomainContext(accepted=frozenset({"old.de"}), recipient_bearing=True),
+    )
+    assert found is not None and found.domains == ("partner.de",)
+    assert set(found.evidence.approvals) == {card for _, card in [*used, taken_out]}

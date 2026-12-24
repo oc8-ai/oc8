@@ -70,7 +70,13 @@ async def test_logins_are_resolved_one_at_a_time_and_listing_needs_no_session(
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
 
+    async def allowed(db: Any, *_: Any) -> bool:
+        assert db is session
+        return True
+
     monkeypatch.setattr(internal_agent, "_mcp_env", fake_env)
+    # Whose data the listing may name is a database question; there is none.
+    monkeypatch.setattr(internal_agent, "_resources_allowed", allowed)
     monkeypatch.setattr(mcp_pool, "tools", fake_tools)
     monkeypatch.setattr(mcp_pool, "resources", nothing)
     monkeypatch.setattr(mcp_pool, "prompt_names", nothing)

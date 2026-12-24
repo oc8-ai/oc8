@@ -22,6 +22,7 @@ from oc8.runtime.executor import execute_run
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,7 +62,7 @@ async def _parked_second_turn(
         )
         db.add(task)
         await db.flush()
-        ctx = {"originating_operator": "alice"}
+        ctx = await with_person_id(db, tenant, {"originating_operator": "alice"}, mint=True)
         turn1 = m.AgentRun(
             tenant_id=tenant,
             agent_id=agent.id,

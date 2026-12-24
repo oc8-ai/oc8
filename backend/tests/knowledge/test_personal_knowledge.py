@@ -252,7 +252,11 @@ async def _chat_run(db: Any, w: _World, *, subject: str, role: str) -> uuid.UUID
         task_id=w.task.id,
         state="running",
         source="chat",
-        context={"operator_role": role, "originating_operator": subject},
+        context={
+            "operator_role": role,
+            "originating_operator": subject,
+            "for_member": str(w.owner.id if subject == w.owner.subject else uuid.uuid4()),
+        },
     )
     db.add(run)
     await db.flush()

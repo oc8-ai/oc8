@@ -24,12 +24,12 @@ import httpx
 import pytest
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
 from oc8.agent.mcp_env import has_oauth_ref, resolve_mcp_env
 from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
 from oc8.oauth import http as oauth_http
 from oc8.oauth.provisioning import provision_oauth_connection
 from oc8.secrets.service import store_secret
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio

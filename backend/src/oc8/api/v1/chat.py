@@ -19,17 +19,18 @@ from oc8.agents.versioning import pinned_model_config_id, pinned_version_no, res
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
 from oc8.api.v1._chat_common import (
     actor_viewer,
+    may_answer_in_chat,
     ref_views,
     refuse_if_temporary,
     session_detail,
     session_dto,
     session_owned_by_caller,
 )
-from oc8.api.v1.run import run_to_dto
+from oc8.api.v1.run import reader_doors, run_to_dto
 from oc8.api.v1.run_inputs import input_dto
 from oc8.audit import append_event
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
-from oc8.authz.permissions import AGENT, COPILOT, COPILOT_USE, MANAGE, RUN_START, VIEW, perm
+from oc8.authz.permissions import AGENT, COPILOT_USE, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.context.base import Viewer
 from oc8.chat.export import (
@@ -59,7 +60,9 @@ from oc8.chat.service import (
     rename_session,
     send_message,
 )
+from oc8.chat.told import hidden_messages
 from oc8.chat.tree import MessageGone, switch_leaf, visible_path
+from oc8.data_rights.results import may_see_content
 from oc8.learning.outcomes import record_feedback
 from oc8.runtime.clarification import AnswerRefused
 from oc8.runtime.intake import publish_run
@@ -119,10 +122,12 @@ async def _message_dto(
     tenant_id: uuid.UUID,
     *,
     reader: Viewer | None = None,
+    hidden: bool = False,
 ) -> ChatMessageDTO:
     """`reader` is the viewer of a read-only share: the owner's stored context
     labels are re-resolved for them (blank when they cannot see the object), and
-    attachments show neither a file name nor a size (downloads stay owner-only)."""
+    attachments show neither a file name nor a size (downloads stay owner-only).
+    `hidden`: they may not see what the answer was made from (`chat.told`)."""
     result = await db.execute(
         select(m.FileAttachment).where(
             m.FileAttachment.tenant_id == tenant_id,
@@ -166,9 +171,9 @@ async def _message_dto(
         id=str(msg.id),
         session_id=str(msg.session_id),
         role=msg.role,
-        content=msg.content,
+        content="" if hidden else msg.content,
         run_id=str(msg.run_id) if msg.run_id else None,
-        rendered_components=msg.rendered_components,
+        rendered_components=[] if hidden else msg.rendered_components,
         created_at=msg.created_at.isoformat(),
         attachments=attachments,
         mode=msg.mode,
@@ -177,14 +182,15 @@ async def _message_dto(
         author_name=author_name,
         reply_to_id=str(msg.reply_to_id) if msg.reply_to_id else None,
         parent_id=str(msg.parent_id) if msg.parent_id else None,
-        parts=msg.parts,
+        parts=None if hidden else msg.parts,
         suggestions=[
             str(o)
-            for part in (msg.parts or [])
+            for part in ([] if hidden else msg.parts or [])
             if isinstance(part, dict) and part.get("type") == "suggestions"
             for o in (part.get("options") or [])
         ],
         restricted=msg.restricted,
+        content_hidden=hidden,
     )
 
 
@@ -233,20 +239,12 @@ async def _assistant_visible(
     tenant_id: uuid.UUID,
     authority: Authority,
     agent_id: uuid.UUID,
-    permission: str = COPILOT_USE,
 ) -> bool:
     """Whether `agent_id` is the tenant's singleton Assistant AND the caller
-    holds `permission` tenant-wide.
-
-    Two callers, two different questions: `create_chat_session` asks "can this
-    caller open THEIR OWN Assistant session at all" (default `COPILOT_USE`,
-    held by every human role) while `_owned_session`'s foreign-session branch
-    asks "can this caller read/reply in SOMEONE ELSE's Assistant session"
-    (explicit `perm(COPILOT, MANAGE)`, held only by org_admin) -- the same
-    function, two different bars, so a caller holding only `copilot:use`
-    cannot walk through the second, stricter door.
-    """
-    if permission not in authority.tenant_wide:
+    holds `copilot:use` tenant-wide (every human role does): may they talk to
+    it in THEIR OWN session. Never a way into somebody else's: a chat is its
+    member's alone, whatever the caller may manage (`copilot.privacy`)."""
+    if COPILOT_USE not in authority.tenant_wide:
         return False
     assistant = await get_or_create_assistant(db, tenant_id=tenant_id)
     return assistant.id == agent_id
@@ -316,39 +314,16 @@ async def create_chat_session(
     return session_dto(session)
 
 
-async def _owned_session(
-    request: Request, session_id: uuid.UUID, db: DbSession, actor: HumanActor
-) -> m.ChatSession:
-    """Every chat-session sub-resource (messages, rename, delete) is gated by
-    the same ownership check -- a session belongs to the member who created
-    it, with the Assistant's tenant-wide `copilot:manage` carve-out on top."""
-    session = await get_session(db, tenant_id=actor.principal.tenant_id, session_id=session_id)
-    owned = session is not None and session.member_id == actor.member.id
-    # A temporary chat is its owner's alone: no oversight carve-out.
-    if session is not None and not owned and not session.temporary:
-        authority = await authority_for_principal(request, db, actor.principal)
-        owned = await _assistant_visible(
-            db,
-            tenant_id=actor.principal.tenant_id,
-            authority=authority,
-            agent_id=session.agent_id,
-            permission=perm(COPILOT, MANAGE),
-        )
-    if session is None or not owned:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "chat session not found")
-    return session
-
-
 async def _readable_session(
-    request: Request, session_id: uuid.UUID, db: DbSession, actor: HumanActor
+    session_id: uuid.UUID, db: DbSession, actor: HumanActor
 ) -> tuple[m.ChatSession, bool]:
-    """`_owned_session`, or -- for the two READ routes only -- the session of
+    """`session_owned_by_caller`, or -- for the two READ routes only -- the session of
     which an edition made the caller a reader (and who still reaches its agent).
-    The flag is `read_only`. Every write route keeps `_owned_session`; a reader
+    The flag is `read_only`. Every write route keeps that check; a reader
     never gets past it. Anything else is the same 404 as a session that does
     not exist."""
     try:
-        return await _owned_session(request, session_id, db, actor), False
+        return await session_owned_by_caller(session_id, db, actor), False
     except HTTPException:
         session = await get_session(db, tenant_id=actor.principal.tenant_id, session_id=session_id)
         if (
@@ -364,7 +339,6 @@ async def _readable_session(
 
 @router.get("/chat/sessions/{session_id}/messages", response_model=list[ChatMessageDTO])
 async def get_messages(
-    request: Request,
     session_id: uuid.UUID,
     db: DbSession,
     actor: Annotated[
@@ -372,11 +346,15 @@ async def get_messages(
         Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=COPILOT_USE)),
     ],
 ) -> list[ChatMessageDTO]:
-    _session, read_only = await _readable_session(request, session_id, db, actor)
+    _session, read_only = await _readable_session(session_id, db, actor)
     messages = await list_messages(db, tenant_id=actor.principal.tenant_id, session_id=session_id)
     viewer = await actor_viewer(db, actor) if read_only else None
+    hidden = await hidden_messages(db, messages, member_id=actor.member.id)
     return [
-        await _message_dto(msg, db, actor.principal.tenant_id, reader=viewer) for msg in messages
+        await _message_dto(
+            msg, db, actor.principal.tenant_id, reader=viewer, hidden=msg.id in hidden
+        )
+        for msg in messages
     ]
 
 
@@ -392,7 +370,7 @@ async def export_chat(
     `json` every branch. Same gate as reading the chat, so a reader of a
     shared chat may export it -- with the same redactions they see on screen
     (no attachment file names). Names only, never file contents."""
-    session, read_only = await _readable_session(request, session_id, db, actor)
+    session, read_only = await _readable_session(session_id, db, actor)
     refuse_if_temporary(session, "be exported")
     tenant_id = actor.principal.tenant_id
     if format == "md":
@@ -402,6 +380,7 @@ async def export_chat(
     names = await attachment_names(db, tenant_id=tenant_id, message_ids=[x.id for x in messages])
     if read_only:
         names = {mid: [_READER_ATTACHMENT_NAME] * len(files) for mid, files in names.items()}
+    hidden = await hidden_messages(db, messages, member_id=actor.member.id)
     stem = export_filename_stem(session.title)
     if format == "md":
         # Through the scoped repository: the name is shown only to a caller
@@ -423,10 +402,11 @@ async def export_chat(
             agent_name = OSCAR_NAME
         else:
             agent_name = ""
-        body = export_markdown(session, messages, names, agent_name=agent_name)
+        body = export_markdown(session, messages, names, agent_name=agent_name, hidden=hidden)
         media_type = "text/markdown; charset=utf-8"
     else:
-        body = json.dumps(export_json(session, messages, names), ensure_ascii=False, indent=2)
+        exported = export_json(session, messages, names, hidden=hidden)
+        body = json.dumps(exported, ensure_ascii=False, indent=2)
         media_type = "application/json"
     return Response(
         content=body,
@@ -437,11 +417,11 @@ async def export_chat(
 
 @router.get("/chat/sessions/{session_id}", response_model=ChatSessionDTO)
 async def get_chat_session(
-    request: Request, session_id: uuid.UUID, db: DbSession, actor: _ChatActor
+    session_id: uuid.UUID, db: DbSession, actor: _ChatActor
 ) -> ChatSessionDTO:
     """One chat, with the runs still answering it -- so a page loaded mid-answer
     knows which run to watch. Same ownership gate as every session sub-route."""
-    session, read_only = await _readable_session(request, session_id, db, actor)
+    session, read_only = await _readable_session(session_id, db, actor)
     return await session_detail(
         db, viewer=await actor_viewer(db, actor), session=session, read_only=read_only
     )
@@ -449,7 +429,6 @@ async def get_chat_session(
 
 @router.post("/chat/sessions/{session_id}/questions/{clarification_id}/answer")
 async def answer_chat_question(
-    request: Request,
     session_id: uuid.UUID,
     clarification_id: uuid.UUID,
     body: ChatAnswerRequest,
@@ -458,15 +437,13 @@ async def answer_chat_question(
 ) -> dict[str, str]:
     """The chat's own door to a question its run parked on (spec §4.1).
 
-    Only the person the run acts for answers here: the session's owner, and --
-    when the turn carried one -- the run's originating operator. Not the
-    Assistant's `copilot:manage` carve-out that lets an admin READ a colleague's
-    session: answering puts words in that colleague's mouth. No department seat
+    Only the person the run acts for answers here: the session's owner, when
+    they wrote the turn themselves (`person.may_answer_its_question`). No department seat
     is needed, unlike the inbox's /clarifications door, because the run is
     acting for this person. 404 for anything that is not theirs, 409 once
     answered, 422 for an answer that does not fit the questions.
     """
-    session = await _owned_session(request, session_id, db, actor)
+    session = await session_owned_by_caller(session_id, db, actor)
     clarification = (
         await db.execute(
             select(m.Clarification)
@@ -489,14 +466,12 @@ async def answer_chat_question(
         else None
     )
     context = (run.context or {}) if run is not None else {}
-    operator = context.get("originating_operator")
     if (
         clarification is None
         or run is None
         or run.source != "chat"
         or context.get("chat_session_id") != str(session.id)
-        or session.member_id != actor.member.id
-        or (operator is not None and operator != actor.principal.subject)
+        or not may_answer_in_chat(session, run, actor.member)
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "question not found")
     # An empty body is refused by `answer_parked_question` AFTER it has checked
@@ -565,7 +540,7 @@ async def get_chat_models(
 ) -> list[ChatModelOptionDTO]:
     """The model picker: "Auto" first, then the agent's own model, then the
     tenant's other chat-enabled models (`oc8.chat.model_choice`)."""
-    session = await _owned_session(request, session_id, db, actor)
+    session = await session_owned_by_caller(session_id, db, actor)
     agent = await _session_agent(request, db, actor, session)
     pinned = await resolve_version(db, None, agent)
     options = await model_options(
@@ -610,8 +585,7 @@ async def set_chat_model(
 ) -> ChatSessionDTO:
     """Pin this chat to one model, or back to "Auto" with `null`. Only a model
     the picker offers is accepted; the run re-checks it when it resolves.
-    Owner-only, like every other rearrangement of a chat: an overseer reading
-    a colleague's chat does not pick its model."""
+    Owner-only, like everything else about a chat."""
     session = await session_owned_by_caller(session_id, db, actor)
     if body.model_config_id is not None:
         agent = await _session_agent(request, db, actor, session)
@@ -675,7 +649,6 @@ async def set_chat_mode(
 
 @router.patch("/chat/sessions/{session_id}", response_model=ChatSessionDTO)
 async def rename_chat_session(
-    request: Request,
     session_id: uuid.UUID,
     body: RenameChatSessionRequest,
     db: DbSession,
@@ -684,7 +657,7 @@ async def rename_chat_session(
         Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=COPILOT_USE)),
     ],
 ) -> ChatSessionDTO:
-    session = await _owned_session(request, session_id, db, actor)
+    session = await session_owned_by_caller(session_id, db, actor)
     refuse_if_temporary(session, "be renamed")
     await rename_session(db, session=session, title=body.title)
     await db.commit()
@@ -693,7 +666,6 @@ async def rename_chat_session(
 
 @router.delete("/chat/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_chat_session(
-    request: Request,
     session_id: uuid.UUID,
     db: DbSession,
     actor: Annotated[
@@ -701,7 +673,7 @@ async def delete_chat_session(
         Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=COPILOT_USE)),
     ],
 ) -> None:
-    session = await _owned_session(request, session_id, db, actor)
+    session = await session_owned_by_caller(session_id, db, actor)
     await delete_session(
         db,
         tenant_id=actor.principal.tenant_id,
@@ -794,7 +766,7 @@ async def post_message(
         Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=COPILOT_USE)),
     ],
 ) -> ChatMessageDTO | JSONResponse:
-    session = await _owned_session(request, session_id, db, actor)
+    session = await session_owned_by_caller(session_id, db, actor)
     authority = await authority_for_principal(request, db, actor.principal)
     is_assistant_session = await _assistant_visible(
         db, tenant_id=actor.principal.tenant_id, authority=authority, agent_id=session.agent_id
@@ -934,10 +906,10 @@ async def edit_chat_message(
     actor: _ChatActor,
 ) -> ChatMessageDTO:
     """Rewrite a sent turn as a new branch; the old one stays (spec §5.3).
-    Only a person's own turn: anything else is a 409, someone else's words a
-    403 -- an overseer reaching this chat may not put words in its owner's
-    mouth. A turn with no recorded author counts as the owner's."""
-    session = await _owned_session(request, session_id, db, actor)
+    Only a person's own turn: anything else is a 409, someone else's words (a
+    colleague's reply from before chats were private) a 403. A turn with no
+    recorded author counts as the owner's."""
+    session = await session_owned_by_caller(session_id, db, actor)
     _require_tree(session)
     original = await _session_message(db, session=session, message_id=message_id)
     if original.role != "user":
@@ -1052,8 +1024,8 @@ _READER_TIMING_KEYS = ("step", "modelWaitMs", "ttftMs", "toolWaitMs", "stepWallM
 def _redacted_run(dto: RunDTO) -> RunDTO:
     """The one run view a reader gets (Ruling 47): progress and the answer, with
     no tool arguments or results, no pending question, no todos or components,
-    and no "connect your account" call to action -- whose account a tool
-    wanted is the owner's business."""
+    and no "connect your account" call to action or missing access -- whose
+    account a tool wanted is the owner's business."""
     calls = [
         {k: call[k] for k in ("tool", "state", "step") if k in call}
         for call in dto.tool_calls
@@ -1076,6 +1048,7 @@ def _redacted_run(dto: RunDTO) -> RunDTO:
             "failure_reason": None,
             "task_id": None,
             "connection_required": None,
+            "access_refused": False,
             "tool_notices": [],
         }
     )
@@ -1083,9 +1056,9 @@ def _redacted_run(dto: RunDTO) -> RunDTO:
 
 @router.get("/chat/sessions/{session_id}/runs/{run_id}", response_model=RunDTO)
 async def get_session_run(
-    request: Request,
     session_id: uuid.UUID,
     run_id: uuid.UUID,
+    request: Request,
     db: DbSession,
     actor: Annotated[
         HumanActor,
@@ -1094,20 +1067,25 @@ async def get_session_run(
 ) -> RunDTO:
     """One run's live state, for the frontend's `useCopilotRunActivity` poll.
 
-    Ownership-scoped through `_owned_session`, exactly as `get_messages` is:
-    the caller must own the chat session (or hold `copilot:manage` and be
-    reading a colleague's Assistant session, per that function's oversight
-    carve-out). The run itself must additionally belong to THIS session --
-    checked via the run's own `context["chat_session_id"]`, written when the
-    run is enqueued (`chat/service.send_message`) -- so a caller who owns
-    some OTHER session cannot read a run by guessing its id.
+    Ownership-scoped through `_readable_session`, exactly as `get_messages`
+    is: the caller must own the chat session. The run itself must additionally
+    belong to THIS session -- checked via the run's own
+    `context["chat_session_id"]`, written when the run is enqueued
+    (`chat/service.send_message`) -- so a caller who owns some OTHER session
+    cannot read a run by guessing its id.
     """
-    _session, read_only = await _readable_session(request, session_id, db, actor)
+    _session, read_only = await _readable_session(session_id, db, actor)
     run_row = await db.get(m.AgentRun, run_id)
     if run_row is None or (run_row.context or {}).get("chat_session_id") != str(session_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     # Same `pinned_version_no` helper `GET /runs/{id}` (run.py) uses, so
     # `agentVersionNo` is filled identically on both routes that serialize a
     # `RunDTO` for the same frontend query-cache entry (`["run", runId]`).
-    dto = run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
-    return _redacted_run(dto) if read_only else dto
+    dto = run_to_dto(
+        run_row,
+        agent_version_no=await pinned_version_no(db, run_row),
+        hidden=not await may_see_content(db, run_row, member_id=actor.member.id),
+    )
+    if read_only:
+        return _redacted_run(dto)
+    return dto.model_copy(update=await reader_doors(request, db, actor, run_row))

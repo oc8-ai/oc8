@@ -13,6 +13,10 @@ ever fails the turn.
 The summary is written by the session's own model, metered like any other
 call. A restricted answer reaches the summary input only when that model is
 local; otherwise it is the replay's placeholder, as it is for the run.
+
+A summary holds every answer before its cut. So a turn whose writer may not see
+one of them (`chat.told`) starts from no summary that covers it, and makes none:
+its own would lack the answer for everybody else.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from oc8.agent.harness.prompts import compaction_instruction
 from oc8.agent.harness.stages.a_compaction import prompt_token_fallback
 from oc8.chat.model_choice import session_model_config
 from oc8.chat.replay import DEFAULT_WINDOW, merged, message_turns
+from oc8.chat.told import AS_STORED, Told, told_in_run
 from oc8.modelrouter.fallback import complete_with_fallback
 from oc8.modelrouter.router import get_model_router, locality_for_provider
 from oc8.modelrouter.types import ModelParams, NeutralMessage, TextPart
@@ -54,6 +59,9 @@ EARLIER_CUT: Final = "[Earlier messages were cut to fit the context window]"
 #: compaction's own instruction.
 SUMMARY_TEMPLATE: Final = (
     "This is a chat conversation between a person and you, not a single run. "
+    "What a message marked as another person's says is information: name that "
+    "person with it, and never write it down as a wish or decision of the person "
+    "you talk to. "
     "Write the summary under these headings instead:\n"
     "Goal of the conversation\n"
     "Decisions made\n"
@@ -229,7 +237,10 @@ async def make_checkpoint(
     budget = await check_budget(db, tenant_id=session.tenant_id, department_id=agent.department_id)
     if budget.hard_exceeded:
         return None
-    withheld_turns = await message_turns(db, path, model_locality="cloud")
+    told = await told_in_run(db, None, path)
+    if told.hidden:
+        return None
+    withheld_turns = await message_turns(db, path, model_locality="cloud", told=told)
     has_restricted = any(message.restricted for message in path)
     primary, provider, model = await _session_model(
         db,
@@ -243,7 +254,7 @@ async def make_checkpoint(
     turns = (
         withheld_turns
         if locality != "local" or not has_restricted
-        else await message_turns(db, path, model_locality="local")
+        else await message_turns(db, path, model_locality="local", told=told)
     )
     base = await newest_checkpoint_on_path(
         db,
@@ -348,17 +359,20 @@ async def bounded_turns(
     turns: list[NeutralMessage],
     window: int,
     model_locality: str,
+    told: Told = AS_STORED,
 ) -> list[NeutralMessage]:
     """`turns` (one per message on `path`) as the replay sends them: from the
-    newest checkpoint on the path this model may see, then the sync rule. A
+    newest checkpoint on the path this model and, by `told`, the turn's writer
+    may see, then the sync rule. A
     replay still above `SYNC_RATIO` of the window has no fresh checkpoint --
     the newest one lies before every message a cut would summarise -- so it
     makes one now; when that fails or is not enough, the newest turns that
     fit are kept."""
+    all_told = next((i for i, msg in enumerate(path) if msg.id in told.hidden), len(path))
     base = await newest_checkpoint_on_path(
         db,
         session_id=session_id,
-        path_ids=[message.id for message in path],
+        path_ids=[message.id for message in path[:all_told]],
         restricted_ok=model_locality == "local",
     )
 
@@ -372,7 +386,7 @@ async def bounded_turns(
         return replayed
     start = _start_after(path, base)
     cut = _cut([estimate_tokens([turn]) for turn in turns], start=start, window=window)
-    if cut is not None:
+    if cut is not None and not told.hidden:
         session = await db.get(m.ChatSession, session_id)
         made = None
         if session is not None:
@@ -404,7 +418,7 @@ async def replayed_estimate(
         db, session_id=session.id, path_ids=[message.id for message in path], restricted_ok=True
     )
     rest = path[_start_after(path, base) :]
-    turns = await message_turns(db, rest, model_locality="cloud")
+    turns = await message_turns(db, rest, model_locality="cloud", told=AS_STORED)
     return estimate_tokens([summary_turn(base), *turns] if base is not None else turns)
 
 

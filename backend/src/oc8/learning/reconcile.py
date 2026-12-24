@@ -36,10 +36,11 @@ import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -95,11 +96,15 @@ async def similar_records(
     limit: int = RECONCILE_LIMIT,
     model_locality: str | None = None,
     include_pending: bool = False,
+    allowed: ColumnElement[bool] | None = None,
 ) -> list[m.MemoryRecord]:
     """The notes of `store` most similar to `text`: approved, not archived,
     the member's own for the Copilot (none without a member), local-only
     notes only when the agent's model may read them. Without an embedding
     the newest ones.
+
+    `allowed`: a condition on the notes to choose from, in the query, so that
+    the ones it leaves out take no place of others.
 
     `include_pending`: proposals waiting for a person, and ones a person
     rejected, count too (a control lesson is compared with them, so the same
@@ -121,6 +126,8 @@ async def similar_records(
         m.MemoryRecord.status.in_(_statuses(include_pending)),
         m.MemoryRecord.archived_at.is_(None),
     )
+    if allowed is not None:
+        stmt = stmt.where(allowed)
     if not await model_receives_local_content(db, agent, model_locality):
         stmt = stmt.where(
             m.MemoryRecord.record_metadata[LOCAL_ONLY_KEY].astext.is_distinct_from("true")
@@ -133,6 +140,31 @@ async def similar_records(
     else:
         stmt = stmt.order_by(m.MemoryRecord.created_at.desc())
     return list((await db.execute(stmt.limit(limit))).scalars())
+
+
+async def held_unseen(
+    db: AsyncSession,
+    *,
+    store: m.MemoryStore,
+    agent: m.Agent,
+    member_id: uuid.UUID | None,
+    text: str,
+    allowed: ColumnElement[bool],
+    include_pending: bool = False,
+) -> bool:
+    """Whether a note of `store` that `allowed` leaves out says `text` word for
+    word (`_same_text`). Told here and nowhere else: no model is shown such a
+    note, and nobody is told there is one."""
+    stmt = select(m.MemoryRecord.content).where(
+        m.MemoryRecord.tenant_id == agent.tenant_id,
+        m.MemoryRecord.store_id == store.id,
+        m.MemoryRecord.status.in_(_statuses(include_pending)),
+        m.MemoryRecord.archived_at.is_(None),
+        allowed.isnot(True),
+    )
+    if _member_scoped(agent):
+        stmt = stmt.where(m.MemoryRecord.record_metadata["member_id"].astext == str(member_id))
+    return any(_same_text(content, text) for content in await db.scalars(stmt))
 
 
 def _statuses(include_pending: bool) -> tuple[str, ...]:
@@ -460,6 +492,7 @@ async def supersede_lesson(
     member_id: uuid.UUID | None,
     local_only: bool,
     metadata: dict[str, object] | None = None,
+    also_from: Collection[uuid.UUID] = (),
 ) -> m.MemoryRecord:
     """Copy-on-write: archive the learned `old` record (never deleted, never
     edited in place) and write `lesson` as a new learned record pointing back
@@ -468,7 +501,8 @@ async def supersede_lesson(
     `last_used_at`. The caller has made sure `old` is not protected
     (`is_protected`) and no person edited it (`person_edited`). Material
     only a local model may read keeps the new record local-only (as
-    `write_memory` marks it)."""
+    `write_memory` marks it), and it holds the data areas of `old`, of its run
+    and of the runs in `also_from`."""
     if (
         is_protected(old.content)
         or person_edited(old)
@@ -496,6 +530,8 @@ async def supersede_lesson(
         origin="learned",
         source_run_id=source_run_id,
         reason=lesson.reason,
+        replaces=old,
+        also_from=also_from,
     )
     # The successor inherits how much the lesson was used: the nightly
     # archive must not retire a well-used lesson because it was reworded.

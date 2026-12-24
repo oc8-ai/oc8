@@ -61,7 +61,7 @@ async def _world(
             tenant_id=tenant,
             agent_id=agent.id,
             source="manual",
-            context={"originating_operator": "anna@acme.test"},
+            context={"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         db.add(run)
         await db.flush()
@@ -483,7 +483,7 @@ async def test_a_disabled_plugin_is_refused_on_every_launch_path(
                 tc=ToolCall(id="1", name="read_resource", arguments={"connection": conn.name}),
                 run_id=rid,
             )
-            assert "connection_required" in out.output
+            assert ("connection_required" if rid else "You don't have access") in out.output
         assert run.context["connection_required"]["reason"] == "not_configured"
         await db.delete(agent)
         await db.flush()

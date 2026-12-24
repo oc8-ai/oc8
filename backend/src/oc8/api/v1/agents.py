@@ -27,7 +27,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, not_, select
 
 from oc8 import models as m
 from oc8.agent.usage_limits import current_usage
@@ -52,6 +52,7 @@ from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.pdp import ToolPolicy, tool_policy_source
 from oc8.authz.permissions import AGENT, AGENT_VERSION, DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor
+from oc8.copilot.privacy import others_oscar_run
 from oc8.departments.repo import department_kind, personal_content_hidden
 from oc8.guardrails.runtime import assigned_policies
 from oc8.modelrouter.auto_router import agent_affinity
@@ -642,6 +643,7 @@ async def _agent_detail_dto(
     # container is even up.
     # Its state rides along: which run and where it stands is metadata an
     # admin keeps for a personal agent too (R2), unlike the run itself.
+    reader = reader_scope.member_id if reader_scope is not None else None
     current_run = (
         await db.execute(
             select(m.AgentRun.id, m.AgentRun.state)
@@ -650,6 +652,8 @@ async def _agent_detail_dto(
                 m.AgentRun.state.notin_([s.value for s in TERMINAL]),
                 # A rehearsal (test run) is not the agent at work.
                 m.AgentRun.source != "rehearsal",
+                # Nor is a colleague's chat with Oscar this reader's to see.
+                not_(others_oscar_run(reader)),
             )
             # id breaks the tie: created_at is the TRANSACTION time in
             # Postgres, so two runs enqueued together share it exactly. The ids

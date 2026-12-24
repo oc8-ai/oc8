@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.audience import session_audience
+from oc8.chat.told import hidden_messages
+from oc8.copilot.privacy import oscar_agent_ids
 
 Access = Literal["owner", "reader"]
 
@@ -42,6 +44,8 @@ class MessageInfo:
     created_at: dt.datetime
     run_id: uuid.UUID | None
     parts: list[dict[str, Any]]
+    #: The member may not see what the answer was made from: no content, no parts.
+    content_hidden: bool = False
 
 
 def _info(session: m.ChatSession, access: Access) -> SessionInfo:
@@ -74,7 +78,7 @@ async def session_access(
         # Not kept, so never shared (`chat.temporary`).
         return None
     audience = await session_audience(
-        db, session=session, acting_subject=member.subject, acting_role=token_role
+        db, session=session, acting_member_id=member.id, acting_role=token_role
     )
     return "reader" if member.id in audience else None
 
@@ -97,26 +101,34 @@ async def list_sessions(db: AsyncSession, *, member: m.OrgMember) -> list[Sessio
 async def get_messages(
     db: AsyncSession, *, member: m.OrgMember, session_id: uuid.UUID
 ) -> list[MessageInfo] | None:
-    """The session's messages as stored, or `None` when it does not exist or
-    the member may not open it (the two are indistinguishable)."""
+    """The session's messages, or `None` when it does not exist or the member
+    may not open it (the two are indistinguishable). As stored, but for the
+    content of an answer the member may not see (`chat.told`)."""
     session = await db.get(m.ChatSession, session_id)
     if session is None or await session_access(db, member=member, session=session) is None:
         return None
-    rows = await db.execute(
-        select(m.ChatMessage)
-        .where(m.ChatMessage.tenant_id == session.tenant_id, m.ChatMessage.session_id == session.id)
-        .order_by(m.ChatMessage.id.asc())
+    rows = list(
+        await db.scalars(
+            select(m.ChatMessage)
+            .where(
+                m.ChatMessage.tenant_id == session.tenant_id,
+                m.ChatMessage.session_id == session.id,
+            )
+            .order_by(m.ChatMessage.id.asc())
+        )
     )
+    hidden = await hidden_messages(db, rows, member_id=member.id)
     return [
         MessageInfo(
             id=r.id,
             role=r.role,
-            content=r.content,
+            content="" if r.id in hidden else r.content,
             created_at=r.created_at,
             run_id=r.run_id,
-            parts=list(r.parts or []),
+            parts=[] if r.id in hidden else list(r.parts or []),
+            content_hidden=r.id in hidden,
         )
-        for r in rows.scalars()
+        for r in rows
     ]
 
 
@@ -139,6 +151,8 @@ async def search_candidates(
             m.ChatSession.tenant_id == member.tenant_id,
             m.ChatSession.member_id != member.id,
             m.ChatSession.temporary.is_(False),
+            # Never shared (`audience.extra_readers`), so never worth the scan.
+            m.ChatSession.agent_id.not_in(oscar_agent_ids()),
         )
         .order_by(m.ChatSession.last_message_at.desc().nulls_last(), m.ChatSession.id.desc())
         .limit(limit)

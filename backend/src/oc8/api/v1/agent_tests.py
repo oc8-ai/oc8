@@ -22,6 +22,7 @@ it). Anybody else gets verdicts and a cut-down tool list (`details_hidden`).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection, Iterable
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -47,6 +48,7 @@ from oc8.audit import append_event
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT_TEST_GATE_MANAGE, AGENT_VERSION, RUN, VIEW, perm
 from oc8.authz.scope import HumanActor, holds_in_department
+from oc8.data_rights.results import hidden_among
 from oc8.runtime.registry import runtime_supports_rehearsal
 from oc8.schemas.dto import (
     AgentTestCaseDTO,
@@ -77,6 +79,13 @@ async def _sees_runs(request: Request, db: AsyncSession, actor: HumanActor, agen
         db, reach=reach, tenant_id=actor.principal.tenant_id, agent_id=agent.id
     )
     return reachable is not None
+
+
+async def _hidden(
+    db: AsyncSession, actor: HumanActor, results: Iterable[m.AgentTestResult]
+) -> frozenset[uuid.UUID]:
+    """The results' runs that read data the caller may not see."""
+    return await hidden_among(db, (r.agent_run_id for r in results), member_id=actor.member.id)
 
 
 def _result_dto(
@@ -124,6 +133,7 @@ def _case_dto(
     last_result: m.AgentTestResult | None = None,
     *,
     sees_runs: bool,
+    hidden: Collection[uuid.UUID] = (),
 ) -> AgentTestCaseDTO:
     return AgentTestCaseDTO(
         id=str(case.id),
@@ -132,7 +142,11 @@ def _case_dto(
         expectation=case.expectation,
         source=case.source,
         last_result=(
-            _result_dto(last_result, case, sees_runs=sees_runs) if last_result is not None else None
+            _result_dto(
+                last_result, case, sees_runs=sees_runs and last_result.agent_run_id not in hidden
+            )
+            if last_result is not None
+            else None
         ),
     )
 
@@ -166,7 +180,8 @@ async def _case_dto_with_result(
 ) -> AgentTestCaseDTO:
     last = await test_cases.last_results(db, [case.id])
     sees_runs = await _sees_runs(request, db, actor, agent)
-    return _case_dto(case, last.get(case.id), sees_runs=sees_runs)
+    hidden = await _hidden(db, actor, last.values())
+    return _case_dto(case, last.get(case.id), sees_runs=sees_runs, hidden=hidden)
 
 
 async def _tests_dto(
@@ -180,6 +195,7 @@ async def _tests_dto(
     counts = await suites.case_counts(db, [s.id for s in (latest, draft) if s is not None])
     authority = await authority_for_principal(request, db, actor.principal)
     sees_runs = await _sees_runs(request, db, actor, agent)
+    hidden = await _hidden(db, actor, last.values())
     # The publish hook's own decision for the draft as it is now, so the
     # publish bar shows what a publish would meet (`gate.evaluate_block`).
     allowed, reason = await evaluate_block(db, agent, payload_hash(await snapshot_agent(db, agent)))
@@ -189,7 +205,9 @@ async def _tests_dto(
         may_change_gate=holds_in_department(
             authority, actor.scope, AGENT_TEST_GATE_MANAGE, agent.department_id
         ),
-        cases=[_case_dto(case, last.get(case.id), sees_runs=sees_runs) for case in rows],
+        cases=[
+            _case_dto(case, last.get(case.id), sees_runs=sees_runs, hidden=hidden) for case in rows
+        ],
         latest_suite=_suite_dto(latest, total=counts.get(latest.id, 0)) if latest else None,
         draft_suite=_suite_dto(draft, total=counts.get(draft.id, 0)) if draft else None,
         publish_allowed=allowed,
@@ -412,10 +430,16 @@ async def get_agent_test_suite(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "test suite not found")
     rows = await suites.suite_results(db, suite.id)
     sees_runs = await _sees_runs(request, db, actor, agent)
+    hidden = await _hidden(db, actor, (result for result, _case, _run in rows))
     return _suite_dto(
         suite,
         total=len(rows),
-        results=[_result_dto(result, case, run, sees_runs=sees_runs) for result, case, run in rows],
+        results=[
+            _result_dto(
+                result, case, run, sees_runs=sees_runs and result.agent_run_id not in hidden
+            )
+            for result, case, run in rows
+        ],
     )
 
 

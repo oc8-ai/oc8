@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.main import create_app
-from oc8.runtime.approval_resume import Decisions, call_signature, rejection_text
+from oc8.runtime.approval_resume import Decisions, HeldCall, call_signature, rejection_text
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
 
@@ -113,10 +113,10 @@ async def test_an_edited_message_is_what_the_run_may_send(
         decisions = Decisions(run.context)
         # The edited call is approved, once; the call as held is refused and
         # tells the model the edited one.
-        assert decisions.approved(call_signature("mail_reply", edited))
-        held_sig = call_signature("mail_reply", HELD)
-        assert decisions.get(held_sig) == "reject"
-        told = rejection_text(decisions.entry(held_sig))
+        assert decisions.approved(HeldCall(call_signature("mail_reply", edited), alone=True))
+        held = HeldCall(call_signature("mail_reply", HELD), alone=True)
+        assert decisions.get(held) == "reject"
+        told = rejection_text(decisions.entry(held))
         assert "Hallo Anna, gern!" in told and "do NOT run this version" in told
 
 

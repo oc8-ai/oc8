@@ -911,6 +911,8 @@ export interface Task {
   recordUrl?: string | null;
   titleTranslations?: Record<string, string>;
   metaTranslations?: Record<string, string>;
+  /** The title is not for this reader, and is left out. */
+  contentHidden?: boolean;
 }
 
 export const tasks: Task[] = [

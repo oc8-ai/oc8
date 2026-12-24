@@ -1,18 +1,24 @@
 import { Link } from "@tanstack/react-router";
 import type { ConnectionRequiredInfo } from "@/lib/connections";
+import { useMayManageDataRights } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
 import { providerName, SCHEDULE_CHANGED } from "./texts";
 
 /** A tool call needed an account that is not there: say which, and link to
  *  where it gets fixed. Shown in the run detail and the Copilot's run
  *  activity. `agentId` lets a binding that needs confirmation link to the
- *  agent's access setting. */
+ *  agent's access setting. `own_login_needed` is a refusal for want of data
+ *  rights: only the person whose rights were asked can end it with a login,
+ *  and whoever may release data with a release. */
 export function ConnectionRequiredNotice({
   value,
   agentId,
+  yours = false,
 }: {
   value?: ConnectionRequiredInfo | null;
   agentId?: string | null;
+  /** The run asks as this reader (the server's `loginIsYours`). */
+  yours?: boolean;
 }) {
   const t = useT();
   if (!value) return null;
@@ -81,6 +87,20 @@ export function ConnectionRequiredNotice({
       target = agentId ? "agent" : null;
       linkLabel = t("Check access →", "Zugang prüfen →");
       break;
+    case "own_login_needed":
+      if (yours) {
+        text = t(
+          `You don't have access to this. Connect your own login to ${value.label}.`,
+          `Dafür fehlt dir der Zugriff. Verbinde deinen eigenen Login für ${value.label}.`,
+        );
+      } else {
+        text = t(
+          `The person this run works for has no access to this. They can connect their own login to ${value.label}.`,
+          `Der Person, für die dieser Lauf arbeitet, fehlt dafür der Zugriff. Sie kann ihren eigenen Login für ${value.label} verbinden.`,
+        );
+        target = null;
+      }
+      break;
     case "not_configured":
       text = t(
         `No access to ${value.label} is set up yet.`,
@@ -123,7 +143,28 @@ export function ConnectionRequiredNotice({
           {linkLabel}
         </Link>
       )}
+      {value.reason === "own_login_needed" && <OrReleaseIt system={value.label} />}
     </div>
+  );
+}
+
+/** Only for whoever may release data. To a department, as a release of the
+ *  agent does not exist for Oscar or a personal one. */
+function OrReleaseIt({ system }: { system: string }) {
+  const t = useT();
+  if (!useMayManageDataRights()) return null;
+  return (
+    <>
+      <span>
+        {t(
+          `Or release the data from ${system} to a department the person has a seat in.`,
+          `Oder gib die Daten aus ${system} für eine Abteilung frei, in der die Person einen Platz hat.`,
+        )}
+      </span>
+      <Link to="/departments" className={LINK}>
+        {t("Go to departments →", "Zu den Abteilungen →")}
+      </Link>
+    </>
   );
 }
 

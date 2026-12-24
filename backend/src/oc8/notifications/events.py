@@ -8,11 +8,12 @@ never the reason a board apply, a run's ending or a decision fails.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
 from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
@@ -23,6 +24,9 @@ from oc8.authz.permissions import (
     APPROVAL_DECIDE_ANY,
     BUILTIN_ROLE_PERMISSIONS,
     DELEGATABLE_PERMISSIONS,
+    DEPARTMENT,
+    MANAGE,
+    perm,
     permissions_for,
 )
 from oc8.connections.acting import resolve_acting_person
@@ -34,6 +38,9 @@ from oc8.runtime.ended import (
     STEP_LIMIT_OUTPUT,
     TOKEN_LIMIT_OUTPUT,
 )
+
+if TYPE_CHECKING:
+    from oc8.data_rights.reach import Ending, Loss
 
 logger = logging.getLogger(__name__)
 
@@ -144,8 +151,9 @@ def failure_category(run: m.AgentRun) -> FailureCategory:
     return "error"
 
 
-async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[None]]) -> None:
-    """Run `hook` in a SAVEPOINT; on failure roll back only that and log it.
+async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[object]]) -> bool:
+    """Run `hook` in a SAVEPOINT; on failure roll back only that, log it and
+    return False.
     Rolling back the savepoint also drops whatever `notify` staged in it.
 
     The caller's pending rows are flushed FIRST and outside the guard:
@@ -158,6 +166,8 @@ async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[Non
             await hook()
     except Exception:
         logger.warning("notifications: could not notify about %s", what, exc_info=True)
+        return False
+    return True
 
 
 async def seat_holders(
@@ -256,10 +266,29 @@ async def on_run_failed(db: AsyncSession, run: m.AgentRun) -> None:
     await _guarded(db, f"run {run.id}", _hook)
 
 
+async def _of_a_chat_with_oscar(db: AsyncSession, run: m.AgentRun) -> list[uuid.UUID] | None:
+    """The one live member a run of Oscar's belongs to, or nobody
+    (`copilot.privacy`); None for any other agent's run."""
+    from oc8.copilot.privacy import oscar_run_members
+
+    conversation = await oscar_run_members(db, [run.id])
+    if run.id not in conversation:
+        return None
+    found = await db.scalars(
+        select(m.OrgMember.id).where(
+            m.OrgMember.tenant_id == run.tenant_id,
+            m.OrgMember.id == conversation[run.id],
+            m.OrgMember.deleted_at.is_(None),
+        )
+    )
+    return list(found.all())
+
+
 async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Tell the person behind the run that raised it, unless they decided it."""
 
     async def _hook() -> None:
+        from oc8.approvals.content import read_data, withheld_from, yes_if_unknown
         from oc8.channels.dispatch import _classification_of
 
         if approval.task_id is None:
@@ -274,7 +303,11 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         ).scalar_one_or_none()
         if run is None:
             return
-        person = (await resolve_acting_person(db, run)).member_id
+        conversation = await _of_a_chat_with_oscar(db, run)
+        if conversation is None:
+            person = (await resolve_acting_person(db, run)).member_id
+        else:
+            person = conversation[0] if conversation else None
         if person is None or person == approval.decided_by:
             return
         decider = await db.get(m.OrgMember, approval.decided_by) if approval.decided_by else None
@@ -288,6 +321,11 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         else:
             title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
             neutral = "Abgelehnt: eine Anfrage"
+        # Whose run it is need not see all it read: a schedule's, say.
+        if await yes_if_unknown(
+            db, approval, lambda: withheld_from(db, [approval], member_id=person)
+        ):
+            title = withheld_title("approval.decided", approval.status)
         session_id = (run.context or {}).get("chat_session_id")
         # A chat lives in the Copilot page (`frontend/src/routes/oscar.tsx`).
         link = f"/oscar?session={session_id}" if session_id else f"/agents/{run.agent_id}?tab=live"
@@ -302,6 +340,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             link=link,
             classification=_classification_of(approval),
             neutral_text=neutral,
+            quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)
@@ -311,7 +350,22 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
 #: when its text is above what they may (`delivery.PUSH_CEILING`).
 _NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
 _NEUTRAL_QUESTION = "Neue Rückfrage an dich"
+#: The app's sentence wherever content is left out for a reader (`ContentWithheld`).
+WITHHELD: Localized = (
+    "This content isn't shared with you.",
+    "Dieser Inhalt ist für dich nicht freigegeben.",
+)
 _BODY_CHARS = 200
+
+
+def withheld_title(kind: str, status: str) -> Localized:
+    """The title of a notice about an approval whose words are not for whoever
+    was told of it (`approvals.content`); `status` is the card's."""
+    if kind == "approval.created":
+        return ("New approval", "Neue Freigabe")
+    if status == "approved":
+        return ("Approved: a request", "Genehmigt: eine Anfrage")
+    return ("Rejected: a request", "Abgelehnt: eine Anfrage")
 
 
 def _short(text: str | None) -> str:
@@ -425,9 +479,11 @@ async def approval_deciders(db: AsyncSession, approval: m.ApprovalRequest) -> li
 async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Tell the members who may decide a new approval -- nobody else. Their
     `approval.created` settings decide push and messenger; the bell row is
-    always written. This is the only push a new approval produces."""
+    always written. This is the only push a new approval produces, and it says
+    what for only when the work that asks read no data."""
 
     async def _hook() -> None:
+        from oc8.approvals.content import read_data, yes_if_unknown
         from oc8.channels.dispatch import _classification_of
 
         if approval.status != "pending":
@@ -446,6 +502,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
             link=f"/approvals?approval={quote(str(approval.id), safe='')}",
             classification=_classification_of(approval),
             neutral_text=_NEUTRAL_APPROVAL,
+            quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
             # `channels.dispatch.announce` already tells each decider's
             # messenger, with buttons, and reads this kind's messenger setting.
             messenger=False,
@@ -460,10 +517,15 @@ async def clarification_addressees(
     """Who a question an agent asked is addressed to: the person the run acts
     for, else everybody who may answer for the agent's department -- and in
     both cases only those the answer rule admits (`workspace.queue.
-    may_answer_clarification`, the one `answer_clarification` applies)."""
+    may_answer_clarification`, the one `answer_clarification` applies). A
+    question of Oscar's is asked of the member he is talking to, and of nobody
+    else (`copilot.privacy`)."""
     from oc8.authz.scope import scope_for_member
     from oc8.workspace.queue import may_answer_clarification
 
+    conversation = await _of_a_chat_with_oscar(db, run)
+    if conversation is not None:
+        return conversation
     person = (await resolve_acting_person(db, run)).member_id
     department_id = await db.scalar(select(m.Agent.department_id).where(m.Agent.id == agent_id))
     answerers: list[uuid.UUID] = []
@@ -506,6 +568,26 @@ async def _chat_asker(db: AsyncSession, run: m.AgentRun) -> tuple[str, list[uuid
     return link, ([member_id] if member_id is not None else [])
 
 
+async def _question_withheld(
+    db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID, *, in_chat: bool
+) -> bool:
+    """Whether the member a chat's or Oscar's question goes to is told that
+    `run` asks, but not what: they may neither answer it (a colleague wrote the
+    turn, say) nor see what it read (R58, R94)."""
+    from oc8.authz.scope import scope_for_member
+    from oc8.data_rights.results import hidden_among
+    from oc8.runtime.person import may_answer_its_question
+    from oc8.workspace.queue import may_answer_clarification
+
+    if not await hidden_among(db, [run.id], member_id=member_id):
+        return False
+    member = await db.get_one(m.OrgMember, member_id)
+    if in_chat:
+        return not may_answer_its_question(run.context or {}, member)
+    scope = await scope_for_member(db, member, token_role=member.last_token_role)
+    return not await may_answer_clarification(db, agent_id=run.agent_id, scope=scope)
+
+
 async def on_clarification_created(
     db: AsyncSession, run: m.AgentRun, clarification: m.Clarification
 ) -> None:
@@ -525,6 +607,13 @@ async def on_clarification_created(
         agent = await db.get(m.Agent, clarification.agent_id)
         name = agent.name if agent is not None else ""
         question = _short(clarification.question)
+        body: Localized = (question, question)
+        # One member's own, whether or not they may answer; anybody else
+        # addressed may.
+        personal = chat is not None or await _of_a_chat_with_oscar(db, run) is not None
+        if personal and members:
+            if await _question_withheld(db, run, members[0], in_chat=chat is not None):
+                body = WITHHELD
         await notify(
             db,
             tenant_id=clarification.tenant_id,
@@ -535,7 +624,7 @@ async def on_clarification_created(
                 f"Question from '{name}'" if name else "A question for you",
                 f"Rückfrage von ‚{name}‘" if name else "Rückfrage an dich",  # noqa: RUF001
             ),
-            body=(question, question),
+            body=body,
             link=link,
             # What an agent asks can quote anything it has read; the push
             # carries neutral words only, like a restricted notice.
@@ -584,3 +673,216 @@ async def on_clarifications_answered(
         await _mark_read(db, tenant_id, "clarification.created", clarification_ids)
 
     await _guarded(db, "answered questions", _hook)
+
+
+#: How long before the first review ends the administrators are reminded.
+_REVIEW_REMINDER: Final = dt.timedelta(days=3)
+
+
+async def department_administrators(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
+    """The live members who hold `department:manage` tenant-wide, as the gate
+    of those routes decides it, by their stored row and last token."""
+    from oc8.authz.authority import authority_for_member
+
+    members = await db.scalars(
+        select(m.OrgMember)
+        .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
+        .order_by(m.OrgMember.id)
+    )
+    found = []
+    for member in list(members):
+        authority = await authority_for_member(db, member, token_role=member.last_token_role)
+        if perm(DEPARTMENT, MANAGE) in authority.tenant_wide:
+            found.append(member.id)
+    return found
+
+
+async def on_agents_wait_for_a_decision(
+    db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime | None = None
+) -> bool:
+    """Tell the administrators that agents from before data rights wait for a
+    decision on who may ask them, and remind them shortly before the first
+    review ends: each once per organisation, and never while none waits.
+    Nobody told by then is only reminded. The owner of a personal department
+    is told the same way about their own agents, which nobody else learns of.
+    Called daily (`data_rights.review`). Whether nothing failed on the way."""
+    from oc8.agent.harness.prompts import resolve_timezone
+    from oc8.data_rights.reach import data_systems
+    from oc8.data_rights.releases import in_review_sql
+    from oc8.data_rights.review import waiting_agents
+
+    now = now or dt.datetime.now(dt.UTC)
+    org = m.Organization
+
+    async def _hook() -> None:
+        told, reminded, zone = (
+            await db.execute(
+                select(
+                    org.data_rights_review_told_at,
+                    org.data_rights_review_reminded_at,
+                    org.timezone,
+                ).where(org.id == tenant_id)
+            )
+        ).one()
+        first_end = await db.scalar(
+            select(func.min(m.Agent.data_rights_review_until)).where(
+                m.Agent.tenant_id == tenant_id, in_review_sql(now)
+            )
+        )
+        if reminded or first_end is None or (told and first_end - now > _REVIEW_REMINDER):
+            return  # the common day, without looking at any agent
+        waiting = await waiting_agents(db, tenant_id, await data_systems(db, tenant_id), now)
+        if not waiting:
+            return
+        until = min(end for _, end, _ in waiting)
+        remind = until - now <= _REVIEW_REMINDER
+        if told and not remind:
+            return
+        administrators = await department_administrators(db, tenant_id)
+        if not administrators:
+            return
+        # Of several workers one gets the row. Undone with the savepoint when
+        # the notice cannot be written.
+        column = org.data_rights_review_reminded_at if remind else org.data_rights_review_told_at
+        mine = await db.scalar(
+            update(org)
+            .where(org.id == tenant_id, column.is_(None))
+            .values({column: now})
+            .returning(org.id)
+            .execution_options(synchronize_session=False)
+        )
+        if mine is None:
+            return
+        day = until.astimezone(resolve_timezone(zone)[1])
+        n = len(waiting)
+        en_day, de_day = f"{day.day} {day:%B %Y}", f"{day:%d.%m.%Y}"
+        en_who, de_who = f"{n} agent{'s' * (n != 1)}", f"{n} Agent{'s' * (n != 1)}"
+        still = " still" if remind else ""
+        await notify(
+            db,
+            tenant_id=tenant_id,
+            member_ids=administrators,
+            kind="data_rights.review",
+            # One unread row per person: the reminder takes the first one's place.
+            subject_id=tenant_id,
+            title=(
+                (
+                    "Reminder: agents need a decision",
+                    "Erinnerung: Agents brauchen eine Entscheidung",
+                )
+                if remind
+                else ("Agents need a decision", "Agents brauchen eine Entscheidung")
+            ),
+            body=(
+                f"{en_who}{still} need{'s' * (n == 1)} a decision on who may ask them, "
+                f"by {en_day}.",
+                f"{de_who} {'brauchen' if n != 1 else 'braucht'} bis {de_day} "
+                f"{'noch ' * remind}eine Entscheidung, wer sie fragen darf.",
+            ),
+            link="/governance",
+            classification="internal",
+        )
+
+    failed: list[uuid.UUID] = []
+    administrators_told = await _guarded(db, f"agents under review in {tenant_id}", _hook)
+    owners_asked = await _guarded(
+        db,
+        f"people's own agents under review in {tenant_id}",
+        lambda: _tell_owners(db, tenant_id=tenant_id, now=now, failed=failed),
+    )
+    return administrators_told and owners_asked and not failed
+
+
+def _what_ends(name: str, day: dt.datetime, ending: Ending) -> Localized:
+    """One sentence per kind of change, only for what the agent really loses."""
+
+    def named(losses: list[Loss], part: str) -> str:
+        return ", ".join(part * loss.partly + loss.system.label for loss in losses)
+
+    en: list[str] = []
+    #: German puts the verb before the subject in the first sentence.
+    de: list[tuple[str, str]] = []
+    if ending.others:
+        en.append(f"no longer gives other people data from {named(ending.others, 'parts of ')}.")
+        lost = named(ending.others, "Teilen von ")
+        de.append(("gibt", f"anderen Personen keine Daten mehr aus {lost}."))
+    if ending.needs_login:
+        lost = named(ending.needs_login, "parts of ")
+        en.append(f"needs your own login for {lost} in your own chats.")
+        lost = named(ending.needs_login, "Teile von ")
+        de.append(("braucht", f"in deinen eigenen Chats deinen eigenen Zugang für {lost}."))
+    if ending.gone:
+        en.append(f"no longer reaches {named(ending.gone, 'parts of ')} in your own chats.")
+        lost = named(ending.gone, "Teile von ")
+        de.append(("erreicht", f"{lost} in deinen eigenen Chats nicht mehr."))
+    (verb, rest), *further = de
+    return (
+        f"From {day.day} {day:%B %Y} your agent {name} " + " It ".join(en),
+        " ".join(
+            [
+                f"Ab {day:%d.%m.%Y} {verb} dein Agent {name} {rest}",
+                *(f"Er {verb} {rest}" for verb, rest in further),
+            ]
+        ),
+    )
+
+
+async def _tell_owners(
+    db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime, failed: list[uuid.UUID]
+) -> None:
+    """`failed`: collects the owners it could not tell."""
+    from oc8.agent.harness.prompts import resolve_timezone
+    from oc8.data_rights.review import waiting_personal_agents
+
+    zone = await db.scalar(select(m.Organization.timezone).where(m.Organization.id == tenant_id))
+    member = m.OrgMember
+    for owner, waiting in await waiting_personal_agents(db, tenant_id, now):
+        remind = min(end for _, end, _ in waiting) - now <= _REVIEW_REMINDER
+        if owner.data_rights_review_told_at is not None and not remind:
+            continue
+        column = (
+            member.data_rights_review_reminded_at if remind else member.data_rights_review_told_at
+        )
+
+        async def _tell(
+            owner_id: uuid.UUID = owner.id,
+            waiting: list[tuple[m.Agent, dt.datetime, Ending]] = waiting,
+            column: Any = column,
+            remind: bool = remind,
+        ) -> None:
+            # As for the administrators: of several workers one gets the row.
+            mine = await db.scalar(
+                update(member)
+                .where(member.id == owner_id, column.is_(None))
+                .values({column: now})
+                .returning(member.id)
+                .execution_options(synchronize_session=False)
+            )
+            if mine is None:
+                return
+            for agent, until, ending in waiting:
+                day = until.astimezone(resolve_timezone(zone or "UTC")[1])
+                await notify(
+                    db,
+                    tenant_id=tenant_id,
+                    member_ids=[owner_id],
+                    kind="data_rights.review",
+                    subject_id=agent.id,
+                    title=(
+                        (
+                            "Reminder: your agent's access to data will change",
+                            "Erinnerung: Der Datenzugriff deines Agents ändert sich",
+                        )
+                        if remind
+                        else (
+                            "Your agent's access to data will change",
+                            "Der Datenzugriff deines Agents ändert sich",
+                        )
+                    ),
+                    body=_what_ends(agent.name, day, ending),
+                    link=f"/agents/{agent.id}",
+                    classification="internal",
+                )
+
+        if not await _guarded(db, f"the own agents of {owner.id}", _tell):
+            failed.append(owner.id)

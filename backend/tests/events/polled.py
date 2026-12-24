@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.capas.manifest import ConversationCall, MessageConversation
 from oc8.events.sources import PolledEvent, PollResult, register_poller
 from oc8.secrets.service import store_secret
 from tests.conftest import AppSessionFactory
@@ -527,3 +528,12 @@ async def owned_polled_setup(
         tool_key,
         fake,
     )
+
+
+def declares_a_conversation(monkeypatch: pytest.MonkeyPatch, *fields: str) -> None:
+    """The event delivers messages, and says which of its values an answer is
+    compared with (a manifest declares the second only with the first)."""
+    call = ConversationCall(tool="t", does="reply", match={name: name for name in fields})
+    declared = MessageConversation(fields=list(fields), calls=[call])
+    monkeypatch.setattr("oc8.data_rights.conversation.declared_conversation", lambda *_a: declared)
+    monkeypatch.setattr("oc8.events.sources._on_disk_person_message", lambda *_a: True)

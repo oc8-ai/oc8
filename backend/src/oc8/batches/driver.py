@@ -26,7 +26,7 @@ import uuid
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import delete, event, func, or_, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -34,9 +34,12 @@ from oc8.agent.rehearsal import REHEARSAL_SOURCE
 from oc8.agent.run_limits import run_tokens
 from oc8.agents.pause import is_paused
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY, batch_context, batch_of
+from oc8.batches.runs import key_of_start
 from oc8.batches.template import unknown_placeholders
+from oc8.data_rights.asker import UNIDENTIFIED, asker_stamp, flow_person_keys
 from oc8.notifications.service import notify
 from oc8.realtime.bus import get_event_bus
+from oc8.realtime.emit import call_after_commit
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.registry import runtime_supports_rehearsal
 from oc8.runtime.states import TERMINAL, RunState
@@ -161,7 +164,7 @@ def _run_key(batch: m.AgentBatch, row: m.AgentBatchRow) -> str:
     recorders racing) reuses the first run. Counted by `runs_started`, not
     `attempts`: a run the budget stopped gives its attempt back, and its
     successor must not be taken for it."""
-    return f"batch:{batch.id}:{row.id}:{row.runs_started}"
+    return key_of_start(row.batch_id, row.id, row.runs_started)
 
 
 async def _counts(db: AsyncSession, batch_id: uuid.UUID, *, rehearsal: bool) -> dict[str, int]:
@@ -294,7 +297,7 @@ def _tell_flow_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
     whose batch has ended; settling twice is harmless."""
     tenant_id, batch_id = batch.tenant_id, batch.id
 
-    def _after_commit(_session: object) -> None:
+    def _tell() -> None:
         from oc8.collab.flow_for_each_stage import schedule_batch_end
 
         try:
@@ -303,7 +306,7 @@ def _tell_flow_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
             # No running event loop (a synchronous commit): the sweep settles it.
             logger.warning("batch %s: could not tell its flow it ended", batch_id)
 
-    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(db, _tell)
 
 
 async def _end_flow_batch_failed(db: AsyncSession, batch: m.AgentBatch, error: str) -> None:
@@ -428,18 +431,20 @@ async def _flow_trigger_keys(db: AsyncSession, batch: m.AgentBatch) -> dict[str,
     as the flow's agent stages' runs do (`flow_agent_stage._run_context`):
     its id, so a person's own account is lent only on the trigger's terms
     (`connections.access.schedule_confirmed`); and, for every flow batch,
-    the flow-tree marker and the chain depth."""
+    the flow-tree marker, the chain depth and who is behind the flow
+    (`data_rights.asker`)."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY, TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
 
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
     if flow_run is None:
-        return {}
+        return asker_stamp(UNIDENTIFIED)
     context = flow_run.context or {}
     # Its flow's tree, whoever started the flow: what an item run leads to
     # never fires a finished-event (`flow_context.FLOW_ROOT_KEY`).
     keys: dict[str, Any] = {
         FLOW_ROOT_KEY: str(flow_run.id),
         TRIGGER_DEPTH_KEY: context.get(TRIGGER_DEPTH_KEY, 0),
+        **await flow_person_keys(db, flow_run),
     }
     trigger_id = context.get(TRIGGER_ID_KEY)
     if isinstance(trigger_id, str) and trigger_id:

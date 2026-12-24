@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.agent.test_rehearsal_policy import capa_scopes
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
 from oc8.agent.elicitation import ElicitationNeeded
@@ -134,7 +135,7 @@ async def _run(
             agent_id=agent.id,
             state="running",
             source="rehearsal" if rehearsal else "manual",
-            context=context,
+            context={**NOBODY_ASKED, **context},
         )
         db.add(run)
         await db.flush()

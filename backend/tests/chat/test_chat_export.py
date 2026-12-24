@@ -111,10 +111,12 @@ async def test_json_has_every_branch_and_the_tree(
         "parentId",
         "role",
         "content",
+        "contentHidden",
         "createdAt",
         "mode",
         "attachments",
     }
+    assert first["contentHidden"] is False
 
 
 async def test_attachment_names_but_never_contents(

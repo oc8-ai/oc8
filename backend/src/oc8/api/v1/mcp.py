@@ -21,6 +21,7 @@ from oc8.agent.mcp_env import resolve_mcp_env
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import INTEGRATION, MANAGE, PLUGIN, VIEW, perm
+from oc8.authz.scope import scope_for_principal
 from oc8.capas.discovery import find_plugin
 from oc8.capas.guardrails import GuardrailLibrary
 from oc8.capas.i18n import translations_for
@@ -44,7 +45,15 @@ from oc8.credentials.service import (
     missing_required,
     test_credential,
 )
-from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
+from oc8.data_rights.releases import ALL_AREAS, lock_systems, released_areas, shares_name
+from oc8.data_rights.systems import (
+    claim_name,
+    same_target,
+    target_of,
+    withdraw,
+    withdraw_unless_kept,
+)
+from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login, tool_origin
 from oc8.realtime.emit import publish_mcp_test_log
 from oc8.schemas.dto import (
     ConnectionToolLabelsDTO,
@@ -390,6 +399,7 @@ async def create_connection(
     # input, and that input is the address with the password in it.
     if body.transport == "manual_http" and base_url_has_login(body.server_url):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, LOGIN_IN_BASE_URL)
+    await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
     conn = m.McpConnection(
         id=uuid.uuid4(),
         tenant_id=principal.tenant_id,
@@ -425,7 +435,16 @@ async def update_connection(
     conn = await db.get(m.McpConnection, conn_id)
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
-    if body.name is not None:
+    old_name = conn.name
+    if body.model_fields_set - {"department_id", "scopes"}:
+        # Which system has the name may change: compared with what is stored
+        # once a release being saved for it is through. Named are the fields
+        # that are no part of it (`systems.target_of`), so a new one locks.
+        await lock_systems(db, principal.tenant_id, {old_name, body.name or old_name})
+        await _reread_locked(db, conn, name=old_name)
+    renamed = body.name is not None and body.name != old_name
+    if body.name is not None and renamed:
+        await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
         conn.name = body.name
     if body.department_id is not None:
         # The foreign key alone would accept another organisation's department
@@ -454,13 +473,35 @@ async def update_connection(
         # started from the old configuration: closed once the edit commits
         # (one reopened before it would be built from the old rows again).
         _close_sessions_after_commit(db, conn.id)
+    moved = not same_target(conn, conn.config or {}, cfg)
     conn.config = cfg
     # Flush, don't commit: the RLS GUC is transaction-local, so committing here
     # leaves the session unbound and the reload that followed ran with
     # app.tenant_id = '' and failed the uuid cast -- a 500 for a change that had
     # already been written. `tenant_session` commits when the request ends.
     await db.flush()
+    if renamed:
+        await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
+    elif moved:
+        await withdraw(db, tenant_id=conn.tenant_id, name=old_name, principal=principal)
     return _to_dto(conn)
+
+
+async def _reread_locked(db: DbSession, conn: m.McpConnection, *, name: str) -> None:
+    """The connection as stored now, its row locked: `name` was read before
+    the name's lock was held, and another edit may have come first."""
+    stored = await db.scalar(
+        select(m.McpConnection)
+        .where(m.McpConnection.id == conn.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if stored is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
+    if stored.name != name:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "this connection changed meanwhile; load it again"
+        )
 
 
 @router.delete(
@@ -480,11 +521,17 @@ async def delete_connection(
     references a connection by NAME, not by this row's id (capas/export.py's
     own docstring confirms the convention), so nothing holds a foreign key to
     it -- at worst a stale name reference resolves to "no connection", the
-    same already-handled case as a name that was never configured."""
+    same already-handled case as a name that was never configured. Data
+    releases, which name it too, go with the last connection of the name."""
     conn = await db.get(m.McpConnection, conn_id)
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
+    name = conn.name
+    await lock_systems(db, principal.tenant_id, {name})
+    await _reread_locked(db, conn, name=name)
     await db.delete(conn)
+    await db.flush()
+    await withdraw_unless_kept(db, principal=principal, name=name, conn=conn, deleted=True)
     await db.commit()
     # Its pooled sessions hold its secrets: closed now, not at their idle
     # timeout. After the commit, so a call in between cannot reopen one.
@@ -738,6 +785,21 @@ async def _with_test_login(
     return with_login(dict(conn.config or {}), cred, cred_type, integration.credential_env_fields)
 
 
+async def _may_see_everything(
+    db: DbSession, principal: CurrentPrincipal, conn: m.McpConnection
+) -> bool:
+    """Whether every area of the connection's system is released to the
+    caller; not for a token no member stands behind."""
+    if principal.kind != "operator":
+        return False
+    member, _scope = await scope_for_principal(db, principal)
+    return (
+        member is not None
+        and ALL_AREAS in await released_areas(db, member_id=member.id, tool_key=conn.name)
+        and not await shares_name(db, conn)
+    )
+
+
 @router.post(
     "/mcp/connections/{conn_id}/test-call",
     response_model=HttpTestCallResultDTO,
@@ -754,7 +816,9 @@ async def run_test_call(
     the login's secrets removed, and a failure names its class: the login was
     refused (auth), no token could be fetched (token), the address is not
     allowed (blocked), nothing answered (unreachable), or the API answered
-    with an error (http). plugin:manage, like editing the tools."""
+    with an error (http). plugin:manage, like editing the tools. What the API
+    wrote is shown only to somebody who may see everything of the system:
+    setting it up needs to know that it works, not what is in it."""
     conn = await db.get(m.McpConnection, conn_id)
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
@@ -766,6 +830,7 @@ async def run_test_call(
     http_tools = [t for t in cfg.get("http_tools", []) if isinstance(t, dict) and t.get("name")]
     if body.tool not in {str(t["name"]) for t in http_tools}:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "tool not found")
+    may_see = await _may_see_everything(db, principal, conn)
     env = await _connection_env(db, conn)
     try:
         session = HttpToolSession(
@@ -785,6 +850,9 @@ async def run_test_call(
             outcome = await session.try_call(body.tool, body.arguments)
     except RuntimeError as exc:  # a missing path parameter: the caller's arguments
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    if outcome.answered and not may_see:
+        outcome = dataclasses.replace(outcome, excerpt="", truncated=False)
+        return HttpTestCallResultDTO(**dataclasses.asdict(outcome), content_withheld=True)
     return HttpTestCallResultDTO(**dataclasses.asdict(outcome))
 
 
@@ -927,7 +995,7 @@ async def update_http_tools(
 
     Locks, in this order: the capa row (the one mutex for all of a plugin's
     connections, and the order Oscar's apply of an enable or setup
-    takes: capa, then its rows), then only this plugin connection's rows,
+    takes: capa, system names, then its rows), then only this plugin connection's rows,
     by id. An unstamped row has no capa and is locked alone. So an install of
     a new version, an enable or another edit of the same plugin waits instead
     of writing past this one, and unrelated connections are never held.
@@ -947,6 +1015,14 @@ async def update_http_tools(
         }
         for t in body.http_tools
     ]
+    server = tool_origin(conn.server_url)
+    if server is None or any(
+        tool_origin(conn.server_url, t.url_template) != server for t in body.http_tools
+    ):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "every tool must call the connection's own server, and its base URL needs a host",
+        )
     scopes = {
         "read": sorted(set(body.scopes.read)),
         "modify": sorted(set(body.scopes.modify)),
@@ -964,16 +1040,19 @@ async def update_http_tools(
                 .with_for_update()
             )
         ).scalar_one_or_none()
+        of_the_plugin = (
+            m.McpConnection.tenant_id == principal.tenant_id,
+            m.McpConnection.config["_plugin_name"].astext == plugin_name,
+            func.coalesce(m.McpConnection.config["_connection_key"].astext, "default")
+            == connection_key,
+        )
+        held = await db.scalars(select(m.McpConnection.name).where(*of_the_plugin))
+        await lock_systems(db, principal.tenant_id, set(held))
         rows = list(
             (
                 await db.execute(
                     select(m.McpConnection)
-                    .where(
-                        m.McpConnection.tenant_id == principal.tenant_id,
-                        m.McpConnection.config["_plugin_name"].astext == plugin_name,
-                        func.coalesce(m.McpConnection.config["_connection_key"].astext, "default")
-                        == connection_key,
-                    )
+                    .where(*of_the_plugin)
                     .order_by(m.McpConnection.id)
                     .with_for_update()
                     .execution_options(populate_existing=True)
@@ -996,6 +1075,7 @@ async def update_http_tools(
                 db, capa, connection_key, tools, scopes, meta, replace_meta=replace_meta
             )
     else:
+        await lock_systems(db, principal.tenant_id, {conn.name})
         locked = (
             await db.execute(
                 select(m.McpConnection)
@@ -1011,7 +1091,9 @@ async def update_http_tools(
         rows = [locked]
 
     names = [t["name"] for t in tools]
+    moved: set[str] = set()
     for row in rows:
+        before = target_of(row)
         row_cfg = dict(row.config or {})
         row_cfg["http_tools"] = tools
         if replace_meta:
@@ -1021,11 +1103,16 @@ async def update_http_tools(
                 row_cfg["openapi"] = meta
         row.config = row_cfg
         row.scopes = scopes
+        # A tool stored earlier may have called another server until now.
+        if target_of(row) != before:
+            moved.add(row.name)
         health = dict(row.health or {})
         if health.get("status") == "ok":
             health["tools"] = names
             health["toolCount"] = len(names)
             row.health = health
+    for name in sorted(moved):
+        await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
     snapshot = _http_tools_snapshot(conn)
     row_ids = [row.id for row in rows]
     # Committed BEFORE the pooled sessions are closed: one reopened in between

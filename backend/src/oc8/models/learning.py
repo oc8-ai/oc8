@@ -159,7 +159,7 @@ class RuleSuggestion(Base, PkMixin, TenantMixin):
     #: "target": {"rule_id", "rule_hash", "condition", "old_bound"}|None}
     proposal: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     #: {"approved", "rejected", "highest_approved", "lowest_rejected",
-    #: "approvers": {member_id: n}}
+    #: "approvers": {member_id: n}, "approvals": [ids of the decided cards]}
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     marker: Mapped[str] = mapped_column(Text, nullable=False)
     decided_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)

@@ -322,7 +322,7 @@ async def test_resolve_clarification_marks_harness_decision_answered(
             )
         )
         await db.flush()
-        await resolve_clarification(db, run=run, answer="the blue one")
+        await resolve_clarification(db, run=run, answer="the blue one", answered_by=None)
         loaded = HarnessState.from_run_context(run.context)
         assert loaded.ledger.decisions[0].answered is True
         assert CONTEXT_KEY in run.context

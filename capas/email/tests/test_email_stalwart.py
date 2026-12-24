@@ -378,10 +378,12 @@ async def test_forward_move_mark_and_delete(
     await handlers["mail_mark_read"]({"id": hit["id"], "read": False})
     assert await handlers["mail_search"]({"subject": subject, "unread_only": True}) != []
 
-    moved = await handlers["mail_move"]({"id": hit["id"], "folder": "Deleted Items"})
-    assert moved == {"status": "moved", "folder": "Deleted Items", "id": hit["id"]}
+    with pytest.raises(mailbox.MailError, match="is deleting it"):
+        await handlers["mail_move"]({"id": hit["id"], "folder": "Deleted Items"})
+    moved = await handlers["mail_move"]({"id": hit["id"], "folder": "Junk Mail"})
+    assert moved == {"status": "moved", "folder": "Junk Mail", "id": hit["id"]}
     assert await handlers["mail_search"]({"subject": subject}) == []
-    [there] = await handlers["mail_search"]({"folder": "Deleted Items", "subject": subject})
+    [there] = await handlers["mail_search"]({"folder": "Junk Mail", "subject": subject})
     assert there["id"] == hit["id"]
 
     assert (await handlers["mail_delete"]({"id": hit["id"]}))["status"] == "deleted"

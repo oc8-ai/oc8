@@ -14,11 +14,25 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.data_rights.asker import UNIDENTIFIED, Asker
+from oc8.data_rights.releases import agent_in_review
+from oc8.data_rights.results import from_inside, recallable
+from oc8.data_rights.touched import (
+    AREAS_KEY,
+    OUTSIDE_WORDS,
+    READ_BY_KEY,
+    entries_of,
+    may_be_outside,
+    readers_of,
+    run_entries,
+    run_readers,
+    take_over,
+)
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import (
     LOCAL_AGENT_REASON,
@@ -135,6 +149,7 @@ async def _candidates(
     *,
     store_id: uuid.UUID,
     query_embedding: list[float] | None,
+    allowed: ColumnElement[bool],
     member_id: uuid.UUID | None = None,
     include_local_only: bool = False,
     exclude_ids: Collection[uuid.UUID] = (),
@@ -143,6 +158,7 @@ async def _candidates(
         m.MemoryRecord.store_id == store_id,
         m.MemoryRecord.status == "approved",
         m.MemoryRecord.archived_at.is_(None),
+        allowed,
     )
     if exclude_ids:
         stmt = stmt.where(m.MemoryRecord.id.not_in(list(exclude_ids)))
@@ -158,6 +174,46 @@ async def _candidates(
         stmt = stmt.order_by(m.MemoryRecord.created_at.desc())
     stmt = stmt.limit(_CANDIDATE_LIMIT)
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def usable_notes(
+    db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, asker: Asker, run: m.AgentRun | None
+) -> ColumnElement[bool]:
+    """The store's notes `agent` may use for `asker` (`data_rights.results`).
+    One outsider never gets what another one wrote, nor does a `run` that may
+    answer to one (`may_be_outside`); an agent in review works as before."""
+    usable = await recallable(
+        db,
+        m.MemoryRecord.record_metadata.expression,
+        m.MemoryRecord.store_id == store_id,
+        agent=agent,
+        asker=asker,
+    )
+    if await may_be_outside(db, asker, run) and not await agent_in_review(db, agent):
+        return and_(usable, from_inside(m.MemoryRecord.store_id == store_id))
+    return usable
+
+
+async def _may_be_from_outside(db: AsyncSession, notes: Collection[m.MemoryRecord]) -> bool:
+    """Whether one of the notes that say nothing of what they hold may be of
+    somebody outside (`from_inside`)."""
+    silent = [note.id for note in notes if not entries_of(note.record_metadata)]
+    if not silent:
+        return False
+    known = select(m.MemoryRecord.id).where(from_inside(m.MemoryRecord.id.in_(silent)))
+    return bool(set(silent) - set(await db.scalars(known)))
+
+
+async def _pass_on_areas(
+    db: AsyncSession, run: m.AgentRun | None, notes: list[m.MemoryRecord], *, asker: Asker
+) -> None:
+    """What a run makes of the notes holds what they hold."""
+    entries = {entry for note in notes for entry in entries_of(note.record_metadata)}
+    if run is not None and await _may_be_from_outside(db, notes):
+        entries.add(OUTSIDE_WORDS)
+    if run is not None and entries:
+        readers = {said for note in notes for said in readers_of(note.record_metadata)}
+        await take_over(db, run, entries, readers=readers, unasked=asker.unasked)
 
 
 #: Set on a record written by an agent on a local model. Such an agent may
@@ -259,6 +315,8 @@ async def learned_lessons_for(
     model_locality: str | None = None,
     query_embedding: list[float] | _Unset | None = UNSET,
     mark_used: bool = True,
+    asker: Asker = UNIDENTIFIED,
+    run: m.AgentRun | None = None,
 ) -> list[m.MemoryRecord]:
     """The learned lessons most relevant to `task_text`, most similar first.
 
@@ -269,6 +327,9 @@ async def learned_lessons_for(
     other notes -- only the member's own, none without a member. A lesson
     written on a local model reaches only a run on a local model. Without an
     embedding there is no relevance to go by, so none.
+
+    `asker` is whom the run answers to: only lessons it may use for them count
+    (`usable_notes`), and `run` takes over the data areas of those it gets.
 
     `mark_used=False` leaves marking the lessons used to the caller -- the
     preamble hands them to `retrieve_context` as `exclude_ids`, which marks
@@ -295,6 +356,7 @@ async def learned_lessons_for(
         m.MemoryRecord.origin == "learned",
         m.MemoryRecord.archived_at.is_(None),
         distance <= 1.0 - LEARNED_MIN_SCORE,
+        await usable_notes(db, store.id, agent=agent, asker=asker, run=run),
     )
     if not await model_receives_local_content(db, agent, model_locality):
         stmt = stmt.where(
@@ -312,6 +374,7 @@ async def learned_lessons_for(
             continue
         lessons.append(record)
         used += cost
+    await _pass_on_areas(db, run, lessons, asker=asker)
     if mark_used:
         await _mark_used(agent.tenant_id, [r.id for r in lessons])
     return lessons
@@ -345,6 +408,8 @@ async def retrieve_context(
     model_locality: str | None = None,
     query_embedding: list[float] | _Unset | None = UNSET,
     exclude_ids: Collection[uuid.UUID] = (),
+    asker: Asker = UNIDENTIFIED,
+    run: m.AgentRun | None = None,
 ) -> str:
     """Recalled memory for `query_text`, from every tier the agent may read.
 
@@ -355,7 +420,10 @@ async def retrieve_context(
 
     `exclude_ids` are records the caller already shows (the learned lessons
     section): not said twice, but marked used with what this recalls, in one
-    UPDATE. Archived records are never recalled."""
+    UPDATE. Archived records are never recalled.
+
+    `asker` is whom the run answers to: only notes it may use for them count
+    (`usable_notes`), and `run` takes over the data areas of those recalled."""
     if narrowing is None:
         narrowing = agent.narrowing or {}
     if isinstance(query_embedding, _Unset):
@@ -385,6 +453,7 @@ async def retrieve_context(
             db,
             store_id=store.id,
             query_embedding=query_embedding,
+            allowed=await usable_notes(db, store.id, agent=agent, asker=asker, run=run),
             member_id=member_id if (personal and tier == "agent") else None,
             include_local_only=include_local_only,
             exclude_ids=exclude_ids,
@@ -399,6 +468,7 @@ async def retrieve_context(
         body = "\n".join(f"- {' '.join(r.content.split())}" for r in selected)
         sections.append(f"[Memory — {_TIER_LABELS[tier]}]\n{body}")
 
+    await _pass_on_areas(db, run, recalled, asker=asker)
     await _mark_used(tenant_id, [*exclude_ids, *(r.id for r in recalled)])
     return "\n\n".join(sections)
 
@@ -417,13 +487,18 @@ async def write_memory(
     source_run_id: uuid.UUID | None = None,
     reason: str | None = None,
     status: str | None = None,
+    replaces: m.MemoryRecord | None = None,
+    also_from: Collection[uuid.UUID] = (),
 ) -> m.MemoryRecord:
     """Note `content` in `tier`'s store. `origin` says who put it there:
     "agent" (memory_write, the default), "learned" (a lesson drawn from the
     outcome of `source_run_id`, for `reason`) or "manual" (a person).
 
     `status="pending"` writes a proposal in any tier (a control lesson
-    waiting for a person); otherwise the tier decides (company pending)."""
+    waiting for a person); otherwise the tier decides (company pending).
+
+    The note inherits the data areas of `source_run_id`, of the runs in
+    `also_from` and of the note it `replaces`: never from `metadata`."""
     if tier not in ("agent", "department", "company"):
         raise MemoryWriteError(f"unknown tier '{tier}'")
     if origin not in ORIGINS:
@@ -448,6 +523,20 @@ async def write_memory(
         # Only this module decides the mark; a caller cannot set or clear it.
         metadata = {k: v for k, v in metadata.items() if k != LOCAL_ONLY_KEY}
 
+    # Likewise whose data it holds.
+    metadata = {k: v for k, v in (metadata or {}).items() if k not in (AREAS_KEY, READ_BY_KEY)}
+    entries = await run_entries(db, [source_run_id, *also_from])
+    readers = await run_readers(db, [source_run_id, *also_from], entries)
+    if replaces is not None:
+        entries |= entries_of(replaces.record_metadata)
+        readers |= readers_of(replaces.record_metadata)
+        if await _may_be_from_outside(db, [replaces]):
+            entries |= {OUTSIDE_WORDS}
+    if entries:
+        metadata[AREAS_KEY] = sorted(entries)
+    if readers:
+        metadata[READ_BY_KEY] = sorted(readers)
+
     owner_id = _owner_id(tier, agent=agent, tenant_id=tenant_id)
     store = await _get_or_create_store(db, tenant_id=tenant_id, tier=tier, owner_id=owner_id)
 
@@ -463,7 +552,7 @@ async def write_memory(
         store_id=store.id,
         content=content,
         embedding=embedding,
-        record_metadata=metadata or {},
+        record_metadata=metadata,
         written_by=agent.id,
         status="pending" if tier == "company" or status == "pending" else "approved",
         origin=origin,

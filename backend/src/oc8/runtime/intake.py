@@ -14,10 +14,14 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
+from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES, TEXT_AUTHORS_KEY
+from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
+from oc8.data_rights.touched import OUTSIDE_WORDS, Mark, take_over
 from oc8.models.run import AgentRun
 from oc8.runtime.busy import has_started, is_conversation_key
 from oc8.runtime.queue import get_run_queue
 from oc8.runtime.repository import RunRepository
+from oc8.runtime.run_context import append_event_messages
 from oc8.runtime.states import RunState
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
@@ -99,6 +103,20 @@ async def enqueue_run(
         context = {
             k: v for k, v in context.items() if k not in (RESULT_REQUEST_KEY, FLOW_STAGE_KEY)
         }
+    # Nobody has written into a run that does not exist yet.
+    context = {k: v for k, v in context.items() if k != TEXT_AUTHORS_KEY}
+    if source not in STAMPED_SOURCES:
+        # Who asked, stamped where a run cannot show it otherwise: a forged
+        # stamp would lend a person's data rights or lift the limit.
+        context = {k: v for k, v in context.items() if k != ASKER_KEY}
+    if source != "event":
+        # Which message started the run: it may answer there without a release.
+        context = {k: v for k, v in context.items() if k != ORIGIN_KEY}
+    if source != "decision":
+        from oc8.connections.causal import DECISION_OF_KEY
+
+        # Which run asked for the decision: a person's own login is lent along it.
+        context = {k: v for k, v in context.items() if k != DECISION_OF_KEY}
     # 1. Coalesce (best-effort): fold a repeat fire onto a still-queued run so
     #    it doesn't stack a second identical job. RLS scopes this to the tenant.
     #    Gate on ``idempotency_key is None``: coalescing only matches
@@ -171,6 +189,15 @@ async def enqueue_run(
                 )
             ).scalar_one()
             set_committed_value(existing, "coalesced_count", count)
+            if conversation and isinstance(origin := context.get(ORIGIN_KEY), dict):
+                await append_event_messages(db, existing, origin)
+                # The run reads this message too, whatever it was queued with.
+                mark = Mark(frozenset({OUTSIDE_WORDS})) | await origin_mark(
+                    db, origin, existing.agent_id
+                )
+                await take_over(
+                    db, existing, mark.entries, readers=mark.readers, unasked=mark.unasked
+                )
             await db.commit()
             return existing, False
 

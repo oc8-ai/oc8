@@ -4,8 +4,13 @@ model): a wake-up -> `wake_of_run_id` (the sub-run that finished) -> its
 all.
 
 `control_tools.person_token_role` inherits a web turn's role claim along it;
-`connections.login.live_member_for` lends a person's own login along it only
-when it ends in that person's live web turn (`causal_web_origin`).
+`connections.login.asker_with_own_login` lends a person's own login along it
+only while the run it ends in is recent. The run that carries out a decision
+names the run that asked for it (`DECISION_OF_KEY`); only a caller that says
+`through_decisions` follows that. `person_token_role` does not: a decision's
+run inherits no role claim. `asker_with_own_login` does, and there the claim
+of the run the chain ends in counts across a decision too, only to judge
+whether the person could have started the agent (`member_may_run_agent`).
 """
 
 from __future__ import annotations
@@ -19,26 +24,35 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 
-#: How old the person's web turn at the root of a chain may be for a run
-#: further down to still count as theirs, live.
+#: How old the run at the root of a chain may be for a run further down to
+#: still use the own login of the person who asked.
 LIVE_ORIGIN_MAX_AGE: Final = dt.timedelta(hours=24)
 
+#: In a `decision` run's context: the run that asked for the decision. Written
+#: by `agent.decision_followup` only; `enqueue_run` drops it from any other run.
+DECISION_OF_KEY: Final = "decision_of_run_id"
 
-def _link(run: m.AgentRun) -> str | None:
+
+def _link(run: m.AgentRun, *, through_decisions: bool = False) -> str | None:
     ctx = run.context if isinstance(run.context, dict) else {}
     link = ctx.get("wake_of_run_id") or ctx.get("parent_run_id")
+    if not link and through_decisions and run.source == "decision":
+        link = ctx.get(DECISION_OF_KEY)
     return str(link) if link else None
 
 
 async def causal_ancestors(
-    db: AsyncSession, run: m.AgentRun, *, same_session: bool = False
+    db: AsyncSession,
+    run: m.AgentRun,
+    *,
+    same_session: bool = False,
+    through_decisions: bool = False,
 ) -> AsyncIterator[m.AgentRun]:
     """The runs up `run`'s causal chain, nearest first. Stops (silently) at a
     malformed or repeated link, a run that is gone or of another tenant, after
     `2 * MAX_DELEGATION_DEPTH + 2` hops (each delegation is a sub-run plus the
     wake-up it causes), and -- with `same_session` -- at a run of another chat
-    session than `run`'s. A caller that needs the root checks that the last
-    run yielded has no link of its own (`_link`)."""
+    session than `run`'s. A caller that needs the root asks `causal_root`."""
     # Deferred: control_tools imports this module.
     from oc8.agent.control_tools import MAX_DELEGATION_DEPTH
 
@@ -46,7 +60,7 @@ async def causal_ancestors(
     current = run
     seen = {run.id}
     for _hop in range(2 * MAX_DELEGATION_DEPTH + 2):
-        link = _link(current)
+        link = _link(current, through_decisions=through_decisions)
         try:
             next_id = uuid.UUID(link) if link else None
         except (ValueError, TypeError):
@@ -63,35 +77,25 @@ async def causal_ancestors(
         yield current
 
 
-async def causal_web_origin(
-    db: AsyncSession, run: m.AgentRun, person: m.OrgMember
+def has_causal_link(run: m.AgentRun, *, through_decisions: bool = False) -> bool:
+    """Whether `run` was started from another run and says which."""
+    return _link(run, through_decisions=through_decisions) is not None
+
+
+async def causal_root(
+    db: AsyncSession,
+    run: m.AgentRun,
+    *,
+    same_session: bool = False,
+    through_decisions: bool = False,
 ) -> m.AgentRun | None:
-    """The live web turn of `person` that `run` descends from, or None.
-
-    The chain's root (the first run with no causal link, every hop in the
-    same tenant and chat session as `run`) must be a chat turn through the
-    web door the person wrote themselves (`originating_operator`), not a
-    follow-up, a triggered run, a delegation or wake-up, nor one whose person
-    was withheld, and at most `LIVE_ORIGIN_MAX_AGE` old. A wake-up is only
-    ever a hop on the way, never the root."""
-    from oc8.connections.acting import ACTING_PERSON_WITHHELD
-
-    if not (run.context or {}).get("chat_session_id"):
-        return None
+    """The run at the top of `run`'s causal chain, or None when `run` has no
+    link or `causal_ancestors` stopped before a run without one."""
     root: m.AgentRun | None = None
-    async for ancestor in causal_ancestors(db, run, same_session=True):
+    async for ancestor in causal_ancestors(
+        db, run, same_session=same_session, through_decisions=through_decisions
+    ):
         root = ancestor
-    if root is None or _link(root) is not None:
-        return None
-    ctx = root.context if isinstance(root.context, dict) else {}
-    if root.source != "chat" or ctx.get("door") != "web":
-        return None
-    if ctx.get("parent_task_id") or ctx.get("followup") or ctx.get("trigger_id"):
-        return None
-    if ctx.get(ACTING_PERSON_WITHHELD):
-        return None
-    if ctx.get("originating_operator") != person.subject or person.tenant_id != run.tenant_id:
-        return None
-    if root.created_at is None or root.created_at < dt.datetime.now(dt.UTC) - LIVE_ORIGIN_MAX_AGE:
+    if root is None or has_causal_link(root, through_decisions=through_decisions):
         return None
     return root

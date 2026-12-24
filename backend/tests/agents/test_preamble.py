@@ -245,9 +245,12 @@ async def _copilot_with_person(
     db.add(session)
     await db.flush()
     context: dict[str, Any] = (
-        {"chat_session_id": str(session.id), **door}
+        {"chat_session_id": str(session.id), "for_member": str(member.id), **door}
         if door is not None
-        else {"door": "web", "on_behalf_of": str(member.id), "chat_session_id": str(session.id)}
+        else {
+            "door": "web", "on_behalf_of": str(member.id),
+            "for_member": str(member.id), "chat_session_id": str(session.id),
+        }
     )
     run = m.AgentRun(
         tenant_id=tenant, agent_id=assistant.id, task_id=task.id, source="chat",
@@ -377,6 +380,7 @@ async def test_the_roster_of_a_wake_up_uses_the_role_of_the_persons_chat_run(
             context={
                 "door": "web", "chat_session_id": str(session.id),
                 "originating_operator": member.subject, "operator_role": OPERATOR,
+                "for_member": str(member.id),
             },
         )
         db.add(web)

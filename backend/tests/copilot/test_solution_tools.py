@@ -238,7 +238,9 @@ async def test_each_tool_acts_only_for_the_sessions_own_member(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await copilot_run(db, office, chat_mode="agent", originating_operator="lead")
+        run, task = await copilot_run(
+            db, office, chat_mode="agent", originating_operator="lead", for_member=str(uuid.uuid4())
+        )
         args = one_agent_solution(office) if tool == "propose_solution" else {}
         if tool == "check_flow":
             args = {"spec": flow_spec(office)}

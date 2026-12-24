@@ -647,6 +647,7 @@ async def _run(
 
 LIVE_CHAT = {
     "originating_operator": "anna@acme.test",
+    "for_member": "<anna>",
     "chat_session_id": "<session>",
     "door": "web",
 }

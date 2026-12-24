@@ -35,7 +35,10 @@ async def _run(session: AppSessionFactory, tenant: uuid.UUID, state: RunState) -
         )
         db.add(agent)
         await db.flush()
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state=state.value, context={})
+        # The agent's own run: into a person's, only that person writes (R59).
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=agent.id, source="cron", state=state.value, context={}
+        )
         db.add(run)
         await db.flush()
         return run.id

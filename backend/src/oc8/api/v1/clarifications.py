@@ -5,7 +5,7 @@ in `waiting_for_input`, and the one way to answer it was `POST /runs/{id}/answer
 -- gated on `run:control`, a permission in no seat vocabulary. So the person whose
 answer the agent was waiting for was precisely the person who could not give it.
 
-That admin door is left exactly as it is (§4). This is the departmental one
+That admin door stays (§4), into a person's run for that person alone. This is the departmental one
 beside it, and every rule it obeys lives in `workspace/queue.py`: the department
 comes from the agent, `may_decide` (not `may_view`) gates the answer, and "no such
 question" and "not yours" are the same 404.
@@ -32,6 +32,8 @@ from oc8.workspace.queue import (
     NotAnswerable,
     answer_clarification,
     open_clarifications,
+    runs_whose_account_ends,
+    withheld_questions,
 )
 
 router = APIRouter()
@@ -52,7 +54,8 @@ async def list_clarifications(
     status_filter: str = Query(default="open", alias="status"),
     limit: int = DEFAULT_LIMIT,
 ) -> list[ClarificationDTO]:
-    """The open questions this caller may answer for, newest first.
+    """The open questions of the departments this caller sees, newest first,
+    without the words of those `withheld_questions` names.
 
     Only `status=open` is served, and anything else is refused rather than
     quietly answered with the open ones. There is no answered-questions queue: a
@@ -65,7 +68,14 @@ async def list_clarifications(
             "only status=open is served; there is no answered-questions queue",
         )
     rows = await open_clarifications(db, actor=actor, limit=limit)
-    return [clarification_to_dto(r) for r in rows]
+    ending = await runs_whose_account_ends(db, {r.run_id for r in rows}, member_id=actor.member.id)
+    hidden = await withheld_questions(db, rows, actor=actor)
+    return [
+        clarification_to_dto(
+            r, words_end_account=r.run_id in ending, content_hidden=r.run_id in hidden
+        )
+        for r in rows
+    ]
 
 
 @router.post("/clarifications/{clarification_id}/answer", response_model=ClarificationAnswerDTO)

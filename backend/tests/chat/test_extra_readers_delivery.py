@@ -11,7 +11,7 @@ from oc8 import models as m
 from oc8.chat.audience import extra_readers, session_audience_or_nobody, use_extra_readers
 from oc8.chat.watch import may_watch_run
 from tests.conftest import AppSessionFactory
-from tests.copilot.helpers import copilot_seat
+from tests.copilot.helpers import chat_with_another_agent, copilot_seat
 
 pytestmark = pytest.mark.asyncio
 
@@ -23,6 +23,7 @@ async def test_reader_with_reach_is_told_and_may_watch_one_without_gets_nothing(
     async with app_session(tenant) as db:
         alice = await copilot_seat(db, tenant, "alice")
         bob = await copilot_seat(db, tenant, "bob")
+        await chat_with_another_agent(db, tenant, alice, bob)
         carol = await copilot_seat(db, tenant, "carol", with_role=False)
         session = await db.get(m.ChatSession, alice.session_id)
         assert session is not None
@@ -61,6 +62,7 @@ async def test_a_failing_extension_leaves_the_owner_informed(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         alice = await copilot_seat(db, tenant, "alice")
+        await chat_with_another_agent(db, tenant, alice)
         session = await db.get(m.ChatSession, alice.session_id)
         assert session is not None
 

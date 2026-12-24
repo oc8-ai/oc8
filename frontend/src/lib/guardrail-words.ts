@@ -138,6 +138,11 @@ export const TEST_FAILURE_WORDS: Readonly<Record<string, Words>> = {
       "the agent reads with each person's own login, so there is no single login to test with",
       "der Agent liest mit dem eigenen Login der jeweiligen Person, also gibt es keinen einen Login zum Testen",
     ),
+  no_data_access: (t) =>
+    t(
+      "whoever started the test may not see this data in the system",
+      "wer den Test gestartet hat, darf diese Daten im System nicht sehen",
+    ),
   missing: (t) => t("the field is missing from the record", "das Feld fehlt im Datensatz"),
   type: (t) =>
     t(
@@ -207,6 +212,8 @@ export const BROWSER_WORDS: Readonly<Record<string, Words>> = {
       "The agent reads with each person's own login, so there is no single login to test with",
       "Der Agent liest mit dem eigenen Login der jeweiligen Person, also gibt es keinen einen Login zum Testen",
     ),
+  no_data_access: (t) =>
+    t("You may not see this data in the system", "Du darfst diese Daten im System nicht sehen"),
   read_failed: (t) => t("The connection did not answer", "Die Verbindung hat nicht geantwortet"),
   invalid_check_path: (t) =>
     t("The field cannot be read like this", "So lässt sich das Feld nicht lesen"),

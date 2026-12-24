@@ -110,6 +110,10 @@ def _agent() -> m.Agent:
     return m.Agent(id=uuid.uuid4(), tenant_id=uuid.uuid4(), name="Bea", is_tenant_assistant=False)
 
 
+#: The person a setup read is made for.
+READER = uuid.uuid4()
+
+
 class _Reads:
     """A fake `setup_read`: answers by tool, records every call."""
 
@@ -118,8 +122,16 @@ class _Reads:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def __call__(
-        self, db: Any, agent: Any, *, connection: str, tool: str, arguments: dict[str, Any]
+        self,
+        db: Any,
+        agent: Any,
+        *,
+        member_id: uuid.UUID | None,
+        connection: str,
+        tool: str,
+        arguments: dict[str, Any],
     ) -> str:
+        assert member_id == READER
         self.calls.append((tool, dict(arguments)))
         answer = self.answers[tool]
         if isinstance(answer, Exception):
@@ -422,7 +434,9 @@ async def test_sample_fields_flatten_the_response(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     reads = _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": 3240.0}})
-    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    out = await sample_fields(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     assert SampleField("record.amount_total", "number") in out
     assert SampleField("record.id", "number") in out
     # Without the seam's field list: the system answers with its defaults,
@@ -447,7 +461,9 @@ async def test_sample_fields_types_and_lists(
             }
         },
     )
-    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    out = await sample_fields(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     assert {f.path: f.type for f in out} == {
         "record.id": "number",
         "record.done": "boolean",
@@ -464,7 +480,9 @@ async def test_sample_fields_carry_no_values(
 ) -> None:
     _reads(monkeypatch, get_record=SECRET_RECORD)
     out = repr(
-        await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+        await sample_fields(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
     )
     assert "3240" not in out and "SECRET-PARTNER" not in out and "INTERN-77" not in out
     assert "412" not in out
@@ -485,7 +503,9 @@ async def test_sample_fields_drop_keys_that_are_data(
             }
         },
     )
-    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    out = await sample_fields(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     text = repr(out)
     assert "12" not in text and "max@acme.de" not in text and "100" not in text
     assert "analytic_distribution" not in text and "record.x" not in text
@@ -497,14 +517,18 @@ async def test_a_bare_false_on_a_capa_connection_has_no_type(
 ) -> None:
     """An empty Odoo field is `False`: not a yes/no field."""
     _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": False, "ok": True}})
-    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    out = await sample_fields(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     assert {f.path: f.type for f in out} == {
         "record.id": "number",
         "record.amount_total": None,
         "record.ok": "boolean",
     }
     entry[0] = _entry(capa=False, spec=None)
-    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    out = await sample_fields(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     assert SampleField("record.amount_total", "boolean") in out
 
 
@@ -513,7 +537,9 @@ async def test_sample_fields_cap(
 ) -> None:
     record: dict[str, Any] = {"id": 412, **{f"f{i}": i for i in range(1000)}}
     _reads(monkeypatch, get_record={"record": record})
-    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    out = await sample_fields(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     assert len(out) == rs.MAX_SAMPLE_FIELDS == 200
 
 
@@ -524,7 +550,9 @@ async def test_sample_fields_stop_at_the_depth(
     for _ in range(10):
         deep = {"d": deep}
     _reads(monkeypatch, get_record={"record": {"id": 412, "deep": deep}})
-    out = await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    out = await sample_fields(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     assert all(len(f.path.split(".")) <= rs.MAX_SAMPLE_DEPTH for f in out)
 
 
@@ -533,7 +561,9 @@ async def test_sample_fields_of_another_record_are_refused(
 ) -> None:
     _reads(monkeypatch, get_record={"record": {"id": 99, "amount_total": 1.0}})
     with pytest.raises(rs.RecordUnusable) as info:
-        await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+        await sample_fields(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
     assert info.value.reason == "id_mismatch"
 
 
@@ -542,7 +572,9 @@ async def test_an_unparseable_sample_does_not_carry_the_response(
 ) -> None:
     _reads(monkeypatch, get_record="SECRET-PARTNER is not JSON")
     with pytest.raises(rs.RecordUnusable) as info:
-        await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+        await sample_fields(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
     assert info.value.reason == "unparseable"
     assert "SECRET" not in repr(info.value) and info.value.__cause__ is None
     assert info.value.__context__ is None or "SECRET" not in repr(info.value.__context__)
@@ -555,7 +587,9 @@ async def test_record_value_returns_only_the_chosen_field(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     _reads(monkeypatch, get_record=SECRET_RECORD)
-    got = await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    got = await record_value(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     assert got == RecordValue("record.amount_total", "number", 3240.0)
     assert "SECRET-PARTNER" not in repr(got) and "INTERN-77" not in repr(got)
 
@@ -565,9 +599,13 @@ async def test_record_value_of_another_record_is_refused_like_the_sample(
 ) -> None:
     _reads(monkeypatch, get_record={"record": {"id": 99, "amount_total": 1.0}})
     with pytest.raises(rs.RecordUnusable) as value:
-        await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+        await record_value(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
     with pytest.raises(rs.RecordUnusable) as sample:
-        await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+        await sample_fields(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
     assert value.value.reason == sample.value.reason == "id_mismatch"
 
 
@@ -576,7 +614,9 @@ async def test_record_value_of_unparseable_text_is_refused(
 ) -> None:
     _reads(monkeypatch, get_record="Record 412: amount 3240")
     with pytest.raises(rs.RecordUnusable) as found:
-        await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+        await record_value(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
     assert found.value.reason == "unparseable"
     assert "3240" not in str(found.value)
 
@@ -585,11 +625,19 @@ async def test_record_value_of_an_empty_odoo_field_is_none(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": False}})
-    got = await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+    got = await record_value(
+        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+    )
     # Doubt has no type: an empty Odoo field says nothing of what it holds.
     assert (got.value, got.type) == (None, None)
     flag = await record_value(
-        DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, boolean=True
+        DB,
+        _agent(),
+        connection="odoo",
+        check_path=_cp(),
+        example_id=412,
+        member_id=READER,
+        boolean=True,
     )
     assert (flag.value, flag.type) == (False, "boolean")
 
@@ -600,10 +648,14 @@ async def test_without_a_catalog_entry_nothing_is_read(
     entry[0] = None
     reads = _reads(monkeypatch, get_record=SECRET_RECORD)
     with pytest.raises(SetupReadRefused):
-        await sample_fields(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
+        await sample_fields(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
     with pytest.raises(SetupReadRefused):
-        await record_value(DB, _agent(), connection="odoo", check_path=_cp(), example_id=412)
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
+        await record_value(
+            DB, _agent(), connection="odoo", check_path=_cp(), example_id=412, member_id=READER
+        )
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, "refused")
     assert reads.calls == []
 
@@ -614,7 +666,9 @@ async def test_record_value_needs_a_field(
     reads = _reads(monkeypatch, get_record=SECRET_RECORD)
     cp = _cp().model_copy(update={"field": ""})
     with pytest.raises(ValueError):
-        await record_value(DB, _agent(), connection="odoo", check_path=cp, example_id=412)
+        await record_value(
+            DB, _agent(), connection="odoo", check_path=cp, example_id=412, member_id=READER
+        )
     assert reads.calls == []
 
 
@@ -624,9 +678,13 @@ async def test_sample_and_value_refuse_an_undeclared_read_tool(
     reads = _reads(monkeypatch, search_records={"records": []})
     cp = _cp(read_tool="search_records")
     with pytest.raises(SetupReadRefused):
-        await sample_fields(DB, _agent(), connection="odoo", check_path=cp, example_id=412)
+        await sample_fields(
+            DB, _agent(), connection="odoo", check_path=cp, example_id=412, member_id=READER
+        )
     with pytest.raises(SetupReadRefused):
-        await record_value(DB, _agent(), connection="odoo", check_path=cp, example_id=412)
+        await record_value(
+            DB, _agent(), connection="odoo", check_path=cp, example_id=412, member_id=READER
+        )
     assert reads.calls == []
 
 
@@ -637,7 +695,12 @@ async def test_an_unusable_example_id_is_refused(
     reads = _reads(monkeypatch, get_record=SECRET_RECORD)
     with pytest.raises(ValueError):
         await sample_fields(
-            DB, _agent(), connection="odoo", check_path=_cp(), example_id=example_id
+            DB,
+            _agent(),
+            connection="odoo",
+            check_path=_cp(),
+            example_id=example_id,
+            member_id=READER,
         )
     assert reads.calls == []
 
@@ -686,7 +749,9 @@ async def test_probe_check_path_uses_the_seams_example_by_id_only(
         search_records={"records": [{"id": 412, "display_name": "RE-2026-0412"}]},
         get_record=SECRET_RECORD,
     )
-    test = await probe_check_path(DB, _agent(), _rule(ARG_COND, _cond()), example_id=None)
+    test = await probe_check_path(
+        DB, _agent(), _rule(ARG_COND, _cond()), example_id=None, member_id=READER
+    )
     assert test is not None and test.ok, test
     assert reads.calls[0] == (
         "search_records",
@@ -709,7 +774,7 @@ async def test_probe_check_path_uses_the_persons_example(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     reads = _reads(monkeypatch, get_record={"record": {"id": "77", "amount_total": 10}})
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id="77")
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id="77", member_id=READER)
     assert test is not None and test.ok
     assert [tool for tool, _ in reads.calls] == ["get_record"]
     assert reads.calls[0][1]["record_id"] == "77"
@@ -725,7 +790,7 @@ async def test_probe_check_path_covers_every_record_condition(
         get_record={"record": {"id": 412, "amount_total": 3240.0, "ref": "A" * 100}},
     )
     rule = _rule(_cond(), ARG_COND, _cond(_cp("record.ref"), kind="text", value="x"))
-    test = await probe_check_path(DB, _agent(), rule, example_id=None)
+    test = await probe_check_path(DB, _agent(), rule, example_id=None, member_id=READER)
     assert test is not None and test.ok
     assert [e["index"] for e in test.evidence] == [0, 2]
 
@@ -734,7 +799,7 @@ async def test_test_check_path_type_mismatch_fails(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": "abc"}})
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, member_id=READER)
     assert test is not None and (test.ok, test.reason, test.evidence) == (False, "type", [])
 
 
@@ -742,7 +807,7 @@ async def test_test_check_path_no_example(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     _reads(monkeypatch, search_records={"records": []}, get_record=SECRET_RECORD)
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=None)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=None, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, "no_example")
 
 
@@ -751,7 +816,7 @@ async def test_without_a_seam_example_the_person_must_name_one(
 ) -> None:
     entry[0] = _entry(capa=False, spec=None)
     reads = _reads(monkeypatch, get_record=SECRET_RECORD)
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=None)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=None, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, "no_example")
     assert reads.calls == []
 
@@ -766,7 +831,7 @@ async def test_an_entity_from_the_call_has_no_default_example(
         fixed={"fields": ["amount_total"]},
         call_guard={},
     )
-    test = await probe_check_path(DB, _agent(), _rule(_cond(cp)), example_id=412)
+    test = await probe_check_path(DB, _agent(), _rule(_cond(cp)), example_id=412, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, "entity_from_call")
     assert reads.calls == []
 
@@ -784,7 +849,7 @@ async def test_an_entity_from_the_call_in_a_later_condition_reads_nothing(
     )
     rule = _rule(_cond(), _cond(from_call))
     for example in (None, 412):
-        test = await probe_check_path(DB, _agent(), rule, example_id=example)
+        test = await probe_check_path(DB, _agent(), rule, example_id=example, member_id=READER)
         assert test is not None and (test.ok, test.reason) == (False, "entity_from_call")
     assert reads.calls == []
 
@@ -805,7 +870,7 @@ async def test_structural_failures(
     reason: str,
 ) -> None:
     _reads(monkeypatch, get_record=record)
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, reason)
 
 
@@ -814,7 +879,7 @@ async def test_a_boolean_condition_reads_false_as_a_value(
 ) -> None:
     _reads(monkeypatch, get_record={"record": {"id": 412, "done": False}})
     rule = _rule(_cond(_cp("record.done"), kind="boolean", value=True))
-    test = await probe_check_path(DB, _agent(), rule, example_id=412)
+    test = await probe_check_path(DB, _agent(), rule, example_id=412, member_id=READER)
     assert test is not None and test.ok and test.evidence[0]["value"] is False
 
 
@@ -822,15 +887,21 @@ async def test_a_refused_read_fails_and_a_failed_read_waits(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     _reads(monkeypatch, get_record=SetupReadRefused("get_record"))
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, "refused")
     _reads(monkeypatch, get_record=SetupReadRefused("odoo", reason="personal_login"))
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, "personal_login")
     _reads(monkeypatch, get_record=SetupReadFailed("timeout"))
-    assert await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412) is None
+    assert (
+        await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, member_id=READER)
+        is None
+    )
     _reads(monkeypatch, get_record="not json")
-    assert await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412) is None
+    assert (
+        await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, member_id=READER)
+        is None
+    )
 
 
 async def test_an_undeclared_read_tool_is_refused_without_a_read(
@@ -838,7 +909,7 @@ async def test_an_undeclared_read_tool_is_refused_without_a_read(
 ) -> None:
     reads = _reads(monkeypatch, search_records={"records": [{"id": 412}]})
     rule = _rule(_cond(_cp(read_tool="search_records")))
-    test = await probe_check_path(DB, _agent(), rule, example_id=412)
+    test = await probe_check_path(DB, _agent(), rule, example_id=412, member_id=READER)
     assert test is not None and (test.ok, test.reason) == (False, "refused")
     assert reads.calls == []
 
@@ -852,7 +923,7 @@ async def test_an_example_id_longer_than_the_evidence_keeps_is_no_example(
         search_records={"records": [{"id": long_id}]},
         get_record={"record": {"id": long_id, "amount_total": 1.0}},
     )
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=None)
+    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=None, member_id=READER)
     # An example id longer than an evidence id is no usable example.
     assert test is not None and (test.ok, test.reason) == (False, "no_example")
 
@@ -947,7 +1018,7 @@ async def test_a_chosen_entity_tests_an_entity_from_the_call(
     cp = _cp(**FROM_CALL)
     assert entry[0] is not None and seam_problem(entry[0], cp) is None
     test = await probe_check_path(
-        DB, _agent(), _rule(_cond(cp)), example_id=412, entity="account.move"
+        DB, _agent(), _rule(_cond(cp)), example_id=412, member_id=READER, entity="account.move"
     )
     assert test is not None and test.ok, test
     assert reads.calls == [
@@ -964,7 +1035,12 @@ async def test_a_chosen_entity_without_an_example_reads_the_seams_example(
         get_record={"record": {"id": 9, "amount_total": 1.0}},
     )
     test = await probe_check_path(
-        DB, _agent(), _rule(_cond(_cp(**FROM_CALL))), example_id=None, entity="sale.order"
+        DB,
+        _agent(),
+        _rule(_cond(_cp(**FROM_CALL))),
+        example_id=None,
+        member_id=READER,
+        entity="sale.order",
     )
     assert test is not None and test.ok, test
     assert reads.calls[0] == (
@@ -978,7 +1054,9 @@ async def test_a_chosen_entity_does_not_change_a_fixed_entity(
     monkeypatch: pytest.MonkeyPatch, entry: list[ConnectionActions | None]
 ) -> None:
     reads = _reads(monkeypatch, get_record={"record": {"id": 412, "amount_total": 1.0}})
-    test = await probe_check_path(DB, _agent(), _rule(_cond()), example_id=412, entity="sale.order")
+    test = await probe_check_path(
+        DB, _agent(), _rule(_cond()), example_id=412, member_id=READER, entity="sale.order"
+    )
     assert test is not None and test.ok
     assert reads.calls[0][1]["model"] == "account.move"
 
@@ -989,7 +1067,12 @@ async def test_without_a_usable_entity_it_stays_entity_from_call(
 ) -> None:
     reads = _reads(monkeypatch, get_record=SECRET_RECORD)
     test = await probe_check_path(
-        DB, _agent(), _rule(_cond(_cp(**FROM_CALL))), example_id=412, entity=entity
+        DB,
+        _agent(),
+        _rule(_cond(_cp(**FROM_CALL))),
+        example_id=412,
+        member_id=READER,
+        entity=entity,
     )
     assert test is not None and (test.ok, test.reason) == (False, "entity_from_call")
     assert reads.calls == []

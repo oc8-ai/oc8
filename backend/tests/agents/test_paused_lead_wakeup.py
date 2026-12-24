@@ -147,7 +147,10 @@ async def test_a_sub_run_finishing_while_its_lead_is_paused_wakes_nobody_now(
             .scalars()
             .all()
         )
-        assert any("Elternaufgabe" in line.message and "paused" in line.message for line in lines)
+        (told,) = [line.message for line in lines if "paused" in line.message]
+        assert told.startswith("Lead: a sub-task finished")
+        # Everybody who sees the agent reads the line, a title may hold a record.
+        assert "Elternaufgabe" not in told and "Teilaufgabe" not in told
     assert await _lead_runs(app_session, tenant, lead_id) == []
     assert queue.enqueued == []
 

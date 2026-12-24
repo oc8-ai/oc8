@@ -556,6 +556,13 @@ def _person(entry: Any) -> str:
     return address or name
 
 
+def _reply_address(entry: Any) -> str:
+    """The sender's bare address, whom an answer goes to; empty when it is not
+    plainly one. Core compares a reply's recipient with it."""
+    address = _address(entry)[1].strip()
+    return address if _ADDRESS.fullmatch(address) else ""
+
+
 def _people(entries: Any) -> str:
     return (
         ", ".join(p for p in (_person(e) for e in entries) if p)
@@ -609,6 +616,7 @@ def _payload(mid: str, msg: Mapping[str, Any], mailbox: str, folder: str) -> dic
         "message_id": _text(msg.get("internetMessageId")),
         "conversation_id": _text(msg.get("conversationId")),
         "from": _person(msg.get("from")),
+        "from_address": _reply_address(msg.get("from")),
         "to": _people(msg.get("toRecipients")),
         "cc": _people(msg.get("ccRecipients")),
         "date": _text(msg.get("receivedDateTime")),
@@ -717,6 +725,11 @@ def _render(payload: Mapping[str, Any], text: str | None, notes: Sequence[str]) 
         f"Mail id: {flat(payload['id'], 1_000)} (pass it as messageId to mail_get, mail_reply, "
         "mail_move, mail_mark_read or mail_delete)",
         f"Mailbox: {flat(payload['mailbox'])} (pass it as userId)",
+        *(
+            [f"Answer to: {flat(payload['from_address'])} (the recipients of mail_reply)"]
+            if payload.get("from_address")
+            else []
+        ),
         f"Folder: {flat(payload['folder'])}",
     ]
     for label, key in (

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.backup.errors import BackupError
+from oc8.backup.oscar import OSCAR_CHATS, left_out, not_oscars, without_oscars_ids
 from oc8.backup.secrets_envelope import encrypt_secrets
 from oc8.backup.serialization import serialize_row
 from oc8.backup.tables import EXCLUDED_TABLES, dependency_order, exported_tables, table_by_name
@@ -29,12 +30,14 @@ from oc8.backup.tables import EXCLUDED_TABLES, dependency_order, exported_tables
 FORMAT_VERSION = 1
 
 
-def excluded_for_manifest(*, secrets_included: bool) -> list[str]:
+def excluded_for_manifest(*, secrets_included: bool, oscar_chats_included: bool) -> list[str]:
     """manifest.json's "excluded" field (design doc §3's example): the denylist
     (Task 1's `EXCLUDED_TABLES`, so a rename there cannot silently drift this
     list) plus "blobs" -- the design doc §2.3 catch-all for what never becomes
     a row at all (run evidence tarballs, knowledge raw objects: filesystem/
-    object-store content, not a table name).
+    object-store content, not a table name) and "oscar_chats": the members'
+    conversations with Oscar, rows of tables that are otherwise exported
+    (`oc8.backup.oscar`). Only an archive from before that rule includes them.
 
     `secret`/`tenant_dek` are dropped from the list when `secrets_included` is
     true. Those two tables are always excluded from the table dump -- secrets
@@ -47,7 +50,7 @@ def excluded_for_manifest(*, secrets_included: bool) -> list[str]:
     the two.
     """
     tables = EXCLUDED_TABLES - {"secret", "tenant_dek"} if secrets_included else EXCLUDED_TABLES
-    return [*sorted(tables), "blobs"]
+    return [*sorted(tables), "blobs", *([] if oscar_chats_included else [OSCAR_CHATS])]
 
 
 def _not_of_a_temporary_chat(name: str, tenant_id: uuid.UUID) -> list[ColumnElement[bool]]:
@@ -131,6 +134,12 @@ async def export_archive(
     equal `tenant_id` in this session), so isolation is enforced twice
     rather than only by application code.
     """
+    # The conditions of `backup.oscar` are nested so deep that Postgres would
+    # compile each statement first (JIT), for seconds each. -1 is never, and ends
+    # with this transaction. Not `jit = off`: asyncpg saves and restores `jit`
+    # when it meets a new column type, for the session, so the "off" would stay
+    # on the pooled connection.
+    await db.execute(text("SELECT set_config('jit_above_cost', '-1', true)"))
     organization = await db.get(m.Organization, tenant_id)
     if organization is None:
         raise BackupError(f"no organization found for tenant {tenant_id}")
@@ -138,17 +147,27 @@ async def export_archive(
     tables = exported_tables()
     order = await dependency_order(db, tables)
 
+    out = await left_out(db, tenant_id=tenant_id)
     table_bytes: dict[str, bytes] = {}
     table_meta: dict[str, dict[str, object]] = {}
     for name in order:
         table = table_by_name(name)
         result = await db.execute(
             select(table)
-            .where(table.c.tenant_id == tenant_id, *_not_of_a_temporary_chat(name, tenant_id))
+            .where(
+                table.c.tenant_id == tenant_id,
+                *_not_of_a_temporary_chat(name, tenant_id),
+                *not_oscars(name, tenant_id),
+            )
             .order_by(table.c.id)
         )
         rows = result.mappings().all()
-        lines = [json.dumps(serialize_row(table, dict(row)), sort_keys=True) for row in rows]
+        lines = [
+            json.dumps(
+                serialize_row(table, without_oscars_ids(table, dict(row), out)), sort_keys=True
+            )
+            for row in rows
+        ]
         blob = ("\n".join(lines) + ("\n" if lines else "")).encode()
         table_bytes[name] = blob
         table_meta[name] = {"rows": len(rows), "sha256": hashlib.sha256(blob).hexdigest()}
@@ -169,7 +188,9 @@ async def export_archive(
         # (and `RestorePreview.has_secrets`'s own definition) -- whether
         # `secrets.json` ends up in this archive at all, not how many secrets
         # it holds.
-        "excluded": excluded_for_manifest(secrets_included=bool(passphrase)),
+        "excluded": excluded_for_manifest(
+            secrets_included=bool(passphrase), oscar_chats_included=False
+        ),
     }
 
     secrets_bytes: bytes | None = None

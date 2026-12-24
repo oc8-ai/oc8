@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.auth import get_identity_provider
-from oc8.authz.permissions import COPILOT_USE
+from oc8.authz.permissions import COPILOT_USE, RUN_START
 from oc8.copilot.followups import schedule_followup
 from oc8.copilot.responsibilities import open_responsibility
 from oc8.main import create_app
@@ -301,6 +301,40 @@ async def test_delegations_lists_runs_from_my_sessions_only(
         mine = await c.get("/api/v1/copilot/delegations", headers=_headers(tenant, "op"))
         assert mine.status_code == 200, mine.text
         assert [r["id"] for r in mine.json()] == [str(delegated_id)]
+
+        # A stop only where the route behind it takes it, also without `run:control`.
+        async with app_session(tenant) as db:
+            run = await db.get_one(m.AgentRun, delegated_id)
+            run.state = "running"
+            worker = await db.get_one(m.Agent, run.agent_id)
+            starter = m.Role(tenant_id=tenant, name="Runner", kind="human")
+            db.add(starter)
+            await db.flush()
+            db.add_all(
+                [
+                    *(
+                        m.RolePermission(tenant_id=tenant, role_id=starter.id, permission=p)
+                        for p in (RUN_START, COPILOT_USE)
+                    ),
+                    m.OrgMemberDepartment(
+                        tenant_id=tenant,
+                        member_id=member_a,
+                        department_id=worker.department_id,
+                        seat_role="dept_viewer",
+                    ),
+                ]
+            )
+            starter_id = starter.id
+        for role, door in (("org_admin", "cancel"), ("member", "stop")):
+            if role == "member":
+                async with app_session(tenant) as db:
+                    (await db.get_one(m.OrgMember, member_a)).role_id = starter_id
+            token = get_identity_provider().mint(tenant_id=tenant, subject="op", role=role)
+            headers = {"Authorization": f"Bearer {token}"}
+            listed = await c.get("/api/v1/copilot/delegations", headers=headers)
+            assert [r["stopVia"] for r in listed.json()] == [door], listed.text
+            stopped = await c.post(f"/api/v1/runs/{delegated_id}/{door}", headers=headers, json={})
+            assert stopped.is_success, stopped.text
 
         theirs = await c.get("/api/v1/copilot/delegations", headers=_headers(tenant, "op2"))
         assert theirs.status_code == 200, theirs.text

@@ -26,6 +26,22 @@ NEWER = {
     "preselect",
     "names_account",
     "credential_launch_values",
+    "data_areas",
+    "metadata_tools",
+    "unplaceable_tools",
+    "data_fields",
+    "path_arguments",
+    "value_arguments",
+    "field_list_arguments",
+    "relation_fields",
+    "to_many_fields",
+    "field_areas",
+    "filter_arguments",
+    "sort_arguments",
+    "refused_arguments",
+    "plain_arguments",
+    "person_message",
+    "conversation",
 }
 
 EXAMPLE: dict[str, Any] = {

@@ -1434,3 +1434,49 @@ async def test_a_department_default_on_the_single_login_keeps_it(
     await _consolidate(app_session, tenant)
 
     assert await _enabled(app_session, tenant, only) == {agent.department_id, sales}
+
+
+# ---------------------------------------------------------------- data releases
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+async def test_a_release_does_not_pass_to_the_row_that_is_kept(
+    app_session: AppSessionFactory, by_hand: bool
+) -> None:
+    """A server added by hand under the tool's name is another system: folded
+    together, nobody can tell whose the release was."""
+    agent = await _tenant(app_session)
+    tenant, team = agent.tenant_id, agent.department_id
+    assert team is not None
+    first = _config("https://a.example", TOKEN_REF)
+    if by_hand:
+        first = {"command": "other", "args": []}
+    async with app_session(tenant) as db:
+        for department, cfg in (
+            (None, first),
+            (team, _config("https://a.example", TOKEN_REF)),
+        ):
+            db.add(
+                m.McpConnection(
+                    tenant_id=tenant,
+                    name=KEY,
+                    department_id=department,
+                    server_url="",
+                    transport="stdio",
+                    config=cfg,
+                    connected=True,
+                )
+            )
+        db.add(m.DataAreaRelease(tenant_id=tenant, department_id=team, tool_key=KEY, area="all"))
+        db.add(m.DataAreaRelease(tenant_id=tenant, department_id=team, tool_key="crm", area="all"))
+    await _consolidate(app_session, tenant)
+    assert len(await _rows(app_session, tenant)) == 1
+    async with app_session(tenant) as db:
+        released = set(await db.scalars(select(m.DataAreaRelease.tool_key)))
+        audited = list(
+            await db.scalars(select(m.AuditEvent).where(m.AuditEvent.category == "data_rights"))
+        )
+    assert released == ({"crm"} if by_hand else {KEY, "crm"})
+    assert [(e.actor_type, e.action) for e in audited] == (
+        [("system", "data_rights.department_changed")] if by_hand else []
+    )

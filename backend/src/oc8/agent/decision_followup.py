@@ -21,14 +21,18 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.access import lent_account
 from oc8.connections.acting import (
     NO_ACTING_PERSON,
     ActingPerson,
     carried_person,
     resolve_acting_person,
 )
+from oc8.connections.causal import DECISION_OF_KEY
+from oc8.copilot.privacy import oscar_run_members
+from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_PERSON, present
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SEVERAL_PEOPLE, Whose, present, whose_run
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -43,6 +47,18 @@ def option_labels(approval: m.ApprovalRequest) -> dict[str, dict[str, Any]]:
     return {str(o["key"]): o for o in raw if isinstance(o, dict) and o.get("key")}
 
 
+_CARRY_IT_OUT = "A person has made a decision you asked for. Carry it out now."
+
+
+def board_title(task_text: str) -> str:
+    """What the boards call a task with this text: its beginning. Not of one
+    `instruction_for` wrote, which quotes the card: that is not for everybody
+    who sees the board."""
+    if task_text.startswith(_CARRY_IT_OUT):
+        return "Carry out a decision"
+    return task_text[:200]
+
+
 def instruction_for(approval: m.ApprovalRequest, *, decision: str, reason: str) -> str:
     """What the agent is told to do now.
 
@@ -50,7 +66,7 @@ def instruction_for(approval: m.ApprovalRequest, *, decision: str, reason: str) 
     no memory of having asked.
     """
     lines = [
-        "A person has made a decision you asked for. Carry it out now.",
+        _CARRY_IT_OUT,
         "",
         f"YOUR QUESTION WAS: {approval.title}",
     ]
@@ -81,9 +97,51 @@ def instruction_for(approval: m.ApprovalRequest, *, decision: str, reason: str) 
 def _person_of_decision(approval: m.ApprovalRequest) -> dict[str, Any]:
     """Whose work the follow-up continues (Ruling 18): a decision requested
     from a person's run carries their `for_person`, which grants nothing but
-    keeps the run off everyone's Live timeline as an autonomous one."""
+    keeps the run off everyone's Live timeline as an autonomous one. The name
+    only: `_whose_work` adds the id."""
     person = (approval.payload or {}).get(FOR_PERSON)
     return {FOR_PERSON: str(person)} if present(person) else {}
+
+
+def _whose_work(approval: m.ApprovalRequest, asking: m.AgentRun, whose: Whose) -> dict[str, Any]:
+    """Whose the follow-up is by member id, told by the run that asked, when that
+    run named somebody (`_person_of_decision`) or was a chat's: the follow-up
+    names no chat. A chat's run that is nobody's by now says it is somebody's,
+    or the follow-up would pass for the agent's own."""
+    named = bool(_person_of_decision(approval))
+    of_chat = present((asking.context or {}).get("chat_session_id"))
+    if not named and not of_chat:
+        return {}
+    if whose.member_id is not None:
+        return {FOR_MEMBER: str(whose.member_id)}
+    return {} if named else {FOR_PERSON: SEVERAL_PEOPLE}
+
+
+async def _asking_run(db: AsyncSession, approval: m.ApprovalRequest) -> m.AgentRun | None:
+    raw = (approval.payload or {}).get("run_id")
+    try:
+        asking = await db.get(m.AgentRun, uuid.UUID(str(raw))) if raw else None
+    except ValueError:
+        return None
+    return asking if asking is not None and asking.tenant_id == approval.tenant_id else None
+
+
+def _somebody_elses(acting: ActingPerson, author: uuid.UUID | None) -> bool:
+    """Whether an instruction `author` writes would run under the account of
+    somebody else."""
+    return acting.member_id is not None and author != acting.member_id
+
+
+async def instruction_withholds_person(
+    db: AsyncSession, approval: m.ApprovalRequest, author: uuid.UUID | None
+) -> bool:
+    """Whether the follow-up of `approval` would lose the account the asking run
+    may use because `author` wrote an instruction (`_carried_from_asking_run`):
+    told before they do."""
+    asking = await _asking_run(db, approval)
+    if asking is None:
+        return False
+    return _somebody_elses(ActingPerson(await lent_account(db, asking)), author)
 
 
 async def _carried_from_asking_run(
@@ -100,17 +158,36 @@ async def _carried_from_asking_run(
     so withholding the person is explicit: without the marker the trigger
     would resolve its creator, and a cron's follow-up would run the approver's
     words under the schedule owner's account."""
-    raw = (approval.payload or {}).get("run_id")
-    try:
-        asking = await db.get(m.AgentRun, uuid.UUID(str(raw))) if raw else None
-    except ValueError:
-        asking = None
-    if asking is None or asking.tenant_id != approval.tenant_id:
+    asking = await _asking_run(db, approval)
+    if asking is None:
         return {}
     acting = await resolve_acting_person(db, asking)
-    if acting.member_id is not None and reason.strip() and approval.decided_by != acting.member_id:
+    if reason.strip() and _somebody_elses(acting, approval.decided_by):
         acting = ActingPerson(None, NO_ACTING_PERSON)
-    carried: dict[str, Any] = carried_person(acting)
+    whose = await whose_run(db, asking)
+    of_chat = present((asking.context or {}).get("chat_session_id"))
+    conversation = await oscar_run_members(db, [asking.id])
+    if (of_chat and whose.member_id is None) or (
+        asking.id in conversation and conversation[asking.id] != acting.member_id
+    ):
+        # The chat is gone, so its run is nobody's, whichever agent's it is.
+        # The follow-up names no chat: with an account carried on it would be
+        # that member's again, acting through her login.
+        acting = ActingPerson(None, NO_ACTING_PERSON)
+    carried: dict[str, Any] = {
+        DECISION_OF_KEY: str(asking.id),
+        **carried_person(acting),
+        **_whose_work(approval, asking, whose),
+        **asker_stamp(
+            await asker_after_words(
+                db,
+                await resolve_asker(db, asking),
+                tenant_id=approval.tenant_id,
+                words=reason,
+                author=approval.decided_by,
+            )
+        ),
+    }
     ctx = asking.context if isinstance(asking.context, dict) else {}
     followup = ctx.get("followup")
     trigger_id = ctx.get("trigger_id") or (

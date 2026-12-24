@@ -13,6 +13,7 @@ import datetime as dt
 import re
 import unicodedata
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import select
@@ -22,6 +23,8 @@ from oc8 import models as m
 from oc8.chat.turn_context import NOTICE_PREFIX
 
 _MAX_SLUG = 80
+#: In the Markdown, in place of an answer its reader may not see (`chat.told`).
+_HIDDEN = "_This answer is from data you may not see._"
 
 
 def _stamp(moment: dt.datetime) -> str:
@@ -82,6 +85,7 @@ def export_markdown(
     attachments: dict[uuid.UUID, list[str]],
     *,
     agent_name: str = "",
+    hidden: Collection[uuid.UUID] = (),
     exported_at: dt.datetime | None = None,
 ) -> str:
     title = _one_line(session.title) or "Chat"
@@ -89,6 +93,8 @@ def export_markdown(
     lines = [f"# {title}", "", f"Exported {_stamp(now)}", ""]
     for message in path:
         speaker, content = _speaker(message, agent_name)
+        if message.id in hidden:
+            content = _HIDDEN
         lines += [f"## {speaker} · {_stamp(message.created_at)}", ""]
         if message.mode:
             lines += [f"_Mode: {_one_line(message.mode)}_", ""]
@@ -106,6 +112,8 @@ def export_json(
     session: m.ChatSession,
     messages: list[m.ChatMessage],
     attachments: dict[uuid.UUID, list[str]] | None = None,
+    *,
+    hidden: Collection[uuid.UUID] = (),
 ) -> dict[str, Any]:
     names = attachments or {}
     return {
@@ -117,7 +125,8 @@ def export_json(
                 "id": str(msg.id),
                 "parentId": str(msg.parent_id) if msg.parent_id else None,
                 "role": msg.role,
-                "content": msg.content,
+                "content": "" if msg.id in hidden else msg.content,
+                "contentHidden": msg.id in hidden,
                 "createdAt": _stamp(msg.created_at),
                 "mode": msg.mode,
                 "attachments": names.get(msg.id, []),

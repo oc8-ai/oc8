@@ -70,11 +70,13 @@ from oc8.chat.questions import (
 )
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.chat.titles import schedule_auto_title
+from oc8.chat.told import told_to
 from oc8.chat.turn_context import turn_keys
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
 from oc8.copilot.agent_match import agent_fit_text, matching_agents
 from oc8.copilot.redaction import carries_secret_value, redact_text
 from oc8.copilot.responsibilities import close_responsibility
+from oc8.data_rights.touched import ASKED_BY_RUN
 from oc8.knowledge.embedding_policy import strictest
 from oc8.models.knowledge import KB_KIND_SHARED
 from oc8.realtime.bus import get_event_bus
@@ -82,7 +84,7 @@ from oc8.realtime.emit import publish_chat_message_created, publish_chat_session
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_PERSON
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, claimed_role
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.storage.attachments import (
     attachment_text,
@@ -488,6 +490,7 @@ def _build_turn_context(
     role: Literal["user", "followup"],
     mode: ChatMode | None,
     for_person: str | None = None,
+    sender_id: uuid.UUID | None = None,
     resolved_refs: list[dict[str, str]],
     extra_context: dict[str, object] | None,
     manifest: Manifest | None = None,
@@ -549,6 +552,10 @@ def _build_turn_context(
         # chat owner's). Grants nothing (`oc8.runtime.person`); only steering,
         # stopping and live watching ask for it.
         context[FOR_PERSON] = for_person
+    if sender_id is not None:
+        # The names above are for display. Who wrote the turn, by id: whose the
+        # role claim below is, and who may steer the run (`oc8.runtime.person`).
+        context[FOR_MEMBER] = str(sender_id)
     if operator_role is not None:
         context["operator_role"] = operator_role
     if chat_channel is not None and chat_channel_external_id is not None:
@@ -780,6 +787,7 @@ async def send_message(
     chat_channel: str | None = None,
     chat_channel_external_id: str | None = None,
     for_person: str | None = None,
+    sender_id: uuid.UUID | None = None,
     role: Literal["user", "followup"] = "user",
     extra_context: dict[str, object] | None = None,
     followup: Mapping[str, str] | None = None,
@@ -831,6 +839,10 @@ async def send_message(
     `#` knowledge base was dropped searches all of the agent's grants, wider
     than the member asked for -- never wider than the agent may read anyway.
 
+    `sender_id` is the member `originating_operator` or `for_person` names, on
+    a door without `acting_member` (which says it itself). A turn with neither
+    is steered by nobody, and its role claim counts for nobody.
+
     `acting_member` is the authenticated member sending this turn, and
     `operator_role` then MUST be the role on that member's live token. With
     both, the turn gets its context manifest (`chat.context.manifest`): every
@@ -856,6 +868,8 @@ async def send_message(
     afterwards (e.g. `api/v1/chat.py`'s `_message_dto`, querying its
     attachments) does not have to know the trap exists.
     """
+    if acting_member is not None:
+        sender_id = acting_member.id
     if (
         attachment_ids
         and edit_of is None
@@ -1066,7 +1080,7 @@ async def send_message(
                 session=session,
                 message=announced,
                 run_id=None,
-                acting_subject=originating_operator,
+                acting_member_id=sender_id,
                 acting_role=operator_role,
             )
         await db.commit()
@@ -1124,6 +1138,7 @@ async def send_message(
             db, session=session, role=role, chat_channel=chat_channel, acting=acting
         ),
         for_person=for_person,
+        sender_id=sender_id,
         resolved_refs=resolved_refs,
         extra_context=extra_context,
         manifest=manifest,
@@ -1180,7 +1195,7 @@ async def send_message(
     accepted_run_id = _accepted_run(history) if own_turn and corrected_run_id is None else None
     # Resolved before `enqueue_run` commits, while the RLS binding still holds.
     audience = await session_audience_or_nobody(
-        db, session=session, acting_subject=originating_operator, acting_role=operator_role
+        db, session=session, acting_member_id=sender_id, acting_role=operator_role
     )
     run, _published = await enqueue_run(
         db,
@@ -1403,7 +1418,15 @@ async def regenerate_reply(
             acting_member=acting_member,
             token_role=operator_role,
         )
-    turn_text = last.content + _kb_reference_text(
+    # An answer somebody else gave to the turn's question is no request of hers.
+    told = await told_to(
+        db,
+        [last],
+        writer=user_message.author_member_id or session.member_id,
+        owner=session.member_id,
+    )
+    turn_words = told.words(last)
+    turn_text = turn_words + _kb_reference_text(
         resolved_refs, mode, manifest, restricted=restricted_ids
     )
     turn_text += await fitting_agents_for_turn(
@@ -1438,7 +1461,7 @@ async def regenerate_reply(
     )
     context = _build_turn_context(
         session=session,
-        turn_message=last.content,
+        turn_message=last.content if turn_words == last.content else user_message.content,
         turn_text=turn_text,
         turn_role=last.role,
         # The answered turn's parent -- or, when the turn's question was
@@ -1456,6 +1479,7 @@ async def regenerate_reply(
         or await _automatic_mode(
             db, session=session, role="user", chat_channel=None, acting=acting
         ),
+        sender_id=acting_member.id if acting_member is not None else None,
         resolved_refs=resolved_refs,
         extra_context={"regenerated": True},
         manifest=manifest,
@@ -1684,8 +1708,9 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
         session=session,
         message=reply,
         run_id=run.id,
-        acting_subject=(run.context or {}).get("originating_operator"),
-        acting_role=(run.context or {}).get("operator_role"),
+        acting_member_id=session.member_id,
+        # Theirs alone: nobody else's claim is lent (`person.claimed_role`).
+        acting_role=claimed_role(run, session.member_id),
     )
     await _checkpoint_when_long(db, session=session, run=run, reply=reply)
 
@@ -1778,7 +1803,7 @@ async def record_answer_turn(
     structured: Answer | None,
     text: str,
     author_member_id: uuid.UUID | None,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
 ) -> m.ChatMessage | None:
     """The answered question as a USER turn of the chat the run belongs to
@@ -1822,7 +1847,14 @@ async def record_answer_turn(
         role="user",
         content=render_answers_text(questions_from_json(questions_json), answer_map),
         author_member_id=author_member_id,
-        parts=[{"type": "answers", "questions": questions_json, "answers": answer_map}],
+        parts=[
+            {
+                "type": "answers",
+                "questions": questions_json,
+                "answers": answer_map,
+                ASKED_BY_RUN: str(run.id),
+            }
+        ],
     )
     await tree.append_person_write(db, session=session, message=message)
     session.last_message_at = dt.datetime.now(tz=dt.UTC)
@@ -1832,7 +1864,7 @@ async def record_answer_turn(
         session=session,
         message=message,
         run_id=run.id,
-        acting_subject=acting_subject,
+        acting_member_id=acting_member_id,
         acting_role=acting_role,
     )
     return message
@@ -1875,7 +1907,9 @@ async def answer_parked_question(
     elif answers is None and not text.strip():
         raise QuestionError("an answer is required")
 
-    structured = await resolve_clarification(db, run=run, answer=text.strip(), answers=answers)
+    structured = await resolve_clarification(
+        db, run=run, answer=text.strip(), answers=answers, answered_by=member.id
+    )
     await record_answer_turn(
         db,
         run=run,
@@ -1884,7 +1918,7 @@ async def answer_parked_question(
         structured=structured,
         text=text,
         author_member_id=member.id,
-        acting_subject=principal.subject if principal is not None else None,
+        acting_member_id=member.id,
         acting_role=principal.role if principal is not None else None,
     )
 

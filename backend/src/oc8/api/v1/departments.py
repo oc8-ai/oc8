@@ -51,7 +51,7 @@ from oc8.agent.blast_radius import (
 from oc8.agents.repo import visible_agents
 from oc8.agents.retire import delete_or_archive_agent
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
-from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto
+from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto, task_withheld
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
@@ -59,6 +59,7 @@ from oc8.authz.pdp import ConditionDatatype, ConditionOperator, Effect, ToolPoli
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.boards.lifecycle import archive_department_boards, restore_department_boards
+from oc8.data_rights.results import tasks_hidden
 from oc8.departments.frames import (
     FrameChangeRefused,
     cascade_department_tools_change,
@@ -985,7 +986,7 @@ async def department_board(
         (
             await db.execute(
                 select(m.Task)
-                .where(m.Task.department_id == dept_id, on_the_board())
+                .where(m.Task.department_id == dept_id, on_the_board(actor.scope.member_id))
                 .order_by(m.Task.created_at.desc(), m.Task.id.desc())
             )
         )
@@ -995,8 +996,13 @@ async def department_board(
 
     totals: dict[str, int] = {}
     per_column: dict[str, list[TaskDTO]] = {}
+    hidden = await tasks_hidden(
+        db, m.Task.department_id == dept_id, member_id=actor.scope.member_id
+    )
     for task in rows:
         dto = task_to_dto(task)
+        if task.id in hidden:
+            dto = task_withheld(dto)
         totals[dto.column] = totals.get(dto.column, 0) + 1
         bucket = per_column.setdefault(dto.column, [])
         if len(bucket) < limit:

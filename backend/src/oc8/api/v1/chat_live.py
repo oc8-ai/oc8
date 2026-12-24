@@ -29,6 +29,8 @@ from oc8.chat.live import (
     trigger_names,
 )
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
+from oc8.chat.told import hidden_messages
+from oc8.data_rights.results import hidden_runs
 from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
 from oc8.runtime.person import whose_runs
 from oc8.runtime.run_inputs import may_manage_agent
@@ -80,10 +82,12 @@ def _run_dto(
     trigger: dict[str, str | None],
     *,
     colleague: bool,
+    hidden: bool,
     stop: StopRequest | None = None,
 ) -> LiveRunDTO:
     """`colleague`: somebody else's run, under "All runs". An ALLOWLIST, not a
-    blocklist -- a key some runtime adds to the context tomorrow stays out."""
+    blocklist -- a key some runtime adds to the context tomorrow stays out.
+    `hidden`: it read data the reader may not see; its state and times only."""
     ctx = run.context or {}
     output = ctx.get("output")
     calls: list[Any] = list(ctx.get("toolCalls") or [])
@@ -94,6 +98,9 @@ def _run_dto(
         timings = [_only(t, _COLLEAGUE_TIMING_KEYS) for t in timings]
         # A card may quote anything the run read -- none of it is a label.
         components = []
+    if hidden:
+        output, calls, components = None, [], []
+        timings = [_only(t, _COLLEAGUE_TIMING_KEYS) for t in timings]
     return LiveRunDTO(
         id=str(run.id),
         state=run.state,
@@ -112,6 +119,7 @@ def _run_dto(
         started_by=trigger.get("started_by"),
         redacted=colleague,
         rendered_components=components,
+        content_hidden=hidden,
         **stop_fields(stop),
     )
 
@@ -163,6 +171,12 @@ async def get_live(
         db, [i.run for i in items if i.run is not None], tenant_id=agent.tenant_id
     )
     whose = await whose_runs(db, [i.run.id for i in items if i.run is not None])
+    hidden = await hidden_runs(
+        db, [i.run for i in items if i.run is not None], member_id=actor.member.id
+    )
+    withheld = await hidden_messages(
+        db, [i.message for i in items if i.message is not None], member_id=actor.member.id
+    )
     # A stop on its way (`Wird gestoppt …`), for the runs still going.
     stops = await stop_requests(
         db,
@@ -175,7 +189,12 @@ async def get_live(
                 kind=item.kind,
                 at=item.at.isoformat(),
                 message=(
-                    await _message_dto(item.message, db, actor.principal.tenant_id)
+                    await _message_dto(
+                        item.message,
+                        db,
+                        actor.principal.tenant_id,
+                        hidden=item.message.id in withheld,
+                    )
                     if item.message is not None
                     else None
                 ),
@@ -183,7 +202,8 @@ async def get_live(
                     _run_dto(
                         item.run,
                         triggers[item.run.id],
-                        colleague=whose[item.run.id].is_colleagues(actor.member.subject),
+                        colleague=whose[item.run.id].is_colleagues(actor.member.id),
+                        hidden=item.run.id in hidden,
                         stop=stops.get(item.run.id),
                     )
                     if item.run is not None
@@ -197,5 +217,6 @@ async def get_live(
         session_id=session_id,
         items=out,
         next_before=_cursor(items[0]) if has_more and items else None,
-        may_view_all_runs=manages,
+        # Oscar has no "All runs": each member's are their own.
+        may_view_all_runs=manages and not agent.is_tenant_assistant,
     )

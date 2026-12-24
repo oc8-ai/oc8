@@ -79,6 +79,13 @@ def test_plan_withholds_the_dot_tools_and_authorize_agrees() -> None:
     assert decide("plan") is Effect.DENY
 
 
+def written_by(seat: Seat, ctx: dict[str, Any]) -> dict[str, str]:
+    """The writer's id a chat's run carries, unless it names somebody else."""
+    if ctx.get("originating_operator", seat.subject) != seat.subject:
+        return {}
+    return {"for_member": str(seat.member_id)}
+
+
 async def _chat_run(
     db: AsyncSession, tenant: uuid.UUID, cop: m.Agent, seat: Seat, **ctx: Any
 ) -> m.AgentRun:
@@ -88,7 +95,11 @@ async def _chat_run(
         source="chat",
         state="running",
         task_id=seat.task_id,
-        context={"chat_session_id": str(seat.session_id), **ctx},
+        context={
+            "chat_session_id": str(seat.session_id),
+            **written_by(seat, ctx),
+            **ctx,
+        },
     )
     db.add(run)
     await db.flush()
@@ -491,6 +502,7 @@ async def test_stamped_telegram_door_without_a_channel_does_not_raise(
 async def test_wake_up_after_a_followup_delegation_keeps_the_followup_door(
     app_session: AppSessionFactory,
 ) -> None:
+    from oc8.connections.acting import ActingPerson
     from oc8.runtime.executor import _maybe_wake_parent
     from oc8.runtime.repository import RunRepository
 
@@ -517,6 +529,9 @@ async def test_wake_up_after_a_followup_delegation_keeps_the_followup_door(
             succeeded=True,
             mcp_conn=None,
             chat_session_id=str(seat.session_id),
+            originating_operator=seat.subject,
+            for_member=str(seat.member_id),
+            acting=ActingPerson(seat.member_id),
             door="followup",
             followup=carried,
         )
@@ -610,10 +625,9 @@ async def test_oversight_survives_delegation_and_wake_up(app_session: AppSession
                 arguments={"agent_id": str(worker.id), "task_text": "job"},
             ),
         )  # fmt: skip
-        assert sub_id is not None
-        sub = await db.get(m.AgentRun, sub_id)
-        assert sub is not None and sub.context["originating_operator"] == "admin@example.com"
-        ctx = sub.context
+        # Somebody else's words start nothing with the member's rights.
+        assert sub_id is None and _out.startswith("refused"), _out
+        ctx = run.context  # what a sub-run from before that carried on
         wake_id = await _maybe_wake_parent(
             db, repo=RunRepository(db), tenant_id=tenant, parent_task_id=task.id,
             delegation_depth=1, finished_agent_id=worker.id, sub_task_label="job",

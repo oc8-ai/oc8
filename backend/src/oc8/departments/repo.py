@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Select, select
+from sqlalchemy import ColumnElement, Select, select
 
 from oc8.models.core import (
     DEPARTMENT_KIND_PERSONAL,
@@ -327,18 +327,15 @@ async def member_departments(
 
     `seats_only`: only the departments of a live seat row, `all_departments`
     or not -- what a personal agent borrows knowledge from (spec A5, ruling
-    T6-2), where seeing every department is no seat in one.
+    T6-2) and whose data releases a person has (`data_rights`), where seeing
+    every department is no seat in one.
 
     `populate_existing`: a frame edited since this session loaded the row (it
     keeps rows across commits) must be seen on the very next call."""
     stmt = (
         select(Department)
         .execution_options(populate_existing=True)
-        .where(
-            Department.tenant_id == member.tenant_id,
-            Department.deleted_at.is_(None),
-            Department.kind == DEPARTMENT_KIND_STANDARD,
-        )
+        .where(*_a_team(member.tenant_id))
         .order_by(Department.name, Department.id)
     )
     if seats_only or not member.all_departments:
@@ -348,3 +345,28 @@ async def member_departments(
         )
         stmt = stmt.where(Department.id.in_(seated))
     return list((await db.execute(stmt)).scalars().all())
+
+
+def _a_team(tenant_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    return (
+        Department.tenant_id == tenant_id,
+        Department.deleted_at.is_(None),
+        Department.kind == DEPARTMENT_KIND_STANDARD,
+    )
+
+
+async def seats_of_members(
+    db: AsyncSession, *, tenant_id: uuid.UUID, members: Collection[OrgMember]
+) -> dict[uuid.UUID, frozenset[uuid.UUID]]:
+    """The ids of `member_departments` with `seats_only` for many members of one
+    organisation."""
+    teams = frozenset(await db.scalars(select(Department.id).where(*_a_team(tenant_id))))
+    seats: dict[uuid.UUID, set[uuid.UUID]] = {member.id: set() for member in members}
+    rows = await db.execute(
+        select(OrgMemberDepartment.member_id, OrgMemberDepartment.department_id).where(
+            OrgMemberDepartment.member_id.in_(seats), OrgMemberDepartment.revoked_at.is_(None)
+        )
+    )
+    for member_id, department_id in rows.tuples():
+        seats[member_id].add(department_id)
+    return {member_id: teams & seated for member_id, seated in seats.items()}

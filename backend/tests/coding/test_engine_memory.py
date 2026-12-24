@@ -8,6 +8,7 @@ import pytest
 from oc8 import models as m
 from oc8.agent.engine import run_agent
 from oc8.constants import ACME_TENANT_ID
+from oc8.data_rights.asker import AUTOMATIC
 from oc8.memory.router import retrieve_context
 from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
 from oc8.models.knowledge import EMBED_DIM
@@ -142,5 +143,6 @@ async def test_prior_agent_memory_is_retrieved_in_a_later_run(
             tenant_id=tenant,
             frame={},
             query_text="what do we know about the client?",
+            asker=AUTOMATIC,
         )
         assert "the client prefers email" in ctx

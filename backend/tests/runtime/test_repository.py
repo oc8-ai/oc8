@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.batches.context import BATCH_KEY
+from oc8.collab.flow_context import FLOW_STAGE_KEY
 from oc8.constants import ACME_TENANT_ID
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import InvalidTransition, RunState
@@ -118,3 +122,73 @@ async def test_a_cancelled_paused_run_keeps_no_viewed_images(
         stored = await s.get(AgentRun, run_id)
         assert stored is not None
         assert stored.context == {"task": "x"}
+
+
+async def test_a_failed_runs_state_goes_only_once_its_end_is_committed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Telling people of the failure releases a savepoint, which is not the
+    commit: rolled back after it, the run may still resume from its state."""
+    deleted: list[uuid.UUID] = []
+    monkeypatch.setattr(
+        "oc8.runtime.run_state.delete_run_state_soon",
+        lambda _tenant_id, run_id: deleted.append(run_id),
+    )
+    tenant = uuid.uuid4()
+    for commits in (False, True):
+        async with app_session(tenant) as s:
+            repo = RunRepository(s)
+            run = await repo.create(tenant_id=tenant, agent_id=uuid.uuid4(), context={})
+            await repo.transition(run, RunState.RUNNING)
+            await repo.transition(run, RunState.FAILED)
+            assert deleted == []
+            if not commits:
+                await s.rollback()
+            await s.commit()
+            assert deleted == ([run.id] if commits else [])
+
+
+@pytest.mark.parametrize("target", ["batch", "flow"])
+async def test_a_runs_end_is_recorded_once_it_is_committed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A savepoint's release is not the commit: recorded that early, the run
+    has not ended yet for the recording's own session."""
+    recorded: list[uuid.UUID] = []
+
+    def record(*, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+        recorded.append(run_id)
+
+    monkeypatch.setattr("oc8.batches.driver.schedule_record", record)
+    monkeypatch.setattr("oc8.collab.flow_agent_stage.schedule_record", record)
+    context: dict[str, dict[str, Any]] = {
+        "batch": {
+            BATCH_KEY: {
+                "batch_id": str(uuid.uuid4()),
+                "row_id": str(uuid.uuid4()),
+                "row_index": 0,
+                "label": "Row 1",
+                "result_columns": [],
+            }
+        },
+        "flow": {FLOW_STAGE_KEY: {"flow_run_id": str(uuid.uuid4()), "stage_id": "rate"}},
+    }
+    tenant = uuid.uuid4()
+    for commits in (True, False):
+        recorded.clear()
+        async with app_session(tenant) as s:
+            repo = RunRepository(s)
+            run = await repo.create(
+                tenant_id=tenant, agent_id=uuid.uuid4(), context=dict(context[target])
+            )
+            await repo.transition(run, RunState.RUNNING)
+            async with s.begin_nested():  # as `reconcile.close_force_stopped_runs`
+                await repo.transition(run, RunState.DONE)
+            assert recorded == []
+            if not commits:
+                await s.rollback()
+            await s.commit()
+            assert recorded == ([run.id] if commits else [])
+            await s.execute(text("SELECT 1"))
+            await s.commit()
+            assert recorded == ([run.id] if commits else [])

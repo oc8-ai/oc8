@@ -93,7 +93,7 @@ async def test_status_flip_keeps_the_confirmation(app_session: AppSessionFactory
         assert live is not None
         gs = parse_guardrails({"schema_version": 1, "rules": [LIMIT]}, strict=True)
         live.guardrails = guardrails_json(gs)
-        await upsert_statuses(db, agent=live, gs=gs, catalog=[])
+        await upsert_statuses(db, agent=live, gs=gs, catalog=[], member_id=None)
         await publish_version(db, live, origin="system")
     async with app_session(tenant) as db:
         [row] = (await db.execute(select(m.AgentGuardrailRuleStatus))).scalars().all()

@@ -58,6 +58,7 @@ from oc8.net.outbound import (
     PinnedTransport,
     base_url_has_login,
     guard_outbound_url,
+    join_tool_url,
     url_origin,
 )
 
@@ -311,7 +312,13 @@ class CallOutcome:
     excerpt: str
     truncated: bool
     error_class: ErrorClass | None
+    #: oc8's own words: it is shown to people who may not see the excerpt.
     message: str
+
+    @property
+    def answered(self) -> bool:
+        """The API itself answered the call, not only its token service."""
+        return self.status is not None and self.error_class != "token"
 
 
 def secret_parts(values: Iterable[str]) -> list[str]:
@@ -398,8 +405,9 @@ def _decoder(content_encoding: str) -> BoundedDecoder:
     try:
         return content_decoder(content_encoding)
     except UnsupportedContentEncoding:
+        # Not named: it is text the API wrote (see `CallOutcome.message`).
         raise HttpToolError(
-            "http", f"The API answered with an unsupported content encoding ({content_encoding})."
+            "http", "The API answered with an unsupported content encoding."
         ) from None
 
 
@@ -820,7 +828,7 @@ class HttpToolSession:
         httpx would send it as Basic auth on every call, past the login."""
         if base_url_has_login(base_url):
             raise HttpToolError("blocked", STORED_LOGIN_IN_BASE_URL)
-        self._base_url = base_url.rstrip("/")
+        self._base_url = base_url
         self._login = login
         self._extra_secrets = [str(v) for v in secrets if v] + login_secrets(login)
         self._http_tools = {str(t["name"]): t for t in http_tools}
@@ -912,7 +920,7 @@ class HttpToolSession:
         # replace it. Added to the request URL here, so it is covered by the
         # per-call log filter and by redaction like every other part.
         params = {**placed.query, **login_query}
-        url = self._base_url + placed.path
+        url = join_tool_url(self._base_url, placed.path)
         request = (
             httpx.Request(placed.method, url, headers=headers, params=params, json=placed.body)
             if placed.has_body

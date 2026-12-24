@@ -1,5 +1,6 @@
 """Row <-> JSON encoding for the backup archive (design doc §3, "Column
 encoding"). UUID -> str, bytea -> base64, timestamps -> ISO-8601 with offset,
+dates and times -> ISO-8601, numeric -> str (a float would lose digits),
 JSONB verbatim, pgvector embedding -> base64 of the raw float32 array.
 
 Encoding is driven off the SQLAlchemy column TYPE, never off the runtime
@@ -15,10 +16,11 @@ import datetime as dt
 import struct
 import uuid
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Column, DateTime, LargeBinary, Table
+from sqlalchemy import Column, Date, DateTime, Float, LargeBinary, Numeric, Table, Time
 from sqlalchemy import Uuid as SqlaUuid
 
 
@@ -37,8 +39,11 @@ def _encode_value(value: Any, column_type: Any) -> Any:
         return str(value)
     if isinstance(column_type, LargeBinary):
         return base64.b64encode(bytes(value)).decode("ascii")
-    if isinstance(column_type, DateTime):
+    if isinstance(column_type, DateTime | Date | Time):
         return value.isoformat()
+    # A `Float` is a `Numeric` to SQLAlchemy, and JSON-safe.
+    if isinstance(column_type, Numeric) and not isinstance(column_type, Float):
+        return str(value)
     # JSONB, ARRAY(Text), Text, Boolean, Integer, BigInteger, ... are already
     # JSON-safe as-is.
     return value
@@ -58,6 +63,12 @@ def _decode_value(value: Any, column_type: Any) -> Any:
         # `fromisoformat` keeps the offset -> a timezone-aware datetime,
         # matching `DateTime(timezone=True)` used throughout this schema.
         return dt.datetime.fromisoformat(value)
+    if isinstance(column_type, Date):
+        return dt.date.fromisoformat(value)
+    if isinstance(column_type, Time):
+        return dt.time.fromisoformat(value)
+    if isinstance(column_type, Numeric) and not isinstance(column_type, Float):
+        return Decimal(str(value))
     return value
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable
 from email.message import EmailMessage
 from typing import Any
@@ -326,7 +327,38 @@ async def gmail_list_labels(args: dict[str, Any]) -> Any:
     )
 
 
+#: The API takes label ids only. The trash has one, TRASH, and no other label
+#: stands for it. What the trash is called is refused as well, so that nothing
+#: rests on Google refusing a name.
+_TRASH_LABELS = frozenset(
+    {
+        *("trash", "bin", "deleted items", "papierkorb", "gelöschte elemente", "corbeille"),
+        *("papelera", "cestino", "prullenbak", "lixeira", "lixo", "kosz", "papperskorgen"),
+        *("papirkurv", "roskakori", "koš", "корзина", "кошик", "çöp kutusu", "ごみ箱", "휴지통"),
+    }
+)
+
+
+def _labels(args: dict[str, Any], key: str) -> list[str]:
+    value = args.get(key) or []
+    labels = [value] if isinstance(value, str) else value
+    if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+        raise ValueError(f"{key} must be a list of label ids")
+    return labels
+
+
+def _is_trash(label: str) -> bool:
+    levels = unicodedata.normalize("NFKC", label).casefold().split("/")
+    return any(level.strip() in _TRASH_LABELS for level in levels)
+
+
 async def gmail_modify_labels(args: dict[str, Any]) -> Any:
+    added, removed = _labels(args, "addLabelIds"), _labels(args, "removeLabelIds")
+    if any(map(_is_trash, added)):
+        raise ValueError(
+            "The labels were not changed: putting a mail in the trash is deleting it, "
+            "and there is no tool here for deleting mail."
+        )
     token = google_api.resolve_mailbox_token(args.get("mailbox"))
     mailbox = args.get("mailbox") or "me"
     return await google_api.post_json(
@@ -334,8 +366,8 @@ async def gmail_modify_labels(args: dict[str, Any]) -> Any:
         f"/users/{mailbox}/messages/{_path_id(args.get('messageId'), 'messageId')}/modify",
         token=token,
         json={
-            "addLabelIds": args.get("addLabelIds", []),
-            "removeLabelIds": args.get("removeLabelIds", []),
+            "addLabelIds": added,
+            "removeLabelIds": removed,
         },
     )
 
@@ -455,7 +487,10 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="gmail_modify_labels",
-        description="Add/remove labels on a message — this is how move, archive, and mark-read/unread work in Gmail's model.",
+        description=(
+            "Add/remove labels on a message — this is how move, archive, and "
+            "mark-read/unread work in Gmail's model. Not to the trash: that is deleting."
+        ),
         inputSchema={
             "type": "object",
             "properties": {

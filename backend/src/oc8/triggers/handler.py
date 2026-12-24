@@ -79,6 +79,7 @@ async def handle_inbound_event(event: InboundEvent) -> None:
                         # learns only what happened; an agent's task stays as
                         # it was.
                         payload=_what_happened(event) if trigger.flow_id is not None else None,
+                        cause=event.cause,
                     )
             except TenantInactive:
                 # The organisation stopped being allowed to run after it was

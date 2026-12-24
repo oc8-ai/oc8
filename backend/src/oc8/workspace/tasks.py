@@ -38,14 +38,16 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, not_, or_, select, text
+from sqlalchemy import ColumnElement, and_, not_, or_, select, text
 
+from oc8.copilot.privacy import others_oscar_task
+from oc8.data_rights.results import tasks_hidden
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.core import Agent, Department
 from oc8.models.identity import OrgMember
 from oc8.models.ops import REHEARSAL_TASK_KEY, Task
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_PERSON
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -97,6 +99,8 @@ class TaskRow:
     parent_task_id: uuid.UUID | None
     delegation_depth: int
     created_at: dt.datetime
+    #: `title` is withheld: the reader may not see what its run read.
+    content_hidden: bool = False
 
 
 def _requested_by(task: Task) -> uuid.UUID | None:
@@ -104,10 +108,12 @@ def _requested_by(task: Task) -> uuid.UUID | None:
     return uuid.UUID(raw) if raw else None
 
 
-def _row(task: Task, agent_name: str | None, department_name: str | None) -> TaskRow:
+def _row(
+    task: Task, agent_name: str | None, department_name: str | None, *, hidden: bool = False
+) -> TaskRow:
     return TaskRow(
         id=task.id,
-        title=task.title,
+        title="" if hidden else task.title,
         state=task.state,
         column=TASK_STATE_TO_COLUMN.get(task.state, "backlog"),
         department_id=task.department_id,
@@ -118,13 +124,16 @@ def _row(task: Task, agent_name: str | None, department_name: str | None) -> Tas
         parent_task_id=task.parent_task_id,
         delegation_depth=task.delegation_depth,
         created_at=task.created_at,
+        content_hidden=hidden,
     )
 
 
-def on_the_board() -> ColumnElement[bool]:
+def on_the_board(reader: uuid.UUID | None) -> ColumnElement[bool]:
     """Not the task of a rehearsal (test run): the run needs it as its anchor,
-    but it is no work of the agent's and is seen only on its Tests tab."""
-    return not_(Task.payload.has_key(REHEARSAL_TASK_KEY))
+    but it is no work of the agent's and is seen only on its Tests tab. Nor a
+    colleague's chat with Oscar, whose first message is the task's title.
+    `reader` is the reading member (`DepartmentScope.member_id`)."""
+    return and_(not_(Task.payload.has_key(REHEARSAL_TASK_KEY)), not_(others_oscar_task(reader)))
 
 
 async def visible_tasks(
@@ -164,7 +173,7 @@ async def visible_tasks(
     stmt = stmt.where(
         Task.department_id.not_in(private),
         or_(Agent.department_id.is_(None), Agent.department_id.not_in(private)),
-        on_the_board(),
+        on_the_board(scope.member_id),
     )
 
     if department_id is not None:
@@ -176,7 +185,13 @@ async def visible_tasks(
         max(1, min(limit, MAX_LIMIT))
     )
     rows = (await db.execute(stmt)).all()
-    return [_row(task, agent_name, department_name) for task, agent_name, department_name in rows]
+    hidden = await tasks_hidden(
+        db, Task.id.in_([task.id for task, *_ in rows]), member_id=scope.member_id
+    )
+    return [
+        _row(task, agent_name, department_name, hidden=task.id in hidden)
+        for task, agent_name, department_name in rows
+    ]
 
 
 async def create_task(
@@ -235,6 +250,7 @@ async def create_task(
     requester = await db.get(OrgMember, member_id)
     if requester is not None and requester.tenant_id == tenant_id and requester.subject:
         context[FOR_PERSON] = requester.subject
+        context[FOR_MEMBER] = str(requester.id)
     # `task_id` travels with the run at creation for the same reason
     # `route_to_team_lead` passes it: without it the engine opens a task of its
     # own when the run starts, and the board shows the same request twice.

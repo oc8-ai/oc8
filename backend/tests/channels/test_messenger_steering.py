@@ -179,14 +179,15 @@ async def test_abbrechen_stops_the_running_run(
 async def test_somebody_elses_running_run_is_not_steered(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """A run in her chat that is not hers (here: nobody's, as messenger turns
-    were before Ruling 58) is left alone; the message starts a turn."""
+    """A run in her chat that is not hers (here: one that does not
+    say who wrote it) is left alone; the message starts a turn."""
     tenant = uuid.uuid4()
     run_id = await messenger_turn(app_session, tenant)
     async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        run.context = {k: v for k, v in run.context.items() if k != "for_person"}
+        nameless = {"for_person", "for_member"}
+        run.context = {k: v for k, v in run.context.items() if k not in nameless}
         await db.commit()
 
     await _say(app_session, tenant, FakeChannel(), "Noch eine Frage")

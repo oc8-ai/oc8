@@ -54,6 +54,7 @@ Also reachable from the header badge and notification bell.
 
 ## Related
 
+- [Data rights](../data-rights.md)
 - [Governance and approvals](../governance-and-approvals.md)
 - [How work moves](how-work-moves.md)
 - [Agents](agents.md)

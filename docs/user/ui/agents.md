@@ -28,7 +28,7 @@ Department exists + model + capas → ★ Agent configured → Run / schedule / 
 |-----|---------|
 | **Overview** | Status, mission, current task |
 | **Instructions** | The agent's mission and instruction files |
-| **Tools & Access** ("Tools & Zugriff") | **Was darf er?** (its rules), its connections and the login each uses |
+| **Tools & Access** ("Tools & Zugriff") | **Was darf er?** (its rules), its connections and the login each uses, and **Releases of this agent** (see [Data rights](../data-rights.md#an-agent)) |
 | **Live** | The active run; its *Technical view* is the streaming log |
 | **Files** | Workspace files for this agent |
 | **Configuration** | Model, triggers, web search |
@@ -65,7 +65,7 @@ anyone asking it:
 | Trigger | Starts the agent |
 |---------|------------------|
 | **Schedule** | At the times you set (the organisation's time zone unless you pick another). |
-| **Webhook** | When anything sends a POST request to the agent's own URL. |
+| **Webhook** | When anything sends a POST request to the agent's own URL. If it carries messages from people, switch on **Messages from people arrive through this webhook** (see [Data rights](../data-rights.md#who-counts-as-asking)). |
 | **From your apps** | When something happens in a connected app: a new email, a new message for a Discord or Slack bot. |
 
 The group **From your apps** lists the triggers your organisation's enabled
@@ -267,6 +267,12 @@ push notification, and on every messenger you have connected (your profile,
   agent managers, with the agent's name before the title, links into oc8
   only, and at most 5 a day for all of them together. With nobody to tell,
   the agent puts it in its answer.
+- **Without access to the data.** Whoever may not see what the agent read in
+  that run is told only that the agent wrote to them and that they don't have
+  access to the data behind the message: no title, no text, no link of the
+  agent's, under the bell, by push and on every messenger alike. Of several
+  agent managers each gets what they may see. The agent is told that the
+  message went out without its content, not to whom.
 - **Links.** A link opens oc8, or exactly a record the agent opened in that
   run (for example the mail it read); nothing else. A title with a web
   address or any dot in it is refused; in messenger and push text every dot
@@ -280,7 +286,8 @@ push notification, and on every messenger you have connected (your profile,
   oc8." and a link to the bell. Telegram and WhatsApp show no link preview,
   and Teams shows replies as plain text, every link with its address.
 - **The record.** The audit log notes that a notification went out and its
-  title, never its text; for a personal agent not even the title.
+  title, never its text; for a personal agent not even the title. Whoever may
+  not see what the run read finds no title there either.
 
 ## Office documents
 
@@ -355,6 +362,7 @@ When isolation is on, each run can execute in a **sandbox container**. Details:
 
 ## Related
 
+- [Data rights](../data-rights.md)
 - [Skills](skills.md)
 - [Departments](departments.md)
 - [How work moves](how-work-moves.md)

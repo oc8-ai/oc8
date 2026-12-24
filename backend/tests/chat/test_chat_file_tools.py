@@ -286,7 +286,9 @@ async def test_only_the_chat_owners_own_turn_may_use_them(
     async with app_session(tenant) as db:
         sent = dict((await db.get(m.AgentRun, uuid.UUID(run_id))).context)
     for change in (
-        {"originating_operator": "mallory"},
+        # Whose turn it is, is the writer's id; a name beside it says nothing.
+        {"for_member": str(uuid.uuid4())},
+        {"for_member": None},
         {"originating_operator": None},
         {"chat_session_id": str(uuid.uuid4())},
     ):
@@ -305,7 +307,7 @@ async def test_only_the_chat_owners_own_turn_may_use_them(
         "chat_channel_external_id": "1",
     }
     assert "alpha" in await _search(app_session, tenant, run_id, "alpha", context=messenger)
-    stranger = {**messenger, "for_person": "mallory"}
+    stranger = {**messenger, "for_member": str(uuid.uuid4())}
     assert (await _search(app_session, tenant, run_id, "alpha", context=stranger)).startswith(
         "ERROR"
     )

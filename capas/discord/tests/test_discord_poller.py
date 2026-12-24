@@ -6,11 +6,14 @@ channel, and a poll's work is bounded."""
 from __future__ import annotations
 
 import logging
+import tomllib
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 
+from oc8.data_rights.conversation import message_values
 from oc8.events.sources import PollResult
 
 from .conftest import (
@@ -31,6 +34,15 @@ pytestmark = pytest.mark.asyncio
 LOGIN = {"token": TOKEN}
 MENTIONS = {"channels": [SUPPORT], "only_mentions": True, "dm_users": [ANN]}
 EVERYTHING = {"channels": [SUPPORT], "only_mentions": False}
+
+
+def without_a_value(payload: dict[str, Any]) -> set[str]:
+    """The fields a call of the run is compared with (`plugin.toml`,
+    `[plugin.triggers.conversation]`) that this event says nothing in."""
+    manifest = tomllib.loads((Path(__file__).parents[1] / "plugin.toml").read_text())
+    [trigger] = manifest["plugin"]["triggers"]
+    fields = trigger["conversation"]["fields"]
+    return {name for name in fields if not message_values(payload, name)}
 
 
 async def baseline(discord_source: ModuleType, config: dict[str, Any]) -> dict[str, Any]:
@@ -79,6 +91,7 @@ async def test_a_mention_in_a_watched_channel_becomes_one_event(
 
     (event,) = result.events
     assert event.delivery_id == f"{SUPPORT}:{asked}"
+    assert without_a_value(event.payload) == set()
     assert event.payload == {
         "platform": "discord",
         "bot_id": BOT_ID,

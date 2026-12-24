@@ -33,9 +33,13 @@ moved, a flag and a category move with it.
   Always `mode="add"`: the person's own categories stay.
 - Unsure: no flag; `oc8: Frist prüfen` the same way, and say so in the
   daily summary as "possible deadline, please confirm".
+- Started by one new mail, flags and categories may be refused. Go on
+  without them and say so; the scheduled check catches up.
 
 ## 2. Scheduled check
 
+- First catch up: list the inbox mail of the last 3 days without
+  `oc8: Frist` or `oc8: Frist prüfen` and do step 1 for each.
 - Open deadlines:
   `mail_list_messages(folder="inbox", filter={"flagged": true}, top=50)`, then the same for each folder you file into
   (`mail_list_folders`); keep those with the category `oc8: Frist`.

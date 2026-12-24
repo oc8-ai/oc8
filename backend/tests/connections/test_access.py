@@ -21,6 +21,7 @@ from oc8.connections.access import (
 from oc8.connections.revoke import purge_member_connections
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import credential_row, enable_plugin_row, member, oauth_row
+from tests.data_rights.rights import release_agent
 from tests.factories import _make_agent
 
 pytestmark = pytest.mark.asyncio
@@ -69,12 +70,30 @@ async def _setup(
             tenant_id=agent.tenant_id,
             agent_id=agent.id,
             source="manual",
-            context=context if context is not None else {"originating_operator": "anna@acme.test"},
+            context=context
+            if context is not None
+            else {"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         db.add(run)
         await db.flush()
     await enable_plugin_row(app_session, agent.tenant_id, str(dict(cfg or MS_CFG)["_plugin_name"]))
     return agent, anna, conn.id, run.id
+
+
+async def _released(app_session: AppSessionFactory, agent: m.Agent, who: uuid.UUID) -> None:
+    """Released to answer the team of `who`, the agent keeps the access it was
+    given; else their own account would come first."""
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=agent.tenant_id,
+                member_id=who,
+                department_id=agent.department_id,
+                seat_role="dept_viewer",
+            )
+        )
+        for tool_key in ("microsoft365", "odoo"):
+            await release_agent(db, agent, agent.department_id, tool_key)
 
 
 async def _access(
@@ -156,6 +175,7 @@ async def test_fixed_binding_with_deleted_target_requires_a_connection(
     app_session: AppSessionFactory,
 ) -> None:
     agent, anna, conn, run = await _setup(app_session)
+    await _released(app_session, agent, anna)
     annas = await oauth_row(app_session, agent.tenant_id, owner=anna)
     await _bind(
         app_session, agent, tool_key="microsoft365", mode="fixed", oauth_connection_id=annas
@@ -252,6 +272,7 @@ async def test_an_owners_own_binding_works_until_the_agent_is_edited(
     app_session: AppSessionFactory,
 ) -> None:
     agent, anna, conn, run = await _setup(app_session)
+    await _released(app_session, agent, anna)
     annas = await oauth_row(app_session, agent.tenant_id, owner=anna)
     await _bind(
         app_session,
@@ -281,6 +302,7 @@ async def test_a_third_partys_binding_to_a_personal_account_is_refused(
     app_session: AppSessionFactory,
 ) -> None:
     agent, anna, conn, run = await _setup(app_session)
+    await _released(app_session, agent, anna)
     ben = await member(app_session, agent.tenant_id, "ben@acme.test")
     annas = await oauth_row(app_session, agent.tenant_id, owner=anna)
     await _bind(
@@ -350,6 +372,7 @@ async def test_an_access_setting_applies_to_a_pinned_login_too(
     app_session: AppSessionFactory,
 ) -> None:
     agent, anna, conn, run = await _setup(app_session, name="odoo", cfg=ODOO_CFG)
+    await _released(app_session, agent, anna)
     pinned = await credential_row(app_session, agent.tenant_id, owner=None, name="Pinned")
     mine = await credential_row(app_session, agent.tenant_id, owner=anna)
     async with app_session(agent.tenant_id) as db:
@@ -366,6 +389,7 @@ async def _bound_to_anna(
     app_session: AppSessionFactory, **kw: Any
 ) -> tuple[m.Agent, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
     agent, anna, conn, run = await _setup(app_session, **kw)
+    await _released(app_session, agent, anna)
     annas = await oauth_row(app_session, agent.tenant_id, owner=anna)
     await _bind(
         app_session,
@@ -548,6 +572,7 @@ async def _bound_to_anna_on(
     app_session: AppSessionFactory, agent: m.Agent
 ) -> tuple[m.Agent, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
     anna = await member(app_session, agent.tenant_id, "anna@acme.test")
+    await _released(app_session, agent, anna)
     async with app_session(agent.tenant_id) as db:
         conn = m.McpConnection(
             tenant_id=agent.tenant_id,
@@ -561,7 +586,7 @@ async def _bound_to_anna_on(
             tenant_id=agent.tenant_id,
             agent_id=agent.id,
             source="manual",
-            context={"originating_operator": "anna@acme.test"},
+            context={"originating_operator": "anna@acme.test", "on_behalf_of": str(anna)},
         )
         db.add(run)
         await db.flush()

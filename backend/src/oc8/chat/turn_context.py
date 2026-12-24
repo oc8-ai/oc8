@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat import tree
+from oc8.chat.told import HIDDEN_PLACEHOLDER, Told, told_in_run
 
 #: How many prior turns to fold into the flattened task text. A chat is
 #: interactive, not a long autonomous investigation -- this keeps the prompt
@@ -41,13 +42,14 @@ def _speaker(role: str, content: str = "") -> str:
 
 
 def transcript_lines(
-    history: list[m.ChatMessage], *, model_locality: str | None = None
+    history: list[m.ChatMessage], *, told: Told, model_locality: str | None = None
 ) -> list[str]:
     """The last `_TRANSCRIPT_TURNS` messages of `history`, plain-labelled, one
     line each. With `model_locality` (the in-process engine's fallback, which
     knows its model), a restricted answer a non-local model may not see is
     withheld as the native replay withholds it; without it, every message as
-    stored -- what the external runtimes have always been given."""
+    stored -- what the external runtimes have always been given. `told`: for
+    whom (`chat.told`)."""
     from oc8.chat.replay import RESTRICTED_PLACEHOLDER, withheld
 
     lines = []
@@ -55,7 +57,12 @@ def transcript_lines(
         content = msg.content
         if model_locality is not None and withheld(msg, model_locality=model_locality):
             content = RESTRICTED_PLACEHOLDER
-        lines.append(f"{_speaker(msg.role, msg.content)}: {content}")
+        if msg.id in told.hidden:
+            content = HIDDEN_PLACEHOLDER
+        if msg.id in told.by_others:
+            lines.append(told.marked(msg, content))
+        else:
+            lines.append(f"{_speaker(msg.role, msg.content)}: {content}")
     return lines
 
 
@@ -97,7 +104,8 @@ async def flattened_task_text(db: AsyncSession, run: m.AgentRun) -> str:
     if "transcript_until" not in context:
         return task
     path = await _transcript_path(db, context)
-    return "\n".join([*transcript_lines(path), task])
+    told = await told_in_run(db, run, path)
+    return "\n".join([*transcript_lines(path, told=told), task])
 
 
 async def flattened_task_text_for_model(
@@ -114,8 +122,13 @@ async def flattened_task_text_for_model(
     from oc8.chat.replay import withheld
 
     path = await _transcript_path(db, context)
+    told = await told_in_run(db, run, path)
     shown = path[-_TRANSCRIPT_TURNS:]
     restricted = any(
-        msg.restricted and not withheld(msg, model_locality=model_locality) for msg in shown
+        msg.restricted
+        and msg.id not in told.hidden
+        and not withheld(msg, model_locality=model_locality)
+        for msg in shown
     )
-    return "\n".join([*transcript_lines(path, model_locality=model_locality), task]), restricted
+    lines = transcript_lines(path, told=told, model_locality=model_locality)
+    return "\n".join([*lines, task]), restricted

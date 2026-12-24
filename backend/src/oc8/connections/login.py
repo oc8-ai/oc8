@@ -1,13 +1,14 @@
 """Which tool login a call uses: one order for agents and the Copilot
 (unified connections design, "Resolver order").
 
-1. The agent's explicit choice (`AgentToolAccess`: a fixed login, or "the
+1. The own login of the person asking (`asker_with_own_login`), if they have
+   one: the source system then decides what they see. Only an agent released
+   to answer them about everything in the system keeps its explicit choice
+   (step 2) first; one released for some areas would refuse the rest to
+   somebody whose login may read it. Work nobody asked for skips this.
+2. The agent's explicit choice (`AgentToolAccess`: a fixed login, or "the
    person's own"). A row pinned to a login (`McpConnection.credential_id`) is
    such a choice too, until it is consolidated.
-2. In a live chat a person runs, or a delegation started from such a turn
-   to an agent they may run (`live_member_for`): their own login, if they
-   have one. Scheduled and triggered runs skip this
-   (`live_member_id=None`).
 3. The organisation login enabled for one of `department_ids`: one enabled
    for the department itself wins over one enabled for "all departments";
    exactly one of the winning tier -> it; several -> `ambiguous`.
@@ -25,10 +26,11 @@ pack's `credential_env_fields`, never by a vendor.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,12 +40,18 @@ from oc8.connections.access import (
     ConnectionRequired,
     _fixed,
     _require_schedule_confirmed,
+    _trigger_owner_ok,
     _user,
+    is_triggered,
+    schedule_confirmed,
     single_organisation_credential,
 )
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, ActingPerson, resolve_acting_person
 from oc8.connections.integrations import Integration
 from oc8.credentials.enablement import chosen_credentials, enabled_credentials
+
+if TYPE_CHECKING:
+    from oc8.data_rights.asker import Asker
 
 Source = Literal["agent", "own", "department", "organisation", "legacy"]
 
@@ -57,76 +65,106 @@ class LoginChoice:
     oauth_connection: m.OAuthConnection | None = None
 
 
-def live_chat_member(run: m.AgentRun | None, acting: ActingPerson) -> uuid.UUID | None:
-    """The person present in a live web chat of any agent, or None.
-
-    The same test as `direct_access.direct_access_run`, for every agent: a
-    chat turn through the web door, never a follow-up, a triggered or
-    delegated run, or one whose person was withheld. The person is the one
-    the run acts for (`on_behalf_of`, else the session's own member writing
-    their own words -- `resolve_acting_person`). A delegation needs the
-    database: `live_member_for`."""
-    if run is None or run.source != "chat":
-        return None
-    ctx = run.context if isinstance(run.context, dict) else {}
-    if ctx.get(ACTING_PERSON_WITHHELD) or ctx.get("followup") or ctx.get("trigger_id"):
-        return None
-    if ctx.get("parent_task_id") or ctx.get("door") != "web" or not ctx.get("chat_session_id"):
-        return None
-    return acting.member_id
+#: Run sources a trigger starts, which lend a person's own login only on the
+#: consent their trigger carries.
+_TRIGGER_SOURCES: Final = frozenset({"cron", "event", "webhook"})
+#: Run sources that may lend a person's own login where work begins, ...
+_BEGINS: Final = frozenset({"manual", "chat", "flow", "batch"}) | _TRIGGER_SOURCES
+#: ... and where a run goes on with the work of another one, which it names.
+#: A source in neither set never lends one: a handoff, which somebody else
+#: shapes and accepts, a rehearsal, and any source nobody has decided about.
+_GOES_ON: Final = frozenset({"delegation", "decision"})
 
 
-async def live_member_for(
-    db: AsyncSession, run: m.AgentRun | None, acting: ActingPerson
+async def _consented(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID) -> bool:
+    """Whether no trigger is behind `run`, or one of `member_id`'s that they
+    confirmed for the agent as it is."""
+    if not is_triggered(run):
+        return run.source not in _TRIGGER_SOURCES
+    return await _trigger_owner_ok(db, run, member_id) and await schedule_confirmed(db, run)
+
+
+async def asker_with_own_login(
+    db: AsyncSession, run: m.AgentRun | None, asker: Asker | None = None
 ) -> uuid.UUID | None:
-    """Step 2's person: the one present in a live web chat
-    (`live_chat_member`), or -- for a delegation started from such a turn
-    (`delegate_task`, the offer card's "Run agent"), however many hops down --
-    that person, when all of this holds:
+    """The person asking whose own login `run` uses first, or None: nobody
+    identified asks, their account was withheld, or the run's source, or that
+    of the run the work began with, is not one that lends it (`_BEGINS`,
+    `_GOES_ON`).
 
-    - the run's carried keys say so: the web door, a chat session, a causal
-      link (`parent_run_id`), no follow-up or trigger, a person not withheld;
-    - the server-side causal chain (`causal.causal_web_origin`) reaches that
-      person's own live web turn, at most a day old -- carried keys alone are
-      never trusted;
-    - the person may run the delegated agent (`member_may_run_agent`, with
-      the role claim of that web turn): their own login is lent only to an
-      agent they could have started themselves.
-
-    Anything else: None, and the department's or organisation's login
-    applies. Copilot direct access stays a live web turn of the Copilot
-    itself (`direct_access.direct_access_run`)."""
-    if run is None:
+    A run that goes on with another one's work (a delegation, however many
+    hops down, a wake-up, a decision carried out) lends it only while the run
+    the work began with is at most a day old, and not at all when that run
+    cannot be told. A delegation or a decision, and work a flow or a batch
+    started, lends it only to an agent they could have started themselves
+    (`member_may_run_agent`). The server-side chain is read, carried keys
+    alone are never trusted. Where a trigger started the run or the work it
+    goes on with (a follow-up too), it takes the consent every personal
+    account needs there: their own trigger, confirmed for the agent as it is.
+    `asker`: when the caller knows it."""
+    if run is None or run.source not in _BEGINS | _GOES_ON:
         return None
-    if run.source == "chat":
-        return live_chat_member(run, acting)
-    if run.source != "delegation" or acting.member_id is None:
+    # Deferred: all of them reach modules that import this one.
+    from oc8.connections.causal import LIVE_ORIGIN_MAX_AGE, causal_root, has_causal_link
+    from oc8.copilot.agent_match import member_may_run_agent
+    from oc8.data_rights.asker import ASKER_KEY, resolve_asker
+    from oc8.runtime.person import claimed_role, person_context
+
+    ctx = person_context(run)
+    if ctx.get(ACTING_PERSON_WITHHELD):
+        return None
+    asker = asker if asker is not None else await resolve_asker(db, run)
+    if asker.kind != "person" or asker.member_id is None:
+        return None
+    if not await _consented(db, run, asker.member_id):
+        return None
+    started_with: uuid.UUID | None = None
+    claim: str | None = None
+    if has_causal_link(run, through_decisions=True):
+        root = await causal_root(db, run, through_decisions=True)
+        if root is None or root.created_at is None or root.source not in _BEGINS:
+            return None
+        if root.created_at < dt.datetime.now(dt.UTC) - LIVE_ORIGIN_MAX_AGE:
+            return None
+        if not await _consented(db, root, asker.member_id):
+            return None
+        claim = claimed_role(root, asker.member_id)
+        if run.source not in _GOES_ON:
+            started_with = root.agent_id  # it goes on with its own work
+    elif run.source in _GOES_ON:
+        return None  # it does not say whose work it goes on with
+    elif ASKER_KEY not in ctx:
+        return asker.member_id  # they started this very run
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
+        return None
+    if (
+        agent.id == started_with
+        or agent.is_tenant_assistant
+        or await member_may_run_agent(
+            db,
+            member_id=asker.member_id,
+            agent=agent,
+            token_role=claim,
+        )
+    ):
+        return asker.member_id
+    return None
+
+
+async def live_member_for(db: AsyncSession, run: m.AgentRun | None) -> uuid.UUID | None:
+    """The person a run's answer goes back to: the asker of a chat turn, on
+    the web or a messenger, or of a delegation from one, under the conditions
+    of `asker_with_own_login`. Never for a follow-up, a wake-up, or work
+    outside a conversation, whose answers other people may read."""
+    if run is None or run.source not in ("chat", "delegation"):
         return None
     ctx = run.context if isinstance(run.context, dict) else {}
-    if ctx.get(ACTING_PERSON_WITHHELD) or ctx.get("followup") or ctx.get("trigger_id"):
+    if ctx.get("followup") or not ctx.get("chat_session_id"):
         return None
-    if ctx.get("door") != "web" or not ctx.get("chat_session_id") or not ctx.get("parent_run_id"):
+    if run.source == "chat" and ctx.get("parent_task_id"):
         return None
-    # Deferred: both reach modules that import this one.
-    from oc8.connections.causal import causal_web_origin
-    from oc8.copilot.agent_match import member_may_run_agent
-
-    person = await db.get(m.OrgMember, acting.member_id)
-    if person is None or person.deleted_at is not None or person.tenant_id != run.tenant_id:
-        return None
-    root = await causal_web_origin(db, run, person)
-    if root is None or live_chat_member(root, await resolve_acting_person(db, root)) != person.id:
-        return None
-    agent = await db.get(m.Agent, run.agent_id)
-    claim = (root.context or {}).get("operator_role")
-    if agent is None or not await member_may_run_agent(
-        db,
-        member_id=person.id,
-        agent=agent,
-        token_role=claim if isinstance(claim, str) and claim else None,
-    ):
-        return None
-    return person.id
+    return await asker_with_own_login(db, run)
 
 
 async def own_login(
@@ -250,6 +288,36 @@ async def _user_mode(
     return LoginChoice(access.credential, "own", None, oauth_connection=access.oauth_connection)
 
 
+async def _released_to(
+    db: AsyncSession, agent: m.Agent, conn: m.McpConnection, member_id: uuid.UUID
+) -> bool:
+    """Whether the agent is released to answer a team of the member about
+    everything in this system, so it answers them with the login it was given."""
+    # Deferred: the releases read the department and edition packages.
+    from oc8.data_rights.releases import (
+        ALL_AREAS,
+        areas_through_agent,
+        live_member,
+        shares_name,
+        team_departments,
+    )
+
+    member = await live_member(db, member_id)
+    departments = await team_departments(db, member) if member is not None else frozenset()
+    return (
+        bool(departments)
+        and ALL_AREAS
+        in await areas_through_agent(
+            db,
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            department_ids=departments,
+            tool_key=conn.name,
+        )
+        and not await shares_name(db, conn)
+    )
+
+
 async def resolve_login(
     db: AsyncSession,
     *,
@@ -264,24 +332,30 @@ async def resolve_login(
 ) -> LoginChoice:
     """The login a call through `conn` uses (module docstring for the order).
 
+    `live_member_id`: the person whose own login comes first.
     `department_ids`: an agent's own department; for the Copilot, the
     person's departments whose frame grants `right` (empty: none lends a
     login, only the person's own may be used). `run`: the agent run, for the
     agent's explicit choice and its consent rules; None for a Copilot direct
-    access call, which has no choice of its own (step 1 is skipped); `agent`
+    access call, which has no choice of its own (step 2 is skipped); `agent`
     may then be None."""
+    own = await own_login(db, integration, live_member_id) if live_member_id is not None else None
     if run is not None:
         assert agent is not None
+        if (
+            own is not None
+            and live_member_id is not None
+            and not await _released_to(db, agent, conn, live_member_id)
+        ):
+            return own
         acting = acting if acting is not None else await resolve_acting_person(db, run)
         chosen = await _agent_choice(
             db, run=run, agent=agent, integration=integration, conn=conn, acting=acting
         )
         if chosen is not None:
             return chosen
-    if live_member_id is not None:
-        own = await own_login(db, integration, live_member_id)
-        if own is not None:
-            return own
+    if own is not None:
+        return own
     if integration.kind == "oauth":
         if _app_only(conn, department_ids):
             return LoginChoice(None, "legacy", conn)

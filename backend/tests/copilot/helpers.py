@@ -54,3 +54,32 @@ async def copilot_seat(
     session.task_id = task.id
     await db.flush()
     return Seat(member.id, subject, session.id, task.id)
+
+
+async def chat_with_another_agent(
+    db: AsyncSession, tenant: uuid.UUID, owner: Seat, *readers: Seat
+) -> m.Agent:
+    """Moves `owner`'s chat to an ordinary agent that they and `readers` hold a
+    seat for: a chat with Oscar is never shared (`oc8.copilot.privacy`)."""
+    dept = m.Department(tenant_id=tenant, name="Sales", frame={})
+    db.add(dept)
+    await db.flush()
+    agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Nora")
+    db.add(agent)
+    await db.flush()
+    for seat in (owner, *readers):
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=seat.member_id,
+                department_id=dept.id,
+                seat_role="dept_viewer",
+            )
+        )
+    session = await db.get(m.ChatSession, owner.session_id)
+    task = await db.get(m.Task, owner.task_id)
+    assert session is not None and task is not None
+    session.agent_id = task.assigned_agent_id = agent.id
+    task.department_id = dept.id
+    await db.flush()
+    return agent

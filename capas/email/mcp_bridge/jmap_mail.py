@@ -70,6 +70,7 @@ from .mailbox import (
     NO_DRAFTS_FOLDER,
     NO_SENT_COPY,
     NO_SENT_FOLDER_NOTE,
+    TRASH_REFUSED,
     Account,
     Guard,
     MailError,
@@ -90,6 +91,7 @@ from .mailbox import (
     _size,
     drafts_folder_of,
     html_to_text,
+    is_trash_name,
     sent_folder_of,
     truncate,
 )
@@ -197,16 +199,16 @@ def _mailbox_call(account_id: str) -> tuple[str, dict[str, Any]]:
 
 
 def _folders(mailboxes: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """`{id, name, role}` per mailbox, `name` being the full path joined
-    with `/`, sorted by it."""
+    """`{id, name, role, path}` per mailbox, sorted by `name`, the full path
+    joined with `/`. `path`: id and name of the mailbox and those it is in."""
     by_id = {str(m.get("id")): m for m in mailboxes if isinstance(m.get("id"), str)}
     out: list[dict[str, Any]] = []
     for mailbox_id, mailbox in by_id.items():
-        names: list[str] = []
+        path: list[tuple[str, str]] = []
         current: Mapping[str, Any] | None = mailbox
         seen: set[str] = set()
-        while current is not None and len(names) < _MAX_FOLDER_DEPTH:
-            names.append(_one_line(str(current.get("name") or ""), 200))
+        while current is not None and len(path) < _MAX_FOLDER_DEPTH:
+            path.append((str(current.get("id")), _one_line(str(current.get("name") or ""), 200)))
             seen.add(str(current.get("id")))
             parent = current.get("parentId")
             current = by_id.get(parent) if isinstance(parent, str) else None
@@ -216,8 +218,9 @@ def _folders(mailboxes: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         out.append(
             {
                 "id": mailbox_id,
-                "name": "/".join(reversed(names)),
+                "name": "/".join(name for _, name in reversed(path)),
                 "role": role.lower() if isinstance(role, str) else "",
+                "path": path,
             }
         )
     return sorted(out, key=lambda folder: folder["name"])
@@ -246,6 +249,17 @@ def _resolve(folders: Sequence[Mapping[str, Any]], folder: str) -> str:
         if found["name"] == folder:
             return str(found["id"])
     raise MailError(f"The folder {folder!r} does not exist.")
+
+
+def _in_trash(folders: Sequence[Mapping[str, Any]], mailbox_id: str) -> bool:
+    """Whether the mailbox is the trash or lies in it: the one with the trash
+    role, else any called like one. By id, the very one the move then names, so
+    no spelling of a folder gets round it."""
+    path = next(found["path"] for found in folders if found["id"] == mailbox_id)
+    marked = {found["id"] for found in folders if found["role"] == "trash"}
+    if marked:
+        return any(within in marked for within, _ in path)
+    return any(is_trash_name(name) for _, name in path)
 
 
 def _listed(folders: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1105,7 +1119,10 @@ def move(
     # which is what "move" means on IMAP, where a mail is in one folder.
     mail_id = _mail_id(mail_id)
     client, session, account_id = _open(account, guard)
-    target = _resolve(_fetch_folders(client, session, account_id), folder)
+    folders = _fetch_folders(client, session, account_id)
+    target = _resolve(folders, folder)
+    if _in_trash(folders, target):
+        raise MailError(TRASH_REFUSED)
     _change(
         client,
         session,

@@ -24,6 +24,14 @@ STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
 #: stage runs carry on.
 TRIGGER_DEPTH_KEY = "__trigger_depth"
 TRIGGER_ID_KEY = "__trigger_id"
+#: Reserved flow-run context key of a run a trigger started: the stamp of who
+#: is behind the event that fired it (`data_rights.asker.asker_stamp`), written
+#: by `flow_triggers.start_flow_from_trigger` alone.
+FLOW_ASKER_KEY = "__asker"
+#: Reserved flow-run context key: somebody else's own words went into one of its
+#: stages, so no later one uses a personal account (`data_rights.asker.
+#: narrow_flow`).
+FLOW_WITHHELD_KEY = "__acting_person_withheld"
 #: Agent-run context key marking a run spawned within a flow's tree: a
 #: stage's run, a for-each item's run, and every run they lead to (a
 #: delegated sub-run, a lead's wake-up, an approval's follow-up). Its value

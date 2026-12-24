@@ -16,6 +16,7 @@ import {
   useQueries,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { syncInFlight } from "@/lib/sync-status";
@@ -147,6 +148,9 @@ export interface Approval {
   // than shown a bare "Approved". Null when the decision had no run to resume
   // (a flow's approval stage, a memory write, ...).
   resumed?: boolean | null;
+  // A comment of the reader's takes the account of the person the work is for
+  // away from it: with either decision, or only when they reject.
+  commentEndsAccount?: "any" | "reject" | null;
 
   // ---- department-scoped workspace (§5, additive) ----
   // `null` means TENANT-WIDE, which today is only the budget incident and is
@@ -192,6 +196,9 @@ export interface Approval {
   directAccess?: DirectAccessInfo | null;
   // The person's own pending write-tier card: it may offer "Always allow for me".
   alwaysAllowOffered?: boolean;
+  // What the card says is not for this reader: title, detail, options and the
+  // rest are empty. Who asks, where and since when stay.
+  contentHidden?: boolean;
   // "Immer erlauben" adds a visible rule to the agent (the caller may edit
   // it, and a plain hold raised the card); false: a personal approval only.
   alwaysAllowAsRule?: boolean;
@@ -240,6 +247,12 @@ export interface Clarification {
   questions?: QuestionDTO[];
   /** Where the asking run comes from, e.g. "Batch 'Leads Q1', row 37". */
   contextLabel?: string | null;
+  /** An answer in the reader's own words takes the account of the person the
+   *  run is for away from it; an offered option does not. */
+  wordsEndAccount?: boolean;
+  /** `question`, `questions` and `contextLabel` left out: the reader may
+   *  neither see them nor answer. */
+  contentHidden?: boolean;
 }
 
 /** One card on the My Work task board -- across every department the caller
@@ -257,6 +270,8 @@ export interface TaskBoardRow {
   parentTaskId: string | null;
   delegationDepth: number;
   createdAt: string;
+  /** The title is not for this reader, and is left out. */
+  contentHidden?: boolean;
 }
 
 export interface ClarificationAnswer {
@@ -488,6 +503,9 @@ export interface LiveReasoning {
   text: string;
 }
 
+/** `/runs/{id}/cancel` or `/runs/{id}/stop`: who may use which differs. */
+export type RunStopDoor = "cancel" | "stop";
+
 export interface RunDTO {
   id: string;
   agentId: string;
@@ -511,6 +529,18 @@ export interface RunDTO {
   // A tool call the department frame (or the agent's own guardrails)
   // withholds: the run detail and the chat say which and where it is allowed.
   toolDenied?: ToolDeniedInfo | null;
+  // Data rights blocked a tool call, and there is no login to connect for it.
+  accessRefused?: boolean;
+  // The reader may not see what the run read: its content is left out, its
+  // state, times and token counts are not.
+  contentHidden?: boolean;
+  // What this reader may do with it, as the server decides: answer what it
+  // asks, and the route that stops it for them (null: none). Filled where one
+  // run is read and for what Oscar delegated.
+  mayAnswer?: boolean;
+  stopVia?: RunStopDoor | null;
+  // The run asks as this reader: a login they connect is the one it misses.
+  loginIsYours?: boolean;
   steps: number;
   toolCalls: Array<Record<string, unknown>>;
   taskId?: string | null;
@@ -2340,12 +2370,19 @@ export function useDeleteDepartmentMemory(departmentId: string) {
   });
 }
 
+/** Releases go with a system's name and target, and its connections say which
+ *  systems there are (`data-rights-api.ts`). */
+function connectionsChanged(qc: QueryClient) {
+  void qc.invalidateQueries({ queryKey: ["data-rights"] });
+  return qc.invalidateQueries({ queryKey: keys.mcp });
+}
+
 export function useCreateMcpConnection() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       api.post<McpConnection>("/mcp/connections", body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
+    onSuccess: () => connectionsChanged(qc),
   });
 }
 
@@ -2404,7 +2441,7 @@ export function useDeleteMcpConnectionById() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.delete<void>(`/mcp/connections/${id}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
+    onSuccess: () => connectionsChanged(qc),
   });
 }
 
@@ -2539,6 +2576,8 @@ export interface RunSummaryDTO {
   taskExcerpt: string | null;
   outputExcerpt: string | null;
   failureReason: string | null;
+  /** The excerpts are left out: see RunDTO.contentHidden. */
+  contentHidden?: boolean;
 }
 
 // Under the "runs" prefix on purpose: the "run.status" patcher invalidates
@@ -2659,13 +2698,14 @@ export function useAnswerRun(runId: string) {
 // next poll) carries the eventual "interrupted" transition through.
 // `force` ("Stopp erzwingen", the same permission) aborts the call in flight
 // instead of waiting for the step boundary; `stopping` in the answer says the
-// run is still on its way to ending.
-export function useCancelRun(runId: string) {
+// run is still on its way to ending. `via` is the run's `stopVia`: a person's
+// own run is stopped through `/stop`, which asks for no `run:control`.
+export function useCancelRun(runId: string, via?: RunStopDoor | null) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (vars?: { force?: boolean }) =>
       api.post<RunDTO & { stopping?: boolean }>(
-        `/runs/${runId}/cancel`,
+        `/runs/${runId}/${via ?? "cancel"}`,
         vars?.force ? { force: true } : {},
       ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["run", runId] }),
@@ -2774,6 +2814,8 @@ export interface HandoffDTO {
   createdByName?: string;
   createdAt: string;
   targetTaskId?: string | null;
+  /** The reader may not see what it was made from: `payload` is empty. */
+  contentHidden?: boolean;
 }
 
 export interface HandoffTypeDTO {
@@ -3470,6 +3512,9 @@ export interface TriggerDTO {
   createdByMemberId: string | null;
   createdByName: string | null;
   actsForCreator: boolean;
+  //: kind='webhook' only: it delivers what people outside wrote, so its runs
+  //: answer to an outsider instead of running as automatic work.
+  carriesMessages?: boolean;
   //: Set for its creator only: the agent changed since they last saved the
   //: trigger, so its runs no longer use their own accounts until they save
   //: it again.
@@ -3710,6 +3755,7 @@ export function useUpdateAgentTrigger() {
       timezone,
       taskText,
       actsForCreator,
+      carriesMessages,
       enabled,
       eventConfig,
       eventTargetCredentialId,
@@ -3732,6 +3778,8 @@ export function useUpdateAgentTrigger() {
       taskText?: string;
       //: Only the trigger's creator may switch this on (webhook/event).
       actsForCreator?: boolean;
+      //: A webhook only (`TriggerDTO.carriesMessages`).
+      carriesMessages?: boolean;
       enabled?: boolean;
       //: A polled event's settings, and the agent's current fixed login to
       //: listen on; a change to either starts from what is there now.
@@ -3744,6 +3792,7 @@ export function useUpdateAgentTrigger() {
         timezone,
         taskText,
         actsForCreator,
+        carriesMessages,
         enabled,
         eventConfig,
         eventTargetCredentialId,
@@ -4008,7 +4057,7 @@ export function useConfigurePlugin(pluginId: string) {
         credentialId?: string | null;
         appLogin?: AppLogin | null;
       }>(`/capas/${pluginId}/setup`, { values }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
+    onSuccess: () => connectionsChanged(qc),
   });
 }
 

@@ -116,6 +116,23 @@ def url_origin(url: httpx.URL) -> tuple[str, str, int | None]:
     return (url.scheme, url.host, url.port)
 
 
+def join_tool_url(base_url: str, path: str) -> str:
+    """The address an HTTP API tool calls. The path is appended as it is, so
+    one without a leading slash can continue the host (`tool_origin`)."""
+    return base_url.rstrip("/") + path
+
+
+def tool_origin(base_url: str, url_template: str = "") -> tuple[str, str, int | None] | None:
+    """The origin a tool's calls go to, None when that is no web address. A
+    placeholder is left in: inside the host it makes another origin than the
+    base URL's, and elsewhere no value can change the origin."""
+    try:
+        url = httpx.URL(join_tool_url(base_url, url_template))
+    except (httpx.InvalidURL, ValueError):
+        return None
+    return url_origin(url) if url.scheme in ("http", "https") and url.host else None
+
+
 #: Why an address with a username or password in it is refused.
 LOGIN_IN_BASE_URL = (
     "The base URL contains a login. Logins belong in the login fields, not in the address."

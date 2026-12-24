@@ -112,3 +112,51 @@ def test_quoting_leaves_nothing_that_could_split_a_path() -> None:
     assert gmail._path_id("18c2f0A_b-9", "messageId") == "18c2f0A_b-9"
     with pytest.raises(RuntimeError, match="Gmail id"):
         gmail._path_id("a/b", "messageId")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["TRASH"],
+        ["Label_1", "trash"],
+        [" Trash "],
+        "TRASH",
+        ["Papierkorb"],
+        ["[Gmail]/Bin"],
+        ["Trash/2026"],
+    ],
+)
+async def test_labelling_a_mail_as_trash_is_refused(
+    labels: Any, requests: list[httpx.Request]
+) -> None:
+    from mcp_bridge.tools import gmail
+
+    with pytest.raises(ValueError, match=r"^The labels were not changed: [^.]*deleting[^.]*\.$"):
+        await gmail.gmail_modify_labels({"messageId": "m1", "addLabelIds": labels})
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["addLabelIds", "removeLabelIds"])
+@pytest.mark.parametrize("labels", [[["TRASH"]], {"TRASH": 1}, [None], 7])
+async def test_labels_are_a_list_of_texts(
+    key: str, labels: Any, requests: list[httpx.Request]
+) -> None:
+    from mcp_bridge.tools import gmail
+
+    with pytest.raises(ValueError, match="list of label ids"):
+        await gmail.gmail_modify_labels({"messageId": "m1", key: labels})
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_spam_and_taking_a_mail_out_of_the_trash_stay_possible(
+    requests: list[httpx.Request],
+) -> None:
+    from mcp_bridge.tools import gmail
+
+    await gmail.gmail_modify_labels(
+        {"messageId": "m1", "addLabelIds": ["SPAM"], "removeLabelIds": ["TRASH"]}
+    )
+    assert len(requests) == 1

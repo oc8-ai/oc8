@@ -30,6 +30,7 @@ import mimetypes
 import posixpath
 import uuid
 from functools import partial
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -287,6 +288,7 @@ async def store_attachment_bytes(
     filename: str,
     raw: bytes,
     content_type: str,
+    data_rights: dict[str, Any] | None = None,
 ) -> m.FileAttachment:
     audio = content_type in AUDIO_CONTENT_TYPES
     if audio and owner_type != "chat_message":
@@ -354,6 +356,7 @@ async def store_attachment_bytes(
         extracted_text=extracted_text,
         is_image=is_image,
         index_status=index_status,
+        data_rights=data_rights,
     )
     if index_status == "queued" and full_text is not None:
         await s3.put_object(full_text_key(row), full_text.encode(), "text/plain; charset=utf-8")

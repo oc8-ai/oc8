@@ -103,6 +103,19 @@ ALLOWED: dict[str, str] = {
         "reads the approval's own agent for the rule-suggestion hint; only a recipient "
         "who may edit that agent is given it"
     ),
+    "data_rights/reach.py": (
+        "which of the agents `visible_agents` found are in a personal department, to "
+        "leave them out; behind tenant-wide department:manage"
+    ),
+    "data_rights/review.py": (
+        "the agents and departments an administrator with tenant-wide department:manage "
+        "decides about, never those of a personal department (`_administered`); those "
+        "only for the notice to their owner (`waiting_personal_agents`)"
+    ),
+    "connections/usable.py": (
+        "the department of an agent its caller already reached, whose frame says which "
+        "connections the agent's runs get"
+    ),
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (
         "the judge loads the suite's own agent to grade a finished rehearsal; there "
@@ -186,6 +199,13 @@ ALLOWED: dict[str, str] = {
     ),
     "api/v1/knowledge.py": "resolves the grantee (agent or department) of a KB share",
     "agent/control_tools.py": "the agent runtime reading its own department; no human here",
+    "copilot/privacy.py": (
+        "asks only whether an agent is the tenant Assistant, to keep its members' chats "
+        "apart; no agent is shown to anybody"
+    ),
+    "realtime/audience.py": (
+        "resolves whose sockets an agent's live events may reach; the row itself goes to nobody"
+    ),
     "copilot/agent_match.py": (
         "lists the tenant's agents to match a Copilot request, then keeps only those "
         "the person may START (run_reach + agent_runnable_in, the run route's own "
@@ -344,6 +364,19 @@ ALLOWED: dict[str, str] = {
     "approvals/allow_rules.py": (
         "names the agent of the caller's OWN always-allow rules (member_rules, filtered "
         "on the caller's member id) for their profile list; name only, never content"
+    ),
+    "data_rights/releases.py": (
+        "locks the agent whose release is set, which the route authorised "
+        "(department:manage tenant-wide, require_administered); which of the given ids "
+        "are in review; whether the departments named in a release are teams"
+    ),
+    "data_rights/results.py": (
+        "ids of the agents in review, as a subquery of the condition that narrows runs "
+        "each caller already limits by its own reach; no agent is returned"
+    ),
+    "data_rights/touched.py": (
+        "whether the agent of a run's ancestor is the assistant, when a run takes over "
+        "what it was told; the runtime asks, no person reads the agent"
     ),
 }
 

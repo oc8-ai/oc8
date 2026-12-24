@@ -17,6 +17,7 @@ core contributors.
 |-------|-----|
 | Day-to-day rhythm | [Daily workflow](daily-workflow.md) |
 | Approvals & rules | [Governance and approvals](governance-and-approvals.md) |
+| Who gets which data through agents | [Data rights](data-rights.md) |
 | Test an agent before publishing | [Agent tests](agent-tests.md) |
 | Run an agent over a spreadsheet | [Agent batches](ui/agent-batches.md) |
 | Screen events, cheaper Auto routing | [Decision models](decision-models.md) |

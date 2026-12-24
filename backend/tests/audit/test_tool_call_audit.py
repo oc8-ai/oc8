@@ -17,6 +17,7 @@ from tests.agent.test_engine_parallel_reads import (
     _turn,
 )
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED, released_chat, turn_in
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
@@ -89,13 +90,11 @@ async def _run(
         run_id: uuid.UUID | None = None
         session_id: uuid.UUID | None = None
         if with_run:
-            context: dict[str, Any] = {"task": "go"}
+            context: dict[str, Any] = {**NOBODY_ASKED, "task": "go"}
             if chat:
-                session = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=uuid.uuid4())
-                db.add(session)
-                await db.flush()
+                session = await released_chat(db, agent, "things")
                 session_id = session.id
-                context["chat_session_id"] = str(session.id)
+                context |= turn_in(session)
             run = m.AgentRun(
                 tenant_id=tenant,
                 agent_id=agent.id,
@@ -248,16 +247,15 @@ async def test_the_audit_chain_still_verifies(
         assert await verify_chain(db, tenant)
 
 
-async def test_a_call_outside_any_run_still_audits_its_result(
+async def test_a_call_outside_any_run_is_refused_and_audited(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tenant, _run_id, _s, status = await _run(app_session, monkeypatch, _one_read(), with_run=False)
     assert status == "done"
     (call,) = await _tool_events(app_session, tenant, "tool.call:read_a")
     assert "run_id" not in call.resource
-    (result,) = await _tool_events(app_session, tenant, "tool.result:read_a")
-    assert result.resource["outcome"] == "ok"
-    assert "run_id" not in result.resource
+    assert call.decision == "deny"
+    assert await _tool_events(app_session, tenant, "tool.result:read_a") == []
 
 
 async def test_isolated_and_gateway_calls_are_audited_the_same_way(
@@ -270,15 +268,19 @@ async def test_isolated_and_gateway_calls_are_audited_the_same_way(
 
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
     _FakeMcp.calls = []
-    session_id = uuid.uuid4()
 
     # Isolated control plane: POST /internal/agent/{run}/tool.
     isolated = uuid.uuid4()
     async with app_session(isolated) as db:
         agent_id, run_id = await _mcp_backed_run(db, isolated)
         run = await db.get(m.AgentRun, run_id)
-        assert run is not None
-        run.context = {**run.context, "chat_session_id": str(session_id)}
+        agent = await db.get(m.Agent, agent_id)
+        assert run is not None and agent is not None
+        conn = await db.get(m.McpConnection, uuid.UUID(run.context["mcp_connection_id"]))
+        assert conn is not None
+        chat = await released_chat(db, agent, conn.name)
+        session_id = chat.id
+        run.context = {**run.context, **turn_in(chat)}
         await db.flush()
     code, body = await _post_tool(isolated, agent_id, run_id, "search_records", {"model": "x"})
     assert code == 200, body

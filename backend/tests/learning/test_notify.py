@@ -17,6 +17,7 @@ from oc8.authz.scope import subject_uuid_for
 from oc8.learning import notify as learn_notify
 from oc8.notifications import delivery, service
 from tests.conftest import AppSessionFactory
+from tests.learning.rule_fixtures import decided_card
 
 pytestmark = pytest.mark.asyncio
 
@@ -302,7 +303,7 @@ async def test_a_read_row_within_the_window_does_not_silence_a_new_one(
     assert len(delivered) == 2
 
 
-def _suggestion(agent: m.Agent) -> m.RuleSuggestion:
+def _suggestion(agent: m.Agent, card: str) -> m.RuleSuggestion:
     return m.RuleSuggestion(
         id=uuid.uuid4(),
         tenant_id=agent.tenant_id,
@@ -314,7 +315,7 @@ def _suggestion(agent: m.Agent) -> m.RuleSuggestion:
         pattern="up_to",
         bound=1900,
         proposal={},
-        evidence={"highest_approved": "1940"},
+        evidence={"highest_approved": "1940", "approvals": [card]},
         marker="m",
     )
 
@@ -327,8 +328,9 @@ async def test_a_rule_suggestion_tells_the_editors_without_its_values(
         agent = await _agent(db, tenant)
         editor = await _member(db, tenant, seat_in=agent.department_id, manage=True)
         await _member(db, tenant, seat_in=agent.department_id)  # a viewer
-        await learn_notify.announce_rule_suggestion(db, agent=agent, suggestion=_suggestion(agent))
-        await learn_notify.announce_rule_suggestion(db, agent=agent, suggestion=_suggestion(agent))
+        made = _suggestion(agent, await decided_card(db, agent))
+        await learn_notify.announce_rule_suggestion(db, agent=agent, suggestion=made)
+        await learn_notify.announce_rule_suggestion(db, agent=agent, suggestion=made)
         agent_id = agent.id
     [row] = await _rows(app_session, tenant)
     assert (row.member_id, row.kind, row.subject_id) == (editor, "agent_rule_suggested", agent_id)
@@ -355,6 +357,6 @@ async def test_the_copilot_gets_no_rule_suggestion_notice(
         copilot = await _agent(db, tenant, copilot=True)
         await _member(db, tenant, seat_in=copilot.department_id, manage=True)
         await learn_notify.announce_rule_suggestion(
-            db, agent=copilot, suggestion=_suggestion(copilot)
+            db, agent=copilot, suggestion=_suggestion(copilot, await decided_card(db, copilot))
         )
     assert await _rows(app_session, tenant) == []

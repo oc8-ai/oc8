@@ -208,13 +208,13 @@ function ResponsibilityRow({ r }: { r: ResponsibilityDTO }) {
 
 function DelegatedRun({ run }: { run: RunDTO }) {
   const t = useT();
-  const cancel = useCancelRun(run.id);
+  const cancel = useCancelRun(run.id, run.stopVia);
   const qc = useQueryClient();
-  const active = ACTIVE_RUN_STATES.has(run.state);
+  const stoppable = ACTIVE_RUN_STATES.has(run.state) && !!run.stopVia;
   return (
     <div className="space-y-1 rounded-xl border border-border bg-card py-1">
       <RunStepTimeline run={run} variant="cards" />
-      {active && (
+      {stoppable && (
         <Button
           size="sm"
           variant="outline"

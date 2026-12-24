@@ -188,6 +188,21 @@ describe("FlowStarts", () => {
     );
   });
 
+  it("tells webhooks without a name apart, whatever order they come in", async () => {
+    const hook = (id: string, name: string | null) =>
+      trigger({ id, name, kind: "webhook", cronExpression: null });
+    triggers = [hook("t-2", null), hook("t-3", "Shop"), hook("t-1", null)];
+    vi.mocked(api.patch).mockResolvedValue(trigger());
+    renderStarts();
+    const list = await screen.findByRole("list", { name: "Triggers" });
+    for (const name of ["Webhook 1: on", "Webhook 2: on", "Shop: on"])
+      expect(within(list).getByRole("switch", { name })).toBeInTheDocument();
+    fireEvent.click(within(list).getByRole("switch", { name: "Webhook 1: on" }));
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith("/flow-triggers/t-1", { enabled: false }),
+    );
+  });
+
   it("reads only where the flow says its reader may not manage it", async () => {
     // Tenant-wide rights in governance change nothing: the flow decides.
     mayManageTriggers = false;
@@ -469,6 +484,33 @@ describe("FlowStarts", () => {
     expect(
       screen.getByText("When angebotsprozess is rejected, if $.amount > 5"),
     ).toBeInTheDocument();
+  });
+
+  it("says whether a webhook brings in messages, when it is added and later", async () => {
+    const MESSAGES = "Messages from people arrive through this webhook";
+    triggers = [
+      trigger({ kind: "webhook", cronExpression: null, carriesMessages: false }),
+      trigger({ id: "t-2" }),
+    ];
+    vi.mocked(api.patch).mockResolvedValue(trigger());
+    vi.mocked(api.post).mockResolvedValue(trigger({ kind: "webhook" }));
+    renderStarts();
+    // The webhook's card only, not the schedule's.
+    fireEvent.click(await screen.findByRole("switch", { name: MESSAGES }));
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith("/flow-triggers/t-1", { carriesMessages: true }),
+    );
+    await openAdd("Webhook");
+    const group = within(screen.getByRole("group", { name: "Add trigger" }));
+    expect(group.getByText(/not recognised as a person from outside/)).toBeInTheDocument();
+    fireEvent.click(group.getByRole("switch", { name: MESSAGES }));
+    fireEvent.click(group.getByRole("button", { name: "Add trigger" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(
+        `/flows/${FLOW}/triggers`,
+        expect.objectContaining({ kind: "webhook", carriesMessages: true }),
+      ),
+    );
   });
 
   it("hints at New URL on a webhook card", async () => {

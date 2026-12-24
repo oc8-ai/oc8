@@ -431,11 +431,15 @@ async def _hire_guardrails(
 
 
 async def _hire_statuses(
-    db: DbSession, agent: m.Agent, hired: tuple[GuardrailSet, GuardrailSet]
+    db: DbSession,
+    agent: m.Agent,
+    hired: tuple[GuardrailSet, GuardrailSet],
+    *,
+    member_id: uuid.UUID,
 ) -> None:
     """Status rows for the hire's rules: the converted ones are exactly the
     old settings and checked as such (as 0164 marks them), the submitted
-    ones go through the check."""
+    ones go through the check, for `member_id`, who hires."""
     submitted, converted = hired
     ids = {rule.id for rule in submitted.rules}
     seed_statuses(
@@ -444,7 +448,13 @@ async def _hire_statuses(
         converted.model_copy(update={"rules": [r for r in converted.rules if r.id not in ids]}),
     )
     await db.flush()
-    await upsert_statuses(db, agent=agent, gs=submitted, catalog=await agent_catalog(db, agent))
+    await upsert_statuses(
+        db,
+        agent=agent,
+        gs=submitted,
+        catalog=await agent_catalog(db, agent),
+        member_id=member_id,
+    )
     # A submitted rule with conditions or a limit is checked in the background.
     schedule_refresh(agent.tenant_id, agent.id, db=db)
 
@@ -544,7 +554,7 @@ async def create_agent(
     db.add(agent)
     db.add(m.MemoryStore(tenant_id=principal.tenant_id, tier="agent", owner_id=agent.id))
     await db.flush()
-    await _hire_statuses(db, agent, hired)
+    await _hire_statuses(db, agent, hired, member_id=actor.member.id)
 
     # Only when the caller actually named a runtime. Calling the helper with None
     # here would clear a ref that was never set and audit it as `runtime.cleared`

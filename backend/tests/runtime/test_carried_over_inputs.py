@@ -70,6 +70,7 @@ async def _world(app_session: AppSessionFactory, *, messenger: bool) -> _World:
         await s.flush()
         world.session_id = session.id
         context: dict[str, Any] = {"task": "hi", "chat_session_id": str(session.id)}
+        context["for_member"] = str(member.id)
         if messenger:
             row = await issue_code(
                 s, tenant_id=tenant, user_id=uuid.uuid4(), channel="telegram", member_id=member.id

@@ -134,6 +134,7 @@ async def _run(db: Any, office: BuilderOffice, **ctx: Any) -> tuple[m.AgentRun, 
             "chat_session_id": str(seat.session_id),
             "door": "web",
             "originating_operator": seat.subject,
+            "for_member": str(seat.member_id),
             "operator_role": "org_admin",
             "task": "Leg mir einen Rechnungsprüfer an",
             **ctx,
@@ -389,7 +390,9 @@ async def test_only_the_sessions_own_member_builds(app_session: AppSessionFactor
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent", originating_operator="lead")
+        run, task = await _run(
+            db, office, chat_mode="agent", originating_operator="lead", for_member=str(uuid.uuid4())
+        )
         outcome = await _call(
             db, office, run, task, "propose_agent", operations=invoice_checker_ops(office)
         )
@@ -767,6 +770,7 @@ async def test_builder_options_lists_no_board_the_member_may_not_edit(
             **run.context,
             "chat_session_id": str(office.employee.session_id),
             "originating_operator": office.employee.subject,
+            "for_member": str(office.employee.member_id),
             "operator_role": "member",
         }
         run.task_id = office.employee.task_id
@@ -911,6 +915,7 @@ async def test_department_view_alone_does_not_reach_a_board(
             **run.context,
             "chat_session_id": str(reader.session_id),
             "originating_operator": reader.subject,
+            "for_member": str(reader.member_id),
             "operator_role": "member",
         }
         run.task_id = reader.task_id

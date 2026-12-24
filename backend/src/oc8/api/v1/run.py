@@ -6,7 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
@@ -16,22 +16,32 @@ from oc8 import models as m
 from oc8.agents.repo import (
     RunReach,
     in_start_reach,
+    own_conversations,
     resolve_cancel_reach,
     resolve_run_reach,
     resolve_start_reach,
-    restrict_to_run_reach,
+    restrict_runs_to_reach,
     run_reachable_agent,
 )
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental
+from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
+from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.connections.usable import agent_connections
+from oc8.copilot.privacy import is_others_oscar_run
+from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.decide import ACCESS_REFUSED
+from oc8.data_rights.results import hidden_runs, may_see_content, readable_runs
 from oc8.departments.repo import is_private_to
 from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
 from oc8.runtime.intake import enqueue_run, publish_run
+from oc8.runtime.person import whose_run
+from oc8.runtime.run_inputs import may_stop_run
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import step_timing_dto
 from oc8.schemas.dto import (
@@ -59,19 +69,10 @@ _RunController = Annotated[HumanActor, Depends(require_departmental(RUN_CONTROL)
 async def _reachable_run(
     db: DbSession, reach: RunReach, actor: HumanActor, run_id: uuid.UUID
 ) -> m.AgentRun:
-    """One run whose agent `reach` admits, or a 404 -- the same 404 for "no such
-    run" and "a run of an agent you may not see", so a run id cannot be used to
-    learn that the run, or its agent, exists."""
-    stmt = select(m.AgentRun).where(
-        m.AgentRun.id == run_id, m.AgentRun.tenant_id == actor.principal.tenant_id
-    )
-    run_row = (
-        await db.execute(
-            restrict_to_run_reach(stmt, m.AgentRun.agent_id, reach).execution_options(
-                populate_existing=True
-            )
-        )
-    ).scalar_one_or_none()
+    """One run `reach` admits, or a 404 -- the same 404 for "no such run", "a
+    run of an agent you may not see" and "a colleague's run with Oscar", so a
+    run id cannot be used to learn that the run, or its agent, exists."""
+    run_row = await _reaches(db, reach, actor, run_id)
     if run_row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     return run_row
@@ -84,6 +85,71 @@ async def _refuse_personal_run(db: DbSession, actor: HumanActor, run_row: m.Agen
     as the door's own answer, asked of the run it was handed."""
     if await _private_to_caller(db, actor, run_row):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+
+
+async def _refuse_anothers_run(
+    db: DbSession, actor: HumanActor, run_row: m.AgentRun, *, answer: bool = False
+) -> None:
+    """Words go into a run only from whoever steers it, or into the agent's own
+    autonomous run (Ruling R59): a person's run goes on through that person's
+    account, whoever wrote to it. An `answer` to its question from its person
+    also once somebody else wrote into it (R63). The same 404 as no run at all."""
+    if not await _takes_words_of(db, actor, run_row, answer=answer):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+
+
+async def _takes_words_of(
+    db: DbSession, actor: HumanActor, run_row: m.AgentRun, *, answer: bool
+) -> bool:
+    whose = await whose_run(db, run_row)
+    writer = whose.answered_by if answer else whose.steered_by
+    return whose.autonomous or (writer is not None and writer == actor.member.id)
+
+
+async def _reaches(
+    db: DbSession, reach: RunReach, actor: HumanActor, run_id: uuid.UUID
+) -> m.AgentRun | None:
+    stmt = select(m.AgentRun).where(
+        m.AgentRun.id == run_id, m.AgentRun.tenant_id == actor.principal.tenant_id
+    )
+    return (
+        await db.execute(
+            restrict_runs_to_reach(stmt, reach).execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+async def reader_doors(
+    request: Request, db: DbSession, actor: HumanActor, run_row: m.AgentRun
+) -> dict[str, Any]:
+    """What `actor` may do with this run now, as `RunDTO` fields: each asked with
+    the rules of the route it opens (`answer_run`, `cancel_run`, `stop_run`), so
+    the app never offers what that route refuses. Both routes that read one run
+    fill them, since they fill one cache entry. `may_answer` is said before the
+    run asks anything: the app hears of a question by an event."""
+    login = {"login_is_yours": (await resolve_asker(db, run_row)).member_id == actor.member.id}
+    if RunState(run_row.state) in TERMINAL:
+        return login
+    run_id = run_row.id
+    may_answer = (
+        await _reaches(db, await resolve_run_reach(request, db, actor, RUN_CONTROL), actor, run_id)
+        is not None
+        and not await _private_to_caller(db, actor, run_row)
+        and await _takes_words_of(db, actor, run_row, answer=True)
+    )
+    stop_via: Literal["cancel", "stop"] | None = None
+    if (
+        await _reaches(db, await resolve_cancel_reach(request, db, actor), actor, run_id)
+        is not None
+    ):
+        stop_via = "cancel"
+    else:
+        authority = await authority_for_principal(request, db, actor.principal)
+        if await may_stop_run(
+            db, run=run_row, member=actor.member, authority=authority, scope=actor.scope
+        ):
+            stop_via = "stop"
+    return {"may_answer": may_answer, "stop_via": stop_via, **login}
 
 
 async def _private_to_caller(db: DbSession, actor: HumanActor, run_row: m.AgentRun) -> bool:
@@ -136,8 +202,12 @@ def failure_reason(run: m.AgentRun) -> str | None:
     return None
 
 
-def run_to_dto(run: m.AgentRun, *, agent_version_no: int | None = None) -> RunDTO:
-    """`agent_version_no` is passed IN rather than resolved here.
+def run_to_dto(
+    run: m.AgentRun, *, agent_version_no: int | None = None, hidden: bool = False
+) -> RunDTO:
+    """`agent_version_no` is passed IN rather than resolved here, and so is
+    `hidden`: the reader may not see what the run made of the data it read
+    (`data_rights.results.hidden_runs`).
 
     This function is synchronous and has five callers, three of which are write
     routes (`run`, `answer_run`, `cancel_run`) that return immediately after
@@ -149,6 +219,8 @@ def run_to_dto(run: m.AgentRun, *, agent_version_no: int | None = None) -> RunDT
     same frontend query-cache entry (`["run", runId]`), so both must fill this
     identically or whichever refetches last would blank out the other's value.
     """
+    if hidden:
+        return _withheld_dto(run, agent_version_no=agent_version_no)
     ctx = run.context or {}
     return RunDTO(
         id=str(run.id),
@@ -170,9 +242,29 @@ def run_to_dto(run: m.AgentRun, *, agent_version_no: int | None = None) -> RunDT
         if isinstance(ctx.get("connection_required"), dict)
         else None,
         tool_denied=ctx.get("tool_denied") if isinstance(ctx.get("tool_denied"), dict) else None,
+        access_refused=ctx.get(ACCESS_REFUSED) is True,
         tool_notices=[n for n in ctx.get("tool_notices") or [] if isinstance(n, dict)]
         if isinstance(ctx.get("tool_notices"), list)
         else [],
+    )
+
+
+def _withheld_dto(run: m.AgentRun, *, agent_version_no: int | None) -> RunDTO:
+    """A run without its content: its state, its times and its cost."""
+    ctx = run.context or {}
+    timings = [step_timing_dto(e) for e in ctx.get("stepTimings", [])]
+    return RunDTO(
+        id=str(run.id),
+        agent_id=str(run.agent_id),
+        state=run.state,
+        phase=run.phase,
+        steps=int(ctx.get("steps", 0)),
+        task_id=str(run.task_id) if run.task_id else None,
+        agent_version_no=agent_version_no,
+        updated_at=run.updated_at.isoformat(),
+        # Numbers only: a step's reasoning quotes what it read.
+        step_timings=[{k: v for k, v in t.items() if isinstance(v, int | float)} for t in timings],
+        content_hidden=True,
     )
 
 
@@ -194,8 +286,8 @@ async def list_runs(
     """This tenant's most recently touched runs, newest first.
 
     Why it exists: nothing else lists runs. The activity feed cannot stand in
-    for it -- `activity_event` has no `run_id` column, and `AgentDTO` carries
-    no run id either -- so "show me what my agents are doing, with the steps"
+    for it -- its lines name no run, and `AgentDTO` carries no run id
+    either -- so "show me what my agents are doing, with the steps"
     had no query behind it at all.
 
     `state` is a comma-separated filter over `RunState` values; an unknown one
@@ -209,13 +301,12 @@ async def list_runs(
     ends up wrong. Narrowed in the statement, before the limit.
     """
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
-    stmt = restrict_to_run_reach(
+    stmt = restrict_runs_to_reach(
         select(m.AgentRun).where(
             m.AgentRun.tenant_id == actor.principal.tenant_id,
             # A rehearsal (test run) is seen only on the agent's Tests tab.
             m.AgentRun.source != "rehearsal",
         ),
-        m.AgentRun.agent_id,
         reach,
     )
     if state:
@@ -238,7 +329,8 @@ async def list_runs(
         .scalars()
         .all()
     )
-    return [run_to_dto(row) for row in rows]
+    hidden = await hidden_runs(db, rows, member_id=actor.member.id)
+    return [run_to_dto(row, hidden=row.id in hidden) for row in rows]
 
 
 #: How many history rows one page may hold. A summary is a small row, but the
@@ -259,8 +351,14 @@ def _excerpt(value: object) -> str | None:
 
 
 def run_to_summary(
-    run: m.AgentRun, *, started_at: dt.datetime | None, finished_at: dt.datetime | None
+    run: m.AgentRun,
+    *,
+    started_at: dt.datetime | None,
+    finished_at: dt.datetime | None,
+    hidden: bool,
 ) -> RunSummaryDTO:
+    """`hidden` as on `run_to_dto`; the task goes too, as it may quote what the
+    run before it read."""
     ctx = run.context or {}
     duration_ms = (
         int((finished_at - started_at).total_seconds() * 1000)
@@ -277,9 +375,12 @@ def run_to_summary(
         finished_at=finished_at.isoformat() if finished_at else None,
         duration_ms=duration_ms,
         steps=int(ctx.get("steps", 0)),
-        task_excerpt=_excerpt(ctx.get("task")),
-        output_excerpt=_excerpt(ctx.get("output")) if run.state != RunState.FAILED.value else None,
-        failure_reason=failure_reason(run),
+        task_excerpt=None if hidden else _excerpt(ctx.get("task")),
+        output_excerpt=(
+            None if hidden or run.state == RunState.FAILED.value else _excerpt(ctx.get("output"))
+        ),
+        failure_reason=None if hidden else failure_reason(run),
+        content_hidden=hidden,
     )
 
 
@@ -318,6 +419,8 @@ async def list_agent_runs(
         m.AgentRun.agent_id == agent_id,
         # A rehearsal (test run) is seen only on the agent's Tests tab.
         m.AgentRun.source != "rehearsal",
+        # Oscar's history is each member's own, count included.
+        own_conversations(reach),
     )
     if source is not None:
         base = base.where(m.AgentRun.source == source)
@@ -357,10 +460,12 @@ async def list_agent_runs(
             if last_terminal is not None:
                 finished[run_id] = last_terminal
 
+    hidden = await hidden_runs(db, rows, member_id=actor.member.id)
     return Page(
         items=[
             run_to_summary(
                 r,
+                hidden=r.id in hidden,
                 started_at=started.get(r.id),
                 # Only a run that is terminal NOW has an end.
                 finished_at=finished.get(r.id) if r.state in terminal else None,
@@ -400,7 +505,17 @@ async def run(
     # principal. A non-operator run falls through to agent/tenant attribution.
     if principal.kind == "operator":
         context["originating_operator"] = principal.subject
+        # Whose run it is, and whose account it acts through, is told by the
+        # member id alone (`runtime.person`, `connections.acting`).
+        context["on_behalf_of"] = str(actor.member.id)
     if body.mcp_connection_id is not None:
+        # Every gate of the run takes the connection its context names. One
+        # answer for all the others, so an id tells nobody that it exists.
+        own = await agent_connections(db, agent)
+        if body.mcp_connection_id not in {c.id for c in own if RETIRED_KEY not in (c.config or {})}:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "connection_not_available"}
+            )
         context["mcp_connection_id"] = str(body.mcp_connection_id)
 
     # enqueue_run commits `db` before publishing; run_to_dto(run_row) below only
@@ -434,6 +549,15 @@ async def list_workspace_files(
     if agent is None or agent.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
 
+    of_agent = m.AgentRun.agent_id == agent_id
+    readable = await readable_runs(db, of_agent, member_id=actor.member.id)
+    # A run still in its leg may not say yet what its file holds.
+    readable_file = await readable_runs(
+        db,
+        m.FileAttachment.owner_id.in_(select(m.AgentRun.id).where(of_agent)),
+        member_id=actor.member.id,
+        stored=m.FileAttachment.data_rights.expression,
+    )
     rows = (
         (
             await db.execute(
@@ -442,7 +566,10 @@ async def list_workspace_files(
                 .where(
                     m.FileAttachment.tenant_id == principal.tenant_id,
                     m.FileAttachment.owner_type == "agent_run",
-                    m.AgentRun.agent_id == agent_id,
+                    of_agent,
+                    own_conversations(reach),
+                    readable,
+                    readable_file,
                 )
                 .order_by(m.FileAttachment.created_at.desc(), m.FileAttachment.id.desc())
             )
@@ -470,7 +597,12 @@ async def list_workspace_files(
 async def get_run(run_id: uuid.UUID, request: Request, db: DbSession, actor: _RunViewer) -> RunDTO:
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
     run_row = await _reachable_run(db, reach, actor, run_id)
-    dto = run_to_dto(run_row, agent_version_no=await pinned_version_no(db, run_row))
+    dto = run_to_dto(
+        run_row,
+        agent_version_no=await pinned_version_no(db, run_row),
+        hidden=not await may_see_content(db, run_row, member_id=actor.member.id),
+    )
+    dto = dto.model_copy(update=await reader_doors(request, db, actor, run_row))
     if RunState(run_row.state) in TERMINAL:
         return dto
     # A stop on its way survives a reload and shows to every viewer.
@@ -492,6 +624,7 @@ async def answer_run(
     reach = await resolve_run_reach(request, db, actor, RUN_CONTROL)
     run_row = await _reachable_run(db, reach, actor, run_id)
     await _refuse_personal_run(db, actor, run_row)
+    await _refuse_anothers_run(db, actor, run_row, answer=True)
     # The same lock the inbox and chat doors take, on the CLARIFICATION rows
     # (never the run, which a running executor holds): two answers to the same
     # question serialise, and the second finds it already answered.
@@ -513,7 +646,9 @@ async def answer_run(
     # already-existing run (not a new one, so publish_run, not enqueue_run).
     pending = (run_row.context or {}).get("pending_questions")
     try:
-        structured = await resolve_clarification(db, run=run_row, answer=body.answer)
+        structured = await resolve_clarification(
+            db, run=run_row, answer=body.answer, answered_by=actor.member.id
+        )
     except AnswerRefused as exc:
         # The secret gate every answer door shares: nothing was written.
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
@@ -529,7 +664,7 @@ async def answer_run(
         structured=structured,
         text=body.answer,
         author_member_id=None,
-        acting_subject=principal.subject,
+        acting_member_id=actor.member.id,
         acting_role=principal.role,
     )
     # Built BEFORE the commit: the commit expires the row, and reading it
@@ -537,7 +672,8 @@ async def answer_run(
     # would run without the transaction-local tenant binding anyway.
     # `updated_at` is server-set on the flush, so reload it first.
     await db.refresh(run_row)
-    dto = run_to_dto(run_row)
+    hidden = not await may_see_content(db, run_row, member_id=actor.member.id)
+    dto = run_to_dto(run_row, hidden=hidden)
     run_id = run_row.id
     await db.commit()
     await publish_run(run_id=run_id, tenant_id=principal.tenant_id)
@@ -563,13 +699,15 @@ async def message_run(
     reach = await resolve_run_reach(request, db, actor, RUN_CONTROL)
     run_row = await _reachable_run(db, reach, actor, run_id)
     await _refuse_personal_run(db, actor, run_row)
+    await _refuse_anothers_run(db, actor, run_row)
     if run_row.state in TERMINAL:
         raise HTTPException(status.HTTP_409_CONFLICT, "run has already finished")
     db.add(
         m.RunMessage(
             tenant_id=principal.tenant_id,
             run_id=run_id,
-            author=principal.subject or "operator",
+            # The id: by the time the run reads it, the name may be another's.
+            author=str(actor.member.id),
             body=text,
         )
     )
@@ -610,16 +748,18 @@ async def cancel_run(
     a run of an agent the caller may not see.
     Idempotent: a second cancel adds no duplicate row.
 
-    A run of a personal agent the caller does not own (ruling U1): the stop
-    is still theirs -- an emergency stop, so its reach (`cancel_reach`) keeps
-    the private departments -- but nothing of the run comes back: the answer
+    A run of a personal agent the caller does not own (ruling U1), or a
+    colleague's run with Oscar: the stop is still theirs -- an emergency stop,
+    so its reach (`cancel_reach`) keeps both -- but nothing of the run comes back: the answer
     is `_stopped_dto`, ids and state only, and the `run.cancel` audit entry
     names who stopped it (`actor_id`) and the run, never what it did.
     """
     principal = actor.principal
     reach = await resolve_cancel_reach(request, db, actor)
     run_row = await _reachable_run(db, reach, actor, run_id)
-    private = await _private_to_caller(db, actor, run_row)
+    private = await _private_to_caller(db, actor, run_row) or await is_others_oscar_run(
+        db, run_row, actor.scope.member_id
+    )
 
     current = RunState(run_row.state)
     if current in TERMINAL:
@@ -638,7 +778,8 @@ async def cancel_run(
     # report that state, read back while the tenant binding of this
     # transaction still holds.
     await db.refresh(run_row)
-    dto = _stopped_dto(run_row) if private else run_to_dto(run_row)
+    hidden = not await may_see_content(db, run_row, member_id=actor.member.id)
+    dto = _stopped_dto(run_row) if private else run_to_dto(run_row, hidden=hidden)
     stopping = RunState(run_row.state) not in TERMINAL
     if stopping:
         stops = await stop_requests(db, [run_row.id])

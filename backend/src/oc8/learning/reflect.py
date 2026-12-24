@@ -78,11 +78,20 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Final
 
-from sqlalchemy import select, text, update
+from sqlalchemy import ColumnElement, and_, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.digest import build_work_digest
+from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.results import from_inside
+from oc8.data_rights.touched import (
+    AREAS_KEY,
+    OUTSIDE_WORDS,
+    holds_no_more,
+    run_entries,
+    run_readers,
+)
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import agent_runs_locally
 from oc8.learning import background
@@ -95,13 +104,14 @@ from oc8.learning.reconcile import (
     classify_lesson,
     fold,
     fold_pattern,
+    held_unseen,
     is_protected,
     json_object,
     reconcile,
     similar_records,
     supersede_lesson,
 )
-from oc8.memory.router import LOCAL_ONLY_KEY
+from oc8.memory.router import LOCAL_ONLY_KEY, usable_notes
 from oc8.modelrouter.types import NeutralMessage
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.states import TERMINAL
@@ -655,13 +665,32 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     # The run's words are embedded where the run's model may read them: a
     # restricted run's (or a local agent's) on a local model or not at all.
     locality = await _embedding_locality(db, agent, run)
-    notes = (
-        await similar_records(
-            db, store=store, agent=agent, member_id=member_id, text=task, model_locality=locality
+    # Neither call is shown a note the run itself could not have recalled.
+    usable: ColumnElement[bool] = true()
+    if store is not None:
+        asker = await resolve_asker(db, run)
+        usable = await usable_notes(db, store.id, agent=agent, asker=asker, run=run)
+    notes: list[m.MemoryRecord] = []
+    if store is not None and task:
+        # And here none that holds what the run does not, or that another agent
+        # read: the lesson inherits what the run holds, not what they do.
+        read = await run_entries(db, [run.id])
+        readers = await run_readers(db, [run.id], read)
+        known = holds_no_more(m.MemoryRecord.record_metadata.expression, read, readers)
+        if OUTSIDE_WORDS not in read:
+            # A marked note is judged above; an older one says nothing of it.
+            marked = m.MemoryRecord.record_metadata.has_key(AREAS_KEY)
+            known = and_(known, or_(marked, from_inside(m.MemoryRecord.store_id == store.id)))
+        notes = await similar_records(
+            db,
+            store=store,
+            agent=agent,
+            member_id=member_id,
+            text=task,
+            limit=_NOTES_MAX,
+            model_locality=locality,
+            allowed=and_(usable, known),
         )
-        if store is not None and task
-        else []
-    )[:_NOTES_MAX]
     result = await ask_learning_model(
         db, agent=agent, run=run, messages=reflection_prompt(run, outcomes, notes)
     )
@@ -683,10 +712,19 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     # written pending, recalled by no run until a person accepts it, and
     # never superseding anything.
     proposal = classify_lesson(lesson.text) == "control"
-    if store is None:
-        decision: Decision = "add"
-        target = None
-    else:
+    decision: Decision = "add"
+    target: m.MemoryRecord | None = None
+    if store is not None and await held_unseen(
+        db,
+        store=store,
+        agent=agent,
+        member_id=member_id,
+        text=lesson.text,
+        allowed=usable,
+        include_pending=proposal,
+    ):
+        decision = "skip"
+    elif store is not None:
         similar = await similar_records(
             db,
             store=store,
@@ -695,6 +733,7 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
             text=lesson.text,
             model_locality=locality,
             include_pending=proposal,
+            allowed=usable,
         )
         decision, target = await reconcile(
             db,
@@ -873,6 +912,7 @@ async def _refine(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         member_id=member_id,
         local_only=local_only or bool((run.context or {}).get("contains_restricted")),
         metadata={"refined_by_run_id": str(run.id)},
+        also_from=(first.id, run.id),
     )
     await on_lesson_written(db, agent=agent, record=refined, decision="update", member_id=member_id)
     return refined.id

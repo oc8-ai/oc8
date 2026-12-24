@@ -12,9 +12,13 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent.harness.stages.b_outward import check_outward, remember_outward
-from oc8.agent.outward import REFUSAL
+from oc8.agent.outward import refusal_for
+from oc8.data_rights.decide import Reader
 from oc8.modelrouter import ToolCall
 from tests.conftest import AppSessionFactory
+
+#: Nobody asked: gets an answer whose login nobody noted.
+ANYONE = Reader(automatic=True)
 
 pytestmark = pytest.mark.asyncio
 
@@ -46,7 +50,8 @@ async def test_a_tool_that_reaches_nobody_has_no_target_and_no_refusal(
         task_id = await _task(db, tenant)
         tc = ToolCall(id="1", name="search_records", arguments={"q": "x"})
         check = await check_outward(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD
+            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
+            reader=ANYONE,
         )
     assert check.target is None and check.refusal is None
 
@@ -59,16 +64,18 @@ async def test_the_second_message_to_one_recipient_is_refused(
         task_id = await _task(db, tenant)
         tc = ToolCall(id="1", name="send_reply", arguments={"ticket_id": 7, "body": "hi"})
         first = await check_outward(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD
+            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
+            reader=ANYONE,
         )
         assert first.target is not None and first.refusal is None
         await remember_outward(
             db, tenant_id=tenant, task_id=task_id, target=first.target, output="sent"
         )
         second = await check_outward(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD
+            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
+            reader=ANYONE,
         )
-    assert second.refusal == REFUSAL.format(target=first.target)
+    assert second.refusal == refusal_for(first.target or "")
 
 
 async def test_a_failed_send_is_not_remembered(app_session: AppSessionFactory) -> None:
@@ -77,13 +84,15 @@ async def test_a_failed_send_is_not_remembered(app_session: AppSessionFactory) -
         task_id = await _task(db, tenant)
         tc = ToolCall(id="1", name="send_reply", arguments={"ticket_id": 7})
         first = await check_outward(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD
+            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
+            reader=ANYONE,
         )
         await remember_outward(
             db, tenant_id=tenant, task_id=task_id, target=first.target, output="ERROR: boom"
         )
         again = await check_outward(
-            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD
+            db, tenant_id=tenant, task_id=task_id, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
+            reader=ANYONE,
         )
     assert again.refusal is None
 
@@ -95,7 +104,8 @@ async def test_without_a_task_nothing_is_checked_or_remembered(
     async with app_session(tenant) as db:
         tc = ToolCall(id="1", name="send_reply", arguments={"ticket_id": 7})
         check = await check_outward(
-            db, tenant_id=tenant, task_id=None, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD
+            db, tenant_id=tenant, task_id=None, tc=tc, focus_spec=_FOCUS, outward_tools=_OUTWARD,
+            reader=ANYONE,
         )
         assert check.target is not None and check.refusal is None
         await remember_outward(db, tenant_id=tenant, task_id=None, target=check.target, output="ok")
@@ -146,5 +156,6 @@ async def test_outward_skip_spec_lets_an_internal_note_through(
             focus_spec=focus,
             outward_tools=["post_message"],
             skip_spec=skip,
+            reader=ANYONE,
         )
     assert check.target is None and check.refusal is None

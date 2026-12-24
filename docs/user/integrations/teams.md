@@ -234,6 +234,17 @@ tightened (inheritance broken, shared with fewer people) is still readable,
 because the app's Graph permission looks past item permissions. Keep such
 files out of the folders of teams the bot works in.
 
+## Who gets which data
+
+Whoever writes to the agent counts as a person from outside, also a colleague.
+When a message starts the agent, it may read that message and answer it in the
+same conversation, and open files attached in a group chat. It needs a release
+for [**People from outside**](../data-rights.md#to-people-from-outside) to do
+more in Teams (open files attached in a channel, read earlier messages, write
+in other conversations, mention people, or send files or cards) and for every
+other system it answers from. Agents from before 0.86.0 have 14 days. See [Data
+rights](../data-rights.md#answering-the-message-that-came-in).
+
 ## Guardrails
 
 What the bot may do is the agent's **Was darf er?** on its **Tools &

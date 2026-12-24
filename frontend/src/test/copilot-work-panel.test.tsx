@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
   agentId: "agent-1" as string | undefined,
   cron: "0 9 * * *",
   followupEnabled: true,
+  stopVia: "cancel" as string | null,
   lastSkipReason: null as string | null,
 }));
 
@@ -68,7 +69,16 @@ vi.mock("@/lib/hooks-copilot", () => ({
   }),
   useEndFollowup: () => ({ mutate: m.endFollowup, isPending: false }),
   useCopilotDelegations: () => ({
-    data: [{ id: "run-1", agentId: "x", state: "running", steps: 1, toolCalls: [] }],
+    data: [
+      {
+        id: "run-1",
+        agentId: "x",
+        state: "running",
+        steps: 1,
+        toolCalls: [],
+        stopVia: m.stopVia,
+      },
+    ],
   }),
   useCopilotNotes: () => ({
     data: [
@@ -109,7 +119,10 @@ vi.mock("@/lib/hooks-copilot", () => ({
 }));
 
 vi.mock("@/lib/hooks", () => ({
-  useCancelRun: () => ({ mutate: m.cancelRun, isPending: false }),
+  useCancelRun: (_runId: string, via?: string | null) => ({
+    mutate: (...args: unknown[]) => m.cancelRun(...args, via),
+    isPending: false,
+  }),
 }));
 
 vi.mock("@/components/run-step-timeline", () => ({
@@ -148,6 +161,7 @@ beforeEach(() => {
   m.agentId = "agent-1";
   m.cron = "0 9 * * *";
   m.followupEnabled = true;
+  m.stopVia = "cancel";
   m.lastSkipReason = null;
 });
 
@@ -301,6 +315,19 @@ describe("CopilotWorkPanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cancel responsibility" }));
     expect(m.setState).toHaveBeenCalledTimes(1);
     expect(m.setState).toHaveBeenCalledWith({ id: "r1", state: "cancelled" });
+  });
+
+  it("stops a delegated run through the door the server names", () => {
+    m.stopVia = "stop";
+    wrap(<CopilotWorkPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(m.cancelRun).toHaveBeenCalledWith(undefined, expect.anything(), "stop");
+  });
+
+  it("offers no Stop for a delegated run the member may not stop", () => {
+    m.stopVia = null;
+    wrap(<CopilotWorkPanel />);
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
   it("a successful run Stop refreshes the delegations list", () => {

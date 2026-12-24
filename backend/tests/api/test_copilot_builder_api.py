@@ -218,11 +218,11 @@ async def test_an_approver_through_tenant_wide_agent_manage_reads_the_mission(
         assert body["triggers"][0]["taskText"] == "Prüfe die offenen Rechnungen."
 
 
-async def test_a_reader_of_the_shared_chat_cannot_touch_the_card(
+async def test_nobody_an_edition_names_a_reader_touches_the_card(
     app_session: AppSessionFactory,
 ) -> None:
-    """Ruling 8/45/47: a shared chat is read-only; its card's writes stay the
-    owner's, and a reader without a view of the department never sees it."""
+    """A chat with Oscar has no readers (`oc8.copilot.privacy`), whoever an
+    edition names; the card in it stays its owner's."""
     office, pid = await _seed(app_session, "employee")
     async with app_session(office.tenant) as db:
         reader = await copilot_seat(db, office.tenant, "reader")
@@ -236,7 +236,7 @@ async def test_a_reader_of_the_shared_chat_cannot_touch_the_card(
     h = _headers(office.tenant, "reader", "org_admin")
     async with LifespanManager(app), _client(app) as c:
         chat = await c.get(f"/api/v1/chat/sessions/{office.employee.session_id}", headers=h)
-        assert chat.status_code == 200 and chat.json()["readOnly"] is True
+        assert chat.status_code == 404, chat.text
         url = f"/api/v1/copilot/builder/{pid}"
         assert (await c.get(url, headers=h)).status_code == 404
         assert (await c.post(f"{url}/apply", headers=h)).status_code == 404

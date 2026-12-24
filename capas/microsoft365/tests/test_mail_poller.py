@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+import tomllib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import httpx
 import pytest
 
+from oc8.data_rights.conversation import message_values
 from oc8.oauth import http as oauth_http
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -284,6 +286,9 @@ async def test_new_mail_fires_once_with_payload_and_summary(graph: FakeGraph) ->
     assert event.payload["message_id"] == "<inv42@example.com>"
     assert event.payload["subject"] == "Invoice 42"
     assert event.payload["from"] == "Ann <ann@example.com>"
+    assert event.payload["from_address"] == "ann@example.com"
+    assert without_a_value(event.payload) == set()
+    assert "Answer to: ann@example.com (the recipients of mail_reply)" in event.summary
     assert event.payload["attachments"] == [
         {"name": "invoice.pdf", "type": "application/pdf", "size": 2048}
     ]
@@ -730,3 +735,26 @@ async def test_register_contributes_the_poller_for_the_oauth_login() -> None:
     source.register(Contrib())
     # No credential type: the trigger listens on the capa's Microsoft connection.
     assert calls == [("mail.received", source.poll, {})]
+
+
+def without_a_value(payload: dict[str, Any]) -> set[str]:
+    """The fields a call of the run is compared with (`plugin.toml`,
+    `[plugin.triggers.conversation]`) that this event says nothing in."""
+    manifest = tomllib.loads((Path(__file__).parents[1] / "plugin.toml").read_text())
+    [trigger] = manifest["plugin"]["triggers"]
+    fields = trigger["conversation"]["fields"]
+    return {name for name in fields if not message_values(payload, name)}
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"emailAddress": {"name": "Ann", "address": "ann@example.com"}}, "ann@example.com"),
+        ({"emailAddress": {"name": "ann@example.com", "address": ""}}, ""),
+        ({"emailAddress": {"address": "ann@example.com, eve@evil.example"}}, ""),
+        ({"emailAddress": {"address": "/O=ACME/CN=ANN"}}, ""),
+        (None, ""),
+    ],
+)
+async def test_the_answer_goes_to_the_one_sender_or_nobody(entry: Any, expected: str) -> None:
+    assert source._reply_address(entry) == expected

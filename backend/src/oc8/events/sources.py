@@ -83,6 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.conversations.log import ConversationRef
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker, webhook_asker
 from oc8.db.session import tenant_session
 from oc8.decide.slots import decision_slots
 from oc8.tenants.activity import TenantInactive
@@ -277,6 +278,8 @@ class PolledEventSpec:
     #: The event is pushed to the capa's webhook (`TriggerDecl.webhook`),
     #: never polled: the poll tick leaves its triggers alone.
     webhook: bool = False
+    #: The event delivers a message a person wrote (`TriggerDecl.person_message`).
+    person_message: bool = False
 
 
 _POLLERS: dict[tuple[str, str], RegisteredPoller] = {}
@@ -394,7 +397,53 @@ async def polled_event_spec(
         delegated_scope=provision.delegated_scope if provision is not None else "",
         source_label=manifest.label,
         webhook=declared.webhook,
+        # The capa's code runs from disk, its installed manifest may be older
+        # and not say so yet.
+        person_message=declared.person_message or _on_disk_person_message(source, event_type),
     )
+
+
+def _on_disk_person_message(source: str, event_type: str) -> bool:
+    from oc8.capas.discovery import find_plugin
+
+    found = find_plugin(source)
+    declared = (found.manifest or {}).get("triggers") if found is not None else None
+    return any(
+        isinstance(decl, dict) and decl.get("type") == event_type and decl.get("person_message")
+        for decl in declared or []
+    )
+
+
+async def event_asker(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> Asker:
+    """Who is behind `event`: somebody outside when it is a message a person
+    wrote, `automatic` when its capa declares a technical event, and nobody
+    known when no enabled capa declares it any more."""
+    if event.conversation is not None:
+        return OUTSIDE
+    spec = await polled_event_spec(db, trigger.event_source or "", trigger.event_type or "")
+    if spec is None:
+        return UNIDENTIFIED
+    return OUTSIDE if spec.person_message else AUTOMATIC
+
+
+async def trigger_asker(db: AsyncSession, trigger: m.Trigger) -> Asker:
+    """Who is behind what `trigger` brings in, as far as it can be told before
+    anything happened. `automatic` only when no run of it can answer to
+    somebody: a pushed event may be part of a conversation though its capa
+    does not declare it."""
+    from oc8.events import github
+
+    if trigger.kind == "webhook":
+        return webhook_asker(trigger)
+    if trigger.kind != "event":
+        return AUTOMATIC
+    source, event_type = trigger.event_source or "", trigger.event_type or ""
+    spec = await polled_event_spec(db, source, event_type)
+    if spec is not None:
+        if spec.person_message:
+            return OUTSIDE
+        return UNIDENTIFIED if spec.webhook else AUTOMATIC
+    return github.cause_of(event_type) if source == "github" else UNIDENTIFIED
 
 
 async def connection_setup_value(
@@ -1205,6 +1254,7 @@ async def _fire(
     label: str,
     *,
     screen: bool = True,
+    login_id: uuid.UUID,
     conversation_login_id: uuid.UUID | None = None,
 ) -> Fired | None:
     """None, firing nothing, when the trigger is gone or was switched off
@@ -1214,6 +1264,7 @@ async def _fire(
     hold (`precondition_holds`): the event is handled, and the caller, which
     may hold the trigger's cursor row, records the skip. `screen=False`: the
     precondition was judged already (`_routes`), or ran out of time; fire.
+    `login_id`: the login the event came in on.
     `conversation_login_id`: the login a pushed conversation message came in
     on (`scheduler.fire_trigger`)."""
     from oc8.triggers import scheduler
@@ -1230,6 +1281,7 @@ async def _fire(
                 idempotency_key=key,
                 event=event,
                 event_label=label,
+                login_id=login_id,
                 conversation_login_id=conversation_login_id,
             )
             return Fired.STARTED if started else Fired.NOT_STARTED
@@ -1246,6 +1298,7 @@ async def _fire(
             idempotency_key=key,
             event=event,
             event_label=label,
+            login_id=login_id,
             conversation_login_id=conversation_login_id,
         )
         return Fired.STARTED if started else Fired.NOT_STARTED
@@ -1437,7 +1490,10 @@ async def _fire_events(
             continue
         # Each fire in its own session: fire_trigger commits (enqueue_run),
         # which ends the transaction-local tenant binding.
-        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is None:
+        fired = await _fire(
+            tenant_id, route.chosen, key, event, label, screen=False, login_id=target.id
+        )
+        if fired is None:
             return False  # switched off meanwhile; re-enabling takes a baseline
     return not capped
 
@@ -1882,10 +1938,16 @@ async def _poll_group(
                         record_condition_skip(rows_of[skipped_id], key, datetime.now(tz=UTC))
                     if route.chosen is None:
                         continue
-                    if (
-                        await _fire(tenant_id, route.chosen, key, event, label, screen=False)
-                        is None
-                    ):
+                    fired = await _fire(
+                        tenant_id,
+                        route.chosen,
+                        key,
+                        event,
+                        label,
+                        screen=False,
+                        login_id=target.id,
+                    )
+                    if fired is None:
                         done = False
                         break
         except TenantInactive:

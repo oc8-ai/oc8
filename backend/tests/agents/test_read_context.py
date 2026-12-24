@@ -102,6 +102,7 @@ async def _setup(
         state="running",
         context={
             "originating_operator": "alice",
+            "for_member": str(member.id),
             "operator_role": "org_admin",
             "chat_session_id": str(session.id),
             "context_manifest": [
@@ -301,7 +302,11 @@ async def test_a_turn_posted_by_someone_else_reads_nothing(app_session: AppSessi
         agent, task, run, att, _member = await _setup(
             db, tenant, classification="internal", locality="cloud"
         )
-        run.context = {**run.context, "originating_operator": "boss"}
+        run.context = {
+            **run.context,
+            "originating_operator": "boss",
+            "for_member": str(uuid.uuid4()),
+        }
         await db.flush()
         out = await _read(db, tenant, agent, task, run, f"file:{att.id}")
     assert "secret plan" not in out.output and out.output.startswith("ERROR: ")
@@ -418,7 +423,11 @@ async def test_a_released_base_the_member_may_no_longer_see_is_dropped(
             await _call(db, tenant, agent, task, run, "search_knowledge", {"query": "pay"})
             assert fake.await_args.kwargs["released_kb_ids"] == frozenset({kb.id})
             # Somebody other than the owner behind the turn: nothing released.
-            run.context = {**run.context, "originating_operator": "boss"}
+            run.context = {
+                **run.context,
+                "originating_operator": "boss",
+                "for_member": str(uuid.uuid4()),
+            }
             await db.flush()
             await _call(db, tenant, agent, task, run, "search_knowledge", {"query": "pay"})
             assert fake.await_args.kwargs["released_kb_ids"] is None

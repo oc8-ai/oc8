@@ -42,6 +42,7 @@ from oc8.chat.replay import chat_replay_of
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, is_temporary_run
 from oc8.collab.flow_context import flow_tree_keys
 from oc8.connections.acting import (
+    ACTING_PERSON_WITHHELD,
     NO_ACTING_PERSON,
     ActingPerson,
     carried_person,
@@ -53,9 +54,16 @@ from oc8.connections.tool_connection import (
     tool_connections,
     unconsolidated_connection,
 )
+from oc8.data_rights.asker import member_asker, record_text_author
+from oc8.data_rights.touched import hand_up, inherit_areas
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
-from oc8.realtime.emit import keep_off_the_feed, publish_agent_status, record_activity
+from oc8.realtime.emit import (
+    keep_off_the_feed,
+    publish_agent_status,
+    record_activity,
+    works_for_run,
+)
 from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.adapter import RuntimeAdapter, runs_in_process
@@ -77,7 +85,17 @@ from oc8.runtime.cancellation import (
 )
 from oc8.runtime.chat_turn import CHAT_TURN_KEY, wake_context
 from oc8.runtime.intake import publish_run
-from oc8.runtime.person import FOR_PERSON, SEVERAL_PEOPLE, person_behind
+from oc8.runtime.person import (
+    FOR_MEMBER,
+    FOR_PERSON,
+    SEVERAL_PEOPLE,
+    SOMEONE_ELSES_WORDS,
+    WORDS_SINCE,
+    is_withheld,
+    named_member_sql,
+    person_behind,
+    run_columns,
+)
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import ABANDONED_AFTER, heartbeat
 from oc8.runtime.registry import resolve_runtime, runtime_supports_rehearsal
@@ -587,6 +605,7 @@ async def wake_parent_for(
         acting=await _acting_person(db, run),
         trigger_id=context.get("trigger_id"),
         for_person=context.get(FOR_PERSON),
+        for_member=context.get(FOR_MEMBER),
         temporary_chat=is_temporary_run(context),
         chat_turn=context.get(CHAT_TURN_KEY),
         restricted=restricted,
@@ -1188,47 +1207,52 @@ async def agent_has_own_login_binding(db: AsyncSession, agent: m.Agent) -> bool:
     return bool(needs_login)
 
 
-async def _delegating_run_restricted(
+async def _delegating_context(
     db: AsyncSession, *, finished_run_id: uuid.UUID | None
-) -> bool:
-    """Whether the run that delegated the finishing sub-run (its
-    `parent_run_id`) carries restricted material. Only that run, not every run
-    of the lead's task: the Copilot's task is its chat's, and an earlier
+) -> Mapping[str, Any]:
+    """The context of the run that delegated the finishing sub-run (its
+    `parent_run_id`), for whether it carries restricted material and whether it
+    was told to act for nobody; empty when there is none. Only that run, not
+    every run of the lead's task: the Copilot's task is its chat's, and an earlier
     restricted turn's content never reaches a wake-up, which replays no
     transcript (`chat.replay.chat_replay_of`) and reads only the result."""
     if finished_run_id is None:
-        return False
+        return {}
     finished = await db.get(m.AgentRun, finished_run_id)
     raw = ((finished.context if finished is not None else None) or {}).get("parent_run_id")
-    if not raw:
-        return False
-    try:
-        delegating = await db.get(m.AgentRun, uuid.UUID(str(raw)))
-    except ValueError:
-        return False
-    return bool(
-        ((delegating.context if delegating is not None else None) or {}).get("contains_restricted")
-    )
+    parent_id = _uuid_or_none(raw)
+    if parent_id is None:
+        return {}
+    # As stored now: this session may have loaded the run before it was answered.
+    stored = await db.scalar(select(m.AgentRun.context).where(m.AgentRun.id == parent_id))
+    return stored or {}
+
+
+async def _context_of(db: AsyncSession, run_id: uuid.UUID | None) -> Mapping[str, Any]:
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    return (run.context if run is not None else None) or {}
 
 
 async def _person_of_task_runs(
     db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID
-) -> str | None:
-    """Whose work a task is: the person its runs name, or -- for a task from
-    before its root run carried one -- the live member in
-    `payload["requested_by_member_id"]`. Several different people give
-    `SEVERAL_PEOPLE`, never a guess; nobody gives `None`."""
-    people: set[str] = set()
+) -> dict[str, str]:
+    """Whose work a task is, as the context keys that say so: the person its
+    runs name, or -- for a task from before its root run carried one -- the live
+    member in `payload["requested_by_member_id"]`. People are told apart by
+    member id; a run that has only a name is one more person, whose id nobody
+    knows. Several different people give `SEVERAL_PEOPLE`, never a guess; nobody
+    gives no key."""
+    people: dict[uuid.UUID | str, str] = {}
     rows = await db.execute(
-        select(m.AgentRun.context)
+        select(m.AgentRun.context, named_member_sql(run_columns()))
         .where(m.AgentRun.tenant_id == tenant_id, m.AgentRun.task_id == task_id)
         .order_by(m.AgentRun.created_at.desc())
         .limit(50)
     )
-    for (ctx,) in rows:
+    for ctx, member in rows:
         person = person_behind(ctx)
         if person is not None:
-            people.add(person)
+            people.setdefault(member or person, person)
     task = await db.get(m.Task, task_id)
     raw = (task.payload or {}).get("requested_by_member_id") if task is not None else None
     if raw:
@@ -1247,10 +1271,15 @@ async def _person_of_task_runs(
                 )
             ).scalar_one_or_none()
             if subject:
-                people.add(subject)
-    if not people:
-        return None
-    return people.pop() if len(people) == 1 else SEVERAL_PEOPLE
+                people.setdefault(member_id, subject)
+    if len(people) > 1:
+        return {FOR_PERSON: SEVERAL_PEOPLE}
+    keys: dict[str, str] = {}
+    for who, name in people.items():
+        keys[FOR_PERSON] = name
+        if isinstance(who, uuid.UUID):
+            keys[FOR_MEMBER] = str(who)
+    return keys
 
 
 def _rehearses_a_suite(run: m.AgentRun) -> bool:
@@ -1359,6 +1388,7 @@ async def _maybe_wake_parent(
     acting: ActingPerson | None = None,
     trigger_id: str | None = None,
     for_person: str | None = None,
+    for_member: str | None = None,
     finished_run_id: uuid.UUID | None = None,
     temporary_chat: bool = False,
     chat_turn: dict[str, Any] | None = None,
@@ -1380,6 +1410,10 @@ async def _maybe_wake_parent(
     """
     if parent_task_id is None:
         return None
+    if finished_run_id is not None:
+        finished_run = await db.get(m.AgentRun, finished_run_id)
+        if finished_run is not None:
+            await hand_up(db, finished_run)
     if temporary_chat and chat_session_id and not await _chat_still_there(db, chat_session_id):
         # The person left the temporary chat (it was deleted and its runs
         # stopped): nobody is there to continue for.
@@ -1436,7 +1470,8 @@ async def _maybe_wake_parent(
     # like every leg -- so its model stays local and Web stays off. On the
     # failure paths the flag is still readable: the executor does not roll
     # its session back, so an engine's merge_context of it survives.
-    restricted = restricted or await _delegating_run_restricted(db, finished_run_id=finished_run_id)
+    delegating = await _delegating_context(db, finished_run_id=finished_run_id)
+    restricted = restricted or bool(delegating.get("contains_restricted"))
     if restricted:
         context["contains_restricted"] = True
     if finished_run_id is not None:
@@ -1448,9 +1483,19 @@ async def _maybe_wake_parent(
     # The lead's wake-up acts for the same person as the sub-run (connections
     # design), whether or not the chain started in a chat -- and for nobody
     # when the sub-run acted for nobody, or the trigger and chat keys carried
-    # alongside would resolve someone the chain deliberately withheld.
+    # alongside would resolve someone the chain deliberately withheld. Nor for
+    # anybody when the run it goes on for was told so since it delegated
+    # (somebody else wrote into it, R61).
+    if is_withheld(delegating):
+        acting = ActingPerson(None, NO_ACTING_PERSON)
     if acting is not None:
         context.update(carried_person(acting))
+    if is_withheld(context):
+        # Whose words they were goes with it: a colleague's turn stays theirs
+        # to answer, a person's own request the person's (R63).
+        ended = delegating if is_withheld(delegating) else await _context_of(db, finished_run_id)
+        if (reason := ended.get(ACTING_PERSON_WITHHELD)) in (SOMEONE_ELSES_WORDS, WORDS_SINCE):
+            context[ACTING_PERSON_WITHHELD] = reason
     if trigger_id:
         context["trigger_id"] = trigger_id
     # The finished sub-run's flow tree (`flow_context.flow_tree_keys`): a
@@ -1499,12 +1544,15 @@ async def _maybe_wake_parent(
     # Whose work this continues (Ruling 18): the finishing child's person, or
     # else the lead's own run's. Marks the wake-up as that person's run on the
     # Live timeline; grants nothing -- `originating_operator` is set only in
-    # the chat branch below, exactly as before.
-    person = person_behind(
-        {"originating_operator": originating_operator, FOR_PERSON: for_person}
-    ) or await _person_of_task_runs(db, tenant_id=tenant_id, task_id=parent.id)
+    # the chat branch below, exactly as before. The child's own id goes with
+    # its own name; a name without one stays nobody's.
+    person = person_behind({"originating_operator": originating_operator, FOR_PERSON: for_person})
     if person is not None:
         context[FOR_PERSON] = person
+        if for_member:
+            context[FOR_MEMBER] = for_member
+    else:
+        context.update(await _person_of_task_runs(db, tenant_id=tenant_id, task_id=parent.id))
     wake_source = "chat" if chat_session_id else "delegation"
     if chat_session_id:
         context["chat_session_id"] = chat_session_id
@@ -1892,6 +1940,9 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 # way it ends (`keep_off_the_feed`); nor does a batch row,
                 # whose thousand runs would bury every other line there.
                 keep_off_the_feed(db)
+            works_for_run(db, run.id)
+            # Whatever it is told of other runs may have grown since it was made.
+            await inherit_areas(db, run)
 
             span.set_attribute("agent_id", str(run.agent_id))
             agent = await db.get(m.Agent, run.agent_id)
@@ -2387,6 +2438,9 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 for row in rows:
                     bodies.append(row.body)
                     row.delivered = True
+                    if run is not None:
+                        author = await member_asker(db, tenant_id, row.author)
+                        await record_text_author(db, run, author.member_id)
                 if rows:
                     await db.flush()
                 return bodies
@@ -2543,6 +2597,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         acting=await _acting_person(db, run),
                         trigger_id=(run.context or {}).get("trigger_id"),
                         for_person=(run.context or {}).get(FOR_PERSON),
+                        for_member=(run.context or {}).get(FOR_MEMBER),
                         temporary_chat=is_temporary_run(run.context),
                         chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                         restricted=bool((run.context or {}).get("contains_restricted")),
@@ -2729,6 +2784,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                                 acting=await _acting_person(db, run),
                                 trigger_id=(run.context or {}).get("trigger_id"),
                                 for_person=(run.context or {}).get(FOR_PERSON),
+                                for_member=(run.context or {}).get(FOR_MEMBER),
                                 temporary_chat=is_temporary_run(run.context),
                                 chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                                 restricted=bool((run.context or {}).get("contains_restricted")),
@@ -2893,6 +2949,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             acting=await _acting_person(db, run),
                             trigger_id=(run.context or {}).get("trigger_id"),
                             for_person=(run.context or {}).get(FOR_PERSON),
+                            for_member=(run.context or {}).get(FOR_MEMBER),
                             temporary_chat=is_temporary_run(run.context),
                             chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                             restricted=bool((run.context or {}).get("contains_restricted"))
@@ -3128,6 +3185,7 @@ async def recover_reclaimed(message: RunMessage) -> None:
             # A test run or a batch row leaves no line in the activity feed,
             # however it ends.
             keep_off_the_feed(db)
+        works_for_run(db, run.id)
         if run.state == RunState.RUNNING.value:
             # Read before anything writes this row: `updated_at` carries
             # onupdate=now(), so our own merge_context would refresh the very

@@ -123,9 +123,9 @@ async def test_a_flow_trigger_acts_for_nobody_without_the_creators_say_so(
     closed = await _flow_trigger(app_session, agent, anna, "cron")
     opened = await _flow_trigger(app_session, agent, anna, "cron", acts_for_creator=True)
     async with app_session(agent.tenant_id) as db:
-        for trigger_id, expected, subject in (
-            (closed, ActingPerson(None, TRIGGER_WITHOUT_PERSON), None),
-            (opened, ActingPerson(anna), "anna@acme.test"),
+        for trigger_id, expected in (
+            (closed, ActingPerson(None, TRIGGER_WITHOUT_PERSON)),
+            (opened, ActingPerson(anna)),
         ):
             run = m.AgentRun(
                 tenant_id=agent.tenant_id,
@@ -136,7 +136,7 @@ async def test_a_flow_trigger_acts_for_nobody_without_the_creators_say_so(
             db.add(run)
             await db.flush()
             assert await resolve_acting_person(db, run) == expected
-            assert (await whose_run(db, run)).person == subject
+            assert (await whose_run(db, run)).member_id == expected.member_id
 
 
 async def test_a_capa_event_flow_lends_the_account_only_with_say_so_and_to_its_agent(

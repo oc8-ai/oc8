@@ -29,22 +29,28 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
     },
   };
 });
+const { may } = vi.hoisted(() => ({ may: { release: false } }));
+vi.mock("@/lib/data-rights-api", () => ({ useMayManageDataRights: () => may.release }));
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { LanguageProvider } from "@/lib/i18n";
 
 function renderNotice(
   value: Parameters<typeof ConnectionRequiredNotice>[0]["value"],
   agentId?: string,
+  yours?: boolean,
 ) {
   return render(
     <LanguageProvider>
-      <ConnectionRequiredNotice value={value} agentId={agentId} />
+      <ConnectionRequiredNotice value={value} agentId={agentId} yours={yours} />
     </LanguageProvider>,
   );
 }
 
 describe("ConnectionRequiredNotice", () => {
-  afterEach(() => window.localStorage.removeItem("oc8-lang"));
+  afterEach(() => {
+    window.localStorage.removeItem("oc8-lang");
+    may.release = false;
+  });
 
   it("asks for the person's Microsoft account with a link", async () => {
     window.localStorage.setItem("oc8-lang", "de");
@@ -123,6 +129,70 @@ describe("ConnectionRequiredNotice", () => {
       "href",
       "/connections?connect=odoo_mcp",
     );
+  });
+
+  const REFUSED = {
+    integration: "odoo_mcp",
+    provider: null,
+    label: "Odoo",
+    reason: "own_login_needed",
+  } as const;
+
+  it("tells a person refused for their rights to connect their own login", () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    renderNotice(REFUSED, "a1", true);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Dafür fehlt dir der Zugriff. Verbinde deinen eigenen Login für Odoo.",
+    );
+    expect(screen.getByRole("link", { name: "Jetzt verbinden →" })).toHaveAttribute(
+      "href",
+      "/connections?connect=odoo_mcp",
+    );
+  });
+
+  it("says it in English as the server words it", () => {
+    renderNotice(REFUSED, "a1", true);
+    expect(
+      screen.getByText("You don't have access to this. Connect your own login to Odoo."),
+    ).toBeInTheDocument();
+  });
+
+  it("does not ask somebody else to connect a login that changes nothing", () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    renderNotice(REFUSED, "a1", false);
+    expect(
+      screen.getByText(
+        "Der Person, für die dieser Lauf arbeitet, fehlt dafür der Zugriff. Sie kann ihren eigenen Login für Odoo verbinden.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it.each([true, false])("also shows whoever may release where to do it (own run: %s)", (yours) => {
+    may.release = true;
+    window.localStorage.setItem("oc8-lang", "de");
+    const { unmount } = renderNotice(REFUSED, "a1", yours);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Oder gib die Daten aus Odoo für eine Abteilung frei, in der die Person einen Platz hat.",
+    );
+    expect(screen.getByRole("link", { name: "Zu den Abteilungen →" })).toHaveAttribute(
+      "href",
+      "/departments",
+    );
+    expect(screen.queryAllByRole("link", { name: "Jetzt verbinden →" })).toHaveLength(+yours);
+    unmount();
+    window.localStorage.setItem("oc8-lang", "en");
+    renderNotice(REFUSED, "a1", yours);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Or release the data from Odoo to a department the person has a seat in.",
+    );
+    expect(screen.getByRole("link", { name: "Go to departments →" })).toBeInTheDocument();
+  });
+
+  it("says nothing of a release where a login is all that is missing", () => {
+    may.release = true;
+    renderNotice({ ...REFUSED, reason: "not_configured" }, "a1", true);
+    expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
   it("offers to set up an access that is missing", () => {

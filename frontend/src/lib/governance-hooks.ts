@@ -3,7 +3,7 @@
 // knowledge-connector-hooks.ts.
 
 import { useCallback, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Seat } from "./hooks";
 
@@ -83,21 +83,24 @@ export interface Governance {
   seats?: Seat[];
 }
 
+/** `useGovernance` for code that has to wait for the answer. */
+export const governanceQuery = queryOptions<Governance>({
+  queryKey: ["governance"],
+  queryFn: () => api.get<Governance>("/governance"),
+  // This used to hold for five minutes, on the grounds that "the model is
+  // defined in code, so it cannot change while a screen is open". That is now
+  // false for half the payload: `callerPermissions` is RESOLVED from a row an
+  // administrator can rewrite at any moment, and the API acts on the change on
+  // the caller's very next request. Held for five minutes, a revoked role
+  // would leave the sidebar offering links that 403 — the revocation would
+  // look like a bug rather than like a revocation. Thirty seconds is the
+  // backstop; the mutations in `roles-hooks.ts` invalidate this key outright,
+  // which is what actually makes a change land.
+  staleTime: 30 * 1000,
+});
+
 export function useGovernance() {
-  return useQuery<Governance>({
-    queryKey: ["governance"],
-    queryFn: () => api.get<Governance>("/governance"),
-    // This used to hold for five minutes, on the grounds that "the model is
-    // defined in code, so it cannot change while a screen is open". That is now
-    // false for half the payload: `callerPermissions` is RESOLVED from a row an
-    // administrator can rewrite at any moment, and the API acts on the change on
-    // the caller's very next request. Held for five minutes, a revoked role
-    // would leave the sidebar offering links that 403 — the revocation would
-    // look like a bug rather than like a revocation. Thirty seconds is the
-    // backstop; the mutations in `roles-hooks.ts` invalidate this key outright,
-    // which is what actually makes a change land.
-    staleTime: 30 * 1000,
-  });
+  return useQuery(governanceQuery);
 }
 
 /** The capabilities the caller's organisation may use, or null when unknown

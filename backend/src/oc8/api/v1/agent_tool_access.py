@@ -24,6 +24,7 @@ from oc8.connections.access import (
     agent_login,
     department_setup,
     department_targets,
+    live_chat,
     unconfirmed_reason,
 )
 from oc8.connections.access_write import write_tool_access
@@ -36,6 +37,7 @@ from oc8.connections.tool_connection import connection_for_context, tool_connect
 from oc8.credentials.enablement import for_another_agent
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required, require_complete
+from oc8.data_rights.asker import Asker
 from oc8.schemas.dto import AccessOptionDTO, AgentToolAccessDTO, EffectiveLoginDTO
 from oc8.schemas.requests import SetAgentToolAccessRequest
 
@@ -250,22 +252,6 @@ async def _run_connection(
     )
 
 
-def _live_chat(agent: m.Agent, viewer: uuid.UUID) -> m.AgentRun:
-    """A run like the viewer's own live web chat with the agent -- never
-    stored -- so the login is chosen exactly as such a run would."""
-    return m.AgentRun(
-        tenant_id=agent.tenant_id,
-        agent_id=agent.id,
-        agent_version_id=agent.current_version_id,
-        source="chat",
-        context={
-            "on_behalf_of": str(viewer),
-            "chat_session_id": str(uuid.uuid4()),
-            "door": "web",
-        },
-    )
-
-
 @router.get("/agents/{agent_id}/tool-access/{tool_key}/effective", response_model=EffectiveLoginDTO)
 async def effective_login(
     agent_id: uuid.UUID,
@@ -288,7 +274,12 @@ async def effective_login(
         # the person looking: the agent's choice with its consent checks, an
         # older pinned login row, their own login, the department's.
         _acting, _integration, choice = await agent_login(
-            db, run=_live_chat(agent, actor.member.id), agent=agent, conn=conn
+            db,
+            run=live_chat(agent, actor.member.id),
+            agent=agent,
+            conn=conn,
+            # The run is never stored, so nothing on it could tell.
+            asker=Asker("person", actor.member.id),
         )
     except ConnectionRequired as exc:
         return EffectiveLoginDTO(reason=exc.reason, missing=exc.missing)

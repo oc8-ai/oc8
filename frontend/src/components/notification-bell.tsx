@@ -5,6 +5,7 @@ import {
   BellRing,
   CheckCircle2,
   CircleQuestionMark,
+  DatabaseZap,
   LayoutDashboard,
   Lightbulb,
   ShieldQuestionMark,
@@ -45,6 +46,8 @@ const KIND_ICON = {
   agent_rule_suggested: Lightbulb,
   // A flow trigger switched off (`collab.flow_triggers`): links to the editor.
   "trigger.paused": ZapOff,
+  // Links to `/governance`, or to the owner's own agent.
+  "data_rights.review": DatabaseZap,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

@@ -51,5 +51,6 @@ See [Flows](flows.md#who-sees-and-manages-flows).
 
 ## Related
 
+- [Data rights](../data-rights.md)
 - [Access & roles](access-and-roles.md)
 - [Profile](profile.md) (notification prefs for each person)

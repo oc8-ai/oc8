@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.caps import ModelCaps
 from oc8.chat import tree
+from oc8.chat.told import AS_STORED, HIDDEN_PLACEHOLDER, Told, told_in_run
 from oc8.chat.turn_context import _speaker
 from oc8.modelrouter import NeutralMessage
 
@@ -100,12 +101,19 @@ async def replay_path(db: AsyncSession, *, replay: ChatReplay) -> list[m.ChatMes
     return await tree.path_to(db, session=session, message_id=replay.until_id)
 
 
-def last_answer(path: list[m.ChatMessage], *, model_locality: str) -> str | None:
+def last_answer(
+    path: list[m.ChatMessage], *, model_locality: str, told: Told = AS_STORED
+) -> str | None:
     """The newest answer's text on `path`, for the retrieval query; None when
-    there is none, it is empty, or this model may not see it."""
+    there is none, it is empty, or this model or the turn's writer may not see
+    it."""
     for message in reversed(path):
         if message.role == "assistant":
-            if withheld(message, model_locality=model_locality) or not message.content:
+            if (
+                withheld(message, model_locality=model_locality)
+                or message.id in told.hidden
+                or not message.content
+            ):
                 return None
             return message.content
     return None
@@ -160,21 +168,26 @@ def _assistant_text(
 
 
 async def message_turns(
-    db: AsyncSession, path: list[m.ChatMessage], *, model_locality: str
+    db: AsyncSession, path: list[m.ChatMessage], *, model_locality: str, told: Told
 ) -> list[NeutralMessage]:
     """Each message on `path` as the model turn it is replayed as, one per
-    message and not merged yet."""
+    message and not merged yet. `told`: for whom (`chat.told`)."""
     notes = await _file_notes(db, path)
     states = await _run_states(db, path)
     turns: list[NeutralMessage] = []
     for message in path:
-        if message.role == "assistant":
+        if message.id in told.hidden:
+            role: Literal["assistant", "user"] = (
+                "assistant" if message.role == "assistant" else "user"
+            )
+            turns.append(NeutralMessage(role=role, content=HIDDEN_PLACEHOLDER))
+        elif message.role == "assistant":
             content = _assistant_text(message, model_locality=model_locality, states=states)
             turns.append(NeutralMessage(role="assistant", content=content))
         elif message.role == "user":
             files = notes.get(message.id)
             content = "\n".join([message.content, *files]) if files else message.content
-            turns.append(NeutralMessage(role="user", content=content))
+            turns.append(NeutralMessage(role="user", content=told.marked(message, content)))
         else:
             content = f"{_speaker(message.role, message.content)}: {message.content}"
             turns.append(NeutralMessage(role="user", content=content))
@@ -203,19 +216,23 @@ async def replay_messages(
     model_locality: str,
     path: list[m.ChatMessage] | None = None,
     window: int = DEFAULT_WINDOW,
+    told: Told | None = None,
 ) -> list[NeutralMessage]:
     """The conversation before the new turn, as alternating model turns,
     within `window` (spec §5.3): from the newest checkpoint on the path, with
     a checkpoint made on the spot when the replay would still fill more than
     `SYNC_RATIO` of the window. `path` is `replay_path`, when the caller has
-    read it already."""
+    read it already; `told` (`chat.told.told_in_run`) by default as in a turn
+    of the chat's member."""
     from oc8.chat.checkpoint import bounded_turns
 
     if path is None:
         path = await replay_path(db, replay=replay)
     if not path:
         return []
-    turns = await message_turns(db, path, model_locality=model_locality)
+    if told is None:
+        told = await told_in_run(db, None, path)
+    turns = await message_turns(db, path, model_locality=model_locality, told=told)
     bounded = await bounded_turns(
         db,
         session_id=replay.session_id,
@@ -223,5 +240,6 @@ async def replay_messages(
         turns=turns,
         window=window,
         model_locality=model_locality,
+        told=told,
     )
     return merged(bounded)

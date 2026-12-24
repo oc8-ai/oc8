@@ -16,6 +16,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.collab.flow_triggers import start_flow_from_trigger
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
+from oc8.data_rights.touched import FLOW_AREAS_KEY, Mark, flow_mark, mark_of
 from oc8.events.types import InboundEvent
 from oc8.events.webhooks import MAX_BODY_BYTES
 from oc8.main import create_app
@@ -207,6 +210,37 @@ async def test_a_webhook_body_becomes_the_flows_start_data(app_session: AppSessi
     assert runs[0].trigger_key is None
     await _post(trigger.webhook_token, json=body)
     assert len(await _runs(app_session, trigger)) == 2
+
+
+@pytest.mark.parametrize("messages", [True, False])
+async def test_a_flow_a_webhook_starts_says_whether_somebody_outside_wrote_it(
+    app_session: AppSessionFactory, messages: bool
+) -> None:
+    trigger = await _flow_trigger(app_session, "webhook")
+    async with app_session(trigger.tenant_id) as db:
+        (await db.get_one(m.Trigger, trigger.id)).carries_messages = messages
+    assert trigger.webhook_token is not None
+    await _post(trigger.webhook_token, json={"text": "My IBAN is DE99"})
+    [run] = await _runs(app_session, trigger)
+    async with app_session(trigger.tenant_id) as db:
+        held = (await flow_mark(db, run)).entries
+    stored = mark_of(run.context.get(FLOW_AREAS_KEY)).entries
+    assert stored == held == ({"oc8/outside:words"} if messages else set())
+
+
+@pytest.mark.parametrize("asker", [OUTSIDE, UNIDENTIFIED, AUTOMATIC])
+async def test_every_start_of_a_flow_marks_an_outsiders_words(
+    app_session: AppSessionFactory, asker: Asker
+) -> None:
+    """Whoever calls it, and beside what the caller says was read."""
+    trigger = await _flow_trigger(app_session, "event")
+    read = Mark(frozenset({"odoo/x:sale"}))
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get_one(m.Trigger, trigger.id)
+        await start_flow_from_trigger(db, row, {}, None, asker=asker, mark=read)
+    [run] = await _runs(app_session, trigger)
+    words = {"oc8/outside:words"} if asker.kind == "unidentified" else set()
+    assert mark_of(run.context[FLOW_AREAS_KEY]).entries == {"odoo/x:sale"} | words
 
 
 async def test_a_webhook_retry_with_the_same_idempotency_key_starts_one_run(

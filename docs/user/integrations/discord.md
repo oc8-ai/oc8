@@ -102,6 +102,17 @@ bot's answer about a minute after the message plus the time the agent needs,
 not instantly. A poll hands over at most 20 new messages; a busier moment is
 worked off over the next polls.
 
+## Who gets which data
+
+Whoever writes to the agent counts as a person from outside, also a colleague.
+When a message starts the agent, it may read that message with its attachments
+and answer it in the same conversation. It needs a release for [**People from
+outside**](../data-rights.md#to-people-from-outside) to do more in Discord
+(read earlier messages, write in other channels or to other people, or send
+files) and for every other system it answers from. Agents from before 0.86.0
+have 14 days. See [Data
+rights](../data-rights.md#answering-the-message-that-came-in).
+
 ## Guardrails
 
 What the bot may do is the agent's **Was darf er?** on its **Tools &
@@ -123,7 +134,8 @@ oc8 copied them into its rules.
 oc8 also refuses a second reply to the same message within one task, and a
 long answer is split into several messages (Discord allows 2000 characters
 each) instead of failing. The bot only ever pings users — never `@everyone`,
-`@here` or a role, whatever its text says.
+`@here` or a role, whatever its text says. A reply pings nobody but the author
+of the message it answers, even when its text names other members.
 
 ## Privacy and safety
 

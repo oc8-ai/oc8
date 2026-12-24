@@ -33,6 +33,7 @@ import {
 } from "@/lib/connections";
 import { useMay } from "@/lib/governance-hooks";
 import { useCredentialTypes, useCredentials, useEnablePlugin } from "@/lib/hooks";
+import { connectFailureText } from "@/lib/failure-text";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { ConnectDialog } from "./connect-dialog";
 import { ConnectionRow, RowList, UsageBadge } from "./connection-row";
@@ -284,12 +285,14 @@ export function ConnectionsPage({
       then?.();
     } catch (err: unknown) {
       toast.error(
-        err instanceof Error
-          ? err.message
-          : t(
-              "That did not work. Please try again.",
-              "Das hat nicht geklappt. Bitte versuch es erneut.",
-            ),
+        connectFailureText(
+          err,
+          t,
+          t(
+            "That did not work. Please try again.",
+            "Das hat nicht geklappt. Bitte versuch es erneut.",
+          ),
+        ),
       );
     }
   };

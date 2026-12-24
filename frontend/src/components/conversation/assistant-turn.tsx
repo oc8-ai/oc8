@@ -16,9 +16,11 @@ import {
 import { useChatSlot } from "@/edition/composition";
 import { MessageActions, MessageParts } from "@/edition/slots";
 import { RunComponents } from "@/components/run-record-card";
+import { AccessRefusedNotice } from "@/components/connections/access-refused-notice";
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { AgentTestCaseForm, Modal } from "@/components/agent-tests-tab";
 import { useMessageFeedback, useTurnRun } from "@/lib/conversation-api";
 import { useAgent } from "@/lib/hooks-agent-detail";
@@ -157,6 +159,8 @@ export function AssistantTurn({
   const { data: fetchedRun } = useTurnRun(suppliedRun ? null : sessionId, runId);
   const run = suppliedRun ?? fetchedRun;
   const live = showingLive && !!run && !TERMINAL.has(run.state);
+  // The server left this answer's content out for this reader.
+  const withheld = !!(message ? message.contentHidden : run?.contentHidden);
   // The buttons under the answer exist once the run is over and there is an
   // answer (or other answers to page to); the row fades in with them.
   const hasActions = !live && (!!message || total > 1);
@@ -197,9 +201,11 @@ export function AssistantTurn({
   const editionSources = partRenderers.some((r) => r.type === "sources");
   const components = message ? message.renderedComponents : (run?.components ?? []);
   const noAnswer =
+    !withheld &&
     isEmptyReply(message) &&
     !run?.connectionRequired &&
     !run?.toolDenied &&
+    !run?.accessRefused &&
     run?.state !== "interrupted";
 
   function copy() {
@@ -243,14 +249,17 @@ export function AssistantTurn({
   return (
     <article className="turn-in space-y-2" aria-label={t("Answer", "Antwort")}>
       {trigger}
-      <ThoughtDisclosure live={live && !answer} text={thought.text} seconds={thought.seconds} />
-      {run && <StepList run={run} labelsOnly={labelsOnly} />}
+      {!withheld && (
+        <ThoughtDisclosure live={live && !answer} text={thought.text} seconds={thought.seconds} />
+      )}
+      {run && !withheld && <StepList run={run} labelsOnly={labelsOnly} />}
       {/* Before the first word: the breathing mark and what the run is doing
           now -- "Thinking …", the current step, or an isolated run's
           workspace start. Gone the moment text arrives. */}
       {presence && <ThinkingPresence run={run ?? null} fromOscar={fromOscar} />}
+      {withheld && <ContentWithheld />}
       <StreamingText
-        text={holdText ? "" : answer}
+        text={holdText || withheld ? "" : answer}
         streaming={live || holdText}
         // Only a saved answer's links are checked and can be clickable: the
         // streamed text, even once its stream ended, waits for the message.
@@ -295,14 +304,19 @@ export function AssistantTurn({
       )}
       {/* A tool call needed an account that is not there: say which, and
           link to where it gets connected. */}
-      <ConnectionRequiredNotice value={run?.connectionRequired} agentId={run?.agentId} />
+      <ConnectionRequiredNotice
+        value={run?.connectionRequired}
+        agentId={run?.agentId}
+        yours={run?.loginIsYours}
+      />
+      <AccessRefusedNotice run={run} />
       {/* A tool the run could not offer (an incomplete or ambiguous login). */}
       <ToolNotices value={run?.toolNotices} />
       {/* A tool call the guardrails withhold: say which, and where to allow it. */}
       <ToolDeniedNotice value={run?.toolDenied} />
       <RunComponents components={components} />
       {cards}
-      {message && <MessageParts message={message} renderers={partRenderers} />}
+      {message && !withheld && <MessageParts message={message} renderers={partRenderers} />}
       {!editionSources && <Sources sources={sources} highlighted={highlighted} />}
       {footer}
       {/* Here from the first word, at its final height and unseen, so the
@@ -337,14 +351,16 @@ export function AssistantTurn({
           )}
           {!live && message && (
             <>
-              <ActionButton
-                label={copied ? t("Copied", "Kopiert") : t("Copy answer", "Antwort kopieren")}
-                onClick={copy}
-              >
-                {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-              </ActionButton>
+              {!withheld && (
+                <ActionButton
+                  label={copied ? t("Copied", "Kopiert") : t("Copy answer", "Antwort kopieren")}
+                  onClick={copy}
+                >
+                  {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+                </ActionButton>
+              )}
               {/* Voice works in a temporary chat too; a shared view has no speech. */}
-              {!readOnly && sessionId && (
+              {!readOnly && !withheld && sessionId && (
                 <ReadAloudButton
                   sessionId={sessionId}
                   messageId={message.id}
@@ -359,7 +375,7 @@ export function AssistantTurn({
                   <RotateCcw className="size-4" />
                 </ActionButton>
               )}
-              {!readOnly && !noFeedback && (
+              {!readOnly && !noFeedback && !withheld && (
                 <>
                   <ActionButton
                     label={t("Good answer", "Gute Antwort")}
@@ -387,7 +403,7 @@ export function AssistantTurn({
               )}
             </>
           )}
-          {!live && message && (
+          {!live && message && !withheld && (
             <MessageActions message={message} sessionId={sessionId} readOnly={readOnly} />
           )}
         </div>

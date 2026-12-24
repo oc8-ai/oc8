@@ -48,14 +48,16 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from oc8.agent.tool_idempotency import claim_invocation, record_invocation, replayed_result
+from oc8 import models as m
+from oc8.agent.tool_idempotency import claim_invocation, earlier_invocation, record_invocation
 from oc8.agent.tool_semantics import call_entity, focus_ref_id
+from oc8.data_rights.decide import Reader
 
 #: What the model is told when the second message is refused. It has to say what
 #: already happened, or the model reads a bare denial as a transport failure and
 #: tries again with a reworded body.
 REFUSAL = (
-    "ERROR: a message was already sent to {target} in this task. A second one "
+    "ERROR: a message was already sent{to} in this task. A second one "
     "would reach the recipient as a duplicate answer to a single question, so "
     "it was not sent. Do not rephrase and retry. If something still needs "
     "saying, it belongs in the next run, after the recipient has replied."
@@ -152,7 +154,7 @@ def refusal_for(target: str) -> str:
     """What the model is told when the guard refuses a call to `target`."""
     if is_unparsable(target):
         return UNPARSABLE_REFUSAL.format(target=target[len(UNPARSABLE) :])
-    return REFUSAL.format(target=target)
+    return REFUSAL.format(to=f" to {target}")
 
 
 def _normalised_address(raw: str) -> str | None:
@@ -239,6 +241,42 @@ def _marker(target: str) -> str:
     return f"outward:{target}"
 
 
+async def _deliveries(
+    db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID, target: str
+) -> list[m.ToolInvocation]:
+    """The markers of the target's people who were reached in the task."""
+    found = [
+        await earlier_invocation(
+            db, tenant_id=tenant_id, task_id=task_id, tool=_marker(one), arguments={}
+        )
+        for one in _people(target)
+    ]
+    return [row for row in found if row is not None]
+
+
+async def delivery_refusal(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    task_id: uuid.UUID | None,
+    target: str,
+    reader: Reader,
+) -> str | None:
+    """The refusal when this target was reached before in the task (as
+    `already_delivered`), else None. Whoever a call on another login is
+    judged for is not told who was written to."""
+    if is_unparsable(target):
+        return refusal_for(target)
+    if task_id is None:
+        return None
+    reached = await _deliveries(db, tenant_id=tenant_id, task_id=task_id, target=target)
+    if not reached:
+        return None
+    if all(reader.may_read(row.account_id) for row in reached):
+        return refusal_for(target)
+    return REFUSAL.format(to="")
+
+
 async def already_delivered(
     db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID, target: str
 ) -> bool:
@@ -247,21 +285,20 @@ async def already_delivered(
     unreadable target always counts: nobody can tell whom it reaches."""
     if is_unparsable(target):
         return True
-    for one in _people(target):
-        if (
-            await replayed_result(
-                db, tenant_id=tenant_id, task_id=task_id, tool=_marker(one), arguments={}
-            )
-        ) is not None:
-            return True
-    return False
+    return bool(await _deliveries(db, tenant_id=tenant_id, task_id=task_id, target=target))
 
 
 async def remember_delivery(
-    db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID, target: str
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    task_id: uuid.UUID,
+    target: str,
+    account: uuid.UUID | None = None,
 ) -> None:
-    """Record that a person has been reached. Only ever after a call SUCCEEDED --
-    remembering a failed send would silence the retry that should happen."""
+    """Record that a person has been reached, and on which login. Only ever
+    after a call SUCCEEDED -- remembering a failed send would silence the retry
+    that should happen."""
     for one in _people(target):
         await record_invocation(
             db,
@@ -270,6 +307,7 @@ async def remember_delivery(
             tool=_marker(one),
             arguments={},
             result=target,
+            account=account,
         )
 
 

@@ -15,8 +15,13 @@ from sqlalchemy import delete, func, select
 
 from oc8 import models as m
 from oc8.authz.permissions import RUN_START
-from oc8.collab import flow_triggers
-from oc8.collab.flow_context import EVENT_FIELDS_KEY, TRIGGER_DEPTH_KEY, TRIGGER_ID_KEY
+from oc8.collab import flow_agent_stage, flow_triggers
+from oc8.collab.flow_context import (
+    EVENT_FIELDS_KEY,
+    TRIGGER_DEPTH_KEY,
+    TRIGGER_ID_KEY,
+    stage_state,
+)
 from oc8.collab.flow_triggers import (
     CREATOR_GONE,
     CREATOR_REACH_LOST,
@@ -207,6 +212,23 @@ async def test_no_key_never_dedupes(app_session: AppSessionFactory) -> None:
     assert isinstance(await _fire(app_session, trigger, {}, None), m.FlowRun)
     assert isinstance(await _fire(app_session, trigger, {}, None), m.FlowRun)
     assert len(await _runs(app_session, trigger)) == 2
+
+
+async def test_a_fire_that_commits_late_still_starts_its_first_stage(
+    app_session: AppSessionFactory,
+) -> None:
+    """The fire starts the flow inside a savepoint. Its release is not the
+    commit: a start that early finds no flow run, and the stage would stay
+    `running` without a run until housekeeping starts it."""
+    _agent, _member, _flow, trigger = await _setup(app_session)
+    async with app_session(trigger.tenant_id) as db:
+        row = await db.get(m.Trigger, trigger.id)
+        assert row is not None
+        assert isinstance(await start_flow_from_trigger(db, row, {}, None, 0), m.FlowRun)
+        await flow_agent_stage.wait_idle()  # whatever was started before the commit
+    await flow_agent_stage.wait_idle()
+    (run,) = await _runs(app_session, trigger)
+    assert stage_state(run, "rate").get("run_id") is not None
 
 
 async def test_a_key_taken_after_the_pre_check_is_a_duplicate_in_a_savepoint(

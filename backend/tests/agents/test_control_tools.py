@@ -902,7 +902,7 @@ async def test_the_acting_tokens_role_carries_reach_for_a_member_with_no_assigne
             task_id=task.id,
             source="chat",
             state="running",
-            context={"operator_role": ORG_ADMIN},
+            context={"operator_role": ORG_ADMIN, "for_member": str(member.id)},
         )
         db.add(run)
         await db.flush()
@@ -919,14 +919,14 @@ async def test_a_narrow_acting_token_role_is_still_refused(app_session: Any) -> 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         lead, task, stranger = await _lead_and_stranger(db, tenant, is_tenant_assistant=True)
-        await _human_behind(db, tenant, task)
+        member = await _human_behind(db, tenant, task)
         run = m.AgentRun(
             tenant_id=tenant,
             agent_id=lead.id,
             task_id=task.id,
             source="chat",
             state="running",
-            context={"operator_role": OPERATOR},
+            context={"operator_role": OPERATOR, "for_member": str(member.id)},
         )
         db.add(run)
         await db.flush()
@@ -955,14 +955,14 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         lead, task, stranger = await _lead_and_stranger(db, tenant, is_tenant_assistant=True)
-        await _human_behind(db, tenant, task)
+        member = await _human_behind(db, tenant, task)
         in_flight = m.AgentRun(
             tenant_id=tenant,
             agent_id=lead.id,
             task_id=task.id,
             source="chat",
             state="running",
-            context={"operator_role": OPERATOR},
+            context={"operator_role": OPERATOR, "for_member": str(member.id)},
             created_at=dt.datetime(2026, 1, 1, 10, 0, tzinfo=dt.UTC),
         )
         newer = m.AgentRun(
@@ -971,7 +971,7 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
             task_id=task.id,
             source="chat",
             state="queued",
-            context={"operator_role": ORG_ADMIN},
+            context={"operator_role": ORG_ADMIN, "for_member": str(member.id)},
             created_at=dt.datetime(2026, 1, 1, 10, 5, tzinfo=dt.UTC),
         )
         db.add_all([in_flight, newer])
@@ -1052,6 +1052,7 @@ async def _web_turn_for(
         "door": "web",
         "on_behalf_of": str(member.id),
         "chat_session_id": str(session.id),
+        "for_member": str(member.id),
     }
     if operator_role is not None:
         context["operator_role"] = operator_role
@@ -1125,7 +1126,11 @@ async def _turn_for(
         task_id=task.id,
         source="chat",
         state="running",
-        context={"chat_session_id": str(session.id), **context},
+        context={
+            "chat_session_id": str(session.id),
+            "for_member": str(session.member_id),
+            **context,
+        },
     )
     db.add(run)
     await db.flush()
@@ -1190,6 +1195,7 @@ async def _persons_web_turn(
     context: dict[str, Any] = {
         "door": "web",
         "originating_operator": subject or member.subject,
+        "for_member": str(member.id if subject is None else uuid.uuid4()),
         "reply_to_message_id": str(uuid.uuid4()),
     }
     if operator_role is not None:
@@ -2495,8 +2501,8 @@ async def test_decide_approval_approves_on_behalf_of_the_human_behind_the_chat(
 async def test_decide_approval_refuses_when_posted_by_someone_other_than_the_session_owner(
     app_session: Any,
 ) -> None:
-    """`_owned_session`'s `copilot:manage` oversight carve-out (chat.py) lets
-    an org_admin post into a COLLEAGUE's Assistant session. That admin is not
+    """No door lets an org_admin post into a COLLEAGUE's Assistant session any
+    more; a run from before that rule may still name one. That admin is not
     the human behind the session -- and a decision made from inside that run
     must not be attributed to, or scoped as, the session's own member just
     because `_member_behind_task` still resolves to them."""

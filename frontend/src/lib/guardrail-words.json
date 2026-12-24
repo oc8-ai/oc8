@@ -108,6 +108,10 @@
       "de": "das Feld fehlt im Datensatz",
       "en": "the field is missing from the record"
     },
+    "no_data_access": {
+      "de": "wer den Test gestartet hat, darf diese Daten im System nicht sehen",
+      "en": "whoever started the test may not see this data in the system"
+    },
     "no_example": {
       "de": "es wurde kein Beispiel-Datensatz gefunden",
       "en": "no example record was found"

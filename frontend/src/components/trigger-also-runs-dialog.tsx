@@ -18,6 +18,7 @@ export function TriggerAlsoRunsDialog({
   open,
   message,
   disableLabel,
+  keepLabel,
   onDisable,
   onKeep,
   onDismiss,
@@ -25,6 +26,8 @@ export function TriggerAlsoRunsDialog({
   open: boolean;
   message: string;
   disableLabel: string;
+  /** Left out: "Keep both". */
+  keepLabel?: string;
   onDisable: () => void;
   onKeep: () => void;
   onDismiss: () => void;
@@ -40,7 +43,9 @@ export function TriggerAlsoRunsDialog({
           <AlertDialogDescription>{message}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={onKeep}>{t("Keep both", "Beide behalten")}</AlertDialogCancel>
+          <AlertDialogCancel onClick={onKeep}>
+            {keepLabel ?? t("Keep both", "Beide behalten")}
+          </AlertDialogCancel>
           <AlertDialogAction autoFocus onClick={onDisable}>
             {disableLabel}
           </AlertDialogAction>

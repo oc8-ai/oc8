@@ -828,7 +828,8 @@ async def test_purge_all_visits_every_tenant(app_session: AppSessionFactory) -> 
 async def test_a_temporary_chat_is_its_owners_alone(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """No `copilot:manage` oversight into it, and no title."""
+    """Nobody else opens it, a kept one no more than a temporary one, and it
+    has no title."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         assistant = await get_or_create_assistant(db, tenant_id=tenant)
@@ -845,7 +846,7 @@ async def test_a_temporary_chat_is_its_owners_alone(
             f"/api/v1/chat/sessions/{temp['id']}", json={"title": "x"}, headers=_token(tenant)
         )
         removed = await c.delete(f"/api/v1/chat/sessions/{temp['id']}", headers=admin)
-    assert seen == {"kept": 200, "temp": 404}
+    assert seen == {"kept": 404, "temp": 404}
     assert renamed.status_code == 409
     assert removed.status_code == 404
 

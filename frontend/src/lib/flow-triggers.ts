@@ -56,6 +56,8 @@ export interface FlowTriggerDTO {
   createdByMemberId: string | null;
   createdByName: string | null;
   actsForCreator: boolean;
+  /** A webhook only: people outside write through it. */
+  carriesMessages?: boolean;
   pollStatus: TriggerPollStatus | null;
 }
 
@@ -71,12 +73,14 @@ export interface NewFlowTrigger {
   agentId?: string;
   eventConfig?: Record<string, TriggerSettingValue>;
   startData?: StartDataMapping;
+  carriesMessages?: boolean;
 }
 
 /** A change to one (`PATCH /flow-triggers/{id}`); left out keeps it. Its
  *  kind and event never change: another one is another trigger. */
 export interface FlowTriggerChange {
   enabled?: boolean;
+  carriesMessages?: boolean;
   name?: string;
   cronExpression?: string;
   timezone?: string;

@@ -500,23 +500,22 @@ async def test_a_personal_tool_call_after_the_requests_commit_reaches_only_the_o
 ) -> None:
     """Through a real call site: the isolated control plane's POST .../tool
     commits, then publishes `run.tool_call` -- on a session that lost its
-    tenant binding with that commit (`_bound_to` False), so the audience is
-    resolved from a fresh tenant session."""
+    tenant binding with that commit, so the audience is resolved from a fresh
+    tenant session."""
     from oc8.runtime.states import RunState
     from tests.api.test_internal_agent import _post_tool
 
     bus = _SpyBus()
     monkeypatch.setattr(emit, "get_event_bus", lambda: bus)
     monkeypatch.setattr("oc8.realtime.bus.get_event_bus", lambda: bus)
-    bound: list[bool] = []
-    real_bound = emit._bound_to
+    fresh: list[uuid.UUID] = []
+    real_session = emit.tenant_session
 
-    async def _spy_bound(db: Any, tenant_id: uuid.UUID) -> bool:
-        result = await real_bound(db, tenant_id)
-        bound.append(result)
-        return result
+    def _spy_session(tenant_id: uuid.UUID) -> Any:
+        fresh.append(tenant_id)
+        return real_session(tenant_id)
 
-    monkeypatch.setattr(emit, "_bound_to", _spy_bound)
+    monkeypatch.setattr(emit, "tenant_session", _spy_session)
 
     w = await _world(app_session)
     async with app_session(w.tenant) as db:
@@ -541,7 +540,7 @@ async def test_a_personal_tool_call_after_the_requests_commit_reaches_only_the_o
         {"todos": [{"content": _SECRET, "status": "pending"}]},
     )
     assert code == 200, body
-    assert False in bound, "the post-commit publish ran on a bound session"
+    assert w.tenant in fresh, "the post-commit publish ran on a bound session"
     # The personal frame is closed, so the call itself is refused -- and the
     # refusal (with the arguments) is still content, published after commit.
     assert [e["type"] for e in _received(bus, w.owner)] == ["run.tool_call"]

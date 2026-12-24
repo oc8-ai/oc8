@@ -76,6 +76,7 @@ import { ArtifactsContext, useArtifactsPanel, usePanelAsSheet } from "./artifact
 import { PythonRunContext, usePythonScopeFor } from "./python/run-context";
 import { AssistantTurn } from "./assistant-turn";
 import { TemporaryChatChip } from "./chat-title";
+import { ColleaguesQuestion } from "./colleagues-question";
 import { Composer, type ComposerSubmit, type PlusMenuItem } from "./composer";
 import { ContextSearchDialog } from "./context-search";
 import { DataSourceBrowser } from "./data-source-browser";
@@ -521,7 +522,11 @@ function ConversationBody(props: ConversationProps) {
   }, [temporaryGone]);
   // The question the chat's run is parked on (spec §4.1). That run waits for
   // the reader, so it does not make the chat busy: the composer answers it.
-  const pending = (!readOnly && conv.session?.pendingQuestion) || null;
+  const question = (!readOnly && conv.session?.pendingQuestion) || null;
+  const pending = question?.mayAnswer === false ? null : question;
+  // One that a colleague's turn asks: the chat stays busy with it, and nothing
+  // written here is its answer.
+  const notTheirs = question?.mayAnswer === false ? question : null;
   const answerQuestion = useAnswerQuestion(props.sessionId);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [questionNotice, setQuestionNotice] = useState<string | null>(null);
@@ -550,6 +555,14 @@ function ConversationBody(props: ConversationProps) {
   const stopping = useStopping(
     stopTarget,
     conv.session?.activeRuns?.find((r) => r.runId === stopTarget)?.stopRequestedAt,
+  );
+  // The run of a question she may not answer has its own stop: another, newer
+  // answer of the chat may run beside it.
+  const questionRunId = notTheirs?.runId ?? null;
+  const { data: questionSteering } = useRunSteering(questionRunId);
+  const questionStopping = useStopping(
+    questionRunId,
+    conv.session?.activeRuns?.find((r) => r.runId === questionRunId)?.stopRequestedAt,
   );
   const sendReplyInput = useSendRunInput(replyRunId);
   // Ruling R10: while a question is open the composer answers it, even when
@@ -671,7 +684,12 @@ function ConversationBody(props: ConversationProps) {
   // A failed answer offers no next steps: there is nothing to build on.
   const { data: latestRun } = useTurnRun(props.sessionId, latestAnswer?.runId ?? null);
   const offerChips =
-    !!latestAnswer && !busy && !pending && !readOnly && latestRun?.state !== "failed";
+    !!latestAnswer &&
+    !latestAnswer.contentHidden &&
+    !busy &&
+    !pending &&
+    !readOnly &&
+    latestRun?.state !== "failed";
   const lastMessage = conv.messages[conv.messages.length - 1];
   const suggestions: ReplyChip[] = !offerChips
     ? []
@@ -1103,6 +1121,7 @@ function ConversationBody(props: ConversationProps) {
         const answer = await stopRun.mutateAsync(force ? { runId, force } : runId);
         if (!answer || answer.stopping !== false) onItsWay = true;
         if (runId === stopTarget && answer) targetAnswer = answer;
+        if (runId === questionRunId) questionStopping.stopped(runId, answer);
       } catch (error) {
         // 409: it had already finished, which is what Stop wanted.
         if (error instanceof ApiError && error.status === 409) continue;
@@ -1116,6 +1135,30 @@ function ConversationBody(props: ConversationProps) {
     }
     if (onItsWay && stopTarget) {
       stopping.stopped(stopTarget, targetAnswer ? { ...targetAnswer, stopping: true } : undefined);
+    }
+  }
+
+  /** Stop what a colleague's turn asks, so the member can write on. */
+  async function stopQuestion(runId: string) {
+    setSendError(null);
+    try {
+      const answer = await stopRun.mutateAsync(runId);
+      questionStopping.stopped(runId, answer);
+      // The composer's notice follows the newest run only.
+      if (runId === stopTarget) stopping.stopped(runId, answer);
+    } catch (error) {
+      // 409: answered or ended meanwhile, which the refetch below shows.
+      if (!(error instanceof ApiError && error.status === 409)) {
+        setSendError({
+          text: t(
+            "The question was not stopped. Try again.",
+            "Die Frage wurde nicht gestoppt. Versuch es noch einmal.",
+          ),
+        });
+      }
+    }
+    if (props.sessionId) {
+      void qc.invalidateQueries({ queryKey: conversationKeys.session(props.sessionId) });
     }
   }
 
@@ -1328,35 +1371,41 @@ function ConversationBody(props: ConversationProps) {
   // An answer's artifact opens beside the chat; a sheet in the compact chat
   // and on narrow screens.
   const panelAsSheet = usePanelAsSheet() || !full;
-  const questionAbove =
-    pending && props.sessionId ? (
-      dismissed === pending.clarificationId ? (
-        <button
-          type="button"
-          onClick={() => setDismissed(null)}
-          className="inline-flex min-h-9 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span className="size-2 rounded-full bg-status-warning" aria-hidden />
-          {t("Show questions", "Fragen anzeigen")}
-        </button>
-      ) : (
-        <QuestionCard
-          key={pending.clarificationId}
-          sessionId={props.sessionId}
-          pending={pending}
-          onClose={(notice) => {
-            if (notice) setQuestionNotice(notice);
-            setDismissed(pending.clarificationId);
-            // Focus was inside the card that is going away.
-            requestAnimationFrame(focusComposer);
-          }}
-        />
-      )
-    ) : questionNotice ? (
-      <p role="status" className="text-xs text-muted-foreground">
-        {questionNotice}
-      </p>
-    ) : null;
+  const questionAbove = notTheirs ? (
+    <ColleaguesQuestion
+      question={notTheirs}
+      mayStop={!!questionSteering?.mayStop && !questionStopping.stopping}
+      stopping={stopRun.isPending}
+      onStop={() => void stopQuestion(notTheirs.runId)}
+    />
+  ) : pending && props.sessionId ? (
+    dismissed === pending.clarificationId ? (
+      <button
+        type="button"
+        onClick={() => setDismissed(null)}
+        className="inline-flex min-h-9 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="size-2 rounded-full bg-status-warning" aria-hidden />
+        {t("Show questions", "Fragen anzeigen")}
+      </button>
+    ) : (
+      <QuestionCard
+        key={pending.clarificationId}
+        sessionId={props.sessionId}
+        pending={pending}
+        onClose={(notice) => {
+          if (notice) setQuestionNotice(notice);
+          setDismissed(pending.clarificationId);
+          // Focus was inside the card that is going away.
+          requestAnimationFrame(focusComposer);
+        }}
+      />
+    )
+  ) : questionNotice ? (
+    <p role="status" className="text-xs text-muted-foreground">
+      {questionNotice}
+    </p>
+  ) : null;
   const chat = (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {temporaryChat && (
@@ -1523,7 +1572,11 @@ function ConversationBody(props: ConversationProps) {
           onSend={(s) => void onSend(s)}
           onStop={() => void onStop()}
           onEditLast={
-            lastUser && lastUser.kind === "user" && !busy && !readOnly
+            lastUser &&
+            lastUser.kind === "user" &&
+            !lastUser.message.contentHidden &&
+            !busy &&
+            !readOnly
               ? () => setDraft(lastUser.message.content)
               : undefined
           }

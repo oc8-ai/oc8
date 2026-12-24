@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import select
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
 from oc8.agent.elicitation import ElicitationNeeded
@@ -126,7 +127,12 @@ async def _resume(
                     "gate_connection": "things",
                 }
             ]
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context=context)
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
+            context={**NOBODY_ASKED, **context},
+        )
         db.add(run)
         await db.flush()
         pre = (
@@ -242,7 +248,9 @@ async def test_a_question_from_a_second_connection_is_held_under_that_connection
             scopes={"read": [], "modify": ["write_b"]},
         )
         db.add(other)
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=agent.id, state="running", context=dict(NOBODY_ASKED)
+        )
         db.add(run)
         await db.flush()
         result = await run_agent(
@@ -335,7 +343,9 @@ async def test_a_held_call_keeps_its_skills_guardrail_and_runs_once_after_approv
                 "coding": {"enabled": True, "read": True, "modify": True, "approval_eur": None},
             },
         }
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=agent.id, state="running", context=dict(NOBODY_ASKED)
+        )
         db.add(run)
         await db.flush()
 

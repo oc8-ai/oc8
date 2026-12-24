@@ -33,9 +33,12 @@ from oc8.connections.integrations import (
     integration_enabled,
     integration_for_connection,
 )
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.runtime.person import person_context
 
 if TYPE_CHECKING:
     from oc8.connections.login import LoginChoice
+    from oc8.data_rights.asker import Asker
 
 
 #: Reasons a listing reports as a notice (`ConnectionRequired.is_notice`).
@@ -208,12 +211,13 @@ async def resolve_tool_access(
     conn: m.McpConnection,
     tool: str | None = None,
     right: Literal["read", "modify"] | None = None,
+    asker: Asker | None = None,
 ) -> ToolAccess:
     """`tool`: the call this access serves -- a Copilot direct-access write
     needs a department granting `modify`. `"*"`: a bridge serving every call
     of the run (`whole_bridge_access`). None: a listing or an env lookup
     (`read`). `right` overrides what `tool` implies (a core tool reading
-    through the connection)."""
+    through the connection). `asker`: as `agent_login`."""
     # Deferred: direct_access -> usable -> access would be a cycle at import;
     # login imports this module.
     from oc8.connections.direct_access import active_grant, direct_access_run
@@ -232,21 +236,57 @@ async def resolve_tool_access(
         return await resolve_direct_access(
             db, member_id=direct.member_id, conn=conn, right=right or call_right(conn, tool)
         )
-    acting, integration, choice = await agent_login(db, run=run, agent=agent, conn=conn)
+    acting, integration, choice = await agent_login(
+        db, run=run, agent=agent, conn=conn, asker=asker
+    )
     if integration is None or choice is None:
         return ToolAccess("legacy", None, acting.member_id)
     return _to_access(choice, integration, acting.member_id)
 
 
+def live_chat(agent: m.Agent, person: uuid.UUID | None) -> m.AgentRun:
+    """A run like the person's own live web chat with the agent -- never
+    stored -- so that a login is chosen exactly as such a run would. None: a
+    chat nobody identified wrote in."""
+    context = {"chat_session_id": str(uuid.uuid4()), "door": "web"}
+    if person is not None:
+        context["on_behalf_of"] = str(person)
+    return m.AgentRun(
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        agent_version_id=agent.current_version_id,
+        source="chat",
+        context=context,
+    )
+
+
+def triggered_run(agent: m.Agent, trigger: m.Trigger) -> m.AgentRun:
+    """A run like the one `trigger` starts of the agent when it fires -- never
+    stored -- for the login it would use."""
+    return m.AgentRun(
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        agent_version_id=agent.current_version_id,
+        source=trigger.kind,
+        context={"trigger_id": str(trigger.id)},
+    )
+
+
 async def agent_login(
-    db: AsyncSession, *, run: m.AgentRun, agent: m.Agent, conn: m.McpConnection
+    db: AsyncSession,
+    *,
+    run: m.AgentRun,
+    agent: m.Agent,
+    conn: m.McpConnection,
+    asker: Asker | None = None,
 ) -> tuple[ActingPerson, Integration | None, LoginChoice | None]:
     """The login an agent's run uses through `conn` (no Copilot direct
     access): who acts, the integration (None: not a connectable one, the
     row's own config applies) and the resolver's choice. Raises
     `ConnectionRequired` as the run would. The one path for the runtime and
-    for showing which login a tool uses."""
-    from oc8.connections.login import live_member_for, resolve_login
+    for showing which login a tool uses. `asker`: who asks, when the caller
+    knows it (else `resolve_asker`)."""
+    from oc8.connections.login import asker_with_own_login, resolve_login
 
     acting = await resolve_acting_person(db, run)
     integration = integration_for_connection(conn)
@@ -256,17 +296,22 @@ async def agent_login(
         # Disabling keeps the plugin's rows (there is no uninstall): its tools
         # act through nobody's account until it is enabled again.
         raise ConnectionRequired(integration, "not_configured")
+    member_id = await asker_with_own_login(db, run, asker)
     choice = await resolve_login(
         db,
         agent=agent,
         integration=integration,
         conn=conn,
-        live_member_id=await live_member_for(db, run, acting),
+        live_member_id=member_id,
         department_ids=[agent.department_id],
         right="read",
         run=run,
         acting=acting,
     )
+    login = choice.oauth_connection or choice.credential
+    if member_id is not None and login is not None and login.owner_member_id == member_id:
+        # The asking person's own login: they are the one it acts for.
+        acting = ActingPerson(member_id)
     return acting, integration, choice
 
 
@@ -501,13 +546,20 @@ async def _setup_parts(
         which = which.where(m.McpConnection.name == tool_key)
     conns = list((await db.execute(which)).scalars())
     setup = sorted(
-        [str(c.id), str(c.credential_id), c.server_url, c.transport, c.scopes, c.config]
+        [str(c.id), str(c.credential_id), c.server_url, c.transport, c.scopes, _hashed_config(c)]
         for c in conns
     )
     shared: list[Any] = []
     if with_shared:
         shared = await _shared_setup(db, agent, dept, tool_key, owned={c.name for c in conns})
     return setup, shared
+
+
+def _hashed_config(conn: m.McpConnection) -> dict[str, Any]:
+    """The row's config as a confirmation hashes it: without the server's mark
+    on a custom capa's row, which older rows got later, so that marking one
+    breaks no stored digest."""
+    return {k: v for k, v in (conn.config or {}).items() if k != CUSTOM_CAPA_KEY}
 
 
 def _frame_tools(dept: m.Department | None) -> list[str]:
@@ -597,7 +649,9 @@ async def _shared_setup(
                 if only is not None:
                     used = [str(only.id)]
         definition = (
-            None if row is None else [row.server_url, row.transport, row.scopes, row.config]
+            None
+            if row is None
+            else [row.server_url, row.transport, row.scopes, _hashed_config(row)]
         )
         if definition is not None or used:
             out.append([name, definition, used])
@@ -632,36 +686,52 @@ def _trigger_ids(run: m.AgentRun) -> list[object]:
     return [raw for raw in raws if raw is not None]
 
 
-async def schedule_confirmed(db: AsyncSession, run: m.AgentRun) -> bool:
-    """A run a trigger started may use a person's own account only when it is
-    the trigger's own agent and that agent is what its creator last saved
-    (fingerprint stored on the trigger). A flow's trigger additionally needs
-    its creator's `acts_for_creator`; its agent is the one it listens
-    through, so a flow's schedule or webhook never qualifies. A trigger saved before fingerprints
-    existed (NULL) never is; a delegated sub-run of another agent never is.
-    An admin change since that only tightens keeps it (`trigger_confirmed`)."""
-    # Deferred: confirmation builds on this module.
-    from oc8.connections.confirmation import trigger_confirmed
+def is_triggered(run: m.AgentRun) -> bool:
+    """Whether a trigger is behind the run (`_trigger_ids`)."""
+    return bool(_trigger_ids(run))
 
+
+async def _confirmable_triggers(db: AsyncSession, run: m.AgentRun) -> list[m.Trigger] | None:
+    """The triggers behind the run, or None when one of them can lend `run` no
+    account whatever its agent looks like now: it is gone, saved before
+    fingerprints existed (NULL), a flow's without its creator's
+    `acts_for_creator`, or another agent's than the run's."""
+    triggers: list[m.Trigger] = []
     for raw in _trigger_ids(run):
         try:
             trigger = await db.get(m.Trigger, uuid.UUID(str(raw)))
         except ValueError:
-            return False
+            return None
         if trigger is None or trigger.tenant_id != run.tenant_id:
-            return False
+            return None
         if trigger.access_fingerprint is None:
-            return False
+            return None
         if trigger.flow_id is not None and not trigger.acts_for_creator:
             # A flow's stage runs carry its trigger, whose creator's account
             # they reach only when the creator said so -- and then only for
             # the agent the trigger listens through (below): a flow's
             # schedule or webhook names none, so it never does.
-            return False
+            return None
         if run.agent_id != trigger.agent_id:
             # A delegate (or a decision follow-up's agent) is not what the
             # creator saw: their own account stays with the trigger's agent.
-            return False
+            return None
+        triggers.append(trigger)
+    return triggers
+
+
+async def schedule_confirmed(db: AsyncSession, run: m.AgentRun) -> bool:
+    """A run a trigger started may use a person's own account only when it is
+    the trigger's own agent and that agent is what its creator last saved
+    (`_confirmable_triggers`, and the fingerprint stored on the trigger). An
+    admin change since that only tightens keeps it (`trigger_confirmed`)."""
+    # Deferred: confirmation builds on this module.
+    from oc8.connections.confirmation import trigger_confirmed
+
+    triggers = await _confirmable_triggers(db, run)
+    if triggers is None:
+        return False
+    for trigger in triggers:
         if not await trigger_confirmed(db, trigger, version_id=run.agent_version_id):
             return False
     return True
@@ -690,6 +760,20 @@ async def _trigger_owner_ok(db: AsyncSession, run: m.AgentRun, owner: uuid.UUID)
         if needs_say_so(trigger) and not trigger.acts_for_creator:
             return False
     return True
+
+
+async def lent_account(db: AsyncSession, run: m.AgentRun) -> uuid.UUID | None:
+    """The member whose own account `run` may use as things are now, or None:
+    whom it acts for, and with a trigger behind it only on that trigger's terms
+    (a flow's stage run names the trigger's creator, agreed or not). Whether
+    the agent changed since its creator saw it is left to the call that needs
+    the account (`schedule_confirmed`): it hashes the agent's whole setup."""
+    member_id = (await resolve_acting_person(db, run)).member_id
+    if member_id is None or not await _trigger_owner_ok(db, run, member_id):
+        return None
+    if await _confirmable_triggers(db, run) is None:
+        return None
+    return member_id
 
 
 async def unconfirmed_reason(
@@ -764,8 +848,7 @@ def _refuse_withheld_personal(
     binding must not hand it a member's own account through the back door.
     An organisation account stays usable. A run that acts for nobody for
     another reason (a schedule, a webhook) keeps the binding's consent rules."""
-    ctx = run.context if isinstance(run.context, dict) else {}
-    if owner is not None and ctx.get(ACTING_PERSON_WITHHELD):
+    if owner is not None and person_context(run).get(ACTING_PERSON_WITHHELD):
         raise ConnectionRequired(integration, "personal_account_withheld")
 
 

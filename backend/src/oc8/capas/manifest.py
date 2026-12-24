@@ -22,7 +22,8 @@ from pydantic import (
 
 from oc8.authz.pdp import UsageLimit
 from oc8.credentials.access_list import MAX_ENTRY_LENGTH, parse_access_list
-from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
+from oc8.data_rights.areas import Area
+from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login, tool_origin
 
 logger = logging.getLogger(__name__)
 
@@ -857,11 +858,85 @@ class ToolPackConnection(BaseModel):
     #: label, and a label needing one falls back rather than printing the raw
     #: vendor identifier at a user.
     model_labels: dict[str, str] = {}
+    #: Which data area (`oc8.data_rights.areas.Area`) the records of an entity
+    #: belong to, keyed by the value `focus_spec` resolves for a call. Empty:
+    #: the whole system is the one area "all". Otherwise an entity not listed
+    #: here cannot be placed, and a call on it is blocked.
+    data_areas: dict[str, Area] = {}
+    #: Tools that return no records, so they touch no area.
+    metadata_tools: list[str] = []
+    #: Tools whose arguments never say what they reach (a file says nothing of
+    #: the area it belongs to): no call of one can be placed.
+    unplaceable_tools: list[str] = []
+    #: Per mapped entity, the fields a right on its area covers ("id" always
+    #: is). A call naming any other field cannot be placed.
+    data_fields: dict[str, list[str]] = {}
+    #: Arguments that name fields (filters, field lists, sorting, grouping,
+    #: aggregates), and arguments that are objects of written values. Only
+    #: these are checked against `data_fields`, so a mapping pack must list
+    #: every such argument.
+    path_arguments: list[str] = []
+    value_arguments: list[str] = []
+    #: Read tools that must name their fields, by the argument that does (a
+    #: member of `path_arguments`): without it the server picks them itself.
+    field_list_arguments: dict[str, str] = {}
+    #: Per mapped entity, the listed fields that point to another record. A
+    #: filter compares them with ids only, and they cannot be sorted by.
+    relation_fields: dict[str, list[str]] = {}
+    #: Of those, the ones to many records. Read, never written: any value,
+    #: `false` included, changes or removes the related records.
+    to_many_fields: dict[str, list[str]] = {}
+    #: Per mapped entity, listed fields that hold another area's data (contact
+    #: details copied onto a record): naming one needs that area too.
+    field_areas: dict[str, dict[str, Area]] = {}
+    #: Members of `path_arguments` that are filters. Only they take conditions
+    #: and filter operators.
+    filter_arguments: list[str] = []
+    #: Members of `path_arguments` that order the result.
+    sort_arguments: list[str] = []
+    #: Per tool, arguments that make a call unplaceable unless empty.
+    refused_arguments: dict[str, list[str]] = {}
+    #: Arguments that name no field and reach no other record. With
+    #: `data_areas`, an argument in none of these lists cannot be placed.
+    plain_arguments: list[str] = []
+
+    @property
+    def served_tools(self) -> set[str]:
+        """The tool names `scopes` lists, classified or flat."""
+        if not isinstance(self.scopes, dict):
+            return set(self.scopes)
+        return {
+            name
+            for names in self.scopes.values()
+            if isinstance(names, list)
+            for name in names
+            if isinstance(name, str)
+        }
 
     @model_serializer(mode="wrap")
     def _dump_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         out: dict[str, Any] = handler(self)
-        _omit_defaults(self, out, ("credential_launch_values",))
+        _omit_defaults(
+            self,
+            out,
+            (
+                "credential_launch_values",
+                "data_areas",
+                "metadata_tools",
+                "unplaceable_tools",
+                "data_fields",
+                "path_arguments",
+                "value_arguments",
+                "field_list_arguments",
+                "relation_fields",
+                "to_many_fields",
+                "field_areas",
+                "filter_arguments",
+                "sort_arguments",
+                "refused_arguments",
+                "plain_arguments",
+            ),
+        )
         return out
 
     @property
@@ -874,11 +949,73 @@ class ToolPackConnection(BaseModel):
         return {str(tool): ConversationToolSpec.model_validate(spec) for tool, spec in raw.items()}
 
     @model_validator(mode="after")
+    def _data_mapping_is_complete(self) -> ToolPackConnection:
+        """Every mapped entity lists its fields, and no typo leaves a read
+        unchecked."""
+        unlisted = sorted(e for e in self.data_areas if not self.data_fields.get(e))
+        if unlisted:
+            raise ValueError(f"connection '{self.key}' lists no data_fields for: {unlisted}")
+        unmapped = sorted(set(self.data_fields) - set(self.data_areas))
+        if unmapped:
+            raise ValueError(f"connection '{self.key}' data_fields without data_areas: {unmapped}")
+        bad = sorted(
+            name
+            for names in self.data_fields.values()
+            for name in names
+            if not name.isidentifier() or name.startswith("__")
+        )
+        if bad:
+            raise ValueError(f"connection '{self.key}' data_fields are not field names: {bad}")
+        for label, fields, within in (
+            ("relation_fields", self.relation_fields, self.data_fields),
+            ("to_many_fields", self.to_many_fields, self.relation_fields),
+            ("field_areas", self.field_areas, self.data_fields),
+        ):
+            unknown = sorted(
+                f"{entity}.{name}"
+                for entity, names in fields.items()
+                for name in names
+                if name not in within.get(entity, ())
+            )
+            if unknown:
+                raise ValueError(f"connection '{self.key}' {label} of unlisted fields: {unknown}")
+        if set(self.sort_arguments + self.filter_arguments) - set(self.path_arguments):
+            raise ValueError(
+                f"connection '{self.key}' sort and filter arguments must be path_arguments"
+            )
+        if self.unplaceable_tools and not self.data_areas:
+            raise ValueError(
+                f"connection '{self.key}' unplaceable_tools without data_areas: the whole "
+                f"system is one area then, and they would not be held back"
+            )
+        by_name = {*self.metadata_tools, *self.unplaceable_tools}
+        if unknown := sorted(by_name - self.served_tools):
+            raise ValueError(
+                f"connection '{self.key}' metadata_tools or unplaceable_tools it does not "
+                f"serve: {unknown}"
+            )
+        if both := sorted(set(self.metadata_tools) & set(self.unplaceable_tools)):
+            raise ValueError(
+                f"connection '{self.key}' metadata_tools that are unplaceable_tools: {both}"
+            )
+        if unserved := sorted(set(self.refused_arguments) - self.served_tools):
+            raise ValueError(
+                f"connection '{self.key}' refused_arguments for tools it does not serve: {unserved}"
+            )
+        for tool, argument in self.field_list_arguments.items():
+            if tool not in self.served_tools or argument not in self.path_arguments:
+                raise ValueError(
+                    f"connection '{self.key}' field_list_arguments '{tool}' = '{argument}' needs "
+                    "a tool it serves and one of its path_arguments"
+                )
+        return self
+
+    @model_validator(mode="after")
     def _calls_that_stand_for_others(self) -> ToolPackConnection:
         """`bulk_tools` and `linked_deletes` (`agent.bulk_calls`) are read in
         full and name only tools this connection serves: a typo would
         otherwise leave a bulk call unreadable, or a delete unnoticed."""
-        served = self._served_tools()
+        served = self.served_tools
         outward = self.config.get("outward_tools") or []
         named: set[str] = set()
         bulk = self.config.get(BULK_TOOLS, {})
@@ -938,18 +1075,6 @@ class ToolPackConnection(BaseModel):
             )
         return self
 
-    def _served_tools(self) -> set[str]:
-        """Every tool name the connection's `scopes` classify."""
-        if isinstance(self.scopes, dict):
-            return {
-                name
-                for names in self.scopes.values()
-                if isinstance(names, list)
-                for name in names
-                if isinstance(name, str)
-            }
-        return {name for name in self.scopes if isinstance(name, str)}
-
     @model_validator(mode="after")
     def _conversation_tools_are_served(self) -> ToolPackConnection:
         """Every `conversation_tools` entry names a tool this connection
@@ -960,8 +1085,7 @@ class ToolPackConnection(BaseModel):
             return self
         if not isinstance(raw, Mapping):
             raise ValueError(f"connection '{self.key}' conversation_tools must be a table of tools")
-        served = self._served_tools()
-        unknown = sorted(str(tool) for tool in raw if tool not in served)
+        unknown = sorted(str(tool) for tool in raw if tool not in self.served_tools)
         if unknown:
             raise ValueError(
                 f"connection '{self.key}' declares conversation_tools for tool(s) it does "
@@ -1727,6 +1851,71 @@ class TriggerConfigField(BaseModel):
 MAX_TRIGGER_CONFIG_FIELDS = 16
 
 
+class ConversationCall(BaseModel):
+    """One call that stays within the message an event delivered
+    (`MessageConversation.calls`). Every argument the tool takes belongs in one
+    of the lists; a call with one that is in none is an ordinary call."""
+
+    model_config = ConfigDict(extra="forbid")
+    tool: str = Field(min_length=1)
+    #: `reply` answers the message or marks it, and returns nothing of it.
+    #: `read` returns the message or something attached to it: the run is noted
+    #: as having read the system.
+    does: Literal["reply", "read"]
+    #: Argument -> the event field it must equal, all of one message.
+    match: dict[str, str] = Field(min_length=1)
+    #: Arguments that may say anything, being text or a plain value.
+    free: list[str] = []
+    #: Arguments that must be left out, empty or false: a further recipient, a
+    #: file, an id nothing can be compared with.
+    absent: list[str] = []
+
+    #: Those the tool takes as a list. Of `match`: one that holds the field's
+    #: value alone counts too. Of `free`: one of texts and plain values does.
+    lists: list[str] = []
+
+    @model_validator(mode="after")
+    def _lists_each_argument_once(self) -> ConversationCall:
+        if not set(self.lists) <= {*self.match, *self.free}:
+            raise ValueError(
+                f"conversation call {self.tool!r}: `lists` names what is neither matched nor free"
+            )
+        listed = [*self.match, *self.free, *self.absent]
+        if len(listed) != len(set(listed)):
+            raise ValueError(f"conversation call {self.tool!r} lists an argument twice")
+        return self
+
+
+#: A field of an event's payload, or `list.field` of the objects in a list.
+_EVENT_FIELD = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?")
+
+
+class MessageConversation(BaseModel):
+    """What an agent may do in the conversation of the message that started it
+    without anybody releasing the system to people outside: answer the message
+    and read it (`oc8.data_rights.conversation`). Narrow on purpose: no other
+    recipient, no other message, no search."""
+
+    model_config = ConfigDict(extra="forbid")
+    #: The payload fields calls are compared with; core keeps them on the run.
+    fields: list[str] = Field(min_length=1)
+    #: One tool may be listed more than once, for messages of different shapes.
+    calls: list[ConversationCall] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _calls_name_listed_fields(self) -> MessageConversation:
+        for name in self.fields:
+            if not _EVENT_FIELD.fullmatch(name):
+                raise ValueError(f"conversation field {name!r} is no payload field")
+        used = {name for call in self.calls for name in call.match.values()}
+        if used != set(self.fields) or len(self.fields) != len(set(self.fields)):
+            raise ValueError(
+                "conversation fields must be exactly the ones its calls match, each once; "
+                f"differing: {sorted(used ^ set(self.fields))}"
+            )
+        return self
+
+
 class TriggerDecl(BaseModel):
     """An event a capa declares as a table: how it is shown in the trigger
     editor and whether core polls for it. `polled` events need a poller the
@@ -1746,6 +1935,12 @@ class TriggerDecl(BaseModel):
     description: str = ""
     polled: bool = False
     webhook: bool = False
+    #: The event delivers a message a person wrote (a mail, a chat message),
+    #: so the runs it starts answer to somebody outside, never to nobody
+    #: (`oc8.data_rights`). False for a record change or a technical event.
+    person_message: bool = False
+    #: The calls that stay in the conversation of that message.
+    conversation: MessageConversation | None = None
     config: list[TriggerConfigField] = Field(
         default_factory=list, max_length=MAX_TRIGGER_CONFIG_FIELDS
     )
@@ -1756,10 +1951,18 @@ class TriggerDecl(BaseModel):
     #: new message and answer it."); translated like `label`.
     task_default: str = Field(default="", max_length=1000)
 
+    @model_serializer(mode="wrap")
+    def _dump_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        _omit_defaults(self, out, ("person_message", "conversation"))
+        return out
+
     @model_validator(mode="after")
     def _unique_config_keys(self) -> TriggerDecl:
         if self.polled and self.webhook:
             raise ValueError(f"trigger {self.type!r} is either polled or a webhook, not both")
+        if self.conversation is not None and not self.person_message:
+            raise ValueError(f"trigger {self.type!r}: conversation needs person_message")
         keys = [field.key for field in self.config]
         if len(keys) != len(set(keys)):
             raise ValueError(f"trigger {self.type!r} declares a setting twice")
@@ -1917,6 +2120,20 @@ class Manifest(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _conversation_calls_are_served(self) -> Manifest:
+        connections = self.tool_pack.connections if self.tool_pack is not None else []
+        served = {tool for connection in connections for tool in connection.served_tools}
+        for decl in self.triggers:
+            if isinstance(decl, TriggerDecl) and decl.conversation is not None:
+                missing = sorted({call.tool for call in decl.conversation.calls} - served)
+                if missing:
+                    raise ValueError(
+                        f"trigger {decl.type!r}: conversation calls {', '.join(missing)}, "
+                        "which no connection of the capa serves"
+                    )
+        return self
+
+    @model_validator(mode="after")
     def _deferred_permissions_are_declared(self) -> Manifest:
         not_deferrable = sorted(set(self.deferred_permissions) - DEFERRABLE_PERMISSIONS)
         if not_deferrable:
@@ -1948,12 +2165,23 @@ def claude_hook_permissions(spec: ClaudeHooksSpec | None) -> list[str]:
     return out
 
 
-def http_api_login_in_base_url(manifest: Manifest) -> str | None:
-    """`LOGIN_IN_BASE_URL` naming the first HTTP API connection whose base URL
-    carries a login, or None. The URL itself is never repeated."""
+def server_address_problem(manifest: Manifest) -> str | None:
+    """Why a remote connection's address is refused, or None: a login in an
+    HTTP API's base URL, a server without a host, a tool that calls another
+    one. The address itself is never repeated."""
     for conn in manifest.tool_pack.connections if manifest.tool_pack else []:
+        if conn.transport not in ("http", "manual_http"):
+            continue
         if conn.transport == "manual_http" and base_url_has_login(conn.server_url):
             return f"{conn.name}: {LOGIN_IN_BASE_URL}"
+        if tool_origin(conn.server_url) is None:
+            return f"{conn.name}: the server URL needs http:// or https:// and a host"
+        tools = conn.config.get("http_tools") if conn.transport == "manual_http" else None
+        for tool in tools if isinstance(tools, list) else []:
+            if isinstance(tool, dict) and tool_origin(
+                conn.server_url, str(tool.get("url_template", ""))
+            ) != tool_origin(conn.server_url):
+                return f"{conn.name}: the path of {tool.get('name')!r} leads to another server"
     return None
 
 

@@ -69,6 +69,7 @@ async def _bound_member_with_parked_run(
             state="running",
             context={
                 "chat_session_id": str(session.id),
+                "for_member": str(member_id),
                 "chat_channel": CHANNEL,
                 "chat_channel_external_id": "777",
                 "followup": {"responsibility_id": None},

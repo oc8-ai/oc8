@@ -6,12 +6,14 @@ run end. A scripted model stands in for the real one."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from typing import Any
 
 import pytest
 from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.authz.permissions import RUN_START
@@ -506,6 +508,72 @@ async def test_sweep_records_a_missed_run_end(app_session: AppSessionFactory) ->
     assert run.status == "completed"
 
 
+def _count_starts(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[str]:
+    """The stages `module` schedules a start of; none is really started."""
+    started: list[str] = []
+    monkeypatch.setattr(
+        module,
+        "schedule_start",
+        lambda *, tenant_id, flow_run_id, stage_id: started.append(stage_id),
+    )
+    return started
+
+
+async def _starts_with_the_commit(
+    app_session: AppSessionFactory, agent: m.Agent, stage: dict[str, Any], started: list[str]
+) -> None:
+    """`stage`, the first of its flow, is started by the commit of the
+    transaction that fired it, once: not by a savepoint's release, and not at
+    all after a rollback."""
+    spec = _spec(agent.department_id, stage)
+    async with app_session(agent.tenant_id) as db:
+        await _flow_run(db, agent, spec, started_by=None)
+        async with db.begin_nested():
+            pass
+        assert started == []
+        await db.commit()
+        assert started == [stage["id"]]
+        await db.execute(text("SELECT 1"))
+        await db.commit()
+        assert started == [stage["id"]]
+
+    started.clear()
+    async with app_session(agent.tenant_id) as db:
+        await _flow_run(db, agent, spec, started_by=None)
+        await db.rollback()
+        await db.execute(text("SELECT 1"))
+        await db.commit()
+    assert started == []
+
+
+async def test_a_stage_starts_with_the_commit_not_with_a_savepoint(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    started = _count_starts(monkeypatch, flow_agent_stage)
+    await _starts_with_the_commit(app_session, agent, _agent_stage("rate", agent.id), started)
+
+
+async def test_a_commit_without_an_event_loop_leaves_the_start_to_the_sweep(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_loop(**_kw: Any) -> None:
+        asyncio.get_running_loop()
+
+    monkeypatch.setattr(flow_agent_stage, "schedule_start", no_loop)
+    db = AsyncSession()
+    flow_agent_stage._after_commit_start(
+        db, tenant_id=uuid.uuid4(), flow_run_id=uuid.uuid4(), stage_id="rate"
+    )
+
+    def commit() -> None:
+        db.sync_session.begin()
+        db.sync_session.commit()
+
+    await asyncio.to_thread(commit)  # a thread has no running loop
+    assert "could not schedule stage rate" in caplog.text
+
+
 async def test_sweep_restarts_a_stage_whose_enqueue_was_lost(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -991,6 +1059,8 @@ async def test_failed_attempt_retries_then_fails(app_session: AppSessionFactory)
     assert rate["last_attempt_error"] == "The model is unavailable"
     assert "error" not in rate
     assert run.status == "running"
+    # Whose error that is stays known: what it read decides who may see it.
+    assert rate["earlier_attempts"] == [{"run_id": str(first.id)}]
     second = await _stage_run(app_session, run, "rate")
     assert second.id != first.id
     assert second.idempotency_key == f"flow:{run.id}:rate:2"
@@ -1005,6 +1075,53 @@ async def test_failed_attempt_retries_then_fails(app_session: AppSessionFactory)
     assert stage_state(run, "rate")["attempt"] == 2
     assert run.status == "failed"
     assert len(await _runs(app_session, agent.tenant_id, FLOW_SOURCE)) == 2
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+async def test_a_run_that_ends_before_its_start_is_noted_is_known_as_it_settles(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, retries: int
+) -> None:
+    """What settling sends out asks which runs the flow holds. The late note then
+    changes nothing, nor does housekeeping."""
+    settle, note = flow_agent_stage._settle_attempt, flow_agent_stage._stamp
+    known: list[Any] = []
+    ended: list[uuid.UUID] = []
+
+    async def settling(db: AsyncSession, *, flow_run_id: uuid.UUID, **kw: Any) -> None:
+        held = await db.get(m.FlowRun, flow_run_id, populate_existing=True)
+        known.append(stage_state(held, "rate").get("run_id"))
+        await settle(db, flow_run_id=flow_run_id, **kw)
+
+    async def late(db: AsyncSession, *, agent_run_id: uuid.UUID, **kw: Any) -> None:
+        if not ended:
+            ended.append(agent_run_id)
+            async with app_session(agent.tenant_id) as other:
+                live = await other.get_one(m.AgentRun, agent_run_id)
+                live.state = RunState.FAILED.value
+                live.context = {**live.context, "error": "The model is unavailable"}
+                await other.flush()
+                await flow_agent_stage.record_agent_run(other, live)
+        await note(db, agent_run_id=agent_run_id, **kw)
+
+    monkeypatch.setattr(flow_agent_stage, "_settle_attempt", settling)
+    monkeypatch.setattr(flow_agent_stage, "_stamp", late)
+    agent = await _make_agent(app_session, status="idle")
+    stage = _agent_stage("rate", agent.id)
+    stage["agent"]["retries"] = retries
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        spec = _spec(agent.department_id, stage)
+        run = await _flow_run(db, agent, spec, started_by=member.id, customer="ACME")
+    await flow_agent_stage.wait_idle()
+    await _sweep(app_session, agent.tenant_id)
+    rate = stage_state(await _reload(app_session, run), "rate")
+    assert known == [str(ended[0])]
+    if retries:
+        assert (rate["status"], rate["attempt"]) == ("running", 2)
+        assert rate["earlier_attempts"] == [{"run_id": str(ended[0])}]
+        assert rate["run_id"] not in (None, str(ended[0]))
+    else:
+        assert (rate["status"], rate["run_id"]) == ("failed", str(ended[0]))
 
 
 async def test_timeout_cancels_and_retries(app_session: AppSessionFactory) -> None:

@@ -43,6 +43,7 @@ NotificationKind = Literal[
     "agent_lesson_proposed",
     "agent_rule_suggested",
     "trigger.paused",
+    "data_rights.review",
 ]
 #: What an agent tells its person itself (`oc8.agent.notify_owner`).
 AGENT_MESSAGE: NotificationKind = "agent.message"
@@ -70,6 +71,7 @@ class _Staged:
     neutral_text: str | None
     push_body: str | None
     messenger: bool
+    quiet_push: bool
     # The innermost SAVEPOINT open when staged (None: the root transaction).
     scope: SessionTransaction | None
 
@@ -89,6 +91,7 @@ async def notify(
     neutral_text: str | None = None,
     push_body: str | None = None,
     messenger: bool = True,
+    quiet_push: bool = False,
 ) -> None:
     """Write one unread notification per member and stage its delivery.
 
@@ -99,6 +102,9 @@ async def notify(
     words that say nothing of the content. Without it, a generic notice.
     `push_body` is push's body in place of the German body, when cleared.
     `messenger=False` for a kind another path already puts on messengers.
+    `quiet_push`: push gets the neutral text whatever the classification, for
+    what quotes data somebody's right decides on: it shows on a locked phone
+    and passes through the browser vendor's service.
 
     A member who still has an unread notification of this `kind` about this
     `subject_id` gets that row refreshed (newer `created_at`, new text) rather
@@ -150,6 +156,7 @@ async def notify(
             neutral_text=neutral_text,
             push_body=push_body,
             messenger=messenger,
+            quiet_push=quiet_push,
             scope=sync.get_nested_transaction(),
         )
     )
@@ -174,6 +181,7 @@ def _start(item: _Staged) -> None:
             neutral_text=item.neutral_text,
             push_body=item.push_body,
             messenger=item.messenger,
+            quiet_push=item.quiet_push,
         )
     )
     _background_tasks.add(task)

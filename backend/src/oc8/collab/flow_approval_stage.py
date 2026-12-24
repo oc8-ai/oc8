@@ -29,14 +29,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.collab.flow_context import (
+    FLOW_SOURCE,
+    FLOW_WITHHELD_KEY,
+    TRIGGER_ID_KEY,
     render,
     repeat_overlay,
     set_stage,
     stage_state,
     uses_outside,
 )
-from oc8.collab.flow_engine import FlowError, end_run_without_spec, record_outcome
-from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage
+from oc8.collab.flow_engine import (
+    FlowError,
+    end_run_without_spec,
+    record_outcome,
+    repeats,
+    stages_still_to_run,
+    words_withhold_account,
+)
+from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
+from oc8.connections.access import lent_account
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +146,55 @@ def _stage_of(approval: m.ApprovalRequest) -> tuple[uuid.UUID, str] | None:
     return flow_run_id, stage_id
 
 
+def _stage_run(run: m.FlowRun, agent_id: uuid.UUID) -> m.AgentRun:
+    """A run like the ones `run`'s agent stages start for that agent -- never
+    stored -- for the account it may use (`flow_agent_stage._run_context`)."""
+    context = {"on_behalf_of": str(run.started_by)}
+    if trigger_id := (run.context or {}).get(TRIGGER_ID_KEY):
+        context["trigger_id"] = str(trigger_id)
+    return m.AgentRun(
+        tenant_id=run.tenant_id, agent_id=agent_id, source=FLOW_SOURCE, context=context
+    )
+
+
+def _agents_of(spec: FlowSpec, stage_ids: Collection[str]) -> set[uuid.UUID]:
+    """The agents those stages have work done by, on their own or per item."""
+    bodies = [s.agent or s.for_each for s in spec.stages if s.id in stage_ids]
+    return {body.agent_id for body in bodies if body is not None}
+
+
+async def rejection_ends_account(
+    db: AsyncSession, approval: m.ApprovalRequest, member_id: uuid.UUID | None
+) -> bool:
+    """Whether `member_id` rejecting this card takes the account of the member
+    who started the flow away from it: a rejection has a reason, and one that
+    sends the run back takes it from the whole flow, work beside the round
+    included (`flow_engine._go_back`). Only where an agent with work ahead may
+    use it: a trigger's flow has its creator's account only when they agreed,
+    and only for the trigger's agent."""
+    ref = _stage_of(approval)
+    if ref is None:
+        return False
+    flow_run_id, stage_id = ref
+    run = await db.get(m.FlowRun, flow_run_id)
+    if run is None or run.status != "running" or run.started_by is None:
+        return False
+    if (run.context or {}).get(FLOW_WITHHELD_KEY) or not words_withhold_account(run, member_id):
+        return False
+    version = await db.get(m.FlowVersion, run.flow_version_id)
+    try:
+        spec = parse_flow_spec(version.spec) if version is not None else None
+    except FlowSpecError:
+        return False
+    stage = next((s for s in spec.stages if s.id == stage_id), None) if spec else None
+    if spec is None or stage is None or not repeats(stage, "rejected", run):
+        return False
+    for agent_id in _agents_of(spec, stages_still_to_run(run, spec, stage)):
+        if await lent_account(db, _stage_run(run, agent_id)) is not None:
+            return True
+    return False
+
+
 async def _fail_unparseable(
     db: AsyncSession, flow_run_id: uuid.UUID, stage_id: str, error: str
 ) -> None:
@@ -161,6 +221,7 @@ async def _record(
     expect: dict[str, str] | None = None,
     reason: str | None = None,
     reason_source: str | None = None,
+    decided_by: uuid.UUID | None = None,
     repeatable: bool = True,
 ) -> None:
     try:
@@ -172,6 +233,7 @@ async def _record(
             error=error,
             reason=reason,
             reason_source=reason_source,
+            decided_by=decided_by,
             repeatable=repeatable,
             expect=expect,
         )
@@ -207,6 +269,7 @@ async def record_decision(db: AsyncSession, approval: m.ApprovalRequest) -> None
         # that ran out of time settles `rejected` the normal way.
         reason=approval.reason if decided else None,
         reason_source="approval",
+        decided_by=approval.decided_by if decided else None,
         repeatable=decided,
     )
 

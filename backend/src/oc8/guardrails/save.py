@@ -89,7 +89,7 @@ async def save_guardrails(
     agent.guardrails = guardrails_json(gs)
     connections = sorted({r.scope.connection for r in gs.rules if r.scope.connection})
     catalog = await action_catalog(db, tenant_id=agent.tenant_id, connections=connections)
-    await upsert_statuses(db, agent=agent, gs=gs, catalog=catalog)
+    await upsert_statuses(db, agent=agent, gs=gs, catalog=catalog, member_id=actor_id)
     resource: dict[str, Any] = {
         "agent_id": str(agent.id),
         "basic": {"before": before.basic, "after": gs.basic},
@@ -351,6 +351,7 @@ async def copy_rules(
     dept: m.Department,
     *,
     source_rules: GuardrailSet,
+    member_id: uuid.UUID | None,
 ) -> int:
     """The rules of a copy of another agent (`agents.hire_copy`), written
     onto `agent` before its v1 is published, in place of
@@ -361,8 +362,9 @@ async def copy_rules(
     agent (`validate_for_agent`); should either refuse, the copy keeps only
     the floor and every source rule counts as left out.
     The floor's rules get their status rows as a template hire's do
-    (`seed_statuses`), the copied ones as a save's (`upsert_statuses`), and
-    the background check runs once the hire commits. Returns how many of
+    (`seed_statuses`), the copied ones as a save's by `member_id`,
+    who hires (`upsert_statuses`), and the background check runs once the
+    hire commits. Returns how many of
     the source's rules were left out. `agent` is flushed."""
     narrowing = dict(agent.narrowing) if isinstance(agent.narrowing, dict) else {}
     gs, floor, dropped = await plan_copy_rules(
@@ -386,7 +388,7 @@ async def copy_rules(
     if copied.rules:
         connections = sorted({r.scope.connection for r in copied.rules if r.scope.connection})
         catalog = await action_catalog(db, tenant_id=agent.tenant_id, connections=connections)
-        await upsert_statuses(db, agent=agent, gs=copied, catalog=catalog)
+        await upsert_statuses(db, agent=agent, gs=copied, catalog=catalog, member_id=member_id)
         schedule_refresh(agent.tenant_id, agent.id, db=db)
     await db.flush()
     return dropped

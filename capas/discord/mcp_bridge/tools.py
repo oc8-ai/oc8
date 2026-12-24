@@ -147,6 +147,8 @@ async def discord_reply(args: dict[str, Any]) -> Any:
         _ident(args, "channel_id"),
         _text(args, "text", required=True),
         reply_to=_ident(args, "message_id"),
+        # Whoever wrote the message may have the agent repeat any member's id.
+        ping_named=False,
     )
 
 

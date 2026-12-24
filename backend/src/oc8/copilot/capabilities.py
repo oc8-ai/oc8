@@ -73,6 +73,7 @@ from oc8.copilot.guardrail_rules import (
     apply_rules,
     distinct_ids,
 )
+from oc8.data_rights.systems import SystemNameTaken
 from oc8.guardrails.legacy import guardrails_json
 from oc8.guardrails.model import BasicSetting, OwnAction
 from oc8.guardrails.save import seed_statuses, starting_rules
@@ -883,12 +884,15 @@ async def apply_operation(
             raise InvalidOperation("trigger_invalid") from exc
         return None
     if isinstance(operation, PluginEnable):
-        await enable_plugin(
-            db,
-            tenant_id=tenant_id,
-            capa_id=operation.pluginId,
-            granted_permissions=operation.grantedPermissions,
-        )
+        try:
+            await enable_plugin(
+                db,
+                tenant_id=tenant_id,
+                capa_id=operation.pluginId,
+                granted_permissions=operation.grantedPermissions,
+            )
+        except SystemNameTaken as exc:
+            raise InvalidOperation("system_name_taken") from exc
         return None
     if isinstance(operation, CapaInstall):
         found = find_plugin(operation.diskPluginId)
@@ -896,6 +900,8 @@ async def apply_operation(
             raise InvalidOperation()
         try:
             await install_with_dependencies(db, tenant_id=tenant_id, found=found, origin="local")
+        except SystemNameTaken as exc:
+            raise InvalidOperation("system_name_taken") from exc
         except PluginError as exc:
             raise InvalidOperation() from exc
         return None

@@ -230,9 +230,9 @@ async def _refusal(
     member = await db.get(m.OrgMember, session.member_id)
     if member is None or member.deleted_at is not None or member.tenant_id != run.tenant_id:
         return "the chat's owner is no longer a member"
-    # Whose run it is NOW, with the account it acts through (`whose_run`):
-    # never a turn under somebody else's account.
-    if not (await whose_run(db, run)).is_own(member.subject):
+    # Who steers it NOW, told with the account it acts through (`whose_run`):
+    # never a turn under somebody else's account, or after somebody else's words.
+    if not (await whose_run(db, run)).is_steered_by(member.id):
         return "the run is not the chat owner's"
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None or agent.id != session.agent_id:
@@ -340,6 +340,7 @@ async def _stage_turn(
         role="user",
         mode=mode,
         for_person=door.for_person,
+        sender_id=member_id,
         resolved_refs=[],
         extra_context=None,
     )
@@ -366,6 +367,5 @@ async def _stage_turn(
         session=session,
         message=message,
         run_id=run.id,
-        acting_subject=door.originating_operator,
     )
     return run.id

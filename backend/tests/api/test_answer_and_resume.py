@@ -50,7 +50,7 @@ async def test_answer_requeues_and_resume_sees_answer(app_session: AppSessionFac
     async with app_session(tenant) as db:
         loaded = await db.get(m.AgentRun, run_id)
         assert loaded is not None
-        await resolve_clarification(db, run=loaded, answer="Odoo 17")
+        await resolve_clarification(db, run=loaded, answer="Odoo 17", answered_by=None)
         assert loaded.state == RunState.QUEUED.value
 
     seen_task: dict[str, str] = {}

@@ -28,7 +28,7 @@ def _agent_template_manifest(**overrides: object) -> dict[str, object]:
     }
     spec.update(overrides)
     return {
-        "name": "finance_bookkeeper",
+        "name": "made_up_bookkeeper",
         "version": "1.0.0",
         "type": "agent_template",
         "trust": "first_party",
@@ -74,7 +74,7 @@ async def test_instantiate_agent_fills_mission_persona_and_memory(
         assert agent.definition["persona"] == "# Dana\nPrecise and calm."
         assert agent.definition["skills"] == ["Month-end close"]
         assert agent.definition["max_steps"] == 24
-        assert agent.definition["plugin"] == "finance_bookkeeper"
+        assert agent.definition["plugin"] == "made_up_bookkeeper"
         stores = (
             (
                 await s.execute(

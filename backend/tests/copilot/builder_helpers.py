@@ -206,6 +206,7 @@ async def copilot_run(
             "chat_session_id": str(seat.session_id),
             "door": "web",
             "originating_operator": seat.subject,
+            "for_member": str(seat.member_id),
             "operator_role": role,
             "task": "Baue mir einen Angebotsprozess",
             **ctx,

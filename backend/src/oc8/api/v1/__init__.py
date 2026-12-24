@@ -37,6 +37,7 @@ from oc8.api.v1 import (
     copilot_solutions,
     credentials,
     dashboard,
+    data_rights,
     decision_settings,
     departments,
     events,
@@ -147,6 +148,7 @@ api_router.include_router(copilot_builder.router, tags=["copilot"])
 api_router.include_router(copilot_solutions.router, tags=["copilot"])
 api_router.include_router(flows.router, tags=["flows"])
 api_router.include_router(flow_triggers.router, tags=["flows"])
+api_router.include_router(data_rights.router, tags=["data-rights"])
 api_router.include_router(governance.router, tags=["governance"])
 api_router.include_router(triggers.router, tags=["triggers"])
 api_router.include_router(webhooks.router, tags=["webhooks"])

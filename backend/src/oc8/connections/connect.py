@@ -225,6 +225,7 @@ async def prepare_system(
             tenant_id=tenant_id,
             capa_id=row.id,
             granted_permissions=consent_required(version),
+            principal=actor.principal,
         )
         first_connect = True
     if first_connect:

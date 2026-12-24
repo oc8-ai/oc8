@@ -345,11 +345,10 @@ async def test_get_messages_returns_them_in_order(
 # without ALSO already bypassing department scope by that older mechanism, so
 # `create_chat_session`'s department-carve-out cannot be isolated end-to-end
 # through the ordinary role-assignment path -- `test_assistant_visible_...`
-# below tests that exact code path directly instead. `get_messages`/
-# `post_message`'s carve-out, by contrast, IS independently observable through
-# HTTP even for two `org_admin`s: their ownership check is per-member
-# (`session.member_id != actor.member.id`), which `org_admin`'s blanket
-# tenant-wide read has never touched.
+# below tests that exact code path directly instead. Whose session it is, by
+# contrast, IS observable through HTTP even for two `org_admin`s: the check is
+# per-member, and no permission opens a colleague's
+# (tests/api/test_oscar_chats_are_private.py covers every other door).
 
 
 async def test_get_assistant_lazily_provisions_and_is_idempotent(
@@ -495,14 +494,11 @@ async def test_an_unmapped_role_still_cannot_reach_the_assistant(
             assert r.status_code == 403, r.text
 
 
-async def test_copilot_manage_holder_can_read_and_reply_in_a_colleagues_assistant_session(
+async def test_copilot_manage_holder_can_neither_read_nor_reply_in_a_colleagues_assistant_session(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """The Assistant session ownership check (`session.member_id !=
-    actor.member.id`) is per-member and untouched by department/tenant-wide
-    scope -- so even a second org_admin (a real copilot:manage holder) would
-    404 on a colleague's Assistant session without this bypass. Regression
-    for the get_messages/post_message carve-out specifically."""
+    """A chat with the Assistant is its member's alone: a second org_admin (a
+    real copilot:manage holder) gets the same 404 as for no chat at all."""
     tenant = uuid.uuid4()
     app = create_app()
     other_token = get_identity_provider().mint(
@@ -524,22 +520,21 @@ async def test_copilot_manage_holder_can_read_and_reply_in_a_colleagues_assistan
                 f"/api/v1/chat/sessions/{session_id}/messages",
                 headers={"Authorization": f"Bearer {other_token}"},
             )
-            assert get_r.status_code == 200, get_r.text
+            assert get_r.status_code == 404, get_r.text
 
             post_r = await c.post(
                 f"/api/v1/chat/sessions/{session_id}/messages",
                 json={"message": "Hallo!"},
                 headers={"Authorization": f"Bearer {other_token}"},
             )
-            assert post_r.status_code == 201, post_r.text
+            assert post_r.status_code == 404, post_r.text
 
 
 async def test_a_foreign_seat_only_member_without_copilot_manage_still_cannot_read_a_session(
     app_session: AppSessionFactory,
 ) -> None:
-    """The negative control for the previous test: a foreign member with a
-    seat elsewhere, but no copilot:manage, still 404s on someone else's
-    Assistant session."""
+    """The same for a foreign member with a seat elsewhere and no
+    copilot:manage."""
     tenant = uuid.uuid4()
     subject = "seat-only-viewer"
     async with app_session(tenant) as db:
@@ -623,43 +618,24 @@ async def test_assistant_visible_defaults_to_copilot_use(
         )
 
 
-async def test_assistant_visible_with_an_explicit_copilot_manage_requirement(
+async def test_copilot_manage_alone_does_not_make_the_assistant_visible(
     app_session: AppSessionFactory,
 ) -> None:
-    """The stricter, explicit-permission call `_owned_session`'s foreign-session
-    branch makes: copilot:use ALONE must not satisfy it, only copilot:manage."""
+    """There is one bar, `copilot:use`, for one's OWN session. `copilot:manage`
+    used to be a second one, for somebody else's; it opens nothing now."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         assistant = await get_or_create_assistant(db, tenant_id=tenant)
-
-        use_only = Authority(
-            tenant_wide=frozenset({COPILOT_USE}), unrestricted=False, decides_everywhere=False
-        )
-        assert (
-            await _assistant_visible(
-                db,
-                tenant_id=tenant,
-                authority=use_only,
-                agent_id=assistant.id,
-                permission=perm(COPILOT, MANAGE),
-            )
-            is False
-        )
-
-        manage_grant = Authority(
+        manage_only = Authority(
             tenant_wide=frozenset({perm(COPILOT, MANAGE)}),
             unrestricted=False,
             decides_everywhere=False,
         )
         assert (
             await _assistant_visible(
-                db,
-                tenant_id=tenant,
-                authority=manage_grant,
-                agent_id=assistant.id,
-                permission=perm(COPILOT, MANAGE),
+                db, tenant_id=tenant, authority=manage_only, agent_id=assistant.id
             )
-            is True
+            is False
         )
 
 
@@ -1185,10 +1161,10 @@ async def test_get_session_run_returns_the_owners_own_run(
             assert get_r.json()["id"] == str(run.id)
 
 
-async def test_get_session_run_lets_an_oversight_admin_read_a_colleagues_assistant_run(
+async def test_get_session_run_404s_for_an_admin_on_a_colleagues_assistant_run(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """copilot:manage oversight carve-out, same as get_messages."""
+    """No oversight through copilot:manage, same as get_messages."""
     tenant = uuid.uuid4()
     app = create_app()
     other_token = get_identity_provider().mint(
@@ -1218,8 +1194,7 @@ async def test_get_session_run_lets_an_oversight_admin_read_a_colleagues_assista
                 f"/api/v1/chat/sessions/{session_id}/runs/{run_id}",
                 headers={"Authorization": f"Bearer {other_token}"},
             )
-            assert get_r.status_code == 200, get_r.text
-            assert get_r.json()["id"] == run_id
+            assert get_r.status_code == 404, get_r.text
 
 
 async def test_get_session_run_404s_for_a_run_belonging_to_a_different_session(
@@ -1421,9 +1396,8 @@ async def test_live_session_send_is_unchanged(
 async def test_a_colleague_cannot_queue_into_someone_elses_running_answer(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """A copilot:manage holder may reply in a colleague's Assistant chat, but
-    not while its answer runs: her message could never become the owner's
-    next turn (spec §5.5), and it never starts a parallel one."""
+    """To a copilot:manage holder a colleague's Assistant chat does not exist,
+    answering or not: nothing is queued on its run and no turn starts."""
     tenant = uuid.uuid4()
     other = {
         "Authorization": "Bearer "
@@ -1441,8 +1415,8 @@ async def test_a_colleague_cannot_queue_into_someone_elses_running_answer(
                 json={"message": "Von mir"},
                 headers=other,
             )
-            assert r.status_code == 409, r.text
-            assert "An answer is still running" in r.json()["detail"]
+            assert r.status_code == 404, r.text
+            assert "running" not in r.text
 
     assert len(await _chat_runs(app_session, tenant)) == 1
     async with app_session(tenant) as db:

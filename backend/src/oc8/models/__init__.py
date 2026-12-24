@@ -38,6 +38,7 @@ from oc8.models.core import (
     RolePermission,
 )
 from oc8.models.credentials import Credential, CredentialAgent, CredentialDepartment
+from oc8.models.data_rights import AgentDataRelease, DataAreaRelease
 from oc8.models.direct_access import DirectAccessGrant
 from oc8.models.flow import Flow, FlowRun, FlowVersion
 from oc8.models.guardrails import (
@@ -122,6 +123,7 @@ __all__ = [
     "Agent",
     "AgentBatch",
     "AgentBatchRow",
+    "AgentDataRelease",
     "AgentGuardrailLegacy",
     "AgentGuardrailRuleStatus",
     "AgentRun",
@@ -157,6 +159,7 @@ __all__ = [
     "CredentialAgent",
     "CredentialDepartment",
     "DashboardPreset",
+    "DataAreaRelease",
     "DataBoard",
     "DataBoardBatch",
     "DataBoardRecord",

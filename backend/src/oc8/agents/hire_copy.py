@@ -211,6 +211,8 @@ def _trigger_prefill(trigger: m.Trigger) -> dict[str, Any]:
         out["config"] = {str(k): v for k, v in (trigger.event_config or {}).items()}
         if trigger.precondition:
             out["precondition"] = trigger.precondition
+    elif trigger.carries_messages:
+        out["carries_messages"] = True
     return out
 
 
@@ -547,7 +549,12 @@ async def hire_copy(
         agent.presentation = {**agent.presentation, "avatar_color": ov.avatar_color}
     show_model(agent, await db.get(m.ModelConfig, model_config_id) if model_config_id else None)
     report.dropped_rules = await add_hired_agent(
-        db, agent, dept, gated=gated, copy_from=source_rules(payload)
+        db,
+        agent,
+        dept,
+        gated=gated,
+        copy_from=source_rules(payload),
+        hired_by=hirer.id,
     )
 
     skills, skills_total = await _skills(db, source, hirer)

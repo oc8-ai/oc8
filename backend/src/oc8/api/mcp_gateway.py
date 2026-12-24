@@ -75,10 +75,8 @@ from oc8.agent.harness.stages.b_usage_limit import (
 from oc8.agent.mcp_auth import declared_recipient_fields as _declared_recipient_fields
 from oc8.agent.mcp_pool import CallTiming, changed_nothing, never_reached_the_tool
 from oc8.agent.outward import (
-    already_delivered,
-    is_unparsable,
+    delivery_refusal,
     outward_target,
-    refusal_for,
     remember_delivery,
 )
 from oc8.agent.provenance import fence, shorten_long_strings
@@ -90,6 +88,7 @@ from oc8.agent.run_files import (
     RunFiles,
     collect_kept_files,
     decode_file_paths,
+    file_ids_of,
     pin_and_check_file_arguments,
 )
 from oc8.agent.tool_idempotency import (
@@ -130,6 +129,18 @@ from oc8.connections.tool_connection import connection_for_context
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
+from oc8.data_rights.asker import record_text_author
+from oc8.data_rights.decide import (
+    DataCheck,
+    Reader,
+    apply_check,
+    check_data,
+    login_key,
+    lookups_allowed,
+    no_access_text,
+    stored_reader,
+)
+from oc8.data_rights.touched import inherit_from_files, store_notes
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -140,13 +151,28 @@ from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
 from oc8.observability import record_tool_phases
 from oc8.previews.card import held_file_terms
-from oc8.realtime.emit import keep_off_the_feed, note_focus, publish_run_content, record_activity
+from oc8.realtime.emit import (
+    keep_off_the_feed,
+    note_focus,
+    publish_run_content,
+    record_activity,
+    works_for_run,
+)
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
-from oc8.runtime.approval_resume import claim_approval, live_decisions, rejection_text
+from oc8.runtime.approval_resume import (
+    call_target,
+    claim_approval,
+    live_decisions,
+    rejection_text,
+    runs_as_asked,
+    told_why,
+    waits_as_asked,
+)
 from oc8.runtime.cancellation import run_stop
 from oc8.runtime.input_files import INPUT_PATH, fetch_command, fetched_input_name
+from oc8.runtime.person import as_asked
 from oc8.runtime.run_context import merge_context
 from oc8.skills.runtime import (
     LoadedSkill,
@@ -213,6 +239,7 @@ async def _caller(
     if is_rehearsal(run):
         # A test run leaves no line in the activity feed.
         keep_off_the_feed(db)
+    works_for_run(db, run.id)
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
@@ -297,9 +324,10 @@ async def _with_integrations(
         return found
     pinned = await resolve_version(db, run, agent)
     policies = (await _guardrails(db, agent, pinned, dept)).assigned
-    return found + await integration_connections(
-        db, agent=agent, policies=policies, have={c.name for c in found}, run=run
-    )
+    with as_asked(run, waits_as_asked(run.context)):
+        return found + await integration_connections(
+            db, agent=agent, policies=policies, have={c.name for c in found}, run=run
+        )
 
 
 async def _remember_routes(
@@ -501,17 +529,20 @@ async def _env(
     *,
     tool: str | None = None,
     listing: bool = False,
+    asked: bool = False,
 ) -> McpLaunchEnv:
     # The run decides whose account the bridge gets (connections/access.py).
     # A rehearsal asks nobody to connect an account: the call is simulated.
-    return await run_mcp_env(
-        db,
-        run=run,
-        conn=conn,
-        tool=tool,
-        listing=listing,
-        record=not is_rehearsal(run),
-    )
+    # `asked`: the call `runs_as_asked`; its tool must be listed for it, too.
+    with as_asked(run, asked or (listing and waits_as_asked(run.context))):
+        return await run_mcp_env(
+            db,
+            run=run,
+            conn=conn,
+            tool=tool,
+            listing=listing,
+            record=not is_rehearsal(run),
+        )
 
 
 # ------------------------------------------------------------------ initialize
@@ -887,6 +918,8 @@ async def pool_record_values(
     value_spec: dict[str, Any] | None,
     attribute_specs: Sequence[dict[str, Any]],
     annotations_of: guardrail_lookup.AnnotationsOf,
+    data_check: DataCheck,
+    asked: bool = False,
 ) -> Mapping[tuple[str, str], FieldValue]:
     """What the agent's rules in effect compare of the record a connection
     call acts on, read before the call is decided (`oc8.guardrails.lookup`)
@@ -897,8 +930,10 @@ async def pool_record_values(
     written to the transcript. Shared by the gateway and the isolated
     runtime's `/tool` and held re-run.
     `value_spec` and `attribute_specs` are the ones the call itself is gated
-    with, so a read is gated alike."""
-    if conn is None or agent.is_tenant_assistant:
+    with, so a read is gated alike. `data_check`: the call's own data rights
+    check; what the asking person may not see is not read for a rule either.
+    `asked`: the call `runs_as_asked`, and so does what is read to decide it."""
+    if conn is None or agent.is_tenant_assistant or data_check.refusal is not None:
         return NO_RECORD_VALUES
     scopes = _manifest_scopes(conn)
     if mode_withholds(mode_from_context(run.context), tool, tool_scopes=scopes):
@@ -915,7 +950,13 @@ async def pool_record_values(
         arguments=arguments,
         config=cfg,
     )
-    if not plan:
+    if not plan or not await lookups_allowed(
+        db,
+        data_check,
+        agent=agent,
+        conn=conn,
+        reads=guardrail_lookup.read_requests(plan),
+    ):
         return NO_RECORD_VALUES
     # Each read's launch environment is resolved here, on this request's
     # session, before any read starts: a read cut off at its deadline is
@@ -929,9 +970,9 @@ async def pool_record_values(
         ):
             continue
         try:
-            launches[cp.read_tool] = await run_mcp_env(
-                db, run=run, conn=conn, tool=cp.read_tool, record=False
-            )
+            with as_asked(run, asked):
+                launch = await run_mcp_env(db, run=run, conn=conn, tool=cp.read_tool, record=False)
+            launches[cp.read_tool] = launch if data_check.covers(launch.identity.login) else None
         except Exception as exc:
             logger.warning(
                 "guardrail lookup on %s has no launch environment: %s",
@@ -1463,6 +1504,7 @@ async def _call_tool(
     if file_paths:
         try:
             arguments = await pin_and_check_file_arguments(arguments, file_paths, RunFiles.of(run))
+            await inherit_from_files(db, run, file_ids_of(arguments, file_paths))
         except FileReferenceError as exc:
             file_refusal = str(exc)
     tc = ToolCall(id=str(uuid.uuid4()), name=name, arguments=arguments)
@@ -1486,6 +1528,32 @@ async def _call_tool(
         shown = advertised_as(run.context, connection or "", read_tool)
         return _gate_spec(run.context, shown).get("annotations")
 
+    # May the call's data reach whoever asked: checked before anything is read
+    # for it, applied to the decision below. Judged on what would be sent.
+    # A call approved with a decider's own words is judged as it was asked.
+    decisions = await live_decisions(
+        db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
+    )
+    # The call on ITS system: the model names a connection's tool, and the
+    # route above replaced that name with the tool's own, which another
+    # system may offer too.
+    this_call = call_target(
+        run.context,
+        connection_id=conn.id if conn is not None else None,
+        core=is_core_call(tc.name, routed=routed),
+        tool=tc.name,
+        systems=[c.name for c in conns],
+        core_names=CONTROL_TOOL_NAMES,
+    ).call(_call_sig(tc))
+    asked = runs_as_asked(decisions, this_call)
+    with as_asked(run, asked):
+        data_check = (
+            await check_data(
+                db, run=run, agent=agent, conn=conn, tool=tc.name, arguments=tc.arguments
+            )
+            if conn is not None and not is_core_call(tc.name, routed=routed)
+            else DataCheck()
+        )
     # The record the rules compare is read first, on the arguments decided
     # below.
     record_values = (
@@ -1501,6 +1569,8 @@ async def _call_tool(
             value_spec=value_spec,
             attribute_specs=attribute_specs,
             annotations_of=_read_annotations,
+            data_check=data_check,
+            asked=asked,
         )
         if conn is not None and file_refusal is None and not is_core_call(tc.name, routed=routed)
         else NO_RECORD_VALUES
@@ -1541,23 +1611,29 @@ async def _call_tool(
         decision = Decision(
             Effect.DENY, await _unknown_files_reason(db, run, conn, tc.name, advertised)
         )
+    if conn is not None:
+        decision = await apply_check(db, run=run, conn=conn, decision=decision, check=data_check)
+        await store_notes(db, run)
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
-    decisions = await live_decisions(
-        db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
-    )
     approved_call = False
     #: What the call would need were its approval gone by dispatch: claimed
     #: only then (see `_claim_or_ask` below), so a call refused before it
     #: runs never spends a person's "yes".
     held_decision = decision
     if decision.effect is Effect.REQUIRE_APPROVAL:
-        verdict = decisions.get(_call_sig(tc))
-        if verdict == "approve" and decisions.available(_call_sig(tc)):
+        verdict = decisions.get(this_call)
+        if verdict == "approve" and decisions.available(this_call):
             approved_call = True
             decision = guardrail_runtime.approved(decision)
         elif verdict == "reject":
-            decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
+            decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
+    elif asked and decision.effect is Effect.ALLOW:
+        # Not held any more, but it runs as asked on that approval: claimed all
+        # the same, so that it does so once.
+        approved_call = True
+        held_decision = Decision(Effect.REQUIRE_APPROVAL, "the approval was used up")
+    decision = told_why(decision, decisions, this_call)
     if (
         decision.effect is Effect.REQUIRE_APPROVAL
         and conn is not None
@@ -1723,6 +1799,9 @@ async def _call_tool(
     # Idempotency (§8.7 R5) for calls that CHANGE something. Reads are exempt:
     # replaying a search would hide the changes the agent is meant to observe.
     writes = required_right(tc.name, scopes) != "read"
+    # Without a login nothing was judged: the call goes on to fail for want of
+    # one, never to an earlier call's answer.
+    may_answer = data_check.may_answer
 
     # Who may touch this record, and how far this run may reach.
     #
@@ -1731,7 +1810,9 @@ async def _call_tool(
     # two agents reading the same queue is not a conflict -- it is how a queue
     # works.
     identities = (
-        changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id) if writes else ()
+        changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id)
+        if writes and may_answer
+        else ()
     )
     #: The claims this very call made, given back if it creates nothing.
     claimed: list[tuple[str, str]] = []
@@ -1787,13 +1868,26 @@ async def _call_tool(
             await _rebind_tenant(db, run.tenant_id)
             return _tool_result(claim_refusal(label, holder), is_error=True)
 
-    if writes and run.task_id is not None:
+    target = outward_target(
+        tc.name,
+        tc.arguments,
+        focus_spec,
+        outward_tools,
+        skip_spec=cfg.get("outward_skip_spec"),
+    )
+    reader = (
+        await stored_reader(db, data_check, run=run, agent=agent, conn=conn, tool=tc.name)
+        if may_answer and (writes or target is not None)
+        else Reader()
+    )
+    if writes and may_answer and run.task_id is not None:
         replay = await replayed_result(
             db,
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             tool=tc.name,
             arguments=tc.arguments,
+            reader=reader,
         )
         if replay is not None:
             # Enriched like the first result, so a resumed harness sees the
@@ -1833,24 +1927,15 @@ async def _call_tool(
     # Before the call, never after: the point is that the recipient is not
     # reached a second time, and a check that ran afterwards would only be able
     # to report it.
-    target = outward_target(
-        tc.name,
-        tc.arguments,
-        focus_spec,
-        outward_tools,
-        skip_spec=cfg.get("outward_skip_spec"),
-    )
     # A call a person approved through its card is the person's decision: the
     # guard stops unattended repeats, never a human's "yes" (E2E N1).
-    if target is not None and not approved_call:
-        if is_unparsable(target) or (
-            run.task_id is not None
-            and await already_delivered(
-                db, tenant_id=run.tenant_id, task_id=run.task_id, target=target
-            )
-        ):
+    if target is not None and may_answer and not approved_call:
+        sent_before = await delivery_refusal(
+            db, tenant_id=run.tenant_id, task_id=run.task_id, target=target, reader=reader
+        )
+        if sent_before is not None:
             await _created_nothing()
-            return _tool_result(refusal_for(target), is_error=True)
+            return _tool_result(sent_before, is_error=True)
 
     # Usage limits, last before the call: anything refused above never used up
     # the agent's budget. Settled below -- given back only for a call that
@@ -1878,6 +1963,7 @@ async def _call_tool(
             tool=tc.name,
             arguments=tc.arguments,
             refusal=usage_hold.refusal,
+            link=run_link(run.id, run.context),
             originating_operator=run.context.get("originating_operator"),
         )
         await db.commit()
@@ -1893,9 +1979,11 @@ async def _call_tool(
         # of this, and a failure there belongs to the model as a tool error --
         # not as a 500 out of the whole tools/call. Done before the live-log
         # line so that line can carry the record's own address.
-        launch = await _env(conn, db, run, tool=tc.name)
+        launch = await _env(conn, db, run, tool=tc.name, asked=asked)
         env = launch.env
         clock.mark("access")
+        if not data_check.covers(launch.identity.login):
+            raise PermissionError(no_access_text(conn, data_check.asker))
     except ConnectionRequired as exc:
         # Already recorded on the run for the "connect" call to action; the
         # model gets the reason verbatim (it starts `connection_required:`).
@@ -1922,7 +2010,7 @@ async def _call_tool(
     # again. Kept when the call then fails -- the far system may have acted
     # first (`claim_approval`).
     if approved_call:
-        if await claim_approval(db, run, decisions, _call_sig(tc)) is None:
+        if await claim_approval(db, run, decisions, this_call) is None:
             await usage_hold.settle(succeeded=False)
             await _created_nothing()
             if rehearsal:
@@ -2012,7 +2100,13 @@ async def _call_tool(
             )
 
     if target is not None and run.task_id is not None:
-        await remember_delivery(db, tenant_id=run.tenant_id, task_id=run.task_id, target=target)
+        await remember_delivery(
+            db,
+            tenant_id=run.tenant_id,
+            task_id=run.task_id,
+            target=target,
+            account=login_key(conn, launch.identity.login),
+        )
     if writes and run.task_id is not None:
         # Only a SUCCESSFUL side effect is worth replaying; recording a failure
         # would answer a legitimate retry with the old error forever.
@@ -2023,6 +2117,7 @@ async def _call_tool(
             tool=tc.name,
             arguments=tc.arguments,
             result=output,
+            account=login_key(conn, launch.identity.login),
         )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.
@@ -2141,6 +2236,8 @@ async def _with_run_inputs(
     consumed = await consume_run_inputs(db, run_id=run.id, step=step_hint(run.context or {}))
     if not consumed:
         return payload
+    for item in consumed:
+        await record_text_author(db, run, item.author_member_id)
     await db.commit()
     await publish_inputs_consumed(run.tenant_id, run_id=run.id, consumed=consumed)
     extra = [

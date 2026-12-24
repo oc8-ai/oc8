@@ -76,7 +76,11 @@ async def _seed(
             agent_id=agent.id,
             source="chat",
             state="running",
-            context={"originating_operator": "alice", "task": "draft"},
+            context={
+                "originating_operator": "alice",
+                "on_behalf_of": str(alice.id),
+                "task": "draft",
+            },
         )
         db.add(run)
         await db.flush()

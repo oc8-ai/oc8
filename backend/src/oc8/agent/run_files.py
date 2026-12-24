@@ -50,16 +50,19 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, and_, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.copilot.privacy import others_oscar_run
+from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.results import usable_files
+from oc8.data_rights.touched import stored_mark
 from oc8.db.session import tenant_session
 from oc8.runtime.person import (
-    SEVERAL_PEOPLE,
     autonomous_sql,
+    is_conversation_of_sql,
     run_columns,
-    run_person_sql,
     whose_run,
 )
 from oc8.storage import s3
@@ -113,6 +116,8 @@ class RunFiles:
     run_id: uuid.UUID
     agent_id: uuid.UUID
     chat_session_id: uuid.UUID | None = None
+    #: The run's row, for what it has read by the time a file is kept.
+    run: m.AgentRun | None = field(default=None, compare=False, repr=False)
     #: Its own transaction per file: calls may run concurrently (a batch of
     #: reads), and a run's own session must never be shared between them.
     open_session: SessionOpener = field(default=tenant_session, compare=False)
@@ -125,7 +130,11 @@ class RunFiles:
         except ValueError:
             chat = None
         return cls(
-            tenant_id=run.tenant_id, run_id=run.id, agent_id=run.agent_id, chat_session_id=chat
+            tenant_id=run.tenant_id,
+            run_id=run.id,
+            agent_id=run.agent_id,
+            chat_session_id=chat,
+            run=run,
         )
 
     async def keep(self, *, name: str, content_type: str, raw: bytes) -> str:
@@ -147,6 +156,7 @@ class RunFiles:
                     filename=name,
                     raw=raw,
                     content_type=content_type,
+                    data_rights=stored_mark(self.run.context) if self.run is not None else None,
                 )
                 file_id = row.id
         except AttachmentRejected as exc:
@@ -237,12 +247,14 @@ class RunFiles:
         by. Raises `FileReferenceError` for a name several files carry."""
         return await self._find(db, ref)
 
-    async def _runs_alike(self, db: AsyncSession) -> Any:
-        """The runs whose files this run may use: itself, and the agent's other
-        runs that are the same person's -- or, for an autonomous run, the
-        agent's other autonomous runs (Ruling 15). A run that is nobody's own
-        and not autonomous either (several people, an unreadable account) sees
-        its own files only."""
+    async def _files_alike(self, db: AsyncSession) -> ColumnElement[bool]:
+        """The condition on files of runs for those this run may use: its own,
+        and those of the agent's other runs that are the same person's -- or,
+        for an autonomous run, the agent's other autonomous runs (Ruling 15).
+        A run that is nobody's own and not autonomous either (several people,
+        a deleted chat, a sign-in name without an id), or a turn its chat's
+        member did not write, sees its own files only."""
+        own = m.FileAttachment.owner_id == self.run_id
         run = (
             await db.execute(
                 select(m.AgentRun).where(
@@ -251,17 +263,27 @@ class RunFiles:
             )
         ).scalar_one_or_none()
         if run is None or run.agent_id != self.agent_id:
-            return None
-        whose = await whose_run(db, run)
+            return own
         cols = run_columns()
-        if whose.autonomous:
-            alike = autonomous_sql(cols)
-        elif whose.person and whose.person != SEVERAL_PEOPLE:
-            alike = run_person_sql(cols) == whose.person
+        whose = await whose_run(db, run)
+        if whose.steered_by is not None:
+            # Who SEES the run is not enough: a turn a colleague wrote in her
+            # chat would work with the files of her other runs (R55).
+            alike = is_conversation_of_sql(cols, whose.steered_by)
+        elif whose.autonomous:
+            # Of Oscar's, a run without a member shows nobody (`copilot.privacy`).
+            alike = and_(autonomous_sql(cols), not_(others_oscar_run(None)))
         else:
-            return None
-        return select(m.AgentRun.id).where(
-            m.AgentRun.tenant_id == self.tenant_id, m.AgentRun.agent_id == self.agent_id, alike
+            return own
+        of_agent = (m.AgentRun.tenant_id == self.tenant_id, m.AgentRun.agent_id == self.agent_id)
+        # What another run read, only when this one may use it too.
+        runs = select(m.AgentRun.id).where(*of_agent, alike)
+        return own | await usable_files(
+            db,
+            m.FileAttachment.owner_id.in_(runs),
+            agent=await db.get_one(m.Agent, self.agent_id),
+            asker=await resolve_asker(db, run),
+            run=run,
         )
 
     async def _find(self, db: AsyncSession, ref: str) -> m.FileAttachment | None:
@@ -269,16 +291,8 @@ class RunFiles:
         if file_id is None:
             return await self._find_by_name(db, ref.strip())
         of_run = m.FileAttachment.owner_type == "agent_run"
-        alike = await self._runs_alike(db)
         visible = [
-            of_run
-            & (
-                (m.FileAttachment.owner_id == self.run_id)
-                if alike is None
-                else or_(
-                    m.FileAttachment.owner_id == self.run_id, m.FileAttachment.owner_id.in_(alike)
-                )
-            ),
+            of_run & await self._files_alike(db),
             (m.FileAttachment.owner_type == "agent_instructions")
             & (m.FileAttachment.owner_id == self.agent_id),
         ]
@@ -700,6 +714,12 @@ def file_references(arguments: Any, paths: list[FilePath]) -> list[Any]:
     names, in the order its file arguments list them -- ids, names, paths,
     and whatever else the call put there."""
     return [value for _, _, value in _references(arguments, paths)]
+
+
+def file_ids_of(arguments: Any, paths: list[FilePath]) -> list[uuid.UUID]:
+    """The ids among the files a pinned call names."""
+    named = (value for value in file_references(arguments, paths) if isinstance(value, str))
+    return [file_id for value in named if (file_id := _file_id(value)) is not None]
 
 
 def _references(arguments: Any, paths: list[FilePath]) -> list[tuple[Any, str | int, Any]]:

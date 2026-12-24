@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import case, select
+from sqlalchemy import case, or_, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
@@ -67,6 +67,10 @@ from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_tempora
 from oc8.config import get_settings
 from oc8.connections.causal import causal_ancestors
 from oc8.copilot.notes import member_behind_run_task
+from oc8.copilot.privacy import readable_by_run, run_member
+from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
+from oc8.data_rights.results import usable_files
+from oc8.data_rights.touched import inherit_from_files
 from oc8.departments.personal import withholds_content_from_trail
 from oc8.departments.repo import (
     private_department_ids_for_agent,
@@ -90,7 +94,16 @@ from oc8.metering.budget import current_month_tokens, get_budget
 from oc8.modelrouter import NeutralTool, ToolCall, locality_for_provider
 from oc8.realtime.emit import record_activity
 from oc8.runtime.fencing import fence, one_line
-from oc8.runtime.person import FOR_PERSON, person_behind
+from oc8.runtime.person import (
+    FOR_MEMBER,
+    FOR_PERSON,
+    claimed_role,
+    is_withheld,
+    named_member_sql,
+    person_behind,
+    run_literals,
+    wrote_the_turn,
+)
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import clean_suggestions
 from oc8.skills.files import SkillFileError, read_skill_file
@@ -2613,6 +2626,20 @@ async def _member_behind_task(
     return await db.get(m.OrgMember, session.member_id)
 
 
+async def turn_is_members(
+    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID | None, member: m.OrgMember
+) -> bool:
+    """Whether a run on a chat's task may act as `member`, the chat's member
+    (`_member_behind_task`): for a chat's run, only when they wrote its turn
+    and nobody was withheld, told by id (`person.wrote_the_turn`). A colleague's
+    words in her chat never work with her rights. True without a run row (a
+    direct call)."""
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    if run is None or run.tenant_id != tenant_id or run.source != "chat":
+        return True
+    return wrote_the_turn(run.context, member.id)
+
+
 async def copilot_person(
     db: AsyncSession, *, tenant_id: uuid.UUID, task: m.Task | None
 ) -> m.OrgMember | None:
@@ -2649,10 +2676,14 @@ async def _member_may_reach_department(
     check" is not "anybody may".
     """
     member = await _member_behind_task(db, tenant_id=tenant_id, task=task)
-    if member is None:
+    if member is None or not await turn_is_members(
+        db, tenant_id=tenant_id, run_id=run_id, member=member
+    ):
         return False
     scope = await scope_for_member(
-        db, member, token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
+        db,
+        member,
+        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
     return scope.may_view(department_id)
 
@@ -2665,31 +2696,30 @@ async def _resolve_agent_actor(
     other door would resolve for them. Returns None (fail closed) when there
     is no chat session behind the task, no resolvable member, or when this
     run was posted into the session by someone OTHER than the session's own
-    member -- the `copilot:manage` oversight carve-out in `_owned_session`
-    (chat.py) lets an org_admin read and reply in a colleague's Assistant
-    session, but a write this tool performs must be attributed to, and
-    scoped as, the actual human on the other end of the conversation, never
-    the operator who merely viewed or replied in it.
+    member. No door lets anybody post into a colleague's chat today; runs
+    from before Oscar chats were private may still name such an operator, and
+    a write this tool performs must be attributed to, and scoped as, the
+    actual human on the other end of the conversation.
     """
     member = await _member_behind_task(db, tenant_id=tenant_id, task=task)
-    if member is None:
+    if member is None or not await turn_is_members(
+        db, tenant_id=tenant_id, run_id=run_id, member=member
+    ):
         return None
-    if run_id is not None:
-        run = await db.get(m.AgentRun, run_id)
-        if run is not None and run.tenant_id == tenant_id and run.source == "chat":
-            operator = (run.context or {}).get("originating_operator")
-            if isinstance(operator, str) and operator and operator != member.subject:
-                return None
     scope = await scope_for_member(
-        db, member, token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
+        db,
+        member,
+        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
     return AgentActor(member=member, scope=scope)
 
 
 async def _acting_token_role(
-    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID | None
+    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID | None, member: m.OrgMember
 ) -> str | None:
-    """The role claim of the token that started this chat, if there was one.
+    """The role claim of the token that started this chat, if there was one and
+    it was `member`'s own, told by id (`runtime.person.claimed_role`): whoever
+    is being scoped never borrows the claim of a colleague who wrote the turn.
 
     A member with no ASSIGNED role resolves to `permissions_for(token.role)`
     everywhere else in the system (`authz.authority._authority_of_member`), and
@@ -2722,10 +2752,9 @@ async def _acting_token_role(
     # Tenant and origin still checked, not assumed from the id: the claim is
     # only ever written by `chat/service.send_message`, and a run from another
     # tenant or another door has no business supplying one.
-    if run is None or run.tenant_id != tenant_id or run.source != "chat":
+    if run is None or run.tenant_id != tenant_id:
         return None
-    role = (run.context or {}).get("operator_role")
-    return str(role) if isinstance(role, str) and role else None
+    return claimed_role(run, member.id)
 
 
 #: How old the person's web turn may be for a later turn of its causal chain
@@ -2750,29 +2779,28 @@ async def person_token_role(
     inherits the claim along its explicit causal chain only: wake-up ->
     `wake_of_run_id` (the sub-run that finished) -> `parent_run_id` (the run
     that delegated) -> ... up to the first run that carries a claim, which must
-    be that person's own web turn (`originating_operator`) and at most
+    be that person's own web turn (by id, `claimed_role`) and at most
     `INHERITED_ROLE_MAX_AGE` old. Nothing else in the conversation lends a
     claim: a follow-up, a messenger turn or any run with no causal web parent
     gets None, and the assigned role decides alone (fail closed). Never
     anything the model said.
     """
-    role = await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
-    if role is not None or run_id is None:
-        return role
-    start = await db.get(m.AgentRun, run_id)
-    if start is None or start.tenant_id != tenant_id:
+    start = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    if start is None or start.tenant_id != tenant_id or is_withheld(start.context):
         return None
+    if _carries_a_claim(start):
+        return claimed_role(start, person.id)
     async for current in causal_ancestors(db, start):
-        context = current.context or {}
-        claim = context.get("operator_role")
-        if current.source != "chat" or not isinstance(claim, str) or not claim:
+        if not _carries_a_claim(current):
             continue
-        if context.get("originating_operator") != person.subject:
-            return None
         if current.created_at < dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE:
             return None
-        return claim
+        return claimed_role(current, person.id)
     return None
+
+
+def _carries_a_claim(run: m.AgentRun) -> bool:
+    return run.source == "chat" and bool((run.context or {}).get("operator_role"))
 
 
 async def owner_token_role(
@@ -2784,17 +2812,9 @@ async def owner_token_role(
     `knowledge.retrieval.lending_departments` through `owner_claim`, once it
     has found the owner.
 
-    Only the OWNER's claim: the run's own claim counts when the run's
-    `originating_operator` is the owner (`chat.audience._role_for`'s shape),
-    otherwise the claim inherited along the causal chain (`person_token_role`,
-    which checks the subject itself). Anybody else's claim lends nothing."""
-    if run_id is None:
-        return None
-    claim = await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id)
-    if claim is not None:
-        run = await db.get(m.AgentRun, run_id)
-        acting = (run.context or {}).get("originating_operator") if run is not None else None
-        return claim if acting == owner.subject else None
+    Only the OWNER's claim, the run's own or the one inherited along the
+    causal chain: `person_token_role` tells whose it is by id. Anybody else's
+    claim lends nothing."""
     return await person_token_role(db, tenant_id=tenant_id, run_id=run_id, person=owner)
 
 
@@ -2887,8 +2907,8 @@ async def _run_locality(
 async def _chat_owner_of_run(
     db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun
 ) -> m.OrgMember | None:
-    """The member a chat turn acts for: the chat's OWNER, and only when the
-    turn's `originating_operator` is that same person. None (refuse) for
+    """The member a chat turn acts for: the chat's OWNER, and only when they
+    sent the turn themselves on a live request, told by id. None (refuse) for
     anything else -- no chat, another tenant's, a turn an overseer posted in a
     colleague's chat, or an offboarded or vanished member."""
     ctx = run.context or {}
@@ -2914,7 +2934,7 @@ async def _chat_owner_of_run(
         member is None
         or member.tenant_id != tenant_id
         or member.deleted_at is not None
-        or member.subject != operator
+        or not wrote_the_turn(ctx, member.id)
     ):
         return None
     return member
@@ -3103,9 +3123,9 @@ async def _chat_of_owner_run(
     """The chat whose files a run may use, with the run: the run's OWN chat
     (`chat_session_id`, never an id the model names), this agent's, and only
     on its owner's own turn -- the rule of `chat.service.fitting_agents_for_turn`:
-    on the web, the owner sent it (`originating_operator`); on a messenger
-    nobody acts and the turn is the owner's (`for_person`, Ruling 58). None
-    for anything else: someone else's words in the chat, a follow-up, a run
+    the owner wrote it, told by id (`person.wrote_the_turn`), on the web
+    (`originating_operator`) or on a messenger (Ruling 58). None for anything
+    else: someone else's words in the chat, a follow-up, a run
     of no chat."""
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     if run is None or run.tenant_id != tenant_id or run.source != "chat":
@@ -3123,14 +3143,9 @@ async def _chat_of_owner_run(
     owner = await db.get(m.OrgMember, session.member_id)
     if owner is None or owner.tenant_id != tenant_id or owner.deleted_at is not None:
         return None
-    operator = ctx.get("originating_operator")
-    if operator:
-        person = operator
-    elif ctx.get("chat_channel"):
-        person = ctx.get(FOR_PERSON)
-    else:
+    if not (ctx.get("originating_operator") or ctx.get("chat_channel")):
         return None
-    if not isinstance(person, str) or person != owner.subject:
+    if not wrote_the_turn(ctx, owner.id):
         return None
     return session, run
 
@@ -3425,13 +3440,16 @@ async def _delegate(
         from oc8.copilot.agent_match import member_may_run_agent
 
         person = await copilot_person(db, tenant_id=tenant_id, task=task)
-        if person is not None and not await member_may_run_agent(
-            db,
-            member_id=person.id,
-            agent=target,
-            token_role=await person_token_role(
-                db, tenant_id=tenant_id, run_id=run_id, person=person
-            ),
+        if person is not None and not (
+            await turn_is_members(db, tenant_id=tenant_id, run_id=run_id, member=person)
+            and await member_may_run_agent(
+                db,
+                member_id=person.id,
+                agent=target,
+                token_role=await person_token_role(
+                    db, tenant_id=tenant_id, run_id=run_id, person=person
+                ),
+            )
         ):
             return f"refused: the person may not run {target.name}", None
 
@@ -3540,6 +3558,8 @@ async def _create_delegation(
             # further hop from it stays that person's run, never autonomous.
             # `temporary_chat`: a sub-run of a temporary chat keeps no notes
             # either (also re-derived from chat_session_id, `chat.temporary`).
+            # The id that goes with the name goes along, told now: for a chat's
+            # run who wrote the turn, so a colleague's words stay theirs.
             for carried in (
                 "door",
                 "followup",
@@ -3549,9 +3569,13 @@ async def _create_delegation(
             ):
                 if executing_run.context.get(carried) is not None:
                     context[carried] = executing_run.context[carried]
+            if person_behind(executing_run.context) is not None:
+                named = await db.scalar(select(named_member_sql(run_literals(executing_run))))
+                if named is not None:
+                    context[FOR_MEMBER] = str(named)
             # The brief may quote what the delegating run read: a restricted
             # run's sub-run is restricted from its first call -- one-way, as
-            # on every leg (`executor._delegating_run_restricted` does the
+            # on every leg (`executor._delegating_context` does the
             # same for the wake-up) -- so its model stays local and it is
             # neither offered nor allowed a web search.
             if executing_run.context.get("contains_restricted"):
@@ -3825,14 +3849,9 @@ async def _execute_read_resource(
     (`narrowing`: the run's pinned version; None reads the live row) reach
     the tool -- the row's department does not decide that."""
     from oc8.agent import mcp_pool
-    from oc8.agent.mcp_env import resolve_mcp_env
     from oc8.connections.access import ConnectionRequired
-    from oc8.connections.runtime_env import (
-        McpLaunchEnv,
-        pool_launch,
-        require_enabled,
-        run_mcp_env,
-    )
+    from oc8.connections.runtime_env import pool_launch, run_mcp_env
+    from oc8.data_rights.decide import apply_check, check_data, no_access_text
 
     connection = str(tc.arguments.get("connection", "")).strip()
     uri = str(tc.arguments.get("uri", "")).strip()
@@ -3864,24 +3883,33 @@ async def _execute_read_resource(
             row = None
     if row is None:
         return ControlOutcome(output=f"ERROR: no connected system named {connection}")
-    cfg = row.config if isinstance(row.config, dict) else {}
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
-    if run is not None:
-        # The run decides whose account the bridge gets (connections/access.py).
-        try:
-            # Reading a resource: a read-only login suffices (the core tool is
-            # no tool of the connection's own classification).
-            launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
-        except ConnectionRequired as exc:
-            return ControlOutcome(output=str(exc))
-    else:
-        try:
-            await require_enabled(db, row)
-        except ConnectionRequired as exc:
-            return ControlOutcome(output=str(exc))
-        env = await resolve_mcp_env(db, tenant_id=tenant_id, cfg=cfg, connection_name=row.name)
-        # No run: the connection's own account, nobody acting (`NOBODY`).
-        launch = McpLaunchEnv(env, reusable=True)
+    if run is None:
+        # Nobody can say who asked, so it may not (`oc8.data_rights`).
+        return ControlOutcome(output=f"ERROR: {no_access_text()}")
+    check = await check_data(
+        db,
+        run=run,
+        agent=agent,
+        conn=row,
+        tool=READ_RESOURCE.name,
+        arguments=tc.arguments,
+        right="read",
+    )
+    guarded = await apply_check(
+        db, run=run, conn=row, decision=Decision(Effect.ALLOW), check=check, ctx=None
+    )
+    if guarded.effect is Effect.DENY:
+        return ControlOutcome(output=f"ERROR: {guarded.reason}")
+    # The run decides whose account the bridge gets (connections/access.py).
+    try:
+        # Reading a resource: a read-only login suffices (the core tool is
+        # no tool of the connection's own classification).
+        launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
+    except ConnectionRequired as exc:
+        return ControlOutcome(output=str(exc))
+    if not check.covers(launch.identity.login):
+        return ControlOutcome(output=f"ERROR: {no_access_text(row, check.asker)}")
     try:
         # The whole launch, as a tool call builds it (`pool_launch`): the
         # read lands on the call's session instead of evicting it.
@@ -4057,6 +4085,8 @@ BOARD_WRITE_LOCK_TIMEOUT = "5s"
 #: Postgres `lock_not_available`: `lock_timeout` ran out.
 _LOCK_NOT_AVAILABLE = "55P03"
 
+#: Stands for the title of a card about data the person may not see.
+_NOT_SHARED = "(not shared with this person)"
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
 
@@ -4086,6 +4116,7 @@ async def _board_write(
     """Append one batch to a board the acting agent produces. Messages name keys
     and limits, never submitted values."""
     from oc8.boards.records import MAX_BATCH_ROWS, BoardWriteRefused, write_batch
+    from oc8.data_rights.touched import runs_mark
 
     if decision.effect is not Effect.ALLOW:
         return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
@@ -4124,6 +4155,8 @@ async def _board_write(
     # writes nothing.
     from oc8.db.session import tenant_session
 
+    # Read here: this leg may not have committed yet what it noted.
+    read = await runs_mark(db, [run_id])
     try:
         async with tenant_session(tenant_id) as short:
             # First: every lock this transaction takes waits a bounded time.
@@ -4138,6 +4171,7 @@ async def _board_write(
                 rows=batch_rows,
                 note=note or None,
                 run_id=run_id,
+                data_rights=read.kept(),
             )
             # After the writer: lock order is board row, cap lock, then the audit
             # chain (taken at this transaction's commit).
@@ -4284,7 +4318,9 @@ async def _may_view_budget(
     authority = await authority_for_member(
         db,
         agent_actor.member,
-        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+        token_role=await _acting_token_role(
+            db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+        ),
     )
     return perm(BUDGET, VIEW) in authority.tenant_wide
 
@@ -4702,6 +4738,7 @@ async def execute_control_tool(
         query = str(tc.arguments.get("query", "")).strip()
         if not query:
             return ControlOutcome(output="ERROR: search_memory requires a query")
+        recalling = await db.get(m.AgentRun, run_id) if run_id is not None else None
         # `retrieve_context` walks the tiers the frame grants READ on, so the
         # policy travels with the call rather than being re-derived here.
         recalled = await retrieve_context(
@@ -4717,6 +4754,8 @@ async def execute_control_tool(
                 if agent.is_tenant_assistant
                 else None
             ),
+            asker=await resolve_asker(db, recalling) if recalling is not None else UNIDENTIFIED,
+            run=recalling,
         )
         if not recalled.strip():
             return ControlOutcome(
@@ -5259,6 +5298,23 @@ async def execute_control_tool(
                 )
             )
         )
+        # And except a member's runs with Oscar: only for work of that chat.
+        reading = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        conditions.append(
+            m.FileAttachment.owner_id.in_(
+                select(m.AgentRun.id).where(
+                    readable_by_run(
+                        reading,
+                        member=await run_member(db, reading) if reading is not None else None,
+                        is_oscar=agent.is_tenant_assistant,
+                    )
+                )
+            )
+        )
+        # Nor one of a run that read what this one may not use for whoever asked.
+        reader = await resolve_asker(db, reading) if reading is not None else UNIDENTIFIED
+        usable = await usable_files(db, *conditions[:3], agent=agent, asker=reader, run=reading)
+        conditions.append(or_(m.FileAttachment.owner_id == run_id, usable))
         ordering: list[Any] = []
         if not run_id_arg and run_id is not None:
             ordering.append(case((m.FileAttachment.owner_id == run_id, 0), else_=1))
@@ -5270,6 +5326,8 @@ async def execute_control_tool(
         )
         if attachment is None:
             return ControlOutcome(output=f"ERROR: no such file: {filename}")
+        if reading is not None:
+            await inherit_from_files(db, reading, [attachment.id])
         if attachment.is_image:
             return ControlOutcome(
                 output=(
@@ -5579,6 +5637,7 @@ async def execute_control_tool(
                     tier=str(tc.arguments.get("tier", "")),
                     content=str(tc.arguments.get("content", "")),
                     metadata={"task_id": str(task.id)},
+                    source_run_id=run_id,
                     model_locality=await pinned_model_locality(db, agent, pinned),
                     member_id=(
                         await member_behind_run_task(
@@ -5621,6 +5680,7 @@ async def execute_control_tool(
                 tier=str(tc.arguments.get("tier", "")),
                 content=str(tc.arguments.get("content", "")),
                 metadata={"task_id": str(task.id)},
+                source_run_id=run_id,
                 model_locality=await pinned_model_locality(db, agent, pinned),
                 member_id=(
                     await member_behind_run_task(db, tenant_id=tenant_id, task=task, run_id=run_id)
@@ -5819,7 +5879,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         view_perm = perm(APPROVAL, VIEW)
         admitted = view_perm in authority.tenant_wide or agent_actor.scope.holds_anywhere(view_perm)
@@ -5840,8 +5902,21 @@ async def execute_control_tool(
         )
         if not rows:
             return ControlOutcome(output=f"No {status} approvals.")
+        # The titles go to a model, so deciding a card is not enough to have
+        # them read here (`approvals.content`, R98), and this run holds what
+        # the ones it is told are about.
+        from oc8.approvals.content import mark_behind, withheld_from
+        from oc8.data_rights.touched import take_over
+
+        withheld = await withheld_from(db, rows, member_id=agent_actor.member.id)
+        told = await mark_behind(db, [r for r in rows if r.id not in withheld])
+        listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        if listing is not None and told.entries:
+            await take_over(db, listing, told.entries, readers=told.readers)
         lines = [
-            f"- {r.id} | {r.title} | {r.action_type} | department {r.department_id}" for r in rows
+            f"- {r.id} | {_NOT_SHARED if r.id in withheld else r.title} | {r.action_type}"
+            f" | department {r.department_id}"
+            for r in rows
         ]
         return ControlOutcome(output="\n".join(lines))
 
@@ -5854,7 +5929,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         view_perm = perm(DEPARTMENT, VIEW)
         admitted = view_perm in authority.tenant_wide or agent_actor.scope.holds_anywhere(view_perm)
@@ -5892,7 +5969,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         view_perm = perm(AGENT, VIEW)
         admitted = view_perm in authority.tenant_wide or agent_actor.scope.holds_anywhere(view_perm)
@@ -5929,7 +6008,9 @@ async def execute_control_tool(
                 db,
                 target,
                 member_id=agent_actor.member.id,
-                token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+                token_role=await _acting_token_role(
+                    db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+                ),
             )
             if suggested:
                 output += "\n" + fence(
@@ -5968,7 +6049,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         # BUDGET_VIEW is not in SEAT_PERMISSIONS -- no department seat can ever
         # grant it, so there is deliberately no scope.holds_anywhere fallback
@@ -6016,7 +6099,9 @@ async def execute_control_tool(
         authority = await authority_for_member(
             db,
             agent_actor.member,
-            token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+            token_role=await _acting_token_role(
+                db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+            ),
         )
         date_from = _parse_iso(tc.arguments.get("date_from"))
         date_to = _parse_iso(tc.arguments.get("date_to"))

@@ -19,23 +19,20 @@ async def member_behind_run_task(
 ) -> uuid.UUID | None:
     """The member whose chat session opened `task`, or None.
 
-    None as well when `run_id` is a chat run someone OTHER than that member
-    posted (the `copilot:manage` oversight carve-out) -- the same rule as
-    `control_tools._resolve_agent_actor`: an operator replying in a
-    colleague's session neither reads nor writes that colleague's notes."""
+    None as well when `run_id` is a chat run whose turn that member did not
+    write -- the same rule as `control_tools._resolve_agent_actor`, told by the
+    writer's id (`person.wrote_the_turn`), never by a sign-in name: that may be
+    the member's own by now. A colleague's words in her chat neither read nor
+    write her notes."""
     if task is None:
         return None
-    from oc8.agent.control_tools import _member_behind_task
+    from oc8.agent.control_tools import _member_behind_task, turn_is_members
 
     member = await _member_behind_task(db, tenant_id=tenant_id, task=task)
-    if member is None:
+    if member is None or not await turn_is_members(
+        db, tenant_id=tenant_id, run_id=run_id, member=member
+    ):
         return None
-    if run_id is not None:
-        run = await db.get(m.AgentRun, run_id)
-        if run is not None and run.tenant_id == tenant_id and run.source == "chat":
-            operator = (run.context or {}).get("originating_operator")
-            if isinstance(operator, str) and operator and operator != member.subject:
-                return None
     return member.id
 
 

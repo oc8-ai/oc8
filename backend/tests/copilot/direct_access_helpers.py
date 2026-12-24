@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.agent.engine import open_run_task
+from tests.data_rights.rights import release_agent
 
 READ_WRITE: dict[str, Any] = {"enabled": True, "read": True, "modify": True}
 READ_ONLY: dict[str, Any] = {"enabled": True, "read": True, "modify": False}
@@ -63,6 +64,8 @@ async def direct_office(
             )
         )
         await db.flush()
+    # The system has no areas: the Copilot answers this team with all of it.
+    await release_agent(db, copilot, dept.id, "things")
     conn = m.McpConnection(
         tenant_id=tenant,
         department_id=dept.id,
@@ -155,6 +158,7 @@ async def chat_run(
         "chat_session_id": str(office.session_id),
         "door": door,
         "originating_operator": office.subject,
+        "for_member": str(office.member_id),
     }
     if on_behalf:
         ctx["on_behalf_of"] = str(office.member_id)

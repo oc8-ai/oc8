@@ -106,4 +106,4 @@ def test_odoo_seam_reads_the_recorded_shapes() -> None:
 
 
 def test_odoo_plugin_version_bumped() -> None:
-    assert manifest_version("odoo_mcp") == "1.14.0"
+    assert manifest_version("odoo_mcp") == "1.15.0"

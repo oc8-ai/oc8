@@ -231,6 +231,7 @@ async def _live(
                 "chat_session_id": str(builder.admin.session_id),
                 "door": "web",
                 "originating_operator": builder.admin.subject,
+                "for_member": str(builder.admin.member_id),
                 "operator_role": "org_admin",
                 "chat_mode": "agent",
             },

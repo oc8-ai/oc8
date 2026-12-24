@@ -28,16 +28,22 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.capas.discovery import find_plugin
 from oc8.capas.manifest import Manifest, SkillTemplateSpec, ToolPackConnection
-from oc8.connections.tool_connection import without_reserved
+from oc8.connections.tool_connection import RETIRED_KEY, without_reserved
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.data_rights.systems import known_targets, withdraw_if_new_target
 from oc8.skills.schema import SkillDefinitionError, parse_definition
 from oc8.skills.shipped import artifact_hash, is_customized, record_shipped, sync_shipped_skill
+
+if TYPE_CHECKING:
+    from oc8.auth import Principal
 
 logger = logging.getLogger(__name__)
 
@@ -390,12 +396,20 @@ def _refresh_declared_seams(
 
 
 async def _materialise_tool_pack(
-    db: AsyncSession, *, tenant_id: uuid.UUID, manifest: Manifest, version: m.CapaVersion
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    manifest: Manifest,
+    version: m.CapaVersion,
+    principal: Principal | None,
 ) -> None:
     spec = manifest.tool_pack
     if spec is None:
         return
     shipped = await _earlier_launches(db, version)
+    custom = (
+        await db.scalar(select(m.Capa.origin).where(m.Capa.id == version.capa_id))
+    ) == "custom" or find_plugin(manifest.name) is None
     for conn in spec.connections:
         # MANY, not one: the setup form creates a connection per department, so
         # the same plugin legitimately has several rows under one name. Reading
@@ -422,15 +436,32 @@ async def _materialise_tool_pack(
             .scalars()
             .all()
         )
-        for row in rows:
-            if _owned_by(row, plugin=manifest.name, key=conn.key):
-                _refresh_declared_seams(
-                    row, conn, shipped.get(conn.key, set()), plugin=manifest.name
-                )
+        owned = [r for r in rows if _owned_by(r, plugin=manifest.name, key=conn.key)]
+        for row in owned:
+            # A shipped capa's row had the mark while its folder was gone.
+            if custom != (row.config.get(CUSTOM_CAPA_KEY) is True):
+                config = {k: v for k, v in row.config.items() if k != CUSTOM_CAPA_KEY}
+                row.config = {**config, CUSTOM_CAPA_KEY: True} if custom else config
+        # Per name: a renamed row's releases are under its own.
+        known = {row.name: await known_targets(db, row, row.name) for row in owned}
+        for row in owned:
+            _refresh_declared_seams(row, conn, shipped.get(conn.key, set()), plugin=manifest.name)
+        for row in owned:
+            if row.config.get(RETIRED_KEY):
+                continue
+            await withdraw_if_new_target(db, principal=principal, conn=row, known=known[row.name])
         # Only the name counts here: departments and agents name the tool by
         # it, so a renamed row does not stand in for the tool's own.
-        if not any(row.name == conn.name for row in rows):
-            db.add(unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn))
+        if any(row.name == conn.name for row in rows):
+            continue
+        row = unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn)
+        if custom:
+            row.config = {**row.config, CUSTOM_CAPA_KEY: True}
+        else:
+            # Released while it had no row: for the capa on disk. A custom one's
+            # releases went when a version with another target was installed.
+            await withdraw_if_new_target(db, principal=principal, conn=row, known=set())
+        db.add(row)
     await db.flush()
 
 
@@ -457,11 +488,30 @@ def unbound_connection(
     )
 
 
+async def tool_pack_row(
+    db: AsyncSession, *, tenant_id: uuid.UUID, manifest: Manifest, conn: ToolPackConnection
+) -> m.McpConnection:
+    """`unbound_connection` for a row made outside enabling the capa: a custom
+    capa's carries the server's mark, as the row made on enabling does."""
+    row = unbound_connection(tenant_id=tenant_id, manifest=manifest, conn=conn)
+    origin = await db.scalar(
+        select(m.Capa.origin).where(m.Capa.tenant_id == tenant_id, m.Capa.name == manifest.name)
+    )
+    if origin == "custom":
+        row.config = {**row.config, CUSTOM_CAPA_KEY: True}
+    return row
+
+
 async def materialise_plugin_data(
-    db: AsyncSession, *, tenant_id: uuid.UUID, version: m.CapaVersion
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    version: m.CapaVersion,
+    principal: Principal | None = None,
 ) -> None:
     """Write the domain rows a data-only plugin describes. Add/flush only --
-    the caller owns the commit. Never raises for bad plugin data."""
+    the caller owns the commit. Never raises for bad plugin data. `principal`:
+    who enables it, for the audit."""
     try:
         manifest = Manifest.model_validate(version.manifest)
     except Exception:
@@ -469,4 +519,6 @@ async def materialise_plugin_data(
         return
     await _materialise_skill(db, tenant_id=tenant_id, manifest=manifest)
     await _materialise_flow(db, tenant_id=tenant_id, manifest=manifest)
-    await _materialise_tool_pack(db, tenant_id=tenant_id, manifest=manifest, version=version)
+    await _materialise_tool_pack(
+        db, tenant_id=tenant_id, manifest=manifest, version=version, principal=principal
+    )

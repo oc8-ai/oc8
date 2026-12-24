@@ -93,6 +93,9 @@ class TaskDTO(CamelModel):
     record_url: str | None = None
     title_translations: dict[str, str] = {}
     meta_translations: dict[str, str] = {}
+    #: The reader may not see what the task's run read: `title`, `meta` and
+    #: `record_url` quote it and are left out.
+    content_hidden: bool = False
 
 
 class ActivityDTO(CamelModel):
@@ -335,6 +338,9 @@ class ApprovalDTO(CamelModel):
     #: archived department must not delete the approval from the queue.
     department_name: str = ""
     agent_name: str = ""
+    #: A comment of the reader's takes the account of the person the work is
+    #: for away from it (R62): with either decision, or only a rejection.
+    comment_ends_account: Literal["any", "reject"] | None = None
     task_id: str | None = None
     task_title: str = ""
     #: The run this approval is holding, when there is one -- resolved from
@@ -409,6 +415,11 @@ class ApprovalDTO(CamelModel):
     #: (`api.v1.rule_suggestions.suggestion_offers`), for a caller who may
     #: edit the agent only; None for everyone else and while learning is off.
     rule_suggestion: RuleSuggestionDTO | None = None
+    #: The reader may neither read what the work behind the card read nor
+    #: decide it now (`approvals.content`): of the card only its kind, agent,
+    #: department, state, times, who decided it and the ids of the work that
+    #: waits for it are filled in.
+    content_hidden: bool = False
 
 
 class ToolAllowRuleDTO(CamelModel):
@@ -452,6 +463,14 @@ class PendingQuestionDTO(CamelModel):
     run_id: str
     text: str
     questions: list[QuestionDTO] = []
+    #: `text` and `questions` left out: the member may neither see what the run
+    #: read nor answer it. One they may answer is shown, or they could not.
+    content_hidden: bool = False
+    #: False: a colleague wrote the turn that asks. The chat's member can stop
+    #: it, not answer it here.
+    may_answer: bool
+    #: Whether whoever answers questions for the agent's department can.
+    answered_in_inbox: bool
 
 
 class ClarificationDTO(CamelModel):
@@ -480,6 +499,12 @@ class ClarificationDTO(CamelModel):
     #: Where the asking run comes from, when that is worth a line of its own:
     #: a batch row's label ("Batch 'Leads Q1', row 37"); None otherwise.
     context_label: str | None = None
+    #: An answer in the reader's own words takes the account of the person the
+    #: run is for away from it (R61). An offered option does not.
+    words_end_account: bool = False
+    #: `question`, `questions` and `context_label` left out: the reader may
+    #: neither see what the run read nor answer it.
+    content_hidden: bool = False
 
 
 class TaskBoardRowDTO(CamelModel):
@@ -500,6 +525,8 @@ class TaskBoardRowDTO(CamelModel):
     parent_task_id: str | None = None
     delegation_depth: int = 0
     created_at: str = ""
+    #: The title is not for the reader, and left out (as in `TaskDTO`).
+    content_hidden: bool = False
 
 
 class ClarificationAnswerDTO(CamelModel):
@@ -1643,7 +1670,9 @@ class McpConnectionDTO(CamelModel):
 
 
 class HttpTestCallResultDTO(CamelModel):
-    """One test call of an HTTP API tool; `excerpt` never carries a secret."""
+    """One test call of an HTTP API tool; `excerpt` never carries a secret.
+    `content_withheld`: the API answered, and the caller may not see what
+    (`excerpt` is empty for that reason)."""
 
     ok: bool
     status: int | None = None
@@ -1652,6 +1681,7 @@ class HttpTestCallResultDTO(CamelModel):
     truncated: bool = False
     error_class: Literal["auth", "token", "blocked", "unreachable", "http"] | None = None
     message: str = ""
+    content_withheld: bool = False
 
 
 class HttpToolDTO(CamelModel):
@@ -1833,6 +1863,16 @@ class RunDTO(CamelModel):
     # never recorded one: the timeline renders a missing duration as nothing
     # at all rather than as zero.
     step_timings: list[dict[str, object]] = []
+    #: What this reader may do with the run now, so the app offers nothing its
+    #: routes refuse (`oc8.api.v1.run.reader_doors`): answer what it asks, now
+    #: or later (`POST /runs/{id}/answer`), and the route that stops it for them
+    #: (`/cancel` or `/stop`). Filled where ONE run is read and for what Oscar
+    #: delegated, not on other lists.
+    may_answer: bool = False
+    stop_via: Literal["cancel", "stop"] | None = None
+    #: The run asks as this reader: a login they connect is the one a data-rights
+    #: refusal misses (`connection_required`). Filled like the two above.
+    login_is_yours: bool = False
     #: Why a tool call could not run: `{integration, provider, label, reason}`
     #: (connections design). The chat and the run history show a "connect"
     #: call to action for it.
@@ -1846,11 +1886,17 @@ class RunDTO(CamelModel):
     #: departmentId, agentId}` (oc8.connections.tool_denied). The chat and the
     #: run history say which tool and where an admin allows it.
     tool_denied: dict[str, Any] | None = None
+    #: Data rights blocked a tool call, and there is no login to connect for it
+    #: (`oc8.data_rights.decide.ACCESS_REFUSED`). Never says for what.
+    access_refused: bool = False
     #: A stop asked of the run while it is still going (`Wird gestoppt …`):
     #: when (the run_cancellation row), and whether it was forced. None once
     #: the run has ended, and for a run nobody stopped.
     stop_requested_at: str | None = None
     force_requested: bool = False
+    #: The run read data the caller may not see (`data_rights.results`): what it
+    #: made of it is left out, its state, times and cost are not.
+    content_hidden: bool = False
 
 
 class StoppedRunDTO(RunDTO):
@@ -1887,6 +1933,8 @@ class RunSummaryDTO(CamelModel):
     task_excerpt: str | None = None
     output_excerpt: str | None = None
     failure_reason: str | None = None
+    #: As on `RunDTO`.
+    content_hidden: bool = False
 
 
 class ActiveRunDTO(CamelModel):
@@ -2227,6 +2275,9 @@ class ChatMessageDTO(CamelModel):
     #: The run read restricted data (`ChatMessage.restricted`). The chat shows
     #: such an answer's HTML previews without scripts.
     restricted: bool = False
+    #: The reader may not see what the answer was made from (`chat.told`): its
+    #: content, parts, components and suggestions are left out.
+    content_hidden: bool = False
 
 
 class ReportDTO(CamelModel):
@@ -2388,6 +2439,8 @@ class TriggerDTO(CamelModel):
     #: The owner's display name, for showing whose trigger it is.
     created_by_name: str | None = None
     acts_for_creator: bool = False
+    #: kind='webhook' only: it delivers what people outside wrote.
+    carries_messages: bool = False
     #: Shown to its creator only: the agent changed since they last saved this
     #: trigger, so it no longer acts through their own account until they save
     #: it again (connection_required "schedule_needs_confirmation").
@@ -3047,10 +3100,12 @@ class QueuedTurnDTO(CamelModel):
 
 class RunSteeringDTO(CamelModel):
     """What the composer under a running run may do: write to it (`may_write`
-    -- still running), and whether its runtime takes messages at all
-    (`accepts_inputs`; when not, the composer offers Stop instead)."""
+    -- still running, and the reader's to steer), and whether its runtime takes
+    messages at all (`accepts_inputs`; when not, the composer offers Stop
+    instead). `may_stop` alone: the reader's run, but not theirs to write to."""
 
     may_write: bool
+    may_stop: bool
     accepts_inputs: bool
     inputs: list[RunInputDTO] = []
 
@@ -3096,6 +3151,8 @@ class LiveRunDTO(CamelModel):
     #: as on `RunDTO`.
     stop_requested_at: str | None = None
     force_requested: bool = False
+    #: As on `RunDTO`.
+    content_hidden: bool = False
 
 
 class LiveItemDTO(CamelModel):
@@ -3160,6 +3217,7 @@ class NotificationSettingDTO(CamelModel):
         "agent_lesson_proposed",
         "agent_rule_suggested",
         "trigger.paused",
+        "data_rights.review",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True
@@ -3475,6 +3533,8 @@ class AgentBatchRowDTO(CamelModel):
     waiting_on_id: str | None = None
     attempts: int
     tokens: int
+    #: As on `RunDTO`, for the run that worked the row.
+    content_hidden: bool = False
 
 
 # -- guardrail rules ("Was darf er?") ----------------------------------------------
@@ -3538,7 +3598,8 @@ class GuardrailLimitDTO(CamelModel):
 class RuleEvidenceDTO(CamelModel):
     """What a passed real-example test read for one record condition: the
     condition's `index`, the read tool, the example's id, the compared value
-    and when -- nothing else of the record."""
+    and when -- nothing else of the record. Id and value are None for an
+    editor who may not see that record."""
 
     index: int
     read_tool: str
@@ -3713,3 +3774,124 @@ class OwnActionDraftDTO(CamelModel):
     action: OwnActionDTO
     understood_as: dict[str, str]
     check: RuleStatusInfoDTO
+
+
+# Data rights as administrators see them (`/data-rights`). Names and yes/no
+# only: never a record, a chat, a run or the name of a login.
+
+
+class NamedDTO(CamelModel):
+    id: uuid.UUID
+    name: str
+
+
+class ReleasedAreaDTO(CamelModel):
+    area: str
+    released: bool
+
+
+class DataSystemDTO(CamelModel):
+    tool_key: str
+    label: str
+    #: Several systems have the name, so no release under it applies.
+    name_shared: bool
+
+
+class DepartmentSystemDTO(DataSystemDTO):
+    areas: list[ReleasedAreaDTO]
+
+
+class DepartmentDataRightsDTO(NamedDTO):
+    systems: list[DepartmentSystemDTO]
+
+
+class MemberAreaDTO(CamelModel):
+    area: str
+    #: The person's departments it is released to.
+    departments: list[NamedDTO]
+
+
+class ReachedAreaDTO(CamelModel):
+    area: str
+    reason: str
+
+
+class ReachingAgentDTO(NamedDTO):
+    #: The organisation's assistant.
+    is_assistant: bool
+    areas: list[ReachedAreaDTO]
+    #: Why it also answers with what no area lists; None: it does not.
+    everything_reason: str | None
+    #: It shows more than the person's own departments and login do.
+    further: bool
+
+
+class MemberSystemDTO(DataSystemDTO):
+    own_login: bool
+    areas: list[MemberAreaDTO]
+    agents: list[ReachingAgentDTO]
+
+
+class MemberDataRightsDTO(NamedDTO):
+    systems: list[MemberSystemDTO]
+
+
+class AgentReleaseDTO(CamelModel):
+    areas: list[str]
+    department_ids: list[uuid.UUID]
+    conversations: bool
+
+
+class ReviewedSystemDTO(DataSystemDTO):
+    areas: list[str]
+    release: AgentReleaseDTO
+
+
+class AskingDepartmentDTO(NamedDTO):
+    #: How many of its `members` can open a chat with the agent.
+    can_ask: int
+    members: int
+
+
+class UnmarkedWebhookDTO(CamelModel):
+    """An enabled webhook without `carriesMessages`: what comes in there is
+    automatic work, which neither a release nor the end of the review limits."""
+
+    id: uuid.UUID
+    name: str | None
+    #: The flow it starts, which runs the agent. None: the agent's own.
+    flow: NamedDTO | None
+
+
+class AgentDataRightsDTO(NamedDTO):
+    department: NamedDTO | None
+    #: None: no review runs.
+    review_until: datetime | None
+    systems: list[ReviewedSystemDTO]
+    departments: list[AskingDepartmentDTO]
+    #: How many people in no department can ask it.
+    without_department: int
+    #: It answers people outside the organisation.
+    outside: bool
+    webhooks: list[UnmarkedWebhookDTO]
+
+
+class ReleasedDepartmentDTO(NamedDTO):
+    areas: list[str]
+
+
+class ReleasedAgentDTO(NamedDTO):
+    areas: list[str]
+    departments: list[NamedDTO]
+    #: Also the outside people it talks to.
+    conversations: bool
+
+
+class SystemReleasesDTO(DataSystemDTO):
+    departments: list[ReleasedDepartmentDTO]
+    agents: list[ReleasedAgentDTO]
+    #: Whether they go when the connection asked about is deleted. None: none was.
+    lost_on_delete: bool | None = None
+    #: Its setup may point it at another server, and then they go as well. Not
+    #: a shipped capa's, which stays the system it is.
+    target_may_change: bool

@@ -17,13 +17,15 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
+from oc8.connections.runtime_env import run_mcp_env
 from oc8.modelrouter import NeutralTool, ToolCall
 from oc8.records.registry import issued_links
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
 from tests.api.test_mcp_gateway import _rpc, _seed, _token
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED, released_chat, turn_in
 
 pytestmark = pytest.mark.asyncio
 
@@ -162,8 +164,11 @@ async def test_the_isolated_runtime_hands_the_model_a_record_link(
         assert conn is not None
         conn.config = {**conn.config, **ODOO_CONFIG}
         # A copilot turn: the link belongs to the conversation, not the task.
-        session = uuid.uuid4()
-        run.context = {**run.context, "chat_session_id": str(session)}
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        chat = await released_chat(db, agent, conn.name)
+        session = chat.id
+        run.context = {**run.context, **turn_in(chat)}
 
     code, body = await _post_tool(tenant, agent_id, run_id, "search_records", ARGS)
     assert code == 200, body
@@ -181,8 +186,10 @@ async def test_a_failing_env_lookup_leaves_the_call_s_output_intact(
     async def _open(*_a: Any, **_kw: Any) -> _OdooSession:
         return _OdooSession()
 
-    async def _no_env(*_a: Any, **_kw: Any) -> dict[str, str]:
-        raise RuntimeError("secret store unreachable")
+    async def _no_env(*a: Any, tool: str | None = None, **kw: Any) -> Any:
+        if tool is None:  # for the link; a call names its tool
+            raise RuntimeError("secret store unreachable")
+        return await run_mcp_env(*a, tool=tool, **kw)
 
     stream = _SeeingStream(
         [
@@ -191,7 +198,7 @@ async def test_a_failing_env_lookup_leaves_the_call_s_output_intact(
         ]
     )
     monkeypatch.setattr("oc8.agent.engine._open_mcp_session", _open)
-    monkeypatch.setattr("oc8.agent.engine.resolve_mcp_env", _no_env)
+    monkeypatch.setattr("oc8.agent.engine.run_mcp_env", _no_env)
     monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
 
     tenant = uuid.uuid4()
@@ -237,6 +244,7 @@ async def test_the_engine_links_a_held_call_re_run_with_the_operator_s_answer(
             agent_id=agent.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "pending_elicitation": {
                     "connection": "things",
                     "tool": "create_record",

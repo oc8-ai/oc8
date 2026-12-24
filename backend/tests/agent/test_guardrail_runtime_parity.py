@@ -19,12 +19,15 @@ import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
+from oc8.data_rights.decide import DataCheck
 from oc8.guardrails.model import GuardrailRule, own_action_id, rule_hash
 from oc8.modelrouter import CompletionResult, NeutralTool, ToolCall, Usage, chunk_from_result
+from oc8.runtime.approval_resume import HeldCall, call_signature
 
 pytestmark = pytest.mark.asyncio
 
@@ -779,6 +782,7 @@ async def _isolated_run(
         task_id=task.id,
         state="running",
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_id": str(conn.id),
             "tool_file_arguments": {},
@@ -858,6 +862,7 @@ async def _isolated(
             tier=guard.tier,
             value_spec=guard.value_spec,
             guardrails=guardrails,
+            data_check=DataCheck(),
         )
         held, why, _on_approval, _card = internal_agent._held_call_verdict(
             agent=loaded_agent,
@@ -871,6 +876,7 @@ async def _isolated(
             active_skills=[],
             guardrails=guardrails,
             guard=guard,
+            held_call=HeldCall(call_signature(name, arguments), str(conn_row.id), alone=True),
             record_values=record_values,
         )
         prepared = await internal_agent._prepare_connection_tools(
@@ -1311,12 +1317,12 @@ _RECORD_CASES = [c for c in CASES if c.id in LOOKUP_OUTCOMES]
 
 
 @pytest.mark.parametrize("case", _RECORD_CASES, ids=[c.id for c in _RECORD_CASES])
-async def test_every_runtime_looks_up_alike_and_audits_the_compared_value_only(
+async def test_every_runtime_looks_up_alike_and_audits_no_value(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, case: Case
 ) -> None:
     """The same lookup outcome in the engine, `/tool`, the held re-run and the
-    gateway, audited once per call: the compared value only on success,
-    never the response."""
+    gateway, audited once per call: never the record, its value or the
+    response."""
     from oc8.guardrails.lookup import LOOKUP_EVENT
 
     tenants: list[uuid.UUID] = []
@@ -1330,7 +1336,7 @@ async def test_every_runtime_looks_up_alike_and_audits_the_compared_value_only(
     await _engine(app_session, monkeypatch, case)
     await _isolated(app_session, case)
     assert await _gateway(app_session, case) == case.effect
-    status, value = LOOKUP_OUTCOMES[case.id]
+    status, _value = LOOKUP_OUTCOMES[case.id]
     # The engine; `/tool` and the held re-run; the gateway.
     expected_calls = [1, 2, 1]
     assert len(tenants) == len(expected_calls)
@@ -1352,18 +1358,16 @@ async def test_every_runtime_looks_up_alike_and_audits_the_compared_value_only(
             resource = row.resource
             assert resource["status"] == status, resource
             assert resource["read_tool"] == "mail_get" and resource["rule_ids"] == ["rv1"]
-            assert resource.get("value") == value
-            assert set(resource) <= {
+            assert set(resource) == {
                 "agent_id",
                 "run_id",
                 "connection",
                 "tool",
                 "read_tool",
-                "record_id",
+                "field",
                 "rule_ids",
                 "status",
                 "duration_ms",
-                "value",
             }
 
 
@@ -1435,6 +1439,7 @@ async def test_no_lookup_for_a_call_the_mode_withholds(
             tier=guard.tier,
             value_spec=guard.value_spec,
             guardrails=guardrails,
+            data_check=DataCheck(),
         )
     assert values == {} and _Server.calls == []
 

@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from oc8 import models as m
 from oc8.chat.service import record_assistant_reply, send_message
@@ -204,6 +205,34 @@ async def test_an_event_queued_in_a_rolled_back_savepoint_is_never_published(
         publish_after_commit(db, _publish("last"))
     await asyncio.sleep(0.01)
     assert fired == ["before", "outer", "after-inner", "last"]
+
+
+async def test_an_event_queued_in_a_savepoint_that_failed_to_flush_is_never_published(
+    app_session: AppSessionFactory,
+) -> None:
+    """A failed flush rolls the savepoint back by itself, and SQLAlchemy names
+    the flush's own transaction, not the savepoint, as the one rolled back."""
+    fired: list[str] = []
+
+    def _publish(name: str) -> Callable[[], Awaitable[None]]:
+        async def _go() -> None:
+            fired.append(name)
+
+        return _go
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        publish_after_commit(db, _publish("before"))
+        async with db.begin_nested():
+            publish_after_commit(db, _publish("outer"))
+            with pytest.raises(IntegrityError):
+                async with db.begin_nested():
+                    publish_after_commit(db, _publish("failed"))
+                    db.add(m.Flow(tenant_id=tenant, name=None))
+                    await db.flush()
+        publish_after_commit(db, _publish("last"))
+    await asyncio.sleep(0.01)
+    assert fired == ["before", "outer", "last"]
 
 
 async def test_an_audience_lookup_failure_never_breaks_the_reply(

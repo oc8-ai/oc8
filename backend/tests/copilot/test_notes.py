@@ -8,8 +8,10 @@ import pytest
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.copilot.notes import delete_note, list_notes
+from oc8.data_rights.asker import AUTOMATIC
 from oc8.memory.router import MemoryWriteError, retrieve_context, write_memory
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 from tests.guardrails.runtime_helpers import guardrails_for
 
 FRAME: dict[str, Any] = {"memory": {}}
@@ -28,10 +30,22 @@ async def test_notes_are_member_scoped(app_session: AppSessionFactory) -> None:
             member_id=lisa,
         )
         ctx_max = await retrieve_context(
-            db, agent=cop, tenant_id=tenant, frame=FRAME, query_text="updates", member_id=max_
+            db,
+            agent=cop,
+            tenant_id=tenant,
+            frame=FRAME,
+            query_text="updates",
+            member_id=max_,
+            asker=AUTOMATIC,
         )
         ctx_lisa = await retrieve_context(
-            db, agent=cop, tenant_id=tenant, frame=FRAME, query_text="updates", member_id=lisa
+            db,
+            agent=cop,
+            tenant_id=tenant,
+            frame=FRAME,
+            query_text="updates",
+            member_id=lisa,
+            asker=AUTOMATIC,
         )
         assert "Lisa prefers" not in ctx_max
         assert "Lisa prefers" in ctx_lisa
@@ -47,7 +61,13 @@ async def test_copilot_without_member_sees_no_personal_notes(
             db, tenant_id=tenant, agent=cop, tier="agent", content="secret", member_id=lisa
         )
         assert "secret" not in await retrieve_context(
-            db, agent=cop, tenant_id=tenant, frame=FRAME, query_text="secret", member_id=None
+            db,
+            agent=cop,
+            tenant_id=tenant,
+            frame=FRAME,
+            query_text="secret",
+            member_id=None,
+            asker=AUTOMATIC,
         )
 
 
@@ -121,6 +141,16 @@ async def test_search_memory_is_member_scoped(app_session: AppSessionFactory) ->
         assert max_task is not None and lisa_task is not None
 
         async def recall(task: m.Task, subject: str) -> str:
+            run = m.AgentRun(
+                tenant_id=tenant,
+                agent_id=cop.id,
+                task_id=task.id,
+                state="running",
+                source="manual",
+                context={"originating_operator": subject},
+            )
+            db.add(run)
+            await db.flush()
             out = await execute_control_tool(
                 db,
                 tenant_id=tenant,
@@ -132,7 +162,7 @@ async def test_search_memory_is_member_scoped(app_session: AppSessionFactory) ->
                 active_skills=[],
                 mcp_conn=None,
                 originating_operator=subject,
-                run_id=None,
+                run_id=run.id,
                 pinned=None,
             )
             assert out is not None
@@ -229,6 +259,7 @@ async def test_legacy_untagged_copilot_note_is_invisible(app_session: AppSession
             frame=FRAME,
             query_text="legacy",
             member_id=lisa,
+            asker=AUTOMATIC,
         )
         assert "legacy note" not in ctx
 
@@ -240,7 +271,7 @@ async def _notes_run(db: Any, tenant: uuid.UUID, cop: m.Agent, seat: Any, **ctx:
         source="chat",
         state="running",
         task_id=seat.task_id,
-        context={"chat_session_id": str(seat.session_id), **ctx},
+        context=await with_person_id(db, tenant, {"chat_session_id": str(seat.session_id), **ctx}),
     )
     db.add(run)
     await db.flush()

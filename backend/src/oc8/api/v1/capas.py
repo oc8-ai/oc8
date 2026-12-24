@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
-from sqlalchemy import select
+from sqlalchemy import not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -59,8 +59,8 @@ from oc8.capas.manifest import (
     SetupOAuthProvision,
     TemplateAgent,
     ToolPackConnection,
-    http_api_login_in_base_url,
     parse_manifest,
+    server_address_problem,
 )
 from oc8.capas.materialise import PYTHON_PATH, merged_python_path
 from oc8.capas.service import (
@@ -88,6 +88,7 @@ from oc8.connections.connect import (
 )
 from oc8.connections.credential_env import credential_env_targets
 from oc8.connections.tool_connection import not_retired, without_reserved
+from oc8.copilot.privacy import others_oscar_task
 from oc8.credentials.enablement import (
     choose_for_department,
     enable_for_department,
@@ -102,6 +103,14 @@ from oc8.credentials.service import (
     keep_origins,
     missing_required,
     resolve_credential_field,
+)
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.data_rights.results import tasks_hidden
+from oc8.data_rights.systems import (
+    claim_capa_names,
+    known_targets,
+    withdraw_if_new_target,
+    withdraw_unless_kept,
 )
 from oc8.departments.personal import PersonalDepartmentRefused
 from oc8.departments.personal_hire import (
@@ -406,6 +415,7 @@ class InternalTaskDTO(CamelModel):
     id: str
     title: str
     status: str
+    content_hidden: bool = False
 
 
 @router.post(
@@ -417,14 +427,26 @@ class InternalTaskDTO(CamelModel):
 async def install(
     body: InstallRequest, db: DbSession, principal: CurrentPrincipal
 ) -> PluginVersionDTO:
+    name = str(body.manifest.get("name", ""))
+    shipped = find_plugin(name) is not None
+    origin = body.origin
+    if not shipped and origin != "custom":
+        # Nothing vouches for a posted manifest that is not on disk, whatever
+        # the caller says. One installed so before keeps the origin it has.
+        known = select(m.Capa.origin).where(
+            m.Capa.tenant_id == principal.tenant_id, m.Capa.name == name
+        )
+        origin = await db.scalar(known) or "custom"
     try:
         version = await install_plugin(
             db,
             tenant_id=principal.tenant_id,
             manifest_data=body.manifest,
             author=body.author,
-            origin=body.origin,
-            trust_level=body.trust_level,
+            origin=origin,
+            # What a shipped capa is trusted with is its manifest's to say.
+            trust_level=None if shipped else body.trust_level,
+            principal=principal,
         )
     except PluginError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
@@ -723,6 +745,7 @@ async def configure_plugin(
         tenant_id=principal.tenant_id,
         capa_id=plugin.id,
         granted_permissions=consent_required(version),
+        principal=principal,
     )
     try:
         return await apply_plugin_setup(plugin, version, installation, body, db, principal)
@@ -771,7 +794,7 @@ async def apply_plugin_setup(
     setup = manifest.setup
     if setup is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "plugin has no setup contract")
-    if (problem := http_api_login_in_base_url(manifest)) is not None:
+    if (problem := server_address_problem(manifest)) is not None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
 
     fields = {field.key: field for field in setup.fields}
@@ -960,7 +983,25 @@ async def apply_plugin_setup(
             status.HTTP_409_CONFLICT,
             "plugin connection was not materialised; enable the current plugin version again",
         )
+    # A row renamed since gets the manifest's name back below, unless that
+    # belongs to another system by now.
+    names = {item.id: item.name for item in candidates}
+    await claim_capa_names(
+        db, tenant_id=principal.tenant_id, capa=manifest.name, manifest=version.manifest
+    )
+    locked_rows = await db.scalars(
+        select(m.McpConnection)
+        .where(m.McpConnection.id.in_(names))
+        .order_by(m.McpConnection.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if {item.id: item.name for item in locked_rows} != names:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "this connection changed meanwhile; load it again"
+        )
 
+    known = await known_targets(db, candidates[0], setup.mcp.name)
     env = dict(setup.mcp.env)
     for env_name, field_key in setup.mcp.env_fields.items():
         if chosen is not None and field_key not in fields:
@@ -1091,7 +1132,11 @@ async def apply_plugin_setup(
             # into core.
             cfg["delegated_scope"] = setup.oauth_provision.delegated_scope
 
+    old_name = conn.name
     conn.name = setup.mcp.name
+    if old_name != conn.name:
+        await db.flush()
+        await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
     # Only when the form's own spec declares scopes. `SetupMcpSpec.scopes`
     # defaults to `[]` and no tool pack in this repo sets it, so this line used
     # to wipe the {"read": [...], "send": [...]} classification materialise.py
@@ -1112,6 +1157,8 @@ async def apply_plugin_setup(
         conn.config = cfg
         conn.connected = False
         conn.health = {}
+    await db.flush()
+    await withdraw_if_new_target(db, principal=principal, conn=conn, known=known)
     if chosen is not None and share_login:
         if target_department_id is not None:
             # The setup names THE department's login: it replaces any other
@@ -1257,6 +1304,9 @@ async def _new_row(
     )
     base_config["_plugin_name"] = manifest.name
     base_config["_connection_key"] = setup.mcp.connection_key
+    # The server's own mark on the sibling row (never one from the manifest).
+    if template.get(CUSTOM_CAPA_KEY) is True:
+        base_config[CUSTOM_CAPA_KEY] = True
     # Same source as base_config, for the same reason: a further row is never
     # materialised by materialise.py, so a bare `list(setup.mcp.scopes)` (empty
     # for every tool pack in this repo) would leave it with no read/send
@@ -1595,6 +1645,7 @@ async def install_from_disk(
             tenant_id=principal.tenant_id,
             capa_id=version.capa_id,
             granted_permissions=sorted(required | (granted_before & deferred)),
+            principal=principal,
         )
     plugin = await db.get(m.Capa, version.capa_id)
     assert plugin is not None
@@ -2084,6 +2135,7 @@ async def enable(
             tenant_id=principal.tenant_id,
             capa_id=capa_id,
             granted_permissions=body.granted_permissions,
+            principal=principal,
         )
     except ConsentError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
@@ -2113,7 +2165,11 @@ async def grant(
     await _lock_capa(db, principal.tenant_id, capa_id)
     try:
         inst = await grant_deferred_permission(
-            db, tenant_id=principal.tenant_id, capa_id=capa_id, permission=body.permission
+            db,
+            tenant_id=principal.tenant_id,
+            capa_id=capa_id,
+            permission=body.permission,
+            principal=principal,
         )
     except NotDeferredError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
@@ -2146,11 +2202,22 @@ async def internal_task(
     db: DbSession,
     principal: Principal = Depends(require_scope("api:tasks.read")),
 ) -> InternalTaskDTO:
-    """Minimal tenant-scoped read demonstrating the plugin scope gate."""
-    task = await db.get(m.Task, task_id)
+    """Minimal tenant-scoped read demonstrating the plugin scope gate. A
+    member's chat with Oscar is no plugin's to read: its task's title is the
+    chat's first message (`copilot.privacy`)."""
+    task = (
+        await db.execute(select(m.Task).where(m.Task.id == task_id, not_(others_oscar_task(None))))
+    ).scalar_one_or_none()
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "task not found")
-    return InternalTaskDTO(id=str(task.id), title=task.title, status=task.state)
+    # A plugin is nobody a department releases data to.
+    hidden = bool(await tasks_hidden(db, m.Task.id == task.id, member_id=None))
+    return InternalTaskDTO(
+        id=str(task.id),
+        title="" if hidden else task.title,
+        status=task.state,
+        content_hidden=hidden,
+    )
 
 
 @router.post(

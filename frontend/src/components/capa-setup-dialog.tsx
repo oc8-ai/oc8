@@ -19,7 +19,10 @@ import {
   awaitsCertificate,
 } from "@/components/connections/certificate";
 import { fill } from "@/components/connections/texts";
+import { SetupReleasesWarning } from "@/components/data-rights/lost-releases";
+import { useSetupReleases } from "@/components/data-rights/use-setup-releases";
 import { incompleteFields } from "@/lib/connections";
+import { connectFailureText } from "@/lib/failure-text";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 
 /** Generic renderer for the declarative setup contract in a plugin manifest.
@@ -37,6 +40,7 @@ export function CapaSetupDialog({
   const { lang } = useLang();
   const configure = useConfigurePlugin(plugin.databaseId ?? "");
   const test = useTestMcpConnectionById();
+  const releases = useSetupReleases(plugin);
   const defaults = useMemo(
     () =>
       Object.fromEntries(
@@ -140,9 +144,7 @@ export function CapaSetupDialog({
         return;
       }
       toast.error(
-        error instanceof Error
-          ? error.message
-          : t("Plugin setup failed.", "Einrichtung fehlgeschlagen."),
+        connectFailureText(error, t, t("Plugin setup failed.", "Einrichtung fehlgeschlagen.")),
       );
     }
   };
@@ -192,12 +194,17 @@ export function CapaSetupDialog({
               <CertificateSwitchWarning />
             </div>
           )}
+          {releases.warning && (
+            <div className="mt-3">
+              <SetupReleasesWarning {...releases.warning} />
+            </div>
+          )}
           {pendingLogin && (
             <div className="mt-4">
               <CertificatePanel
                 login={pendingLogin}
                 onVerify={submit}
-                verifying={configure.isPending || test.isPending}
+                verifying={configure.isPending || test.isPending || releases.checking}
               />
             </div>
           )}
@@ -208,7 +215,7 @@ export function CapaSetupDialog({
           </button>
           <button
             onClick={submit}
-            disabled={configure.isPending || test.isPending}
+            disabled={configure.isPending || test.isPending || releases.checking}
             className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
           >
             {resolveTranslation(setup.submit_label, setup.translations?.submit_label, lang)}

@@ -17,7 +17,7 @@ import asyncio
 import re
 import unicodedata
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -51,6 +51,7 @@ from oc8.authz.permissions import RUN, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.batches import driver
 from oc8.batches.export import ExportRow, export_rows
+from oc8.batches.runs import runs_of_rows
 from oc8.batches.sheet import MAX_FILE_BYTES, SheetRejected, parse_sheet
 from oc8.batches.template import (
     ResultColumnsInvalid,
@@ -58,6 +59,7 @@ from oc8.batches.template import (
     unknown_placeholders,
 )
 from oc8.config import get_settings
+from oc8.data_rights.results import flow_hidden, hidden_among
 from oc8.runtime.cancellation import PARKING_ACTIONS
 from oc8.runtime.states import RunState
 from oc8.schemas.dto import (
@@ -726,6 +728,7 @@ async def list_agent_batch_rows(
         ).all()
         waiting_on = {rid: state for rid, state, _task in waiting_runs}
         items_of = await _waiting_items(db, waiting_runs)
+    withheld = await _withheld_rows(db, batch, rows, member_id=actor.member.id)
     kind = {
         RunState.WAITING_FOR_APPROVAL.value: "approval",
         RunState.WAITING_FOR_INPUT.value: "input",
@@ -735,9 +738,10 @@ async def list_agent_batch_rows(
             AgentBatchRowDTO(
                 index=r.row_index + 1,
                 status=r.status,
-                input=dict(r.input),
-                result=r.result,
-                error=r.error,
+                input={} if r.id in withheld and batch.flow_run_id else dict(r.input),
+                result=None if r.id in withheld else r.result,
+                error=None if r.id in withheld else r.error,
+                content_hidden=r.id in withheld,
                 run_id=str(r.agent_run_id) if r.agent_run_id else None,
                 waiting_for=(
                     kind.get(waiting_on.get(r.agent_run_id, "")) if r.agent_run_id else None
@@ -763,10 +767,32 @@ async def download_agent_batch(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
-    data = await batch_results(request, db, batch, fmt=format, link_runs=True)
+    data = await batch_results(
+        request, db, batch, fmt=format, link_runs=True, member_id=actor.member.id
+    )
     await _audit(db, actor, "agent_batch.download", agent, batch, format=format)
     filename = _safe_filename(batch.name, "batch")
     return results_response(data, format, f"{filename}-results.{format}")
+
+
+async def _withheld_rows(
+    db: AsyncSession,
+    batch: m.AgentBatch,
+    rows: Collection[m.AgentBatchRow],
+    *,
+    member_id: uuid.UUID,
+) -> set[uuid.UUID]:
+    """The rows whose result is from data the member may not see. The items of a
+    flow's batch come from its earlier stages: before a run took one over, what
+    the flow holds decides."""
+    had = runs_of_rows(m.AgentBatchRow.id.in_([r.id for r in rows]))
+    runs = (await db.execute(select(had.c.row_id, had.c.run_id))).all()
+    hidden = await hidden_among(db, (run_id for _, run_id in runs), member_id=member_id)
+    withheld = {row_id for row_id, run_id in runs if run_id in hidden}
+    flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
+    if flow_run is not None and await flow_hidden(db, flow_run, member_id=member_id):
+        withheld |= {r.id for r in rows if r.agent_run_id is None}
+    return withheld
 
 
 async def batch_results(
@@ -776,10 +802,12 @@ async def batch_results(
     *,
     fmt: Literal["xlsx", "csv"],
     link_runs: bool,
+    member_id: uuid.UUID,
 ) -> bytes:
     """Every (non-rehearsal) row of `batch` with its result, as a file
     (`export_rows`: no live formulas). `link_runs`: each row's run as a link
-    into the agent's live log, for a reader who may open it."""
+    into the agent's live log, for a reader who may open it. A row from data
+    the member may not see keeps its status alone (`_withheld_rows`)."""
     # The configured public URL, as every other link oc8 hands out: never the
     # request's Origin, which the client chooses.
     base = (get_settings().frontend_base_url.strip() or str(request.base_url)).rstrip("/")
@@ -794,12 +822,13 @@ async def batch_results(
         .scalars()
         .all()
     )
+    withheld = await _withheld_rows(db, batch, rows, member_id=member_id)
     export = [
         ExportRow(
-            input=dict(r.input),
-            result=r.result,
+            input={} if r.id in withheld and batch.flow_run_id else dict(r.input),
+            result=None if r.id in withheld else r.result,
             status=r.status,
-            error=r.error,
+            error=None if r.id in withheld else r.error,
             run_url=(
                 f"{base}/agents/{batch.agent_id}?tab=livelog&runId={r.agent_run_id}"
                 if link_runs and r.agent_run_id

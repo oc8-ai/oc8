@@ -23,6 +23,8 @@ import { Panel, StatusPill } from "@/components/app-shell";
 import { InlineRename } from "@/components/inline-rename";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 import { FrameGuardrailsEditor } from "@/components/frame-guardrails-editor";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
+import { DepartmentAreasPanel } from "@/components/data-rights/department-areas-panel";
 import { DepartmentConnectionsPanel } from "@/components/department-connections-panel";
 import { RecordsPerRunField } from "@/components/records-per-run-field";
 import { MemoryEditor } from "@/components/memory-editor";
@@ -315,6 +317,10 @@ function DepartmentDetail() {
       {tab === "guardrails" && (
         <div className="space-y-6">
           <DepartmentGuardrailsPanel departmentId={dept.id} personal={dept.kind === "personal"} />
+          {/* Areas are released to a live team department only. */}
+          {(dept.kind ?? "standard") === "standard" && !dept.deletedAt && (
+            <DepartmentAreasPanel departmentId={dept.id} />
+          )}
         </div>
       )}
 
@@ -931,7 +937,11 @@ function TaskCard({ task, members }: { task: Task; members: Agent[] }) {
       )}
     >
       <div className="flex items-start justify-between gap-2">
-        <span className={cn("leading-snug", isDone && "line-through")}>{task.title}</span>
+        {task.contentHidden ? (
+          <ContentWithheld className="leading-snug" />
+        ) : (
+          <span className={cn("leading-snug", isDone && "line-through")}>{task.title}</span>
+        )}
         <AgentBadge agentId={task.agentId} members={members} />
       </div>
       {task.meta &&

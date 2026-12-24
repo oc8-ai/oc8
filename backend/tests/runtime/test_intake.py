@@ -642,3 +642,61 @@ async def test_a_conversation_message_skips_a_run_an_executor_has_claimed(
         row = await db.get(m.AgentRun, claimed.id)
         assert row is not None
         assert row.coalesced_count == 0
+
+
+@pytest.mark.parametrize("source", ["manual", "webhook", "chat", "delegation", "decision", "flow"])
+async def test_only_an_event_says_which_message_started_the_run(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Whoever else brings the key along has forged it, or copied it."""
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant = uuid.uuid4()
+    context = {"task": "x", "event_origin": {"source": "chat", "messages": []}}
+    try:
+        for given, kept in ((source, False), ("event", True)):
+            async with app_session(tenant) as db:
+                run, _ = await enqueue_run(
+                    db, tenant_id=tenant, agent_id=uuid.uuid4(), context=context, source=given
+                )
+            assert ("event_origin" in run.context) is kept
+    finally:
+        await queue.close()
+
+
+@pytest.mark.parametrize("login", ["same", "other", "none"])
+async def test_a_folded_message_counts_only_when_it_came_in_the_same_way(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, login: str
+) -> None:
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+
+    def origin(login_id: str, message: str) -> dict[str, object]:
+        messages = [{"id": [message]}]
+        return {"source": "s", "type": "t", "login_id": login_id, "messages": messages}
+
+    first = {} if login == "none" else {"event_origin": origin("same", "1")}
+    try:
+        for extra in (
+            first,
+            {"event_origin": origin("other" if login == "other" else "same", "2")},
+        ):
+            async with app_session(tenant) as db:
+                run, _ = await enqueue_run(
+                    db,
+                    tenant_id=tenant,
+                    agent_id=agent,
+                    context={"task": "x", **extra},
+                    source="event",
+                    coalesce_key="conversation:t:l:k",
+                )
+    finally:
+        await queue.close()
+    async with app_session(tenant) as db:
+        row = await db.get_one(m.AgentRun, run.id)
+    assert row.coalesced_count == 1
+    kept = row.context.get("event_origin", {}).get("messages", [])
+    assert [message["id"] for message in kept] == {
+        "same": [["1"], ["2"]],
+        "other": [["1"]],
+        "none": [],
+    }[login]

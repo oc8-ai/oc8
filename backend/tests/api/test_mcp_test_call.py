@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
+from collections.abc import Collection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -15,6 +16,7 @@ from httpx import ASGITransport, AsyncClient
 from oc8 import models as m
 from oc8.agent.http_tools import HttpToolSession
 from oc8.auth import get_identity_provider
+from oc8.authz.scope import subject_uuid_for
 from oc8.db.engine import get_engine
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
@@ -42,6 +44,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(401, f"key {self.headers.get('X-Api-Key')} is not valid")
         elif self.path == "/echo":
             self._send(200, f"you sent {self.headers.get('X-Api-Key')}")
+        elif self.path == "/odd":
+            self.send_response(200)
+            self.send_header("Content-Encoding", "x-customer-acme")
+            self.send_header("Content-Length", "1")
+            self.end_headers()
+            self.wfile.write(b"x")
         elif self.path == "/boom":
             self._send(500, "internal error")
         else:
@@ -67,6 +75,7 @@ _TOOLS = [
     {"name": "get_ticket", "method": "GET", "url_template": "/tickets/{id}", "param_schema": {}},
     {"name": "needs_key", "method": "GET", "url_template": "/needs-key", "param_schema": {}},
     {"name": "boom", "method": "GET", "url_template": "/boom", "param_schema": {}},
+    {"name": "odd_encoding", "method": "GET", "url_template": "/odd", "param_schema": {}},
     {"name": "echo", "method": "GET", "url_template": "/echo", "param_schema": {}},
     {
         "name": "with_header",
@@ -111,6 +120,31 @@ async def _conn(
     return conn_id
 
 
+async def _released(
+    app_session: AppSessionFactory, tenant: uuid.UUID, areas: Collection[str] = ("all",)
+) -> None:
+    """The caller's team may see `areas` of the connection's system."""
+    async with app_session(tenant) as db:
+        team = m.Department(tenant_id=tenant, name="IT", frame={})
+        caller = m.OrgMember(tenant_id=tenant, subject="op", subject_uuid=subject_uuid_for("op"))
+        db.add_all([team, caller])
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=caller.id,
+                department_id=team.id,
+                seat_role="dept_viewer",
+            )
+        )
+        for area in areas:
+            db.add(
+                m.DataAreaRelease(
+                    tenant_id=tenant, department_id=team.id, tool_key="tickets", area=area
+                )
+            )
+
+
 async def _call(
     tenant: uuid.UUID, conn_id: uuid.UUID, body: dict[str, object], role: str = "org_admin"
 ):
@@ -124,6 +158,7 @@ async def _call(
 
 async def test_a_working_call(app_session: AppSessionFactory, api_server: str) -> None:
     tenant = uuid.uuid4()
+    await _released(app_session, tenant)
     conn_id = await _conn(app_session, tenant, api_server)
     r = await _call(tenant, conn_id, {"tool": "get_ticket", "arguments": {"id": "42"}})
     assert r.status_code == 200, r.text
@@ -158,6 +193,7 @@ async def test_a_working_call_never_shows_the_secret(
     app_session: AppSessionFactory, api_server: str
 ) -> None:
     tenant = uuid.uuid4()
+    await _released(app_session, tenant)
     conn_id = await _conn(
         app_session,
         tenant,
@@ -222,11 +258,67 @@ async def test_an_unreachable_api(app_session: AppSessionFactory) -> None:
 
 async def test_an_api_error(app_session: AppSessionFactory, api_server: str) -> None:
     tenant = uuid.uuid4()
+    await _released(app_session, tenant)
     conn_id = await _conn(app_session, tenant, api_server)
     body = (await _call(tenant, conn_id, {"tool": "boom", "arguments": {}})).json()
     assert body["errorClass"] == "http"
     assert body["status"] == 500
     assert body["excerpt"] == "internal error"
+
+
+@pytest.mark.parametrize("tool", ["get_ticket", "boom", "needs_key"])
+async def test_what_the_api_wrote_is_withheld_without_a_release(
+    app_session: AppSessionFactory, api_server: str, tool: str
+) -> None:
+    """The call works or fails as it does; what is in it is not shown."""
+    tenant = uuid.uuid4()
+    await _released(app_session, tenant, areas=())
+    conn_id = await _conn(app_session, tenant, api_server)
+    arguments = {"id": "SECRET-42"} if tool == "get_ticket" else {}
+    r = await _call(tenant, conn_id, {"tool": tool, "arguments": arguments})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    expected = {"get_ticket": (True, 200, None), "boom": (False, 500, "http")}
+    assert (body["ok"], body["status"], body["errorClass"]) == expected.get(
+        tool, (False, 401, "auth")
+    )
+    assert (body["excerpt"], body["truncated"]) == ("", False)
+    assert body["contentWithheld"] is True
+    assert body["message"].startswith(f"The API answered {body['status']}.")
+    for written in ("SECRET-42", "internal error", "is not valid"):
+        assert written not in r.text
+
+
+async def test_what_the_api_wrote_is_shown_with_a_release(
+    app_session: AppSessionFactory, api_server: str
+) -> None:
+    tenant = uuid.uuid4()
+    await _released(app_session, tenant)
+    conn_id = await _conn(app_session, tenant, api_server)
+    body = (await _call(tenant, conn_id, {"tool": "boom", "arguments": {}})).json()
+    assert (body["excerpt"], body["contentWithheld"]) == ("internal error", False)
+
+
+async def test_an_error_quotes_nothing_the_api_wrote(
+    app_session: AppSessionFactory, api_server: str
+) -> None:
+    """The encoding's name is a header the API sent."""
+    tenant = uuid.uuid4()
+    await _released(app_session, tenant, areas=())
+    conn_id = await _conn(app_session, tenant, api_server)
+    r = await _call(tenant, conn_id, {"tool": "odd_encoding", "arguments": {}})
+    assert r.json()["errorClass"] == "http"
+    assert "x-customer-acme" not in r.text
+
+
+async def test_nothing_is_withheld_when_the_api_was_not_called(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    conn_id = await _conn(app_session, tenant, "http://10.0.0.7")
+    body = (await _call(tenant, conn_id, {"tool": "boom", "arguments": {}})).json()
+    assert (body["errorClass"], body["contentWithheld"]) == ("blocked", False)
+    assert body["message"]
 
 
 async def test_requires_plugin_manage(app_session: AppSessionFactory, api_server: str) -> None:

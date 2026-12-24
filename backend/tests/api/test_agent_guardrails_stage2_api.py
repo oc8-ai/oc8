@@ -24,6 +24,8 @@ from oc8.guardrails.model import own_action_id
 from oc8.guardrails.setup_read import SetupReadRefused
 from tests.api.test_agent_guardrails_api import _h, _http
 from tests.conftest import AppSessionFactory
+from tests.connections.helpers import credential_row, enable_plugin_row
+from tests.data_rights.rights import release_agent
 
 pytestmark = pytest.mark.asyncio
 
@@ -200,7 +202,14 @@ class _Reads:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def __call__(
-        self, db: Any, agent: Any, *, connection: str, tool: str, arguments: dict[str, Any]
+        self,
+        db: Any,
+        agent: Any,
+        *,
+        member_id: uuid.UUID,
+        connection: str,
+        tool: str,
+        arguments: dict[str, Any],
     ) -> str:
         self.calls.append((tool, dict(arguments)))
         if isinstance(self.answer, Exception):
@@ -387,12 +396,41 @@ async def _tested(app_session: AppSessionFactory) -> tuple[uuid.UUID, uuid.UUID,
     return tenant, dept_id, agent_id
 
 
+async def _may_see_invoices(
+    app_session: AppSessionFactory, tenant: uuid.UUID, dept_id: uuid.UUID
+) -> None:
+    """The editor (`_h`) sits in the agent's team, which may see accounting,
+    and the agent reaches its Odoo: the capa is on and has a login."""
+    await enable_plugin_row(app_session, tenant, "odoo_mcp")
+    await credential_row(app_session, tenant, owner=None)
+    async with app_session(tenant) as db:
+        editor = m.OrgMember(
+            tenant_id=tenant, subject="admin", subject_uuid=subject_uuid_for("admin")
+        )
+        db.add(editor)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=editor.id,
+                department_id=dept_id,
+                seat_role="dept_viewer",
+            )
+        )
+        db.add(
+            m.DataAreaRelease(
+                tenant_id=tenant, department_id=dept_id, tool_key="odoo", area="accounting"
+            )
+        )
+
+
 async def test_get_carries_the_test_evidence_typed_for_editors(
     app_session: AppSessionFactory, _odoo: None
 ) -> None:
     """F5: the evidence is the row's, on `RuleDTO.status.checkPath`, typed
     and camelCase."""
-    tenant, _dept, agent_id = await _tested(app_session)
+    tenant, dept_id, agent_id = await _tested(app_session)
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with _http() as c:
         r = await c.get(_base(agent_id), headers=_h(tenant))
     assert r.status_code == 200, r.text
@@ -416,6 +454,7 @@ async def test_evidence_is_shown_to_editors_only(
     from oc8.authz.permissions import SEAT_VIEWER
 
     tenant, dept_id, agent_id = await _tested(app_session)
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with app_session(tenant) as db:
         member = m.OrgMember(tenant_id=tenant, subject="vic", subject_uuid=subject_uuid_for("vic"))
         db.add(member)
@@ -809,7 +848,10 @@ async def test_retest_resets_status(
     from oc8.guardrails.model import GuardrailRule, rule_hash
 
     rule = _snake(_record_rule())
-    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    tenant, dept_id, agent_id = await _seed(
+        app_session, guardrails=_stored(rule, own_actions=False)
+    )
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with app_session(tenant) as db:
         db.add(
             m.AgentGuardrailRuleStatus(
@@ -893,7 +935,6 @@ SETUP_READ_KEYS = {
     "read_tool",
     "entity",
     "field",
-    "example_id",
     "outcome",
 }
 
@@ -942,7 +983,6 @@ async def test_setup_reads_are_audited_without_record_values(
     assert _fields["outcome"] == "no_schema_resource" and _fields["read_tool"] is None
     assert got_sample["read_tool"] == "get_record"
     assert got_sample["entity"] == "account.move"
-    assert got_sample["example_id"] == 412
     assert got_sample["field"] is None  # the sample reads every field name
     assert got_sample["outcome"] == "ok"
     assert got_value["field"] == "record.amount_total"
@@ -970,7 +1010,6 @@ async def test_retest_is_audited(
         "rule_id",
         "connection",
         "read_tools",
-        "example_id",
         "entity",
         "outcome",
     }
@@ -978,7 +1017,6 @@ async def test_retest_is_audited(
     assert first["rule_id"] == "rec"
     assert first["connection"] == "odoo"
     assert first["read_tools"] == ["get_record"]
-    assert first["example_id"] == "y" * 64
     assert events[0].actor_id is not None
 
 
@@ -1214,6 +1252,7 @@ async def test_viewers_do_not_see_the_retest_example_id(
     tenant, dept_id, agent_id = await _seed(
         app_session, guardrails=_stored(rule, own_actions=False)
     )
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with app_session(tenant) as db:
         db.add(
             m.AgentGuardrailRuleStatus(
@@ -1367,7 +1406,7 @@ async def test_record_check_path_is_for_editors_and_audited_without_values(
     assert got["endpoint"] == "record_check_path"
     assert got["outcome"] == "check_path_only"
     assert got["read_tool"] == "get_record" and got["entity"] == "account.move"
-    assert got["field"] == "record.ref" and got["example_id"] is None
+    assert got["field"] == "record.ref"
     assert all(s not in json.dumps(got) for s in ("3240", "SECRET-PARTNER", "INTERN-77"))
 
 
@@ -1415,7 +1454,8 @@ async def test_a_retest_on_the_persons_entity_tests_an_entity_from_the_call(
 ) -> None:
     from oc8.guardrails import status as st
 
-    tenant, _dept, agent_id = await _from_call_agent(app_session)
+    tenant, dept_id, agent_id = await _from_call_agent(app_session)
+    await _may_see_invoices(app_session, tenant, dept_id)
     url = f"{_base(agent_id)}/rules/rec/retest"
     async with _http() as c:
         before = await c.get(_base(agent_id), headers=_h(tenant))
@@ -1499,7 +1539,12 @@ async def test_viewers_do_not_see_the_retest_entity(
     stored = _stored(own_actions=False)
     stored["rules"] = [rule]
     tenant, dept_id, agent_id = await _seed(app_session, guardrails=stored)
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        # A payslip is of no area: only an agent released for everything shows it.
+        await release_agent(db, agent, dept_id, "odoo")
         db.add(
             m.AgentGuardrailRuleStatus(
                 tenant_id=tenant,
@@ -1619,7 +1664,10 @@ async def test_a_retest_entity_on_a_fixed_entity_is_not_kept(
     app_session: AppSessionFactory, _odoo: None, _spawned: list[Any]
 ) -> None:
     rule = _snake(_record_rule())
-    tenant, _dept, agent_id = await _seed(app_session, guardrails=_stored(rule, own_actions=False))
+    tenant, dept_id, agent_id = await _seed(
+        app_session, guardrails=_stored(rule, own_actions=False)
+    )
+    await _may_see_invoices(app_session, tenant, dept_id)
     async with _http() as c:
         r = await c.post(
             f"{_base(agent_id)}/rules/rec/retest",

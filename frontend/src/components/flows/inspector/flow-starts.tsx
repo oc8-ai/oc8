@@ -20,6 +20,7 @@ import {
   type TriggerSettings,
 } from "@/components/trigger-settings";
 import { Switch } from "@/components/ui/switch";
+import { WebhookMessagesSwitch } from "@/components/webhook-messages-switch";
 import { describeSchedule } from "@/lib/describe-cron";
 import {
   AGENT_RUN_FINISHED,
@@ -49,6 +50,7 @@ import { useFlows, type TriggerEventDTO, type TriggerSettingValue } from "@/lib/
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useOrgTimezone } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
+import { webhookLabels } from "@/lib/webhook-labels";
 
 const CHOICES: FlowTriggerChoice[] = ["cron", "webhook", "capa", "agent_run", "flow_run"];
 const EMPTY_START: StartDataMapping = { map: {}, fixed: {} };
@@ -88,6 +90,11 @@ export function FlowStarts({
   const canWrite = mayManageTriggers;
   const live = !!flowId && published;
   const { data: triggers } = useFlowTriggers(flowId, live);
+  const webhookNames = new Map(
+    webhookLabels(
+      (Array.isArray(triggers) ? triggers : []).filter((one) => one.kind === "webhook"),
+    ).map(({ webhook, label }) => [webhook.id, label]),
+  );
   const [adding, setAdding] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
   return (
@@ -126,6 +133,7 @@ export function FlowStarts({
                   key={trigger.id}
                   flowId={flowId}
                   trigger={trigger}
+                  webhookName={webhookNames.get(trigger.id)}
                   canWrite={canWrite}
                   onRevealed={setRevealed}
                   urlShown={revealed !== null}
@@ -308,12 +316,15 @@ function StatusBadge({ trigger }: { trigger: FlowTriggerDTO }) {
 function TriggerRow({
   flowId,
   trigger,
+  webhookName,
   canWrite,
   onRevealed,
   urlShown,
 }: {
   flowId: string;
   trigger: FlowTriggerDTO;
+  /** A webhook's label among the flow's webhooks (`webhookLabels`). */
+  webhookName?: string;
   canWrite: boolean;
   onRevealed: (url: string) => void;
   urlShown: boolean;
@@ -328,7 +339,7 @@ function TriggerRow({
   // Why the server refused the last save, shown in the edit form.
   const [refusal, setRefusal] = useState<string | null>(null);
   const choice = choiceOf(trigger);
-  const label = trigger.name || choiceLabel(choice, t);
+  const label = webhookName ?? (trigger.name || choiceLabel(choice, t));
   const fail = (what: string) => (error: unknown) =>
     toast.error(what, { description: errorText(error) });
   return (
@@ -362,6 +373,23 @@ function TriggerRow({
       </div>
       {trigger.kind === "webhook" && !urlShown && (
         <span className={HINT}>{t("Get a URL with New URL", "Hol dir eine URL mit Neue URL")}</span>
+      )}
+      {trigger.kind === "webhook" && (
+        <WebhookMessagesSwitch
+          checked={!!trigger.carriesMessages}
+          trigger={trigger}
+          disabled={!canWrite || update.isPending}
+          onChange={(carriesMessages) =>
+            update.mutate(
+              { id: trigger.id, carriesMessages },
+              {
+                onError: fail(
+                  t("Could not save the trigger", "Der Auslöser konnte nicht gespeichert werden"),
+                ),
+              },
+            )
+          }
+        />
       )}
       <span className={HINT}>
         {trigger.lastRunAt
@@ -849,6 +877,7 @@ function AddTrigger({
   const [name, setName] = useState("");
   const [startData, setStartData] = useState<StartDataMapping>(EMPTY_START);
   const [startOk, setStartOk] = useState(true);
+  const [carriesMessages, setCarriesMessages] = useState(false);
   const create = useCreateFlowTrigger(flowId);
   // Set at the click, before the mutation's state renders: a double click
   // adds one trigger.
@@ -919,13 +948,22 @@ function AddTrigger({
       {choice === "cron" && <ScheduleForm common={common} pending={pending} onAdd={add} />}
       {choice === "webhook" && (
         <SimpleForm
-          common={common}
+          common={
+            <>
+              {common}
+              <WebhookMessagesSwitch
+                checked={carriesMessages}
+                disabled={pending}
+                onChange={setCarriesMessages}
+              />
+            </>
+          }
           pending={pending}
           hint={t(
             "You get a secret URL; anyone who has it can start the flow. It is shown once.",
             "Du bekommst eine geheime URL; wer sie hat, kann den Flow starten. Sie wird einmal angezeigt.",
           )}
-          onAdd={() => add({ kind: "webhook" })}
+          onAdd={() => add({ kind: "webhook", carriesMessages })}
         />
       )}
       {choice === "capa" && (

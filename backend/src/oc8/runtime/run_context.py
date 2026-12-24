@@ -22,15 +22,20 @@ from __future__ import annotations
 
 import json
 import re
+import weakref
 from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import Text, bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import object_session
 from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8.models.run import AgentRun
+
+#: On a session: the transaction that last wrote a run's context here.
+_WRITTEN_IN = "oc8.run_context.written_in"
 
 _MERGE = text(
     "UPDATE agent_run SET context = context || :patch WHERE id = :id RETURNING context"
@@ -71,7 +76,40 @@ def _adopt(run: AgentRun, context: dict[str, Any]) -> dict[str, Any]:
     remove, just with a shorter window.
     """
     set_committed_value(run, "context", context)
+    session = object_session(run)
+    transaction = session.get_transaction() if session is not None else None
+    if session is not None and transaction is not None:
+        session.info[_WRITTEN_IN] = weakref.ref(transaction)
     return context
+
+
+def holds_run_row(db: AsyncSession) -> bool:
+    """Whether the current transaction wrote a run's context here, and so holds
+    that run's row until it ends."""
+    written_in = db.info.get(_WRITTEN_IN)
+    return written_in is not None and written_in() is db.sync_session.get_transaction()
+
+
+#: Only onto the same event of the same login: the trigger may have been changed
+#: since the run was queued. One from before the key existed stays without it.
+_APPEND_MESSAGES = text(
+    "UPDATE agent_run SET context = jsonb_set("
+    "  context, '{event_origin,messages}', (context->'event_origin'->'messages') || :messages"
+    ") WHERE id = :id AND (context->'event_origin') - 'messages' = :origin RETURNING context"
+).bindparams(bindparam("messages", type_=JSONB), bindparam("origin", type_=JSONB))
+
+
+async def append_event_messages(db: AsyncSession, run: AgentRun, origin: dict[str, Any]) -> None:
+    """A message folded onto the waiting `run` counts as one that started it
+    (`data_rights.conversation`): add those of `origin` to the run's own."""
+    same = {key: value for key, value in origin.items() if key != "messages"}
+    stored = (
+        await db.execute(
+            _APPEND_MESSAGES, {"messages": origin["messages"], "origin": same, "id": run.id}
+        )
+    ).scalar_one_or_none()
+    if stored is not None:
+        _adopt(run, stored)
 
 
 async def merge_context(db: AsyncSession, run: AgentRun, patch: dict[str, Any]) -> dict[str, Any]:
@@ -137,6 +175,64 @@ async def append_resolved_approval(
     their own snapshot, and the run would resume having forgotten one of them.
     """
     stored = (await db.execute(_APPEND, {"entry": [entry], "id": run.id})).scalar_one()
+    return _adopt(run, stored)
+
+
+_APPEND_TEXT_AUTHOR = text(
+    "UPDATE agent_run SET context = CASE"
+    " WHEN context->'__text_authors' @> :entry THEN context"
+    " ELSE jsonb_set(context, '{__text_authors}',"
+    "  coalesce(context->'__text_authors', '[]'::jsonb) || :entry) END "
+    "WHERE id = :id RETURNING context"
+).bindparams(bindparam("entry", type_=JSONB))
+
+
+async def append_text_author(db: AsyncSession, run: AgentRun, author: str | None) -> dict[str, Any]:
+    """Add one author of free text to the run's list, once each
+    (`data_rights.asker.record_text_author`). An append, like the above."""
+    stored = (await db.execute(_APPEND_TEXT_AUTHOR, {"entry": [author], "id": run.id})).scalar_one()
+    return _adopt(run, stored)
+
+
+def _with_more(key: str, more: str) -> str:
+    """The list under `key` and `more` together, each once; NULL when empty."""
+    return (
+        '(SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")'
+        "  FROM jsonb_array_elements_text("
+        f"   CASE WHEN jsonb_typeof(context->'{key}') = 'array'"
+        f"    THEN context->'{key}' ELSE '[]'::jsonb END || :{more}) AS e)"
+    )
+
+
+_APPEND_DATA_AREAS = text(
+    "UPDATE agent_run SET context = context || :unasked || jsonb_strip_nulls(jsonb_build_object("
+    f" 'data_areas', {_with_more('data_areas', 'entries')},"
+    f" 'data_areas_read_by', {_with_more('data_areas_read_by', 'readers')}"
+    ")) WHERE id = :id RETURNING context"
+).bindparams(
+    bindparam("entries", type_=JSONB),
+    bindparam("readers", type_=JSONB),
+    bindparam("unasked", type_=JSONB),
+)
+
+
+async def append_data_areas(
+    db: AsyncSession, run: AgentRun, entries: list[str], *, readers: list[str], unasked: bool
+) -> dict[str, Any]:
+    """Add to the entries of what the run read and to who read them, sorted,
+    once each, and to the mark that some of it was read for nobody's rights
+    (`data_rights.touched`). An append, like the above."""
+    stored = (
+        await db.execute(
+            _APPEND_DATA_AREAS,
+            {
+                "entries": entries,
+                "readers": readers,
+                "unasked": {"data_areas_unasked": True} if unasked else {},
+                "id": run.id,
+            },
+        )
+    ).scalar_one()
     return _adopt(run, stored)
 
 

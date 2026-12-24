@@ -23,6 +23,7 @@ from oc8.chat.questions import (
     validate_answers,
 )
 from oc8.copilot.redaction import carries_secret_value
+from oc8.data_rights.asker import end_persons_part, with_text_author
 from oc8.models.run import AgentRun, Clarification
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import merge_context
@@ -134,6 +135,7 @@ async def resolve_clarification(
     run: AgentRun,
     answer: str,
     answers: Mapping[str, Any] | None = None,
+    answered_by: uuid.UUID | None,
 ) -> Answer | None:
     """Answer the run's open clarification(s), fold Q&A into `run.context`, and
     re-queue the run so the worker resumes it with the answer visible.
@@ -143,6 +145,12 @@ async def resolve_clarification(
     messenger reply (`1,3`, `1: 2; 2: yes`, or plain text). The agent then gets
     the readable answer AND the structure as JSON on the last line, so every
     model can use it. Returns the validated answers (None for a plain question).
+
+    `answered_by` is the member who answered; None: nobody can name them, and
+    automatic work goes on with no data rights (`data_rights.asker`). Their own
+    words -- anything but options the agent offered -- in somebody else's run
+    end that person's part in it (`end_persons_part`, R61), whichever door they
+    came through: the run goes on without their account and data rights.
 
     Raises `QuestionError` (does not fit) or `AnswerRefused` (the secret gate)
     BEFORE changing anything.
@@ -186,7 +194,9 @@ async def resolve_clarification(
     new_ctx = {**run.context, "clarifications": entries}
     new_ctx.pop("pending_question", None)
     new_ctx.pop("pending_questions", None)
-    run.context = new_ctx
+    if structured is None or any(isinstance(value, str) for value in structured.values()):
+        new_ctx |= await end_persons_part(db, run, answered_by)
+    run.context = with_text_author(new_ctx, answered_by)
     followup = (run.context or {}).get("followup")
     if run.source == "chat" and isinstance(followup, dict) and followup.get("responsibility_id"):
         resp = await db.get(m.Responsibility, uuid.UUID(str(followup["responsibility_id"])))

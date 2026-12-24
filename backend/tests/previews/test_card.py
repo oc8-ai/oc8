@@ -27,6 +27,7 @@ from oc8.storage.attachments import store_attachment_bytes
 from tests.api.test_internal_agent import _post_tool
 from tests.api.test_internal_agent_put_back import DECK, _held_by_name_run, _post_file
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 pytestmark = pytest.mark.asyncio
 
@@ -369,7 +370,9 @@ async def test_a_reference_that_does_not_resolve_is_on_the_card_as_such(
         agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Erika")
         db.add(agent)
         await db.flush()
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=agent.id, state="running", context=dict(NOBODY_ASKED)
+        )
         db.add(run)
         await db.flush()
         deck = await store_attachment_bytes(
@@ -624,7 +627,9 @@ async def test_the_in_process_engine_puts_the_file_on_its_card(
             destructive_tools=["replace_file"],
             approval_templates={"replace_file": "Replace the file?"},
         )
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=agent.id, state="running", context=dict(NOBODY_ASKED)
+        )
         db.add(run)
         await db.flush()
         kept = await store_attachment_bytes(
@@ -738,7 +743,9 @@ async def test_the_in_process_engine_refuses_an_unresolvable_file_unheld(
             destructive_tools=["replace_file"],
             approval_templates={"replace_file": "Replace the file?"},
         )
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=agent.id, state="running", context=dict(NOBODY_ASKED)
+        )
         db.add(run)
         await db.flush()
         agent_id, conn_id, run_id = agent.id, conn.id, run.id

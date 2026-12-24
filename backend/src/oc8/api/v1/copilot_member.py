@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select, text
 
 from oc8 import models as m
@@ -17,7 +17,7 @@ from oc8.agent.assistant import OSCAR_NAME, get_or_create_assistant
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental, require_permission
 from oc8.api.v1.agent_memory import domain_errors
-from oc8.api.v1.run import run_to_dto
+from oc8.api.v1.run import reader_doors, run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.copilot import followups as fu
@@ -25,6 +25,7 @@ from oc8.copilot import member_skills as ms
 from oc8.copilot import notes as nt
 from oc8.copilot import profile as pr
 from oc8.copilot import responsibilities as rs
+from oc8.data_rights.results import hidden_runs
 from oc8.learning import proposals as lp
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
@@ -220,7 +221,7 @@ async def end_followup(trigger_id: uuid.UUID, db: DbSession, actor: Actor) -> Re
 
 @router.get("/copilot/delegations", response_model=list[RunDTO])
 async def list_delegations(
-    db: DbSession, actor: Actor, limit: Annotated[int, Query(ge=1, le=100)] = 20
+    request: Request, db: DbSession, actor: Actor, limit: Annotated[int, Query(ge=1, le=100)] = 20
 ) -> list[RunDTO]:
     """Runs of other agents that started from one of the caller's Oscar chats."""
     tenant = actor.principal.tenant_id
@@ -239,18 +240,28 @@ async def list_delegations(
     if not sessions:
         return []
     rows = (
-        await db.execute(
-            select(m.AgentRun)
-            .where(
-                m.AgentRun.tenant_id == tenant,
-                m.AgentRun.agent_id != assistant.id,
-                m.AgentRun.context["chat_session_id"].astext.in_([str(s) for s in sessions]),
+        (
+            await db.execute(
+                select(m.AgentRun)
+                .where(
+                    m.AgentRun.tenant_id == tenant,
+                    m.AgentRun.agent_id != assistant.id,
+                    m.AgentRun.context["chat_session_id"].astext.in_([str(s) for s in sessions]),
+                )
+                .order_by(m.AgentRun.created_at.desc())
+                .limit(limit)
             )
-            .order_by(m.AgentRun.created_at.desc())
-            .limit(limit)
         )
-    ).scalars()
-    return [run_to_dto(run, agent_version_no=await pinned_version_no(db, run)) for run in rows]
+        .scalars()
+        .all()
+    )
+    hidden = await hidden_runs(db, rows, member_id=actor.member.id)
+    return [
+        run_to_dto(
+            run, agent_version_no=await pinned_version_no(db, run), hidden=run.id in hidden
+        ).model_copy(update=await reader_doors(request, db, actor, run))
+        for run in rows
+    ]
 
 
 @router.get("/copilot/notes", response_model=list[CopilotNoteDTO])

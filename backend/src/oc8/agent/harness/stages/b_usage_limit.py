@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -185,11 +186,14 @@ async def record_limit_refusal(
     tool: str,
     arguments: dict[str, Any] | None,
     refusal: str,
+    link: Mapping[str, str],
     originating_operator: str | None = None,
 ) -> None:
     """Audit and show a refusal like the other guardrail refusals: a `deny`
     in the audit trail and a warning in the agent's activity feed, so a
-    limit that is hit is seen by a person, not only by the model."""
+    limit that is hit is seen by a person, not only by the model. `link` names
+    the run (`audit.tool_calls.run_link`): whoever may not see what it read is
+    not shown the arguments."""
     reason = refusal.removeprefix("ERROR: ").split(" This is a policy decision")[0]
     await append_event(
         db,
@@ -198,7 +202,7 @@ async def record_limit_refusal(
         actor_id=agent_id,
         category="tool_action",
         action=f"tool.call:{tool}",
-        resource={"tool": tool, "arguments": arguments or {}},
+        resource={"tool": tool, "arguments": arguments or {}, **link},
         decision="deny",
         reason=reason,
         originating_operator=originating_operator,

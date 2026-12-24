@@ -2,7 +2,7 @@
 // what starts the agent, each trigger has an on/off switch and a remove action,
 // and adding the second kind asks whether to keep the first.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   /** Fail only the PATCH of this trigger (the second of a pair). */
   failTrigger: null as string | null,
   toastError: vi.fn(),
+  me: "me",
 }));
 
 vi.mock("sonner", () => ({
@@ -39,16 +40,33 @@ const settle =
     if (canFail && (m.failUpdate || failsThis)) opts?.onError?.(new Error("boom"));
     else opts?.onSuccess?.();
   };
+const settleAsync =
+  (fn: ReturnType<typeof vi.fn>, canFail = false) =>
+  (vars: unknown) =>
+    new Promise<void>((onSuccess, onError) => settle(fn, canFail)(vars, { onSuccess, onError }));
 
 vi.mock("@/lib/hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/hooks")>();
   return {
     ...actual,
+    useAuth: () => ({ data: { memberId: m.me } }),
     useTriggerEvents: () => ({ data: [] }),
     useAgentTriggers: () => ({ data: m.triggers }),
-    useCreateAgentTrigger: () => ({ mutate: settle(m.create), isPending: false }),
-    useUpdateAgentTrigger: () => ({ mutate: settle(m.update, true), isPending: false }),
-    useDeleteAgentTrigger: () => ({ mutate: settle(m.remove), isPending: false }),
+    useCreateAgentTrigger: () => ({
+      mutate: settle(m.create),
+      mutateAsync: settleAsync(m.create),
+      isPending: false,
+    }),
+    useUpdateAgentTrigger: () => ({
+      mutate: settle(m.update, true),
+      mutateAsync: settleAsync(m.update, true),
+      isPending: false,
+    }),
+    useDeleteAgentTrigger: () => ({
+      mutate: settle(m.remove),
+      mutateAsync: settleAsync(m.remove),
+      isPending: false,
+    }),
   };
 });
 
@@ -92,14 +110,24 @@ const hook = (over: Partial<TriggerDTO> = {}): TriggerDTO => ({
   ...over,
 });
 
-function editor(mayManage = true) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+function editor(mayManage = true, linkedTrigger?: string) {
+  return render(page(mayManage, linkedTrigger));
+}
+
+const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function page(mayManage = true, linkedTrigger?: string) {
+  return (
     <LanguageProvider>
       <QueryClientProvider client={qc}>
-        <TriggerEditor initial="" agentName="Ada" agentId="a1" mayManage={mayManage} />
+        <TriggerEditor
+          initial=""
+          agentName="Ada"
+          agentId="a1"
+          mayManage={mayManage}
+          linkedTrigger={linkedTrigger}
+        />
       </QueryClientProvider>
-    </LanguageProvider>,
+    </LanguageProvider>
   );
 }
 
@@ -160,7 +188,7 @@ describe("webhook next to a schedule", () => {
 });
 
 describe("schedule next to a webhook", () => {
-  it("asks, and switches the webhook off before creating the schedule", () => {
+  it("asks, and switches the webhook off before creating the schedule", async () => {
     m.triggers = [hook()];
     editor();
     fireEvent.click(screen.getByRole("button", { name: /^Zeitplan/ }));
@@ -172,15 +200,65 @@ describe("schedule next to a webhook", () => {
     ).toBeInTheDocument();
     expect(m.create).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
-    expect(m.update).toHaveBeenCalledWith(
-      expect.objectContaining({ triggerId: "w1", enabled: false }),
+    await waitFor(() =>
+      expect(m.update).toHaveBeenCalledWith(
+        expect.objectContaining({ triggerId: "w1", enabled: false }),
+      ),
     );
-    expect(m.create).toHaveBeenCalledWith(
-      expect.objectContaining({ cronExpression: "0 9 * * 1-5" }),
+    await waitFor(() =>
+      expect(m.create).toHaveBeenCalledWith(
+        expect.objectContaining({ cronExpression: "0 9 * * 1-5" }),
+      ),
     );
   });
 
-  it("does not ask when the webhook is off", () => {
+  describe("with several webhooks", () => {
+    const several = () => [
+      hook({ enabled: false }),
+      hook({ id: "w2", name: "Formular" }),
+      hook({ id: "w3" }),
+    ];
+    const TEXT =
+      "Dieser Agent startet auch per Webhook: Formular, Webhook 2. Alle behalten oder alle abschalten?";
+    const saveSchedule = () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Zeitplan/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Nach Zeitplan" }));
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    };
+    const off = [
+      { agentId: "a1", triggerId: "w2", enabled: false },
+      { agentId: "a1", triggerId: "w3", enabled: false },
+    ];
+
+    it("names them and switches off every one that is on", async () => {
+      m.triggers = several();
+      editor();
+      saveSchedule();
+      expect(screen.getByText(TEXT)).toBeInTheDocument();
+      expect(m.create).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Alle behalten" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Alle Webhooks abschalten" }));
+      await waitFor(() => expect(m.update.mock.calls.map(([change]) => change)).toEqual(off));
+      await waitFor(() => expect(m.create).toHaveBeenCalledTimes(1));
+    });
+
+    it("does the same when a schedule is switched on again", async () => {
+      m.triggers = [cron({ enabled: false }), ...several()];
+      editor();
+      fireEvent.click(screen.getByRole("button", { name: /^Zeitplan/ }));
+      fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
+      expect(screen.getByText(TEXT)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Alle Webhooks abschalten" }));
+      await waitFor(() =>
+        expect(m.update.mock.calls.map(([change]) => change)).toEqual([
+          ...off,
+          { agentId: "a1", triggerId: "c1", enabled: true },
+        ]),
+      );
+    });
+  });
+
+  it("does not ask when the webhook is off", async () => {
     m.triggers = [hook({ enabled: false })];
     editor();
     fireEvent.click(screen.getByRole("button", { name: /^Zeitplan/ }));
@@ -188,7 +266,7 @@ describe("schedule next to a webhook", () => {
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
 
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(m.create).toHaveBeenCalled();
+    await waitFor(() => expect(m.create).toHaveBeenCalled());
   });
 });
 
@@ -216,6 +294,162 @@ describe("switch and remove", () => {
     editor();
     fireEvent.click(screen.getByRole("button", { name: "Zeitplan entfernen" }));
     expect(m.remove).toHaveBeenCalledWith(expect.objectContaining({ triggerId: "c1" }));
+  });
+});
+
+const MESSAGES = "Über diesen Webhook kommen Nachrichten von Personen";
+
+describe("a webhook that brings in messages", () => {
+  it("says what it is for, and switches it on", () => {
+    m.triggers = [hook({ carriesMessages: false })];
+    editor();
+    const one = screen.getByRole("switch", { name: MESSAGES });
+    expect(one).not.toBeChecked();
+    expect(screen.getByText(/nicht als Person von außen erkannt/)).toHaveTextContent(
+      "antwortet mit allem, was er erreicht.",
+    );
+    fireEvent.click(one);
+    expect(m.update).toHaveBeenCalledWith({
+      agentId: "a1",
+      triggerId: "w1",
+      carriesMessages: true,
+    });
+  });
+
+  it("keeps the warning before it is switched off, and says when a change failed", () => {
+    m.triggers = [hook({ carriesMessages: true })];
+    m.failUpdate = true;
+    editor();
+    expect(screen.getByText(/nicht als Person von außen erkannt/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: MESSAGES }));
+    expect(m.update).toHaveBeenCalledWith({
+      agentId: "a1",
+      triggerId: "w1",
+      carriesMessages: false,
+    });
+    expect(m.toastError).toHaveBeenCalled();
+  });
+
+  it("shows every webhook with its own switch", () => {
+    m.triggers = [hook(), hook({ id: "w2", webhookUrl: "https://x/webhooks/two" })];
+    editor();
+    const second = within(screen.getByRole("group", { name: "Webhook 2" }));
+    expect(second.getByText("https://x/webhooks/two")).toBeInTheDocument();
+    fireEvent.click(second.getByRole("switch", { name: MESSAGES }));
+    expect(m.update).toHaveBeenCalledWith(
+      expect.objectContaining({ triggerId: "w2", carriesMessages: true }),
+    );
+  });
+
+  it("names each webhook, and numbers only those a name does not tell apart", () => {
+    const make = (id: string, name: string | null) =>
+      hook({ id, name, webhookUrl: `https://x/${id}` });
+    m.triggers = [
+      make("w1", "Formular"),
+      make("w2", null),
+      make("w3", "Shop"),
+      make("w4", "Formular"),
+      make("w5", "Formular 2"),
+      make("w6", null),
+    ];
+    editor();
+    const names = screen
+      .getAllByRole("group")
+      .map((one) => one.getAttribute("aria-label"))
+      .filter((name) => name !== null);
+    // "Formular 2" is what somebody called another one.
+    expect(names).toEqual([
+      "Formular 1",
+      "Webhook 1",
+      "Shop",
+      "Formular 3",
+      "Formular 2",
+      "Webhook 2",
+    ]);
+    for (const name of names) expect(screen.getByText(name)).toBeVisible();
+  });
+
+  it("shows the name of a single webhook", () => {
+    m.triggers = [hook({ name: "Formular" })];
+    editor();
+    expect(screen.getByRole("group", { name: "Formular" })).toHaveTextContent("Formular");
+  });
+
+  it.each([[null], ["Formular"]])(
+    "protects both of two webhooks when the answer comes back in another order: %s",
+    (name) => {
+      const label = name ?? "Webhook";
+      const one = hook({ id: "w1", name, webhookUrl: "https://x/one" });
+      const two = hook({ id: "w2", name, webhookUrl: "https://x/two" });
+      m.triggers = [one, two];
+      const { rerender } = editor();
+      const card = (n: number) => within(screen.getByRole("group", { name: `${label} ${n}` }));
+      fireEvent.click(card(1).getByRole("switch", { name: MESSAGES }));
+      m.triggers = [two, { ...one, carriesMessages: true }];
+      rerender(page());
+      expect(card(1).getByText("https://x/one")).toBeInTheDocument();
+      expect(screen.getAllByRole("group").map((box) => box.getAttribute("aria-label"))).toEqual([
+        `${label} 1`,
+        `${label} 2`,
+      ]);
+      fireEvent.click(card(2).getByRole("switch", { name: MESSAGES }));
+      expect(m.update.mock.calls.map(([change]) => change)).toEqual([
+        { agentId: "a1", triggerId: "w1", carriesMessages: true },
+        { agentId: "a1", triggerId: "w2", carriesMessages: true },
+      ]);
+    },
+  );
+
+  it.each(["w1", "w2"])("opens at the webhook a link names: %s", (id) => {
+    const seen: unknown[] = [];
+    Element.prototype.scrollIntoView = function () {
+      seen.push(this.getAttribute("aria-label"));
+    };
+    // A schedule that is on opens first otherwise.
+    m.triggers = [cron(), hook(), hook({ id: "w2" })];
+    editor(true, id);
+    const name = id === "w1" ? "Webhook 1" : "Webhook 2";
+    const shown = screen.getByRole("group", { name });
+    expect(within(shown).getByRole("switch", { name: MESSAGES })).toBeVisible();
+    expect(seen).toEqual([name]);
+  });
+
+  it("opens as usual when the linked webhook is gone", () => {
+    m.triggers = [cron(), hook()];
+    editor(true, "gone");
+    expect(screen.getByRole("switch", { name: "Zeitplan aktiv" })).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: MESSAGES })).toBeNull();
+  });
+
+  it("says what outside people get while it is on", () => {
+    m.triggers = [hook({ carriesMessages: true })];
+    editor();
+    expect(
+      screen.getByText(/bekommt nur, was für Personen von außen freigegeben ist/),
+    ).toBeInTheDocument();
+  });
+
+  it("says that the webhook changes hands, to whoever is not its owner", () => {
+    m.me = "me";
+    m.triggers = [hook({ createdByMemberId: "me", actsForCreator: true })];
+    const { unmount } = editor();
+    expect(screen.queryByText(/gehört der Webhook danach dir/)).toBeNull();
+    unmount();
+    m.triggers = [hook({ createdByMemberId: "anna", createdByName: "Anna", actsForCreator: true })];
+    const second = editor();
+    expect(screen.getByText(/gehört der Webhook danach dir/)).toHaveTextContent(
+      "Er nutzt dann nicht mehr die persönlichen Konten von Anna.",
+    );
+    second.unmount();
+    m.triggers = [hook({ createdByMemberId: "anna", createdByName: "Anna" })];
+    editor();
+    expect(screen.getByText(/gehört der Webhook danach dir/)).not.toHaveTextContent("Konten");
+  });
+
+  it("is not offered for a schedule", () => {
+    m.triggers = [cron()];
+    editor();
+    expect(screen.queryByRole("switch", { name: MESSAGES })).toBeNull();
   });
 });
 
@@ -269,6 +503,12 @@ describe("rights", () => {
     expect(screen.getByRole("button", { name: "Webhook entfernen" })).toBeDisabled();
   });
 
+  it("disables the switch for messages without write rights", () => {
+    m.triggers = [hook()];
+    editor(false);
+    expect(screen.getByRole("switch", { name: MESSAGES })).toBeDisabled();
+  });
+
   it("disables creating a webhook without write rights", () => {
     editor(false);
     fireEvent.click(screen.getByRole("button", { name: "Webhook" }));
@@ -283,26 +523,28 @@ describe("rights", () => {
 });
 
 describe("switching a trigger on beside the other", () => {
-  it("asks before switching the schedule on, and switches the webhook off first", () => {
+  it("asks before switching the schedule on, and switches the webhook off first", async () => {
     m.triggers = [cron({ enabled: false }), hook()];
     editor();
     fireEvent.click(screen.getByRole("button", { name: "Zeitplan" }));
     fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
     expect(m.update).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
-    expect(calls()).toEqual([
-      ["w1", false],
-      ["c1", true],
-    ]);
+    await waitFor(() =>
+      expect(calls()).toEqual([
+        ["w1", false],
+        ["c1", true],
+      ]),
+    );
   });
 
-  it("keeps both when switching the schedule on", () => {
+  it("keeps both when switching the schedule on", async () => {
     m.triggers = [cron({ enabled: false }), hook()];
     editor();
     fireEvent.click(screen.getByRole("button", { name: "Zeitplan" }));
     fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
     fireEvent.click(screen.getByRole("button", { name: "Beide behalten" }));
-    expect(calls()).toEqual([["c1", true]]);
+    await waitFor(() => expect(calls()).toEqual([["c1", true]]));
   });
 
   it("asks before switching the webhook on, and switches the schedule off first", () => {
@@ -327,12 +569,12 @@ describe("switching a trigger on beside the other", () => {
     expect(calls()).toEqual([["w1", true]]);
   });
 
-  it("switches on without asking when the other is off", () => {
+  it("switches on without asking when the other is off", async () => {
     m.triggers = [cron({ enabled: false }), hook({ enabled: false })];
     editor();
     fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(calls()).toEqual([["c1", true]]);
+    await waitFor(() => expect(calls()).toEqual([["c1", true]]));
   });
 });
 
@@ -348,7 +590,7 @@ describe("failure and dismissal", () => {
     expect(m.create).not.toHaveBeenCalled();
   });
 
-  it("creates no schedule when switching the webhook off fails", () => {
+  it("creates no schedule when switching the webhook off fails", async () => {
     m.triggers = [hook()];
     m.failUpdate = true;
     editor();
@@ -356,24 +598,31 @@ describe("failure and dismissal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Nach Zeitplan" }));
     fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
     fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
-    expect(m.update).toHaveBeenCalled();
+    await waitFor(() => expect(m.toastError).toHaveBeenCalled());
     expect(m.create).not.toHaveBeenCalled();
   });
 
-  it("says so when switching the schedule on fails after the webhook went off", () => {
+  it("says so when switching the schedule on fails after the webhook went off", async () => {
     m.triggers = [cron({ enabled: false }), hook()];
     m.failTrigger = "c1";
     editor();
     fireEvent.click(screen.getByRole("button", { name: "Zeitplan" }));
     fireEvent.click(screen.getByRole("switch", { name: "Zeitplan aktiv" }));
     fireEvent.click(screen.getByRole("button", { name: "Webhook abschalten" }));
-    expect(calls()).toEqual([
-      ["w1", false],
-      ["c1", true],
-    ]);
-    expect(m.toastError).toHaveBeenCalledWith(
-      "Zeitplan konnte nicht eingeschaltet werden",
-      expect.objectContaining({ description: "boom" }),
+    await waitFor(() =>
+      expect(calls()).toEqual([
+        ["w1", false],
+        ["c1", true],
+      ]),
+    );
+    await waitFor(() =>
+      expect(m.toastError).toHaveBeenCalledWith(
+        "Zeitplan konnte nicht eingeschaltet werden",
+        expect.objectContaining({
+          description:
+            "Der Zeitplan wurde nicht gestartet. Abgeschaltet sind jetzt: Webhook. Grund: boom",
+        }),
+      ),
     );
   });
 

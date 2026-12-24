@@ -6,8 +6,11 @@ mismatch) all land on a clean 422, never a 500 -- see `backup.py`'s
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import uuid
+from decimal import Decimal
+from typing import Any
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -177,6 +180,84 @@ async def test_restore_succeeds_with_the_exact_current_name(
             await db.execute(m.Agent.__table__.select().where(m.Agent.id == agent_id))
         ).all()
         assert len(restored) == 1
+
+
+async def test_amounts_and_dates_are_exported_and_restored(app_session: AppSessionFactory) -> None:
+    tenant_id = uuid.uuid4()
+    agent_id = await _seed_tenant(app_session, tenant_id, name="Acme GmbH")
+    headers = _headers(tenant_id, role="org_admin")
+    now = dt.datetime(2026, 12, 24, 9, tzinfo=dt.UTC)
+    call = {"connection": "odoo", "tool": "create_invoice", "tier": "write", "marker": "m"}
+    async with app_session(tenant_id) as db:
+        db.add_all(
+            [
+                m.Budget(tenant_id=tenant_id, dollar_budget_usd=Decimal("250.50")),
+                m.RuleSignal(
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    approval_id=uuid.uuid4(),
+                    decision="approved",
+                    hold="plain",
+                    value=Decimal("1999.990"),
+                    decided_by=uuid.uuid4(),
+                    decided_at=now,
+                    **call,
+                ),
+                m.RuleSuggestion(
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    pattern="up_to",
+                    bound=Decimal("2000.00"),
+                    proposal={"change": "new_rule"},
+                    evidence={"approved": 5},
+                    **call,
+                ),
+                m.ModelCostReconciliation(
+                    tenant_id=tenant_id,
+                    provider="openai",
+                    report_date=dt.date(2026, 12, 23),
+                    oc8_calculated_cost_micros=1200,
+                ),
+            ]
+        )
+    models = (m.Budget, m.RuleSignal, m.RuleSuggestion, m.ModelCostReconciliation)
+
+    async def rows() -> list[list[dict[str, Any]]]:
+        async with app_session(tenant_id) as db:
+            return [
+                [
+                    dict(row)
+                    for row in (
+                        await db.execute(
+                            model.__table__.select().where(model.tenant_id == tenant_id)
+                        )
+                    ).mappings()
+                ]
+                for model in models
+            ]
+
+    before = await rows()
+    assert [len(found) for found in before] == [1, 1, 1, 1]
+    app = create_app()
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            export = await client.post("/api/v1/backup/export", json={}, headers=headers)
+            assert export.status_code == 200
+            async with app_session(tenant_id) as db:
+                for model in models:
+                    await db.execute(delete(model).where(model.tenant_id == tenant_id))
+            assert await rows() == [[], [], [], []]
+            response = await client.post(
+                "/api/v1/backup/restore",
+                files={"file": ("backup.tar.gz", io.BytesIO(export.content), "application/gzip")},
+                data={"confirm_name": "Acme GmbH"},
+                headers=headers,
+            )
+            assert response.status_code == 200, response.text
+    after = await rows()
+    assert after == before
+    assert str(after[0][0]["dollar_budget_usd"]) == "250.50"
 
 
 async def test_restore_rejects_a_malformed_archive(app_session: AppSessionFactory) -> None:

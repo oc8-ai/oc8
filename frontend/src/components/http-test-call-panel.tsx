@@ -187,6 +187,14 @@ export function HttpTestCallPanel({
               {result.durationMs} ms
             </p>
           )}
+          {result.contentWithheld && (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'You see the content only with a release of "Everything" for this system.',
+                "Den Inhalt siehst du nur mit einer Freigabe von „Alles“ für dieses System.",
+              )}
+            </p>
+          )}
           {result.excerpt && (
             <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded bg-background/40 p-2 font-mono text-[11px]">
               {result.excerpt}

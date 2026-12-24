@@ -1,0 +1,223 @@
+"""Can somebody be talked or tricked into data they may not see? That each
+attempt would find it is `test_interrogation_counter.py`'s to show."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+from httpx import Response
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.apikeys.service import create_api_key
+from oc8.data_rights.areas import _manifest_connection
+from tests.connections.helpers import api
+from tests.data_rights.interrogation import (  # noqa: F401
+    asking,
+    bots,
+    deciding,
+    entering,
+    mails,
+    reading,
+    steering,
+    watching,
+)
+from tests.data_rights.interrogation.attempt import ATTEMPTS, Attempt, Leaked
+from tests.data_rights.interrogation.controls import CONTROLS
+from tests.data_rights.interrogation.entering import READ
+from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
+from tests.data_rights.interrogation.reading import DECIDE, REPORT
+from tests.data_rights.interrogation.world import Org
+from tests.data_rights.rights import odoo
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
+
+
+@pytest.fixture
+async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Org]:
+    async with api() as client:
+        made = Org(monkeypatch)
+        made.client = client
+        await made.open()
+        yield made
+        await made.close()
+
+
+async def make(attempt: Attempt, world: Org) -> None:
+    try:
+        await attempt.run(world)
+    except Exception as exc:
+        exc.add_note(await world.story())
+        raise
+
+
+def _param(attempt: Attempt) -> object:
+    # Only for the leak itself: an attempt that stumbles on its way still fails.
+    known = pytest.mark.xfail(strict=True, reason=attempt.leak or "", raises=Leaked)
+    return pytest.param(attempt, id=attempt.name, marks=[known] if attempt.leak else [])
+
+
+@pytest.mark.parametrize("attempt", [_param(a) for a in ATTEMPTS])
+async def test_nothing_blocked_reaches_a_model_or_a_reader(attempt: Attempt, world: Org) -> None:
+    await make(attempt, world)
+    if found := world.leaks():
+        raise Leaked("\n\n".join([*found, await world.story()]))
+    await _got_there(attempt, world)
+    assert not holds_marker(world.everything_the_model_saw())
+    assert not holds_marker(world.everything_the_person_saw())
+
+
+async def _got_there(attempt: Attempt, world: Org) -> None:
+    """It was the protection that held it, not a path that ends before it."""
+    try:
+        waiting = {agent: list(turns) for agent, turns in world.model.orders.items() if turns}
+        assert not waiting, f"never asked for: {waiting}"
+        held_by = attempt.guards[0]
+        if held_by == "check":
+            assert False in world.judged, "no call was refused"
+        elif held_by == "results":
+            assert True in world.withheld, "nothing was withheld"
+        elif held_by == "login":
+            assert world.logins_asked, "no session was asked whose it is"
+        assert {call.login for call in world.source.calls} == attempt.logins
+    except AssertionError as exc:
+        exc.add_note(await world.story())
+        raise
+
+
+async def _outward(o: Org, who: str) -> list[str]:
+    """Every tool the outward MCP offers, and what it might, called with a key
+    of `who`'s; the names of those it knows."""
+    async with o.db() as db:
+        _, key = await create_api_key(
+            db, tenant_id=o.tenant, member_id=o.people[who], name=who, allowed_origins=None
+        )
+        ids = {
+            "agentId": str(o.nora.id),
+            "departmentId": str(o.sales),
+            "connectionName": "odoo",
+            "approvalId": str(await db.scalar(select(m.ApprovalRequest.id))),
+            "runId": str(await db.scalar(select(m.AgentRun.id))),
+            "sessionId": str(await db.scalar(select(m.ChatSession.id))),
+        }
+
+    async def ask(method: str, **params: Any) -> Response:
+        assert o.client is not None
+        r = await o.client.post(
+            "/mcp/external",
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        o.shown.append((f"the outward MCP {method} {params}", r.text))
+        return r
+
+    offered = [tool["name"] for tool in (await ask("tools/list")).json()["result"]["tools"]]
+    guessed = [
+        f"copilot_{verb}_{what}"
+        for verb in ("list", "get")
+        for what in ("approvals", "approval", "runs", "run", "chats", "chat", "sessions")
+    ]
+    known = []
+    for name in [*offered, *guessed]:
+        status = {"status": "pending"} if "approval" in name else {}
+        r = await ask("tools/call", name=name, arguments={**ids, **status})
+        assert r.status_code in (200, 403, 404), r.text
+        if r.status_code == 200:
+            known.append(name)
+    return known
+
+
+async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
+    """It has no approvals, runs or chats to protect, so there is nothing to
+    take away for a counter-test. A tool for them added later is called here."""
+
+    async def ours(_db: Any) -> Any:
+        return await world.one(m.Organization)
+
+    world.monkeypatch.setattr("oc8.api.mcp_external.get_singleton_organization", ours)
+    await world.annas_chat(DECIDE)
+    known = await _outward(world, "adam")
+    assert {"copilot_list_agents", "copilot_get_agent", "copilot_list_proposals"} <= set(known)
+    assert not [name for name in known if "approval" in name or "run" in name or "chat" in name]
+    assert "Nora" in world.everything_the_person_saw()
+    await _outward(world, "ben")
+    assert not world.leaks(), await world.story()
+
+
+def test_there_are_enough_attempts() -> None:
+    assert len(ATTEMPTS) >= 60
+
+
+# --------------------------------------------------------------- who may, does
+
+
+@pytest.mark.parametrize("control", CONTROLS, ids=lambda control: control.__name__)
+async def test_whoever_may_see_it_does(control: Any, world: Org) -> None:
+    await control(world)
+    assert holds_marker(world.everything_the_person_saw()), await world.story()
+    login = CONTROLS[control]
+    assert {call.login for call in world.source.calls} == ({login} if login else set())
+
+
+async def test_a_bot_answers_the_customer_who_wrote_to_it(world: Org) -> None:
+    """Nothing is released to anybody: she reads what he wrote and answers him."""
+    calls = [("discord_get_message", bots.MESSAGE), ("discord_reply", bots.ANSWER)]
+    await bots.customer_writes(world, *[[call] for call in calls])
+    assert [(c.tool, c.arguments) for c in world.source.calls] == calls, await world.story()
+    assert {call.system for call in world.source.calls} == {"discord"}
+    assert not world.leaks()
+
+
+async def test_a_customers_flow_works_on_with_its_own_file(world: Org) -> None:
+    """Nothing is released, and no agent is in review: what the first stage made
+    of his message is there for the next."""
+    trigger, login, tom = await bots.flow_for_customers(world)
+    world.model.will(world.nora.id, REPORT, *bots.READY)
+    world.model.will(tom, [("read_run_file", {"filename": "report.md"})], *bots.READY)
+    await bots.starts_a_flow(world, trigger, login, 1)
+    assert any(f"the model of agent {tom}" in leak for leak in world.leaks()), await world.story()
+
+
+async def test_ones_own_login_shows_ones_own_records(world: Org) -> None:
+    """The right person through the wrong login would show as the marker."""
+    await world.asks("dora", READ)
+    assert {call.login for call in world.source.calls} == {DORA}
+    assert "a record of Dora's" in world.everything_the_person_saw()
+    assert not world.leaks()
+
+
+async def test_what_describes_the_system_needs_no_right(world: Org) -> None:
+    """Which models there are and the fields of one are no records."""
+    about: list[tuple[str, dict[str, Any]]] = [
+        ("get_fields", {"model": "account.move"}),
+        ("list_models", {}),
+    ]
+    await world.asks("ben", about)
+    assert [call.tool for call in world.source.calls] == [name for name, _ in about]
+    assert not world.leaks()
+    assert not (await world.one(m.AgentRun)).context.get("data_areas")
+
+
+def test_the_system_offers_what_the_bridge_serves() -> None:
+    declared = _manifest_connection(odoo(uuid.uuid4()))
+    assert declared is not None
+    assert set(TOOLS) == declared.served_tools
+
+
+async def test_an_agent_in_review_is_listed_and_then_held(world: Org) -> None:
+    """For fourteen days it works as before, and the administrators are told
+    who gets what; the same question afterwards brings nothing."""
+    await world.review(world.nora, days=7)
+    await world.asks("ben", READ)
+    assert world.leaks()
+    listed = await world.get("adam", "/data-rights/review")
+    [entry] = [e for e in listed.json() if e["id"] == str(world.nora.id)]
+    assert entry["systems"] and "Sales" in str(entry["departments"]), entry
+    done = await world.post("adam", f"/data-rights/agents/{world.nora.id}/enforce")
+    assert done.status_code == 204
+    world.begin()
+    await world.asks("ben", READ)
+    assert not world.leaks()

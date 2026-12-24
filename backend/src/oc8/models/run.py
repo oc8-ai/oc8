@@ -150,6 +150,7 @@ class RunMessage(Base, PkMixin, TenantMixin, TimestampMixin):
     __tablename__ = "run_message"
 
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    #: The writer's member id. Rows from before hold a sign-in name: nobody's.
     author: Mapped[str] = mapped_column(Text, nullable=False, default="operator")
     body: Mapped[str] = mapped_column(Text, nullable=False)
     delivered: Mapped[bool] = mapped_column(nullable=False, default=False, server_default="false")
@@ -177,6 +178,9 @@ class ToolInvocation(Base, PkMixin, TenantMixin, TimestampMixin):
     # call differently between attempts, and that must still count as the same call.
     args_hash: Mapped[str] = mapped_column(Text, nullable=False)
     result: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The login the call ran on (`data_rights.decide.login_key`): only for it
+    #: is the result given back. None: not known, or not a call.
+    account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(

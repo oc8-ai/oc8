@@ -54,6 +54,7 @@ import smtplib
 import socket
 import ssl
 import time
+import unicodedata
 import zoneinfo
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
@@ -1423,9 +1424,14 @@ def _list_folders(account: Account, guard: Guard | None) -> list[dict[str, Any]]
         return _folders(conn)
 
 
-def _folders(conn: imaplib.IMAP4) -> list[dict[str, Any]]:
+#: A folder as the server lists it: name, flags, hierarchy delimiter.
+Listed = tuple[str, Sequence[str], str | None]
+
+
+def _listed(conn: imaplib.IMAP4) -> list[Listed]:
+    """Every folder, those that hold no mail themselves too."""
     data = _ok(*conn.list(), "The server refused to list folders.")
-    out: list[dict[str, Any]] = []
+    out: list[Listed] = []
     pattern = re.compile(r'^\((?P<flags>[^)]*)\) (?P<delim>"(?:[^"\\]|\\.)*"|NIL) (?P<name>.*)$')
     pending: str | None = None
     for item in data or []:
@@ -1442,16 +1448,17 @@ def _folders(conn: imaplib.IMAP4) -> list[dict[str, Any]]:
         name = pending if pending is not None else m.group("name").strip()
         if name.startswith('"') and name.endswith('"'):
             name = name[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-        flags = m.group("flags").split()
-        if "\\Noselect" in flags or "\\NonExistent" in flags:
-            continue
-        out.append(
-            {
-                "name": _mutf7_decode(name),
-                "special_use": [f for f in flags if f.lower() in _SPECIAL_USE],
-            }
-        )
+        delimiter = None if m.group("delim") == "NIL" else m.group("delim")[1:-1][-1:]
+        out.append((_mutf7_decode(name), m.group("flags").split(), delimiter or None))
     return out
+
+
+def _folders(conn: imaplib.IMAP4) -> list[dict[str, Any]]:
+    return [
+        {"name": name, "special_use": [f for f in flags if f.lower() in _SPECIAL_USE]}
+        for name, flags, _ in _listed(conn)
+        if "\\Noselect" not in flags and "\\NonExistent" not in flags
+    ]
 
 
 _SPECIAL_USE = {"\\all", "\\archive", "\\drafts", "\\flagged", "\\junk", "\\sent", "\\trash"}
@@ -1511,6 +1518,68 @@ def drafts_folder_of(folders: Sequence[Mapping[str, Any]]) -> str | None:
         if name in by_name:
             return by_name[name]
     return None
+
+
+#: What a trash is called where the server marks none, in the languages mail
+#: servers and programs name it in. Compared as `_same_spelling` writes it.
+_TRASH_NAMES = frozenset(
+    {
+        *("trash", "bin", "deleted", "deleted items", "deleted messages", "deleted mail"),
+        *("wastebasket", "recycle bin", "papierkorb", "gelöscht", "gelöschte elemente"),
+        *("gelöschte objekte", "gelöschte nachrichten", "gelöschte e-mails", "corbeille"),
+        *("éléments supprimés", "messages supprimés", "papelera", "papelera de reciclaje"),
+        *("elementos eliminados", "mensajes eliminados", "cestino", "posta eliminata"),
+        *("elementi eliminati", "messaggi eliminati", "prullenbak", "verwijderde items"),
+        *("verwijderde berichten", "lixeira", "itens excluídos", "itens eliminados", "kosz"),
+        *("elementy usunięte", "usunięte", "papperskorg", "papperskorgen", "borttaget"),
+        *("borttagna objekt", "papirkurv", "slettet post", "slettede elementer", "roskakori"),
+        *("poistetut", "koš", "odstraněná pošta", "odstránená pošta", "lomtár", "çöp kutusu"),
+        *("silinmiş öğeler", "корзина", "удаленные", "удалённые", "удаленные элементы"),
+        *("видалені", "кошик", "ごみ箱", "已删除邮件", "已删除", "휴지통"),
+    }
+)
+
+TRASH_REFUSED = (
+    "The mail was not moved: moving it to the trash is deleting it, which is done with mail_delete."
+)
+
+
+def _same_spelling(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold().strip()
+
+
+def is_trash_name(name: str) -> bool:
+    """One level of a folder's path, called as a trash usually is."""
+    return _same_spelling(name) in _TRASH_NAMES
+
+
+def listed_folder(folders: Sequence[Listed], folder: str) -> Listed | None:
+    """The one folder of the server's list that `folder` names: INBOX in any
+    case, others exactly, else a single one that differs only in spelling. A
+    server also opens names it does not list (another prefix, an alias), and
+    nothing says what those are."""
+    name = "INBOX" if folder.upper() == "INBOX" else folder
+    for entry in folders:
+        if entry[0] == name:
+            return entry
+    alike = [entry for entry in folders if _same_spelling(entry[0]) == _same_spelling(name)]
+    return alike[0] if len(alike) == 1 else None
+
+
+def in_trash(folders: Sequence[Listed], entry: Listed) -> bool:
+    """Whether `entry`, one of the listed `folders`, is the mailbox's trash or
+    lies in it: the one marked \\Trash, else any called like one."""
+    name, _, delimiter = entry
+
+    def path(of: str) -> list[str]:
+        levels = of.split(delimiter) if delimiter else [of]
+        return [level for level in map(_same_spelling, levels) if level]
+
+    target = path(name)
+    marked = [path(of) for of, flags, _ in folders if "\\trash" in map(str.lower, flags)]
+    if marked:
+        return any(target[: len(trash)] == trash for trash in marked)
+    return any(level in _TRASH_NAMES for level in target)
 
 
 # --- POP3 ---------------------------------------------------------------------
@@ -1848,9 +1917,16 @@ def move(
     _need_imap(account, "folders to move mail between")
     parsed_id = ImapId.parse(mail_id)
     with imap_session(account, guard) as conn:
+        folders = _listed(conn)
+        entry = listed_folder(folders, folder)
+        if entry is None:
+            raise MailError(f"The folder {folder!r} does not exist.")
+        if in_trash(folders, entry):
+            raise MailError(TRASH_REFUSED)
+        asked, folder = folder, entry[0]
         typ, _ = conn.select(_folder_arg(folder), readonly=True)
         if typ != "OK":
-            raise MailError(f"The folder {folder!r} does not exist.")
+            raise MailError(f"The folder {asked!r} does not exist.")
         _select_id(conn, parsed_id, readonly=False)
         _imap_size(conn, parsed_id.uid)
         uid = str(parsed_id.uid)
@@ -2315,26 +2391,7 @@ def _reply_from_raw(
     whom it goes to and a note about the target. IMAP/POP3 and JMAP both
     build their replies here."""
     original = parse(raw)
-    own = account.own_addresses
-
-    def others(header: str) -> list[str]:
-        out = []
-        for name, addr in getaddresses([_header(original, header)]):
-            if addr and addr.lower() not in own:
-                out.append(formataddr((name, addr)) if name else addr)
-        return out
-
-    to, note = _reply_target(original, others("Reply-To"), others("From"))
-    cc: list[str] = []
-    if reply_all:
-        taken = {parseaddr(a)[1].lower() for a in to}
-        for addr in [*others("To"), *others("Cc")]:
-            if parseaddr(addr)[1].lower() not in taken:
-                taken.add(parseaddr(addr)[1].lower())
-                cc.append(addr)
-    if not to:
-        raise MailError("This mail names nobody to reply to except this mailbox.")
-    recipients = _recipients(to, cc, None)
+    recipients, note = _reply_recipients(account, original, reply_all=reply_all)
     own_id = _MESSAGE_ID.findall(_header(original, "Message-ID"))
     message_id = own_id[0] if own_id else ""
     references = _references(_header(original, "References", limit=20_000), message_id)
@@ -2354,6 +2411,32 @@ def _reply_from_raw(
     )
     _attach(msg, _attachment_data(attachments))
     return msg, recipients, note
+
+
+def _reply_recipients(
+    account: Account, original: EmailMessage, *, reply_all: bool
+) -> tuple[Outgoing, str]:
+    """Whom a reply to `original` goes to, and a note about the target."""
+    own = account.own_addresses
+
+    def others(header: str) -> list[str]:
+        out = []
+        for name, addr in getaddresses([_header(original, header)]):
+            if addr and addr.lower() not in own:
+                out.append(formataddr((name, addr)) if name else addr)
+        return out
+
+    to, note = _reply_target(original, others("Reply-To"), others("From"))
+    cc: list[str] = []
+    if reply_all:
+        taken = {parseaddr(a)[1].lower() for a in to}
+        for addr in [*others("To"), *others("Cc")]:
+            if parseaddr(addr)[1].lower() not in taken:
+                taken.add(parseaddr(addr)[1].lower())
+                cc.append(addr)
+    if not to:
+        raise MailError("This mail names nobody to reply to except this mailbox.")
+    return _recipients(to, cc, None), note
 
 
 _NOT_MARKED_NOTE = "The reply was sent, but the original could not be marked as answered and read."
@@ -2861,7 +2944,7 @@ def mail_event(
             ]
     if _skipped(msg, account, skipped):
         return None
-    payload = _payload(fetched, msg, listed)
+    payload = _payload(fetched, msg, listed, account)
     return {
         "delivery_id": fetched.id,
         "payload": payload,
@@ -2882,7 +2965,7 @@ def _header_event(
     msg = parse_headers(fetched.raw)
     if _skipped(msg, account, skipped):
         return None
-    payload = _payload(fetched, msg, [])
+    payload = _payload(fetched, msg, [], account)
     note = (
         "(This mail could not be read; only its headers are shown. Open it with mail_get "
         "to try again.)"
@@ -2894,9 +2977,56 @@ def _header_event(
     }
 
 
-def _payload(fetched: Fetched, msg: Message, listed: list[dict[str, Any]]) -> dict[str, Any]:
+#: A header that is one address and nothing else: bare, or behind a name that
+#: is quoted or plain words. Everything a parser could take for a second entry,
+#: a comment or a group is none.
+_ONE_ADDRESS = re.compile(
+    r"""(?:"[^"\\<>]*"\s*<(?P<quoted>[^<>\s]+)>"""
+    r"""|[^"\\<>()\[\],;:@]*<(?P<named>[^<>\s]+)>"""
+    r"""|(?P<bare>[^<>\s]+))"""
+)
+
+
+def _one_address(msg: Message, header: str) -> str:
+    """The address of a header that is there once and is one address and nothing
+    else (`_ONE_ADDRESS`), lower-cased; "" for any other. As it was sent and as
+    a reply reads it (`_header`): the parser drops what it cannot place."""
+    sent = [str(value) for name, value in msg.raw_items() if name.lower() == header.lower()]
+    if len(sent) != 1:
+        return ""
+    found = [
+        _ONE_ADDRESS.fullmatch(text) for text in (_one_line(sent[0], 1_000), _header(msg, header))
+    ]
+    addresses = {next(filter(None, m.groups()), "") if m else "" for m in found}
+    return plain_address(addresses.pop()) if len(addresses) == 1 else ""
+
+
+def _answers_its_sender(msg: EmailMessage, account: Account) -> bool:
+    """Whether a reply to this mail goes to the one address it is from, and
+    nobody else. Its writer can name several people in From, or somebody else on
+    the same domain in Reply-To, and write either so that it reads as one person
+    here and another there: asked of the code that addresses the reply, and only
+    for headers that can be read in one way."""
+    sender = _one_address(msg, "From")
+    if not sender or ("Reply-To" in msg and _one_address(msg, "Reply-To") != sender):
+        return False
+    try:
+        recipients, _ = _reply_recipients(account, msg, reply_all=False)
+    except MailError:
+        return False
+    return [address.lower() for address in recipients.everyone] == [sender]
+
+
+def _payload(
+    fetched: Fetched, msg: EmailMessage, listed: list[dict[str, Any]], account: Account
+) -> dict[str, Any]:
+    # Headers read up to the limit may have been cut: the answer reads the whole
+    # mail, and what is missing here may name somebody else.
+    cut = not fetched.complete and len(fetched.raw) >= MAX_EVENT_FETCH_BYTES
     return {
         "id": fetched.id,
+        # What an answer without a release is compared with (`plugin.toml`).
+        "reply_id": fetched.id if not cut and _answers_its_sender(msg, account) else "",
         "folder": fetched.folder,
         "message_id": _header(msg, "Message-ID"),
         "from": _header(msg, "From"),

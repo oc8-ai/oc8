@@ -3,7 +3,7 @@
 Every route admits through the chat door. What the caller may then see is the
 context registry's answer for THIS member (`chat.context`), never a second rule
 written here. Pins, a chat's project and its pinned state are written only by
-the chat's owner (`session_owned_by_caller`, no oversight carve-out), and a
+the chat's owner (`session_owned_by_caller`), and a
 project is visible to its owner alone."""
 
 from __future__ import annotations

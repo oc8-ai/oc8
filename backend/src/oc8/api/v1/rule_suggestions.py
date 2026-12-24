@@ -12,6 +12,11 @@ carries a card's suggestion (`ApprovalDTO.rule_suggestion`) for those
 callers only: someone who may approve a card but not edit its agent sees
 none.
 
+Whoever may not see the content of every run behind an "up to" or "domains"
+suggestion is not told of it: its bound and domains are what those runs read
+(`rule_suggestions.visible_to`). It is not listed, no card carries it, and
+accept and decline answer as for one that does not exist (`not_open`).
+
 Learning switched off (the agent's or the tenant's switch): nothing is
 listed, no card carries one, accept and decline answer 409 `learning_off`.
 The rows are hidden, not superseded.
@@ -75,7 +80,12 @@ from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
 from oc8.learning.calls import learning_switched_on
 from oc8.learning.rule_signals import card_key
-from oc8.learning.rule_suggestions import announce_live, open_suggestions, suggestion_key
+from oc8.learning.rule_suggestions import (
+    announce_live,
+    open_suggestions,
+    suggestion_key,
+    visible_to,
+)
 from oc8.schemas.dto import DomainCountDTO, RuleSuggestionDTO, SuggestionApproverDTO
 from oc8.schemas.requests import AcceptRuleSuggestionRequest
 
@@ -322,15 +332,15 @@ async def suggestion_offers(
             agents[agent_id] = agent
     if not agents:
         return {}
+    reached = {key for _a, key in keyed}
+    found = await db.scalars(
+        select(m.RuleSuggestion).where(
+            m.RuleSuggestion.agent_id.in_(agents), m.RuleSuggestion.state == "open"
+        )
+    )
+    rows_reached = [s for s in found if suggestion_key(s) in reached]
     suggestions = {
-        suggestion_key(s): s
-        for s in (
-            await db.execute(
-                select(m.RuleSuggestion).where(
-                    m.RuleSuggestion.agent_id.in_(agents), m.RuleSuggestion.state == "open"
-                )
-            )
-        ).scalars()
+        suggestion_key(s): s for s in await visible_to(db, rows_reached, member_id=actor.member.id)
     }
     if not suggestions:
         return {}
@@ -398,7 +408,7 @@ async def list_rule_suggestions(
     """The agent's open suggestions, oldest first; `[]` while learning is
     switched off. 404 for an agent the caller cannot edit."""
     agent = await _editable_agent(db, request, actor, agent_id)
-    rows = await open_suggestions(db, agent=agent)
+    rows = await visible_to(db, await open_suggestions(db, agent=agent), member_id=actor.member.id)
     if not rows:
         return []
     names = await _tenant_wide_names(request, db, actor)

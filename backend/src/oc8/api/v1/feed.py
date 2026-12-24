@@ -25,6 +25,7 @@ from oc8.api.v1._export_utils import csv_safe as _csv_safe
 from oc8.api.v1._export_utils import parse_date_bound as _parse_bound
 from oc8.api.v1._serializers import activity_to_dto, approval_to_dto, resolve_approval_names
 from oc8.api.v1.rule_suggestions import suggestion_offers
+from oc8.approvals.comment_effect import comments_that_end_accounts
 from oc8.approvals.repo import DEFAULT_LIMIT, visible_approvals
 from oc8.audit.integrity import (
     BATCH as BATCH,  # re-exported: tests monkeypatch this name, same as audit.py
@@ -32,6 +33,7 @@ from oc8.audit.integrity import (
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import BUDGET, MEMBER, RUN, VIEW, perm
 from oc8.authz.scope import APPROVAL_VIEW, HumanActor
+from oc8.data_rights.results import readable_runs
 from oc8.metering.budget import month_start
 from oc8.metering.pricing import active_price_rows, cost_micros_from_price, price_as_of
 from oc8.metering.usage import raw_tokens_in, raw_tokens_out
@@ -72,12 +74,24 @@ async def list_activity(
 
     Narrowed to the agents whose runs the caller may see (`resolve_run_reach`,
     the rule every run route applies), in the statement and before the limit.
+    What Oscar did is on nobody's feed: a line names no run, so it cannot be
+    told whose chat it came from (`copilot.privacy`).
+    Nor is a line of a run that read what the caller may not see.
     An event naming no agent is kept only for a tenant-wide reader: there is
     no agent whose department could say a departmental caller may see it.
     """
     limit = max(1, min(limit, 200))
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
     query = restrict_to_run_reach(select(m.ActivityEvent), m.ActivityEvent.agent_id, reach)
+    readable = await readable_runs(
+        db, m.AgentRun.tenant_id == actor.principal.tenant_id, member_id=actor.member.id
+    )
+    query = query.where(
+        or_(
+            m.ActivityEvent.run_id.is_(None),
+            select(m.AgentRun.id).where(m.AgentRun.id == m.ActivityEvent.run_id, readable).exists(),
+        )
+    )
     if agent_id is not None:
         query = query.where(m.ActivityEvent.agent_id == agent_id)
     if before is not None:
@@ -131,14 +145,18 @@ async def list_approvals(
     # Four batched lookups for the whole page, not four per row: the detail pane
     # names the agent, the department and the task, and resolving those while
     # rendering is how a queue of a hundred becomes four hundred and one requests.
-    names = await resolve_approval_names(db, rows)
+    names = await resolve_approval_names(db, rows, reader=actor)
+    # What is offered on a card says what is in it.
+    readable = [a for a in rows if a.id not in names.hidden]
     # "Immer erlauben" adds the agent's rule where the caller may edit it.
-    as_rule = await rule_offers(request, db, actor, rows)
+    as_rule = await rule_offers(request, db, actor, readable)
     # The rule suggestion a card reached, where the caller may edit the agent.
-    suggested = await suggestion_offers(request, db, actor, rows)
+    suggested = await suggestion_offers(request, db, actor, readable)
+    ending = await comments_that_end_accounts(db, readable, actor.member.id)
     out: list[ApprovalDTO] = []
     for a in rows:
         dto = approval_to_dto(a, names)
+        dto.comment_ends_account = ending.get(a.id)
         if a.id in as_rule:
             dto.always_allow_offered = dto.always_allow_as_rule = True
         dto.rule_suggestion = suggested.get(a.id)

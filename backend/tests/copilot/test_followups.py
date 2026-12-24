@@ -242,7 +242,7 @@ async def test_waiting_and_back(app_session: AppSessionFactory) -> None:
         assert resp is not None
         resp.state = "waiting"  # what the executor does on park
         await db.flush()
-        await resolve_clarification(db, run=run, answer="The lake one")
+        await resolve_clarification(db, run=run, answer="The lake one", answered_by=None)
         await db.refresh(resp)
         assert resp.state == "active"
 
@@ -610,7 +610,7 @@ async def _park(app_session: AppSessionFactory, source: str) -> tuple[str, str]:
     async with app_session(tenant) as db:
         parked_run = await db.get(m.AgentRun, run_id)
         assert parked_run is not None
-        await resolve_clarification(db, run=parked_run, answer="the lake")
+        await resolve_clarification(db, run=parked_run, answer="the lake", answered_by=None)
         resolved = (await db.get(m.Responsibility, r_id)).state  # type: ignore[union-attr]
     return parked, resolved
 

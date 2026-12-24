@@ -13,6 +13,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import CONTRACT, MANAGE, VIEW, perm
 from oc8.collab.contracts import ContractViolation, department_emits
 from oc8.collab.emit import emit_event
+from oc8.collab.handoff import creator_id
 from oc8.departments.personal import lock_frame
 from oc8.schemas.base import CamelModel
 
@@ -228,7 +229,7 @@ async def emit(
     dept = await db.get(m.Department, department_id)
     if dept is None or dept.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "department not found")
-    actor = uuid.UUID(principal.subject) if _is_uuid(principal.subject) else uuid.uuid4()
+    actor = await creator_id(db, principal)
     try:
         handoffs = await emit_event(
             db,
@@ -241,11 +242,3 @@ async def emit(
     except ContractViolation as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     return {"handoffs": [str(h.id) for h in handoffs]}
-
-
-def _is_uuid(value: str) -> bool:
-    try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True

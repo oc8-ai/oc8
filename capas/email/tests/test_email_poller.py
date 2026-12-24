@@ -3,17 +3,31 @@ folder, loop protection, truncation, and the summary the agent gets."""
 
 from __future__ import annotations
 
+import random
+import tomllib
 from collections.abc import Callable
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+
+from oc8.data_rights.conversation import message_values
 
 from .conftest import _CAPA, PASSWORD, FakeHttps, FakeJmap
 
 pytestmark = pytest.mark.usefixtures("trust_test_certificates", "allow_loopback")
 
 INBOX = {"folder": "INBOX"}
+
+
+def without_a_value(payload: dict[str, Any]) -> set[str]:
+    """The fields a call of the run is compared with (`plugin.toml`,
+    `[plugin.triggers.conversation]`) that this event says nothing in."""
+    manifest = tomllib.loads((Path(__file__).parents[1] / "plugin.toml").read_text())
+    [trigger] = manifest["plugin"]["triggers"]
+    fields = trigger["conversation"]["fields"]
+    return {name for name in fields if not message_values(payload, name)}
 
 
 async def baseline(source: ModuleType, fields: dict[str, str], config: Any = INBOX) -> Any:
@@ -60,6 +74,7 @@ async def test_new_mail_becomes_one_event_with_payload_and_summary(
     payload = event.payload
     assert event.delivery_id == payload["id"]
     assert payload["folder"] == "INBOX"
+    assert without_a_value(event.payload) == set()
     assert payload["message_id"] == "<order-4711@shop.example>"
     assert payload["from"] == "Alice <alice@example.com>"
     assert payload["to"] == "agent@example.com"
@@ -690,6 +705,7 @@ async def test_jmap_two_new_mails_are_two_events_oldest_first(
     assert first.delivery_id == "E3"
     assert first.payload == {
         "id": "E3",
+        "reply_id": "E3",
         "folder": "Inbox",
         "message_id": "<a@x>",
         "from": "Alice <alice@example.com>",
@@ -745,7 +761,7 @@ async def test_jmap_events_have_exactly_the_imap_payload_and_summary(
 
     assert set(event.payload) == set(imap.payload)
     for key in imap.payload:
-        if key not in ("id", "folder"):
+        if key not in ("id", "reply_id", "folder"):
             assert event.payload[key] == imap.payload[key], key
     assert event.payload["folder"] == "Inbox"
 
@@ -1253,3 +1269,160 @@ async def test_jmap_folder_options_list_the_mailbox_names(
         {"value": name, "label": name}
         for name in ("Inbox", "Projects", "Projects/Alpha", "Sent", "Trash")
     ]
+
+
+@pytest.mark.parametrize(
+    ("headers", "alone"),
+    [
+        (["From: Alice <alice@example.com>"], True),
+        (["From: Alice <alice@example.com>", "Reply-To: ALICE@example.com"], True),
+        (["From: alice@example.com", "Reply-To: bob@example.com"], False),
+        (["From: alice@example.com", "Reply-To: alice@example.com, bob@example.com"], False),
+        (["From: alice@example.com", "Reply-To: eve@evil.test"], False),
+        (["From: alice@example.com, bob@partner.test"], False),
+        (["From: alice@example.com", "From: bob@partner.test"], False),
+        (["From: alice@example.com", "Reply-To: alice@example.com", "Reply-To: b@x.test"], False),
+        (["Subject: nobody"], False),
+    ],
+)
+def test_a_mail_names_its_reply_id_only_when_the_answer_reaches_its_sender_alone(
+    source: ModuleType, headers: list[str], alone: bool
+) -> None:
+    raw = "\r\n".join([*headers, "", "Hi"]).encode()
+    assert _reply_ids(source, raw) == {"m1" if alone else ""}
+    if alone:
+        assert _reached(source, raw) == ["alice@example.com"]
+
+
+_BOT = {
+    "username": "bot@y.example",
+    "from_address": "bot@y.example",
+    "incoming_host": "mail.y.example",
+    "incoming_port": "993",
+    "incoming_security": "ssl",
+    "smtp_host": "mail.y.example",
+    "smtp_port": "465",
+    "smtp_security": "ssl",
+    "password": "x",
+}
+
+
+def _reply_ids(source: ModuleType, raw: bytes) -> set[str]:
+    """What the event of this mail says, read whole and by its headers alone;
+    a mail that cannot be read starts nothing."""
+    mailbox = source.mailbox
+    account = mailbox.Account.from_fields(_BOT)
+    events = [
+        mailbox._safe_event(mailbox.Fetched("m1", None, raw, len(raw), complete=whole), account)
+        for whole in (True, False)
+    ]
+    return {event["payload"]["reply_id"] if event else "" for event in events}
+
+
+def _reached(source: ModuleType, raw: bytes) -> list[str] | None:
+    """Whom the reply to this mail really goes to: the envelope, which must be
+    what its headers say; None when it is refused."""
+    mailbox = source.mailbox
+    account = mailbox.Account.from_fields(_BOT)
+    try:
+        msg, recipients, _ = mailbox._reply_from_raw(
+            account, raw, body="Hi", reply_all=False, attachments=None
+        )
+    except mailbox.MailError:
+        return None
+    reached = [address.lower() for address in recipients.everyone]
+    assert [a.addr_spec.lower() for a in msg["To"].addresses] == reached
+    return reached
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        ['From: "<a@evil.test>ceo@victim.example,'],
+        ["From: a@x.example", 'Reply-To: x:b@x.example", a@x.example'],
+        ['From: x:b@x.example", a@x.example'],
+        ["From: a@x.example", "Reply-To: a@x.example", "Reply-To: ("],
+        ["From: a@x.example", "Reply-To: b@x.example", "Reply-To: ("],
+        ["From: a@x.example", "Reply-To:"],
+        ["From: a@x.example", "Reply-To: a@x.example,"],
+        ["From: a@x.example", "Reply-To: undisclosed:;"],
+        ["From: a@x.example (b@x.example)"],
+        ["From: " + "x" * 600 + " <a@x.example>"],
+    ],
+)
+def test_a_mail_whose_sender_can_be_read_in_two_ways_has_no_reply_id(
+    source: ModuleType, headers: list[str]
+) -> None:
+    raw = "\r\n".join([*headers, "To: bot@y.example", "", "Hi"]).encode()
+    assert _reply_ids(source, raw) == {""}
+
+
+@pytest.mark.parametrize(
+    "sender",
+    [
+        "a@x.example",
+        "<a@x.example>",
+        "Ann Doe <A@x.example>",
+        '"Doe, Ann (Sales)" <a@x.example>',
+        "=?utf-8?q?J=C3=BCrgen_M=C3=BCller?= <a@x.example>",
+    ],
+)
+def test_an_ordinary_sender_can_still_be_answered(source: ModuleType, sender: str) -> None:
+    raw = f"From: {sender}\r\nTo: bot@y.example\r\n\r\nHi".encode()
+    assert _reply_ids(source, raw) == {"m1"}
+    assert _reached(source, raw) == ["a@x.example"]
+
+
+@pytest.mark.parametrize(("filler", "whole"), [(3_000, True), (5_000, False)])
+def test_a_header_block_that_was_cut_has_no_reply_id(
+    source: ModuleType, monkeypatch: pytest.MonkeyPatch, filler: int, whole: bool
+) -> None:
+    """Of a large mail only the start of the headers is read, but the answer
+    reads them all: a Reply-To behind the cut would name somebody else."""
+    mailbox = source.mailbox
+    monkeypatch.setattr(mailbox, "MAX_EVENT_FETCH_BYTES", 4_000)
+    fold = "".join(f"\r\n {'x' * 70}" for _ in range(filler // 73))
+    headers = f"From: a@x.example\r\nTo: bot@y.example\r\nX-Filler:{fold}\r\n"
+    if not whole:
+        headers += "Reply-To: b@x.example\r\n"
+    block = f"{headers}\r\n".encode()
+    monkeypatch.setattr(mailbox, "_imap_size", lambda conn, uid: 50_000)
+    monkeypatch.setattr(mailbox, "_imap_structure", lambda conn, uid: None)
+    monkeypatch.setattr(
+        mailbox, "_imap_raw", lambda conn, uid, section="", partial=None: block[:partial]
+    )
+    fetched = mailbox._imap_event_mail(None, mailbox.ImapId("INBOX", 1, 7))
+    event = mailbox._safe_event(fetched, mailbox.Account.from_fields(_BOT))
+    assert event["payload"]["from"] == "a@x.example"
+    assert event["payload"]["reply_id"] == ("INBOX:1:7" if whole else "")
+    assert _reached(source, block + b"Hi") == ["a@x.example" if whole else "b@x.example"]
+
+
+def test_a_reply_id_never_promises_another_recipient(source: ModuleType) -> None:
+    """Seeded headers put together from what mail parsers disagree about: where
+    the reply really goes is asked of the code that addresses it."""
+    pick = random.Random(11)
+    a, b = "a@x.example", "b@x.example"
+    bits = ["", "", '"', "(", ")", "x:", ";", ",", ", ", "<", ">", "\\", " ", "\t", "@", "["]
+    bits += ["=?utf-8?q?=22?=", "=?utf-8?q?b=40x=2Eexample=2C?=", '"b, c" ', "é", a, b, f"<{b}>"]
+
+    def value() -> str:
+        return "".join(pick.choice(bits) for _ in range(2)) + pick.choice([a, b, f"<{a}>"])
+
+    promised = 0
+    for _ in range(4_000):
+        headers = [f"From: {pick.choice([a, value()])}{pick.choice(bits)}"]
+        headers += [f"Reply-To: {value()}{pick.choice(bits)}" for _ in range(pick.randrange(3))]
+        if pick.random() < 0.1:
+            headers.append(f"From: {pick.choice(bits)}")
+        pick.shuffle(headers)
+        raw = "\r\n".join([*headers, "To: bot@y.example", "Subject: s", "", "Hi"]).encode()
+        if _reply_ids(source, raw) == {""}:
+            continue
+        promised += 1
+        [sender] = [h for h in headers if h.startswith("From: ")]
+        reached = _reached(source, raw)
+        assert reached is not None and len(reached) == 1, headers
+        # The address a reader sees in From, not only one a parser finds.
+        assert reached[0] in sender.lower() and sender.count("@") == 1, headers
+    assert promised > 100

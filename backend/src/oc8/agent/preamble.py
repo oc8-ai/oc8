@@ -31,6 +31,7 @@ from oc8.agent.control_tools import (
     _resolve_agent_actor,
     copilot_person,
     person_token_role,
+    turn_is_members,
 )
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.harness.prompts import (
@@ -59,12 +60,14 @@ from oc8.chat.replay import (
     replay_path,
     withheld,
 )
+from oc8.chat.told import told_in_run
 from oc8.chat.turn_context import flattened_task_text_for_model
 from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
 from oc8.conversations.log import recent, render_history
 from oc8.copilot.member_skills import member_loaded_skills
 from oc8.copilot.notes import member_behind_run_task
+from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
 from oc8.guardrails.runtime import reachable_of
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import granted_kb_ids, lending_departments, retrieve_kb_context
@@ -378,6 +381,13 @@ async def roster_block(
         rows: list[tuple[m.Agent, m.Department]] = [(a, dept) for a, dept in result]
         person = await copilot_person(db, tenant_id=agent.tenant_id, task=task)
         if person is not None:
+            if not await turn_is_members(
+                db,
+                tenant_id=agent.tenant_id,
+                run_id=run.id if run is not None else None,
+                member=person,
+            ):
+                return None  # somebody else's words: `_delegate` lets none through
             reach = await member_run_reach(
                 db,
                 member_id=person.id,
@@ -523,7 +533,7 @@ async def _acting_for(
         task is not None and task.parent_task_id is not None
     ):
         return "no acting person (delegated task)"
-    if actor is not None:
+    if actor is not None or (run is not None and run.source == "chat"):
         return "no acting person"
     return "scheduled run, no acting person"
 
@@ -588,7 +598,9 @@ async def _gated_copilot_permissions(
     authority = await authority_for_member(
         db,
         agent_actor.member,
-        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+        token_role=await _acting_token_role(
+            db, tenant_id=tenant_id, run_id=run_id, member=agent_actor.member
+        ),
     )
     granted = set()
     # Seat-grantable: a departmental seat alone is enough (SEAT_PERMISSIONS
@@ -669,6 +681,7 @@ async def build_run_preamble(
             # A savepoint, so a failed read leaves the run's transaction usable.
             async with db.begin_nested():
                 path = await replay_path(db, replay=replay)
+                told = await told_in_run(db, run, path)
                 # Bounded by the window (spec §5.3): from the newest
                 # checkpoint, with one made now when the chat outgrew it.
                 turns = await replay_messages(
@@ -677,6 +690,7 @@ async def build_run_preamble(
                     model_locality=model_locality,
                     path=path,
                     window=caps.context_window_tokens,
+                    told=told,
                 )
         except Exception:
             logger.warning(
@@ -701,12 +715,15 @@ async def build_run_preamble(
             query_text = task_text
         else:
             task_text = new_turn_text((run.context or {}) if run is not None else {}, task_text)
-            answer = last_answer(path, model_locality=model_locality)
+            answer = last_answer(path, model_locality=model_locality, told=told)
             query_text = task_text if answer is None else f"{task_text}\n{answer}"
             # A restricted answer replayed in full (a local model) puts
             # restricted data into this run, as a restricted KB hit does.
             replay_restricted = any(
-                msg.restricted and not withheld(msg, model_locality=model_locality) for msg in path
+                msg.restricted
+                and msg.id not in told.hidden
+                and not withheld(msg, model_locality=model_locality)
+                for msg in path
             )
     department = await db.get(m.Department, agent.department_id)
     department_name = department.name if department is not None else "unassigned"
@@ -786,6 +803,7 @@ async def build_run_preamble(
     memory_narrowing = (
         (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
     )
+    asker = await resolve_asker(db, run) if run is not None else UNIDENTIFIED
     lessons = (
         await learned_lessons_for(
             db,
@@ -794,6 +812,8 @@ async def build_run_preamble(
             task_text=query_text,
             model_locality=model_locality,
             query_embedding=query_embedding,
+            asker=asker,
+            run=run,
             mark_used=False,  # retrieve_context marks them, with its own, at once
         )
         if authorize_memory_read(frame, memory_narrowing, "agent")
@@ -812,6 +832,8 @@ async def build_run_preamble(
         member_id=copilot_member,
         query_embedding=query_embedding,
         exclude_ids=[r.id for r in lessons],
+        asker=asker,
+        run=run,
     )
     if memory_ctx:
         _per_turn(memory_ctx)

@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.repo import visible_agent, visible_agents
+from oc8.approvals.content import withheld_from
 from oc8.approvals.repo import load_for_actor
 from oc8.authz.authority import tenant_wide_read
 from oc8.authz.flow_access import (
@@ -66,8 +67,11 @@ from oc8.chat.context.base import ContextPage, Viewer
 from oc8.chat.context.registry import register
 from oc8.chat.context.sources import DEFAULT_CLASSIFICATION
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
+from oc8.chat.told import hidden_messages
 from oc8.chat.tree import visible_path
+from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import redact_text
+from oc8.data_rights.results import may_see_content
 from oc8.departments.repo import (
     department_kind,
     personal_content_hidden,
@@ -113,7 +117,8 @@ class Scoped[T]:
     row: T | None = None
     #: Set by `authorize` when this viewer may see the object's metadata but
     #: not its content -- a personal agent reached as a `department:manage`
-    #: holder (`departments.repo.personal_content_hidden`).
+    #: holder (`departments.repo.personal_content_hidden`), or an approval
+    #: about data they may not see (`approvals.content`).
     metadata_only: bool = False
 
     def loaded(self) -> T:
@@ -255,10 +260,13 @@ class RunView:
     `authorize` sets them: `authorized` once the viewer may see the run at
     all (until then nothing of it is shown, like `Scoped.loaded()`), and
     `redacted` is cleared for a run that is the viewer's own, the agent's
-    autonomous run, or a run of the viewer's own chat."""
+    autonomous run, or a run of the viewer's own chat. `hidden`, too, is
+    cleared by it: for a viewer who may see what the run read
+    (`data_rights.results`)."""
 
     run: m.AgentRun
     redacted: bool = True
+    hidden: bool = True
     authorized: bool = False
 
     def shown(self) -> m.AgentRun:
@@ -284,14 +292,18 @@ class RunResolver(_Summarized):
         return RunView(run=run) if run is not None else None
 
     async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
+        obj.hidden = not await may_see_content(db, obj.run, member_id=viewer.member.id)
+        return await self._reaches(db, viewer, obj)
+
+    async def _reaches(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
         run: m.AgentRun = obj.run
         agent = await reachable_chat_agent(
             db, authority=viewer.authority, scope=viewer.scope, agent_id=run.agent_id
         )
-        if agent is None:
+        if agent is None or await is_others_oscar_run(db, run, viewer.member.id):
             return False
         whose = await whose_run(db, run)
-        if whose.is_own(viewer.member.subject) or await self._of_own_chat(db, viewer, run):
+        if whose.is_own(viewer.member.id) or await self._of_own_chat(db, viewer, run):
             obj.redacted = False
             obj.authorized = True
             return True
@@ -346,6 +358,8 @@ class RunResolver(_Summarized):
         ctx = run.context or {}
         steps = ctx.get("steps") if isinstance(ctx.get("steps"), int) else 0
         head = f"run ({run.source}), state {run.state}, {steps} steps."
+        if obj.hidden:
+            return _compact(f"Agent {head} It read data the viewer may not see: no result shown.")
         if obj.redacted:
             tools: list[str] = []
             for call in ctx.get("toolCalls") or []:
@@ -385,16 +399,27 @@ class ApprovalResolver(_Summarized):
         if row is None or row.tenant_id != viewer.member.tenant_id:
             return False
         obj.row = row
+        # A model reads what is quoted: that somebody may decide the card is
+        # not enough (R98), they must be able to read the work behind it.
+        obj.metadata_only = bool(await withheld_from(db, [row], member_id=viewer.member.id))
         return True
 
     def ref_id(self, obj: Any) -> str:
         return str(obj.id)
 
     def label(self, obj: Any) -> str:
-        return str(obj.loaded().title or "Approval")
+        row = obj.loaded()
+        if obj.metadata_only:
+            return f"Approval {str(row.id)[:8]}"
+        return str(row.title or "Approval")
 
     async def summary(self, db: AsyncSession, obj: Any) -> str:
         row = obj.loaded()
+        if obj.metadata_only:
+            return _compact(
+                f"Approval ({row.action_type}), status {row.status}. It is about data "
+                "the viewer may not see: no content shown."
+            )
         amount = f", amount {row.amount_text}" if row.amount_text else ""
         return _compact(
             f"Approval '{row.title or 'untitled'}' ({row.action_type}), status "
@@ -482,7 +507,7 @@ class ChatSessionResolver(_Summarized):
         ).scalar_one_or_none()
 
     async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
-        # Owner only, with no oversight carve-out (Rulings 8/9). Never a
+        # Owner only, with nobody else (Rulings 8/9). Never a
         # temporary chat (`chat.temporary`): pinned into a kept chat, its
         # summary would outlive it.
         return bool(obj.member_id == viewer.member.id and not obj.temporary)
@@ -494,34 +519,33 @@ class ChatSessionResolver(_Summarized):
         return str(obj.title or "Chat")
 
     async def summary(self, db: AsyncSession, obj: Any) -> str:
-        newest_first: list[tuple[str, str]]
         if obj.kind == "chat" and obj.current_leaf_id is not None:
             # The conversation its owner sees: the newest messages of the
             # visible path, never a hidden variant or another branch.
             path = (await visible_path(db, session=obj))[-_CHAT_MESSAGES:]
-            newest_first = [(msg.role, msg.content) for msg in reversed(path)]
+            newest_first = list(reversed(path))
         else:
             # No tree (a Live timeline, or a chat with no leaf yet): every
             # message is on screen, the newest last.
-            newest_first = [
-                (role, content)
-                for role, content in (
-                    await db.execute(
-                        select(m.ChatMessage.role, m.ChatMessage.content)
-                        .where(
-                            m.ChatMessage.tenant_id == obj.tenant_id,
-                            m.ChatMessage.session_id == obj.id,
-                        )
-                        .order_by(m.ChatMessage.created_at.desc(), m.ChatMessage.id.desc())
-                        .limit(_CHAT_MESSAGES)
+            newest_first = list(
+                await db.scalars(
+                    select(m.ChatMessage)
+                    .where(
+                        m.ChatMessage.tenant_id == obj.tenant_id,
+                        m.ChatMessage.session_id == obj.id,
                     )
-                ).all()
-            ]
+                    .order_by(m.ChatMessage.created_at.desc(), m.ChatMessage.id.desc())
+                    .limit(_CHAT_MESSAGES)
+                )
+            )
+        # Its owner is the only one who pins it (`authorize`).
+        hidden = await hidden_messages(db, newest_first, member_id=obj.member_id)
         text = f"Chat '{_compact(obj.title or 'Chat', 80)}':"
         lines: list[str] = []
         budget = SUMMARY_CHARS - len(text)
-        for role, content in newest_first:
-            line = f" {role}: {_compact(content, _CHAT_MESSAGE_CHARS)}"
+        for msg in newest_first:
+            content = "(not shown)" if msg.id in hidden else msg.content
+            line = f" {msg.role}: {_compact(content, _CHAT_MESSAGE_CHARS)}"
             if len(line) > budget:
                 break
             lines.insert(0, line)

@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Panel, roleLabel } from "@/components/app-shell";
+import { AgentReviewList } from "@/components/data-rights/agent-review-list";
 import {
   byResource,
   useGovernance,
@@ -94,6 +95,7 @@ function GovernancePage() {
 
   return (
     <div className="grid grid-cols-1 gap-4">
+      <AgentReviewList />
       <YourAccess data={data} />
       <TenantRoles data={data} />
       <BuiltInRoles data={data} />

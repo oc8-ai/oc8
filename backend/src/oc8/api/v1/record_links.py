@@ -19,13 +19,14 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1.chat import _readable_session
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.chat.told import hidden_messages
 from oc8.records.registry import canonical, host_of, verified_links
 from oc8.records.vetting import ConnectedHosts, connected_hosts, urls_in
 from oc8.schemas.dto import RecordLinkVerdictDTO, RecordLinkVerdictsDTO
@@ -36,7 +37,6 @@ router = APIRouter()
 
 @router.post("/record-links/verify", response_model=RecordLinkVerdictsDTO)
 async def verify(
-    request: Request,
     body: VerifyRecordLinksRequest,
     db: DbSession,
     # The same door as reading the chat's messages (`api/v1/chat.py`).
@@ -55,7 +55,9 @@ async def verify(
     msg = await db.get(m.ChatMessage, body.message_id)
     if msg is None or msg.role != "assistant":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
-    await _readable_session(request, msg.session_id, db, actor)
+    await _readable_session(msg.session_id, db, actor)
+    if await hidden_messages(db, [msg], member_id=actor.member.id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
 
     tenant_id = actor.principal.tenant_id
     urls = list(dict.fromkeys(body.urls))

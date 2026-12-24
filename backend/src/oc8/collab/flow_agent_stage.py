@@ -39,7 +39,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -73,7 +73,9 @@ from oc8.collab.flow_spec import (
     instruction_limit,
     parse_flow_spec,
 )
+from oc8.data_rights.asker import flow_person_keys, narrow_flow
 from oc8.modelrouter.sampling import budget_exhausted_tokens, refusal_message
+from oc8.realtime.emit import call_after_commit
 from oc8.runtime.ended import NO_PROGRESS_OUTPUT, STEP_LIMIT_OUTPUT, TOKEN_LIMIT_OUTPUT
 from oc8.runtime.states import TERMINAL, RunState
 
@@ -101,6 +103,10 @@ TIMED_OUT_KEY = "timed_out_run_id"
 LAST_ATTEMPT_ERROR_KEY = "last_attempt_error"
 #: Its code (`failure_of`), beside it.
 LAST_ATTEMPT_FAILURE_KEY = "last_attempt_failure"
+#: Stage-state key naming the runs of the round's earlier attempts, as
+#: `[{"run_id": ...}]`: what they read still decides who may see the stage, whose
+#: last error is theirs (`data_rights.touched.named_runs`).
+EARLIER_ATTEMPTS_KEY = "earlier_attempts"
 
 #: Why a stage's run ended without a result, as a code the UI words in the
 #: reader's language, and the English line the stage's `error` keeps. Mapped
@@ -252,14 +258,14 @@ async def check_start_reach(
 def _after_commit_start(
     db: AsyncSession, *, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str
 ) -> None:
-    def _after_commit(_session: object) -> None:
+    def _start_stage() -> None:
         try:
             schedule_start(tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
         except RuntimeError:
             # No running event loop (a synchronous commit): the sweep starts it.
             logger.warning("flow run %s: could not schedule stage %s", flow_run_id, stage_id)
 
-    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(db, _start_stage)
 
 
 async def fire_agent_stage(db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage) -> None:
@@ -411,7 +417,9 @@ async def _run_context(
         # (`connections.access.schedule_confirmed`), never on the strength of
         # acting as its creator; and its chain depth travels on.
         context["trigger_id"] = trigger_id
-    return context
+    # Last, so nothing above can stand in for it: whose data rights it has, and
+    # whether it may use anybody's account.
+    return {**context, **await flow_person_keys(db, run)}
 
 
 async def _start_stage(
@@ -633,7 +641,8 @@ async def _settle_attempt(
     """Record how the stage's current attempt ended. A failed attempt with
     attempts left starts the next one: under the flow run's lock the stage
     stays `running` with its attempt counted up, its run cleared, its firing
-    time reset and the failure kept as `last_attempt_error`, and the new
+    time reset, the failure kept as `last_attempt_error` and its run among
+    the `earlier_attempts`, and the new
     attempt's run is started once the caller's transaction commits.
     Anything else settles the stage (`record_outcome`). With
     `expected_run_id`, nothing happens unless the stage still names that run
@@ -650,13 +659,20 @@ async def _settle_attempt(
         and state.get("status") == "running"
         and attempt <= await _retries_of(db, locked, stage_id)
     ):
+        earlier = list(state.get(EARLIER_ATTEMPTS_KEY) or [])
+        if state.get("run_id") is not None:
+            earlier.append({"run_id": state["run_id"]})
         set_stage(
             locked,
             stage_id,
             attempt=attempt + 1,
             run_id=None,
             fired_at=dt.datetime.now(dt.UTC).isoformat(),
-            **{LAST_ATTEMPT_ERROR_KEY: error, LAST_ATTEMPT_FAILURE_KEY: failure},
+            **{
+                LAST_ATTEMPT_ERROR_KEY: error,
+                LAST_ATTEMPT_FAILURE_KEY: failure,
+                EARLIER_ATTEMPTS_KEY: earlier,
+            },
         )
         await db.flush()
         _after_commit_start(
@@ -716,6 +732,12 @@ async def record_agent_run(db: AsyncSession, run: m.AgentRun) -> None:
             attempt_of(state),
         )
         return
+    if state.get("run_id") is None:
+        # The run ended before its start noted it on the stage. First of all:
+        # what settling sends out asks whose data the flow run holds.
+        set_stage(flow_run, ref.stage_id, run_id=str(fresh.id))
+        await db.flush()
+    await narrow_flow(db, flow_run, [fresh])
     outcome, result, error, failure = _outcome_of(fresh)
     await _settle_attempt(
         db,
@@ -726,16 +748,6 @@ async def record_agent_run(db: AsyncSession, run: m.AgentRun) -> None:
         error=error,
         failure=failure,
     )
-    state = stage_state(flow_run, ref.stage_id)
-    if (
-        state.get("run_id") is None
-        and round_of(state) == ref.round
-        and attempt_of(state) == ref.attempt
-    ):
-        # The run ended before its start noted it on the stage (and the
-        # stage was not sent back for another round meanwhile).
-        set_stage(flow_run, ref.stage_id, run_id=str(fresh.id))
-        await db.flush()
 
 
 # ------------------------------------------------------------- background
@@ -998,6 +1010,7 @@ async def sweep_all_flow_agent_stages() -> None:
 
 
 __all__ = [
+    "EARLIER_ATTEMPTS_KEY",
     "FINISH_LINE",
     "LAST_ATTEMPT_ERROR_KEY",
     "LAST_ATTEMPT_FAILURE_KEY",

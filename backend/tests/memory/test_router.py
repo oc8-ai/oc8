@@ -7,6 +7,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.constants import ACME_TENANT_ID
+from oc8.data_rights.asker import AUTOMATIC
 from oc8.memory.router import (
     MAX_MEMORY_CONTENT_LENGTH,
     MemoryWriteError,
@@ -132,7 +133,12 @@ async def test_retrieve_context_returns_written_memory(
             db, tenant_id=tenant, agent=agent, tier="agent", content="the sky is blue"
         )
         ctx = await retrieve_context(
-            db, agent=agent, tenant_id=tenant, frame={}, query_text="what color is the sky?"
+            db,
+            agent=agent,
+            tenant_id=tenant,
+            frame={},
+            query_text="what color is the sky?",
+            asker=AUTOMATIC,
         )
         assert "the sky is blue" in ctx
         assert "[Memory — Agent]" in ctx
@@ -167,7 +173,7 @@ async def test_retrieve_context_skips_rbac_denied_tier(
 
         # No "memory" key in frame at all => department read denied.
         ctx = await retrieve_context(
-            db, agent=agent, tenant_id=tenant, frame={}, query_text="secret?"
+            db, agent=agent, tenant_id=tenant, frame={}, query_text="secret?", asker=AUTOMATIC
         )
         assert "dept secret" not in ctx
 
@@ -189,7 +195,7 @@ async def test_retrieve_context_excludes_pending_company_records(
 
         frame = {"memory": {"company": ["read"]}}
         ctx = await retrieve_context(
-            db, agent=agent, tenant_id=tenant, frame=frame, query_text="approved?"
+            db, agent=agent, tenant_id=tenant, frame=frame, query_text="approved?", asker=AUTOMATIC
         )
         assert "not yet approved" not in ctx
 
@@ -226,7 +232,7 @@ async def test_resolve_memory_write_approval_approve_makes_record_visible(
 
         frame = {"memory": {"company": ["read"]}}
         ctx = await retrieve_context(
-            db, agent=agent, tenant_id=tenant, frame=frame, query_text="approve me"
+            db, agent=agent, tenant_id=tenant, frame=frame, query_text="approve me", asker=AUTOMATIC
         )
         assert "approve me" in ctx
 
@@ -259,7 +265,7 @@ async def test_resolve_memory_write_approval_reject_keeps_record_hidden(
 
         frame = {"memory": {"company": ["read"]}}
         ctx = await retrieve_context(
-            db, agent=agent, tenant_id=tenant, frame=frame, query_text="reject me"
+            db, agent=agent, tenant_id=tenant, frame=frame, query_text="reject me", asker=AUTOMATIC
         )
         assert "reject me" not in ctx
 
@@ -286,6 +292,7 @@ async def test_retrieve_context_respects_token_budget(
             frame={},
             query_text="word",
             token_budget_per_tier=50,
+            asker=AUTOMATIC,
         )
         # Budget-limited: not all 5 records fit.
         included = sum(ctx.count(("word " * 32) + str(i)) for i in range(5))

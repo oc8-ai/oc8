@@ -80,10 +80,19 @@ msgstr ""
 msgid "{a} and {b}"
 msgstr ""
 
+msgid "{agent} could not be blocked"
+msgstr ""
+
+msgid "{agent} is blocked"
+msgstr ""
+
 msgid "{app} login"
 msgstr ""
 
 msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
+msgstr ""
+
+msgid "{area}: released to {departments}"
 msgstr ""
 
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
@@ -164,6 +173,12 @@ msgstr ""
 msgid "{n} to {d}"
 msgstr ""
 
+msgid "{name} ({n} of {all} can ask)"
+msgstr ""
+
+msgid "{name} ({n} of {all})"
+msgstr ""
+
 msgid "{name} configured."
 msgstr ""
 
@@ -188,6 +203,9 @@ msgstr ""
 msgid "{name} needs the new version of this capa — update it under Capas, or change the start command if it was set by hand"
 msgstr ""
 
+msgid "{name} reaches nothing here."
+msgstr ""
+
 msgid "{rules} rules not carried over — they do not fit this department."
 msgstr ""
 
@@ -195,6 +213,9 @@ msgid "{skills} skills not carried over — no access"
 msgstr ""
 
 msgid "{system} is connected."
+msgstr ""
+
+msgid "{system}: {areas} for {who}"
 msgstr ""
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
@@ -428,6 +449,9 @@ msgstr ""
 msgid "A published flow keeps its id. To use another, save it as a new flow."
 msgstr ""
 
+msgid "A question is open. You answer it in My work."
+msgstr ""
+
 msgid "A repeat goes back on an outcome the stage ends with, never on skipped."
 msgstr ""
 
@@ -546,6 +570,9 @@ msgid "Account"
 msgstr ""
 
 msgid "Account created successfully"
+msgstr ""
+
+msgid "Accounting"
 msgstr ""
 
 msgid "Action"
@@ -761,6 +788,9 @@ msgstr ""
 msgid "Agent"
 msgstr ""
 
+msgid "Agent {name}: {areas}, for {who}"
+msgstr ""
+
 msgid "agent → supervisor (thinking oversight)"
 msgstr ""
 
@@ -849,6 +879,9 @@ msgid "Agents of these departments use this login, unless an agent has chosen an
 msgstr ""
 
 msgid "Agents that learned something"
+msgstr ""
+
+msgid "Agents that need a decision"
 msgstr ""
 
 msgid "Agents that want to learn something"
@@ -1037,6 +1070,9 @@ msgstr ""
 msgid "another agent"
 msgstr ""
 
+msgid "Another area"
+msgstr ""
+
 msgid "Another automatic start"
 msgstr ""
 
@@ -1044,6 +1080,9 @@ msgid "another condition"
 msgstr ""
 
 msgid "another department"
+msgstr ""
+
+msgid "Another department"
 msgstr ""
 
 msgid "another flow"
@@ -1125,6 +1164,9 @@ msgid "Any system that can send a JSON POST can trigger this agent — no signat
 msgstr ""
 
 msgid "Any trust level"
+msgstr ""
+
+msgid "Anybody who writes to {agent} can get all of these data, not only what concerns them."
 msgstr ""
 
 msgid "API key"
@@ -1595,10 +1637,16 @@ msgstr ""
 msgid "Block — hard stop"
 msgstr ""
 
+msgid "Block {agent}?"
+msgstr ""
+
 msgid "Block publishing"
 msgstr ""
 
 msgid "blocked"
+msgstr ""
+
+msgid "Blocked without a decision on"
 msgstr ""
 
 msgid "Browse content →"
@@ -1775,6 +1823,9 @@ msgstr ""
 msgid "Change password"
 msgstr ""
 
+msgid "Change releases"
+msgstr ""
+
 msgid "Change runtime"
 msgstr ""
 
@@ -1842,6 +1893,12 @@ msgid "Chats"
 msgstr ""
 
 msgid "Chats in a project follow its instructions and see its pinned context."
+msgstr ""
+
+msgid "Chats with Oscar are not in the backup, nor are his notes, proposals, open cards, \"always allow\" answers and responsibilities, nor runs of other agents that quote an Oscar chat."
+msgstr ""
+
+msgid "Chats with Oscar were not restored, nor what belongs to them."
 msgstr ""
 
 msgid "Check access →"
@@ -1937,6 +1994,9 @@ msgstr ""
 msgid "Choose an agent…"
 msgstr ""
 
+msgid "Choose at least one area."
+msgstr ""
+
 msgid "Choose at least one endpoint."
 msgstr ""
 
@@ -1959,6 +2019,9 @@ msgid "Choose one or more. The agent reads and acts with these logins."
 msgstr ""
 
 msgid "Choose the model it thinks with and, if more than one is installed, the runtime it works in."
+msgstr ""
+
+msgid "Choose who gets the data."
 msgstr ""
 
 msgid "Choose…"
@@ -2262,6 +2325,9 @@ msgid "connections and logins"
 msgstr ""
 
 msgid "Connections saved"
+msgstr ""
+
+msgid "Contacts"
 msgstr ""
 
 msgid "contains"
@@ -2810,6 +2876,9 @@ msgstr ""
 msgid "Couldn't save sharing"
 msgstr ""
 
+msgid "Couldn't save the change"
+msgstr ""
+
 msgid "Couldn't save the change."
 msgstr ""
 
@@ -3044,6 +3113,12 @@ msgstr ""
 msgid "Dashboards can only be proposed by Oscar."
 msgstr ""
 
+msgid "Data access of agents"
+msgstr ""
+
+msgid "Data of another system is already released under the name “{name}”. Give a server of your own another name. For a capa you have to withdraw those releases first."
+msgstr ""
+
 msgid "Data source"
 msgstr ""
 
@@ -3255,6 +3330,9 @@ msgid "Delta"
 msgstr ""
 
 msgid "Department"
+msgstr ""
+
+msgid "Department {name}: {areas}"
 msgstr ""
 
 msgid "Department = inherited · Agent = additional"
@@ -3494,6 +3572,9 @@ msgstr ""
 msgid "e.g. \"Handles first-level IT support tickets, replies to users, escalates hardware issues.\""
 msgstr ""
 
+msgid "e.g. amount_total"
+msgstr ""
+
 msgid "e.g. budget_eur"
 msgstr ""
 
@@ -3543,6 +3624,9 @@ msgid "e.g. When I ask for an offer to a customer"
 msgstr ""
 
 msgid "e.g. Work laptop"
+msgstr ""
+
+msgid "Each area is judged alone. A question that needs two areas from two different releases can still be refused."
 msgstr ""
 
 msgid "Each code works once. Store them somewhere safe — you will not see them again."
@@ -3842,10 +3926,19 @@ msgstr ""
 msgid "Everyone can see every skill's name and read its instructions through Oscar."
 msgstr ""
 
+msgid "Everyone in {department} will then see all records from {area} in {system}, also through Oscar and agents."
+msgstr ""
+
+msgid "Everyone who may ask these agents still gets everything the agent reaches in these systems. Block an agent or release on purpose who gets what. Without a decision it is blocked on the date shown."
+msgstr ""
+
 msgid "everything"
 msgstr ""
 
 msgid "Everything"
+msgstr ""
+
+msgid "Everything else"
 msgstr ""
 
 msgid "Everything that changes something"
@@ -3861,6 +3954,9 @@ msgid "Everything that reads"
 msgstr ""
 
 msgid "Everything that writes"
+msgstr ""
+
+msgid "Everything, also what belongs to no area"
 msgstr ""
 
 msgid "Everything: selected"
@@ -4103,6 +4199,12 @@ msgstr ""
 msgid "Follows the title until you change it here"
 msgstr ""
 
+msgid "for"
+msgstr ""
+
+msgid "For another reason"
+msgstr ""
+
 msgid "For each"
 msgstr ""
 
@@ -4128,6 +4230,9 @@ msgid "For the organisation"
 msgstr ""
 
 msgid "For the whole team"
+msgstr ""
+
+msgid "For whom"
 msgstr ""
 
 msgid "Force stop"
@@ -4277,6 +4382,9 @@ msgstr ""
 msgid "Go back when"
 msgstr ""
 
+msgid "Go to departments →"
+msgstr ""
+
 msgid "Go to my work"
 msgstr ""
 
@@ -4424,6 +4532,9 @@ msgstr ""
 msgid "How hard this model thinks when neither the chat nor the agent sets a level. A custom value is forwarded to the provider as typed."
 msgstr ""
 
+msgid "How it is now could not be loaded. Close this and open it again."
+msgstr ""
+
 msgid "How many tool-using steps this agent may take in one run before it stops. Blank inherits the framework default (currently high, not unlimited)."
 msgstr ""
 
@@ -4478,10 +4589,28 @@ msgstr ""
 msgid "If nobody decides in time, the approval counts as rejected."
 msgstr ""
 
+msgid "If people write there, switch on “Messages from people arrive through this webhook”:"
+msgstr ""
+
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr ""
 
 msgid "If this archive was taken on a different oc8 instance, restoring it also replaces every member and role this company has with the source instance's — including your own membership. Because those rows carry sign-in identities from the source instance's own login provider, this can remove your own access to this company."
+msgstr ""
+
+msgid "If you answer in your own words, the run goes on without the account of the person it works for."
+msgstr ""
+
+msgid "If you change the server's address or settings here, these releases are lost:"
+msgstr ""
+
+msgid "If you change this switch, the webhook is yours afterwards."
+msgstr ""
+
+msgid "If you reject, the work goes on without the account of the person it is for."
+msgstr ""
+
+msgid "If you write something here, the work goes on without the account of the person it is for."
 msgstr ""
 
 msgid "Image"
@@ -4655,6 +4784,9 @@ msgstr ""
 msgid "It also deletes linked records."
 msgstr ""
 
+msgid "It could not be checked whether releases are lost by this."
+msgstr ""
+
 msgid "It has not worked yet."
 msgstr ""
 
@@ -4665,6 +4797,9 @@ msgid "it names a system or action this agent does not have."
 msgstr ""
 
 msgid "It takes effect when you publish this version."
+msgstr ""
+
+msgid "It then no longer uses the personal accounts of {name}."
 msgstr ""
 
 msgid "Item"
@@ -4716,6 +4851,9 @@ msgid "Judging against your number for this look only — nothing is saved."
 msgstr ""
 
 msgid "just now"
+msgstr ""
+
+msgid "Keep all"
 msgstr ""
 
 msgid "Keep an eye on something for me"
@@ -5009,6 +5147,9 @@ msgstr ""
 msgid "Loading…"
 msgstr ""
 
+msgid "Loading… With many agents this can take a few seconds."
+msgstr ""
+
 msgid "local"
 msgstr ""
 
@@ -5210,6 +5351,9 @@ msgstr ""
 msgid "Message to the agent"
 msgstr ""
 
+msgid "Messages from people arrive through this webhook"
+msgstr ""
+
 msgid "Messages from your agents"
 msgstr ""
 
@@ -5313,6 +5457,9 @@ msgid "More settings (department)"
 msgstr ""
 
 msgid "More than 500 entries – pick a parent folder."
+msgstr ""
+
+msgid "More through these agents"
 msgstr ""
 
 msgid "More tools can be added on the agent's page under \"Tools & Access\" once it is hired."
@@ -5921,6 +6068,9 @@ msgstr ""
 msgid "No system matches."
 msgstr ""
 
+msgid "No system with data yet."
+msgstr ""
+
 msgid "No tasks yet — start one below."
 msgstr ""
 
@@ -5975,10 +6125,16 @@ msgstr ""
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
+msgid "Nobody else can answer it either. Stop it to write on here."
+msgstr ""
+
 msgid "Nobody has signed in to this company yet — use quick access below."
 msgstr ""
 
 msgid "Nobody holds this role yet."
+msgstr ""
+
+msgid "Nobody in oc8"
 msgstr ""
 
 msgid "Nobody is asked for a second factor. Set-ups are kept."
@@ -6047,6 +6203,12 @@ msgstr ""
 msgid "Not every test passes. You can still publish."
 msgstr ""
 
+msgid "Not everything was saved, so the review goes on. Not saved:"
+msgstr ""
+
+msgid "Not everything was saved. Missing:"
+msgstr ""
+
 msgid "not for people"
 msgstr ""
 
@@ -6066,6 +6228,9 @@ msgid "Not restored:"
 msgstr ""
 
 msgid "Not run yet"
+msgstr ""
+
+msgid "Not saved."
 msgstr ""
 
 msgid "not set"
@@ -6099,6 +6264,12 @@ msgid "Notes"
 msgstr ""
 
 msgid "Notes Oscar keeps about you, and what it learned from your feedback. Only you can see them."
+msgstr ""
+
+msgid "Nothing can be released for this system."
+msgstr ""
+
+msgid "Nothing chosen: here only people's own logins and their departments' releases will count."
 msgstr ""
 
 msgid "Nothing found"
@@ -6146,6 +6317,9 @@ msgstr ""
 msgid "Nothing on either side."
 msgstr ""
 
+msgid "Nothing released"
+msgstr ""
+
 msgid "Nothing starts it automatically now. You can still chat with it."
 msgstr ""
 
@@ -6156,6 +6330,9 @@ msgid "Nothing to fix"
 msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
+msgstr ""
+
+msgid "Nothing was saved."
 msgstr ""
 
 msgid "Nothing yet. Write down how you want a recurring task done."
@@ -6302,6 +6479,12 @@ msgstr ""
 msgid "Once it is uploaded, verify it: oc8 signs in with it once."
 msgstr ""
 
+msgid "Once the review has ended, whoever asks {agent} gets from this system only what their own login shows."
+msgstr ""
+
+msgid "One of the departments no longer exists."
+msgstr ""
+
 msgid "One sentence"
 msgstr ""
 
@@ -6444,6 +6627,9 @@ msgid "Open my work"
 msgstr ""
 
 msgid "Open previews pick this up within a minute."
+msgstr ""
+
+msgid "Open question"
 msgstr ""
 
 msgid "Open record"
@@ -6626,6 +6812,12 @@ msgstr ""
 msgid "Own frame"
 msgstr ""
 
+msgid "Own login: no"
+msgstr ""
+
+msgid "Own login: yes. The system decides what {name} sees there."
+msgstr ""
+
 msgid "Owner"
 msgstr ""
 
@@ -6740,7 +6932,19 @@ msgstr ""
 msgid "People"
 msgstr ""
 
+msgid "people from outside"
+msgstr ""
+
+msgid "People from outside"
+msgstr ""
+
+msgid "People from outside whom oc8 recognises as such then get no data from {systems}."
+msgstr ""
+
 msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "people without a department ({n})"
 msgstr ""
 
 msgid "People write these for their own Oscar. You see the name and whose it is; the text stays with the person."
@@ -6891,6 +7095,9 @@ msgid "Please include it when you contact support."
 msgstr ""
 
 msgid "Please name the kind of record, e.g. account.move"
+msgstr ""
+
+msgid "Please try again."
 msgstr ""
 
 msgid "Plugin setup failed."
@@ -7232,6 +7439,9 @@ msgstr ""
 msgid "Reason"
 msgstr ""
 
+msgid "Reason: {reason}"
+msgstr ""
+
 msgid "Reasoning"
 msgstr ""
 
@@ -7332,6 +7542,36 @@ msgid "Rejected"
 msgstr ""
 
 msgid "Rejected."
+msgstr ""
+
+msgid "Release"
+msgstr ""
+
+msgid "Release {agent} on purpose"
+msgstr ""
+
+msgid "Release {area}?"
+msgstr ""
+
+msgid "Release and end the review"
+msgstr ""
+
+msgid "Release on purpose"
+msgstr ""
+
+msgid "Released already and still valid:"
+msgstr ""
+
+msgid "Released to the department"
+msgstr ""
+
+msgid "Releases for {agent} saved"
+msgstr ""
+
+msgid "Releases of {agent}"
+msgstr ""
+
+msgid "Releases of this agent"
 msgstr ""
 
 msgid "Reload"
@@ -7529,9 +7769,6 @@ msgstr ""
 msgid "Result fields"
 msgstr ""
 
-msgid "Result not visible"
-msgstr ""
-
 msgid "Results"
 msgstr ""
 
@@ -7712,6 +7949,9 @@ msgstr ""
 msgid "Runtime updated"
 msgstr ""
 
+msgid "Sales"
+msgstr ""
+
 msgid "Sampling overrides"
 msgstr ""
 
@@ -7760,6 +8000,9 @@ msgstr ""
 msgid "Saved"
 msgstr ""
 
+msgid "Saved already: {systems}."
+msgstr ""
+
 msgid "Saved as a draft: needs someone who may publish it"
 msgstr ""
 
@@ -7788,6 +8031,9 @@ msgid "Saving listens on the agent's fixed login for the capa."
 msgstr ""
 
 msgid "Saving starts a permission check right away."
+msgstr ""
+
+msgid "Saving the schedule…"
 msgstr ""
 
 msgid "Saving…"
@@ -7820,6 +8066,9 @@ msgstr ""
 msgid "Schedule set"
 msgstr ""
 
+msgid "Schedule switched on"
+msgstr ""
+
 msgid "Schedule updated"
 msgstr ""
 
@@ -7827,6 +8076,9 @@ msgid "Scheduled"
 msgstr ""
 
 msgid "Scheduled run for {name}"
+msgstr ""
+
+msgid "Schedules and other automatic runs go on as before."
 msgstr ""
 
 msgid "Scope"
@@ -7973,7 +8225,7 @@ msgstr ""
 msgid "Security"
 msgstr ""
 
-msgid "Sees and decides in every department, including ones created later."
+msgid "Sees and decides in every department, including ones created later. Data released to a department needs a seat there."
 msgstr ""
 
 msgid "Select a ChatGPT account…"
@@ -8124,6 +8376,12 @@ msgid "Several logins are enabled — choose one for this agent"
 msgstr ""
 
 msgid "several logins are enabled for this department and the agent has none chosen."
+msgstr ""
+
+msgid "Several systems have this name, so no release applies here."
+msgstr ""
+
+msgid "Several systems have this name, so nothing can be released. If one of them is a server of your own, remove it and set it up again under another name. If both come from capas, switch one capa off and then remove its connection of this name. No agent can use that capa then, and what was set up on that connection is lost. As long as anything is released under this name, the capa cannot be switched on again. Either way, earlier releases under this name are gone."
 msgstr ""
 
 msgid "Shadow only"
@@ -8417,6 +8675,12 @@ msgstr ""
 msgid "Somebody already decided this."
 msgstr ""
 
+msgid "Somebody changed the releases meanwhile."
+msgstr ""
+
+msgid "Somebody changed the releases meanwhile. This is how they are now."
+msgstr ""
+
 msgid "Somebody holds this role. Choose where they go first."
 msgstr ""
 
@@ -8528,6 +8792,9 @@ msgstr ""
 msgid "Starting point"
 msgstr ""
 
+msgid "Starting the schedule…"
+msgstr ""
+
 msgid "Starting…"
 msgstr ""
 
@@ -8603,6 +8870,9 @@ msgstr ""
 msgid "Stop the answer"
 msgstr ""
 
+msgid "Stop the question"
+msgstr ""
+
 msgid "Stop this run"
 msgstr ""
 
@@ -8660,6 +8930,9 @@ msgstr ""
 msgid "Supervisor updated"
 msgstr ""
 
+msgid "Support"
+msgstr ""
+
 msgid "suppressed"
 msgstr ""
 
@@ -8673,6 +8946,9 @@ msgid "Switch all off"
 msgstr ""
 
 msgid "Switch all on"
+msgstr ""
+
+msgid "Switch all webhooks off"
 msgstr ""
 
 msgid "Switch chat"
@@ -8703,6 +8979,15 @@ msgid "Switch webhook off"
 msgstr ""
 
 msgid "Switched off"
+msgstr ""
+
+msgid "Switched off now: {names}."
+msgstr ""
+
+msgid "Switching the webhook off, then the schedule starts…"
+msgstr ""
+
+msgid "Switching the webhooks off, then the schedule starts…"
 msgstr ""
 
 msgid "Sync"
@@ -8793,6 +9078,9 @@ msgid "Team shared"
 msgstr ""
 
 msgid "Teams, goals, and workload at a glance."
+msgstr ""
+
+msgid "Technical field name"
 msgstr ""
 
 msgid "Technical name"
@@ -8966,6 +9254,9 @@ msgstr ""
 msgid "The agent is paused. Resume it to run a batch."
 msgstr ""
 
+msgid "The agent is released to the department"
+msgstr ""
+
 msgid "The agent is waiting for your input."
 msgstr ""
 
@@ -8988,6 +9279,9 @@ msgid "The agent reads with each person's own login, so there is no single login
 msgstr ""
 
 msgid "The agent returned no answer. Try again or rephrase."
+msgstr ""
+
+msgid "The agent still waits for a decision and answers as before until then"
 msgstr ""
 
 msgid "The agent that should fill the dashboard no longer exists or is out of reach."
@@ -9129,6 +9423,9 @@ msgid "The connection in the department you moved away from could not be removed
 msgstr ""
 
 msgid "The connection in the department you moved away from could not be removed. Delete it from the connections list."
+msgstr ""
+
+msgid "The connection is called {name} again after saving. These releases are then lost:"
 msgstr ""
 
 msgid "the connection refused the read"
@@ -9368,6 +9665,9 @@ msgstr ""
 msgid "The provider needs you to sign in again. Please try once more."
 msgstr ""
 
+msgid "The question was not stopped. Try again."
+msgstr ""
+
 msgid "The read/modify choice names endpoints that are not there:"
 msgstr ""
 
@@ -9377,10 +9677,22 @@ msgstr ""
 msgid "The reasoning level you picked couldn't be set. Your message wasn't sent – send it again or pick another level."
 msgstr ""
 
+msgid "The releases are saved, but the review still runs."
+msgstr ""
+
 msgid "The repeat rule went too: its stage no longer waits for the stage it went back to."
 msgstr ""
 
 msgid "The result columns are not valid."
+msgstr ""
+
+msgid "The review goes on afterwards. Until it ends, everyone who may ask {agent} still gets everything."
+msgstr ""
+
+msgid "The review of {agent} has ended meanwhile."
+msgstr ""
+
+msgid "The review runs until {date}. Until it ends, everyone who may ask {agent} gets everything it reaches in these systems."
 msgstr ""
 
 msgid "The role list could not be loaded."
@@ -9435,6 +9747,9 @@ msgid "The schedule has ended"
 msgstr ""
 
 msgid "The schedule or event is not valid."
+msgstr ""
+
+msgid "The schedule was not started."
 msgstr ""
 
 msgid "The selection was empty at the last sync – its content is hidden and can be restored."
@@ -9563,6 +9878,9 @@ msgstr ""
 msgid "These functions are counted separately: today's count starts again at 0."
 msgstr ""
 
+msgid "These releases are lost with it. They do not come back when you connect the system again:"
+msgstr ""
+
 msgid "These stages are already connected that way."
 msgstr ""
 
@@ -9611,6 +9929,12 @@ msgstr ""
 msgid "This agent also runs on a schedule ({schedule}). Keep the schedule or switch it off?"
 msgstr ""
 
+msgid "This agent also starts by webhook: {name}. Keep the webhook or switch it off?"
+msgstr ""
+
+msgid "This agent also starts by webhook: {names}. Keep them all or switch them all off?"
+msgstr ""
+
 msgid "This agent also starts by webhook. Keep the webhook or switch it off?"
 msgstr ""
 
@@ -9650,6 +9974,9 @@ msgstr ""
 msgid "This agent is waiting for you ({n})"
 msgstr ""
 
+msgid "This agent no longer exists."
+msgstr ""
+
 msgid "This agent only"
 msgstr ""
 
@@ -9669,6 +9996,9 @@ msgid "This archive cannot be restored:"
 msgstr ""
 
 msgid "This archive carries provider credentials and OAuth tokens, encrypted under this passphrase. Enter it exactly as set at export time — a wrong passphrase fails the whole restore before anything is touched."
+msgstr ""
+
+msgid "This archive has no chats with Oscar. After restoring they are missing, also the ones you have now, along with his notes, proposals, open cards, \"always allow\" answers and responsibilities, and runs of other agents that quote an Oscar chat."
 msgstr ""
 
 msgid "This assistant changed while you were looking at it. Please review it again."
@@ -9761,7 +10091,16 @@ msgstr ""
 msgid "This connector can't be allowed from here."
 msgstr ""
 
+msgid "This content isn't shared with you."
+msgstr ""
+
 msgid "This could not be confirmed: {reason}"
+msgstr ""
+
+msgid "This could not be loaded."
+msgstr ""
+
+msgid "This could not be read again and may be out of date."
 msgstr ""
 
 msgid "This dashboard can't be shown."
@@ -9840,6 +10179,9 @@ msgid "This is a member's personal department. Only that member can see and hire
 msgstr ""
 
 msgid "This is a member's personal department. Only that member can see its tasks."
+msgstr ""
+
+msgid "This is how it is now."
 msgstr ""
 
 msgid "This is no longer a personal department, or its owner has left."
@@ -9959,6 +10301,9 @@ msgstr ""
 msgid "This run failed."
 msgstr ""
 
+msgid "This run has no access to this."
+msgstr ""
+
 msgid "This run has no acting person, so the agent cannot pick an account. Give the agent a fixed access."
 msgstr ""
 
@@ -10013,6 +10358,12 @@ msgstr ""
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
 msgstr ""
 
+msgid "This system no longer exists."
+msgstr ""
+
+msgid "This system no longer has one of the areas."
+msgstr ""
+
 msgid "This temporary chat was deleted."
 msgstr ""
 
@@ -10056,6 +10407,12 @@ msgid "Throttle — slow requests"
 msgstr ""
 
 msgid "throttled"
+msgstr ""
+
+msgid "Through these webhooks {agent} answers with everything it can reach, also after the decision."
+msgstr ""
+
+msgid "Through these webhooks {agent} answers with everything it can reach, whatever is released."
 msgstr ""
 
 msgid "Thumbprint (SHA-1)"
@@ -10113,6 +10470,9 @@ msgid "To department"
 msgstr ""
 
 msgid "to hire an assistant, like any agent."
+msgstr ""
+
+msgid "To the decision"
 msgstr ""
 
 msgid "To the running run · taken into account at the next step"
@@ -10320,6 +10680,9 @@ msgid "Type"
 msgstr ""
 
 msgid "Type and press Enter"
+msgstr ""
+
+msgid "Type of the field"
 msgstr ""
 
 msgid "Type this company's name to confirm"
@@ -10796,6 +11159,12 @@ msgstr ""
 msgid "Webhook"
 msgstr ""
 
+msgid "Webhook “{name}” of the agent"
+msgstr ""
+
+msgid "Webhook “{name}” of the flow {flow}"
+msgstr ""
+
 msgid "Webhook active"
 msgstr ""
 
@@ -10806,6 +11175,12 @@ msgid "Webhook is off"
 msgstr ""
 
 msgid "Webhook is on"
+msgstr ""
+
+msgid "Webhook of the agent"
+msgstr ""
+
+msgid "Webhook of the flow {flow}"
 msgstr ""
 
 msgid "Webhook removed"
@@ -10830,6 +11205,12 @@ msgid "Weekly on {day} at {time}"
 msgstr ""
 
 msgid "Weekly oversight report"
+msgstr ""
+
+msgid "What"
+msgstr ""
+
+msgid "What {name} can reach"
 msgstr ""
 
 msgid "What a good answer does"
@@ -10916,6 +11297,9 @@ msgstr ""
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
 
+msgid "What the department may see without its own login"
+msgstr ""
+
 msgid "What the template gives this agent"
 msgstr ""
 
@@ -10985,6 +11369,9 @@ msgstr ""
 msgid "Who"
 msgstr ""
 
+msgid "Who can ask"
+msgstr ""
+
 msgid "who can start from this agent"
 msgstr ""
 
@@ -11001,6 +11388,36 @@ msgid "Who must confirm their sign-in with a second factor, and how."
 msgstr ""
 
 msgid "Who watches the thinking of"
+msgstr ""
+
+msgid "Whoever answers questions for this agent's department can, in My work. Or you stop it and write on here."
+msgstr ""
+
+msgid "Whoever asks {agent} gets from this system only what their own login shows."
+msgstr ""
+
+msgid "Whoever asks {agent} then only gets what they may see through their own login or a release."
+msgstr ""
+
+msgid "Whoever has their own login in a system sees there what the system allows them."
+msgstr ""
+
+msgid "Whoever in {departments} can ask {agent} then gets: {areas} in {system}."
+msgstr ""
+
+msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
+msgstr ""
+
+msgid "Whoever may decide in this department answers the question."
+msgstr ""
+
+msgid "whoever started the test may not see this data in the system"
+msgstr ""
+
+msgid "Whoever writes there only gets what is released to people from outside. While a decision about the agent is still open, that applies only afterwards."
+msgstr ""
+
+msgid "Whoever you choose here gets these data through {agent}, even without a login of their own."
 msgstr ""
 
 msgid "Whose access is this?"
@@ -11024,13 +11441,22 @@ msgstr ""
 msgid "With a provider, a person can switch on “Web” for a message to Oscar, and every agent whose own web search is on can search on its runs."
 msgstr ""
 
+msgid "With a switch there you decide how messages from people outside are treated."
+msgstr ""
+
 msgid "With approval"
 msgstr ""
 
 msgid "With approval under conditions"
 msgstr ""
 
+msgid "With the person's own login"
+msgstr ""
+
 msgid "With triggers"
+msgstr ""
+
+msgid "Withdraw"
 msgstr ""
 
 msgid "within … days"
@@ -11040,6 +11466,9 @@ msgid "Without a task, the runs this schedule starts have nothing to work on and
 msgstr ""
 
 msgid "Without approval?"
+msgstr ""
+
+msgid "Without this, whoever writes there is not recognised as a person from outside, and the agent answers with everything it can reach."
 msgstr ""
 
 msgid "Work"
@@ -11141,6 +11570,9 @@ msgstr ""
 msgid "You are not assigned to a department"
 msgstr ""
 
+msgid "You can also type the field:"
+msgstr ""
+
 msgid "You can attach up to 10 items."
 msgstr ""
 
@@ -11165,6 +11597,12 @@ msgstr ""
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr ""
 
+msgid "You can't answer this question here."
+msgstr ""
+
+msgid "You can't answer this question here. The questions you may answer are in My work."
+msgstr ""
+
 msgid "You can't pin that"
 msgstr ""
 
@@ -11181,6 +11619,9 @@ msgid "You don't have access to chat with Oscar."
 msgstr ""
 
 msgid "You don't have access to these settings."
+msgstr ""
+
+msgid "You don't have access to this."
 msgstr ""
 
 msgid "You don't have permission to view this content."
@@ -11222,6 +11663,9 @@ msgstr ""
 msgid "You may not see all runs of this agent. Switch All runs off to see yours."
 msgstr ""
 
+msgid "You may not see this data in the system"
+msgstr ""
+
 msgid "You may not start every agent this flow runs"
 msgstr ""
 
@@ -11232,6 +11676,9 @@ msgid "You may not write to this agent."
 msgstr ""
 
 msgid "You need access to knowledge to browse sources."
+msgstr ""
+
+msgid "You see the content only with a release of \"Everything\" for this system."
 msgstr ""
 
 msgid "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again."

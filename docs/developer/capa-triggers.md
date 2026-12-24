@@ -34,6 +34,7 @@ type = "chat.message_received"     # the event type; its source is the capa's na
 label = "New message"              # shown in the trigger settings and the hire wizard
 description = "Starts the agent when a message arrives for its bot. The message is handed to the run as data, never as instructions."
 polled = true                      # core polls for it through this capa's poller
+person_message = true              # a person wrote what it delivers (a mail, a chat message)
 editor_label = "On a new message"  # the trigger's name in the editor; `label` when empty
 task_default = "Read the new message and answer it with chat_reply."  # the task a new trigger starts with
 
@@ -75,6 +76,8 @@ Keys of `[[plugin.triggers]]`:
 | `type` | The event type. Required. |
 | `label`, `description` | Shown wherever the trigger is offered; translated through the capa's `i18n/` catalogs. |
 | `polled` | `true`: core polls for the event with the poller the capa registers. `false` (a pushed event) arrives through `/events` and is not offered in the editor. |
+| `person_message` | `true`: the event delivers a message a person wrote (a mail, a chat message). Its runs answer to somebody outside the organisation, so they get no unrestricted data rights. Leave it out (`false`) for a record change or a technical event. |
+| `conversation` | With `person_message` only: which calls answer or read that message, so that the agent may make them without a release. See [`[plugin.triggers.conversation]`](manifest-reference.md#answering-the-message). |
 | `editor_label` | The trigger's name in the editor (e.g. "On new email"). The capa's name is put in front of it unless it already contains it. |
 | `task_default` | The task text a new trigger starts with. Say which tool answers. |
 | `config` | The settings; nothing else is accepted in a trigger's `eventConfig`. |

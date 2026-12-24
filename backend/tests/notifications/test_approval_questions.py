@@ -21,10 +21,12 @@ from oc8 import models as m
 from oc8.approvals.service import publish_created, raise_approval
 from oc8.authz.permissions import SEAT_APPROVER, SEAT_VIEWER
 from oc8.authz.scope import subject_uuid_for
+from oc8.data_rights.touched import AREAS_KEY, UNASKED_KEY
 from oc8.notifications import delivery, push, service
 from oc8.runtime.clarification import request_clarification
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -290,7 +292,7 @@ async def _park(
             tenant_id=w.tenant,
             agent_id=w.agent.id,
             state=RunState.RUNNING.value,
-            context=context,
+            context=await with_person_id(db, w.tenant, context),
             source=source,
         )
         db.add(run)
@@ -375,6 +377,63 @@ async def test_a_question_asked_in_a_chat_goes_to_that_chats_member_alone_and_li
     ]
     # The chat's own door carries the question; no generic messenger line.
     assert told == []
+
+
+@pytest.mark.parametrize(
+    ("writer", "read", "hidden"),
+    [("boss", True, True), ("boss", False, False), ("seatless", True, False)],
+    ids=["a-colleagues-turn", "nothing-read", "her-own-turn"],
+)
+async def test_a_chats_member_is_told_of_a_question_without_what_she_may_not_see(
+    app_session: AppSessionFactory,
+    pushes: list[Any],
+    writer: str,
+    read: bool,
+    hidden: bool,
+) -> None:
+    """R58, R94: a colleague's turn asks in her chat. She is told that it asks,
+    and may neither answer it nor see what it read."""
+    w = await _world(app_session)
+    session_id = await _chat_of(app_session, w, w.seatless)
+    context: dict[str, Any] = {
+        "chat_session_id": str(session_id),
+        "for_member": str(getattr(w, writer)),
+    }
+    if read:
+        context |= {AREAS_KEY: [f"{uuid.uuid4()}:accounting"], UNASKED_KEY: True}
+    clar_id = await _park(app_session, w, context, source="chat")
+    [row] = await _rows(app_session, w, "clarification.created")
+    assert (row.member_id, row.subject_id) == (w.seatless, clar_id)
+    assert row.link == f"/oscar?session={session_id}"
+    assert row.title["en"] == "Question from 'Nora'"
+    assert row.body == (
+        {
+            "en": "This content isn't shared with you.",
+            "de": "Dieser Inhalt ist für dich nicht freigegeben.",
+        }
+        if hidden
+        else {"en": "Welche Preisliste?", "de": "Welche Preisliste?"}
+    )
+    assert "Preisliste" not in str(pushes)
+
+
+async def test_oscar_asks_his_member_without_what_they_may_not_see(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    """Outside a chat turn too: a run that goes on for them, and read for nobody."""
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        (await db.get_one(m.Agent, w.agent.id)).is_tenant_assistant = True
+    read = {AREAS_KEY: [f"{uuid.uuid4()}:accounting"], UNASKED_KEY: True}
+    told = {}
+    for who in (w.viewer, w.approver):
+        await _park(app_session, w, {"on_behalf_of": str(who), **read}, source="decision")
+    for row in await _rows(app_session, w, "clarification.created"):
+        told[row.member_id] = row.body["en"]
+    assert told == {
+        w.viewer: "This content isn't shared with you.",
+        w.approver: "Welche Preisliste?",
+    }
 
 
 async def test_nobody_hears_of_a_chat_question_once_its_member_is_offboarded(
@@ -674,7 +733,7 @@ async def test_answering_a_question_marks_its_bell_rows_read(
     async with app_session(w.tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        await resolve_clarification(db, run=run, answer="Liste A")
+        await resolve_clarification(db, run=run, answer="Liste A", answered_by=None)
     rows = await _rows(app_session, w, "clarification.created")
     assert rows and all(r.read_at is not None for r in rows)
 

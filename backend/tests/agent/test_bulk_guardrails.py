@@ -19,6 +19,7 @@ from sqlalchemy import select
 from tests.agent import test_guardrail_runtime_parity as parity
 from tests.agent.test_guardrail_runtime_parity import OPEN, Case, _rule
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
 from oc8.agent.blast_radius import LIMITS_KEY, RECORDS_PER_RUN
@@ -336,7 +337,10 @@ def _count_in_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _with_a_run(db: Any, **kw: Any) -> Any:
         """The ceiling is per run: the engine counts only when it has one."""
         run = m.AgentRun(
-            tenant_id=kw["tenant_id"], agent_id=kw["agent"].id, state="running", context={}
+            tenant_id=kw["tenant_id"],
+            agent_id=kw["agent"].id,
+            state="running",
+            context=dict(NOBODY_ASKED),
         )
         db.add(run)
         await db.flush()

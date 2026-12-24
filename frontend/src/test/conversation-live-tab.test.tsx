@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   error: null as unknown,
   allRunsCalls: [] as boolean[],
   mayWrite: true,
+  mayStop: true,
   stopPending: false,
   steeringAsked: [] as Array<string | null>,
 }));
@@ -78,7 +79,14 @@ vi.mock("@/lib/conversation-api", async (orig) => ({
   },
   useRunSteering: (runId: string | null) => {
     state.steeringAsked.push(runId);
-    return { data: { mayWrite: state.mayWrite, acceptsInputs: true, inputs: [] } };
+    return {
+      data: {
+        mayWrite: state.mayWrite,
+        mayStop: state.mayStop,
+        acceptsInputs: true,
+        inputs: [],
+      },
+    };
   },
   useSendRunInput: () => ({ mutate: sendInput }),
   useStopRun: () => ({ mutate: stopRun, isPending: state.stopPending }),
@@ -120,6 +128,7 @@ beforeEach(() => {
   state.error = null;
   state.allRunsCalls = [];
   state.mayWrite = true;
+  state.mayStop = true;
   state.stopPending = false;
   state.steeringAsked = [];
   sendInput.mockReset();
@@ -184,10 +193,28 @@ describe("Live tab", () => {
     expect(screen.getByRole("button", { name: "Stop run" })).toBeDisabled();
   });
 
-  it("offers no Stop for a run the reader may not write to", () => {
+  it("offers no Stop for a run the reader may not stop", () => {
     state.mayWrite = false;
+    state.mayStop = false;
     wrap(tab());
     expect(screen.queryByRole("button", { name: "Stop run" })).toBeNull();
+  });
+
+  it("offers Stop, and nothing to write with, for a run of theirs a colleague wrote to", () => {
+    state.mayWrite = false;
+    wrap(tab());
+    expect(screen.queryByText(/To the running run/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop run" }));
+    expect(stopRun).toHaveBeenCalledWith("r1", expect.anything());
+  });
+
+  it("offers no Oscar chat about a finished run whose content is withheld", () => {
+    state.runs = [
+      run({ id: "shown", state: "done" }),
+      run({ id: "hidden", state: "done", contentHidden: true }),
+    ];
+    wrap(tab());
+    expect(screen.getAllByRole("link", { name: /Continue with Oscar/ })).toHaveLength(1);
   });
 
   it("chats as usual while nothing runs", () => {
@@ -336,6 +363,7 @@ describe("stopping and pausing, in German", () => {
 
   it("shows a stop on its way to a reader who may not stop it, without the force", () => {
     state.mayWrite = false;
+    state.mayStop = false;
     state.runs = [run({ stopRequestedAt: new Date(Date.now() - 20_000).toISOString() })];
     wrapDe(tab());
     expect(screen.getByText("Wird gestoppt …")).toBeInTheDocument();

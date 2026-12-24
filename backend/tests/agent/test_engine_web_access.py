@@ -290,6 +290,7 @@ async def _turn_run(
         "turn_role": "user",
         "chat_session_id": str(session.id),
         "originating_operator": member.subject,
+        "for_member": str(member.id),
         "door": "web",
         **({"on_behalf_of": str(member.id)} if agent.is_tenant_assistant else {}),
         **turn,

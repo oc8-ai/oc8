@@ -84,11 +84,10 @@ async def _close_task_of(session: AsyncSession, *, run: AgentRun, dst: RunState)
 def _delete_state_after_commit(
     session: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID
 ) -> None:
-    from sqlalchemy import event
-
+    from oc8.realtime.emit import call_after_commit
     from oc8.runtime.run_state import delete_run_state_soon
 
-    def _after_commit(_session: object) -> None:
+    def _delete() -> None:
         try:
             delete_run_state_soon(tenant_id, run_id)
         except RuntimeError:
@@ -96,7 +95,7 @@ def _delete_state_after_commit(
             # schedule on. The state stays until the tenant is removed.
             logger.warning("run %s: could not schedule deleting its state", run_id)
 
-    event.listen(session.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(session, _delete)
 
 
 def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) -> None:
@@ -109,10 +108,9 @@ def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) ->
       waiting for a person has not ended the stage
       (`collab.flow_agent_stage.sweep_flow_agent_stages` backs it).
     """
-    from sqlalchemy import event
-
     from oc8.batches.context import batch_of
     from oc8.collab.flow_context import flow_stage_of
+    from oc8.realtime.emit import call_after_commit
 
     if batch_of(run.context) is not None:
         target = "batch"
@@ -122,7 +120,7 @@ def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) ->
         return
     tenant_id, run_id = run.tenant_id, run.id
 
-    def _after_commit(_session: object) -> None:
+    def _record() -> None:
         try:
             if target == "batch":
                 from oc8.batches import driver
@@ -136,7 +134,7 @@ def _record_after_commit(session: AsyncSession, run: AgentRun, dst: RunState) ->
             # No running event loop (a synchronous commit): the sweep records it.
             logger.warning("run %s: could not schedule recording its %s", run_id, target)
 
-    event.listen(session.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(session, _record)
 
 
 class RunRepository:
@@ -173,11 +171,16 @@ class RunRepository:
             agent_version_id = (
                 await self._s.execute(select(Agent.current_version_id).where(Agent.id == agent_id))
             ).scalar_one_or_none()
+        from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, UNASKED_KEY, inherit_areas
+
         run = AgentRun(
             tenant_id=tenant_id,
             agent_id=agent_id,
             state=RunState.QUEUED.value,
-            context=context,
+            # What it read is told by the runs it comes from, never by a caller.
+            context={
+                k: v for k, v in context.items() if k not in (AREAS_KEY, READ_BY_KEY, UNASKED_KEY)
+            },
             source=source,
             idempotency_key=idempotency_key,
             coalesce_key=coalesce_key,
@@ -186,6 +189,7 @@ class RunRepository:
         )
         self._s.add(run)
         await self._s.flush()
+        await inherit_areas(self._s, run)
         return run
 
     async def get(self, run_id: uuid.UUID, *, for_update: bool = False) -> AgentRun | None:
@@ -324,8 +328,7 @@ class RunRepository:
             # signals from while it ran, a judge's verdict on a sample of
             # unattended runs -- once per run whichever site ended it, in the
             # background once this commits. Nothing in this transaction: no
-            # read under the row lock, no SAVEPOINT (its release would fire
-            # the hooks above before the commit). Never fails the transition.
+            # read under the row lock. Never fails the transition.
             from oc8.learning.outcomes import learn_from_run_end
 
             learn_from_run_end(self._s, run)

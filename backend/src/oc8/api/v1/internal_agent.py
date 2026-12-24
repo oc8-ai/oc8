@@ -51,6 +51,7 @@ from oc8.agent.claims import give_back_created, pending_claims
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     FIND_TOOLS,
+    READ_RESOURCE,
     ControlOutcome,
     audited_decision,
     execute_control_tool,
@@ -152,6 +153,7 @@ from oc8.agent.run_files import (
     KeptFile,
     RunFiles,
     collect_kept_files,
+    file_ids_of,
     pin_and_check_file_arguments,
     pin_file_arguments,
     safe_name,
@@ -197,6 +199,17 @@ from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
+from oc8.data_rights.asker import with_text_author
+from oc8.data_rights.decide import (
+    DataCheck,
+    Reader,
+    apply_check,
+    check_data,
+    login_key,
+    no_access_text,
+    stored_reader,
+)
+from oc8.data_rights.touched import inherit_from_files, store_notes
 from oc8.edition.tools import EditionOffer, edition_offer, registered_edition_tool
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
@@ -237,6 +250,7 @@ from oc8.realtime.emit import (
     publish_run_token_delta,
     publish_run_tool_call,
     record_activity,
+    works_for_run,
 )
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import (
@@ -249,9 +263,14 @@ from oc8.records.links import (
 from oc8.records.registry import link_scope
 from oc8.runtime.approval_resume import (
     Decisions,
+    HeldCall,
+    call_target,
     claim_approval,
     live_decisions,
     rejection_text,
+    runs_as_asked,
+    told_why,
+    waits_as_asked,
 )
 from oc8.runtime.cancellation import run_stop
 from oc8.runtime.ended import (
@@ -261,6 +280,7 @@ from oc8.runtime.ended import (
     WRAP_UP_ANSWER_KEY,
 )
 from oc8.runtime.input_files import INPUT_PATH, unique_input_name
+from oc8.runtime.person import as_asked
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_on_plugin, runs_shell_work
 from oc8.runtime.run_context import append_tool_call, append_workspace_file, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
@@ -346,6 +366,7 @@ async def _run_for_token(
     if is_rehearsal(run):
         # A test run leaves no line in the activity feed.
         keep_off_the_feed(db)
+    works_for_run(db, run.id)
     return run
 
 
@@ -892,10 +913,13 @@ async def _local_allowed(
             if verdict.effect == "allow":
                 ids.append(c.id)
                 continue
+            local = call_target(
+                ctx, connection_id=None, core=True, tool=name, systems=(), core_names=()
+            ).call(_call_sig(sent))
             if (
                 verdict.effect == "ask"
-                and decisions.get(_call_sig(sent)) == "approve"
-                and await claim_approval(db, run, decisions, _call_sig(sent), call_id=c.id, ctx=ctx)
+                and decisions.get(local) == "approve"
+                and await claim_approval(db, run, decisions, local, call_id=c.id, ctx=ctx)
                 is not None
             ):
                 ids.append(c.id)
@@ -995,6 +1019,8 @@ class _ConnectionLaunch:
     #: What every `mcp_pool` entry point takes for this launch (`pool_launch`).
     pool: dict[str, Any]
     scopes: dict[str, Any] | None
+    #: Whether its resources are listed: their names can be record names.
+    lists_resources: bool = True
 
 
 @dataclass(frozen=True)
@@ -1006,6 +1032,30 @@ class _PreparedTools:
     guardrails: GuardrailContext
     #: connection name -> the configuration notice its login raised.
     notices: dict[str, dict[str, Any]]
+
+
+async def _resources_allowed(
+    db: DbSession, run: m.AgentRun, conn: m.McpConnection, launch: McpLaunchEnv
+) -> bool:
+    """Whether the names of the connection's resources may reach whoever
+    asked: as reading one (`control_tools._execute_read_resource`)."""
+    if conn.transport == "manual_http":
+        return False  # has none
+    if waits_as_asked(run.context):
+        return False  # the bridge may run on a login only the approved call has
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
+        return False
+    check = await check_data(
+        db,
+        run=run,
+        agent=agent,
+        conn=conn,
+        tool=READ_RESOURCE.name,
+        arguments={},
+        right="read",
+    )
+    return check.refusal is None and check.covers(launch.identity.login)
 
 
 async def _prepare_connection_tools(
@@ -1085,6 +1135,7 @@ async def _prepare_connection_tools(
                     cfg=cfg,
                     pool=pool,
                     scopes=_manifest_scopes(conn),
+                    lists_resources=await _resources_allowed(db, run, conn, launch),
                 ),
                 None,
             )
@@ -1126,7 +1177,11 @@ async def _list_connection_tools(
             if launch.transport == "manual_http":
                 listed_resources, listed_prompts = [], []
             else:
-                listed_resources = await mcp_pool.resources(launch.connection_id, **launch.pool)
+                listed_resources = (
+                    await mcp_pool.resources(launch.connection_id, **launch.pool)
+                    if launch.lists_resources
+                    else []
+                )
                 listed_prompts = await mcp_pool.prompt_names(launch.connection_id, **launch.pool)
         except Exception as exc:
             logger.warning(
@@ -1289,18 +1344,21 @@ async def _mcp_env(
     tool: str | None = None,
     listing: bool = False,
     ctx: dict[str, Any] | None = None,
+    asked: bool = False,
 ) -> McpLaunchEnv:
     # The run decides whose account the bridge gets (connections/access.py).
     # A rehearsal asks nobody to connect an account: the call is simulated.
-    return await run_mcp_env(
-        db,
-        run=run,
-        conn=conn,
-        tool=tool,
-        listing=listing,
-        ctx=ctx,
-        record=not is_rehearsal(run),
-    )
+    # `asked`: the call `runs_as_asked`; its tool must be listed for it, too.
+    with as_asked(run, asked or (listing and waits_as_asked(run.context))):
+        return await run_mcp_env(
+            db,
+            run=run,
+            conn=conn,
+            tool=tool,
+            listing=listing,
+            ctx=ctx,
+            record=not is_rehearsal(run),
+        )
 
 
 # --------------------------------------------------------------------- step
@@ -1376,6 +1434,8 @@ async def _record_values(
     tier: RiskTier,
     value_spec: dict[str, Any] | None,
     guardrails: GuardrailContext,
+    data_check: DataCheck,
+    asked: bool = False,
 ) -> Mapping[tuple[str, str], FieldValue]:
     """What the agent's rules compare of the record a connection call acts
     on, read before it is decided (`mcp_gateway.pool_record_values`): a read
@@ -1405,6 +1465,8 @@ async def _record_values(
         value_spec=value_spec,
         attribute_specs=_manifest_guardrail_attributes(conn),
         annotations_of=_annotations,
+        data_check=data_check,
+        asked=asked,
     )
 
 
@@ -1458,9 +1520,11 @@ def _held_call_verdict(
     active_skills: Sequence[LoadedSkill],
     guardrails: GuardrailContext,
     guard: HeldGuard,
+    held_call: HeldCall,
     stored: Mapping[str, Any] | None = None,
     decisions: Decisions | None = None,
     record_values: Mapping[tuple[str, str], FieldValue] = NO_RECORD_VALUES,
+    data_refusal: str | None = None,
 ) -> tuple[str, str, bool, dict[str, Any]]:
     """What happens to a held connection call now: ("run" | "refuse" | "park",
     why, whether it runs on an approval, the card's terms). A call that runs
@@ -1487,6 +1551,8 @@ def _held_call_verdict(
     `guard`: the call's tier, thresholds and value spec (`_held_guard`), as
     its lookup used them. `record_values`: the lookups made for exactly these
     arguments (`_record_values`); without them every record field is doubt.
+    `data_refusal`: why the call may not reach whoever asked (`check_data`).
+    `held_call`: the call as decisions name it, its connection included.
     """
     frame = dept.frame if dept is not None else {}
     narrowing = pinned["narrowing"] or {}
@@ -1516,11 +1582,14 @@ def _held_call_verdict(
         config=_mcp_params(conn),
     )
     held_decisions = decisions if decisions is not None else Decisions(ctx)
-    verdict = held_decisions.get(_call_sig(held))
+    verdict = held_decisions.get(held_call)
+    if decision.effect is not Effect.DENY and data_refusal is not None:
+        decision = Decision(Effect.DENY, data_refusal)
     if decision.effect is Effect.DENY:
+        decision = told_why(decision, held_decisions, held_call)
         return "refuse", decision.reason or "denied", False, {}
     if verdict == "reject":
-        return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False, {}
+        return "refuse", rejection_text(held_decisions.entry(held_call)), False, {}
     # The gate before the park: its refusals (read-before-write, a
     # procedure) come first, as in /tools.
     gate = _b_gate(
@@ -1645,10 +1714,8 @@ async def _finish_elicitation(
         if pending.get("merged")
         else arguments_with_answer(dict(pending.get("arguments") or {}), str(answers[-1]["answer"]))
     )
-    conn = next(
-        (item for item in await _connections(db, run, dept) if item.name == connection_name),
-        None,
-    )
+    systems = await _connections(db, run, dept)
+    conn = next((item for item in systems if item.name == connection_name), None)
     # An approval covers one run of the call it approved, claimed before it
     # runs (`claim_approval`).
     decisions = await live_decisions(
@@ -1664,15 +1731,30 @@ async def _finish_elicitation(
             db, run=run, dept=dept, pinned=pinned, conn=conn, ctx=ctx, advertised=advertised
         )
         arguments, file_refusal = await _pin_call_files(
-            run, ctx, advertised, arguments, strict=True, connection=conn.name
+            db, run, ctx, advertised, arguments, strict=True, connection=conn.name
         )
-    held_sig = _call_sig(ToolCall(id="held", name=tool, arguments=arguments))
+    held_call = call_target(
+        ctx,
+        connection_id=conn.id if conn is not None else None,
+        core=False,
+        tool=tool,
+        systems=[item.name for item in systems],
+        core_names=CONTROL_TOOL_NAMES,
+    ).call(_call_sig(ToolCall(id="held", name=tool, arguments=arguments)))
     guardrails = await _guardrails(db, agent=agent, pinned=pinned, dept=dept)
     held_guard = (
         _held_guard(conn, ctx, tool, advertised, arguments, active_skills, stored=pending)
         if conn is not None and tool and file_refusal is None
         else None
     )
+    # As in /tools: a release withdrawn while the call was held refuses it.
+    held_asked = runs_as_asked(decisions, held_call)
+    with as_asked(run, held_asked):
+        held_check = (
+            await check_data(db, run=run, agent=agent, conn=conn, tool=tool, arguments=arguments)
+            if conn is not None and held_guard is not None
+            else DataCheck()
+        )
     # The record the rules compare, read on the arguments decided below.
     held_records = (
         await _record_values(
@@ -1686,6 +1768,8 @@ async def _finish_elicitation(
             tier=held_guard.tier,
             value_spec=held_guard.value_spec,
             guardrails=guardrails,
+            data_check=held_check,
+            asked=held_asked,
         )
         if held_guard is not None
         else NO_RECORD_VALUES
@@ -1704,13 +1788,23 @@ async def _finish_elicitation(
             active_skills=active_skills,
             guardrails=guardrails,
             guard=held_guard,
+            held_call=held_call,
             stored=pending,
             decisions=decisions,
             record_values=held_records,
+            data_refusal=held_check.refusal,
         )
         if conn is not None and held_guard is not None
         else ("refuse", file_refusal or "", False, {})
     )
+    if conn is not None and (effect != "refuse" or why == held_check.refusal):
+        # The areas noted, or the way to connect a login shown.
+        applied = await apply_check(
+            db, run=run, conn=conn, decision=Decision(Effect.ALLOW), check=held_check, ctx=ctx
+        )
+        if applied.effect is Effect.DENY:
+            effect, why, on_approval, held_card = "refuse", applied.reason, False, {}
+        await store_notes(db, run)
     if (effect == "park" or on_approval) and (
         unknown := _unknown_files_refusal(ctx, advertised, conn)
     ):
@@ -1722,8 +1816,9 @@ async def _finish_elicitation(
         if is_rehearsal(run) and conn is not None and tool and effect != "refuse"
         else None
     )
-    if effect == "run" and on_approval and held_sim is None:
-        if await claim_approval(db, run, decisions, held_sig, ctx=ctx) is None:
+    # Run as it was asked, it uses up that approval, needed or not.
+    if effect == "run" and (on_approval or held_asked) and held_sim is None:
+        if await claim_approval(db, run, decisions, held_call, ctx=ctx) is None:
             # A racing request used the approval: a person is asked again.
             effect = "park"
         else:
@@ -1793,7 +1888,13 @@ async def _finish_elicitation(
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             tc=held_tc,
-            writes=held_writes,
+            # Without a login nothing was judged: no earlier answer either.
+            writes=held_writes and held_check.may_answer,
+            reader=(
+                await stored_reader(db, held_check, run=run, agent=agent, conn=conn, tool=tool)
+                if held_writes
+                else Reader()
+            ),
             idempotent=held_idempotent,
         )
         held_hold = (
@@ -1832,6 +1933,7 @@ async def _finish_elicitation(
                 tool=tool,
                 arguments=arguments,
                 refusal=held_hold.refusal,
+                link=run_link(run.id, run.context),
                 originating_operator=ctx.get("originating_operator"),
             )
             output = held_hold.refusal
@@ -1844,7 +1946,9 @@ async def _finish_elicitation(
             created_nothing = False
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
-                launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx)
+                launch = await _mcp_env(conn, db, run, tool=tool, ctx=ctx, asked=held_asked)
+                if not held_check.covers(launch.identity.login):
+                    raise PermissionError(no_access_text(conn, held_check.asker))
                 pool = pool_launch(conn, launch)
                 held_reached = True
                 with collect_kept_files() as held_kept:
@@ -1871,6 +1975,7 @@ async def _finish_elicitation(
                     writes=held_writes,
                     output=output,
                     idempotent=held_idempotent,
+                    account=login_key(conn, launch.identity.login),
                 )
             except ElicitationNeeded as exc:
                 # Asked again: suspend for the operator, as the engine does and
@@ -2412,6 +2517,11 @@ async def _step(
                 run_id=run_id,
                 pinned=pinned,
             )
+            # The notes and lessons it recalled may have marked the run: the
+            # row must not be held while the tools are listed and the model
+            # thinks. Nothing of this step is stored yet that the transcript
+            # would have to come with; a retried step recalls again.
+            await store_notes(db, run)
         except BaseException:
             if tools_fetch is not None:
                 tools_fetch.cancel()
@@ -2512,6 +2622,9 @@ async def _step(
 
     consumed_inputs = await consume_run_inputs(db, run_id=run.id, step=step_hint(ctx))
     for item in consumed_inputs:
+        # On `ctx`, which commits with the transcript: an UPDATE here would
+        # hold the run's row for the whole model call.
+        ctx = with_text_author(ctx, item.author_member_id)
         transcript.append(
             _from_message(
                 NeutralMessage(
@@ -3123,7 +3236,7 @@ async def _step(
         # recorded, handed to the shell or decided (`/tools` pins again, and
         # refuses a name it cannot pin).
         for t in result.tool_calls:
-            t.arguments, _ = await _pin_call_files(run, ctx, t.name, t.arguments)
+            t.arguments, _ = await _pin_call_files(db, run, ctx, t.name, t.arguments)
         transcript.append(
             _from_message(
                 NeutralMessage(
@@ -3725,6 +3838,7 @@ async def _precompute_leading_reads(
     guardrails = await batch.guardrails(db, agent, dept)
     #: (call, the name its dispatch sends it under, its stripped arguments).
     leading: list[tuple[ToolBody, str, dict[str, Any]]] = []
+    checks: list[DataCheck] = []
     for call in calls:
         if call.local_result is not None:
             break
@@ -3829,9 +3943,24 @@ async def _precompute_leading_reads(
             # Counted at dispatch, one call at a time: a prefetched call would
             # run before its count.
             break
+        data_check = await check_data(
+            db, run=run, agent=agent, conn=conn, tool=real, arguments=stripped
+        )
+        if data_check.refusal is not None:
+            # Refused at its dispatch, which checks again.
+            break
+        checks.append(data_check)
         leading.append((call, real, stripped))
     if len(leading) < 2:
         return {}
+    # Noted before any of them is sent: a file one returns is kept at once.
+    for data_check in checks:
+        noted = await apply_check(
+            db, run=run, conn=conn, decision=Decision(Effect.ALLOW, ""), check=data_check, ctx=ctx
+        )
+        if noted.effect is not Effect.ALLOW:
+            return {}  # refused at its dispatch, which notes again
+    await store_notes(db, run)
 
     access_started = time.perf_counter()
     try:
@@ -3841,6 +3970,8 @@ async def _precompute_leading_reads(
     except ConnectionRequired:
         # A missing account: per-call dispatch fails each call with the reason.
         return {}
+    if not all(check.covers(launch.identity.login) for check in checks):
+        return {}  # changed since: per-call dispatch decides
     access_ms = int((time.perf_counter() - access_started) * 1000)
     pool = pool_launch(conn, launch)
     sem = asyncio.Semaphore(_read_parallel_limit())
@@ -3962,7 +4093,7 @@ async def tools(
     # Files named by name pinned before the leading reads run; a call whose
     # name names no file is left as it is and refused by its own dispatch.
     for call in body.calls:
-        call.arguments, _ = await _pin_call_files(run, run.context, call.name, call.arguments)
+        call.arguments, _ = await _pin_call_files(db, run, run.context, call.name, call.arguments)
     prefetch_started = time.monotonic()
     try:
         prepared = await _precompute_leading_reads(
@@ -4323,6 +4454,7 @@ async def _relist_file_arguments(
 
 
 async def _pin_call_files(
+    db: DbSession,
     run: m.AgentRun,
     ctx: Mapping[str, Any],
     advertised: str,
@@ -4348,7 +4480,9 @@ async def _pin_call_files(
     files = RunFiles.of(run)
     try:
         if strict:
-            return await pin_and_check_file_arguments(arguments, paths, files), None
+            pinned = await pin_and_check_file_arguments(arguments, paths, files)
+            await inherit_from_files(db, run, file_ids_of(pinned, paths))
+            return pinned, None
         return await pin_file_arguments(arguments, paths, files), None
     except FileReferenceError as exc:
         return arguments, str(exc)
@@ -4468,6 +4602,7 @@ async def _dispatch_one_tool(
             batch=batch,
         )
     pinned_arguments, file_refusal = await _pin_call_files(
+        db,
         run,
         ctx,
         body.name,
@@ -4484,6 +4619,30 @@ async def _dispatch_one_tool(
     call_tier = _call_tier(
         tc, advertised=body.name, renamed=renamed, conn=conn, schemas=ctx.get("tool_schemas", [])
     )
+    # May the call's data reach whoever asked: checked before anything is read
+    # for it, applied to the decision below. Judged on what would be sent.
+    # A call approved with a decider's own words is judged as it was asked.
+    decisions = await live_decisions(
+        db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
+    )
+    sent = strip_justification(tc.arguments)[0]
+    # The call on ITS system: the route replaced the advertised name with the
+    # tool's own, which another system may offer too.
+    this_call = call_target(
+        ctx,
+        connection_id=conn.id if conn is not None else None,
+        core=is_control_call,
+        tool=tc.name,
+        systems=[c.name for c in await batch.connections(db, run, dept)],
+        core_names=CONTROL_TOOL_NAMES,
+    ).call(_call_sig(ToolCall(id=tc.id, name=tc.name, arguments=sent)))
+    asked = runs_as_asked(decisions, this_call)
+    with as_asked(run, asked):
+        data_check = (
+            await check_data(db, run=run, agent=agent, conn=conn, tool=tc.name, arguments=sent)
+            if conn is not None and not is_control_call and unreachable is None
+            else DataCheck()
+        )
     # A connection's own call reads the record its rules compare first, on
     # the (file-pinned) arguments decided below.
     record_values = (
@@ -4498,6 +4657,8 @@ async def _dispatch_one_tool(
             tier=call_tier,
             value_spec=call_value_spec,
             guardrails=guardrails,
+            data_check=data_check,
+            asked=asked,
         )
         if not is_control_call and file_refusal is None and unreachable is None
         else NO_RECORD_VALUES
@@ -4542,6 +4703,11 @@ async def _dispatch_one_tool(
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)
     if file_refusal is None and unknown_files and decision.effect is Effect.REQUIRE_APPROVAL:
         decision = Decision(Effect.DENY, unknown_files)
+    if conn is not None:
+        decision = await apply_check(
+            db, run=run, conn=conn, decision=decision, check=data_check, ctx=ctx
+        )
+        await store_notes(db, run)
     stripped, justification = strip_justification(tc.arguments)
     tc.arguments = stripped
     transcript = list(ctx.get("transcript", []))
@@ -4554,9 +4720,6 @@ async def _dispatch_one_tool(
     ctx["transcript"] = transcript
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
-    decisions = await live_decisions(
-        db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
-    )
     approved_call = False
     is_local = tc.name in _LOCAL_TOOLS
 
@@ -4568,19 +4731,20 @@ async def _dispatch_one_tool(
         if is_local:
             return (
                 body.local_result is not None
-                and decisions.claimed_call(tc.id, _call_sig(tc)) is not None
+                and decisions.claimed_call(tc.id, this_call) is not None
             )
-        if decisions.get(_call_sig(tc)) != "approve":
+        if decisions.get(this_call) != "approve":
             return False
-        key = await claim_approval(db, run, decisions, _call_sig(tc), call_id=tc.id, ctx=ctx)
+        key = await claim_approval(db, run, decisions, this_call, call_id=tc.id, ctx=ctx)
         return key is not None
 
     if decision.effect is Effect.REQUIRE_APPROVAL:
         if await _approve():
             approved_call = True
             decision = guardrail_runtime.approved(decision)
-        elif decisions.get(_call_sig(tc)) == "reject":
-            decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
+        elif decisions.get(this_call) == "reject":
+            decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
+    decision = told_why(decision, decisions, this_call)
 
     tool_schema = next(
         (
@@ -4641,12 +4805,19 @@ async def _dispatch_one_tool(
             elif approved_call or await _approve():
                 approved_call = True
                 decision = guardrail_runtime.approved(decision)
-            elif decisions.get(_call_sig(tc)) == "reject":
-                decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
+            elif decisions.get(this_call) == "reject":
+                decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
             else:
                 decision = Decision(Effect.REQUIRE_APPROVAL, gate_verdict.preview)
         elif gate_verdict.effect == "deny":
             decision = Decision(Effect.DENY, gate_verdict.reason)
+        if asked and not approved_call and decision.effect is Effect.ALLOW:
+            # Not held any more, but it runs as asked on that approval: claimed
+            # all the same, so that it does so once.
+            if await _approve():
+                approved_call = True
+            else:
+                decision = Decision(Effect.DENY, "its approval was used up; ask again")
     elif decision.effect is Effect.REQUIRE_APPROVAL and guardrail_runtime.rules_decided(decision):
         # Held by the agent's rules: the gate's own refusals (a procedure,
         # read-before-write) still come first -- a person must not be asked
@@ -5079,12 +5250,17 @@ async def _dispatch_one_tool(
     kept_files: list[KeptFile] = []
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
+    # Without a login nothing was judged: the call goes on to fail for want of
+    # one, never to an earlier call's answer.
+    may_answer = data_check.may_answer
     #: The claims this very call made, given back if it creates nothing.
     claimed: list[tuple[str, str]] = []
     created_nothing = False
     access_identities = record_identities(tc.name, tc.arguments, focus_spec, cfg)
     identities = (
-        changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id) if writes else ()
+        changed_records(tc.name, tc.arguments, focus_spec, cfg, run_id=run.id)
+        if writes and may_answer
+        else ()
     )
     record_label = describe_call(tc.name, tc.arguments, focus_spec, cfg) or (
         " ".join(access_identities[0]) if len(access_identities) == 1 else ""
@@ -5286,7 +5462,14 @@ async def _dispatch_one_tool(
             skip_spec=cfg.get("outward_skip_spec") if isinstance(cfg, dict) else None,
             # A person approved this very call: their decision, not a repeat
             # to refuse (E2E N1).
-            approved=approved_call,
+            approved=approved_call or not may_answer,
+            reader=(
+                reader := await stored_reader(
+                    db, data_check, run=run, agent=agent, conn=conn, tool=tc.name
+                )
+                if may_answer and (writes or tc.name in (outward_tools or ()))
+                else Reader()
+            ),
         )
     ).refusal is not None:
         # Checked before the call, not after: the point is that the recipient is
@@ -5312,7 +5495,8 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=tc,
-                    writes=writes,
+                    writes=writes and may_answer,
+                    reader=reader,
                     idempotent=idempotent,
                 )
             )
@@ -5337,6 +5521,7 @@ async def _dispatch_one_tool(
             tool=tc.name,
             arguments=tc.arguments,
             refusal=usage_hold.refusal,
+            link=run_link(run.id, run.context),
             originating_operator=ctx.get("originating_operator"),
         )
         output = usage_hold.refusal
@@ -5371,6 +5556,8 @@ async def _dispatch_one_tool(
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
             reached_tool = precomputed is not None
+            #: The login the call ran on; None for a read made ahead.
+            ran_on: uuid.UUID | None = None
             if precomputed is not None:
                 output = precomputed.text
                 tool_error = precomputed.error
@@ -5393,7 +5580,10 @@ async def _dispatch_one_tool(
                     # can fail on its own -- and that failure belongs to the model
                     # as a tool error, exactly like an unreachable bridge. A
                     # replayed write needs no bridge and now mints nothing.
-                    launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx)
+                    launch = await _mcp_env(conn, db, run, tool=tc.name, ctx=ctx, asked=asked)
+                    if not data_check.covers(launch.identity.login):
+                        raise PermissionError(no_access_text(conn, data_check.asker))
+                    ran_on = login_key(conn, launch.identity.login)
                     clock.mark("access")
                     in_pool = True
                     pool = pool_launch(conn, launch)
@@ -5474,6 +5664,7 @@ async def _dispatch_one_tool(
                     task_id=run.task_id,
                     target=outward.target,
                     output=output,
+                    account=ran_on,
                 )
                 await record_for(
                     db,
@@ -5483,6 +5674,7 @@ async def _dispatch_one_tool(
                     writes=writes,
                     output=output,
                     idempotent=idempotent,
+                    account=ran_on,
                 )
         # After the replay record (it stays raw) and before shaping (the fence
         # wraps the links too); a replay passes here as well, so a resume sees

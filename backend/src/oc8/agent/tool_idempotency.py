@@ -19,6 +19,10 @@ Two deliberate limits:
   agent report having created a second quote that does not exist, which is a
   worse failure than the duplicate it prevents.
 
+- **A result belongs to the login it was made with.** A call on another login,
+  automatic work included, is told only that it was already done
+  (`ALREADY_DONE`): what that login saw is not theirs to read.
+
 The trade-off this accepts: two *intentionally* identical writes inside one task
 collapse into one. That is rare and usually a bug, and the announcement makes it
 visible rather than silent.
@@ -38,12 +42,19 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.data_rights.decide import Reader
 
 logger = logging.getLogger(__name__)
 
 REPLAY_NOTE = (
     "[replay: an identical call was already executed for this task; "
     "the earlier result is returned and NO second action was taken]"
+)
+
+#: Instead of a result that was made with another login.
+ALREADY_DONE = (
+    "[already carried out in this task: an identical call ran before and NO second "
+    "action was taken. It ran on another login, so its result is not shown]"
 )
 
 #: Connections already complained about, so the warning below is one line per
@@ -101,9 +112,30 @@ async def replayed_result(
     task_id: uuid.UUID,
     tool: str,
     arguments: Mapping[str, Any],
+    reader: Reader,
 ) -> str | None:
-    """The earlier result for this exact call, or None if it has not run yet."""
-    row = (
+    """The earlier result for this exact call, or None if it has not run yet;
+    `ALREADY_DONE` when `reader` may not see it."""
+    row = await earlier_invocation(
+        db, tenant_id=tenant_id, task_id=task_id, tool=tool, arguments=arguments
+    )
+    if row is None:
+        return None
+    if not reader.may_read(row.account_id):
+        return ALREADY_DONE
+    return f"{row.result}\n\n{REPLAY_NOTE}"
+
+
+async def earlier_invocation(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    task_id: uuid.UUID,
+    tool: str,
+    arguments: Mapping[str, Any],
+) -> m.ToolInvocation | None:
+    """What is stored for this exact call, whoever asks."""
+    row: m.ToolInvocation | None = (
         await db.execute(
             select(m.ToolInvocation).where(
                 m.ToolInvocation.tenant_id == tenant_id,
@@ -113,9 +145,7 @@ async def replayed_result(
             )
         )
     ).scalar_one_or_none()
-    if row is None:
-        return None
-    return f"{row.result}\n\n{REPLAY_NOTE}"
+    return row
 
 
 async def record_invocation(
@@ -126,8 +156,11 @@ async def record_invocation(
     tool: str,
     arguments: Mapping[str, Any],
     result: str,
+    account: uuid.UUID | None = None,
 ) -> None:
     """Remember that this call ran, so a repeat can be answered from it.
+    `account`: the login it ran on (`data_rights.decide.login_key`); without
+    one, only automatic work gets the result back.
 
     A losing race is swallowed: two containers can attempt the same call after a
     restart, and the second writer must not fail the run with a unique violation.
@@ -147,6 +180,7 @@ async def record_invocation(
             tool=tool,
             args_hash=args_fingerprint(arguments),
             result=result,
+            account_id=account,
         )
         .on_conflict_do_nothing(index_elements=["tenant_id", "task_id", "tool", "args_hash"])
     )

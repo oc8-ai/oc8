@@ -14,7 +14,11 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1._always_allow import apply_always_allow, plan_always_allow
-from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
+from oc8.api.v1._serializers import (
+    approval_to_dto,
+    reader_limits,
+    resolve_approval_names,
+)
 from oc8.approvals import (
     AgentNotOffered,
     AgentNotRunnable,
@@ -74,7 +78,7 @@ async def my_direct_access_approvals(
             )
         ).scalars()
     }
-    names = await resolve_approval_names(db, rows)
+    names = await resolve_approval_names(db, rows, reader=actor)
     waiting = await awaiting_department(db, [r.id for r in rows])
     out: list[ApprovalDTO] = []
     for row in rows:
@@ -145,7 +149,7 @@ async def decide_direct_access(
             rule_pending = await apply_always_allow(db, actor, result.approval, always)
         except NotEligible as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE) from exc
-    dto = approval_to_dto(result.approval)
+    dto = approval_to_dto(result.approval, await reader_limits(db, [result.approval], reader=actor))
     dto.rule_pending = rule_pending
     dto.resumed = result.resumed_run_id is not None
     if (

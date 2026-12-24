@@ -82,7 +82,7 @@ def test_the_deadline_skill_is_tool_neutral_and_wired_into_the_assistant() -> No
     skill = skills["Track deadlines"]
     assert skill.category == "mail"
     assert skill.reference_root == "skills/track-deadlines"
-    assert 1500 <= len(skill.instruction.encode()) <= 3000
+    assert 1500 <= len(skill.instruction.encode()) <= 3600
     # Tool-neutral: no tool of any one mailbox is named.
     assert not re.search(r"\b(?:mail|gmail)_[a-z_]+\(", skill.instruction)
     for word in (
@@ -107,6 +107,44 @@ def test_the_deadline_skill_is_tool_neutral_and_wired_into_the_assistant() -> No
     assert "notify_owner" in template.mission
     events = [t for t in template.triggers if t.kind == "event"]
     assert events and all("deadline" in t.task_text for t in events)
+
+
+def test_a_single_mail_is_handled_without_what_is_closed_there() -> None:
+    """A new mail counts as its sender asking: search, folder list, calendar
+    and other systems are refused, and an agent must not get stuck on that."""
+    pack = _manifest("mail_skills").skill_pack
+    template = _manifest("personal_mail_assistant").agent_template
+    assert pack is not None and template is not None
+    skills = {skill.name: skill.instruction for skill in pack.skills}
+    refusal = "You don't have access to this."
+    for text in (template.mission, skills["Sort a mail"]):
+        assert refusal in text and "do not try again" in text.lower()
+        # A moved mail has a new id, which nothing opens.
+        assert "Move the mail last" in text
+    for name, way_out in {
+        "Answer a request": "leave the mail for the owner",
+        "Arrange a meeting": "ask the owner for times",
+        "Put a decision to the owner": "name in the question as open",
+        "File a mail": "leave the mail where it is",
+        "Spot phishing": "if not, say that you could not",
+        "Write in my style": "steps below that need no search",
+        "Track deadlines": "this mail's line alone",
+    }.items():
+        assert way_out in skills[name], name
+    # And a scheduled run is not shown what was noted of the owner's mailbox.
+    for name, way_out in {
+        "Track deadlines": "No list in a scheduled run?",
+        "Follow up": "drafts folder",
+        "Daily summary": "When your memory shows none",
+    }.items():
+        assert way_out in skills[name], name
+
+
+def test_the_assistants_summary_says_what_it_reads_when() -> None:
+    summary = _manifest("personal_mail_assistant").summary
+    assert "Each new mail" in summary and "whole mailbox" in summary
+    catalog = polib.pofile(str(CAPAS_ROOT / "personal_mail_assistant" / "i18n" / "de.po"))
+    assert any(entry.msgid == summary and entry.msgstr for entry in catalog)
 
 
 # What reaches other people, per mailbox kind: these wait for the owner.

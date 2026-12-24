@@ -1,10 +1,12 @@
 """Whose account a run acts through when a tool is "in the user's context"
 (connections design).
 
-In this order: the person a delegation or wake-up carried
-(`context["on_behalf_of"]`); the chat session's member; the manual run's
-starter (`originating_operator`); the creator of the trigger that fired it.
-Nobody found is an answer, with a reason -- never a guess.
+In this order: the person core stored on the run by id, a manual run's starter
+or whom a delegation or wake-up carried (`context["on_behalf_of"]`); the chat
+session's member; the creator of the trigger that fired it. Nobody found is an
+answer, with a reason -- never a guess: a run that names its starter only by
+sign-in name (`originating_operator`, from before it stored the id) acts for
+nobody, as that name may be somebody else's by now.
 
 A run started from another run (a delegation, a wake-up, a decision's
 follow-up) still carries that run's trigger and chat keys, for display, audit
@@ -20,20 +22,22 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.runtime.person import SOMEONE_ELSES_WORDS as SOMEONE_ELSES_WORDS
+from oc8.runtime.person import person_context, wrote_the_turn
 
 NO_ACTING_PERSON: Final = "no_acting_person"
 SCHEDULE_WITHOUT_OWNER: Final = "schedule_without_owner"
 TRIGGER_WITHOUT_PERSON: Final = "trigger_without_person"
 _REASONS: Final = frozenset({NO_ACTING_PERSON, SCHEDULE_WITHOUT_OWNER, TRIGGER_WITHOUT_PERSON})
 
+#: Its value is the reason. `SOMEONE_ELSES_WORDS`: a chat turn someone other
+#: than the session's member wrote (an oversight reply). Resolves like
+#: `no_acting_person`, as does a person's run somebody else wrote their own
+#: words into since (`data_rights.asker.end_persons_part`).
 ACTING_PERSON_WITHHELD: Final = "acting_person_withheld"
-#: The marker's value on a chat turn someone other than the session's member
-#: wrote (an oversight reply). Resolves like `no_acting_person`.
-SOMEONE_ELSES_WORDS: Final = "someone_elses_words"
 
 
 @dataclass(frozen=True)
@@ -86,7 +90,7 @@ def needs_say_so(trigger: m.Trigger) -> bool:
 
 
 async def resolve_acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPerson:
-    ctx = run.context or {}
+    ctx = person_context(run)
     tenant_id = run.tenant_id
     withheld = ctx.get(ACTING_PERSON_WITHHELD)
     if withheld:
@@ -99,25 +103,14 @@ async def resolve_acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPers
         session = await db.get(m.ChatSession, session_id)
         if session is not None and session.tenant_id == tenant_id:
             member_id = await _active(db, tenant_id, session.member_id)
-            operator = ctx.get("originating_operator")
-            if isinstance(operator, str) and operator and member_id is not None:
-                # Someone else posted into this member's session (an oversight
-                # reply): the run is theirs, not the session owner's. Same rule
-                # as control_tools._resolve_agent_actor.
-                owner = await db.get(m.OrgMember, member_id)
-                if owner is None or owner.subject != operator:
-                    return ActingPerson(None, NO_ACTING_PERSON)
+            if member_id is None or not wrote_the_turn(ctx, member_id):
+                # Someone else wrote into this member's session (an oversight
+                # reply), told by id: the run is not the session owner's.
+                return ActingPerson(None, NO_ACTING_PERSON)
             return _person(member_id)
     operator = ctx.get("originating_operator")
     if isinstance(operator, str) and operator:
-        member_id = await db.scalar(
-            select(m.OrgMember.id).where(
-                m.OrgMember.tenant_id == tenant_id,
-                m.OrgMember.subject == operator,
-                m.OrgMember.deleted_at.is_(None),
-            )
-        )
-        return _person(member_id)
+        return ActingPerson(None, NO_ACTING_PERSON)
     trigger_id = _uuid(ctx.get("trigger_id"))
     if trigger_id is not None:
         trigger = await db.get(m.Trigger, trigger_id)

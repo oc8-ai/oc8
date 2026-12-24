@@ -1263,6 +1263,49 @@ def test_move_to_an_unknown_folder_is_the_imap_error(
     assert "Email/set" not in wfake.methods()
 
 
+TRASH_ERROR = (
+    r"^The mail was not moved: moving it to the trash is deleting it, "
+    r"which is done with mail_delete\.$"
+)
+
+
+@pytest.mark.parametrize("folder", ["Wastepaper", "Wastepaper/2026", "Wastepaper/2026/May"])
+def test_moving_to_the_marked_trash_is_refused(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap, folder: str
+) -> None:
+    """By its role, whatever it is called, with the folders inside it."""
+    wfake.mailboxes[4]["name"] = "Wastepaper"
+    wfake.mailboxes += [
+        {"id": "M8", "name": "2026", "parentId": "M5", "role": None},
+        {"id": "M9", "name": "May", "parentId": "M8", "role": None},
+    ]
+    wfake.add("E1")
+    with pytest.raises(mailbox.MailError, match=TRASH_ERROR):
+        jmap_mail.move(acct, "E1", folder, guard=g)
+    assert "Email/set" not in wfake.methods()
+
+
+@pytest.mark.parametrize("folder", ["Trash", "Trash/2026", "Projects/PAPIERKORB"])
+def test_moving_to_a_trash_nothing_marks_is_refused_by_its_name(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap, folder: str
+) -> None:
+    wfake.mailboxes[4]["role"] = None
+    wfake.mailboxes += [
+        {"id": "M8", "name": "2026", "parentId": "M5", "role": None},
+        {"id": "M9", "name": "PAPIERKORB", "parentId": "M3", "role": None},
+    ]
+    wfake.add("E1")
+    with pytest.raises(mailbox.MailError, match=TRASH_ERROR):
+        jmap_mail.move(acct, "E1", folder, guard=g)
+    assert "Email/set" not in wfake.methods()
+
+
+def test_a_mail_may_go_to_spam(jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap) -> None:
+    wfake.mailboxes.append({"id": "M8", "name": "Junk", "parentId": None, "role": "junk"})
+    wfake.add("E1")
+    assert jmap_mail.move(acct, "E1", "Junk", guard=g)["status"] == "moved"
+
+
 def test_moving_a_missing_mail_is_the_imap_error(
     jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
 ) -> None:

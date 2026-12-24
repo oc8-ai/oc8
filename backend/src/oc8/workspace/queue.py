@@ -24,22 +24,27 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Text, cast, func, not_, select
 
+from oc8.copilot.privacy import is_others_oscar_run, others_oscar_run
+from oc8.data_rights.asker import words_end_account
+from oc8.data_rights.results import hidden_among
 from oc8.departments.repo import personal_content_hidden, private_department_ids
-from oc8.models.core import Agent, Department
+from oc8.models.chat import ChatSession
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Agent, Department
 from oc8.models.run import AgentRun, Clarification
 from oc8.runtime.clarification import resolve_clarification
+from oc8.runtime.person import may_answer_its_question
 from oc8.runtime.states import RunState
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from oc8.authz.scope import DecisionActor, DepartmentScope
+    from oc8.authz.scope import DecisionActor, DepartmentScope, HumanActor
 
 #: Same ceiling as `approvals.repo`, and for the same reason: a list endpoint
 #: with no ceiling is a denial of service with a friendly name.
@@ -149,6 +154,8 @@ async def open_clarifications(
     # branch above admitted: no unrestricted caller sees it. `Agent.department_id`
     # is NOT NULL, so `NOT IN` never meets a NULL here.
     stmt = stmt.where(Agent.department_id.not_in(private_department_ids(scope)))
+    # What Oscar asks in a chat, he asks its member.
+    stmt = stmt.where(not_(others_oscar_run(scope.member_id, agent_id=Clarification.agent_id)))
 
     # `id` breaks the tie, and it is not decoration: `created_at` defaults to
     # `now()`, which in Postgres is TRANSACTION start time -- two questions asked
@@ -174,6 +181,46 @@ async def open_clarifications(
         )
         for row in (await db.execute(stmt)).all()
     ]
+
+
+async def withheld_questions(
+    db: AsyncSession, rows: Collection[ClarificationRow], *, actor: HumanActor
+) -> frozenset[uuid.UUID]:
+    """The runs among `rows` whose question the actor is not shown (R94): they
+    may not see what the run read (`data_rights.results`), nor answer it here or
+    in their own chat. Who may answer is shown it, or they could not."""
+    watched = {row.run_id for row in rows if not actor.scope.may_decide(row.department_id)}
+    hidden = await hidden_among(db, watched, member_id=actor.member.id)
+    if not hidden:
+        return hidden
+    in_own_chat = await db.scalars(
+        select(AgentRun)
+        .join(ChatSession, cast(ChatSession.id, Text) == AgentRun.context["chat_session_id"].astext)
+        .where(
+            AgentRun.id.in_(hidden),
+            AgentRun.source == "chat",
+            ChatSession.member_id == actor.member.id,
+        )
+    )
+    return hidden - {
+        run.id for run in in_own_chat if may_answer_its_question(run.context, actor.member)
+    }
+
+
+async def asked_of_the_department(db: AsyncSession, agent_id: uuid.UUID) -> bool:
+    """Whether what the agent asks stands in the queue of whoever answers for its
+    department: not what Oscar or a personal agent asks, which is its own
+    member's alone."""
+    stmt = (
+        select(Agent.id)
+        .join(Department, Department.id == Agent.department_id)
+        .where(
+            Agent.id == agent_id,
+            Agent.is_tenant_assistant.is_(False),
+            Department.kind != DEPARTMENT_KIND_PERSONAL,
+        )
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
 
 
 async def answerable_department(
@@ -216,6 +263,17 @@ async def may_answer_clarification(
     db: AsyncSession, *, agent_id: uuid.UUID, scope: DepartmentScope
 ) -> bool:
     return await answerable_department(db, agent_id=agent_id, scope=scope) is not None
+
+
+async def runs_whose_account_ends(
+    db: AsyncSession, run_ids: Collection[uuid.UUID], *, member_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """The runs that would lose their person's account if `member_id` answered
+    in their own words (`data_rights.asker.words_end_account`, R61)."""
+    if not run_ids:
+        return set()
+    runs = (await db.scalars(select(AgentRun).where(AgentRun.id.in_(run_ids)))).all()
+    return {run.id for run in runs if await words_end_account(db, run, member_id)}
 
 
 async def answer_clarification(
@@ -267,13 +325,6 @@ async def answer_clarification(
     if department_id is None:
         return None
 
-    if row.status != "open":
-        # Not merely redundant with the run-state check below. `resolve_clarification`
-        # answers every OPEN clarification on the run, so re-answering a question
-        # that is already closed would, on a run that has since parked on a
-        # SECOND question, silently answer that newer one with this older answer.
-        raise NotAnswerable("this question has already been answered")
-
     run = (
         await db.execute(
             select(AgentRun)
@@ -283,6 +334,15 @@ async def answer_clarification(
     ).scalar_one_or_none()
     if run is None:  # pragma: no cover - clarification.run_id is NOT NULL
         return None
+    if await is_others_oscar_run(db, run, actor.scope.member_id):
+        return None
+    if row.status != "open":
+        # Not merely redundant with the run-state check below. `resolve_clarification`
+        # answers every OPEN clarification on the run, so re-answering a question
+        # that is already closed would, on a run that has since parked on a
+        # SECOND question, silently answer that newer one with this older answer.
+        raise NotAnswerable("this question has already been answered")
+
     if run.state != RunState.WAITING_FOR_INPUT.value:
         # Same 409 the admin door gives (`api/v1/run.py:112`). A run that has
         # been cancelled or has failed since the question was asked cannot be
@@ -312,7 +372,9 @@ async def answer_clarification(
             # empty answer, the same question again. Refused before anything
             # changes, so the question stays open (422 at the door).
             raise QuestionError(f"this question is answered with text in '{PLAIN_ID}'")
-    structured = await resolve_clarification(db, run=run, answer=answer, answers=answers)
+    structured = await resolve_clarification(
+        db, run=run, answer=answer, answers=answers, answered_by=actor.member.id
+    )
     if not answer.strip() and structured is not None:
         # An `answers`-only request: what the person actually chose, one readable
         # line per question, is the text every door writes into the chat.
@@ -331,7 +393,7 @@ async def answer_clarification(
         structured=structured,
         text=answer,
         author_member_id=actor.member.id,
-        acting_subject=principal.subject if principal is not None else None,
+        acting_member_id=actor.member.id,
         acting_role=principal.role if principal is not None else None,
     )
 

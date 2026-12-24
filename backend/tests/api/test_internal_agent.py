@@ -19,6 +19,7 @@ import pytest
 from oc8.api.v1.internal_agent import RUN_SCOPE, _from_message, _to_messages
 from oc8.modelrouter import NeutralMessage, ToolCall, chunk_from_result
 from oc8.modelrouter.types import ImagePart, TextPart
+from tests.data_rights.rights import NOBODY_ASKED
 
 
 def _as_stream(fake_complete: Any) -> Any:
@@ -700,7 +701,7 @@ async def _plain_agent_run(db: Any, tenant: uuid.UUID, **run_ctx: Any) -> tuple[
         agent_id=agent.id,
         task_id=task.id,
         state=RunState.RUNNING.value,
-        context={"task": "Erstelle ein Angebot", **run_ctx},
+        context={**NOBODY_ASKED, "task": "Erstelle ein Angebot", **run_ctx},
     )
     db.add(run)
     await db.flush()
@@ -1082,7 +1083,7 @@ async def test_a_repeated_write_does_not_reach_the_tool_server_twice(
             agent_id=agent.id,
             task_id=task.id,
             state="running",
-            context={"task": "x", "mcp_connection_id": str(conn.id)},
+            context={**NOBODY_ASKED, "task": "x", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
         await db.flush()
@@ -1186,7 +1187,7 @@ async def test_blast_radius_refuses_a_second_distinct_write(
             agent_id=agent.id,
             task_id=task.id,
             state="running",
-            context={"task": "x", "mcp_connection_id": str(conn.id)},
+            context={**NOBODY_ASKED, "task": "x", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
         await db.flush()
@@ -1305,6 +1306,7 @@ async def _mcp_backed_run(
         state="running",
         # Listed, as a run is before it calls a tool: where its tools take a file is known.
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_id": str(conn.id),
             "tool_file_arguments": {},
@@ -1823,7 +1825,7 @@ async def test_step_and_tool_reach_a_real_remote_mcp_server_over_http(
             tenant_id=tenant,
             agent_id=agent.id,
             state="running",
-            context={"task": "say hi", "mcp_connection_id": str(conn.id)},
+            context={**NOBODY_ASKED, "task": "say hi", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
         await db.flush()
@@ -3377,7 +3379,7 @@ async def test_step_result_never_marks_control_tools_read_tier(
             tenant_id=tenant,
             agent_id=agent.id,
             state="running",
-            context={"task": "x", "mcp_connection_id": str(conn.id)},
+            context={**NOBODY_ASKED, "task": "x", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
         await db.flush()
@@ -3470,7 +3472,7 @@ async def test_step_result_excludes_outward_calls_from_read_tier(
             tenant_id=tenant,
             agent_id=agent.id,
             state="running",
-            context={"task": "x", "mcp_connection_id": str(conn.id)},
+            context={**NOBODY_ASKED, "task": "x", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
         await db.flush()
@@ -3522,7 +3524,11 @@ async def test_a_copilot_dot_card_reaches_the_run_s_rendered_components(
             task_id=seat.task_id,
             source="chat",
             state=RunState.RUNNING.value,
-            context={"chat_session_id": str(seat.session_id), "door": "web"},
+            context={
+                "chat_session_id": str(seat.session_id),
+                "for_member": str(seat.member_id),
+                "door": "web",
+            },
         )
         db.add(run)
         await db.flush()
@@ -3756,6 +3762,7 @@ async def test_a_routed_core_name_is_the_connections_tool(
             task_id=task.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "task": "x",
                 "mcp_connection_id": str(conn.id),
                 "tool_routes": {"odoo.ask_user": ["odoo", "ask_user"]},
@@ -3852,6 +3859,7 @@ async def test_a_routed_core_name_is_tiered_as_the_connections_write(
             task_id=task.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "task": "x",
                 "mcp_connection_id": str(conn.id),
                 "tool_routes": {"odoo.todo_write": ["odoo", "todo_write"]},

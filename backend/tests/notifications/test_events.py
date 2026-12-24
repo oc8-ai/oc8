@@ -13,11 +13,12 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from oc8 import models as m
 from oc8.approvals import decide_approval
+from oc8.approvals.service import publish_created
 from oc8.auth.principal import Principal
 from oc8.authz.permissions import SEAT_APPROVER, SEAT_VIEWER
 from oc8.authz.scope import HumanActor, scope_for_principal, subject_uuid_for
@@ -27,6 +28,7 @@ from oc8.runtime import repository as run_repository
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
+from tests.factories import with_person_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -137,7 +139,7 @@ async def _run(
         tenant_id=agent.tenant_id,
         agent_id=agent.id,
         state=state.value,
-        context=context,
+        context=await with_person_id(db, agent.tenant_id, context),
         source="manual",
         task_id=task_id,
     )
@@ -581,6 +583,62 @@ async def test_a_failing_hook_still_commits_the_decision_and_tells_nobody(
     assert delivered == []
 
 
+async def _breaks(db: Any, *_a: Any, **_kw: Any) -> None:
+    """As a check whose statement the database refuses."""
+    await db.execute(text("SELECT 1 / 0"))
+
+
+async def test_whoever_decides_is_told_without_words_when_the_check_fails(
+    app_session: AppSessionFactory,
+    delivered: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the work read is unknown then: it counts as data."""
+    monkeypatch.setattr("oc8.approvals.content._work_behind", _breaks)
+    told: list[dict[str, Any]] = []
+
+    async def _publish(_bus: Any, _tenant: Any, _kind: str, data: Any, **_kw: Any) -> None:
+        told.append(data)
+
+    monkeypatch.setattr("oc8.realtime.bus.EventBus.publish_event", _publish)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, approval, _person = await _held_call(db, tenant)
+        decider = await _member(db, tenant, seat_in=agent.department_id, seat_role=SEAT_APPROVER)
+        await events.on_approval_created(db, approval)
+        await publish_created(db, approval)
+        approval_id, decider_id = approval.id, decider.id
+    await _drain()
+    (row,) = await _rows(app_session, tenant)
+    assert (row.member_id, row.kind) == (decider_id, "approval.created")
+    (call,) = delivered
+    assert call["quiet_push"] is True
+    assert call["neutral_text"] == "Neue Freigabe angefordert"
+    [sent] = [data for data in told if "approval_id" in data]
+    assert sent["approval_id"] == str(approval_id) and "title" not in sent
+
+
+async def test_whoever_asked_is_told_without_words_when_the_check_fails(
+    app_session: AppSessionFactory,
+    delivered: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oc8.approvals.content._work_behind", _breaks)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, approval, person = await _held_call(db, tenant)
+        decider = await _member(db, tenant, seat_in=agent.department_id, seat_role=SEAT_APPROVER)
+        approval.status, approval.decided_by = "approved", decider.id
+        await events.on_approval_decided(db, approval)
+        person_id = person.id
+    await _drain()
+    (row,) = await _rows(app_session, tenant)
+    assert (row.member_id, row.kind) == (person_id, "approval.decided")
+    assert row.title == {"en": "Approved: a request", "de": "Genehmigt: eine Anfrage"}
+    (call,) = delivered
+    assert call["quiet_push"] is True
+
+
 async def test_a_business_flush_error_is_not_swallowed_by_the_guard(
     app_session: AppSessionFactory, delivered: list[dict[str, Any]]
 ) -> None:
@@ -615,7 +673,7 @@ async def test_a_decision_on_a_chat_run_links_to_the_chat(
         run = (
             await db.execute(select(m.AgentRun).where(m.AgentRun.task_id == approval.task_id))
         ).scalar_one()
-        run.context = {"chat_session_id": str(session.id)}
+        run.context = {"chat_session_id": str(session.id), "for_member": str(person.id)}
         decider = await _member(db, tenant, seat_in=agent.department_id, seat_role=SEAT_APPROVER)
         await decide_approval(
             db, approval, decision="approve", tenant_id=tenant, actor=await _actor(db, decider)

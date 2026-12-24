@@ -16,9 +16,12 @@ from oc8.authz.scope import HumanActor
 from oc8.chat.context.base import Viewer, viewer_for_member
 from oc8.chat.projects import pinned_refs_for_viewer
 from oc8.chat.service import active_runs_for_session, get_session, parked_session_question
+from oc8.data_rights.results import may_see_content
 from oc8.modelrouter.levels import as_level
 from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
+from oc8.runtime.person import may_answer_its_question
 from oc8.schemas.dto import ActiveRunDTO, ChatSessionDTO, ContextRefViewDTO, PendingQuestionDTO
+from oc8.workspace.queue import asked_of_the_department
 
 
 def session_dto(
@@ -58,19 +61,31 @@ def session_dto(
     )
 
 
+def may_answer_in_chat(session: m.ChatSession, run: m.AgentRun, member: m.OrgMember) -> bool:
+    """Whether `member` answers what `run` asks in this chat: the answer route's
+    rule, and what the chat says before anybody tries."""
+    return session.member_id == member.id and may_answer_its_question(run.context or {}, member)
+
+
 async def pending_question(
-    db: AsyncSession, runs: Sequence[m.AgentRun]
+    db: AsyncSession, session: m.ChatSession, runs: Sequence[m.AgentRun], member: m.OrgMember
 ) -> PendingQuestionDTO | None:
-    """What the session's active run is parked on, for the question card."""
+    """What the session's active run is parked on, for the question card, and
+    whether `member` may answer it here."""
     parked = await parked_session_question(db, runs=runs)
     if parked is None:
         return None
     run, clarification = parked
+    may_answer = may_answer_in_chat(session, run, member)
+    hidden = not may_answer and not await may_see_content(db, run, member_id=member.id)
     return PendingQuestionDTO(
         clarification_id=str(clarification.id),
         run_id=str(run.id),
-        text=clarification.question,
-        questions=question_dtos((run.context or {}).get("pending_questions")),
+        text="" if hidden else clarification.question,
+        questions=[] if hidden else question_dtos((run.context or {}).get("pending_questions")),
+        content_hidden=hidden,
+        may_answer=may_answer,
+        answered_in_inbox=await asked_of_the_department(db, run.agent_id),
     )
 
 
@@ -105,7 +120,9 @@ async def session_detail(
         session,
         active_runs=runs,
         read_only=read_only,
-        pending_question=None if read_only else await pending_question(db, runs),
+        pending_question=None
+        if read_only
+        else await pending_question(db, session, runs, viewer.member),
         # A stop on its way (`Wird gestoppt …`) survives a reload.
         stops=await stop_requests(db, [r.id for r in runs]),
     )
@@ -118,10 +135,9 @@ async def session_detail(
 async def session_owned_by_caller(
     session_id: uuid.UUID, db: AsyncSession, actor: HumanActor
 ) -> m.ChatSession:
-    """Owner-only: no `copilot:manage` oversight carve-out. Acting on a turn
-    (regenerating it, rating it) or rearranging a chat (its pins, project,
-    pinned state) speaks for the member's own conversation, which an overseer
-    reading it must not be able to do."""
+    """A chat is its member's alone: reading it, writing in it, rating an
+    answer or rearranging it. No permission opens somebody else's, chats with
+    Oscar included (`copilot.privacy`); it is the same 404 as no chat at all."""
     session = await get_session(db, tenant_id=actor.principal.tenant_id, session_id=session_id)
     if session is None or session.member_id != actor.member.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "chat session not found")

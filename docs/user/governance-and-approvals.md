@@ -351,7 +351,7 @@ budgets.
   The compared value of a test is shown only to people who may edit the
   agent. Odoo amounts show as plain numbers, not as currency.
 - **Every look at a record while setting up is audited** (who, connection,
-  action, record type, field, example id; never the values) and limited to 20
+  action, record type and field; never the values) and limited to 20
   per minute per agent.
 - **Rule suggestions** are never made for actions that delete or can't be
   undone, or where a rule of yours covers a tool that both changes and

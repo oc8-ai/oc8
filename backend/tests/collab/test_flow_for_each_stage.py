@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from oc8 import models as m
+from oc8.api.v1.agent_batches import _withheld_rows
 from oc8.batches import driver
 from oc8.batches.export import ExportRow, export_rows
 from oc8.collab import flow_agent_stage
@@ -42,12 +43,14 @@ from tests.collab.test_flow_agent_stage import (
     _age_transitions,
     _agent_stage,
     _cancellations,
+    _count_starts,
     _flow_run,
     _reload,
     _set_context,
     _spec,
     _stage_run,
     _starter,
+    _starts_with_the_commit,
     _transition,
 )
 from tests.conftest import AppSessionFactory
@@ -291,6 +294,55 @@ async def test_item_retry_and_timeout(app_session: AppSessionFactory) -> None:
     assert check["result"]["rows"][0]["error"] == "Timed out after 30 minutes"
     assert run.status == "failed"
     assert len(await _runs(app_session, agent.tenant_id)) == 3
+
+
+async def test_an_item_tried_again_keeps_its_last_error_from_who_may_not_see_it(
+    app_session: AppSessionFactory,
+) -> None:
+    """The error is the first try's, whose run the row no longer names."""
+    agent, member, run = await _start(app_session, _check(retries=1), leads=["a", "b"])
+    batch = await _batch_of(app_session, run, "check")
+    (first,) = await _runs(app_session, agent.tenant_id)
+    read = {"data_areas": ["odoo_mcp/primary:accounting"], "data_areas_unasked": True}
+    await _end_and_settle(
+        app_session, first, state=RunState.FAILED, extra={"error": "owes 4711", **read}
+    )
+    async with app_session(agent.tenant_id) as db:
+        rows = await _rows(app_session, agent.tenant_id, batch.id, rehearsal=False)
+        assert (rows[0].status, rows[0].error) == ("running", "owes 4711")
+        assert rows[0].agent_run_id not in (None, first.id)
+        # The second item has no run yet: what its flow holds decides.
+        hidden = await _withheld_rows(db, batch, rows, member_id=member.id)
+        assert hidden == {rows[0].id, rows[1].id}
+
+
+async def test_a_stage_after_a_failed_one_inherits_what_the_items_earlier_tries_read(
+    app_session: AppSessionFactory,
+) -> None:
+    """It is told the table, whose error is the first try's."""
+    agent, member, run = await _start(
+        app_session,
+        _check(retries=1),
+        lambda agent_id: _agent_stage("handle", agent_id, after="check.failed"),
+        leads=["a"],
+    )
+    batch = await _batch_of(app_session, run, "check")
+    (first,) = await _runs(app_session, agent.tenant_id)
+    read = {"data_areas": ["odoo_mcp/primary:accounting"], "data_areas_unasked": True}
+    await _end_and_settle(
+        app_session, first, state=RunState.FAILED, extra={"error": "owes 4711", **read}
+    )
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get_one(m.AgentBatch, batch.id)
+        await driver.cancel(db, live, member_id=member.id, principal=None)
+    await _idle()
+    run = await _reload(app_session, run)
+    check = stage_state(run, "check")
+    assert check["status"] == "failed"
+    assert check["result"]["rows"][0]["error"] == "owes 4711"
+    handle = await _stage_run(app_session, run, "handle")
+    assert handle.context.get("data_areas") == read["data_areas"]
+    assert handle.context["data_areas_unasked"] is True
 
 
 async def test_manual_batch_rows_never_retry_by_themselves(app_session: AppSessionFactory) -> None:
@@ -740,6 +792,16 @@ async def test_the_sweep_settles_a_stage_whose_batch_end_was_lost(
     run = await _reload(app_session, run)
     assert stage_state(run, "check")["status"] == "completed"
     assert run.status == "completed"
+
+
+async def test_a_stage_starts_with_the_commit_not_with_a_savepoint(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.collab import flow_for_each_stage
+
+    agent = await _make_agent(app_session, status="idle")
+    started = _count_starts(monkeypatch, flow_for_each_stage)
+    await _starts_with_the_commit(app_session, agent, _check()(agent.id), started)
 
 
 async def test_the_sweep_restarts_a_lost_start(

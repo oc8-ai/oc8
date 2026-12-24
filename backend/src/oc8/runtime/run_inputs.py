@@ -1,8 +1,8 @@
 """Writing to a running run (spec §3.2).
 
 The input runs under the RUN's authority, so the only people who may write are
-the run's person (`originating_operator`, `for_person`, or the member whose
-personal account it acts through -- `oc8.runtime.person.whose_run`) or, for
+the run's person (its chat's member, or the member whose id core stored on it
+or whose schedule it acts for -- `oc8.runtime.person.whose_run`) or, for
 the agent's own autonomous run (schedule, webhook, delegation with nobody
 behind it and nobody's account), the agent's managers. The same "whose run"
 rule as the Live timeline and live watching. Nobody steers somebody else's
@@ -34,6 +34,7 @@ from oc8.authz.authority import Authority
 from oc8.authz.permissions import AGENT, MANAGE, RUN_CONTROL, perm
 from oc8.authz.scope import DepartmentScope
 from oc8.chat.reach import reachable_chat_agent
+from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import carries_secret_value
 from oc8.db.session import tenant_session
 from oc8.runtime.fencing import fence, one_line
@@ -82,6 +83,10 @@ class ConsumedInput:
     author_name: str
     text: str
     step: int
+    #: Who wrote it. The consumer notes them on the run
+    #: (`data_rights.asker`) in the transaction that hands the text over:
+    #: `take_run_inputs`'s own could not write the run's row.
+    author_member_id: uuid.UUID | None = None
 
 
 async def may_manage_agent(
@@ -93,6 +98,22 @@ async def may_manage_agent(
     )
 
 
+async def may_stop_run(
+    db: AsyncSession,
+    *,
+    run: m.AgentRun,
+    member: m.OrgMember,
+    authority: Authority,
+    scope: DepartmentScope,
+) -> bool:
+    """Stopping follows seeing (R63): whoever's run it is by id, whoever wrote
+    the turn and whatever was withheld from it -- a stop carries no words and
+    lends nothing. The agent's own run as `may_steer_run`."""
+    return await _may_control(
+        db, run=run, member=member, authority=authority, scope=scope, stop=True
+    )
+
+
 async def may_steer_run(
     db: AsyncSession,
     *,
@@ -101,23 +122,40 @@ async def may_steer_run(
     authority: Authority,
     scope: DepartmentScope,
 ) -> bool:
+    """Whether `member` may write to `run`, as and when they like."""
+    return await _may_control(
+        db, run=run, member=member, authority=authority, scope=scope, stop=False
+    )
+
+
+async def _may_control(
+    db: AsyncSession,
+    *,
+    run: m.AgentRun,
+    member: m.OrgMember,
+    authority: Authority,
+    scope: DepartmentScope,
+    stop: bool,
+) -> bool:
     if member.deleted_at is not None or member.tenant_id != run.tenant_id:
         return False
     # Same predicate as every other chat door: a member who lost the agent
     # cannot steer it, even a run he started himself.
     agent = await reachable_chat_agent(db, authority=authority, scope=scope, agent_id=run.agent_id)
-    if agent is None:
+    if agent is None or await is_others_oscar_run(db, run, member.id):
         return False
     # One rule with Live and watch (Ruling 54): somebody's run is steered by
     # that person alone; only the agent's own autonomous run by its managers.
-    # A messenger chat turn names its chat owner as `for_person` (Ruling
-    # 58), so it is hers like any other. A run that acts through a member's
-    # personal account (her schedule's chain, a follow-up carrying
-    # `on_behalf_of`) is hers too: a manager's words would run with her
-    # token. A run that is somebody's without naming anyone (a messenger
-    # turn from before that) is steered by nobody.
+    # A chat's turn is steered by its member only when they wrote it themselves
+    # (`Whose.steered_by`): a colleague's words in her chat are not hers to go on
+    # with. Her messenger turn is hers (Ruling 58), like any other. A
+    # run that acts through a member's personal account (her schedule's chain,
+    # a follow-up carrying `on_behalf_of`) is hers too: a manager's words would
+    # run with her token. A run that is somebody's without saying whose by an
+    # id (Ruling 54 of the rights work: an old one with a name only, or one of
+    # a deleted chat) is steered by nobody.
     whose = await whose_run(db, run)
-    if whose.is_own(member.subject):
+    if whose.is_steered_by(member.id) or (stop and whose.is_own(member.id)):
         return True
     if whose.autonomous:
         # Steering, stopping or continuing the agent's own run controls a run
@@ -133,15 +171,15 @@ async def may_steer_run(
     return False
 
 
-def may_still_take(whose: Whose, author_subject: str | None) -> bool:
-    """`may_steer_run`'s "whose run" half, asked again when an input is
+def may_still_take(whose: Whose, author_id: uuid.UUID | None) -> bool:
+    """`may_steer_run`'s "who steers it" half, asked again when an input is
     consumed or carried over: the run may have become somebody's since the
     input was accepted (a schedule re-saved by its creator, a follow-up that
     now acts through a member's account). A manager's input to what WAS the
     agent's own run is then not delivered -- never run under her account."""
     if whose.autonomous:
         return True
-    return author_subject is not None and whose.is_own(author_subject)
+    return whose.is_steered_by(author_id)
 
 
 async def _checked_text(db: AsyncSession, *, run: m.AgentRun, text: str) -> str:
@@ -349,13 +387,7 @@ async def steering_went_stale(db: AsyncSession, run: Any) -> bool:
     whose = await whose_run(db, run)
     if whose.autonomous:
         return False
-    # The author's subject even after she left: whose words they were does
-    # not change with her membership.
-    rows = await db.execute(
-        select(m.OrgMember.id, m.OrgMember.subject).where(m.OrgMember.id.in_(authors))
-    )
-    subjects = {member_id: subject for member_id, subject in rows}
-    return any(not may_still_take(whose, subjects.get(author)) for author in authors)
+    return any(not may_still_take(whose, author) for author in authors)
 
 
 async def lock_run_inputs(db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
@@ -443,16 +475,16 @@ async def consume_run_inputs(
     whose = await whose_run(db, run) if run is not None else None
     now = dt.datetime.now(tz=dt.UTC)
     authors: dict[uuid.UUID, str] = {}
-    subjects: dict[uuid.UUID, str | None] = {}
+    live: dict[uuid.UUID, uuid.UUID | None] = {}
     out: list[ConsumedInput] = []
     for row in rows:
         row.consumed_at = now
-        if row.author_member_id not in subjects:
+        if row.author_member_id not in live:
             author = await db.get(m.OrgMember, row.author_member_id)
-            subjects[row.author_member_id] = (
-                author.subject if author is not None and author.deleted_at is None else None
+            live[row.author_member_id] = (
+                author.id if author is not None and author.deleted_at is None else None
             )
-        if whose is None or not may_still_take(whose, subjects[row.author_member_id]):
+        if whose is None or not may_still_take(whose, live[row.author_member_id]):
             row.consumed_step = REFUSED_STEP
             logger.info("run %s: input %s not delivered: no longer the author's", run_id, row.id)
             continue
@@ -461,7 +493,11 @@ async def consume_run_inputs(
             authors[row.author_member_id] = await _author_name(db, row.author_member_id)
         out.append(
             ConsumedInput(
-                id=row.id, author_name=authors[row.author_member_id], text=row.text, step=step
+                id=row.id,
+                author_name=authors[row.author_member_id],
+                text=row.text,
+                step=step,
+                author_member_id=row.author_member_id,
             )
         )
     await db.flush()
@@ -555,6 +591,7 @@ async def delivered_run_inputs(db: AsyncSession, *, run_id: uuid.UUID) -> list[C
                 author_name=authors[row.author_member_id],
                 text=row.text,
                 step=row.consumed_step or 0,
+                author_member_id=row.author_member_id,
             )
         )
     return out
@@ -688,7 +725,7 @@ async def request_stop(
     """The composer's Stop: the same run_cancellation row the admin cancel
     writes, so the executor stops the run at its next step boundary -- or,
     with `force`, aborts the call in flight (`record_operator_cancel`). The
-    caller has checked `may_steer_run` (or, on a messenger, that the run is
+    caller has checked `may_stop_run` (or, on a messenger, that the run is
     the sender's own) and refused a terminal run. `principal` is None on a
     messenger, which carries no token; `door` names where the stop came from."""
     from oc8.runtime.cancellation import record_operator_cancel

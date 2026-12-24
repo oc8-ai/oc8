@@ -290,7 +290,7 @@ async def test_an_isolated_resume_leg_is_told_the_transcript_once(
         parked = await db.get(m.AgentRun, run.id)
         assert parked is not None and parked.state == RunState.WAITING_FOR_INPUT.value
         if woken_by == "clarification":
-            await resolve_clarification(db, run=parked, answer="the third")
+            await resolve_clarification(db, run=parked, answer="the third", answered_by=None)
             # The answer is fenced with a fresh nonce on every leg: compare
             # what comes before it.
             expected = f"{old}\n\nClarifications:\n"

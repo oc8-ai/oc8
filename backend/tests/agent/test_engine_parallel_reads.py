@@ -13,10 +13,11 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from tests.automatic_run import run_agent
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
-from oc8.agent.engine import run_agent
 from oc8.agent.harness.calls import call_sig
 from oc8.modelrouter import (
     CompletionResult,
@@ -215,6 +216,7 @@ async def test_destructive_gate_parks_with_preview_and_stripped_justification(
                 select(m.ApprovalRequest).where(m.ApprovalRequest.task_id == result.task_id)
             )
         ).scalar_one()
+        run_id = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.agent_id == agent.id))
 
     assert result.status == "waiting_for_approval"
     assert recorder.windows == []
@@ -229,6 +231,7 @@ async def test_destructive_gate_parks_with_preview_and_stripped_justification(
         # An always-allow rule is keyed on these and refuses a destructive tier.
         "risk_tier": "destructive",
         "connection_id": str(conn.id),
+        "run_id": str(run_id),
         # Why it is held (`guardrails.card_rule`): the basic setting's plain
         # hold -- which still offers no always-allow on a destructive tier.
         "guardrail": {
@@ -429,9 +432,10 @@ async def test_an_approved_call_refused_before_dispatch_keeps_its_approval(
             agent_id=agent.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "resolved_tool_approvals": [
                     {"sig": sig, "decision": "approve", "approval_id": "a1"}
-                ]
+                ],
             },
         )
         db.add(run)
@@ -497,9 +501,10 @@ async def test_a_call_refused_before_dispatch_frees_its_approval_for_the_next(
             agent_id=agent.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "resolved_tool_approvals": [
                     {"sig": sig, "decision": "approve", "approval_id": "a1"}
-                ]
+                ],
             },
         )
         db.add(run)
@@ -553,6 +558,7 @@ async def test_a_call_id_an_earlier_leg_used_is_renamed(
             agent_id=agent.id,
             state="running",
             context={
+                **NOBODY_ASKED,
                 "toolCalls": [
                     {
                         "id": "c2",
@@ -646,7 +652,10 @@ async def test_ask_prefetches_nothing_from_the_tool_server(
             tool_scopes={"read": ["read_a", "read_b", "read_c"], "modify": []},
         )
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, state="running", context={"chat_mode": "ask"}
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
+            context={**NOBODY_ASKED, "chat_mode": "ask"},
         )
         db.add(run)
         await db.flush()
@@ -936,7 +945,9 @@ async def test_a_file_named_by_its_name_is_held_with_its_id(
             destructive_tools=["replace_file"],
             approval_templates={"replace_file": "Replace the file?"},
         )
-        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        run = m.AgentRun(
+            tenant_id=tenant, agent_id=agent.id, state="running", context=dict(NOBODY_ASKED)
+        )
         db.add(run)
         await db.flush()
         kept = await store_attachment_bytes(

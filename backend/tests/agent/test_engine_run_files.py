@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import released_chat, turn_in
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
@@ -48,11 +49,12 @@ async def test_a_tool_call_of_a_run_is_bound_to_that_run(
     )
     async with app_session(tenant) as db:
         agent, conn = await _fixture(db, tenant, tool_scopes={"read": ["get_a"], "modify": []})
+        session = await released_chat(db, agent, "things")
         run = m.AgentRun(
             tenant_id=tenant,
             agent_id=agent.id,
             state="running",
-            context={"chat_session_id": str(uuid.uuid4())},
+            context={**turn_in(session), "originating_operator": "op"},
         )
         db.add(run)
         await db.flush()

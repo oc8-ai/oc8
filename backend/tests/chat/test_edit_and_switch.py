@@ -244,8 +244,9 @@ async def test_edit_door_refuses_a_follow_up(
 
 
 async def test_only_the_author_may_edit(app_session: AppSessionFactory, redis_url: str) -> None:
-    """An overseer reaches a colleague's Copilot chat (`copilot:manage`), but
-    may not put other words in the colleague's mouth."""
+    """An admin does not reach a colleague's chat with Oscar at all; and what a
+    colleague wrote into one, before chats were private, is not its member's to
+    rewrite."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         assistant = await get_or_create_assistant(db, tenant_id=tenant)
@@ -257,6 +258,17 @@ async def test_only_the_author_may_edit(app_session: AppSessionFactory, redis_ur
             f"/api/v1/chat/sessions/{sid}/messages/{u1['id']}/edit",
             json={"content": "something else"},
             headers=_token(tenant, subject="overseer"),
+        )
+        assert r.status_code == 404, r.text
+
+        async with app_session(tenant) as db:
+            turn = await db.get(m.ChatMessage, uuid.UUID(u1["id"]))
+            assert turn is not None
+            turn.author_member_id = uuid.uuid4()
+        r = await c.post(
+            f"/api/v1/chat/sessions/{sid}/messages/{u1['id']}/edit",
+            json={"content": "something else"},
+            headers=_token(tenant),
         )
         assert r.status_code == 403, r.text
 

@@ -482,6 +482,7 @@ async def read_run_images(
     -- or why the whole call is refused. A file that is too large is never
     loaded; `check_local_result` checks every image again all the same."""
     from oc8.agent.run_files import FileReferenceError, unresolved_file_message
+    from oc8.data_rights.touched import inherit_from_files
     from oc8.storage import s3
 
     paths = requested_paths(arguments)
@@ -503,6 +504,7 @@ async def read_run_images(
                 {"path": ref, "reason": f"larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB"}
             )
             continue
+        await inherit_from_files(db, await db.get_one(m.AgentRun, files.run_id), [row.id])
         data = await s3.get_object(row.bucket_key)
         content_type = sniff_image(data[:16])
         if content_type is None:

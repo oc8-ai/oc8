@@ -25,6 +25,7 @@ from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
 from oc8.connections.usable import direct_connection, member_departments_for, tool_key_connected
 from oc8.copilot.tools import uuid_or_none
+from oc8.runtime.person import person_context
 
 #: Successful direct actions after which the Copilot suggests an agent (§11).
 SUGGEST_AGENT_AFTER: Final = 2
@@ -52,7 +53,7 @@ def direct_access_run(run: m.AgentRun | None, agent: m.Agent) -> DirectAccessRun
     (§2: only a live conversation with a present member holds a grant)."""
     if run is None or not agent.is_tenant_assistant or run.source != "chat":
         return None
-    ctx = run.context if isinstance(run.context, dict) else {}
+    ctx = person_context(run)
     if ctx.get(ACTING_PERSON_WITHHELD) or ctx.get("followup") or ctx.get("trigger_id"):
         return None
     if ctx.get("parent_task_id") or ctx.get("door") != "web":
@@ -70,11 +71,11 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
 
     The turn must be the member's own words at the composer
     (`runtime.person.written_by_its_member`), in a conversation of theirs:
-    the sender (`originating_operator`) is the session's live member. Never a
+    the writer, told by id, is the session's live member. Never a
     scheduled, triggered or delegated run, nor a follow-up or a messenger
     turn. A card such a turn raises for a decision only that person can make
     (a web host they reach, `web_hold`) is theirs alone."""
-    from oc8.runtime.person import written_by_its_member
+    from oc8.runtime.person import written_by_its_member, wrote_the_turn
 
     if run is None or run.source != "chat":
         return None
@@ -92,7 +93,7 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
         member is None
         or member.deleted_at is not None
         or member.tenant_id != run.tenant_id
-        or member.subject != ctx.get("originating_operator")
+        or not wrote_the_turn(ctx, member.id)
     ):
         return None
     return DirectAccessRun(member_id=member.id, session_id=session.id)

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from oc8.modelrouter.types import NeutralTool
+from tests.data_rights.rights import NOBODY_ASKED
 
 
 def _agent_token(tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID) -> str:
@@ -79,6 +80,7 @@ async def _seed_mcp_run(
         state="running",
         # Listed, as a run is before it calls a tool: where its tools take a file is known.
         context={
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_id": str(conn.id),
             "tool_file_arguments": {},
@@ -599,7 +601,11 @@ async def _run(
     if acting is not None:
         context["on_behalf_of"] = str(acting)
     run = m.AgentRun(
-        tenant_id=tenant, agent_id=agent.id, task_id=task.id, state="running", context=context
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=task.id,
+        state="running",
+        context={**NOBODY_ASKED, **context},
     )
     db.add(run)
     await db.flush()

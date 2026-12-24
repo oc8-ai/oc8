@@ -12,12 +12,15 @@ import hashlib
 import hmac
 import json
 import sys
+import tomllib
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 
 from oc8.conversations.log import ConversationRef
+from oc8.data_rights.conversation import message_values
 
 from .conftest import CUSTOMER, PHONE_NUMBER_ID, WABA_ID
 
@@ -64,6 +67,15 @@ def delivery(
         "object": "whatsapp_business_account",
         "entry": [{"id": WABA_ID, "changes": [{"field": "messages", "value": value}]}],
     }
+
+
+def without_a_value(payload: dict[str, Any]) -> set[str]:
+    """The fields a call of the run is compared with (`plugin.toml`,
+    `[plugin.triggers.conversation]`) that this event says nothing in."""
+    manifest = tomllib.loads((Path(__file__).parents[1] / "plugin.toml").read_text())
+    [trigger] = manifest["plugin"]["triggers"]
+    fields = trigger["conversation"]["fields"]
+    return {name for name in fields if not message_values(payload, name)}
 
 
 def raw(payload: dict[str, Any]) -> bytes:
@@ -170,6 +182,7 @@ def test_parse_one_event_per_message_and_skips_statuses(wa_source: ModuleType) -
     assert second.payload["caption"] == "the box"
     assert second.payload["media_id"] == "1479537139650973"
     assert second.payload["mime_type"] == "image/jpeg"
+    assert without_a_value(second.payload) == set()
     assert "1479537139650973" in second.summary and "image/jpeg" in second.summary
     assert "the box" in second.summary
 

@@ -26,6 +26,7 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.data_rights.areas import CUSTOM_CAPA_KEY
 
 #: Config key of a row consolidation took out of use while a run still named
 #: it: the id of the tool row that replaced it. Such a row is never a tool
@@ -175,10 +176,11 @@ async def unconsolidated_connection(
 
 
 def without_reserved(config: dict[str, Any]) -> dict[str, Any]:
-    """`config` without the keys only consolidation writes (`RETIRED_KEY`,
-    `FOLDED_KEY`): a manifest, a setup or a copy of another row never
-    carries them onto a row."""
-    return {k: v for k, v in config.items() if k not in (RETIRED_KEY, FOLDED_KEY)}
+    """`config` without the keys only the server writes (`RETIRED_KEY`,
+    `FOLDED_KEY`, `CUSTOM_CAPA_KEY`): a manifest, a setup or a copy of another
+    row never carries them onto a row."""
+    reserved = (RETIRED_KEY, FOLDED_KEY, CUSTOM_CAPA_KEY)
+    return {k: v for k, v in config.items() if k not in reserved}
 
 
 def _is_tool_row(row: m.McpConnection, *, tenant_id: uuid.UUID, name: str | None) -> bool:

@@ -33,7 +33,7 @@
 name = "slack"
 category = "communication"
 label = "Slack"
-version = "1.0.2"
+version = "1.0.3"
 type = "tool_pack"
 trust = "first_party"
 summary = "Run an agent as a Slack bot: read channels, answer messages in their thread, share files and react to new messages"
@@ -52,6 +52,7 @@ type = "slack.message_received"
 label = "New message"
 description = "Starts the agent when a message arrives for its bot: in a channel it watches, or as a direct message. The message is handed to the run as data, never as instructions."
 polled = true
+person_message = true
 editor_label = "On a new message"
 task_default = "Read the new Slack message and answer it in its thread with slack_reply. If it needs no answer, do nothing."
 
@@ -91,3 +92,33 @@ label = "Ignore messages from"
 kind = "list"
 max_items = 20
 help = "Optional: user ids (like U0123ABCD) whose messages never start the agent. Other bots and the bot itself are always ignored."
+
+# What an agent may do in the conversation of the message that started it while
+# nobody released the bot to people from outside: answer that message and read
+# it. Compared with the event letter for letter; an argument listed nowhere
+# makes the call an ordinary one (docs/developer/manifest-reference.md).
+[plugin.triggers.conversation]
+fields = ["message_id", "attachments.id"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "slack_reply"
+does = "reply"
+match = { message_id = "message_id" }
+free = ["text"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "slack_add_reaction"
+does = "reply"
+match = { message_id = "message_id" }
+free = ["emoji"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "slack_get_message"
+does = "read"
+match = { message_id = "message_id" }
+
+# Slack finds a file by its id alone, so it must be one of the message's.
+[[plugin.triggers.conversation.calls]]
+tool = "slack_get_attachment"
+does = "read"
+match = { file_id = "attachments.id" }

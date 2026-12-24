@@ -98,6 +98,8 @@ export interface AgentBatchRow {
   input: Record<string, string>;
   result: Record<string, unknown> | null;
   error: string | null;
+  /** The reader may not see what the row's run read: its content is left out. */
+  contentHidden?: boolean;
   runId: string | null;
   waitingFor: "approval" | "input" | null;
   /** The approval or question a waiting row's run waits on: "Answer" opens it. */

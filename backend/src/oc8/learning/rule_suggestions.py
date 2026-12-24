@@ -80,14 +80,18 @@ agent's editors (`notify.announce_rule_suggestion`, once per window) and
 announced live after commit (`EVENT`, ids only). A superseded one is audited
 (`AUDIT_SUPERSEDED`, `reason` "evidence" or "rules_changed").
 
-What travels: the row's evidence holds counts, member ids and the highest
+Who is told: a person who may not see every run behind an "up to" or
+"domains" suggestion gets none of it, on any way out (`visible_to`), and
+decides it like one that does not exist (`learned_rule._decidable`).
+
+What travels: the row's evidence holds counts, member ids, the ids of the
+decided cards behind it (never sent) and the highest
 approved / lowest rejected value -- the one compared value per signal --
 and, for "domains", the count per newly proposed domain; the proposal holds
 domains, never an address (D1).
-Audits, notifications and events carry no member names, no compared values
-and no other record data; the audit's bound is the suggested rule's own
-number. Bounds are written as plain decimals (`format(b, "f")`), never in
-exponent form.
+Audits, notifications and events carry no member names, no values, no
+suggested bound or domain and no other record data. Bounds are written as
+plain decimals (`format(b, "f")`), never in exponent form.
 """
 
 from __future__ import annotations
@@ -130,6 +134,7 @@ from oc8.guardrails.learned_rule import (
 )
 from oc8.guardrails.model import GuardrailSet, parse_guardrails, rule_hash
 from oc8.guardrails.recipients import is_recipient_name
+from oc8.ids import uuid_or_none
 from oc8.learning.rule_patterns import (
     SIGNAL_RETENTION,
     Declined,
@@ -148,6 +153,8 @@ AUDIT_CREATED: Final = "agent.guardrails.suggestion_created"
 AUDIT_SUPERSEDED: Final = "agent.guardrails.suggestion_superseded"
 #: Tenant event: {"agent_id"} -- ids only, the bus is tenant-wide.
 EVENT: Final = "agent.rule_suggestion"
+#: In a row's evidence: the ids of the decided cards behind it. Never shown.
+_APPROVALS: Final = "approvals"
 
 
 def suggestion_key(row: m.RuleSuggestion) -> ActionKey:
@@ -236,9 +243,43 @@ async def _signals(
                 rule_id=row.rule_id,
                 domains=domains,
                 unclear=unclear,
+                approval_id=row.approval_id,
             )
         )
     return out
+
+
+async def visible_to(
+    db: AsyncSession, rows: Sequence[m.RuleSuggestion], *, member_id: uuid.UUID
+) -> list[m.RuleSuggestion]:
+    """Those of `rows` the member may be told of. The bound and the domains of
+    a suggestion are what its runs read, so it is withheld whole unless they may
+    see the content of every one of them; "always" holds counts only."""
+    return [
+        row
+        for row in rows
+        if row.pattern == "always" or not await _from_hidden_runs(db, row, member_id=member_id)
+    ]
+
+
+async def _from_hidden_runs(
+    db: AsyncSession, row: m.RuleSuggestion, *, member_id: uuid.UUID
+) -> bool:
+    """Whether a decision behind the suggestion is on a run whose content the
+    member may not see, or on one nobody can tell any more. Nobody can for a row
+    written before its decisions were kept with it: the next one on the action
+    writes them (`refresh_suggestion`)."""
+    from oc8.data_rights.results import hidden_among
+    from oc8.runtime.approval_resume import runs_of_decided_approvals
+
+    stored = (row.evidence or {}).get(_APPROVALS)
+    cards = {uuid_or_none(card) for card in stored} if isinstance(stored, list) else set()
+    if not cards or None in cards:
+        return True
+    runs = await runs_of_decided_approvals(db, {card for card in cards if card is not None})
+    if cards - runs.keys():
+        return True
+    return bool(await hidden_among(db, runs.values(), member_id=member_id))
 
 
 def _recipients_of_row(stored: Any) -> tuple[tuple[str, ...] | None, bool]:
@@ -302,6 +343,7 @@ def _evidence_json(evidence: Evidence) -> dict[str, Any]:
         "highest_approved": _plain(evidence.highest_approved),
         "lowest_rejected": _plain(evidence.lowest_rejected),
         "approvers": dict(evidence.approvers),
+        _APPROVALS: [str(card) for card in evidence.approvals],
     }
     if evidence.domains:
         out["domains"] = dict(evidence.domains)
@@ -489,6 +531,8 @@ async def _proposal(
 
 
 def _resource(row: m.RuleSuggestion, **extra: Any) -> dict[str, Any]:
+    """What the audit says of it: no bound and no domain, which are what its
+    runs read and the audit's readers may not see (`visible_to`)."""
     return {
         "agent_id": str(row.agent_id),
         "suggestion_id": str(row.id),
@@ -497,7 +541,6 @@ def _resource(row: m.RuleSuggestion, **extra: Any) -> dict[str, Any]:
         "own_action": row.own_action or None,
         "tier": row.tier,
         "pattern": row.pattern,
-        "bound": _plain(row.bound),
         **extra,
     }
 
@@ -772,7 +815,8 @@ async def after_publish(db: AsyncSession, agent: m.Agent, payload: Mapping[str, 
 async def open_suggestions(db: AsyncSession, *, agent: m.Agent) -> list[m.RuleSuggestion]:
     """The agent's open suggestions, oldest first; none while learning is
     switched off for the agent or its tenant. Hidden then, not superseded:
-    switching learning back on shows them again."""
+    switching learning back on shows them again. Before a person is told of
+    one: `visible_to`."""
     from oc8.learning.calls import learning_switched_on
 
     if not await learning_switched_on(db, agent=agent, tenant_id=agent.tenant_id):
@@ -807,4 +851,5 @@ __all__ = [
     "suggestion_key",
     "suggestion_row_words",
     "supersede",
+    "visible_to",
 ]

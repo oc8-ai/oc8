@@ -590,6 +590,7 @@ async def _setup_call(db: Any, office: Any, seat: Any, *, door: str = "web", **a
             "chat_session_id": str(seat.session_id),
             "door": door,
             "originating_operator": seat.subject,
+            "for_member": str(seat.member_id),
             "operator_role": "org_admin" if seat is office.admin else "member",
             "task": "Regeln für Vera",
         },

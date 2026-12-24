@@ -46,7 +46,7 @@ ALLOWED: dict[str, str] = {
     "runtime/executor.py": "the agent runtime reading its own held call; no human here",
     "metering/budget.py": "raises the tenant-scope incident and checks it is not already open",
     # The chat answer doors read a run's OWN open question, reached through a
-    # run or session the caller already owns (`_owned_session`, the run's tenant
+    # run or session the caller already owns (`session_owned_by_caller`, the run's tenant
     # check, or the channel's own sessions) -- they lock the row to serialise two
     # tabs answering at once, which the scoped listing cannot do.
     "api/v1/chat.py": "locks the open question of the caller's own chat session to answer it",
@@ -64,6 +64,9 @@ ALLOWED: dict[str, str] = {
     # A flow's approval stage reads the cards it raised itself: to expire the
     # due ones and to record how a decided one ended on its stage. No person
     # reads anything through it -- nothing about a card is returned or shown.
+    # What a pinned card quotes from its run marks the run it is pinned to, so
+    # that fewer people see that one.
+    "data_rights/pins.py": "finds the run behind a pinned card; nothing is shown",
     "collab/flow_approval_stage.py": "expires and records the flow's own cards; nothing is shown",
 }
 

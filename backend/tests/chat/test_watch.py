@@ -72,7 +72,7 @@ async def test_operator_who_lost_agent_access_gets_no_events(
             tenant_id=tenant,
             agent_id=agent.id,
             source="chat",
-            context={"originating_operator": "alice"},
+            context={"originating_operator": "alice", "on_behalf_of": str(alice.member_id)},
         )
         db.add(run)
         await db.flush()
@@ -224,7 +224,7 @@ async def test_a_colleagues_run_is_never_watched_live_not_even_by_a_manager(
             tenant_id=tenant,
             agent_id=agent.id,
             source="manual",
-            context={"originating_operator": "owner"},
+            context={"originating_operator": "owner", "on_behalf_of": str(owner.id)},
         )
         db.add_all([chat_run, sub_run, by_hand])
         await db.flush()

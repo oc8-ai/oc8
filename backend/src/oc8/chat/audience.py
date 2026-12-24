@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.reach import member_can_reach_agent
+from oc8.copilot.privacy import oscar_session_members
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +45,12 @@ def use_extra_readers(fn: ExtraReaders | None) -> AbstractContextManager[None]:
 async def extra_readers(db: AsyncSession, *, session: m.ChatSession) -> list[uuid.UUID]:
     """The members an extension admits as readers, filtered here: same tenant,
     existing, not offboarded, not the owner. An extension's ids are never
-    trusted as given."""
+    trusted as given. Nobody for a chat with Oscar, which is its member's
+    alone (`copilot.privacy`): an extension cannot open one."""
     fn = _EXTRA.get()
     if fn is None:
+        return []
+    if await oscar_session_members(db, [session.id]):
         return []
     # A failing extension must never take chat down: it fails closed to
     # owner-only. The SAVEPOINT keeps the caller's transaction usable if the
@@ -85,7 +89,7 @@ async def session_audience(
     db: AsyncSession,
     *,
     session: m.ChatSession,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
     readers: bool = True,
 ) -> list[uuid.UUID]:
@@ -95,7 +99,7 @@ async def session_audience(
     An owner who lost the agent (seat revoked, role taken away, offboarded)
     hears nothing more about it. `acting_role` is the token role of whoever
     caused this (the run's `operator_role`); it is used for the owner only when
-    `acting_subject` IS the owner (likewise for a reader), never to lend one
+    `acting_member_id` IS the owner (likewise for a reader), never to lend one
     person's role to another. `readers=False` is the owner alone, for the
     authority-like questions a reader must not answer (run watching)."""
     audience: list[uuid.UUID] = []
@@ -105,7 +109,7 @@ async def session_audience(
             db,
             member=owner,
             agent_id=session.agent_id,
-            token_role=_role_for(owner, acting_subject, acting_role),
+            token_role=_role_for(owner, acting_member_id, acting_role),
         ):
             audience.append(owner.id)
     for reader_id in await extra_readers(db, session=session) if readers else []:
@@ -114,23 +118,23 @@ async def session_audience(
             db,
             member=reader,
             agent_id=session.agent_id,
-            token_role=_role_for(reader, acting_subject, acting_role),
+            token_role=_role_for(reader, acting_member_id, acting_role),
         ):
             audience.append(reader.id)
     return audience
 
 
 def _role_for(
-    member: m.OrgMember, acting_subject: str | None, acting_role: str | None
+    member: m.OrgMember, acting_member_id: uuid.UUID | None, acting_role: str | None
 ) -> str | None:
-    return acting_role if acting_subject is not None and acting_subject == member.subject else None
+    return acting_role if acting_member_id == member.id else None
 
 
 async def session_audience_or_nobody(
     db: AsyncSession,
     *,
     session: m.ChatSession,
-    acting_subject: str | None = None,
+    acting_member_id: uuid.UUID | None = None,
     acting_role: str | None = None,
 ) -> list[uuid.UUID]:
     """`session_audience` for an event publisher: realtime never breaks a domain
@@ -140,7 +144,7 @@ async def session_audience_or_nobody(
     try:
         async with db.begin_nested():
             return await session_audience(
-                db, session=session, acting_subject=acting_subject, acting_role=acting_role
+                db, session=session, acting_member_id=acting_member_id, acting_role=acting_role
             )
     except Exception:
         logger.warning(

@@ -6,18 +6,36 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import json
 import math
 import uuid
 from array import array
+from decimal import Decimal
 from typing import Any
 
+import pytest
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import ARRAY, Boolean, DateTime, Integer, LargeBinary, Table
+from sqlalchemy import (
+    ARRAY,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    Integer,
+    LargeBinary,
+    MetaData,
+    Numeric,
+    String,
+    Table,
+    Time,
+)
 from sqlalchemy import Uuid as SqlaUuid
 from sqlalchemy.dialects.postgresql import JSONB
 
 from oc8.backup.serialization import deserialize_row, serialize_row
 from oc8.backup.tables import exported_tables, table_by_name
+from oc8.db.base import Base
 
 _SAMPLE_VECTOR = [0.5, -1.25, 2.0]
 _SAMPLE_DATETIME = dt.datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=dt.UTC)
@@ -43,7 +61,18 @@ def _sample_value(column_type: Any, index: int) -> Any:
         return True
     if isinstance(column_type, Integer):
         return 42
-    return f"sample-text-{index}"
+    if isinstance(column_type, Float):
+        return 0.1
+    if isinstance(column_type, Numeric):
+        # More digits than a float keeps, and its last zero.
+        return Decimal("12345678901234567890.120")
+    if isinstance(column_type, Date):
+        return dt.date(2026, 12, 24)
+    if isinstance(column_type, Time):
+        return dt.time(8, 30, 0, 5)
+    if isinstance(column_type, String):
+        return f"sample-text-{index}"
+    raise AssertionError(f"no sample for {column_type!r}: does the archive keep it?")
 
 
 def _assert_round_trips(table: Table, row: dict[str, Any]) -> None:
@@ -67,6 +96,38 @@ def _assert_round_trips(table: Table, row: dict[str, Any]) -> None:
                 )
             continue
         assert got == original, f"{table.name}.{col.name}: {got!r} != {original!r}"
+
+
+def test_every_type_of_column_there_is_survives_the_archive() -> None:
+    """Of all tables, also those not exported: a type nobody handles fails here,
+    not in somebody's export. Through real JSON, as the archive is written."""
+    columns = {
+        repr(col.type): col
+        for table in Base.metadata.sorted_tables
+        for col in table.columns
+        if col.computed is None
+    }
+    assert any(isinstance(col.type, Numeric) for col in columns.values())
+    for column in columns.values():
+        table = Table("t", MetaData(), Column("c", column.type))
+        original = {"c": _sample_value(column.type, 7)}
+        decoded = deserialize_row(table, json.loads(json.dumps(serialize_row(table, original))))
+        assert decoded == original and type(decoded["c"]) is type(original["c"]), column
+
+
+@pytest.mark.parametrize("kind", [Numeric(), Date(), Time(), Float()])
+def test_a_type_of_its_own_survives_the_archive(kind: Any) -> None:
+    table = Table("t", MetaData(), Column("c", kind))
+    original = {"c": _sample_value(kind, 7)}
+    decoded = deserialize_row(table, json.loads(json.dumps(serialize_row(table, original))))
+    assert decoded == original
+    assert str(decoded["c"]) == str(original["c"])
+
+
+@pytest.mark.parametrize(("stored", "read"), [(5, "5"), (12.5, "12.5"), ("12.50", "12.50")])
+def test_an_amount_written_as_a_number_is_read_too(stored: Any, read: str) -> None:
+    table = Table("t", MetaData(), Column("c", Numeric()))
+    assert str(deserialize_row(table, {"c": stored})["c"]) == read
 
 
 def test_uuid_bytea_timestamp_round_trip() -> None:

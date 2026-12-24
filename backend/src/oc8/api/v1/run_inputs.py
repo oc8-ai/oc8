@@ -1,12 +1,12 @@
 """Writing to and stopping a running run from the chat (spec §3.2).
 
 A member-facing door beside the admin `/runs/{id}/message` and `/cancel`
-(both `run:control`, unchanged): the gate here is the run's own authority --
-its person (`originating_operator` or `for_person`), or the agent's managers
-for an autonomous run
-(`may_steer_run`). Stop uses exactly the same rule as writing, so this door
-never lets anyone stop a run they could not also steer. "Not yours" and "no
-such run" are the same 404.
+(both `run:control`): the gate here is the run's own authority -- the member
+who steers it, told by id (`person.Whose.steered_by`), or the agent's managers
+for an autonomous run (`may_steer_run`). `/message` asks whose run it is too.
+Stop asks less (`may_stop_run`): whoever's run it is may always stop it, also
+where somebody else's words went into it and it takes none of theirs. "Not
+yours" and "no such run" are the same 404.
 
 An input queued for after the run (`delivery="next_turn"`, spec §5.5) may be
 edited or withdrawn by its author while it still waits.
@@ -15,6 +15,7 @@ edited or withdrawn by its author while it still waits.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -34,6 +35,7 @@ from oc8.runtime.run_inputs import (
     cancel_queued_input,
     edit_queued_input,
     may_steer_run,
+    may_stop_run,
     publish_inputs_consumed,
     request_stop,
     run_accepts_inputs,
@@ -53,10 +55,14 @@ _INPUT_NOT_FOUND = "message not found"
 
 
 async def _steerable(
-    request: Request, run_id: uuid.UUID, db: DbSession, actor: HumanActor
+    request: Request,
+    run_id: uuid.UUID,
+    db: DbSession,
+    actor: HumanActor,
+    may: Callable[..., Awaitable[bool]] = may_steer_run,
 ) -> m.AgentRun:
-    """The run, read fresh, if this caller may steer it -- by the request's
-    own authority and seat scope, never a cached one."""
+    """The run, read fresh, if this caller may steer it (`may`) -- by the
+    request's own authority and seat scope, never a cached one."""
     run = (
         await db.execute(
             select(m.AgentRun)
@@ -67,9 +73,7 @@ async def _steerable(
     if run is None or run.tenant_id != actor.principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
     authority = await authority_for_principal(request, db, actor.principal)
-    if not await may_steer_run(
-        db, run=run, member=actor.member, authority=authority, scope=actor.scope
-    ):
+    if not await may(db, run=run, member=actor.member, authority=authority, scope=actor.scope):
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
     return run
 
@@ -107,7 +111,16 @@ def _name(member: m.OrgMember | None) -> str:
 async def get_steering(
     request: Request, run_id: uuid.UUID, db: DbSession, actor: _Actor
 ) -> RunSteeringDTO:
-    run = await _steerable(request, run_id, db, actor)
+    """For whoever may stop the run. One who may not write to it as well -- her
+    chat's run, but a colleague's words (R63) -- learns that alone: no inputs,
+    which are the colleague's."""
+    run = await _steerable(request, run_id, db, actor, may_stop_run)
+    running = not _is_terminal(run)
+    authority = await authority_for_principal(request, db, actor.principal)
+    if not await may_steer_run(
+        db, run=run, member=actor.member, authority=authority, scope=actor.scope
+    ):
+        return RunSteeringDTO(may_write=False, may_stop=running, accepts_inputs=False)
     rows = list(
         (
             await db.execute(
@@ -120,7 +133,8 @@ async def get_steering(
         if row.author_member_id not in names:
             names[row.author_member_id] = _name(await db.get(m.OrgMember, row.author_member_id))
     return RunSteeringDTO(
-        may_write=not _is_terminal(run),
+        may_write=running,
+        may_stop=running,
         accepts_inputs=await _accepts(db, run),
         inputs=[input_dto(row, names[row.author_member_id]) for row in rows],
     )
@@ -218,7 +232,7 @@ async def stop_run(
     `force` (`Stopp erzwingen`, the same permission as the stop): the call in
     flight is aborted by whichever executor owns the run; a run nothing owns
     any more ends here, at once (`stopping` false)."""
-    run = await _steerable(request, run_id, db, actor)
+    run = await _steerable(request, run_id, db, actor, may_stop_run)
     if _is_terminal(run):
         raise HTTPException(status.HTTP_409_CONFLICT, "run has already finished")
     await request_stop(

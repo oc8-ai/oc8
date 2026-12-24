@@ -20,6 +20,7 @@ from tests.agent.test_engine_parallel_reads import (
     _turn,
 )
 from tests.conftest import AppSessionFactory
+from tests.data_rights.rights import NOBODY_ASKED
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
@@ -57,7 +58,7 @@ async def test_an_in_process_held_write_carries_its_run_id(
             approval_actions=["create_record"],
         )
         run = await RunRepository(db).create(
-            tenant_id=tenant, agent_id=agent.id, context={"task": "go"}
+            tenant_id=tenant, agent_id=agent.id, context={**NOBODY_ASKED, "task": "go"}
         )
         result = await run_agent(
             db, agent=agent, task_text="go", tenant_id=tenant, run_id=run.id, mcp_conn=conn

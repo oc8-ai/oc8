@@ -46,6 +46,8 @@ import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api"
 import { alwaysAllowChoice } from "@/lib/always-allow";
 import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { haptic } from "@/lib/haptics";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
+import { useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
@@ -84,11 +86,11 @@ interface DecidedRow {
 
 const TENANT_WIDE = "__tenant_wide__";
 
-function approvalRow(a: Approval): Row {
+function approvalRow(a: Approval, withheld: string): Row {
   return {
     kind: "approval",
     id: a.id,
-    title: a.title,
+    title: a.contentHidden ? withheld : a.title,
     agentId: a.agentId,
     agentName: a.agentName || a.agentId || "",
     departmentId: a.departmentId ?? null,
@@ -98,11 +100,11 @@ function approvalRow(a: Approval): Row {
   };
 }
 
-function clarificationRow(c: Clarification): Row {
+function clarificationRow(c: Clarification, withheld: string): Row {
   return {
     kind: "clarification",
     id: c.id,
-    title: c.question,
+    title: c.contentHidden ? withheld : c.question,
     agentId: c.agentId,
     agentName: c.agentName || c.agentId,
     departmentId: c.departmentId,
@@ -197,6 +199,7 @@ export function ApprovalsWidgetBody({
 
   const approvalsQuery = useApprovals("pending");
   const clarificationsQuery = useClarifications();
+  const withheld = useWithheldText();
   const approvals = useMemo(() => approvalsQuery.data ?? [], [approvalsQuery.data]);
   const clarifications = useMemo(() => clarificationsQuery.data ?? [], [clarificationsQuery.data]);
 
@@ -221,11 +224,12 @@ export function ApprovalsWidgetBody({
   const decidedIds = useMemo(() => new Set(decided.map((d) => d.id)), [decided]);
 
   const rows = useMemo(() => {
-    const all = [...approvals.map(approvalRow), ...clarifications.map(clarificationRow)].filter(
-      (r) => !decidedIds.has(r.id),
-    );
+    const all = [
+      ...approvals.map((a) => approvalRow(a, withheld)),
+      ...clarifications.map((c) => clarificationRow(c, withheld)),
+    ].filter((r) => !decidedIds.has(r.id));
     return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-  }, [approvals, clarifications, decidedIds]);
+  }, [approvals, clarifications, decidedIds, withheld]);
 
   // The departments worth offering as a filter are the ones with work in
   // them, not every department that exists: a filter option that always
@@ -426,7 +430,9 @@ export function ApprovalsWidgetBody({
     );
   }
 
-  const pane = currentApproval ? (
+  const pane = currentApproval?.contentHidden ? (
+    <WithheldApprovalPane key={currentApproval.id} approval={currentApproval} />
+  ) : currentApproval ? (
     <ApprovalPane
       key={currentApproval.id}
       approval={currentApproval}
@@ -593,9 +599,7 @@ export function ApprovalsWidgetBody({
             the pane's body scrolls, its decision bar stays below it. */}
           <DialogContent className="flex max-h-[85dvh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
             <DialogHeader className="sr-only">
-              <DialogTitle>
-                {currentApproval?.title ?? currentClarification?.question ?? ""}
-              </DialogTitle>
+              <DialogTitle>{current?.title ?? ""}</DialogTitle>
             </DialogHeader>
             {pane}
           </DialogContent>
@@ -767,6 +771,50 @@ export function RecordLink({ href, children }: { href: string; children: ReactNo
   );
 }
 
+/** Who asks, and where. */
+function ApprovalAsker({ approval }: { approval: Approval }) {
+  const t = useT();
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      <AskerAvatar agentId={approval.agentId} size={20} />
+      <span className="font-medium text-foreground">
+        {approval.agentId ? approval.agentName || approval.agentId : t("Flow", "Flow")}
+      </span>
+      {approval.departmentName && (
+        <>
+          <ArrowRight className="h-3 w-3" />
+          <span>{approval.departmentName}</span>
+        </>
+      )}
+      {approval.taskTitle && (
+        <>
+          <ArrowRight className="h-3 w-3" />
+          <span className="truncate">{approval.taskTitle}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** An approval whose words are not for the reader, who may not decide it
+ *  either: that it waits, and for whom. */
+function WithheldApprovalPane({ approval }: { approval: Approval }) {
+  const t = useT();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-5">
+        <ApprovalAsker approval={approval} />
+        <ContentWithheld className="mt-2" />
+      </div>
+      <footer className="flex shrink-0 items-center border-t border-border bg-panel px-6 py-3">
+        <p className="text-xs text-muted-foreground">
+          {t("Waiting for an approver.", "Wartet auf eine Freigabe.")}
+        </p>
+      </footer>
+    </div>
+  );
+}
+
 export function ApprovalPane({
   approval,
   mayAct,
@@ -820,24 +868,7 @@ export function ApprovalPane({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 pb-8 pt-5">
         <section>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <AskerAvatar agentId={approval.agentId} size={20} />
-            <span className="font-medium text-foreground">
-              {approval.agentId ? approval.agentName || approval.agentId : t("Flow", "Flow")}
-            </span>
-            {approval.departmentName && (
-              <>
-                <ArrowRight className="h-3 w-3" />
-                <span>{approval.departmentName}</span>
-              </>
-            )}
-            {approval.taskTitle && (
-              <>
-                <ArrowRight className="h-3 w-3" />
-                <span className="truncate">{approval.taskTitle}</span>
-              </>
-            )}
-          </div>
+          <ApprovalAsker approval={approval} />
           <h2 className="mt-2 font-serif text-2xl leading-tight">{approval.title}</h2>
           <div className="mt-2">
             <DiscussWithCopilot kind="approval" id={approval.id} label={approval.title} />
@@ -1003,8 +1034,22 @@ export function ApprovalPane({
                 "e.g. discount too high for this customer",
                 "z. B. Rabatt für diesen Kunden zu hoch",
               )}
+              aria-describedby={approval.commentEndsAccount ? "dashboard-approval-note" : undefined}
               className="w-full resize-none rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
             />
+            {approval.commentEndsAccount && (
+              <p id="dashboard-approval-note" className="mt-1 text-xs text-muted-foreground">
+                {approval.commentEndsAccount === "any"
+                  ? t(
+                      "If you write something here, the work goes on without the account of the person it is for.",
+                      "Schreibst du hier etwas, geht es ohne das Konto der Person weiter, für die gearbeitet wird.",
+                    )
+                  : t(
+                      "If you reject, the work goes on without the account of the person it is for.",
+                      "Lehnst du ab, geht es ohne das Konto der Person weiter, für die gearbeitet wird.",
+                    )}
+              </p>
+            )}
           </section>
         )}
       </div>
@@ -1163,6 +1208,22 @@ function ClarificationPane({
     return out;
   }
 
+  // Own words in somebody else's run take their account away from it (the
+  // server's `wordsEndAccount`); an offered option does not, so the line comes
+  // with a field to write in.
+  const ownWordsNoteId = "dashboard-clarification-note";
+  const writes =
+    questions.length === 0 ||
+    questions.some((q) => q.kind === "text" || (picked[q.id] ?? []).includes(other));
+  const ownWordsNote = clarification.wordsEndAccount && writes && (
+    <p id={ownWordsNoteId} className="mt-1 text-xs text-muted-foreground">
+      {t(
+        "If you answer in your own words, the run goes on without the account of the person it works for.",
+        "Antwortest du in eigenen Worten, läuft der Lauf ohne das Konto der Person weiter, für die er arbeitet.",
+      )}
+    </p>
+  );
+
   const chosen = Object.keys(collect()).length;
   const canSend = questions.length > 0 ? chosen === questions.length : text.trim().length > 0;
 
@@ -1195,10 +1256,16 @@ function ClarificationPane({
               </>
             )}
           </div>
-          <div className="mt-2 text-[10px] uppercase tracking-widest text-muted-foreground">
-            {t("Waiting on your answer", "Wartet auf deine Antwort")}
-          </div>
-          <p className="mt-1 text-sm text-foreground/90">{clarification.question}</p>
+          {clarification.contentHidden ? (
+            <ContentWithheld className="mt-2" />
+          ) : (
+            <>
+              <div className="mt-2 text-[10px] uppercase tracking-widest text-muted-foreground">
+                {t("Waiting on your answer", "Wartet auf deine Antwort")}
+              </div>
+              <p className="mt-1 text-sm text-foreground/90">{clarification.question}</p>
+            </>
+          )}
         </section>
 
         {mayAct && questions.length > 0 && (
@@ -1247,6 +1314,7 @@ function ClarificationPane({
                   {(q.kind === "text" || chosenKeys.includes(other)) && (
                     <input
                       aria-label={q.prompt}
+                      aria-describedby={ownWordsNote ? ownWordsNoteId : undefined}
                       maxLength={2000}
                       value={free[q.id] ?? ""}
                       onChange={(e) => setFree((p) => ({ ...p, [q.id]: e.target.value }))}
@@ -1257,6 +1325,7 @@ function ClarificationPane({
                 </div>
               );
             })}
+            {ownWordsNote}
           </section>
         )}
 
@@ -1272,10 +1341,12 @@ function ClarificationPane({
               id="dashboard-clarification-answer"
               value={text}
               onChange={(e) => setText(e.target.value)}
+              aria-describedby={ownWordsNote ? ownWordsNoteId : undefined}
               rows={4}
               placeholder={t("Answer in your own words", "Antworte in eigenen Worten")}
               className="w-full resize-none rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
             />
+            {ownWordsNote}
           </section>
         )}
       </div>
@@ -1283,15 +1354,20 @@ function ClarificationPane({
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-panel px-6 py-3">
         {!mayAct ? (
           <p className="mr-auto text-xs text-muted-foreground">
-            {viewOnlyBecause === "role"
+            {clarification.contentHidden
               ? t(
-                  "You can read every department's questions, but answer none — your role is read-only.",
-                  "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
+                  "Whoever may decide in this department answers the question.",
+                  "Die Frage beantwortet, wer in dieser Abteilung entscheiden darf.",
                 )
-              : t(
-                  "You can read this question, but not answer it — your seat in this department is view-only.",
-                  "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
-                )}
+              : viewOnlyBecause === "role"
+                ? t(
+                    "You can read every department's questions, but answer none — your role is read-only.",
+                    "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
+                  )
+                : t(
+                    "You can read this question, but not answer it — your seat in this department is view-only.",
+                    "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
+                  )}
           </p>
         ) : (
           <button

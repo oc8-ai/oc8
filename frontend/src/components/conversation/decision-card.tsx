@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
 
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { ApiError } from "@/lib/api";
 import { useDecideApproval, type Approval } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -30,6 +31,7 @@ export function DecisionCard({
   const [error, setError] = useState<string | null>(null);
   const done = picked !== null || closed || approval.status !== "pending";
   const options = approval.options ?? [];
+  const withheld = !!approval.contentHidden;
 
   function pick(key: string) {
     setError(null);
@@ -68,12 +70,18 @@ export function DecisionCard({
         <span className="text-micro">
           {done
             ? t("Decided", "Entschieden")
-            : t("Needs your decision", "Braucht deine Entscheidung")}
+            : withheld
+              ? t("Waiting for an approver.", "Wartet auf eine Freigabe.")
+              : t("Needs your decision", "Braucht deine Entscheidung")}
         </span>
       </div>
-      <h3 className="text-base font-semibold">{approval.title}</h3>
+      {withheld ? (
+        <ContentWithheld />
+      ) : (
+        <h3 className="text-base font-semibold">{approval.title}</h3>
+      )}
       {approval.detail && <p className="text-sm text-muted-foreground">{approval.detail}</p>}
-      {mayDecide ? (
+      {withheld ? null : mayDecide ? (
         <div className="flex flex-wrap gap-2">
           {options.map((option) => {
             const isRecommended = approval.recommendation === option.key;

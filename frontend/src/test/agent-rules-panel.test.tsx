@@ -89,11 +89,34 @@ const RULES: AgentGuardrails = {
   internalDomains: ["acme.de"],
 };
 
+// What the agent gives whom (`AgentReleasesPanel`).
+const RIGHTS = `/data-rights/agents/${AGENT_ID}`;
+const DATA_RIGHTS = {
+  id: AGENT_ID,
+  name: "Pia",
+  department: { id: "dept-1", name: "Sales" },
+  reviewUntil: null,
+  systems: [
+    {
+      toolKey: "odoo",
+      label: "Odoo",
+      nameShared: false,
+      areas: ["sales", "all"],
+      release: { areas: ["sales"], departmentIds: ["dept-1"], conversations: false },
+    },
+  ],
+  departments: [{ id: "dept-1", name: "Sales", canAsk: 1, members: 1 }],
+  withoutDepartment: 0,
+  outside: false,
+  webhooks: [],
+};
+
 function serve(guardrails: AgentGuardrails = RULES, agent: object = AGENT) {
   api.get.mockImplementation((path: string) => {
     if (path === `/agents/${AGENT_ID}`) return Promise.resolve(agent);
     if (path === "/governance") return Promise.resolve(GOVERNANCE);
     if (path === `/agents/${AGENT_ID}/guardrails`) return Promise.resolve(guardrails);
+    if (path === RIGHTS) return Promise.resolve(DATA_RIGHTS);
     return Promise.resolve([]);
   });
 }
@@ -103,9 +126,9 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
-async function openTab(tab: string) {
+async function openTab(tab: string, search: object = {}) {
   vi.spyOn(Route, "useParams").mockReturnValue({ id: AGENT_ID } as never);
-  vi.spyOn(Route, "useSearch").mockReturnValue({ tab } as never);
+  vi.spyOn(Route, "useSearch").mockReturnValue({ tab, ...search } as never);
   const Page = Route.options.component as () => ReactNode;
   render(<Page />, { wrapper });
   expect((await screen.findAllByText("Pia")).length).toBeGreaterThan(0);
@@ -133,6 +156,55 @@ describe("the agent page's 'Tools & Zugriff' tab", () => {
     expect(screen.getByRole("radio", { name: /Balanced/ })).toHaveAttribute("aria-checked", "true");
     // The old per-tool guardrail table is gone.
     expect(screen.queryByText("Approval needed for")).toBeNull();
+  });
+
+  it("shows what the agent gives whom", async () => {
+    serve();
+    await openTab("guardrails");
+    expect(await screen.findByRole("heading", { name: "Releases of this agent" })).toBeVisible();
+    expect(await screen.findByRole("listitem", { name: "Odoo" })).toHaveTextContent(
+      "Sales for Sales",
+    );
+  });
+
+  it("opens the settings at the webhook a link names", async () => {
+    const trigger = "01a20fd0-6d65-728e-b216-1a0b220ce5b1";
+    const of = (id: string, kind: string, over: object = {}) => ({
+      id,
+      agentId: AGENT_ID,
+      kind,
+      taskText: "x",
+      enabled: true,
+      cronExpression: kind === "cron" ? "0 9 * * *" : null,
+      timezone: "Europe/Berlin",
+      webhookUrl: kind === "webhook" ? `https://x/${id}` : null,
+      createdByMemberId: null,
+      createdByName: null,
+      actsForCreator: false,
+      needsConfirmation: false,
+      ...over,
+    });
+    serve();
+    const usual = api.get.getMockImplementation()!;
+    api.get.mockImplementation((path: string) =>
+      path === `/agents/${AGENT_ID}/triggers`
+        ? Promise.resolve([of("c1", "cron"), of("w1", "webhook"), of(trigger, "webhook")])
+        : usual(path),
+    );
+    expect(Route.options.validateSearch).toBeTypeOf("function");
+    const read = Route.options.validateSearch as (search: object) => object;
+    expect(read({ tab: "config", trigger })).toEqual({ tab: "config", trigger });
+    expect(read({ tab: "config", trigger: "../x" })).toEqual({ tab: "config" });
+    await openTab("config", { trigger });
+    expect(await screen.findByText(`https://x/${trigger}`)).toBeInTheDocument();
+  });
+
+  it("does not ask about somebody else's personal agent", async () => {
+    serve(RULES, { ...AGENT, contentHidden: true });
+    await openTab("guardrails");
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/governance"));
+    expect(api.get).not.toHaveBeenCalledWith(RIGHTS);
+    expect(screen.queryByRole("heading", { name: "Releases of this agent" })).toBeNull();
   });
 
   it("saves the rules via PUT /guardrails, never through the narrowing", async () => {

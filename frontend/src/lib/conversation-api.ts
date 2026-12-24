@@ -312,6 +312,13 @@ export interface PendingQuestionDTO {
   runId: string;
   text: string;
   questions: QuestionDTO[];
+  /** `text` and `questions` are left out for this reader. */
+  contentHidden?: boolean;
+  /** False: somebody else wrote the turn that asks, so the chat's member can
+   *  stop it, not answer it. */
+  mayAnswer: boolean;
+  /** Whoever answers questions for the agent's department can, in My work. */
+  answeredInInbox: boolean;
 }
 
 /** Per question id: the option keys picked, or a free-text answer. */
@@ -571,6 +578,8 @@ export interface LiveRunDTO {
     delegatorIsAssistant?: boolean;
   };
   output: string | null;
+  /** See RunDTO.contentHidden (lib/hooks.ts). */
+  contentHidden?: boolean;
   steps: number;
   toolCalls: Array<Record<string, unknown>>;
   stepTimings: Array<Record<string, unknown>>;
@@ -626,8 +635,11 @@ export interface QueuedTurnDTO {
 }
 
 export interface RunSteeringDTO {
-  /** The run is still running, so the reader may write to or stop it. */
+  /** The run is still running, and the reader's to write to. */
   mayWrite: boolean;
+  /** Still running, and the reader's to stop -- also a run of theirs that a
+   *  colleague wrote to, which they may not write to. */
+  mayStop: boolean;
   /** Its runtime reads messages at all; when not, only Stop is offered. */
   acceptsInputs: boolean;
   inputs: RunInputDTO[];

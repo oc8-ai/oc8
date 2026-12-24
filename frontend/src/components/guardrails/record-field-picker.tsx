@@ -6,7 +6,9 @@
 // and types (`record-sample`) and shows them as a tree -- never a value
 // (owner decision D1). Only the one field the person clicks is read
 // (`record-value`) and its value shown ("Wert im Beispiel: …"); another click
-// replaces it. A generic connection has no such fallback, and a check path it
+// replaces it. When the example cannot be read -- the person may not see it,
+// say -- they type the field's technical name and pick its type; nothing is
+// read for that. A generic connection has no such fallback, and a check path it
 // lists pairs the read with the call by argument name only, so the person
 // confirms the read reads the same kind of record.
 import { useEffect, useMemo, useState } from "react";
@@ -232,6 +234,8 @@ function SampleFields({
   const [keys, setKeys] = useState<SampleField[] | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The example could not be read: where its fields would sit. */
+  const [unread, setUnread] = useState<{ prefix: string; entity?: string } | null>(null);
 
   const readSample = async () => {
     const exampleId = exampleIdOf(example);
@@ -239,6 +243,7 @@ function SampleFields({
     setError(null);
     setKeys(null);
     setChosen(null);
+    setUnread(null);
     value.reset();
     const named = entity.trim() || undefined;
     let cp: CheckPath;
@@ -254,6 +259,7 @@ function SampleFields({
       setRead({ exampleId, entity: named });
     } catch (e) {
       setError(errorWords(e, t));
+      setUnread({ prefix: cp.field, entity: named });
     }
   };
 
@@ -279,6 +285,18 @@ function SampleFields({
       },
       { onError: (e) => setError(errorWords(e, t)) },
     );
+  };
+
+  const pickTyped = async (name: string, type: FieldType) => {
+    if (!unread) return;
+    setError(null);
+    const field = name.startsWith(`${unread.prefix}.`) ? name : `${unread.prefix}.${name}`;
+    try {
+      const cp = await chosenPath.mutateAsync({ connection, tool, entity: unread.entity, field });
+      onPick({ source: "record", checkPath: cp }, field, type);
+    } catch (e) {
+      setError(errorWords(e, t));
+    }
   };
 
   const busy = basePath.isPending || sample.isPending;
@@ -335,6 +353,7 @@ function SampleFields({
           {error}
         </p>
       )}
+      {unread && <TypedField busy={chosenPath.isPending} onUse={pickTyped} />}
       {keys && keys.length === 0 && (
         <p className="text-muted-foreground">
           {t(
@@ -388,5 +407,59 @@ function SampleFields({
         </p>
       )}
     </div>
+  );
+}
+
+const TYPED: FieldType[] = ["number", "text", "date", "boolean"];
+
+/** A field named by hand: its technical name and its type. */
+function TypedField({
+  busy,
+  onUse,
+}: {
+  busy: boolean;
+  onUse: (name: string, type: FieldType) => Promise<void>;
+}) {
+  const t = useT();
+  const [name, setName] = useState("");
+  const [type, setType] = useState<FieldType>("number");
+  return (
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (name.trim()) void onUse(name.trim(), type);
+      }}
+    >
+      <p className="w-full text-muted-foreground">
+        {t("You can also type the field:", "Du kannst das Feld auch eintippen:")}
+      </p>
+      <input
+        aria-label={t("Technical field name", "Technischer Feldname")}
+        placeholder={t("e.g. amount_total", "z. B. amount_total")}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        className={`${INPUT} w-48`}
+      />
+      <select
+        aria-label={t("Type of the field", "Art des Feldes")}
+        value={type}
+        onChange={(e) => setType(e.target.value as FieldType)}
+        className={INPUT}
+      >
+        {TYPED.map((kind) => (
+          <option key={kind} value={kind}>
+            {typeLabel(kind, t)}
+          </option>
+        ))}
+      </select>
+      <button
+        type="submit"
+        disabled={busy || !name.trim()}
+        className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+      >
+        {t("Use field", "Feld verwenden")}
+      </button>
+    </form>
   );
 }

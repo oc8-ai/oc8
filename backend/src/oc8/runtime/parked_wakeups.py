@@ -129,7 +129,7 @@ async def park_wakeup(
         agent_id=lead.id,
         status="info",
         message=(
-            f"{lead.name}: {task.title} -- a sub-task finished; its result waits "
+            f"{lead.name}: a sub-task finished; its result waits "
             "until the agent is resumed (the agent is paused)"
         ),
     )

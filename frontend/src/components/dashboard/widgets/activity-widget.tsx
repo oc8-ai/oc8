@@ -66,6 +66,7 @@ function ActivityWidgetBody(_props: {
             phase: run.phase,
             toolCalls: run.toolCalls,
             stepTimings: run.stepTimings,
+            contentHidden: run.contentHidden,
           }}
         />
       ))}

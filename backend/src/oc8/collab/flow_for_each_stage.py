@@ -31,10 +31,11 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.batches.runs import runs_of_rows
 from oc8.batches.template import ResultColumnsInvalid, parse_result_columns
 from oc8.collab.flow_agent_stage import (
     NO_STARTER,
@@ -64,6 +65,8 @@ from oc8.collab.flow_context import (
 )
 from oc8.collab.flow_engine import FlowError, record_outcome
 from oc8.collab.flow_spec import ITEM, TASK_COLUMN, FlowSpec, FlowSpecError, Stage, parse_flow_spec
+from oc8.data_rights.asker import TEXT_AUTHORS_KEY, narrow_flow
+from oc8.realtime.emit import call_after_commit
 
 logger = logging.getLogger(__name__)
 
@@ -253,14 +256,14 @@ async def fire_for_each_stage(
     set_stage(run, stage.id, fired_at=dt.datetime.now(dt.UTC).isoformat())
     tenant_id, flow_run_id, stage_id = run.tenant_id, run.id, stage.id
 
-    def _after_commit(_session: object) -> None:
+    def _start_stage() -> None:
         try:
             schedule_start(tenant_id=tenant_id, flow_run_id=flow_run_id, stage_id=stage_id)
         except RuntimeError:
             # No running event loop (a synchronous commit): the sweep starts it.
             logger.warning("flow run %s: could not schedule stage %s", flow_run_id, stage_id)
 
-    event.listen(db.sync_session, "after_commit", _after_commit, once=True)
+    call_after_commit(db, _start_stage)
 
 
 async def start_for_each_stage(
@@ -591,6 +594,16 @@ async def record_batch_end(db: AsyncSession, batch_id: uuid.UUID) -> None:
         db, batch, kind if isinstance(kind, str) else None, await typed_items(db, run, batch)
     )
     outcome, error = _outcome(batch, table)
+    # Only an item run somebody wrote into can answer to anybody new.
+    items = runs_of_rows(m.AgentBatchRow.batch_id == batch.id)
+    written = await db.execute(
+        select(m.AgentRun)
+        .join(items, items.c.run_id == m.AgentRun.id)
+        .join(m.AgentBatchRow, m.AgentBatchRow.id == items.c.row_id)
+        .where(m.AgentRun.context.has_key(TEXT_AUTHORS_KEY))
+        .order_by(m.AgentBatchRow.row_index)
+    )
+    await narrow_flow(db, run, written.scalars().all())
     await record_outcome(
         db,
         flow_run_id=run.id,

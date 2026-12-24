@@ -13,7 +13,7 @@ The owner should decide in seconds: the facts in one sentence, two or three read
 
 ## Steps
 
-1. **Gather the facts** the decision needs: who, what, how much, by when, and what was agreed before (thread, CRM, earlier mails).
+1. **Gather the facts** the decision needs: who, what, how much, by when, and what was agreed before (thread, CRM, earlier mails). What you may not look up, name in the question as open; the owner may know it.
 2. **Say what is to be decided** in one sentence with those facts.
 3. **Prepare two or three real answers**, for example accept, ask a question first, decline. Each has a short label (2–5 words) and, as its detail, the key sentence exactly as the sender would read it, in the owner's register with this sender (use "Write in my style").
 4. **Ask with ask_user**: one question, the answers as options, their own answer allowed. Put your recommendation first and say why in its detail.

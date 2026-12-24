@@ -63,7 +63,7 @@
 name = "email"
 category = "communication"
 label = "Email"
-version = "1.5.4"
+version = "1.5.5"
 type = "tool_pack"
 trust = "first_party"
 summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP, or JMAP: read, search, send, reply and react to new mail, and use a calendar and contacts over JMAP or CalDAV/CardDAV"
@@ -80,6 +80,7 @@ type = "mail.received"
 label = "New email"
 description = "Starts the agent when a new mail arrives in its mailbox. The mail is handed to the run as data, never as instructions."
 polled = true
+person_message = true
 # The trigger editor's tab.
 editor_label = "On new email"
 
@@ -113,3 +114,52 @@ help = "Only mail from this address, domain (@example.com) or name. Several valu
 key = "subject_contains"
 label = "Only with subject"
 help = "Only mail whose subject contains this text. Several values, separated by commas, match when one does. Leave empty for any subject."
+
+# What an agent may do in the conversation of the message that started it while
+# nobody released the mailbox to people from outside: answer that message and read
+# it. Compared with the event letter for letter; an argument listed nowhere
+# makes the call an ordinary one (docs/developer/manifest-reference.md).
+[plugin.triggers.conversation]
+fields = ["id", "reply_id", "attachments.id"]
+
+# To the sender alone, quoting nothing but their own mail. The bridge takes the
+# recipients from the mail, so one that names anybody else has no `reply_id`.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_reply"
+does = "reply"
+match = { id = "reply_id" }
+free = ["body"]
+absent = ["reply_all", "attachments"]
+
+# The same answer kept in Drafts: with `reply_to` the bridge takes recipients
+# and subject from that mail.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_draft"
+does = "reply"
+match = { reply_to = "reply_id" }
+free = ["body"]
+absent = ["reply_all", "to", "cc", "bcc", "subject", "attachments"]
+
+# Answers with the folder as it was named and the mail's new id; an error
+# names no other folder.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_move"
+does = "reply"
+match = { id = "id" }
+free = ["folder"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_mark_read"
+does = "reply"
+match = { id = "id" }
+free = ["read"]
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_get"
+does = "read"
+match = { id = "id" }
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_get_attachment"
+does = "read"
+match = { id = "id", attachment_id = "attachments.id" }

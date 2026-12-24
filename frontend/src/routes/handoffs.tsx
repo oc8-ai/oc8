@@ -13,6 +13,7 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { Panel } from "@/components/app-shell";
 import { useConfirm } from "@/hooks/use-confirm";
 import { statusMeta, type Handoff, type HandoffStatus } from "@/lib/collaboration";
@@ -64,6 +65,7 @@ function mapHandoff(d: HandoffDTO): Handoff {
     age: relativeAge(d.createdAt),
     gate: d.gate === "approval" ? "approval" : "auto",
     payload: d.payload,
+    contentHidden: d.contentHidden,
     attachments: [],
     timeline: buildTimeline(d.status as HandoffStatus),
     subtasks: [],
@@ -332,18 +334,22 @@ function HandoffDrawer({
             Payload
           </div>
           <div className="rounded-md border border-border bg-panel/60 p-3">
-            <dl className="grid grid-cols-2 gap-2 text-xs">
-              {Object.entries(h.payload).map(([k, v]) => (
-                <div key={k} className="min-w-0">
-                  <dt className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                    {k}
-                  </dt>
-                  <dd className="mt-0.5 truncate font-mono">
-                    {Array.isArray(v) ? v.join(", ") : String(v)}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            {h.contentHidden ? (
+              <ContentWithheld />
+            ) : (
+              <dl className="grid grid-cols-2 gap-2 text-xs">
+                {Object.entries(h.payload).map(([k, v]) => (
+                  <div key={k} className="min-w-0">
+                    <dt className="text-[10px] uppercase tracking-widest text-muted-foreground">
+                      {k}
+                    </dt>
+                    <dd className="mt-0.5 truncate font-mono">
+                      {Array.isArray(v) ? v.join(", ") : String(v)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </div>
         </section>
 

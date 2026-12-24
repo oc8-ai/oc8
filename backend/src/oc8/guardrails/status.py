@@ -65,7 +65,9 @@ grant never reads it (`tightening`, ruling I2).
   (`retest`'s `entity`), so no example record can be chosen --,
   `missing`, `type`, `ambiguous`,
   `id_mismatch`, `refused`, `personal_login` -- the agent acts with each
-  person's own login, so there is no one login to test with --, or
+  person's own login, so there is no one login to test with --,
+  `no_data_access` -- whoever saved the rule or asked for the test may not
+  see the record --, or
   `incomplete` for a pass whose evidence does
   not name exactly the rule's record conditions). Final until the rule is
   edited or `retest`.
@@ -109,14 +111,16 @@ with conditions, a limit or only text -- and `schedule_refresh` starts
 2b. a record rule waiting for its test (`test_pending`) is tested on a real
    record (`pending_probe`, at most `MAX_TESTED` per run, each on a session
    of its own and never inside the refresh's write transaction; the test
-   reads through `setup_read`). A pass makes it `checkable` and stores the
+   reads through `setup_read`, for the person who saved the rule or asked
+   for the retest: `ASKED_BY`). A pass makes it `checkable` and stores the
    evidence in the row's `check_path` (`{"conditions": [...]}`: per record
    condition the read tool, the example's id, the compared value
    and when -- nothing else of the record); a structural failure makes it
    `uncheckable` (`test_failed`); anything else (a timeout, an unreachable
    system, no answer) leaves it `pending` for the next refresh. Each
-   decided test is audited (`agent.guardrail_rule.tested`: the read tool,
-   the example's id and the compared value). `retest` puts a rule back to
+   decided test is audited (`agent.guardrail_rule.tested`: who asked for
+   it, the field, the read tool and the outcome; not the example's id, not
+   the compared value). `retest` puts a rule back to
    `test_pending`, optionally with the person's example id (on the row,
    never in the rule). Editing the rule is a new hash, so a new row and a
    new test: no evidence carries over;
@@ -172,6 +176,7 @@ from oc8.guardrails.model import (
 from oc8.guardrails.own_actions import check as own_action_check
 from oc8.guardrails.recipients import is_recipient_name
 from oc8.guardrails.record_source import probe_check_path, seam_problem, usable_entity
+from oc8.guardrails.setup_read import NO_DATA_ACCESS
 
 if TYPE_CHECKING:
     from oc8.guardrails.instant import RuleDraft
@@ -576,10 +581,12 @@ async def upsert_statuses(
     agent: m.Agent,
     gs: GuardrailSet,
     catalog: Sequence[ConnectionActions],
+    member_id: uuid.UUID | None,
 ) -> None:
     """A status row for each rule version of `gs` that has none yet (module
     docstring). A row that exists keeps its verdict: the hash pins what was
-    checked. Own actions are those of `gs` and of the published version."""
+    checked. Own actions are those of `gs` and of the published version. A
+    record rule's test reads for `member_id`, who saves it."""
     known = await stored_statuses(db, agent_id=agent.id)
     published = await _published(db, agent)
     own = own_actions_of(gs, published[2] if published else None)
@@ -587,7 +594,11 @@ async def upsert_statuses(
     for rule in gs.rules:
         key = (rule.id, rule_hash(rule))
         if key not in known and key not in new:
-            new[key] = (rule, _first_status(rule, catalog, own))
+            status = _first_status(rule, catalog, own)
+            if member_id is not None and status.check == "pending" and _record_conditions(rule):
+                detail = {**status.detail, ASKED_BY: str(member_id)}
+                status = replace(status, detail=detail)
+            new[key] = (rule, status)
     await _insert(db, agent, list(new.values()))
     await db.flush()
 
@@ -826,6 +837,10 @@ class RecordTest:
 #: refresh (pending, strict).
 MAX_TESTED: Final = 5
 
+#: The member a waiting test reads for, on its row's `detail`: who saved the
+#: rule, or asked for the retest. Never shown (`api.v1.agent_guardrails`).
+ASKED_BY: Final = "asked_by"
+
 #: Structural failures: the rule cannot be checked as it is (final). Any
 #: other failure (a timeout, an unreachable system) leaves it pending.
 TEST_FAILURES: frozenset[str] = frozenset(
@@ -838,6 +853,7 @@ TEST_FAILURES: frozenset[str] = frozenset(
         "id_mismatch",
         "refused",
         "personal_login",
+        NO_DATA_ACCESS,
         "incomplete",
     }
 )
@@ -851,8 +867,8 @@ Tester = Callable[..., Coroutine[Any, Any, "RecordTest | None"]]
 
 
 #: The real-example test (`record_source.probe_check_path`), called as
-#: `_tester(db, agent, rule, example_id=..., entity=...)` on a session of its own; None
-#: means "try again later". Swapped out in tests.
+#: `_tester(db, agent, rule, member_id=..., example_id=..., entity=...)` on a
+#: session of its own; None means "try again later". Swapped out in tests.
 _tester: Tester = probe_check_path
 
 Tests = Mapping[tuple[str, str], "RecordTest | None"]
@@ -876,7 +892,8 @@ async def pending_probe(
 ) -> dict[tuple[str, str], RecordTest | None]:
     """Real-example tests for the agent's record rules that wait for one,
     by (rule id, hash): a `RecordTest`, or None (no answer; try again
-    later). Reads in a session it closes before any test; each test runs on
+    later). Each reads for the person who asked for it (`ASKED_BY`), and one
+    nobody asked for is refused. Reads in a session it closes before any test; each test runs on
     its own short session, never inside the refresh's write transaction. At
     most `MAX_TESTED` tests."""
     from oc8.db.session import tenant_session
@@ -893,22 +910,29 @@ async def pending_probe(
         own = own_actions_of(working, published[2] if published else None)
         known = await stored_statuses(db, agent_id=agent.id)
         catalog = await agent_catalog(db, agent)
-        wanted: list[tuple[tuple[str, str], GuardrailRule, Any, Any]] = []
+        wanted: list[tuple[tuple[str, str], GuardrailRule, dict[str, Any]]] = []
         for key, rule in rules.items():
             row = known.get(key)
             if _wants_test(rule, row, catalog, own):
                 chosen = (row.detail or {}) if row else {}
-                wanted.append((key, rule, chosen.get("example_id"), chosen.get("entity")))
+                wanted.append((key, rule, chosen))
             if len(wanted) >= MAX_TESTED:
                 break
     out: dict[tuple[str, str], RecordTest | None] = {}
-    for key, rule, example_id, entity in wanted:
+    for key, rule, chosen in wanted:
         try:
             async with tenant_session(tenant_id) as db:
                 agent = await db.get(m.Agent, agent_id)
                 if agent is None:
                     return out
-                out[key] = await _tester(db, agent, rule, example_id=example_id, entity=entity)
+                out[key] = await _tester(
+                    db,
+                    agent,
+                    rule,
+                    member_id=_asked_by(chosen),
+                    example_id=chosen.get("example_id"),
+                    entity=chosen.get("entity"),
+                )
         except Exception as exc:
             logger.warning(
                 "guardrails: the real-example test of rule %s failed: %s",
@@ -917,6 +941,13 @@ async def pending_probe(
             )
             out[key] = None
     return out
+
+
+def _asked_by(detail: Mapping[str, Any]) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(detail.get(ASKED_BY)))
+    except ValueError:
+        return None
 
 
 def _capped(value: Any) -> Any:
@@ -943,6 +974,11 @@ def _evidence(test: RecordTest) -> list[dict[str, Any]]:
     return out
 
 
+def _compared_field(rule: GuardrailRule, index: int) -> str | None:
+    cp = rule.conditions[index].field.check_path
+    return cp.field if cp is not None else None
+
+
 async def _audit_test(
     db: AsyncSession,
     agent: m.Agent,
@@ -950,10 +986,13 @@ async def _audit_test(
     row: m.AgentGuardrailRuleStatus,
     test: RecordTest,
     evidence: list[dict[str, Any]],
+    *,
+    asked_by: uuid.UUID | None,
 ) -> None:
-    """One audit event per test: whether it passed, and per condition the
-    read tool, the example's id, the entity it was read as and the compared
-    value -- never the record."""
+    """One audit event per test: who asked for it, whether it passed, and per
+    condition the field, the read tool and the entity it was read as. Neither
+    the compared value nor the example's id: people without a right to the
+    record read the audit."""
     await append_event(
         db,
         tenant_id=agent.tenant_id,
@@ -965,10 +1004,16 @@ async def _audit_test(
             "agent_id": str(agent.id),
             "rule_id": rule.id,
             "rule_hash": row.rule_hash,
+            "asked_by": str(asked_by) if asked_by is not None else None,
             "ok": test.ok,
             "failure": None if test.ok else test.reason,
             "conditions": [
-                {k: item[k] for k in ("index", "read_tool", "example_id", "entity", "value")}
+                {
+                    "index": item["index"],
+                    "field": _compared_field(rule, item["index"]),
+                    "read_tool": item["read_tool"],
+                    "entity": item["entity"],
+                }
                 for item in evidence
             ],
         },
@@ -1036,6 +1081,7 @@ async def _apply_test(
         # A pass must speak for exactly the rule's record conditions.
         test = RecordTest(ok=False, reason="incomplete", evidence=[])
     prior = _kept_tested(row)
+    asked_by = _asked_by(row.detail or {})
     if test.ok:
         status = _check(rule, catalog, own_actions, tested=True)
         if status.check != "checkable":
@@ -1054,7 +1100,7 @@ async def _apply_test(
         row.check_path = None
     else:
         return False
-    await _audit_test(db, agent, rule, row, test, evidence)
+    await _audit_test(db, agent, rule, row, test, evidence, asked_by=asked_by)
     return True
 
 
@@ -1131,6 +1177,10 @@ async def refresh_statuses(
                 value = (row.detail or {}).get(chosen)
                 if value is not None:
                     detail[chosen] = value
+        asked_by = (row.detail or {}).get(ASKED_BY)
+        if status.check == "pending" and asked_by is not None:
+            # Whatever it waits for now, its test is still this person's.
+            detail[ASKED_BY] = asked_by
         if status.check != row.check or detail != dict(row.detail or {}):
             row.check = status.check
             row.detail = detail
@@ -1173,10 +1223,12 @@ async def retest(
     agent: m.Agent,
     rule_id: str,
     *,
+    member_id: uuid.UUID | None,
     example_id: Any = None,
     entity: Any = None,
 ) -> None:
-    """Test the working copy's rule `rule_id` again: its row goes back to
+    """Test the working copy's rule `rule_id` again, for the signed-in
+    person `member_id`: its row goes back to
     `pending` (`test_pending`, out of effect until it passes again), with
     the person's `example_id` and `entity` for the test when given (on the
     row, never in the rule, so not in its hash). The entity only picks the
@@ -1200,6 +1252,8 @@ async def retest(
     digest = rule_hash(rule)
     row = (await stored_statuses(db, agent_id=agent.id)).get((rule.id, digest))
     detail: dict[str, Any] = {"reason": "test_pending"}
+    if member_id is not None:
+        detail[ASKED_BY] = str(member_id)
     if example_id is not None:
         detail["example_id"] = example_id
     if entity is not None and any(
