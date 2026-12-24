@@ -1160,10 +1160,11 @@ connections themselves.
   the organisation is [Data rights](user/data-rights.md). **One migration**
   (0186), no new environment variables, Helm chart 0.35.0.
   - **Every agent that exists keeps working as before for 14 days.** Then it
-    gives people only what their own login or a release allows. Oscar and every
-    new agent follow that rule from the first day: **right after the upgrade,
-    people without a login of their own get nothing from connected systems
-    through Oscar** until somebody releases it.
+    gives people only what their own login or a release allows. Oscar and
+    every new agent follow that rule from the first day: **right after the
+    upgrade, people without a login of their own get nothing from connected
+    systems through Oscar's own look-ups** until somebody releases it. What he
+    hands to an agent that is still in its 14 days is answered as before.
   - **Before you upgrade:** back up the database, and let running work finish
     if you can (see *Work that is open during the upgrade*). The migration
     adds two tables and some columns, and builds an index on `agent_run`
@@ -1181,30 +1182,42 @@ connections themselves.
     1. Open **Access & roles** and decide on each agent under **Agents that
        need a decision**. The notice about it comes from a daily job and can
        be a day late; a second one follows in the last three days.
-    2. **Release agents that answer customers** to **People from outside**, for
-       the systems they answer from. New agents of this kind need it from
-       the first day. **Answering needs no release:** an agent that a mail or
-       a message started may always read that message with its attachments
-       and answer it in the same conversation. The messenger or mailbox
-       itself needs a release only if the agent does more there: search the
-       mailbox, read earlier messages, write to others, send files or
-       WhatsApp templates, open files attached in a Teams channel, or answer
-       from a flow or through another agent.
-    3. Check every webhook that carries messages from people (a contact form,
+    2. **Release agents that answer customers** to **People from outside**,
+       for the systems they answer from. New agents of this kind need it from
+       the first day. **Anybody who writes to the agent can then get all
+       records of the released areas, other customers' too**; oc8 cannot limit
+       this to the writer's own records. **Decide on these agents early:**
+       what one person from outside wrote is kept from every other one only
+       once the 14 days are over or decided (files at once). **Answering needs
+       no release:** an agent that a mail or a message started may always read
+       that message with its attachments and answer it in the same
+       conversation. The messenger or mailbox itself needs a release only if
+       the agent does more there: search the mailbox, read earlier messages,
+       write to others, send files or WhatsApp templates, open files attached
+       in a Teams channel, or answer from a flow, through another agent or
+       after asking a colleague for a decision.
+    3. **Check what these agents know.** Instructions, knowledge bases and what
+       colleagues taught them can be told to anybody who writes, without a
+       release.
+    4. Release the mailbox or messenger to the **department** that looks after
+       such an agent. Otherwise it no longer sees the conversations.
+    5. Check every webhook that carries messages from people (a contact form,
        forwarded mail) and switch on **Messages from people arrive through this
        webhook**. It is off everywhere after the upgrade, and while it is off
        such a call counts as automatic work, which nothing limits.
-    4. Tell people to connect their own logins, and release areas to
+    6. Tell people to connect their own logins, and release areas to
        departments that work without one.
   - **What stops after the 14 days**, unless released:
     - Agents started by a mail, a message or a GitHub issue, comment or review
       get nothing from connected systems but the mail or message itself, which
-      they may answer. These count as people from outside,
-      also when a colleague wrote them. Schedules, changes in a system, pushes
-      and pull request changes go on as before. Work started by an event that
-      another run or a message caused counts like that cause.
-    - **Personal agents** give other people nothing from connected systems, and
-      nobody can release them. Their owners get a notice.
+      they may answer. An agent started from GitHub cannot answer there
+      either. These count as people from outside, also when a colleague wrote
+      them. Schedules, changes in a system, pushes and pull request changes go
+      on as before. Work started by an event that another run or a message
+      caused counts like that cause.
+    - **Personal agents** give other people nothing from connected systems,
+      but may answer the message that came in. Nobody can release them. Their
+      owners get a notice.
     - Agents on the company's Odoo login can no longer open files or look up
       which login they use when somebody without an own login asks. Only a
       release for **everything** in Odoo covers that, and it covers all files.
@@ -1223,11 +1236,12 @@ connections themselves.
       the person as well, and so are runs of chats that were deleted.
     - **Chats with Oscar are no longer in the organisation export**, nor are
       his notes, proposals, open cards, "always allow" answers and
-      responsibilities, nor other agents' runs that quote such a chat. **After
-      a restore they are gone.** An answer another agent gave stays in, also if
-      it quotes something pinned from an Oscar chat. After a restore, answers
-      whose run is missing show only to the member of the chat. A dump of the
-      database still holds everything.
+      responsibilities, nor other agents' runs that quote such a chat, or that
+      quote any chat or file that was deleted later. **After a restore they
+      are gone.** An answer another agent gave stays in, also if it quotes
+      something pinned from an Oscar chat. After a restore, answers whose run
+      is missing show only to the member of the chat. A dump of the database
+      still holds everything.
     - **Somebody else's words end a person's part in a run.** After a free-text
       answer or any comment on a decision by another person, even "ok", the run
       goes on without the login and data rights of the person it was for. The
@@ -1240,6 +1254,9 @@ connections themselves.
       cards may be asked a second time.
     - **Changing many Odoo records in one call is all or nothing**: one record
       in an area the person lacks refuses the whole call.
+    - **Notes of unclear origin are not used for people from outside**: those
+      from old event, webhook and handoff runs, and from runs that were
+      deleted. For an agent in its 14 days this starts when they end.
   - **What is hidden from now on** from people who may not see the data behind
     it: contents of runs, chats, files, tasks (titles too), board rows, cards,
     questions, handoffs, flow stages, batch rows, activity lines and notices.
@@ -1248,6 +1265,8 @@ connections themselves.
     - Whoever may decide a card or a handoff sees it **while it is open**, not
       afterwards, and cannot ask Oscar about it without the area. A handoff
       that holds somebody's personal data is not even shown while it is open.
+    - What a schedule read is hidden from its creator too, unless it is
+      released to their department or was read with their own login.
     - A customer conversation in which the agent read an area is hidden from
       handlers without that area.
     - Messages of an agent to a person, and reminders, arrive without their

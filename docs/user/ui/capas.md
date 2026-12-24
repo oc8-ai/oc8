@@ -37,7 +37,7 @@ Capas are **platform setup**. Day-to-day decisions stay in My work / Handoffs.
 1. Open **Available**; install a capa.
 2. **Enable** it and accept permission consent.
 3. Complete connection setup (credentials / OAuth).
-4. Go to [Departments](departments.md) → Integrations & Permissions and allow the tools.
+4. Go to [Departments](departments.md) → Connections and allow the tools.
 5. Optionally hire agents from templates on the same screen.
 
 ## Where work goes next
