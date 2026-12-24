@@ -1166,7 +1166,7 @@ msgstr ""
 msgid "Any trust level"
 msgstr ""
 
-msgid "Anybody who writes to {agent} gets these data."
+msgid "Anybody who writes to {agent} can get all of these data, not only what concerns them."
 msgstr ""
 
 msgid "API key"
@@ -4380,6 +4380,9 @@ msgid "Go back to"
 msgstr ""
 
 msgid "Go back when"
+msgstr ""
+
+msgid "Go to departments →"
 msgstr ""
 
 msgid "Go to my work"
@@ -8222,7 +8225,7 @@ msgstr ""
 msgid "Security"
 msgstr ""
 
-msgid "Sees and decides in every department, including ones created later."
+msgid "Sees and decides in every department, including ones created later. Data released to a department needs a seat there."
 msgstr ""
 
 msgid "Select a ChatGPT account…"
