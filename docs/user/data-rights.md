@@ -45,7 +45,8 @@ To connect a login, open **Connections** in the settings and choose **New
 connection**. Your own logins are listed under **Mine**.
 
 Your login is not lent without end. Work an agent hands on to another agent
-uses it for 24 hours, and a handoff to another department never does.
+uses it for 24 hours, longer only where the agent is set to use each person's
+own login, and a handoff to another department never does.
 
 ## Release data
 
@@ -155,7 +156,8 @@ colleague**.
 
 **Without any release**, the agent may read that message and the files attached
 to it, answer it in the same conversation, and react to it or mark it as read.
-A mail it may also move, and it may keep its answer to the sender as a draft.
+A mail it may also move, but not to the trash, and it may keep its answer to
+the sender as a draft.
 **Everything else needs a release for People from outside**, for the mailbox or
 messenger too:
 
@@ -194,7 +196,9 @@ Two things oc8 cannot check:
 
 **The team that looks after such an agent** needs the mailbox or messenger
 released to its department, or the agent released to it for **everything**
-there. Without that it does not see the conversations.
+there. Without that it does not see the conversations. If the agent watches
+**one person's own mailbox**, a release to the department does not show them to
+the team: only that person sees them.
 
 ## Personal agents
 
@@ -221,6 +225,12 @@ notice about what changes for their agent.
 then use everything it reaches. A **webhook** is a web address through which
 another program starts an agent or a flow.
 
+**Nothing limits automatic work yet.** Whoever may set schedules, webhooks or an
+agent's instructions can therefore aim it at anything the agent reaches, also at
+data they may not see themselves, and have it written somewhere else. Give these
+rights only to people you trust with that. A later version will limit automatic
+work to what the agent's department may see.
+
 | What starts the agent | Who counts as asking |
 |-----------------------|----------------------|
 | A chat, a task or a flow you start | You |
@@ -232,10 +242,11 @@ another program starts an agent or a flow.
 | A webhook | Nobody, unless you switch on **Messages from people arrive through this webhook** |
 | Something another agent's work caused | Whoever that work counts for |
 
-- **The results of automatic work are protected.** You see what a schedule read
-  only if that data, or the agent for **everything** in that system, is released
-  to your department, or if it was read with your own login. Releasing the agent
-  for some areas is not enough. That holds for your own schedules too.
+- **The results of automatic work are protected.** After the 14 days you see
+  what a schedule read only if that data, or the agent for **everything** in
+  that system, is released to your department, or if it was read with your own
+  login. Releasing the agent for some areas is not enough. That holds for your
+  own schedules too.
 - **Set the switch on webhooks that carry messages**, such as a contact form or
   forwarded mail. While it is off, anybody who writes there can get everything
   the agent reaches. You find it at the webhook of an agent or a flow.

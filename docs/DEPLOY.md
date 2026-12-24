@@ -1215,6 +1215,11 @@ connections themselves.
        departments that work without one. **Only a seat in the department
        counts:** the switch **All departments** on a person gives no released
        data. Add such people to the departments whose data they need.
+  - **Automatic work is not limited yet.** Schedules, webhooks without the
+    switch and changes in a system still use everything the agent reaches.
+    Whoever may set schedules, webhooks or an agent's instructions can aim that
+    work at data they may not see themselves, so check who holds these rights.
+    A later version limits it to the areas of the agent's department.
   - **What stops after the 14 days**, unless released:
     - Agents started by a mail, a message or a GitHub issue, comment or review
       get nothing from connected systems but the mail or message itself, which
@@ -1270,7 +1275,9 @@ connections themselves.
       in an area the person lacks refuses the whole call.
     - **Notes of unclear origin are not used for people from outside**: those
       from old event, webhook and handoff runs, and from runs that were
-      deleted. For an agent in its 14 days this starts when they end.
+      deleted. For an agent in its 14 days this starts when they end. **Notes
+      from a colleague's old chat count as inside**, also where the chat quoted
+      somebody from outside: check them if an agent answers customers.
   - **What is hidden from now on** from people who may not see the data behind
     it: contents of runs, chats, files, tasks (titles too), board rows, cards,
     questions, handoffs, flow stages, batch rows, activity lines and notices.
@@ -1279,12 +1286,13 @@ connections themselves.
     - Whoever may decide a card or a handoff sees it **while it is open**, not
       afterwards, and cannot ask Oscar about it without the area. A handoff
       that holds somebody's personal data is not even shown while it is open.
-    - What a schedule read is hidden from its creator too, unless it is
-      released to their department, the agent is released to their department
-      for **everything** in that system, or it was read with their own login.
-      Releasing the agent for some areas is not enough.
-    - A customer conversation in which the agent read an area is hidden from
-      handlers without that area.
+    - After the 14 days, what a schedule read is hidden from its creator too,
+      unless it is released to their department, the agent is released to their
+      department for **everything** in that system, or it was read with their
+      own login. Releasing the agent for some areas is not enough.
+    - A customer conversation is hidden from handlers without that mailbox or
+      messenger, also when the agent read nothing in it, and from those without
+      an area the agent did read.
     - Messages of an agent to a person, and reminders, arrive without their
       text if that person may not see the data. Push messages for such cards
       say only that something waits. Members who may only look get the notice

@@ -145,10 +145,11 @@ agents](../data-rights.md#personal-agents)).
 Whoever writes to the agent counts as a person from outside, also a colleague.
 When a mail starts the agent, it may read that mail with its attachments,
 answer it in the same conversation, keep the answer as a draft and move the
-mail. It needs a release for **People from outside** to do more in Email (search
-the mailbox, list its folders, read other mails, reply to all, forward, send
-files, or use contacts and calendars) and for every other system it answers
-from. Agents from before 0.86.0 have 14 days. See [Data
+mail. It needs a release for [**People from
+outside**](../data-rights.md#to-people-from-outside) to do more in Email
+(search the mailbox, list its folders, read other mails, reply to all, forward,
+send files, or use contacts and calendars) and for every other system it
+answers from. Agents from before 0.86.0 have 14 days. See [Data
 rights](../data-rights.md#answering-the-message-that-came-in).
 
 ## Guardrails
