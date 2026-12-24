@@ -580,7 +580,7 @@ describe("agents that wait for a decision", () => {
     fireEvent.click(billing.getByRole("checkbox", { name: /^Alles/ }));
     fireEvent.click(billing.getByRole("checkbox", { name: "Personen von außen" }));
     expect(billing.getByRole("alert")).toHaveTextContent(
-      "Jeder, der Nora schreibt, bekommt diese Daten.",
+      "Jeder, der Nora schreibt, kann alle diese Daten bekommen, nicht nur seine eigenen.",
     );
     fireEvent.click(submit(dialog));
     await waitFor(() =>

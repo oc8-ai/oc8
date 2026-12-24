@@ -413,8 +413,8 @@ function SystemBlock({
             <Warning role="alert">
               {fill(
                 t(
-                  "Anybody who writes to {agent} gets these data.",
-                  "Jeder, der {agent} schreibt, bekommt diese Daten.",
+                  "Anybody who writes to {agent} can get all of these data, not only what concerns them.",
+                  "Jeder, der {agent} schreibt, kann alle diese Daten bekommen, nicht nur seine eigenen.",
                 ),
                 { agent: agent.name },
               )}
