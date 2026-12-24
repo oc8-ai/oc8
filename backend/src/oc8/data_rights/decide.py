@@ -440,7 +440,12 @@ async def _login_owner(
 ) -> uuid.UUID | None:
     """The member a login or sign-in belongs to; None: the organisation's, or
     gone. `login` None: the one the connection is pinned to."""
-    login = login or _pinned_login(conn)
+    return await login_owner(db, login or _pinned_login(conn))
+
+
+async def login_owner(db: AsyncSession, login: uuid.UUID | None) -> uuid.UUID | None:
+    """The member the login or sign-in belongs to; None: the organisation's, or
+    gone."""
     if login is None:
         return None
     owner: uuid.UUID | None = await db.scalar(

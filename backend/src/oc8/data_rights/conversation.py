@@ -13,11 +13,15 @@ import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from oc8 import models as m
 from oc8.data_rights.asker import Asker
+from oc8.ids import uuid_or_none
 
 if TYPE_CHECKING:
     from oc8.capas.manifest import ConversationCall, MessageConversation
+    from oc8.data_rights.touched import Mark
 
 #: On a run a message event started: the capa and event, the login it came in on
 #: and, of each message, the values a call may be compared with. Written when the
@@ -46,18 +50,52 @@ def declared_conversation(source: str, event_type: str) -> MessageConversation |
 
 def event_origin(
     source: str, event_type: str, login_id: uuid.UUID, payload: Mapping[str, Any]
-) -> dict[str, Any] | None:
-    """What a run keeps under `ORIGIN_KEY` of the message that starts it; None
-    when its event declares no conversation."""
+) -> dict[str, Any]:
+    """What a run keeps under `ORIGIN_KEY` of the message that starts it. Without
+    messages when its event declares no conversation: nothing is an answer then."""
     declared = declared_conversation(source, event_type)
-    if declared is None:
-        return None
+    messages = (
+        [{name: message_values(payload, name) for name in declared.fields}] if declared else []
+    )
     return {
         "source": source,
         "type": event_type,
         "login_id": str(login_id),
-        "messages": [{name: message_values(payload, name) for name in declared.fields}],
+        "messages": messages,
     }
+
+
+async def origin_mark(db: AsyncSession, origin: object) -> Mark:
+    """What work started by the message `origin` is of holds: content of the
+    system it came in through, like a read of it on the same login."""
+    from oc8.capas.discovery import find_plugin
+    from oc8.capas.manifest import ManifestError, parse_manifest
+    from oc8.data_rights.decide import login_owner
+    from oc8.data_rights.touched import NO_MARK, UNPLACED, Mark
+
+    if not isinstance(origin, Mapping):
+        return NO_MARK
+    source = str(origin.get("source") or "")
+    found = find_plugin(source) if source else None
+    if found is None or not found.valid or found.manifest is None:
+        return NO_MARK
+    try:
+        manifest = parse_manifest(found.manifest)
+    except ManifestError:
+        return NO_MARK
+    connections = manifest.tool_pack.connections if manifest.tool_pack else []
+    declared = declared_conversation(source, str(origin.get("type") or ""))
+    if declared is not None:
+        tools = {call.tool for call in declared.calls}
+        connections = [c for c in connections if tools & set(c.served_tools)] or connections
+    owner = await login_owner(db, uuid_or_none(origin.get("login_id")))
+    entries = set()
+    for connection in connections:
+        # `touched.system_key` of a shipped capa's connection. A capa with areas
+        # does not say which one a message is of.
+        area = UNPLACED if connection.data_areas else "all"
+        entries.add(f"{source}/{connection.key}:" + (f"member:{owner}" if owner else area))
+    return Mark(frozenset(entries), unasked=True)
 
 
 def message_values(payload: Mapping[str, Any], name: str) -> list[str]:
@@ -114,7 +152,7 @@ def _is_of(call: ConversationCall, message: dict[str, Any], arguments: Mapping[s
         return False
     for name, value in arguments.items():
         if name in call.match:
-            if not _equals(value, message.get(call.match[name])):
+            if not _equals(value, message.get(call.match[name]), as_list=name in call.lists):
                 return False
         elif name in call.free:
             if value is not None and not isinstance(value, str | int | float):
@@ -124,10 +162,10 @@ def _is_of(call: ConversationCall, message: dict[str, Any], arguments: Mapping[s
     return True
 
 
-def _equals(value: Any, known: Any) -> bool:
-    """`value` is one of the event's texts, or a list of that one alone (a list
-    of recipients). Letter for letter: what only looks alike is another."""
-    if isinstance(value, list) and len(value) == 1:
+def _equals(value: Any, known: Any, *, as_list: bool) -> bool:
+    """`value` is one of the event's texts, or with `as_list` a list of that one
+    alone. Letter for letter: what only looks alike is another."""
+    if as_list and isinstance(value, list) and len(value) == 1:
         value = value[0]
     return isinstance(value, str) and isinstance(known, list) and value != "" and value in known
 

@@ -8,6 +8,10 @@ the same key, and a file in `data_rights` those its run had when it was kept:
 * `<system>:member:<member id>`: read on that member's own login, so only they
   are known to be allowed to see it.
 
+* `oc8/outside:words` (`OUTSIDE_WORDS`): it holds what somebody outside the
+  organisation wrote. That limits nobody inside; only another one outside, whom
+  nothing is released to (`results.recallable`), never gets it.
+
 `<system>` is the system itself (`system_key`), never its name, which another
 one may have later. Entries are only ever added: a database trigger (migration
 0186) keeps them through every write of a run's whole context. Who may see what
@@ -47,6 +51,9 @@ _ASKED_BY: Final = f'$[*] ? (@.type == "answers").{ASKED_BY_RUN}'
 FLOW_AREAS_KEY: Final = "__data_areas"
 #: The area of a read nobody could place.
 UNPLACED: Final = "?"
+#: The entry of work somebody outside started: their words are its task. Of no
+#: system, so no release is needed to see it.
+OUTSIDE_WORDS: Final = "oc8/outside:words"
 #: In what `FLOW_AREAS_KEY` holds: the agents whose runs read it.
 _AGENTS_KEY: Final = "agents"
 _MEMBERS_OWN = re.compile(r"(?s).*:member:([0-9a-f-]{36})")
@@ -70,6 +77,11 @@ def entries_of(stored: Mapping[str, Any] | None) -> frozenset[str]:
     """The entries of a run's context or a note's metadata."""
     entries = (stored or {}).get(AREAS_KEY)
     return frozenset(map(str, entries)) if isinstance(entries, list) else frozenset()
+
+
+def of_systems(entries: Collection[str]) -> frozenset[str]:
+    """Those that somebody of the organisation may not be allowed to see."""
+    return frozenset(entries) - {OUTSIDE_WORDS}
 
 
 def is_unasked(stored: Mapping[str, Any] | None) -> bool:
@@ -254,11 +266,11 @@ async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
 
 
 async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
-    """Take over the mark of whatever `run` was told: the runs it goes on from,
-    the answers in its chat or messenger conversation, what is pinned to its
-    turn, the stages of its flow before it, the runs or the flow behind the
-    handoff it works on. Called when a run is made, as its task already quotes
-    them, and when a leg starts."""
+    """Take over the mark of whatever `run` was told: the message from outside
+    that started it, the runs it goes on from, the answers in its chat or
+    messenger conversation, what is pinned to its turn, the stages of its flow
+    before it, the runs or the flow behind the handoff it works on. Called when
+    a run is made, as its task already quotes them, and when a leg starts."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY
     from oc8.connections.causal import causal_ancestors
     from oc8.data_rights.pins import handed_on_in_chat, less_oscars_own, told_by_pins
@@ -301,8 +313,29 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
         # The chat's member was shown all of it, whoever it was read for.
         entries = await run_entries(db, in_chat - {run.id})
         told |= Mark(frozenset(await handed_on_in_chat(db, session_id, entries) | pinned.entries))
+    told |= await _told_from_outside(db, run)
     if told.entries:
         await take_over(db, run, told.entries, unasked=told.unasked)
+
+
+async def _told_from_outside(db: AsyncSession, run: m.AgentRun) -> Mark:
+    """The mark of a run whose work somebody outside started: their words are
+    in its task, and a message is content of the system it came in through."""
+    from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
+
+    if not await told_from_outside(db, run):
+        return NO_MARK
+    origin = (run.context or {}).get(ORIGIN_KEY) if run.source == "event" else None
+    return Mark(frozenset({OUTSIDE_WORDS})) | await origin_mark(db, origin)
+
+
+async def told_from_outside(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether the work of `run` is what somebody outside asked for, or may be:
+    an event or a webhook nobody can tell the cause of."""
+    from oc8.data_rights.asker import resolve_asker
+
+    asker = await resolve_asker(db, run)
+    return asker.outside or (asker.kind == "unidentified" and run.source in ("event", "webhook"))
 
 
 async def hand_up(db: AsyncSession, finished: m.AgentRun) -> None:
@@ -453,10 +486,13 @@ async def seen_entries(
     agent: m.Agent | None = None,
 ) -> frozenset[str]:
     """Those of `entries` the member may see: their own, what is released to a
-    department of theirs, and with `agent` what they may learn through it."""
+    department of theirs, and with `agent` what they may learn through it. What
+    somebody outside wrote in no system withholds nothing from anybody."""
+    outside = frozenset(entries) & {OUTSIDE_WORDS}
+    entries = of_systems(entries)
     member = await live_member(db, member_id) if member_id is not None and entries else None
     if member is None:
-        return frozenset()
+        return outside
     departments: frozenset[uuid.UUID] | None = None
     systems: dict[str, list[m.McpConnection]] = {}
     seen: set[str] = set()
@@ -476,7 +512,7 @@ async def seen_entries(
             ):
                 seen.add(entry)
                 break
-    return frozenset(seen)
+    return outside | seen
 
 
 async def _systems(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, list[m.McpConnection]]:

@@ -5326,7 +5326,7 @@ async def execute_control_tool(
         )
         # Nor one of a run that read what this one may not use for whoever asked.
         reader = await resolve_asker(db, reading) if reading is not None else UNIDENTIFIED
-        usable = await usable_files(db, *conditions[:3], agent=agent, asker=reader)
+        usable = await usable_files(db, *conditions[:3], agent=agent, asker=reader, run=reading)
         conditions.append(or_(m.FileAttachment.owner_id == run_id, usable))
         ordering: list[Any] = []
         if not run_id_arg and run_id is not None:

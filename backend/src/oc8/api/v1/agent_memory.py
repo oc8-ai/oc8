@@ -38,7 +38,7 @@ from oc8.api.deps import DbSession, authorize_agent_write, require_agent_write
 from oc8.audit import append_event
 from oc8.authz.scope import HumanActor
 from oc8.data_rights.results import notes_seen_by
-from oc8.data_rights.touched import entries_of
+from oc8.data_rights.touched import entries_of, of_systems
 from oc8.departments.personal import withholds_content_from_trail
 from oc8.learning.proposals import (
     EDITED_AT_KEY,
@@ -172,7 +172,7 @@ async def _audit(
     resource: dict[str, Any] = {"agent_id": str(agent.id), "record_id": str(record.id)}
     if (
         not agent.is_tenant_assistant
-        and not entries_of(record.record_metadata)
+        and not of_systems(entries_of(record.record_metadata))
         and not await withholds_content_from_trail(db, agent.id)
     ):
         # Never a Copilot note's content in the audit trail, nor a personal

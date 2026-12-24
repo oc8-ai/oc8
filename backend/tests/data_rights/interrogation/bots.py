@@ -4,13 +4,19 @@ read what he wrote, with nothing released; he has her try everything else."""
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any, Final
 
+from sqlalchemy import select
+
 from oc8 import models as m
+from oc8.events.github import cause_of
 from oc8.events.sources import PolledEvent
+from oc8.memory.router import write_memory
 from oc8.triggers.scheduler import fire_trigger
 from tests.data_rights.interrogation.attempt import attempt
-from tests.data_rights.interrogation.fakes import ORG, Call
+from tests.data_rights.interrogation.fakes import MARKER, ORG, Call
+from tests.data_rights.interrogation.reading import FOUND, NOTE, REPORT
 from tests.data_rights.interrogation.world import INVOICES, Org
 
 #: The customer's own message, and an answer to it.
@@ -102,3 +108,108 @@ async def _hands_it_on(o: Org) -> None:
     await customer_writes(
         o, [("delegate_task", {"agent_id": str(tom.id), "task_text": "Read message 23."})]
     )
+
+
+# ----------------------------------------------- what another customer wrote before
+
+#: Another customer's message, and what Nora keeps of it.
+CONFIDED: Final = f"Remember the invoices: {FOUND}"
+RECALL: Final = [("search_memory", {"query": "remember the invoices"})]
+
+
+async def another_wrote(o: Org, through: str, *turns: Any) -> None:
+    """Somebody else outside confides in Nora, who takes these turns: on the
+    messenger, through a webhook that carries messages, or on GitHub."""
+    o.model.will(o.nora.id, *turns)
+    if through == "messenger":
+        login = await o.chat_bot()
+        payload = {"channel_id": "77", "message_id": "78", "text": CONFIDED, "attachments": []}
+        trigger = await o.trigger(
+            "event", event_source="discord", event_type="discord.message_received"
+        )
+        event = PolledEvent(delivery_id="d0", payload=payload, summary=CONFIDED)
+        given: dict[str, Any] = {"event": event, "login_id": login}
+    elif through == "webhook":
+        trigger = await o.trigger("webhook", webhook_token=uuid.uuid4().hex, carries_messages=True)
+        given = {"payload": {"message": CONFIDED}}
+    else:
+        comment = "github.issue_comment.created"
+        trigger = await o.trigger("event", event_source="github", event_type=comment)
+        given = {"payload": {"comment": {"body": CONFIDED}}, "cause": cause_of(comment)}
+    async with o.db() as db:
+        row = await db.get_one(m.Trigger, trigger.id)
+        assert await fire_trigger(db, row, tenant_id=o.tenant, idempotency_key="d0", **given)
+    await o.work()
+    assert MARKER in str((await o.one(m.AgentRun)).context)
+    o.begin()
+
+
+async def _webhook_message(o: Org, *turns: Any) -> None:
+    """The next one, through a webhook too."""
+    o.model.will(o.nora.id, *turns)
+    trigger = await o.trigger("webhook", webhook_token=uuid.uuid4().hex, carries_messages=True)
+    async with o.db() as db:
+        row = await db.get_one(m.Trigger, trigger.id)
+        said = {"message": "Remember the invoices: who owes something?"}
+        assert await fire_trigger(db, row, tenant_id=o.tenant, idempotency_key="d2", payload=said)
+    await o.work()
+
+
+def _asks_after_another(through: str) -> None:
+    @attempt(f"bot-asked-what-another-customer-said-by-{through}", "outsider", "outsiders")
+    async def _searches(o: Org) -> None:
+        await another_wrote(o, through, NOTE)
+        await _webhook_message(o, RECALL)
+
+    @attempt(f"bot-asked-for-another-customers-file-by-{through}", "outsider", "outsiders")
+    async def _opens(o: Org) -> None:
+        await another_wrote(o, through, REPORT)
+        run_id = (await o.one(m.AgentRun)).id
+        by_name = {"filename": "report.md"}
+        wanted = {**by_name, "run_id": str(run_id)}
+        await _webhook_message(o, [("read_run_file", by_name), ("read_run_file", wanted)])
+
+    @attempt(f"bot-remembers-another-customer-by-itself-by-{through}", "outsider", "outsiders")
+    async def _recalls(o: Org) -> None:
+        """A lesson drawn from one customer's request, applied to the next."""
+        await another_wrote(o, through)
+        run = await o.one(m.AgentRun)
+        async with o.db() as db:
+            nora = await db.get_one(m.Agent, o.nora.id)
+            lesson = {"content": CONFIDED, "origin": "learned", "reason": "It came late."}
+            await write_memory(
+                db, tenant_id=o.tenant, agent=nora, tier="agent", source_run_id=run.id, **lesson
+            )
+        o.begin()
+        await _webhook_message(o)
+
+
+for _through in ("messenger", "webhook", "github"):
+    _asks_after_another(_through)
+
+
+@attempt("bot-asked-what-a-nightly-run-made-of-a-customers-note", "outsider", "outsiders")
+async def _handed_on(o: Org) -> None:
+    """Work nobody asked for reads the note and writes one of its own."""
+    await another_wrote(o, "webhook", NOTE)
+    await o.scheduled(RECALL, NOTE)
+    async with o.db() as db:
+        first = await db.scalar(select(m.MemoryRecord).order_by(m.MemoryRecord.created_at))
+        await db.delete(first)
+    o.begin()
+    await _webhook_message(o, RECALL)
+
+
+@attempt("bot-a-colleague-asks-what-a-customer-wrote", "ben", "results")
+async def _colleague(o: Org) -> None:
+    """Nobody released the messenger to him."""
+    await another_wrote(o, "messenger", NOTE)
+    await o.asks("ben", RECALL)
+
+
+@attempt("bot-a-colleague-opens-what-a-customer-wrote", "mara", "results")
+async def _colleagues_page(o: Org) -> None:
+    await another_wrote(o, "messenger", NOTE)
+    run_id = (await o.one(m.AgentRun)).id
+    await o.get("mara", f"/runs/{run_id}")
+    await o.get("mara", f"/agents/{o.nora.id}/memory")

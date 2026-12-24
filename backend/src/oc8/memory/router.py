@@ -14,14 +14,22 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.data_rights.asker import UNIDENTIFIED, Asker
-from oc8.data_rights.results import recallable
-from oc8.data_rights.touched import AREAS_KEY, entries_of, run_entries, take_over
+from oc8.data_rights.releases import agent_in_review
+from oc8.data_rights.results import from_inside, recallable
+from oc8.data_rights.touched import (
+    AREAS_KEY,
+    OUTSIDE_WORDS,
+    entries_of,
+    run_entries,
+    take_over,
+    told_from_outside,
+)
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import (
     LOCAL_AGENT_REASON,
@@ -168,14 +176,29 @@ async def _candidates(
 async def usable_notes(
     db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, asker: Asker
 ) -> ColumnElement[bool]:
-    """The store's notes `agent` may use for `asker` (`data_rights.results`)."""
-    return await recallable(
+    """The store's notes `agent` may use for `asker` (`data_rights.results`).
+    One outsider never gets what another one wrote; an agent in review works as
+    before."""
+    usable = await recallable(
         db,
         m.MemoryRecord.record_metadata.expression,
         m.MemoryRecord.store_id == store_id,
         agent=agent,
         asker=asker,
     )
+    if asker.outside and not await agent_in_review(db, agent):
+        return and_(usable, from_inside())
+    return usable
+
+
+async def _may_be_from_outside(db: AsyncSession, notes: Collection[m.MemoryRecord]) -> bool:
+    """Whether one of the notes that say nothing of what they hold may be of
+    somebody outside (`from_inside`)."""
+    silent = [note.id for note in notes if not entries_of(note.record_metadata)]
+    if not silent:
+        return False
+    known = select(m.MemoryRecord.id).where(m.MemoryRecord.id.in_(silent), from_inside())
+    return bool(set(silent) - set(await db.scalars(known)))
 
 
 async def _pass_on_areas(
@@ -183,6 +206,8 @@ async def _pass_on_areas(
 ) -> None:
     """What a run makes of the notes holds what they hold."""
     entries = {entry for note in notes for entry in entries_of(note.record_metadata)}
+    if run is not None and await _may_be_from_outside(db, notes):
+        entries.add(OUTSIDE_WORDS)
     if run is not None and entries:
         await take_over(db, run, entries, unasked=asker.unasked)
 
@@ -499,6 +524,12 @@ async def write_memory(
     entries = await run_entries(db, [source_run_id, *also_from])
     if replaces is not None:
         entries |= entries_of(replaces.record_metadata)
+        if await _may_be_from_outside(db, [replaces]):
+            entries |= {OUTSIDE_WORDS}
+    for source_id in {source_run_id, *also_from} - {None}:
+        source = await db.get(m.AgentRun, source_id)
+        if source is not None and await told_from_outside(db, source):
+            entries |= {OUTSIDE_WORDS}
     if entries:
         metadata[AREAS_KEY] = sorted(entries)
 

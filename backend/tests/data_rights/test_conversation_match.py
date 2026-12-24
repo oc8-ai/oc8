@@ -21,6 +21,7 @@ CALL = ConversationCall(
     match={"id": "id", "to": "sender"},
     free=["text"],
     absent=["cc", "all"],
+    lists=["to"],
 )
 MESSAGE = {"id": ["7"], "sender": ["carl@customer.test"]}
 GOOD: dict[str, Any] = {"id": "7", "to": "carl@customer.test", "text": "Hi"}
@@ -45,6 +46,7 @@ def test_it_answers_the_message(change: dict[str, Any]) -> None:
     "change",
     [
         {"id": 7},
+        {"id": ["7"]},  # no list, says the manifest
         {"id": ""},
         {"id": None},
         {"id": " 7"},

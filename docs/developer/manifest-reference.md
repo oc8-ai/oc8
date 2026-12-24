@@ -255,6 +255,7 @@ fields = ["id", "from_address"] # the payload fields calls are compared with
 tool = "mail_reply"
 does = "reply"                  # or "read"
 match = { messageId = "id", recipients = "from_address" }
+lists = ["recipients"]          # which of these the tool takes as a list
 free = ["body"]
 absent = ["cc", "bcc", "attachments"]
 ```
@@ -264,7 +265,8 @@ absent = ["cc", "bcc", "attachments"]
 | `fields` | Fields of the event's payload, or `list.field` for the objects of a list (`attachments.id`). Exactly the ones `match` uses. oc8 keeps their values on the run when the event comes in; only text counts. |
 | `calls[].tool` | A tool a connection of this capa serves. List it twice for messages of different shapes; one fitting entry is enough. |
 | `calls[].does` | `reply`: answers or marks the message and returns nothing of it. `read`: returns the message or an attachment, and is noted on the run like any other read. |
-| `calls[].match` | Argument to field. Each must be there and equal the field letter for letter, all of the same message. A list argument must hold that one value alone. |
+| `calls[].match` | Argument to field. Each must be there and equal the field letter for letter, all of the same message. |
+| `calls[].lists` | Those of `match` the tool takes as a list. A list that holds the field's value alone counts for them; for any other argument a list never does. |
 | `calls[].free` | Arguments that may hold any text, number or yes/no. |
 | `calls[].absent` | Arguments that must be missing, empty or false. |
 

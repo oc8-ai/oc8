@@ -283,6 +283,7 @@ class RunFiles:
             m.FileAttachment.owner_id.in_(runs),
             agent=await db.get_one(m.Agent, self.agent_id),
             asker=await resolve_asker(db, run),
+            run=run,
         )
 
     async def _find(self, db: AsyncSession, ref: str) -> m.FileAttachment | None:

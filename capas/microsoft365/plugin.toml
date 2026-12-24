@@ -82,6 +82,7 @@ fields = ["id", "mailbox", "from_address"]
 tool = "mail_reply"
 does = "reply"
 match = { messageId = "id", userId = "mailbox", recipients = "from_address" }
+lists = ["recipients"]
 free = ["body", "html", "importance"]
 absent = ["cc", "bcc", "attachments"]
 

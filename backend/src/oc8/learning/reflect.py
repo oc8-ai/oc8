@@ -78,13 +78,14 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, select, text, true, update
+from sqlalchemy import ColumnElement, and_, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.digest import build_work_digest
 from oc8.data_rights.asker import resolve_asker
-from oc8.data_rights.touched import holds_only, run_entries
+from oc8.data_rights.results import from_inside
+from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS, holds_only, run_entries
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import agent_runs_locally
 from oc8.learning import background
@@ -667,9 +668,12 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     if store is not None and task:
         # And here none that holds what the run did not read: the lesson
         # inherits the run's data areas, not theirs.
-        known = holds_only(
-            m.MemoryRecord.record_metadata.expression, await run_entries(db, [run.id])
-        )
+        read = await run_entries(db, [run.id])
+        known = holds_only(m.MemoryRecord.record_metadata.expression, read)
+        if OUTSIDE_WORDS not in read:
+            # A marked note is judged above; an older one says nothing of it.
+            marked = m.MemoryRecord.record_metadata.has_key(AREAS_KEY)
+            known = and_(known, or_(marked, from_inside()))
         notes = await similar_records(
             db,
             store=store,

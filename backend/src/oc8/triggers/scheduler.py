@@ -26,7 +26,8 @@ from oc8.data_rights.asker import (
     asker_stamp,
     webhook_asker,
 )
-from oc8.data_rights.conversation import ORIGIN_KEY, event_origin
+from oc8.data_rights.conversation import ORIGIN_KEY, event_origin, origin_mark
+from oc8.data_rights.touched import NO_MARK, OUTSIDE_WORDS, Mark
 from oc8.db.session import tenant_session
 from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
@@ -156,6 +157,7 @@ async def fire_trigger(
             idempotency_key=idempotency_key,
             payload=payload,
             event=event,
+            login_id=login_id,
             cause=cause,
         )
     assert trigger.agent_id is not None  # ck_trigger_target: no flow_id
@@ -184,23 +186,20 @@ async def fire_trigger(
     if payload is not None:
         task = f"{task}\n\nWebhook payload:\n{json.dumps(payload, indent=2, default=str)}"
     context: dict[str, Any] = {"task": task, "trigger_id": str(trigger.id)}
+    asker = AUTOMATIC
     if trigger.kind in ("event", "webhook"):
-        context.update(asker_stamp(await _behind(db, trigger, event, cause)))
+        asker = await _behind(db, trigger, event, cause)
+        context.update(asker_stamp(asker))
     if event is not None:
         from oc8.events.sources import event_block
 
         label = event_label or trigger.event_type or "event"
         context["task"] = f"{task}\n\n{event_block(label, event.summary)}"
         context["event_payload"] = event.payload
-        origin = (
-            event_origin(
+        if login_id is not None and asker.kind != "automatic":
+            context[ORIGIN_KEY] = event_origin(
                 trigger.event_source or "", trigger.event_type or "", login_id, event.payload
             )
-            if login_id is not None
-            else None
-        )
-        if origin is not None:
-            context[ORIGIN_KEY] = origin
     coalesce_key = f"trigger:{trigger.id}"
     conversation = event.conversation if event is not None else None
     if conversation is not None and conversation_login_id is not None:
@@ -249,6 +248,7 @@ async def fire_flow_trigger(
     idempotency_key: str | None = None,
     payload: Any = None,
     event: PolledEvent | None = None,
+    login_id: uuid.UUID | None = None,
     cause: Asker = UNIDENTIFIED,
 ) -> bool:
     """Start the flow of `trigger` (`oc8.collab.flow_triggers`); True when a
@@ -257,7 +257,7 @@ async def fire_flow_trigger(
     second scheduler that read the same slot as due starts nothing more.
     Any other kind fires under `idempotency_key` (None: never deduped), with
     the polled event's payload or the caller's `payload` as the event;
-    `cause` as in `fire_trigger`.
+    `login_id` and `cause` as in `fire_trigger`.
     Raises `TenantInactive` as the agent intake does."""
     from oc8.collab.flow_triggers import start_flow_from_trigger
 
@@ -273,7 +273,16 @@ async def fire_flow_trigger(
     # Written before the start reads the row again under its lock.
     await db.flush()
     asker = await _behind(db, trigger, event, cause)
-    started = await start_flow_from_trigger(db, trigger, data, key, asker=asker)
+    mark = NO_MARK
+    if asker.kind == "unidentified":
+        # What the flow is given is what they wrote, like a run's task.
+        agents = frozenset({trigger.agent_id} if trigger.agent_id is not None else ())
+        mark = Mark(frozenset({OUTSIDE_WORDS}), agents=agents)
+        if event is not None and login_id is not None:
+            source, event_type = trigger.event_source or "", trigger.event_type or ""
+            origin = event_origin(source, event_type, login_id, event.payload)
+            mark |= await origin_mark(db, origin)
+    started = await start_flow_from_trigger(db, trigger, data, key, asker=asker, mark=mark)
     return isinstance(started, m.FlowRun)
 
 

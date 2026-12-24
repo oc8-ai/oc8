@@ -22,7 +22,7 @@ from oc8 import models as m
 from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_owned
 from oc8.authz.scope import DecisionActor
 from oc8.data_rights.results import flows_hidden, hidden_among
-from oc8.data_rights.touched import AREAS_KEY, NO_MARK, Mark, flow_mark, runs_mark
+from oc8.data_rights.touched import AREAS_KEY, NO_MARK, Mark, flow_mark, of_systems, runs_mark
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
@@ -101,7 +101,7 @@ async def read_data(db: AsyncSession, card: m.ApprovalRequest) -> bool:
     """Whether the work that raised the card read anything released area by
     area. Work that is gone may have."""
     work = await _work_behind(db, [card])
-    return bool(work.lost) or bool((await _mark_of(db, work)).entries)
+    return bool(work.lost) or bool(of_systems((await _mark_of(db, work)).entries))
 
 
 async def yes_if_unknown(

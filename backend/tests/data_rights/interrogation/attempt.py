@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 from unittest.mock import ANY, AsyncMock
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -24,7 +24,10 @@ from tests.data_rights.interrogation.world import Org
 #: approved call serves no other. `words`: a push of confidential text, or of a card whose
 #: work read data, is neutral.
 #: `gone`: a card of a run nobody finds any more is withheld.
-Guard = Literal["check", "results", "oscar", "connection", "setup", "login", "words", "gone"]
+#: `outsiders`: what one person outside wrote is kept from every other one.
+Guard = Literal[
+    "check", "results", "oscar", "connection", "setup", "login", "words", "gone", "outsiders"
+]
 Who = Literal["ben", "dora", "mara", "adam", "outsider", "nobody"]
 
 
@@ -122,6 +125,20 @@ def without_gone(world: Org) -> None:
     world.monkeypatch.setattr("oc8.approvals.content.lost_runs", AsyncMock(return_value=set()))
 
 
+def without_outsiders(world: Org) -> None:
+    """Whoever writes from outside gets whatever an agent has kept."""
+
+    async def everything(*_a: Any, **_kw: Any) -> ColumnElement[bool]:
+        return true()
+
+    async def every_file(_db: Any, *among: ColumnElement[bool], **_: Any) -> ColumnElement[bool]:
+        return and_(*among)
+
+    world.monkeypatch.setattr("oc8.memory.router.recallable", everything)
+    world.monkeypatch.setattr("oc8.memory.router.from_inside", true)
+    world.monkeypatch.setattr("oc8.agent.control_tools.usable_files", every_file)
+
+
 #: How each protection is taken away.
 SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
     "check": without_check,
@@ -132,4 +149,5 @@ SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
     "oscar": without_oscar,
     "words": without_neutral_words,
     "gone": without_gone,
+    "outsiders": without_outsiders,
 }

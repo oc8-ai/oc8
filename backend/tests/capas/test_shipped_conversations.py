@@ -62,6 +62,11 @@ def _schemas(capa: str) -> dict[str, dict[str, Any]]:
     return schemas
 
 
+def _types(schema: dict[str, Any], name: str) -> list[str]:
+    declared = schema["properties"][name].get("type", [])
+    return [declared] if isinstance(declared, str) else list(declared)
+
+
 @pytest.mark.parametrize(("capa", "event"), sorted(SHIPPED))
 def test_every_argument_of_a_declared_tool_is_decided_on(capa: str, event: str) -> None:
     schemas = _schemas(capa)
@@ -69,6 +74,8 @@ def test_every_argument_of_a_declared_tool_is_decided_on(capa: str, event: str) 
         taken = set(schemas[call.tool]["properties"])
         assert taken == {*call.match, *call.free, *call.absent}, call.tool
         assert not set(schemas[call.tool].get("required", [])) & set(call.absent), call.tool
+        takes_list = {n for n in call.match if "array" in _types(schemas[call.tool], n)}
+        assert takes_list == set(call.lists), call.tool
 
 
 #: What each capa declares. A tool added here widens what a stranger may have an
@@ -133,6 +140,7 @@ BROKEN: dict[str, Callable[[dict[str, Any]], None]] = {
     "an unknown key": lambda t: t["conversation"].update(anyone=True),
     "an unknown key of a call": lambda t: _first(t).update(optional=["x"]),
     "nothing to match": lambda t: _first(t).update(match={}),
+    "a list that is not matched": lambda t: _first(t).update(lists=["text"]),
     "an argument in two lists": lambda t: _first(t).update(absent=["text"]),
     "neither reply nor read": lambda t: _first(t).update(does="send"),
     "no calls": lambda t: t["conversation"].update(calls=[]),

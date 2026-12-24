@@ -12,7 +12,7 @@ from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.conversations.log import ConversationRef
 from oc8.data_rights.conversation import ORIGIN_KEY
-from oc8.data_rights.touched import system_key
+from oc8.data_rights.touched import OUTSIDE_WORDS, system_key
 from oc8.modelrouter import ToolCall
 from tests.conftest import AppSessionFactory
 from tests.data_rights.gates import GATES, Gate
@@ -66,19 +66,21 @@ async def test_it_answers_and_reads_the_message_that_started_it(
     gate: Gate, messenger: Messenger
 ) -> None:
     login = await open_office(gate, messenger)
+    # What the run holds from its start: somebody outside wrote it, in there.
+    message = {OUTSIDE_WORDS, f"{system_key(gate.conn)}:all"}
     for call in messenger.replies:
         # Each in a run of its own: one run answers a customer once.
         gate.run_id = await arrives(gate, messenger, login)
         result = await gate.call(*call)
         assert gate.bridge.calls[-1:] == [call], result.text
-        assert "data_areas" not in result.context  # an answer teaches nobody anything
+        assert set(result.context["data_areas"]) == message  # and nothing of the answer
         async with gate.world.app_session(gate.world.tenant) as db:
             (await db.get_one(m.AgentRun, gate.run_id)).state = "done"
     gate.bridge.calls.clear()
     gate.run_id = await arrives(gate, messenger, login)
     read = await gate.calls(messenger.reads)
     assert gate.bridge.calls == messenger.reads, [r.text for r in read]
-    assert set(read[-1].context["data_areas"]) == {f"{system_key(gate.conn)}:all"}
+    assert set(read[-1].context["data_areas"]) == message
 
 
 @pytest.mark.parametrize("name", ["email", "microsoft365", "google_workspace"])

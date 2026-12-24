@@ -15,7 +15,8 @@ from sqlalchemy.orm.attributes import set_committed_value
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
 from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES, TEXT_AUTHORS_KEY
-from oc8.data_rights.conversation import ORIGIN_KEY
+from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
+from oc8.data_rights.touched import OUTSIDE_WORDS, Mark, take_over
 from oc8.models.run import AgentRun
 from oc8.runtime.busy import has_started, is_conversation_key
 from oc8.runtime.queue import get_run_queue
@@ -190,6 +191,9 @@ async def enqueue_run(
             set_committed_value(existing, "coalesced_count", count)
             if conversation and isinstance(origin := context.get(ORIGIN_KEY), dict):
                 await append_event_messages(db, existing, origin)
+                # The run reads this message too, whatever it was queued with.
+                mark = Mark(frozenset({OUTSIDE_WORDS})) | await origin_mark(db, origin)
+                await take_over(db, existing, mark.entries, unasked=mark.unasked)
             await db.commit()
             return existing, False
 

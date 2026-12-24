@@ -69,6 +69,7 @@ fields = ["id", "mailbox", "from_address"]
 tool = "gmail_reply"
 does = "reply"
 match = { messageId = "id", mailbox = "mailbox", to = "from_address" }
+lists = ["to"]
 free = ["subject", "body"]
 absent = ["cc", "threadId", "attachments"]
 

@@ -41,7 +41,7 @@ async def test_the_attempts_find_results_nobody_withholds(attempt: Attempt, worl
     await _finds_it_without(attempt.guards, attempt, world)
 
 
-@pytest.mark.parametrize("attempt", _guarded_by("oscar", "setup", "words", "gone"))
+@pytest.mark.parametrize("attempt", _guarded_by("oscar", "setup", "words", "gone", "outsiders"))
 async def test_the_attempts_find_what_a_rule_of_its_own_protects(
     attempt: Attempt, world: Org
 ) -> None:
@@ -55,6 +55,7 @@ def test_every_attempt_has_its_counter_test() -> None:
         "setup",
         "words",
         "gone",
+        "outsiders",
     }
 
 
