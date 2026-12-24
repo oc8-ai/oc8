@@ -53,6 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.backup.tables import table_by_name
 from oc8.copilot.privacy import oscar_agent_ids
+from oc8.db.lists import one_of
 
 #: The manifest's "excluded" entry for all of this.
 OSCAR_CHATS: Final = "oscar_chats"
@@ -570,7 +571,7 @@ async def left_out(db: AsyncSession, *, tenant_id: uuid.UUID) -> LeftOut:
         found = await db.scalars(
             select(cast(table.c.id, String)).where(
                 table.c.tenant_id == tenant_id,
-                cast(table.c.id, String).in_([i for k, i in named if k == kind]),
+                one_of(cast(table.c.id, String), [i for k, i in named if k == kind]),
                 *not_oscars(name, tenant_id),
             )
         )

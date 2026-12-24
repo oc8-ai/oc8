@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights.results import hidden_among
 from oc8.data_rights.touched import runs_behind
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.person import FOR_MEMBER
@@ -73,9 +74,9 @@ async def hidden_messages(
     messages = list(messages)
     if not messages:
         return frozenset()
-    behind = await runs_behind(db, m.ChatMessage.id.in_([message.id for message in messages]))
+    behind = await runs_behind(db, one_of(m.ChatMessage.id, [message.id for message in messages]))
     known = set(
-        await db.scalars(select(m.AgentRun.id).where(m.AgentRun.id.in_(set(behind.values()))))
+        await db.scalars(select(m.AgentRun.id).where(one_of(m.AgentRun.id, set(behind.values()))))
     )
     unknown = [
         message

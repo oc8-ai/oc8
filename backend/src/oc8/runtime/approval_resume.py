@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8.approvals.repo import department_after_person
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.asker import end_persons_part, record_text_author
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.identity import OrgMember
 from oc8.models.ops import ApprovalRequest
@@ -229,13 +230,13 @@ async def runs_of_decided_approvals(
     cards = list(
         await db.scalars(
             select(ApprovalRequest).where(
-                ApprovalRequest.id.in_(approval_ids), ApprovalRequest.status != "pending"
+                one_of(ApprovalRequest.id, approval_ids), ApprovalRequest.status != "pending"
             )
         )
     )
     named = {c.id: run_id for c in cards if (run_id := uuid_or_none(_run_named(c))) is not None}
     rows = await db.execute(
-        select(AgentRun.id, AgentRun.task_id).where(AgentRun.id.in_(named.values()))
+        select(AgentRun.id, AgentRun.task_id).where(one_of(AgentRun.id, named.values()))
     )
     task_of = {run_id: task_id for run_id, task_id in rows}
     found: dict[uuid.UUID, uuid.UUID] = {}

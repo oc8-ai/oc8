@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.batches.runs import runs_of_rows
 from oc8.data_rights.releases import live_member, release_for, system_of, team_departments
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
 AREAS_KEY: Final = "data_areas"
@@ -165,7 +166,7 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
-    return await distinct_entries(db, m.AgentRun.context.expression, m.AgentRun.id.in_(ids))
+    return await distinct_entries(db, m.AgentRun.context.expression, one_of(m.AgentRun.id, ids))
 
 
 async def distinct_entries(
@@ -239,7 +240,7 @@ async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Ma
     unasked = m.AgentRun.context[UNASKED_KEY].astext.is_not_distinct_from("true")
     rows = await db.execute(
         select(m.AgentRun.agent_id, func.bool_or(unasked))
-        .where(m.AgentRun.id.in_(ids), m.AgentRun.context.has_key(AREAS_KEY))
+        .where(one_of(m.AgentRun.id, ids), m.AgentRun.context.has_key(AREAS_KEY))
         .group_by(m.AgentRun.agent_id)
     )
     by_agent = {agent_id: bool(some) for agent_id, some in rows}

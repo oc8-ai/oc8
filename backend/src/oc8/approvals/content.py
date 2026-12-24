@@ -23,6 +23,7 @@ from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_own
 from oc8.authz.scope import DecisionActor
 from oc8.data_rights.results import flows_hidden, hidden_among
 from oc8.data_rights.touched import AREAS_KEY, NO_MARK, Mark, flow_mark, runs_mark
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,9 @@ async def lost_runs(db: AsyncSession, run_ids: set[uuid.UUID]) -> set[uuid.UUID]
     """Those of the runs that are not there any more."""
     if not run_ids:
         return set()
-    return run_ids - set(await db.scalars(select(m.AgentRun.id).where(m.AgentRun.id.in_(run_ids))))
+    return run_ids - set(
+        await db.scalars(select(m.AgentRun.id).where(one_of(m.AgentRun.id, run_ids)))
+    )
 
 
 async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> _Work:
@@ -63,7 +66,7 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
             of_task.setdefault(card.task_id, []).append(card.id)
     lost = await lost_runs(db, set().union(*work.runs.values()))
     if work.flows:
-        found = await db.scalars(select(m.FlowRun).where(m.FlowRun.id.in_(work.flows.values())))
+        found = await db.scalars(select(m.FlowRun).where(one_of(m.FlowRun.id, work.flows.values())))
         work.flow_runs = {flow_run.id: flow_run for flow_run in found}
     work.lost = frozenset(
         {card_id for card_id, of_card in work.runs.items() if of_card & lost}
@@ -72,7 +75,7 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
     if of_task:
         rows = await db.execute(
             select(m.AgentRun.task_id, m.AgentRun.id).where(
-                m.AgentRun.task_id.in_(of_task), m.AgentRun.context.has_key(AREAS_KEY)
+                one_of(m.AgentRun.task_id, of_task), m.AgentRun.context.has_key(AREAS_KEY)
             )
         )
         for task_id, run_id in rows:

@@ -30,6 +30,7 @@ from oc8.collab.handoff import (
 from oc8.collab.intake import route_to_team_lead
 from oc8.data_rights.results import flow_start_hidden, stages_hidden, tasks_hidden
 from oc8.data_rights.touched import NO_MARK, flow_mark, member_of, runs_mark
+from oc8.db.lists import one_of
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -114,9 +115,9 @@ async def _hidden_from(
     member_id = await member_id_for_principal(db, principal)
     hidden: set[uuid.UUID] = set()
     if tasks:
-        hidden |= await tasks_hidden(db, m.Task.id.in_(tasks), member_id=member_id)
+        hidden |= await tasks_hidden(db, one_of(m.Task.id, tasks), member_id=member_id)
     if flows:
-        runs = list(await db.scalars(select(m.FlowRun).where(m.FlowRun.id.in_(flows))))
+        runs = list(await db.scalars(select(m.FlowRun).where(one_of(m.FlowRun.id, flows))))
         hidden |= set(await stages_hidden(db, runs, member_id=member_id))
         hidden |= {run.id for run in runs if await flow_start_hidden(db, run, member_id=member_id)}
     withheld = [h for h in handoffs if {h.source_task_id, h.flow_run_id} & hidden]

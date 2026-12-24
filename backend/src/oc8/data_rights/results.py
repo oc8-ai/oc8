@@ -32,6 +32,7 @@ from oc8.data_rights.touched import (
     named_runs,
     seen_entries,
 )
+from oc8.db.lists import one_of
 from oc8.departments.repo import teams_of_members
 from oc8.runtime.person import is_conversation_of_sql, run_columns, whose_run, whose_runs
 
@@ -81,7 +82,7 @@ async def hidden_among(
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
-    return await hidden_runs(db, await _marked(db, m.AgentRun.id.in_(ids)), member_id=member_id)
+    return await hidden_runs(db, await _marked(db, one_of(m.AgentRun.id, ids)), member_id=member_id)
 
 
 async def _marked(db: AsyncSession, *where: ColumnElement[bool]) -> list[m.AgentRun]:
@@ -161,7 +162,7 @@ async def stages_hidden(
         for states in (context.get("stages") or {}, context.get(HISTORY_KEY) or {}):
             for stage_id, state in states.items():
                 made_by.setdefault((flow_run.id, stage_id), set()).update(named_runs(state))
-    of_these = m.AgentBatch.flow_run_id.in_([flow_run.id for flow_run in flow_runs])
+    of_these = one_of(m.AgentBatch.flow_run_id, [flow_run.id for flow_run in flow_runs])
     marked = m.AgentRun.context.has_key(AREAS_KEY)
     agents = select(m.AgentBatch.agent_id).where(of_these)
     # The items' runs only where an agent of theirs read anything at all.

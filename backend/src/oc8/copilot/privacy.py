@@ -33,6 +33,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, Select, and_, exists, false, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.chat import ChatSession
 from oc8.models.core import Agent
@@ -120,7 +121,7 @@ async def oscar_run_members(
         return {}
     rows = await db.execute(
         select(AgentRun.id, conversation_member_sql(run_columns())).where(
-            AgentRun.id.in_(run_ids), AgentRun.agent_id.in_(oscar_agent_ids())
+            one_of(AgentRun.id, run_ids), AgentRun.agent_id.in_(oscar_agent_ids())
         )
     )
     return {row[0]: row[1] for row in rows.all()}

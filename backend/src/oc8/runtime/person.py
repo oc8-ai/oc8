@@ -48,6 +48,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
 FOR_PERSON: Final = "for_person"
@@ -530,7 +531,7 @@ async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uui
     if not ids:
         return {}
     rows = await db.execute(
-        select(m.AgentRun.id, *_whose_columns(run_columns())).where(m.AgentRun.id.in_(ids))
+        select(m.AgentRun.id, *_whose_columns(run_columns())).where(one_of(m.AgentRun.id, ids))
     )
     return {
         rid: Whose(member_id=member, autonomous=bool(own), steered_by=steerer, answered_by=answerer)
