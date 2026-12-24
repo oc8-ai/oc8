@@ -157,6 +157,7 @@ import { RunFailureReason, RunModelSteps } from "@/components/run-reasoning";
 import { EffortField } from "@/components/effort-field";
 import { AgentToolAccessPanel } from "@/components/connections/agent-tool-access";
 import { AccessRefusedNotice } from "@/components/connections/access-refused-notice";
+import { SystemChangedNotice } from "@/components/connections/system-changed-notice";
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
@@ -3387,6 +3388,7 @@ function RunTranscriptContent({ run }: { run: RunDTO }) {
         yours={run.loginIsYours}
       />
       <AccessRefusedNotice run={run} />
+      {run.systemChanged && <SystemChangedNotice />}
       <ToolNotices value={run.toolNotices} />
       <ToolDeniedNotice value={run.toolDenied} />
       <RunModelSteps

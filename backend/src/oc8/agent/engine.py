@@ -179,6 +179,7 @@ from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import RoutedToolset
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
+from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
 from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
@@ -3871,11 +3872,21 @@ async def run_agent(
                             *skill_metric_keys,
                         ]
                         call_value_spec = merged
+                    #: A tool this leg was not offered, by a name somebody
+                    #: decided about for a system the run had: since renamed or
+                    #: removed. It is not the first system's.
+                    nowhere = (
+                        decided is not None
+                        and tc.name not in {t.name for t in tools}
+                        and decided.of_a_changed_system(
+                            tc.name, {name: each.id for name, each in conns_by_key.items()}
+                        )
+                    )
                     # Where the call goes, as its card names it: a decision
                     # about the same call on another system is not about it.
                     target = _call_target(
                         server,
-                        owner,
+                        None if nowhere else owner,
                         auth_tc.name,
                         core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
                     )
@@ -4053,6 +4064,12 @@ async def run_agent(
                                 Effect.DENY, rejection_text(decided.entry(this_call))
                             )
                     decision = told_why(decision, decided, this_call)
+                    decision = await told_of_changed_system(
+                        db, run=run_row, decisions=decided, call=this_call, decision=decision
+                    )
+                    if nowhere and decision.effect is not Effect.DENY:
+                        # Held, its card could never work either.
+                        decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
                     # Reaching for a connection whose account is missing asks
                     # the person for it now (quiet until then, E2E N3).
                     await _ask_when_reached(db, run_row, startup_unavailable, tc)

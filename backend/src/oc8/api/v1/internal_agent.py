@@ -181,6 +181,7 @@ from oc8.agent.view_images import SOURCE as VIEWED_IMAGE_SOURCE
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.approvals import publish_created, raise_approval
+from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
 from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
@@ -1829,6 +1830,15 @@ async def _finish_elicitation(
             effect = "park"
         else:
             why = ""
+    #: Set when the call was approved for a system renamed or removed since.
+    changed: str | None = None
+    if conn is None or effect == "refuse":
+        refused = Decision(Effect.DENY, why)
+        told = await told_of_changed_system(
+            db, run=run, decisions=decisions, call=held_call, decision=refused, ctx=ctx
+        )
+        if told is not refused:
+            why = changed = told.reason
     if conn is not None and tool:
         # Audited like any call: the held re-run is a new one.
         await append_event(
@@ -1866,7 +1876,9 @@ async def _finish_elicitation(
     held_started_at = dt.datetime.now(dt.UTC)
     #: The files the held call's result kept (oc8.agent.run_files).
     held_kept: list[KeptFile] = []
-    if conn is None or not tool:
+    if changed is not None:
+        output = f"ERROR: {changed}"
+    elif conn is None or not tool:
         output = "ERROR: the connection that asked for this answer is no longer available"
     elif refusal is not None:
         output = f"ERROR: {refusal}"
@@ -4547,11 +4559,14 @@ async def _dispatch_one_tool(
     #: more, or was deleted or disconnected since the batch listed it: the
     #: call is refused, never sent to it nor to the run's own connection.
     unreachable: str | None = None
+    #: The tool as its own system names it, which is how a decision names it.
+    called = tc.name
     if routed is not None:
         conn, real_tool = routed
         if real_tool != tc.name:
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
+        called = real_tool
         if not await batch.taken_up(db, conn):
             unreachable = no_access_text()
 
@@ -4559,11 +4574,11 @@ async def _dispatch_one_tool(
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     if (
         routed is None
-        and _route_of(run.context, tc.name) is not None
+        and (lost := _route_of(run.context, tc.name)) is not None
         and tc.name not in CONTROL_TOOL_NAMES
         and tc.name not in skill_tool_names
     ):
-        conn, unreachable = None, no_access_text()
+        conn, unreachable, called = None, no_access_text(), lost[1]
     # Keyed per call on the run as it is now, exactly as the /step that
     # offered the tools computed it: a call is checked against what this leg
     # offered.
@@ -4657,10 +4672,10 @@ async def _dispatch_one_tool(
         ctx,
         connection_id=conn.id if conn is not None else None,
         core=is_control_call,
-        tool=tc.name,
+        tool=called,
         systems=[c.name for c in await batch.connections(db, run, dept)],
         core_names=CONTROL_TOOL_NAMES,
-    ).call(_call_sig(ToolCall(id=tc.id, name=tc.name, arguments=sent)))
+    ).call(_call_sig(ToolCall(id=tc.id, name=called, arguments=sent)))
     asked = runs_as_asked(decisions, this_call)
     with as_asked(run, asked):
         data_check = (
@@ -4770,6 +4785,9 @@ async def _dispatch_one_tool(
         elif decisions.get(this_call) == "reject":
             decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
     decision = told_why(decision, decisions, this_call)
+    decision = await told_of_changed_system(
+        db, run=run, decisions=decisions, call=this_call, decision=decision, ctx=ctx
+    )
 
     tool_schema = next(
         (

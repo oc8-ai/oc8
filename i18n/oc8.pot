@@ -9800,6 +9800,9 @@ msgstr ""
 msgid "The stored values could not be loaded. Please try again later."
 msgstr ""
 
+msgid "The system this action was approved for has been renamed or removed since. Nothing was sent. The task has to be started again."
+msgstr ""
+
 msgid "The task board could not be loaded"
 msgstr ""
 

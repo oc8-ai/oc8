@@ -389,6 +389,9 @@ class ApprovalDTO(CamelModel):
     #: The record produced by the approved call, set once it runs.
     #: NULL until the call has run, and for tools that return no link.
     result_url: str | None = None
+    #: The approved call was not made: its system was renamed or removed since
+    #: the card was raised (`oc8.approvals.changed_system`).
+    system_changed: bool = False
     #: The person's own write-tier card: it may offer "always allow for me"
     #: (`approvals.allow_rules.rule_eligible`).
     always_allow_offered: bool = False
@@ -1889,6 +1892,10 @@ class RunDTO(CamelModel):
     #: Data rights blocked a tool call, and there is no login to connect for it
     #: (`oc8.data_rights.decide.ACCESS_REFUSED`). Never says for what.
     access_refused: bool = False
+    #: A call a person approved was not made: its system was renamed or removed
+    #: since (`oc8.approvals.changed_system`). Filled by `reader_doors`, for a
+    #: reader who may see the card.
+    system_changed: bool = False
     #: A stop asked of the run while it is still going (`Wird gestoppt …`):
     #: when (the run_cancellation row), and whether it was forced. None once
     #: the run has ended, and for a run nobody stopped.

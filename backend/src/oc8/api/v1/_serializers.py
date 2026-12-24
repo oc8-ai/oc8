@@ -14,6 +14,7 @@ from oc8 import models as m
 from oc8.agents.pause import is_paused
 from oc8.agents.versioning import version_meta, version_payload
 from oc8.approvals.content import hidden_cards
+from oc8.approvals.repo import SYSTEM_CHANGED
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
 from oc8.copilot.privacy import cards_of_others_chats
@@ -497,6 +498,8 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
             # Ids only: which work waits for it, whose page asks for itself.
             task_id=task_id,
             run_id=run_id,
+            # A state of the card, like `status`: it quotes nothing.
+            system_changed=payload.get(SYSTEM_CHANGED) is True,
             content_hidden=True,
         )
     # Two keys out of `payload`, and never `payload` itself: `_announce` writes
@@ -565,6 +568,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
             and (safe := safe_url(x.get("url")))
         ],
         result_url=safe_url(a.result_url),
+        system_changed=payload.get(SYSTEM_CHANGED) is True,
         always_allow_offered=a.status == "pending" and rule_eligible(a),
         scope=payload["scope"] if isinstance(payload.get("scope"), str) else None,
         held_files=_held_files(payload, created_at=a.created_at),

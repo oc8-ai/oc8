@@ -189,6 +189,8 @@ export interface Approval {
   // ran, the record it created. Both already pass the server's safe-URL check.
   relatedLinks?: { label: string; url: string }[];
   resultUrl?: string | null;
+  // Approved, but not carried out: its system was renamed or removed since.
+  systemChanged?: boolean;
   // The builder proposal a "copilot.agent_builder" approval decides (the pane
   // shows the same preview read-only). null/absent for every other kind.
   proposalId?: string | null;
@@ -531,6 +533,9 @@ export interface RunDTO {
   toolDenied?: ToolDeniedInfo | null;
   // Data rights blocked a tool call, and there is no login to connect for it.
   accessRefused?: boolean;
+  // An approved call was not made: its system was renamed or removed since.
+  // Only for a reader who may see the card.
+  systemChanged?: boolean;
   // The reader may not see what the run read: its content is left out, its
   // state, times and token counts are not.
   contentHidden?: boolean;

@@ -428,6 +428,15 @@ describe("HeldCallCard: the rule suggestion", () => {
     ).toBeInTheDocument();
   });
 
+  it("says that the approved action was not carried out, once that is known", () => {
+    state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
+    state.decided = [{ ...base, status: "approved", systemChanged: true }];
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/umbenannt oder entfernt.*neu gestartet/);
+    expect(screen.queryByText(/der Agent sendet sie jetzt/)).toBeNull();
+  });
+
   it("words the card's proposal by the domains kept", () => {
     renderCard({ ...base, ruleSuggestion: DOMAINS_SUGGESTION });
     fireEvent.click(screen.getByRole("button", { name: "Domains ändern" }));

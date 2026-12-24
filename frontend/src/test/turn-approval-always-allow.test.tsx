@@ -10,6 +10,15 @@ vi.mock("@/lib/direct-access-api", () => ({
   useRevokeDirectAccess: () => ({ mutate: vi.fn(), isPending: false }),
   useMyDirectAccessApprovals: () => ({ data: [] }),
 }));
+// Asked by an approved card, of what became of its call.
+vi.mock("@/lib/governance-hooks", async (orig) => ({
+  ...(await orig<typeof import("@/lib/governance-hooks")>()),
+  useMay: () => () => false,
+}));
+vi.mock("@/lib/hooks", async (orig) => ({
+  ...(await orig<typeof import("@/lib/hooks")>()),
+  useApprovals: () => ({ data: undefined }),
+}));
 
 // The turn's held-write card: TurnApprovalCards renders TURN_APPROVAL_CARDS,
 // and a member-owned `tool_send` card is the direct_access entry's Card.

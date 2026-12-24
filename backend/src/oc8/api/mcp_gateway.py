@@ -104,6 +104,7 @@ from oc8.agent.tool_semantics import (
 from oc8.agents.versioning import resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession
 from oc8.approvals import publish_created, raise_approval
+from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
 from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
@@ -1647,6 +1648,9 @@ async def _call_tool(
         approved_call = True
         held_decision = Decision(Effect.REQUIRE_APPROVAL, "the approval was used up")
     decision = told_why(decision, decisions, this_call)
+    decision = await told_of_changed_system(
+        db, run=run, decisions=decisions, call=this_call, decision=decision
+    )
     if (
         decision.effect is Effect.REQUIRE_APPROVAL
         and conn is not None

@@ -25,6 +25,7 @@ from oc8.agents.repo import (
 )
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental
+from oc8.approvals.changed_system import shown_on_run
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
@@ -127,7 +128,10 @@ async def reader_doors(
     the app never offers what that route refuses. Both routes that read one run
     fill them, since they fill one cache entry. `may_answer` is said before the
     run asks anything: the app hears of a question by an event."""
-    login = {"login_is_yours": (await resolve_asker(db, run_row)).member_id == actor.member.id}
+    login = {
+        "login_is_yours": (await resolve_asker(db, run_row)).member_id == actor.member.id,
+        "system_changed": await shown_on_run(db, run_row, actor=actor),
+    }
     if RunState(run_row.state) in TERMINAL:
         return login
     run_id = run_row.id

@@ -4,6 +4,7 @@
 import { ExternalLink, KeyRound, X } from "lucide-react";
 import { useState } from "react";
 
+import { ApprovedSystemChanged } from "@/components/connections/system-changed-notice";
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
 import { Button } from "@/components/ui/button";
 import { scopedAlwaysAllow } from "@/lib/always-allow";
@@ -244,6 +245,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
         {status === "approved" && (
           <span className="text-xs text-muted-foreground">{t("Approved", "Zugestimmt")}</span>
         )}
+        {status === "approved" && !isOffer && <ApprovedSystemChanged approvalId={approval.id} />}
         {status === "rejected" && (
           <span className="text-xs text-muted-foreground">{t("Rejected", "Abgelehnt")}</span>
         )}

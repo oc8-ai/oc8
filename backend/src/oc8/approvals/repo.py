@@ -24,7 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Collection
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import (
     ColumnElement,
@@ -726,6 +726,39 @@ async def merge_pending_payload(
             .values(
                 payload=ApprovalRequest.payload.op("||")(
                     bindparam("payload_merge", merge, type_=JSONB)
+                )
+            )
+            .returning(ApprovalRequest)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+#: Payload key of an approved card whose call was not made, as its system had
+#: been renamed or removed since.
+SYSTEM_CHANGED: Final = "system_changed"
+#: Payload key: the name the held call's system had when the card was raised.
+HELD_ON_NAME: Final = "connection_name"
+
+
+async def note_system_changed(
+    db: AsyncSession, *, tenant_id: uuid.UUID, approval_id: uuid.UUID
+) -> ApprovalRequest | None:
+    """Mark the approved card with `SYSTEM_CHANGED`, in one statement; the
+    card, or None when it is marked already or is no approved one. No actor:
+    the runtime notes it for the call it just refused."""
+    return (
+        await db.execute(
+            update(ApprovalRequest)
+            .where(
+                ApprovalRequest.id == approval_id,
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.status == "approved",
+                ~ApprovalRequest.payload.has_key(SYSTEM_CHANGED),
+            )
+            .values(
+                payload=ApprovalRequest.payload.op("||")(
+                    bindparam("payload_merge", {SYSTEM_CHANGED: True}, type_=JSONB)
                 )
             )
             .returning(ApprovalRequest)

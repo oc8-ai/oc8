@@ -34,6 +34,7 @@ from oc8.agents.pause import (
     starts_automatically,
 )
 from oc8.agents.versioning import resolve_version, resolved_payload
+from oc8.approvals.changed_system import note_unmade_calls
 from oc8.approvals.repo import DIRECT_ACCESS_ACTION
 from oc8.authz.pdp import frame_allows_key
 from oc8.batches.context import BATCH_SOURCE
@@ -2187,6 +2188,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 # mcp_connection_id has always done.
                 error = mcp_error
                 await merge_context(db, run, {"error": error})
+                await note_unmade_calls(db, run)
                 await settle_agent_status(db, agent, "idle")
                 # No input arrives until this commits; asked before the
                 # transition, as at every other end.

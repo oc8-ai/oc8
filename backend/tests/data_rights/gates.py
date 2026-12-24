@@ -519,7 +519,7 @@ class Gate:
             assert run is not None
             agent = await db.get(m.Agent, run.agent_id)
             conn = await db.get(m.McpConnection, self.conn.id)
-            assert agent is not None and conn is not None
+            assert agent is not None and (conn is not None or self.without_systems)
             also = [await db.get_one(m.McpConnection, c.id) for c in self.also]
             result = await run_agent(
                 db,
@@ -527,7 +527,7 @@ class Gate:
                 task_text="look it up",
                 tenant_id=self.world.tenant,
                 mcp_conn=None if self.without_systems else conn,
-                mcp_conns=[conn, *also] if also else None,
+                mcp_conns=[conn, *also] if conn is not None and also else None,
                 run_id=run.id if with_run else None,
                 pre_decided=Decisions(run.context),
             )

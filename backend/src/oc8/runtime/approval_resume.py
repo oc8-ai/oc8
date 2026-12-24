@@ -15,7 +15,7 @@ from typing import Any, Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from oc8.approvals.repo import department_after_person
+from oc8.approvals.repo import HELD_ON_NAME, department_after_person
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.asker import end_persons_part, record_text_author
 from oc8.db.lists import one_of
@@ -326,11 +326,11 @@ async def resolve_tool_approval(
     arguments = approval.payload.get("arguments") or {}
     # The system the call was held for (`HeldCall`): None for a tool of no
     # connection, and nothing when the card does not say.
-    held_on = (
-        {"connection_id": approval.payload["connection_id"]}
-        if "connection_id" in approval.payload
-        else {}
-    ) | await _system_told(db, run, approval, tool)
+    held_on = {
+        key: approval.payload[key]
+        for key in ("connection_id", HELD_ON_NAME)
+        if key in approval.payload
+    } | await _system_told(db, run, approval, tool)
     decider = await _decider_name(db, approval)
     if decision == "approve" and edited_arguments is not None:
         await append_resolved_approval(
@@ -560,6 +560,30 @@ class Decisions:
         same = [e for e in self.resolved if e["sig"] == call.sig]
         one = len({str(e.get("connection_id")) for e in same}) == 1
         return same[-1] if one else {}
+
+    def of_a_changed_system(self, tool: str, systems: Mapping[str, uuid.UUID]) -> bool:
+        """Whether `tool`, which none of the run's `systems` offers by that
+        name, was decided about for one that is not among them any more, or
+        not under the name it had."""
+        return any(
+            str(systems.get(e[HELD_ON_NAME])) != e["connection_id"]
+            if e.get(HELD_ON_NAME)
+            else e["connection_id"] not in {str(each) for each in systems.values()}
+            for e in self.resolved
+            if e.get("tool") == tool and e.get("connection_id")
+        )
+
+    def open_on_its_system(self, call: HeldCall) -> list[dict[str, Any]]:
+        """The approvals of this call not yet used up that were given for the
+        system it goes to, or, once the run cannot tell that, for any. They
+        decide nothing: `approvals.changed_system` says what became of them."""
+        return [
+            entry
+            for entry in (self.entries[key] for key in self.open)
+            if entry["sig"] == call.sig
+            and entry.get("connection_id")
+            and call.connection_id in (UNRESOLVED, entry["connection_id"])
+        ]
 
     def open_for(self, call: HeldCall) -> list[str]:
         """The keys of this call's approvals not yet used up, in order."""
