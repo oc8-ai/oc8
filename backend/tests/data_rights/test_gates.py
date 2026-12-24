@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.agent.control_tools import READ_RESOURCE, _execute_read_resource
 from oc8.agent.harness.calls import call_sig
 from oc8.agent.outward import outward_target, remember_delivery
+from oc8.connections.consolidate import consolidate_tenant
 from oc8.data_rights.asker import OUTSIDE, asker_stamp
 from oc8.data_rights.decide import DataCheck, Reader, stored_reader
 from oc8.guardrails.model import GuardrailRule, rule_hash
@@ -464,6 +467,73 @@ async def test_the_same_record_on_another_system_is_another_recipient(gate: Gate
         assert "a message was already sent" in told.text
         await gate.goes_on()
     assert gate.bridge.systems == ["odoo", "odoo_b"]
+
+
+async def _on_a_row_of_its_department(gate: Gate) -> m.McpConnection:
+    """The tool set up per department, as before the one-row model: the run
+    works on its own team's row, and Support has an older one, which is given
+    back. Unattended, and released."""
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.writes_unread()
+    await gate.world.release(gate.team, "odoo", {"accounting", "sales"})
+    await gate.world.change(m.McpConnection, gate.conn.id, department_id=gate.team)
+    other = odoo(gate.world.tenant)
+    other.connected, other.department_id = True, await gate.world.team("Support")
+    other.created_at = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
+    other.config = {**other.config, "read_before_write": False}
+    return await gate.world.system(other)
+
+
+_MESSAGE = {"model": "sale.order", "record_id": 5, "body": "Hi"}
+#: A write is known by its arguments, a message by whom it reaches: reworded.
+_ONCE = pytest.mark.parametrize(
+    ("tool", "args", "repeat", "told"),
+    [
+        ("create_record", WRITE_INVOICE, WRITE_INVOICE, "NO second action"),
+        ("post_message", _MESSAGE, {**_MESSAGE, "body": "Hi again"}, "already sent"),
+    ],
+    ids=["write", "message"],
+)
+
+
+@_ONCE
+async def test_a_write_is_not_repeated_after_the_rows_were_consolidated(
+    gate: Gate, tool: str, args: dict[str, Any], repeat: dict[str, Any], told: str
+) -> None:
+    """The run still names its row, so that one is kept and points at the one
+    that took its place. The next leg works on that."""
+    kept = await _on_a_row_of_its_department(gate)
+    await gate.call(tool, args)
+    assert len(gate.bridge.calls) == 1
+    await gate.goes_on()
+    async with gate.world.app_session(gate.world.tenant) as db:
+        report = await consolidate_tenant(db, gate.world.tenant)
+        # The rows held no login to copy; this is not what is tested.
+        whole = await db.get_one(m.Credential, gate.org_login)
+        for login in await db.scalars(select(m.Credential)):
+            login.field_values, login.secret_refs = whole.field_values, whole.secret_refs
+    assert (report.retired, report.collapsed) == (1, 0)
+    if gate.kind == "engine":
+        gate.conn = kept  # what the executor resolves the run's id to
+    again = await gate.call(tool, repeat)
+    assert told in again.text
+    assert len(gate.bridge.calls) == 1
+
+
+@_ONCE
+async def test_a_write_is_not_repeated_on_another_departments_row_of_the_system(
+    gate: Gate, tool: str, args: dict[str, Any], repeat: dict[str, Any], told: str
+) -> None:
+    """Two live rows of one tool: the task's next run is on the other one, as
+    when its agent moved to that department."""
+    other = await _on_a_row_of_its_department(gate)
+    await gate.call(tool, args)
+    assert len(gate.bridge.calls) == 1
+    gate.conn = other
+    await gate.next_run(gate.anna)
+    again = await gate.call(tool, repeat)
+    assert told in again.text
+    assert len(gate.bridge.calls) == 1
 
 
 @pytest.mark.parametrize("held_on", [0, 1])

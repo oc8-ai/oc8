@@ -137,7 +137,10 @@ async def test_two_people_from_outside_never_share_a_run(
     async with app_session(tenant) as s:
         runs = await s.scalars(select(m.AgentRun).where(m.AgentRun.agent_id == agent_id))
         tasks = [run.context["task"] for run in runs]
-    assert sorted(("ann" in task, "bob" in task) for task in tasks) == [(False, True), (True, False)]
+    assert sorted(("ann" in task, "bob" in task) for task in tasks) == [
+        (False, True),
+        (True, False),
+    ]
 
 
 async def test_unknown_token_is_404(app_session: AppSessionFactory) -> None:

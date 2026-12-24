@@ -378,7 +378,10 @@ async def test_a_person_is_the_same_on_two_systems_and_a_record_is_not(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         task = await _task(db, tenant)
-        rows = [m.McpConnection(tenant_id=tenant, name="mail", server_url="") for _ in range(2)]
+        rows = [
+            m.McpConnection(tenant_id=tenant, name="mail", server_url=f"https://{host}.test")
+            for host in ("a", "b")
+        ]
         db.add_all(rows)
         await db.flush()
         a, b = (row.id for row in rows)

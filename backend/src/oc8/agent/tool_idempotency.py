@@ -22,12 +22,14 @@ Two deliberate limits:
 - **A result belongs to the login it was made with.** A call on another login,
   automatic work included, is told only that it was already done
   (`ALREADY_DONE`): what that login saw is not theirs to read.
-- **A result belongs to the connection it was made on**, by its id: the same
-  call on another system is another call. A row that names none (from before it
-  was kept) or one that is gone (perhaps connected anew since) stands for every
-  connection of its task: a refused write can be asked for again, a second one
-  cannot be taken back. The agent is told that the system is not known
-  (`SYSTEM_UNKNOWN`).
+- **A result belongs to the tool it was made with**: the same call on another
+  system is another call. A connection retired since counts as the one that
+  replaced it, and another department's row of the same tool as the same
+  (`data_rights.systems.same_tool`): a task moves between them. A row that names
+  no connection (from before it was kept) or one that is gone (perhaps connected
+  anew since) stands for every connection of its task: a refused write can be
+  asked for again, a second one cannot be taken back. Unless it is the very
+  connection, the agent is told that the system is not known (`SYSTEM_UNKNOWN`).
 
 The trade-off this accepts: two *intentionally* identical writes inside one task
 collapse into one. That is rare and usually a bug, and the announcement makes it
@@ -43,12 +45,14 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.tool_connection import replacement_of
 from oc8.data_rights.decide import Reader
+from oc8.data_rights.systems import same_tool
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +139,7 @@ async def replayed_result(
 ) -> str | None:
     """The earlier result for this exact call on this connection, or None if it
     has not run yet; `ALREADY_DONE` when `reader` may not see it."""
-    row = await earlier_invocation(
+    found = await _earlier(
         db,
         tenant_id=tenant_id,
         task_id=task_id,
@@ -143,10 +147,11 @@ async def replayed_result(
         arguments=arguments,
         connection_id=connection_id,
     )
-    if row is None:
+    if found is None:
         return None
+    row, here = found
     told = f"{row.result}\n\n{REPLAY_NOTE}" if reader.may_read(row.account_id) else ALREADY_DONE
-    return told if row.connection_id == connection_id else f"{told}\n{SYSTEM_UNKNOWN}"
+    return told if here else f"{told}\n{SYSTEM_UNKNOWN}"
 
 
 async def earlier_invocation(
@@ -161,26 +166,57 @@ async def earlier_invocation(
     """What is stored for this exact call on this connection, whoever asks; a
     row whose connection is not known or gone counts for each. Without a
     connection: what is stored for the call on any."""
-    row = m.ToolInvocation
-    keys = [args_fingerprint(arguments)]
-    where = [row.tenant_id == tenant_id, row.task_id == task_id, row.tool == tool]
-    if connection_id is not None:
-        keys.append(_own_fingerprint(arguments, connection_id))
-        where.append(
-            or_(
-                row.connection_id == connection_id,
-                row.connection_id.is_(None),
-                ~exists().where(m.McpConnection.id == row.connection_id),
-            )
-        )
-    found: m.ToolInvocation | None = await db.scalar(
-        select(row)
-        .where(*where, row.args_hash.in_(keys))
-        # Its own before one that only may be.
-        .order_by(row.connection_id.is_not_distinct_from(connection_id).desc())
-        .limit(1)
+    found = await _earlier(
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        arguments=arguments,
+        connection_id=connection_id,
     )
-    return found
+    return found[0] if found is not None else None
+
+
+async def _earlier(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    task_id: uuid.UUID,
+    tool: str,
+    arguments: Mapping[str, Any],
+    connection_id: uuid.UUID | None,
+) -> tuple[m.ToolInvocation, bool] | None:
+    """`earlier_invocation`, and whether it ran on this very connection, or one
+    this replaced."""
+    row = m.ToolInvocation
+    plain = args_fingerprint(arguments)
+    stored = list(
+        await db.scalars(
+            select(row)
+            .where(
+                row.tenant_id == tenant_id,
+                row.task_id == task_id,
+                row.tool == tool,
+                # Whichever connection it is kept under (`_own_fingerprint`).
+                or_(row.args_hash == plain, row.args_hash.startswith(f"{plain}:")),
+            )
+            .order_by(row.created_at, row.id)
+        )
+    )
+    for one in stored:
+        if one.connection_id == connection_id:
+            return one, True
+    if connection_id is None:
+        return (stored[0], False) if stored else None
+    asked = await replacement_of(db, connection_id) if stored else None
+    elsewhere: m.ToolInvocation | None = None
+    for one in stored:
+        ran = await replacement_of(db, one.connection_id) if one.connection_id else None
+        if ran is not None and asked is not None and ran.id == asked.id:
+            return one, True
+        if ran is None or (asked is not None and same_tool(ran, asked)):
+            elsewhere = elsewhere or one
+    return (elsewhere, False) if elsewhere is not None else None
 
 
 async def record_invocation(

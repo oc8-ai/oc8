@@ -1160,7 +1160,9 @@ connections themselves.
   five seconds for a lock, run it again then), no new environment variables,
   Helm chart 0.35.1.
   - **The same write on two systems now reaches both.** Within one task a call
-    counts as already made per connection, no longer for all of them. Tasks
+    counts as already made per system, no longer for all of them. The rows
+    departments have of one tool are one system, also after
+    `oc8 consolidate-connections` folded them, so a repeat stays refused. Tasks
     that are open during the upgrade stay careful: what they did before it
     counts for every system, so a repeat is refused rather than sent twice.
     One message per person and task stays, whichever mailbox sends it.

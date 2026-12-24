@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.ids import uuid_or_none
 
 #: Config key of a row consolidation took out of use while a run still named
 #: it: the id of the tool row that replaced it. Such a row is never a tool
@@ -195,6 +196,26 @@ def _is_tool_row(row: m.McpConnection, *, tenant_id: uuid.UUID, name: str | None
         and RETIRED_KEY not in cfg
         and (name is None or row.name == name)
     )
+
+
+async def replacement_of(db: AsyncSession, conn_id: uuid.UUID) -> m.McpConnection | None:
+    """The row in the place of `conn_id` now, as stored: itself, or what it was
+    retired into, however often. None when that is gone, or nowhere.
+
+    To compare rows, not to work on one: that is `connection_for_context`,
+    which redirects a run only to a tool row."""
+    seen: set[uuid.UUID] = set()
+    following: uuid.UUID | None = conn_id
+    while following is not None and following not in seen:
+        seen.add(following)
+        row = await db.get(m.McpConnection, following, populate_existing=True)
+        if row is None:
+            return None
+        cfg = row.config if isinstance(row.config, dict) else {}
+        if RETIRED_KEY not in cfg:
+            return row
+        following = uuid_or_none(cfg[RETIRED_KEY])
+    return None
 
 
 async def connection_for_context(

@@ -136,6 +136,16 @@ def target_of(conn: m.McpConnection) -> frozenset[str]:
     return _target(conn.config or {}, conn.server_url, conn.transport, whole=not is_shipped(conn))
 
 
+def same_tool(a: m.McpConnection, b: m.McpConnection) -> bool:
+    """Whether the rows are one tool of the organisation, as each department
+    may have its own of it: one name, and one system. That is the shipped capa
+    and its key, whose settings are only a login, or else where it points. The
+    name counts because one capa may be connected twice, side by side."""
+    if a.name != b.name or is_shipped(a) != is_shipped(b):
+        return False
+    return system_of(a) == system_of(b) if is_shipped(a) else target_of(a) == target_of(b)
+
+
 def _target(
     config: Mapping[str, Any], server_url: Any = None, transport: Any = None, *, whole: bool = True
 ) -> frozenset[str]:
