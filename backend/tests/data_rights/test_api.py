@@ -26,7 +26,7 @@ from oc8.copilot.direct_access import execute_direct_access_tool
 from oc8.data_rights.asker import OUTSIDE, asker_stamp
 from oc8.data_rights.decide import check_data
 from oc8.data_rights.reach import askable_agents
-from oc8.data_rights.review import tell_all_administrators
+from oc8.data_rights.review import NOTICE_GATE_KEY, tell_all_administrators
 from oc8.db.engine import get_engine
 from oc8.events.github import parse_github_event
 from oc8.events.sources import PolledEvent
@@ -1862,34 +1862,117 @@ async def test_a_notice_to_an_owner_that_failed_is_sent_the_next_time(
     assert [call["member_ids"] for call in delivered] == [[bea]]
 
 
-async def test_the_upkeep_visits_every_organisation_once_a_day(
-    waiting: tuple[Office, uuid.UUID, dt.datetime],
-    delivered: list[dict[str, Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    office, _, _ = waiting
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The gates of the day."""
     held: dict[str, str] = {}
 
     class _Redis:
         async def set(self, key: str, value: str, *, nx: bool, ex: int) -> bool:
-            assert nx and ex == 24 * 3600
+            assert nx and 0 < ex <= 24 * 3600
             return held.setdefault(key, value) is value
+
+        async def delete(self, *keys: str) -> None:
+            for key in keys:
+                held.pop(key, None)
 
         async def aclose(self) -> None:
             return None
 
-    visited: list[uuid.UUID] = []
+    monkeypatch.setattr("oc8.runtime.job_record.redis_client", _Redis)
+    return held
+
+
+async def test_the_upkeep_tries_an_organisation_again_whose_notice_failed(
+    waiting: tuple[Office, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    held: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    office, _, _ = waiting
+    asked: list[uuid.UUID] = []
+    fails, other = True, uuid.uuid4()
+    really = events.on_agents_wait_for_a_decision
+
+    async def tell(db: Any, *, tenant_id: uuid.UUID, **kw: Any) -> bool:
+        asked.append(tenant_id)
+        if fails and tenant_id == office.tenant:
+            raise RuntimeError("no")
+        return tenant_id == other or await really(db, tenant_id=tenant_id, **kw)
 
     async def _tenants() -> list[uuid.UUID]:
-        visited.append(office.tenant)
+        return [office.tenant, other]
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", _tenants)
+    monkeypatch.setattr(events, "on_agents_wait_for_a_decision", tell)
+    await tell_all_administrators()
+    await _drain()
+    # The next tick asks for it alone, and then it is done for the day.
+    fails = False
+    for _ in range(2):
+        await tell_all_administrators()
+        await _drain()
+    assert asked == [office.tenant, other, office.tenant]
+    assert len(delivered) == 1
+
+
+async def test_the_upkeep_tries_again_when_the_notice_itself_cannot_be_written(
+    waiting: tuple[Office, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    held: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hook hides that from its caller, who only ever does without it."""
+    office, _, _ = waiting
+
+    async def _tenants() -> list[uuid.UUID]:
+        return [office.tenant]
+
+    async def _fails(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", _tenants)
+    with monkeypatch.context() as patched:
+        patched.setattr(events, "notify", _fails)
+        await tell_all_administrators()
+    for _ in range(2):
+        await tell_all_administrators()
+        await _drain()
+    assert len(delivered) == 1
+
+
+async def test_two_workers_tell_an_organisation_once(
+    waiting: tuple[Office, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    held: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _tenants() -> list[uuid.UUID]:
+        return [waiting[0].tenant]
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", _tenants)
+    await asyncio.gather(tell_all_administrators(), tell_all_administrators())
+    await _drain()
+    assert len(delivered) == 1
+
+
+async def test_the_upkeep_visits_every_organisation_once_a_day(
+    waiting: tuple[Office, uuid.UUID, dt.datetime],
+    delivered: list[dict[str, Any]],
+    held: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    office, _, _ = waiting
+
+    async def _tenants() -> list[uuid.UUID]:
         return [uuid.uuid4(), office.tenant]
 
     monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", _tenants)
-    monkeypatch.setattr("oc8.runtime.job_record.redis_client", _Redis)
     await tell_all_administrators()
     await tell_all_administrators()
     await _drain()
-    assert len(visited) == 1
+    # The other one is gone, so it stays open.
+    assert list(held) == [f"{NOTICE_GATE_KEY}:{office.tenant}"]
     assert len(delivered) == 1
     assert "tell_all_administrators" in inspect.getsource(housekeeping.run_worker_housekeeping)
 

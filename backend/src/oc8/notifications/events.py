@@ -151,8 +151,9 @@ def failure_category(run: m.AgentRun) -> FailureCategory:
     return "error"
 
 
-async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[None]]) -> None:
-    """Run `hook` in a SAVEPOINT; on failure roll back only that and log it.
+async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[object]]) -> bool:
+    """Run `hook` in a SAVEPOINT; on failure roll back only that, log it and
+    return False.
     Rolling back the savepoint also drops whatever `notify` staged in it.
 
     The caller's pending rows are flushed FIRST and outside the guard:
@@ -165,6 +166,8 @@ async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[Non
             await hook()
     except Exception:
         logger.warning("notifications: could not notify about %s", what, exc_info=True)
+        return False
+    return True
 
 
 async def seat_holders(
@@ -696,13 +699,13 @@ async def department_administrators(db: AsyncSession, tenant_id: uuid.UUID) -> l
 
 async def on_agents_wait_for_a_decision(
     db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime | None = None
-) -> None:
+) -> bool:
     """Tell the administrators that agents from before data rights wait for a
     decision on who may ask them, and remind them shortly before the first
     review ends: each once per organisation, and never while none waits.
     Nobody told by then is only reminded. The owner of a personal department
     is told the same way about their own agents, which nobody else learns of.
-    Called daily (`data_rights.review`)."""
+    Called daily (`data_rights.review`). Whether nothing failed on the way."""
     from oc8.agent.harness.prompts import resolve_timezone
     from oc8.data_rights.reach import data_systems
     from oc8.data_rights.releases import in_review_sql
@@ -780,12 +783,14 @@ async def on_agents_wait_for_a_decision(
             classification="internal",
         )
 
-    await _guarded(db, f"agents under review in {tenant_id}", _hook)
-    await _guarded(
+    failed: list[uuid.UUID] = []
+    administrators_told = await _guarded(db, f"agents under review in {tenant_id}", _hook)
+    owners_asked = await _guarded(
         db,
         f"people's own agents under review in {tenant_id}",
-        lambda: _tell_owners(db, tenant_id=tenant_id, now=now),
+        lambda: _tell_owners(db, tenant_id=tenant_id, now=now, failed=failed),
     )
+    return administrators_told and owners_asked and not failed
 
 
 def _what_ends(name: str, day: dt.datetime, ending: Ending) -> Localized:
@@ -822,7 +827,10 @@ def _what_ends(name: str, day: dt.datetime, ending: Ending) -> Localized:
     )
 
 
-async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime) -> None:
+async def _tell_owners(
+    db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime, failed: list[uuid.UUID]
+) -> None:
+    """`failed`: collects the owners it could not tell."""
     from oc8.agent.harness.prompts import resolve_timezone
     from oc8.data_rights.review import waiting_personal_agents
 
@@ -876,4 +884,5 @@ async def _tell_owners(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.dateti
                     classification="internal",
                 )
 
-        await _guarded(db, f"the own agents of {owner.id}", _tell)
+        if not await _guarded(db, f"the own agents of {owner.id}", _tell):
+            failed.append(owner.id)

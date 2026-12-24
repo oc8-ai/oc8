@@ -442,42 +442,45 @@ async def release_holders(db: AsyncSession, tenant_id: uuid.UUID, tool_key: str)
     )
 
 
-async def _claim_daily_run() -> bool:
-    """Whether this tick is the one of the day (as `learning.archive`); not
-    without Redis."""
-    from oc8.runtime.job_record import redis_client
-
-    try:
-        client = redis_client()
-        try:
-            stamp = dt.datetime.now(dt.UTC).isoformat()
-            return bool(await client.set(NOTICE_GATE_KEY, stamp, nx=True, ex=NOTICE_INTERVAL_S))
-        finally:
-            await client.aclose()
-    except Exception:
-        logger.warning("data rights: notice gate unavailable; skipping", exc_info=True)
-        return False
-
-
 async def tell_all_administrators() -> None:
     """One housekeeping tick: once a day, tell or remind the administrators of
     every organisation where agents wait for a decision. Never raises. Each
-    organisation is its own transaction. The gate only saves work: that nobody
-    is told twice is remembered on the organisation."""
-    from oc8.db.session import tenant_session
-    from oc8.notifications.events import on_agents_wait_for_a_decision
+    organisation is its own transaction and has its own gate of the day, given
+    back when something failed, so that the next tick tries it again. The gate
+    only saves work: that nobody is told twice is remembered on the
+    organisation and its members. Not without Redis."""
+    from oc8.runtime.job_record import redis_client
     from oc8.triggers.scheduler import list_active_tenant_ids
 
-    if not await _claim_daily_run():
-        return
     try:
         tenants = await list_active_tenant_ids()
     except Exception:
         logger.warning("data rights: could not list tenants; skipping", exc_info=True)
         return
-    for tenant_id in tenants:
+    try:
+        client = redis_client()
         try:
-            async with tenant_session(tenant_id) as db:
-                await on_agents_wait_for_a_decision(db, tenant_id=tenant_id)
-        except Exception:
-            logger.warning("data rights: notice failed for %s", tenant_id, exc_info=True)
+            for tenant_id in tenants:
+                gate = f"{NOTICE_GATE_KEY}:{tenant_id}"
+                stamp = dt.datetime.now(dt.UTC).isoformat()
+                if not await client.set(gate, stamp, nx=True, ex=NOTICE_INTERVAL_S):
+                    continue
+                if not await _tell_organisation(tenant_id):
+                    await client.delete(gate)
+        finally:
+            await client.aclose()
+    except Exception:
+        logger.warning("data rights: notice gate unavailable; skipping", exc_info=True)
+
+
+async def _tell_organisation(tenant_id: uuid.UUID) -> bool:
+    """Whether nothing failed."""
+    from oc8.db.session import tenant_session
+    from oc8.notifications.events import on_agents_wait_for_a_decision
+
+    try:
+        async with tenant_session(tenant_id) as db:
+            return await on_agents_wait_for_a_decision(db, tenant_id=tenant_id)
+    except Exception:
+        logger.warning("data rights: notice failed for %s", tenant_id, exc_info=True)
+        return False
