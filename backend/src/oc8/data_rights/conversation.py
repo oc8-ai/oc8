@@ -65,13 +65,14 @@ def event_origin(
     }
 
 
-async def origin_mark(db: AsyncSession, origin: object) -> Mark:
+async def origin_mark(db: AsyncSession, origin: object, agent_id: uuid.UUID | None) -> Mark:
     """What work started by the message `origin` is of holds: content of the
-    system it came in through, like a read of it on the same login."""
+    system it came in through, like a read of it on the same login by the agent
+    the message is for."""
     from oc8.capas.discovery import find_plugin
     from oc8.capas.manifest import ManifestError, parse_manifest
     from oc8.data_rights.decide import login_owner
-    from oc8.data_rights.touched import NO_MARK, UNPLACED, Mark
+    from oc8.data_rights.touched import NO_MARK, UNPLACED, Mark, read_by
 
     if not isinstance(origin, Mapping):
         return NO_MARK
@@ -95,7 +96,7 @@ async def origin_mark(db: AsyncSession, origin: object) -> Mark:
         # does not say which one a message is of.
         area = UNPLACED if connection.data_areas else "all"
         entries.add(f"{source}/{connection.key}:" + (f"member:{owner}" if owner else area))
-    return Mark(frozenset(entries), unasked=True)
+    return Mark(frozenset(entries), unasked=True, readers=read_by(agent_id, entries))
 
 
 def message_values(payload: Mapping[str, Any], name: str) -> list[str]:

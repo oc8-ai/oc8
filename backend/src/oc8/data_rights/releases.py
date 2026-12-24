@@ -363,6 +363,32 @@ async def areas_through_agents(
     return {key: frozenset(areas) for key, areas in found.items()}
 
 
+async def agents_released_in_full(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    department_ids: Collection[uuid.UUID],
+    tool_keys: Collection[str],
+) -> frozenset[tuple[uuid.UUID, str]]:
+    """The agents that answer people of these (live) departments with everything
+    of a system, by its name. Never an agent that is gone: nobody can ask it."""
+    release = m.AgentDataRelease
+    rows = await db.execute(
+        select(release.agent_id, release.tool_key)
+        .join(m.Agent, m.Agent.id == release.agent_id)
+        .where(
+            release.tenant_id == tenant_id,
+            release.tool_key.in_(tool_keys),
+            release.area == ALL_AREAS,
+            release.audience == "department",
+            release.department_id.in_(department_ids),
+            m.Agent.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return frozenset(rows.tuples())
+
+
 async def areas_through_agent(
     db: AsyncSession,
     *,

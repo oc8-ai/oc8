@@ -1200,7 +1200,8 @@ connections themselves.
        colleagues taught them can be told to anybody who writes, without a
        release.
     4. Release the mailbox or messenger to the **department** that looks after
-       such an agent. Otherwise it no longer sees the conversations.
+       such an agent, or release the agent to it for **everything** there.
+       Otherwise it no longer sees the conversations.
     5. Check every webhook that carries messages from people (a contact form,
        forwarded mail) and switch on **Messages from people arrive through this
        webhook**. It is off everywhere after the upgrade, and while it is off
@@ -1266,7 +1267,9 @@ connections themselves.
       afterwards, and cannot ask Oscar about it without the area. A handoff
       that holds somebody's personal data is not even shown while it is open.
     - What a schedule read is hidden from its creator too, unless it is
-      released to their department or was read with their own login.
+      released to their department, the agent is released to their department
+      for **everything** in that system, or it was read with their own login.
+      Releasing the agent for some areas is not enough.
     - A customer conversation in which the agent read an area is hidden from
       handlers without that area.
     - Messages of an agent to a person, and reminders, arrive without their

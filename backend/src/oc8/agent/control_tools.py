@@ -5925,7 +5925,7 @@ async def execute_control_tool(
         told = await mark_behind(db, [r for r in rows if r.id not in withheld])
         listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
         if listing is not None and told.entries:
-            await take_over(db, listing, told.entries)
+            await take_over(db, listing, told.entries, readers=told.readers)
         lines = [
             f"- {r.id} | {_NOT_SHARED if r.id in withheld else r.title} | {r.action_type}"
             f" | department {r.department_id}"

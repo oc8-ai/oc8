@@ -17,6 +17,10 @@ one may have later. Entries are only ever added: a database trigger (migration
 0186) keeps them through every write of a run's whole context. Who may see what
 carries them says `data_rights.results`.
 
+`context["data_areas_read_by"]` says, beside the entries of systems, which agent
+read each: a release of that agent may open what it read itself
+(`results.Sight`), never what another one did.
+
 `context["data_areas_unasked"]` marks a run that read some of it for nobody's
 rights (a schedule's, an outside conversation's): whoever it belongs to was not
 judged for what it holds, and is a reader like any other.
@@ -29,19 +33,22 @@ import hashlib
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import (
     CTE,
+    Boolean,
     ColumnElement,
     Select,
+    Text,
     Uuid,
     and_,
     case,
     cast,
     func,
     literal,
+    not_,
     or_,
     select,
     text,
@@ -52,7 +59,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.batches.runs import runs_of_rows
 from oc8.connections.causal import DECISION_OF_KEY
-from oc8.data_rights.releases import live_member, release_for, system_of, team_departments
+from oc8.data_rights.releases import (
+    agents_released_in_full,
+    live_member,
+    release_for,
+    system_of,
+    team_departments,
+)
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
@@ -61,6 +74,12 @@ if TYPE_CHECKING:
 
 AREAS_KEY: Final = "data_areas"
 UNASKED_KEY: Final = "data_areas_unasked"
+#: `<agent id> <entry>` for each entry under a login everybody shares.
+READ_BY_KEY: Final = "data_areas_read_by"
+#: The reader of what nobody can tell the reader of, or what was read on a
+#: member's own login: no agent, so no agent's release opens it.
+_NO_AGENT: Final = uuid.UUID(int=0)
+_AGENT_ID_LENGTH: Final = 36
 #: In an `answers` part of a chat message: the run whose questions it repeats.
 ASKED_BY_RUN: Final = "runId"
 _ASKED_BY: Final = f'$[*] ? (@.type == "answers").{ASKED_BY_RUN}'
@@ -101,6 +120,26 @@ def of_systems(entries: Collection[str]) -> frozenset[str]:
     return frozenset(entries) - {OUTSIDE_WORDS}
 
 
+def readers_of(stored: Mapping[str, Any] | None) -> frozenset[str]:
+    """What `READ_BY_KEY` says in a run's context or a note's metadata."""
+    readers = (stored or {}).get(READ_BY_KEY)
+    return frozenset(map(str, readers)) if isinstance(readers, list) else frozenset()
+
+
+def read_by(agent_id: uuid.UUID | None, entries: Iterable[str]) -> frozenset[str]:
+    """That the agent read them, for those a release can be about."""
+    return frozenset(f"{agent_id or _NO_AGENT} {entry}" for entry in entries if of_a_release(entry))
+
+
+def reader_and_entry(said: str) -> tuple[uuid.UUID | None, str]:
+    return uuid_or_none(said[:_AGENT_ID_LENGTH]), said[_AGENT_ID_LENGTH + 1 :]
+
+
+def of_a_release(entry: str) -> bool:
+    """Whether a release decides who sees it: no member's own, and of a system."""
+    return entry != OUTSIDE_WORDS and member_of(entry) is None
+
+
 def is_unasked(stored: Mapping[str, Any] | None) -> bool:
     """Whether some of it was read for nobody's rights."""
     return (stored or {}).get(UNASKED_KEY) is True
@@ -111,7 +150,12 @@ def stored_mark(stored: Mapping[str, Any] | None) -> dict[str, Any] | None:
     entries = entries_of(stored)
     if not entries:
         return None
-    return {AREAS_KEY: sorted(entries), **({UNASKED_KEY: True} if is_unasked(stored) else {})}
+    readers = readers_of(stored)
+    return {
+        AREAS_KEY: sorted(entries),
+        **({READ_BY_KEY: sorted(readers)} if readers else {}),
+        **({UNASKED_KEY: True} if is_unasked(stored) else {}),
+    }
 
 
 def member_of(entry: str) -> uuid.UUID | None:
@@ -135,11 +179,13 @@ async def note_areas(
     areas: frozenset[str],
     own_account: bool,
     owner: uuid.UUID | None = None,
+    members_login: bool = False,
     unasked: bool = False,
 ) -> None:
     """Record that `run` touches `areas` (empty: nobody can tell which) of the
     system `tool_key` (`system_key`). `own_account`: on a member's own login,
-    `owner`'s or else the asking person's. `unasked`: for nobody's rights. An
+    `owner`'s or else the asking person's. `members_login`: noted by area, but
+    read on a login that is some member's. `unasked`: for nobody's rights. An
     error blocks the call but not the run: this writes in a savepoint."""
     if own_account:
         if owner is None:
@@ -152,24 +198,37 @@ async def note_areas(
         entries = {f"{tool_key}:member:{owner}"}
     else:
         entries = {f"{tool_key}:{area}" for area in areas or {UNPLACED}}
-    await take_over(db, run, entries, unasked=unasked)
+    readers = read_by(None if members_login else run.agent_id, entries)
+    await take_over(db, run, entries, readers=readers, unasked=unasked)
 
 
 async def take_over(
-    db: AsyncSession, run: m.AgentRun, entries: Collection[str], *, unasked: bool = False
+    db: AsyncSession,
+    run: m.AgentRun,
+    entries: Collection[str],
+    *,
+    readers: Collection[str] = (),
+    unasked: bool = False,
 ) -> None:
-    """Add `entries` to the run's, in a savepoint."""
+    """Add `entries` to the run's, in a savepoint, with what is known of who
+    read them (`READ_BY_KEY`)."""
     from oc8.data_rights.pins import less_oscars_own
     from oc8.runtime.run_context import append_data_areas
 
     entries = await less_oscars_own(db, run, entries)
-    if set(entries) <= entries_of(run.context) and (not unasked or is_unasked(run.context)):
+    known = {said for said in readers if reader_and_entry(said)[1] in entries}
+    said = known | read_by(None, set(entries) - {reader_and_entry(one)[1] for one in known})
+    if (
+        set(entries) <= entries_of(run.context)
+        and said <= readers_of(run.context)
+        and (not unasked or is_unasked(run.context))
+    ):
         return
     await db.flush()
     # On the connection: rolling back one of the session's would expire every
     # object the caller holds.
     async with (await db.connection()).begin_nested():
-        await append_data_areas(db, run, sorted(entries), unasked=unasked)
+        await append_data_areas(db, run, sorted(entries), readers=sorted(said), unasked=unasked)
 
 
 async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
@@ -259,10 +318,11 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
 
 
 async def distinct_entries(
-    db: AsyncSession, stored: ColumnElement[Any], *where: ColumnElement[bool]
+    db: AsyncSession, stored: ColumnElement[Any], *where: ColumnElement[bool], key: str = AREAS_KEY
 ) -> frozenset[str]:
-    """Every entry in the JSON column `stored` of the rows `where` admits."""
-    entries = stored[AREAS_KEY]
+    """Every entry in the JSON column `stored` of the rows `where` admits, or
+    every item under another `key` beside them."""
+    entries = stored[key]
     return frozenset(
         await db.scalars(
             select(func.jsonb_array_elements_text(entries))
@@ -282,28 +342,38 @@ def holds_only(stored: ColumnElement[Any], allowed: Collection[str]) -> ColumnEl
 @dataclass(frozen=True)
 class Mark:
     """What a piece of work holds: its entries, whether some were read for
-    nobody's rights, and the agents whose runs read them."""
+    nobody's rights, the agents whose runs hold them, and which agent read
+    which (`READ_BY_KEY`)."""
 
     entries: frozenset[str] = frozenset()
     unasked: bool = False
     agents: frozenset[uuid.UUID] = frozenset()
+    readers: frozenset[str] = frozenset()
 
     def __or__(self, other: Mark) -> Mark:
         return Mark(
             self.entries | other.entries,
             self.unasked or other.unasked,
             self.agents | other.agents,
+            self.readers | other.readers,
         )
 
     def kept(self) -> dict[str, Any] | None:
         """What the rows of a run's write carry."""
-        return stored_mark({AREAS_KEY: sorted(self.entries), UNASKED_KEY: self.unasked})
+        return stored_mark(
+            {
+                AREAS_KEY: sorted(self.entries),
+                READ_BY_KEY: sorted(self.readers),
+                UNASKED_KEY: self.unasked,
+            }
+        )
 
     def stored(self) -> dict[str, Any]:
         """What a flow run keeps of it (`FLOW_AREAS_KEY`)."""
         return {
             AREAS_KEY: sorted(self.entries),
             _AGENTS_KEY: sorted(map(str, self.agents)),
+            **({READ_BY_KEY: sorted(self.readers)} if self.readers else {}),
             **({UNASKED_KEY: True} if self.unasked else {}),
         }
 
@@ -317,7 +387,7 @@ def mark_of(stored: object) -> Mark:
         return NO_MARK
     named = (uuid_or_none(agent) for agent in stored.get(_AGENTS_KEY) or [])
     agents = frozenset(agent for agent in named if agent is not None)
-    return Mark(entries_of(stored), is_unasked(stored), agents)
+    return Mark(entries_of(stored), is_unasked(stored), agents, readers_of(stored))
 
 
 async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Mark:
@@ -333,7 +403,20 @@ async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Ma
         .group_by(m.AgentRun.agent_id)
     )
     by_agent = {agent_id: bool(some) for agent_id, some in rows}
-    return Mark(entries, any(by_agent.values()), frozenset(by_agent))
+    return Mark(
+        entries, any(by_agent.values()), frozenset(by_agent), await run_readers(db, ids, entries)
+    )
+
+
+async def run_readers(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None], entries: Collection[str]
+) -> frozenset[str]:
+    """Which agent read which of the runs' `entries` (`READ_BY_KEY`)."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids or not any(map(of_a_release, entries)):
+        return frozenset()
+    these = one_of(m.AgentRun.id, ids)
+    return await distinct_entries(db, m.AgentRun.context.expression, these, key=READ_BY_KEY)
 
 
 async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
@@ -389,10 +472,13 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
         in_chat = await _runs_told_in_chat(db, run, session_id) | pinned.runs
         # The chat's member was shown all of it, whoever it was read for.
         entries = await run_entries(db, in_chat - {run.id})
-        told |= Mark(frozenset(await handed_on_in_chat(db, session_id, entries) | pinned.entries))
+        told |= Mark(
+            frozenset(await handed_on_in_chat(db, session_id, entries) | pinned.entries),
+            readers=await run_readers(db, in_chat - {run.id}, entries) | pinned.readers,
+        )
     told |= await _told_from_outside(db, run)
     if told.entries:
-        await take_over(db, run, told.entries, unasked=told.unasked)
+        await take_over(db, run, told.entries, readers=told.readers, unasked=told.unasked)
 
 
 async def handed_to(
@@ -426,7 +512,7 @@ async def _told_from_outside(db: AsyncSession, run: m.AgentRun) -> Mark:
     if not await told_from_outside(db, run):
         return NO_MARK
     origin = (run.context or {}).get(ORIGIN_KEY) if run.source == "event" else None
-    return Mark(frozenset({OUTSIDE_WORDS})) | await origin_mark(db, origin)
+    return Mark(frozenset({OUTSIDE_WORDS})) | await origin_mark(db, origin, run.agent_id)
 
 
 async def told_from_outside(db: AsyncSession, run: m.AgentRun) -> bool:
@@ -456,7 +542,7 @@ async def hand_up(db: AsyncSession, finished: m.AgentRun) -> None:
         .with_for_update(skip_locked=True)
     )
     if parent is not None:
-        await take_over(db, parent, mark.entries, unasked=mark.unasked)
+        await take_over(db, parent, mark.entries, readers=mark.readers, unasked=mark.unasked)
 
 
 async def inherit_from_files(db: AsyncSession, run: m.AgentRun, file_ids: Iterable[Any]) -> None:
@@ -482,10 +568,12 @@ async def inherit_from_files(db: AsyncSession, run: m.AgentRun, file_ids: Iterab
     )
     made_by = [file.owner_id for file in files if file.owner_type == "agent_run"]
     entries = await run_entries(db, made_by) | await told_by_files(db, run, files)
+    readers = await run_readers(db, made_by, entries)
     entries = entries.union(*(entries_of(file.data_rights) for file in files))
+    readers = readers.union(*(readers_of(file.data_rights) for file in files))
     if entries:
         asker = await resolve_asker(db, run)
-        await take_over(db, run, entries, unasked=asker.unasked)
+        await take_over(db, run, entries, readers=readers, unasked=asker.unasked)
 
 
 async def runs_behind(db: AsyncSession, *where: ColumnElement[bool]) -> dict[uuid.UUID, uuid.UUID]:
@@ -592,11 +680,30 @@ async def seen_entries(
     """Those of `entries` the member may see: their own, what is released to a
     department of theirs, and with `agent` what they may learn through it. What
     somebody outside wrote in no system withholds nothing from anybody."""
+    return (await _look(db, member_id=member_id, entries=entries, agent=agent)).seen
+
+
+@dataclass(frozen=True)
+class _Look:
+    seen: frozenset[str]
+    #: Looked up only where an entry needed them.
+    tenant_id: uuid.UUID | None = None
+    departments: frozenset[uuid.UUID] = frozenset()
+    systems: Mapping[str, list[m.McpConnection]] = field(default_factory=dict)
+
+
+async def _look(
+    db: AsyncSession,
+    *,
+    member_id: uuid.UUID | None,
+    entries: Collection[str],
+    agent: m.Agent | None = None,
+) -> _Look:
     outside = frozenset(entries) & {OUTSIDE_WORDS}
     entries = of_systems(entries)
     member = await live_member(db, member_id) if member_id is not None and entries else None
     if member is None:
-        return outside
+        return _Look(outside)
     departments: frozenset[uuid.UUID] | None = None
     systems: dict[str, list[m.McpConnection]] = {}
     seen: set[str] = set()
@@ -616,7 +723,111 @@ async def seen_entries(
             ):
                 seen.add(entry)
                 break
-    return outside | seen
+    return _Look(outside | seen, member.tenant_id, departments or frozenset(), systems)
+
+
+@dataclass(frozen=True)
+class Sight:
+    """What a member may see of what runs read: the entries that are theirs
+    anywhere, and by agent those a release of that agent for the WHOLE system to
+    a department of theirs adds, for what that agent read itself: they may ask
+    it for everything there. A release for some areas adds nothing, nor does one
+    for people from outside."""
+
+    seen: frozenset[str]
+    through: Mapping[uuid.UUID, frozenset[str]]
+
+    def shows(
+        self, entries: Collection[str], readers: Collection[str], *, of: uuid.UUID | None = None
+    ) -> bool:
+        """Whether all of `entries` may be seen, `readers` (`READ_BY_KEY`) having
+        read them. `of`: on a page of this agent's, where only what it alone
+        read is added."""
+        rest = set(entries) - self.seen
+        if not rest:
+            return True
+        by: dict[str, set[uuid.UUID | None]] = {}
+        for said in readers:
+            agent_id, entry = reader_and_entry(said)
+            by.setdefault(entry, set()).add(agent_id)
+        return all(
+            entry in by
+            and (of is None or by[entry] == {of})
+            and all(a is not None and entry in self.through.get(a, ()) for a in by[entry])
+            for entry in rest
+        )
+
+    def shown_sql(
+        self, stored: ColumnElement[Any], agent_id: ColumnElement[Any]
+    ) -> list[ColumnElement[bool]]:
+        """`shows` for a queried row with entries in `stored`, on a page of the
+        agent `agent_id`: one of these holds."""
+        alike: dict[frozenset[str], list[uuid.UUID]] = {}
+        for agent, added in self.through.items():
+            alike.setdefault(added, []).append(agent)
+        return [holds_only(stored, self.seen)] + [
+            and_(
+                agent_id.in_(agents),
+                holds_only(stored, self.seen | added),
+                _read_by_alone(stored, agent_id, added),
+            )
+            for added, agents in alike.items()
+        ]
+
+
+def _read_by_alone(
+    stored: ColumnElement[Any], agent_id: ColumnElement[Any], entries: Collection[str]
+) -> ColumnElement[bool]:
+    """Of `entries`, the queried row holds only what the agent alone read."""
+    none = cast([], JSONB)
+    held = func.coalesce(stored[AREAS_KEY], none)
+    readers = func.coalesce(stored[READ_BY_KEY], none)
+    agent = cast(agent_id, Text)
+    each = func.jsonb_array_elements_text(readers).table_valued("said").render_derived()
+    said = each.c.said
+    by_another = (
+        select(literal(1))
+        .select_from(each)
+        .where(
+            func.substr(said, _AGENT_ID_LENGTH + 2).in_(sorted(entries)),
+            func.left(said, _AGENT_ID_LENGTH) != agent,
+        )
+        .correlate_except(each)
+    )
+    has = [
+        or_(
+            not_(held.op("?", return_type=Boolean)(entry)),
+            readers.op("?", return_type=Boolean)(func.concat(agent, " ", entry)),
+        )
+        for entry in sorted(entries)
+    ]
+    return and_(not_(by_another.exists()), *has)
+
+
+async def sight(
+    db: AsyncSession, *, member_id: uuid.UUID | None, entries: Collection[str]
+) -> Sight:
+    """What the member may see of `entries`: one query more than `seen_entries`,
+    however many runs or agents there are."""
+    look = await _look(db, member_id=member_id, entries=entries)
+    named: dict[str, set[tuple[str, str]]] = {}
+    for conns in look.systems.values():
+        for conn in conns:
+            named.setdefault(conn.name, set()).add(system_of(conn))
+    #: By name a release goes by, never one that more than one system has.
+    unseen: dict[str, set[str]] = {}
+    for entry in filter(of_a_release, set(entries) - look.seen):
+        for conn in look.systems.get(area_of(entry)[0], []):
+            if len(named[conn.name]) == 1:
+                unseen.setdefault(conn.name, set()).add(entry)
+    if not unseen or not look.departments or look.tenant_id is None:
+        return Sight(look.seen, {})
+    through: dict[uuid.UUID, set[str]] = {}
+    for agent_id, name in await agents_released_in_full(
+        db, tenant_id=look.tenant_id, department_ids=look.departments, tool_keys=unseen
+    ):
+        through.setdefault(agent_id, set()).update(unseen[name])
+    return Sight(look.seen, {agent_id: frozenset(added) for agent_id, added in through.items()})
 
 
 async def _systems(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, list[m.McpConnection]]:

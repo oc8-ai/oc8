@@ -192,8 +192,12 @@ async def enqueue_run(
             if conversation and isinstance(origin := context.get(ORIGIN_KEY), dict):
                 await append_event_messages(db, existing, origin)
                 # The run reads this message too, whatever it was queued with.
-                mark = Mark(frozenset({OUTSIDE_WORDS})) | await origin_mark(db, origin)
-                await take_over(db, existing, mark.entries, unasked=mark.unasked)
+                mark = Mark(frozenset({OUTSIDE_WORDS})) | await origin_mark(
+                    db, origin, existing.agent_id
+                )
+                await take_over(
+                    db, existing, mark.entries, readers=mark.readers, unasked=mark.unasked
+                )
             await db.commit()
             return existing, False
 

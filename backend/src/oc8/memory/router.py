@@ -25,9 +25,12 @@ from oc8.data_rights.results import from_inside, recallable
 from oc8.data_rights.touched import (
     AREAS_KEY,
     OUTSIDE_WORDS,
+    READ_BY_KEY,
     entries_of,
     may_be_outside,
+    readers_of,
     run_entries,
+    run_readers,
     take_over,
 )
 from oc8.db.session import tenant_session
@@ -209,7 +212,8 @@ async def _pass_on_areas(
     if run is not None and await _may_be_from_outside(db, notes):
         entries.add(OUTSIDE_WORDS)
     if run is not None and entries:
-        await take_over(db, run, entries, unasked=asker.unasked)
+        readers = {said for note in notes for said in readers_of(note.record_metadata)}
+        await take_over(db, run, entries, readers=readers, unasked=asker.unasked)
 
 
 #: Set on a record written by an agent on a local model. Such an agent may
@@ -520,14 +524,18 @@ async def write_memory(
         metadata = {k: v for k, v in metadata.items() if k != LOCAL_ONLY_KEY}
 
     # Likewise whose data it holds.
-    metadata = {k: v for k, v in (metadata or {}).items() if k != AREAS_KEY}
+    metadata = {k: v for k, v in (metadata or {}).items() if k not in (AREAS_KEY, READ_BY_KEY)}
     entries = await run_entries(db, [source_run_id, *also_from])
+    readers = await run_readers(db, [source_run_id, *also_from], entries)
     if replaces is not None:
         entries |= entries_of(replaces.record_metadata)
+        readers |= readers_of(replaces.record_metadata)
         if await _may_be_from_outside(db, [replaces]):
             entries |= {OUTSIDE_WORDS}
     if entries:
         metadata[AREAS_KEY] = sorted(entries)
+    if readers:
+        metadata[READ_BY_KEY] = sorted(readers)
 
     owner_id = _owner_id(tier, agent=agent, tenant_id=tenant_id)
     store = await _get_or_create_store(db, tenant_id=tenant_id, tier=tier, owner_id=owner_id)

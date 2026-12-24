@@ -33,6 +33,8 @@ class Pinned:
 
     runs: set[uuid.UUID] = field(default_factory=set)
     entries: set[str] = field(default_factory=set)
+    #: Which agent read which of those (`touched.READ_BY_KEY`).
+    readers: set[str] = field(default_factory=set)
 
 
 def _ids(manifest: object) -> dict[str, set[uuid.UUID]]:
@@ -109,7 +111,13 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         oscar_session_members,
         oscar_task_members,
     )
-    from oc8.data_rights.touched import OUTSIDE_WORDS, entries_of, flow_mark, runs_behind
+    from oc8.data_rights.touched import (
+        OUTSIDE_WORDS,
+        entries_of,
+        flow_mark,
+        readers_of,
+        runs_behind,
+    )
     from oc8.runtime.approval_resume import run_of_approval
 
     context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
@@ -130,6 +138,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         )
     )
     pinned.entries = pinned.entries.union(*(entries_of(file.data_rights) for file in files))
+    pinned.readers = pinned.readers.union(*(readers_of(file.data_rights) for file in files))
     made_by, sent_in = await _sources(db, files)
     pinned.runs |= made_by
     chats |= sent_in
@@ -145,7 +154,9 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         if (flow_run_id := uuid_or_none(payload.get("flow_run_id"))) is not None:
             flow_run = await db.get(m.FlowRun, flow_run_id)
             if flow_run is not None and flow_run.tenant_id == tenant:
-                pinned.entries |= (await flow_mark(db, flow_run)).entries
+                mark = await flow_mark(db, flow_run)
+                pinned.entries |= mark.entries
+                pinned.readers |= mark.readers
             else:  # gone, with whatever started it
                 pinned.entries.add(OUTSIDE_WORDS)
         raised_by = await run_of_approval(db, card)

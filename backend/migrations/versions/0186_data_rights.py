@@ -11,8 +11,8 @@
 - `trigger.carries_messages`: a webhook that delivers what people wrote.
 - `tool_invocation.account_id`: the login a stored result was made with. The
   ones there are stay without.
-- `agent_run.context.data_areas` is only ever added to: a trigger keeps the
-  entries a write of the whole context leaves out (`oc8.data_rights.touched`).
+- `agent_run.context.data_areas` and `data_areas_read_by` are only ever added
+  to: a trigger keeps the entries a write of the whole context leaves out (`oc8.data_rights.touched`).
 - `activity_event.run_id`: the run a feed line is about. Older lines have none.
 - `file_attachment.data_rights`: what a run had read when it kept the file.
   Older files have none: their run says it.
@@ -140,16 +140,20 @@ def upgrade() -> None:
     op.execute("""
         CREATE OR REPLACE FUNCTION oc8_keep_data_areas()
         RETURNS trigger LANGUAGE plpgsql AS $$
-        DECLARE kept jsonb;
+        DECLARE
+          kept jsonb;
+          list text;
         BEGIN
-          IF jsonb_typeof(OLD.context->'data_areas') = 'array'
-             AND NEW.context->'data_areas' IS DISTINCT FROM OLD.context->'data_areas' THEN
-            kept := CASE WHEN jsonb_typeof(NEW.context->'data_areas') = 'array'
-                    THEN NEW.context->'data_areas' ELSE '[]'::jsonb END;
-            NEW.context := NEW.context || jsonb_build_object('data_areas', (
-              SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")
-              FROM jsonb_array_elements_text((OLD.context->'data_areas') || kept) AS e));
-          END IF;
+          FOREACH list IN ARRAY ARRAY['data_areas', 'data_areas_read_by'] LOOP
+            IF jsonb_typeof(OLD.context->list) = 'array'
+               AND NEW.context->list IS DISTINCT FROM OLD.context->list THEN
+              kept := CASE WHEN jsonb_typeof(NEW.context->list) = 'array'
+                      THEN NEW.context->list ELSE '[]'::jsonb END;
+              NEW.context := NEW.context || jsonb_build_object(list, (
+                SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")
+                FROM jsonb_array_elements_text((OLD.context->list) || kept) AS e));
+            END IF;
+          END LOOP;
           IF OLD.context ? 'data_areas_unasked' AND NOT NEW.context ? 'data_areas_unasked' THEN
             NEW.context := NEW.context || '{"data_areas_unasked": true}'::jsonb;
           END IF;

@@ -280,7 +280,7 @@ async def fire_flow_trigger(
         source, event_type = trigger.event_source or "", trigger.event_type or ""
         origin = event_origin(source, event_type, login_id, event.payload)
         agents = frozenset({trigger.agent_id} if trigger.agent_id is not None else ())
-        mark = Mark(agents=agents) | await origin_mark(db, origin)
+        mark = Mark(agents=agents) | await origin_mark(db, origin, trigger.agent_id)
     started = await start_flow_from_trigger(db, trigger, data, key, asker=asker, mark=mark)
     return isinstance(started, m.FlowRun)
 

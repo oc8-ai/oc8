@@ -36,6 +36,7 @@ from oc8.data_rights.touched import (
     AREAS_KEY,
     FLOW_AREAS_KEY,
     OUTSIDE_WORDS,
+    READ_BY_KEY,
     UNASKED_KEY,
     chain_up,
     distinct_entries,
@@ -49,8 +50,10 @@ from oc8.data_rights.touched import (
     member_of,
     named_runs,
     of_systems,
+    readers_of,
     run_entries,
     seen_entries,
+    sight,
     started_inside,
 )
 from oc8.db.lists import one_of
@@ -70,8 +73,9 @@ async def hidden_runs(
 ) -> frozenset[uuid.UUID]:
     """Those of `runs` (stored ones) whose content the member may not see. They
     see what was read for them: a run of theirs, unless some of it was read for
-    nobody's rights (a schedule's, say). In any other they need every entry;
-    while the agent's review runs, only the ones of somebody's own login."""
+    nobody's rights (a schedule's, say). In any other they need every entry, on
+    their own or because they may ask this agent for all of it (`Sight`); while
+    the agent's review runs, only the ones of somebody's own login."""
     withheld = await _withheld(db, runs, member_id=member_id)
     asked = [run.id for run in withheld if not is_unasked(run.context)]
     whose = await whose_runs(db, asked) if member_id is not None else {}
@@ -88,13 +92,14 @@ async def _withheld(
     if not marked:
         return []
     every = frozenset(entry for _, entries in marked for entry in entries)
-    seen = await seen_entries(db, member_id=member_id, entries=every)
+    looked = await sight(db, member_id=member_id, entries=every)
     agents = {run.agent_id for run, _ in marked}
     reviewed = await agents_in_review(db, agents)
     return [
         run
         for run, entries in marked
-        if not entries <= (seen | shared(entries) if run.agent_id in reviewed else seen)
+        if not (run.agent_id in reviewed and entries <= looked.seen | shared(entries))
+        and not looked.shows(entries, readers_of(run.context), of=run.agent_id)
     ]
 
 
@@ -111,7 +116,7 @@ async def hidden_among(
 async def _marked(db: AsyncSession, *where: ColumnElement[bool]) -> list[m.AgentRun]:
     """The runs `where` admits that read anything, with only what the rule
     reads: a run's context also holds its transcript."""
-    keys = (AREAS_KEY, UNASKED_KEY)
+    keys = (AREAS_KEY, READ_BY_KEY, UNASKED_KEY)
     rows = await db.execute(
         select(
             m.AgentRun.id,
@@ -136,7 +141,8 @@ async def flow_start_hidden(
 ) -> bool:
     """Whether the event that started the flow run holds data the member may
     not see. While every agent that read it is in review, only what somebody's
-    own login read counts, as in `hidden_runs`."""
+    own login read counts, and what an agent released to them for the whole
+    system read does not, as in `hidden_runs`."""
     return bool(await _starts_hidden(db, [flow_run], member_id=member_id))
 
 
@@ -152,14 +158,18 @@ async def _starts_hidden(
     if not begun:
         return frozenset()
     every = frozenset(entry for mark in begun.values() for entry in mark.entries)
-    seen = await seen_entries(db, member_id=member_id, entries=every)
+    looked = await sight(db, member_id=member_id, entries=every)
     agents = {agent for mark in begun.values() for agent in mark.agents}
     reviewed = await agents_in_review(db, agents)
     return frozenset(
         run_id
         for run_id, mark in begun.items()
-        if not mark.entries
-        <= (seen | shared(mark.entries) if mark.agents and mark.agents <= reviewed else seen)
+        if not (
+            mark.agents
+            and mark.agents <= reviewed
+            and mark.entries <= looked.seen | shared(mark.entries)
+        )
+        and not looked.shows(mark.entries, mark.readers)
     )
 
 
@@ -267,11 +277,14 @@ async def readable_runs(
     entries = await distinct_entries(db, stored, *among)
     if not entries:
         return true()
-    seen = await seen_entries(db, member_id=member_id, entries=entries)
+    looked = await sight(db, member_id=member_id, entries=entries)
     reviewed = select(m.Agent.id).where(in_review_sql())
     ways = [
-        holds_only(stored, seen),
-        and_(m.AgentRun.agent_id.in_(reviewed), holds_only(stored, seen | shared(entries))),
+        *looked.shown_sql(stored, m.AgentRun.agent_id.expression),
+        and_(
+            m.AgentRun.agent_id.in_(reviewed),
+            holds_only(stored, looked.seen | shared(entries)),
+        ),
     ]
     if member_id is not None:
         ways.append(
@@ -424,7 +437,9 @@ async def _of_the_same_outsider(
         talk = ctx.get("conversation")
         if not isinstance(talk, dict) or not is_conversation_key(told.coalesce_key):
             continue
-        message = {OUTSIDE_WORDS} | (await origin_mark(db, ctx.get(ORIGIN_KEY))).entries
+        message = {OUTSIDE_WORDS} | (
+            await origin_mark(db, ctx.get(ORIGIN_KEY), told.agent_id)
+        ).entries
         in_talk = (
             select(up.c.owner)
             .join(m.AgentRun, m.AgentRun.id == up.c.at)

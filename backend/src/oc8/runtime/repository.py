@@ -171,14 +171,16 @@ class RunRepository:
             agent_version_id = (
                 await self._s.execute(select(Agent.current_version_id).where(Agent.id == agent_id))
             ).scalar_one_or_none()
-        from oc8.data_rights.touched import AREAS_KEY, UNASKED_KEY, inherit_areas
+        from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, UNASKED_KEY, inherit_areas
 
         run = AgentRun(
             tenant_id=tenant_id,
             agent_id=agent_id,
             state=RunState.QUEUED.value,
             # What it read is told by the runs it comes from, never by a caller.
-            context={k: v for k, v in context.items() if k not in (AREAS_KEY, UNASKED_KEY)},
+            context={
+                k: v for k, v in context.items() if k not in (AREAS_KEY, READ_BY_KEY, UNASKED_KEY)
+            },
             source=source,
             idempotency_key=idempotency_key,
             coalesce_key=coalesce_key,

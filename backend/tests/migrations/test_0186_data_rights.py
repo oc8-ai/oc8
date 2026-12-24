@@ -180,6 +180,14 @@ def test_0186_keeps_the_data_areas_of_a_run_through_every_write(pg_url: str) -> 
             "data_areas_unasked": True,
         }
         assert write({"data_areas": "broken"})["data_areas"] == ["x:accounting", "x:sales"]
+        # Who read them likewise: without it a release of one agent would open
+        # what another one read.
+        write({"data_areas_read_by": ["b x:sales"]})
+        assert write({"a": 3})["data_areas_read_by"] == ["b x:sales"]
+        assert write({"data_areas_read_by": ["a x:sales"]})["data_areas_read_by"] == [
+            "a x:sales",
+            "b x:sales",
+        ]
 
 
 def test_0186_tables_are_held_to_their_organisation(pg_url: str) -> None:

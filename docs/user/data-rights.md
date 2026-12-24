@@ -80,7 +80,9 @@ Personal departments cannot get releases.
    withdraw, choose **Withdraw** for the system and then **Save**.
 
 **Everything, also what belongs to no area** covers the whole system, files
-included.
+included. Only with it do the chosen departments also see what this agent read
+there by itself, for example on a schedule. What another agent read for it, or
+what was read with somebody's own login, stays hidden.
 
 ### To people from outside
 
@@ -186,7 +188,8 @@ Two things oc8 cannot check:
   only the person it answers.
 
 **The team that looks after such an agent** needs the mailbox or messenger
-released to its department. Without that it does not see the conversations.
+released to its department, or the agent released to it for **everything**
+there. Without that it does not see the conversations.
 
 ## Personal agents
 
@@ -217,8 +220,9 @@ another program starts an agent or a flow.
 | Something another agent's work caused | Whoever that work counts for |
 
 - **The results of automatic work are protected.** You see what a schedule read
-  only if it is released to your department or was read with your own login.
-  That holds for your own schedules too.
+  only if that data, or the agent for **everything** in that system, is released
+  to your department, or if it was read with your own login. Releasing the agent
+  for some areas is not enough. That holds for your own schedules too.
 - **Set the switch on webhooks that carry messages**, such as a contact form or
   forwarded mail. While it is off, anybody who writes there can get everything
   the agent reaches. You find it at the webhook of an agent or a flow.

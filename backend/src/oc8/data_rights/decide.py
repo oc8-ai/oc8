@@ -261,6 +261,8 @@ class DataCheck:
     #: to be allowed to see it. None for an area released to the asker, whatever
     #: login it is read on.
     login_owner: uuid.UUID | None = None
+    #: The login is some member's own, also where `login_owner` names nobody.
+    members_login: bool = False
     #: Allowed only as part of the conversation that started the run: an answer
     #: into it, or a read of the message itself.
     conversation: Literal["reply", "read"] | None = None
@@ -375,6 +377,7 @@ async def _check(
             reads_data=True,
             login=login,
             login_owner=None if verdict.reason in ("released", "agent_released") else owner,
+            members_login=owner is not None,
         )
     within = conversation_call(
         run,
@@ -483,6 +486,7 @@ async def apply_check(
                 areas=check.areas,
                 own_account=check.login_owner is not None,
                 owner=check.login_owner,
+                members_login=check.members_login,
                 unasked=check.asker.unasked,
             )
     except Exception as exc:

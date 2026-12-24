@@ -194,27 +194,40 @@ async def append_text_author(db: AsyncSession, run: AgentRun, author: str | None
     return _adopt(run, stored)
 
 
+def _with_more(key: str, more: str) -> str:
+    """The list under `key` and `more` together, each once; NULL when empty."""
+    return (
+        '(SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")'
+        "  FROM jsonb_array_elements_text("
+        f"   CASE WHEN jsonb_typeof(context->'{key}') = 'array'"
+        f"    THEN context->'{key}' ELSE '[]'::jsonb END || :{more}) AS e)"
+    )
+
+
 _APPEND_DATA_AREAS = text(
-    "UPDATE agent_run SET context = context || :unasked || jsonb_build_object("
-    '  \'data_areas\', (SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")'
-    "   FROM jsonb_array_elements_text("
-    "    CASE WHEN jsonb_typeof(context->'data_areas') = 'array'"
-    "     THEN context->'data_areas' ELSE '[]'::jsonb END || :entries) AS e)"
-    ") WHERE id = :id RETURNING context"
-).bindparams(bindparam("entries", type_=JSONB), bindparam("unasked", type_=JSONB))
+    "UPDATE agent_run SET context = context || :unasked || jsonb_strip_nulls(jsonb_build_object("
+    f" 'data_areas', {_with_more('data_areas', 'entries')},"
+    f" 'data_areas_read_by', {_with_more('data_areas_read_by', 'readers')}"
+    ")) WHERE id = :id RETURNING context"
+).bindparams(
+    bindparam("entries", type_=JSONB),
+    bindparam("readers", type_=JSONB),
+    bindparam("unasked", type_=JSONB),
+)
 
 
 async def append_data_areas(
-    db: AsyncSession, run: AgentRun, entries: list[str], *, unasked: bool
+    db: AsyncSession, run: AgentRun, entries: list[str], *, readers: list[str], unasked: bool
 ) -> dict[str, Any]:
-    """Add to the entries of what the run read, sorted, once each, and to the
-    mark that some of it was read for nobody's rights
+    """Add to the entries of what the run read and to who read them, sorted,
+    once each, and to the mark that some of it was read for nobody's rights
     (`data_rights.touched`). An append, like the above."""
     stored = (
         await db.execute(
             _APPEND_DATA_AREAS,
             {
                 "entries": entries,
+                "readers": readers,
                 "unasked": {"data_areas_unasked": True} if unasked else {},
                 "id": run.id,
             },
