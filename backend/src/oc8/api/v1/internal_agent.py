@@ -201,6 +201,7 @@ from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_out
 from oc8.copilot.door import chat_door, door_of
 from oc8.data_rights.asker import with_text_author
 from oc8.data_rights.decide import (
+    DATA_RIGHTS,
     DataCheck,
     Reader,
     apply_check,
@@ -984,6 +985,16 @@ async def _answer_withheld_local_calls(
     return answered
 
 
+def _route_of(ctx: Mapping[str, Any], advertised: str) -> tuple[str, str] | None:
+    """The connection's and the tool's own name behind an advertised one, as
+    the run was offered it; None for a tool no route names."""
+    routes = ctx.get("tool_routes")
+    pair = routes.get(advertised) if isinstance(routes, dict) else None
+    if not isinstance(pair, list) or len(pair) != 2:
+        return None
+    return str(pair[0]), str(pair[1])
+
+
 def _routed_connection(
     conns: list[m.McpConnection],
     ctx: dict[str, Any],
@@ -994,16 +1005,11 @@ def _routed_connection(
     `tool_routes` is written on the first /step when the department has more
     than one system. A missing table keeps the single-connection path.
     """
-    routes = ctx.get("tool_routes")
-    if not isinstance(routes, dict):
+    route = _route_of(ctx, advertised)
+    if route is None:
         return None
-    pair = routes.get(advertised)
-    if not isinstance(pair, list) or len(pair) != 2:
-        return None
-    conn = next((c for c in conns if c.name == str(pair[0])), None)
-    if conn is None:
-        return None
-    return conn, str(pair[1])
+    conn = next((c for c in conns if c.name == route[0]), None)
+    return (conn, route[1]) if conn is not None else None
 
 
 @dataclass(frozen=True)
@@ -3863,8 +3869,9 @@ async def _precompute_leading_reads(
                 break
             resolved = _routed_connection(routed_systems, ctx, call.name)
             if resolved is None:
-                if via_routes:
-                    # No system at dispatch (no route, or a malformed one).
+                if via_routes or _route_of(ctx, call.name) is not None:
+                    # No system at dispatch: no route (or a malformed one), or
+                    # one to a system the run can no longer find.
                     break
             elif resolved[0].id != conn.id:
                 # Another row of that name: sequential dispatch routes it.
@@ -4527,9 +4534,9 @@ async def _dispatch_one_tool(
     #: the core tool's allowance, and it goes to the connection's server, never
     #: to the core implementation of the same name.
     renamed = False
-    #: Set when the routed connection was deleted or disconnected since the
-    #: batch listed it: the call is refused as having no tool server, never
-    #: sent to it.
+    #: Set when a connection offered the tool and that cannot be found any
+    #: more, or was deleted or disconnected since the batch listed it: the
+    #: call is refused, never sent to it nor to the run's own connection.
     unreachable: str | None = None
     if routed is not None:
         conn, real_tool = routed
@@ -4537,24 +4544,31 @@ async def _dispatch_one_tool(
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
         if not await batch.still_reachable(db, conn):
-            unreachable = "no tool server available"
+            unreachable = no_access_text()
 
     assigned_skills = await batch.skills(db, agent, skills_mark)
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
+    if (
+        routed is None
+        and _route_of(run.context, tc.name) is not None
+        and tc.name not in CONTROL_TOOL_NAMES
+        and tc.name not in skill_tool_names
+    ):
+        conn, unreachable = None, no_access_text()
     # Keyed per call on the run as it is now, exactly as the /step that
     # offered the tools computed it: a call is checked against what this leg
     # offered.
     edition = await batch.edition(run, assigned_skills)
     # Never an edition call through a connection's route, and never the core
     # tool (or a skill) of the same name when the route renamed the call.
-    is_edition_call = routed is None and edition.claims(tc.name)
+    is_edition_call = routed is None and unreachable is None and edition.claims(tc.name)
     is_control_call = is_edition_call or (
         not renamed and (tc.name in CONTROL_TOOL_NAMES or tc.name in skill_tool_names)
     )
     # A core-owned tool (remember/ask/delegate/invoke a skill) is executed by the
     # control plane itself and needs no MCP connection. Requiring one here made
     # every one of them unusable on a run without a connection.
-    if conn is None and not is_control_call:
+    if conn is None and not is_control_call and unreachable is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no tool connection bound to this run")
 
     frame = dept.frame if dept is not None else {}
@@ -4697,9 +4711,9 @@ async def _dispatch_one_tool(
         # Refused before it is held: an approval of a call that cannot run
         # would only ask a person for nothing.
         decision = Decision(Effect.DENY, file_refusal)
-    if unreachable is not None and decision.effect is not Effect.DENY:
+    if unreachable is not None and (conn is None or decision.effect is not Effect.DENY):
         # Neither run nor held: the system it routes to is gone.
-        decision = Decision(Effect.DENY, unreachable)
+        decision = Decision(Effect.DENY, unreachable, reason_code=DATA_RIGHTS)
     #: Set when where this tool takes a file is still unknown: then it is
     #: never held, and never run on an approval (here, and at the gate below).
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)

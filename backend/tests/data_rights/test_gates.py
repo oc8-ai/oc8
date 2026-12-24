@@ -19,6 +19,7 @@ from oc8.agent.outward import outward_target, remember_delivery
 from oc8.api import mcp_gateway
 from oc8.api.v1 import internal_agent
 from oc8.connections.consolidate import consolidate_tenant
+from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.data_rights import decide
 from oc8.data_rights.asker import OUTSIDE, asker_stamp
 from oc8.data_rights.decide import DataCheck, Reader, stored_reader
@@ -565,6 +566,98 @@ async def test_a_call_goes_to_the_system_it_was_checked_for(
     monkeypatch.setattr(module[gate.kind], "check_data", and_then_moved)
     await gate.call(gate.named(second, "post_message"), _MESSAGE)
     assert gate.bridge.systems == ["odoo", "odoo_b"]
+
+
+_REMEMBER = ("memory_write", {"tier": "agent", "content": "Anna likes short answers"})
+
+
+async def test_a_connection_the_leg_cannot_find_is_not_one_that_needs_no_check(
+    engine: Gate,
+) -> None:
+    """Whatever reads the renamed row into the leg's session again."""
+    second = await _two_companies(engine)
+
+    async def renamed() -> None:
+        await engine.world.change(m.McpConnection, second.id, name="renamed")
+        assert engine.leg is not None
+        await engine.leg.get(m.McpConnection, second.id, populate_existing=True)
+
+    _during(engine, 1, renamed)
+    results = await engine.calls(
+        [
+            (engine.named(second, "search_records"), READ_INVOICES),
+            (engine.named(second, "search_records"), _SALARIES),
+        ]
+    )
+    assert len(engine.bridge.calls) == 1
+    assert "You don't have access to this." in results[1].text
+
+
+async def test_a_system_deleted_mid_leg_is_not_called_any_more(gate: Gate) -> None:
+    """Also for what was released. The core's own tools work on."""
+    second = await _two_companies(gate)
+
+    async def deleted() -> None:
+        async with gate.world.app_session(gate.world.tenant) as db:
+            await db.delete(await db.get_one(m.McpConnection, second.id))
+
+    _during(gate, 1, deleted)
+    read = gate.named(second, "search_records")
+    _, change, again, core, other = await gate.calls(
+        [
+            (read, READ_INVOICES),
+            (gate.named(second, "create_record"), WRITE_INVOICE),
+            (read, {**READ_INVOICES, "limit": 5}),
+            _REMEMBER,
+            (gate.named(gate.conn, "search_records"), READ_INVOICES),
+        ]
+    )
+    assert gate.bridge.systems == ["odoo_b", "odoo"]
+    assert "You don't have access to this." in again.text
+    assert "You don't have access to this." in change.text
+    assert not core.text.startswith("ERROR")
+    assert not other.text.startswith("ERROR")
+    assert await gate.cards() == []
+
+
+async def test_a_system_retired_mid_leg_is_still_checked(gate: Gate) -> None:
+    second = await _two_companies(gate)
+    config = {**second.config, RETIRED_KEY: str(gate.conn.id)}
+    _during(gate, 1, lambda: gate.world.change(m.McpConnection, second.id, config=config))
+    read = gate.named(second, "search_records")
+    results = await gate.calls([(read, READ_INVOICES), (read, _SALARIES)])
+    assert len(gate.bridge.calls) == 1
+    assert "You don't have access to this." in results[1].text
+
+
+@pytest.mark.parametrize("left", [0, 1], ids=["none_left", "another_left"])
+async def test_a_call_on_a_system_that_is_gone_does_not_go_to_another(
+    gate: Gate, left: int
+) -> None:
+    """In a later request of the same leg. The schedule asks, who may see all."""
+    if gate.kind == "engine":
+        pytest.skip("a leg of the engine keeps the systems it began with")
+    second = await _two_companies(gate)
+    gate.run_id = await gate.scheduled()
+    await gate.offers()
+    # The one the isolated runtime falls back to for a tool no route names.
+    await gate.world.change(m.McpConnection, gate.conn.id, department_id=gate.team)
+    gone = [second.id, gate.conn.id][: 2 - left]
+    async with gate.world.app_session(gate.world.tenant) as db:
+        for row_id in gone:
+            await db.delete(await db.get_one(m.McpConnection, row_id))
+    result = await gate.call(gate.named(second, "search_records"), READ_INVOICES)
+    assert gate.bridge.calls == []
+    assert "You don't have access to this." in result.text
+
+
+async def test_the_cores_own_tools_need_no_connection(gate: Gate) -> None:
+    await gate.office()
+    await gate.no_systems()
+    result = await gate.call(*_REMEMBER)
+    assert not result.text.startswith("ERROR")
+    async with gate.world.app_session(gate.world.tenant) as db:
+        assert len(list(await db.scalars(select(m.MemoryRecord)))) == 1
 
 
 @_ONCE

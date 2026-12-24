@@ -282,6 +282,12 @@ class DataCheck:
         return self.may_answer and (not self.own_account or login == self.login)
 
 
+def no_connection() -> DataCheck:
+    """The check of a call on a connected system when its connection cannot be
+    found: nobody can say what the call would reach, so it may not."""
+    return DataCheck(refusal=no_access_text(), unjudged=True)
+
+
 async def check_data(
     db: AsyncSession,
     *,

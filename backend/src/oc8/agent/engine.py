@@ -214,6 +214,7 @@ from oc8.connections.runtime_env import (
     require_enabled,
     run_mcp_env,
 )
+from oc8.connections.tool_connection import replacement_of
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import direct_connection
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
@@ -230,6 +231,7 @@ from oc8.data_rights.decide import (
     login_key,
     lookups_allowed,
     no_access_text,
+    no_connection,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files
@@ -980,9 +982,15 @@ async def run_agent(
                     else []
                 )
 
+        #: The run's connections by the name its policies, sessions and routes
+        #: know them by: not by the row's, which may be read again, renamed.
+        conns_by_key: dict[str, m.McpConnection] = {}
+        for each in extra_conns:
+            conns_by_key.setdefault(each.name, each)
+
         def _conn_named(key: str | None) -> m.McpConnection | None:
             """The run's connection under that key."""
-            return next((c for c in extra_conns if c.name == key), None)
+            return conns_by_key.get(key) if key is not None else None
 
         def _conn_id(key: str | None) -> uuid.UUID | None:
             conn = _conn_named(key)
@@ -1866,11 +1874,18 @@ async def run_agent(
                 nobody can say who asked, so it may not.
                 `asked`: the call `runs_as_asked`; any other may not use a
                 session opened for that one on a login it would not get."""
-                conn = _conn_named(call_key)
-                if conn is None or toolset is not None:
+                if toolset is not None or call_key is None:
+                    # The caller's own tools, or a run with no system at all.
                     return DataCheck()
-                if run_row is None:
-                    return DataCheck(refusal=no_access_text(), unjudged=True)
+                conn = _conn_named(call_key)
+                if (
+                    conn is None
+                    or run_row is None
+                    # Deleted since the leg began. A row retired into another
+                    # still has the rights of its name, and is checked for them.
+                    or await replacement_of(db, conn.id) is None
+                ):
+                    return no_connection()
                 session = session_logins.get(conn.id)
                 if ready_as_asked and not asked and session is not None:
                     try:
@@ -1892,11 +1907,12 @@ async def run_agent(
 
             async def _stored_reader(check: DataCheck, real: str, call_key: str | None) -> Reader:
                 """Who would read an earlier result of the checked call: nobody
-                known without a run, and anybody without a connection."""
+                known without a run or the call's connection, and anybody of
+                the caller's own tools, which have none."""
+                if toolset is not None:
+                    return Reader(None, automatic=True)
                 conn = _conn_named(call_key)
-                if conn is None or toolset is not None:
-                    return Reader(_ran_on(call_key), automatic=True)
-                if run_row is None:
+                if conn is None or run_row is None:
                     return Reader()
                 return await stored_reader(
                     db,
@@ -1920,9 +1936,7 @@ async def run_agent(
                 decision: Decision, check: DataCheck, call_key: str | None
             ) -> Decision:
                 conn = _conn_named(call_key)
-                if conn is None:
-                    return decision
-                if run_row is None:
+                if conn is None or run_row is None:
                     if check.refusal is None or decision.effect is Effect.DENY:
                         return decision
                     return Decision(Effect.DENY, check.refusal, reason_code=DATA_RIGHTS)
@@ -1932,9 +1946,11 @@ async def run_agent(
                 """Fail a call that had no login when it was checked, as the
                 other runtimes fail it at the launch: with the reason, asking
                 the person to connect. No session is open for it here."""
-                conn = _conn_named(call_key)
-                if check.may_answer or conn is None or run_row is None:
+                if check.may_answer or run_row is None:
                     return
+                conn = _conn_named(call_key)
+                if conn is None:
+                    raise PermissionError(no_access_text())
                 # A test run asks nobody.
                 await run_mcp_env(db, run=run_row, conn=conn, tool=real, record=not rehearsal)
                 raise PermissionError(no_access_text(conn, check.asker))  # connected since
@@ -1985,12 +2001,15 @@ async def run_agent(
                 if not plan:
                     return NO_RECORD_VALUES
                 owner = _conn_named(call_key)
-                if owner is not None and not await lookups_allowed(
-                    db,
-                    data_check,
-                    agent=agent,
-                    conn=owner,
-                    reads=guardrail_lookup.read_requests(plan),
+                if toolset is None and (
+                    owner is None
+                    or not await lookups_allowed(
+                        db,
+                        data_check,
+                        agent=agent,
+                        conn=owner,
+                        reads=guardrail_lookup.read_requests(plan),
+                    )
                 ):
                     return NO_RECORD_VALUES
                 key = call_key
@@ -5673,6 +5692,7 @@ async def run_agent(
                     except Exception as exc:
                         _note_unavailable(conn, exc)
                         continue
+                    conns_by_key[conn.name] = conn
                     sessions[conn.name] = opened.session
                     tools_by_connection[conn.name] = offered
                     auth_by_connection[conn.name] = _mcp_auth(conn)

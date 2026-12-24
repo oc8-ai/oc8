@@ -131,6 +131,7 @@ from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
+    DATA_RIGHTS,
     DataCheck,
     Reader,
     apply_check,
@@ -138,6 +139,7 @@ from oc8.data_rights.decide import (
     login_key,
     lookups_allowed,
     no_access_text,
+    no_connection,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files, store_notes
@@ -457,9 +459,15 @@ async def _routes(
     if (
         isinstance(cached, dict)
         and cached
-        and isinstance(run.context.get("tool_file_arguments"), dict)
-        and isinstance(run.context.get("tool_file_connections"), list)
-        and isinstance(run.context.get("tool_gate_specs"), dict)
+        and (
+            # Nothing left to list: what the run was offered stays known.
+            not conns
+            or (
+                isinstance(run.context.get("tool_file_arguments"), dict)
+                and isinstance(run.context.get("tool_file_connections"), list)
+                and isinstance(run.context.get("tool_gate_specs"), dict)
+            )
+        )
     ):
         return {
             str(name): Route(str(pair[0]), str(pair[1]))
@@ -1148,7 +1156,7 @@ async def _call_tool(
             needs_approval=needs_approval,
         )
 
-    if conns:
+    if conns or run.context.get("tool_routes"):
         routes = await _routes(db, run, agent, dept, conns)
         route = resolve(name, routes)
         if route is not None:
@@ -1156,7 +1164,7 @@ async def _call_tool(
             routed = route.tool != name
             name = route.tool
         else:
-            conn = None if len(conns) > 1 else conns[0]
+            conn = conns[0] if len(conns) == 1 else None
     cfg = _cfg(conn)
     value_spec = cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
@@ -1552,6 +1560,9 @@ async def _call_tool(
                 db, run=run, agent=agent, conn=conn, tool=tc.name, arguments=tc.arguments
             )
             if conn is not None and not is_core_call(tc.name, routed=routed)
+            # Offered by a system the run can no longer find.
+            else no_connection()
+            if route is not None and not is_core_call(tc.name, routed=routed)
             else DataCheck()
         )
     # The record the rules compare is read first, on the arguments decided
@@ -1614,6 +1625,8 @@ async def _call_tool(
     if conn is not None:
         decision = await apply_check(db, run=run, conn=conn, decision=decision, check=data_check)
         await store_notes(db, run)
+    elif data_check.refusal is not None:
+        decision = Decision(Effect.DENY, data_check.refusal, reason_code=DATA_RIGHTS)
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     approved_call = False

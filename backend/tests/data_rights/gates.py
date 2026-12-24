@@ -13,6 +13,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent import mcp_pool, mcp_warm
@@ -93,6 +94,10 @@ class Gate:
         self.tools = TOOLS
         #: Systems the engine opens next to the one under test.
         self.also: list[m.McpConnection] = []
+        #: The run has no system: neither those nor the one under test.
+        self.without_systems = False
+        #: The session of the engine's leg.
+        self.leg: AsyncSession | None = None
         #: The messages the engine's model was sent last.
         self.sent: list[str] = []
         #: The login of each session the engine's leg opened, in order.
@@ -445,6 +450,15 @@ class Gate:
             other.connected, other.department_id = True, self.team
             self.also = [await self.world.system(other)]
 
+    async def no_systems(self) -> None:
+        """The run has the core's own tools and no others."""
+        self.without_systems = True
+        async with self.world.app_session(self.world.tenant) as db:
+            dept = await db.get_one(m.Department, self.team)
+            dept.frame = {**dept.frame, "tools": {}}
+            run = await db.get_one(m.AgentRun, self.run_id)
+            run.context = {k: v for k, v in run.context.items() if k != "mcp_connection_id"}
+
     async def withdraw(self) -> None:
         async with self.world.app_session(self.world.tenant) as db:
             for model in (m.DataAreaRelease, m.AgentDataRelease):
@@ -500,6 +514,7 @@ class Gate:
 
         self.monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
         async with self.world.app_session(self.world.tenant) as db:
+            self.leg = db
             run = await db.get(m.AgentRun, self.run_id)
             assert run is not None
             agent = await db.get(m.Agent, run.agent_id)
@@ -511,7 +526,7 @@ class Gate:
                 agent=agent,
                 task_text="look it up",
                 tenant_id=self.world.tenant,
-                mcp_conn=conn,
+                mcp_conn=None if self.without_systems else conn,
                 mcp_conns=[conn, *also] if also else None,
                 run_id=run.id if with_run else None,
                 pre_decided=Decisions(run.context),
