@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
-from sqlalchemy import ColumnElement, Subquery, Text, cast, func, literal, select, true, union
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Subquery,
+    Text,
+    Uuid,
+    any_,
+    cast,
+    func,
+    literal,
+    select,
+    true,
+    union,
+)
+from sqlalchemy.dialects.postgresql import array
 
 from oc8 import models as m
 
@@ -23,20 +38,29 @@ def runs_of_rows(*where: ColumnElement[bool]) -> Subquery:
     nothing takes it away, where a stored list would have to be kept up in every
     place that starts a row. `runs_started` is lowered only for a start that
     made no run."""
-    row = m.AgentBatchRow
-    starts = func.generate_series(1, row.runs_started).table_valued("start").render_derived()
+    row, run = m.AgentBatchRow, m.AgentRun
+    # 1 to `runs_started`. Not `generate_series`: Postgres takes any it cannot
+    # work out beforehand for 1,000 rows, and at that price compiles the whole
+    # statement each time (`jit_above_cost`), which takes half a second.
+    each = func.array_fill(0, array([row.runs_started]))
+    starts = func.unnest(each).table_valued("zero", with_ordinality="start").render_derived()
     parts = (literal("batch"), row.batch_id, row.id, starts.c.start)
-    key = func.concat_ws(":", *(cast(part, Text) for part in parts))
-    # One look into the index for each key: a join would read every run there is.
-    started = (
-        select(m.AgentRun.id)
-        .where(m.AgentRun.tenant_id == row.tenant_id, m.AgentRun.idempotency_key == key)
-        .correlate(row, starts)
-        .scalar_subquery()
-    )
+    keys = select(func.concat_ws(":", *(cast(part, Text) for part in parts)))
+    asked = keys.select_from(row).join(starts, true()).where(*where)
+    # The keys as one list, looked up in the index; each names its row.
     by_key = select(
-        row.id.label("row_id"), row.batch_id.label("batch_id"), started.label("run_id")
-    ).join_from(row, starts, true())
-    noted = select(row.id, row.batch_id, row.agent_run_id)
-    every = union(by_key.where(*where), noted.where(*where)).subquery()
-    return select(every).where(every.c.run_id.is_not(None)).subquery("runs_of_rows")
+        cast(func.split_part(run.idempotency_key, ":", 3), Uuid).label("row_id"),
+        cast(func.split_part(run.idempotency_key, ":", 2), Uuid).label("batch_id"),
+        run.id.label("run_id"),
+    ).where(
+        run.tenant_id == any_(_list(select(row.tenant_id).where(*where).distinct())),
+        run.idempotency_key == any_(_list(asked)),
+    )
+    noted = select(row.id, row.batch_id, row.agent_run_id).where(
+        row.agent_run_id.is_not(None), *where
+    )
+    return union(by_key, noted).subquery("runs_of_rows")
+
+
+def _list(values: Select[Any]) -> ColumnElement[Any]:
+    return func.array(values.scalar_subquery())
