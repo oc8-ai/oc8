@@ -20,6 +20,7 @@ from oc8 import models as m
 from oc8.agent.engine import run_agent
 from oc8.modelrouter import NeutralTool, ToolCall
 from oc8.records.registry import issued_links
+from oc8.runtime.person import FOR_MEMBER
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
 from tests.api.test_mcp_gateway import _rpc, _seed, _token
@@ -165,8 +166,13 @@ async def test_the_isolated_runtime_hands_the_model_a_record_link(
         # A copilot turn: the link belongs to the conversation, not the task.
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        session = (await released_chat(db, agent, conn.name)).id
-        run.context = {**run.context, "chat_session_id": str(session)}
+        chat = await released_chat(db, agent, conn.name)
+        session = chat.id
+        run.context = {
+            **run.context,
+            "chat_session_id": str(session),
+            FOR_MEMBER: str(chat.member_id),
+        }
 
     code, body = await _post_tool(tenant, agent_id, run_id, "search_records", ARGS)
     assert code == 200, body
