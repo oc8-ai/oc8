@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -73,12 +73,9 @@ def call_areas(
 
     A connection without a mapping is the single area `all`, a custom capa's
     included. One a shipped capa made whose manifest no longer resolves is
-    None: its mapping is unknown.
+    None: its mapping is unknown. A bulk call touches what the single calls it
+    stands for touch, and cannot be told when one of them cannot.
     """
-    # Imported here: the manifest imports `Area` from this module, and the agent
-    # package imports the manifest.
-    from oc8.agent.tool_semantics import call_entity
-
     declared = _manifest_connection(conn)
     if declared is None:
         return frozenset({"all"}) if _has_no_manifest(conn) else None
@@ -87,8 +84,37 @@ def call_areas(
     if not declared.data_areas:
         return frozenset({"all"})
     # A tool the pack does not classify may do anything with the entity it names.
-    if tool not in declared.served_tools:
+    if tool not in declared.served_tools or tool in declared.unplaceable_tools:
         return None
+    touched: set[str] = set()
+    for name, call in _single_calls(declared, tool, arguments):
+        areas = _single_call_areas(declared, name, call)
+        if areas is None:
+            return None
+        touched |= areas
+    # Nothing touched: the bulk call could not be read.
+    return frozenset(touched) or None
+
+
+def _single_calls(
+    declared: ToolPackConnection, tool: str, arguments: Mapping[str, Any]
+) -> Sequence[tuple[str, Mapping[str, Any]]]:
+    """The call, or the single calls a bulk call stands for; none when they
+    cannot be read. By the manifest, never the row's copy: that one may be
+    older than the bulk tools."""
+    # Imported here: the manifest imports `Area` from this module, and the agent
+    # package imports the manifest.
+    from oc8.agent.bulk_calls import bulk_call
+
+    bulk = bulk_call(declared.config, tool, arguments)
+    return [(tool, arguments)] if bulk is None else [(bulk.single, call) for call in bulk.calls]
+
+
+def _single_call_areas(
+    declared: ToolPackConnection, tool: str, arguments: Mapping[str, Any]
+) -> frozenset[str] | None:
+    from oc8.agent.tool_semantics import call_entity
+
     # The manifest's focus_spec, never the row's copy, which may be edited or stale.
     entity = call_entity(tool, dict(arguments), declared.config.get("focus_spec"))
     area = declared.data_areas.get(entity)
@@ -120,7 +146,11 @@ def entity_area(conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]) 
     from oc8.agent.tool_semantics import call_entity
 
     declared = _manifest_connection(conn)
-    if declared is None or tool not in declared.served_tools:
+    if (
+        declared is None
+        or tool not in declared.served_tools
+        or tool in declared.unplaceable_tools  # no other arguments would help
+    ):
         return None
     entity = call_entity(tool, dict(arguments), declared.config.get("focus_spec"))
     return declared.data_areas.get(entity)
@@ -131,14 +161,18 @@ def unplaced_hint(conn: m.McpConnection, tool: str, arguments: Mapping[str, Any]
     could make: the entity and the fields it may use. Built from the manifest
     and the call's entity only, never from data, so it says nothing about what
     exists. None when the call is placed or the entity is not mapped."""
+    from oc8.agent.bulk_calls import bulk_call
     from oc8.agent.tool_semantics import call_entity
 
     declared = _manifest_connection(conn)
-    if declared is None or tool not in declared.served_tools:
+    if declared is None or entity_area(conn, tool, arguments) is None:
         return None
     entity = call_entity(tool, dict(arguments), declared.config.get("focus_spec"))
-    if entity not in declared.data_areas or call_areas(conn, tool, arguments) is not None:
+    if call_areas(conn, tool, arguments) is not None:
         return None
+    bulk = bulk_call(declared.config, tool, arguments)
+    if bulk is not None and bulk.unclear:
+        return f"The call cannot be read: {bulk.unclear}."
     fields = ", ".join(dict.fromkeys(["id", *declared.data_fields[entity]]))
     hint = (
         f"On {entity} only these fields can be used: {fields}. Use no other field, no "

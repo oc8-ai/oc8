@@ -19,7 +19,13 @@ from oc8.capas.discovery import find_plugin
 from oc8.capas.manifest import ToolPackConnection, parse_manifest
 from oc8.capas.materialise import unbound_connection
 from oc8.config import get_settings
-from oc8.data_rights.areas import call_areas, declared_areas, is_data_system, unplaced_hint
+from oc8.data_rights.areas import (
+    call_areas,
+    declared_areas,
+    entity_area,
+    is_data_system,
+    unplaced_hint,
+)
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers
 
@@ -87,7 +93,116 @@ def test_a_tool_the_manifest_does_not_classify_cannot_be_placed(
     assert call_areas(odoo_conn, tool, {"model": "res.partner"}) is None
 
 
+FILES = [
+    ("read_attachment", {"attachment_id": 42}),
+    ("read_attachment", {"uri": "odoo://attachment/42"}),
+    ("list_record_attachments", {"model": "res.partner", "record_id": 7}),
+    (
+        "upload_attachment",
+        {"model": "res.partner", "record_id": 7, "name": "a.txt", "data": "eA=="},
+    ),
+]
+
+
+@pytest.mark.parametrize(("tool", "arguments"), FILES)
+def test_a_file_cannot_be_placed(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any]
+) -> None:
+    assert call_areas(odoo_conn, tool, arguments) is None
+    # No other arguments would help, so nothing says so.
+    assert entity_area(odoo_conn, tool, arguments) is None
+    assert unplaced_hint(odoo_conn, tool, arguments) is None
+
+
+def _stored_before(conn: m.McpConnection) -> m.McpConnection:
+    """A row an earlier version made: another bridge, and none of the seams."""
+    old = {"command": "uvx", "args": ["mcp-server-odoo==0.9.0"]}
+    names = {k: v for k, v in conn.config.items() if k in ("_plugin_name", "_connection_key")}
+    assert len(names) == 2
+    return _row({**names, **old})
+
+
+BULK: list[tuple[str, dict[str, Any]]] = [
+    ("create_records", {"records": [{"name": "a"}, {"name": "b"}]}),
+    ("update_records", {"updates": [{"id": 1, "values": {"name": "a"}}]}),
+    ("update_records", {"record_ids": [1, 2], "values": {"name": "a"}}),
+]
+
+
+@pytest.mark.parametrize("stored_before", [False, True])
+@pytest.mark.parametrize(("tool", "arguments"), BULK)
+def test_a_bulk_call_touches_what_its_single_calls_touch(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any], stored_before: bool
+) -> None:
+    conn = _stored_before(odoo_conn) if stored_before else odoo_conn
+    for model, area in (("res.partner", "contacts"), ("sale.order", "sales")):
+        assert call_areas(conn, tool, {"model": model, **arguments}) == frozenset({area})
+    assert call_areas(conn, tool, {"model": "mail.message", **arguments}) is None
+
+
+def test_one_entry_of_a_bulk_call_adds_its_area(odoo_conn: m.McpConnection) -> None:
+    entries: list[dict[str, Any]] = [{"name": "a"}, {"name": "b", "phone": "1"}]
+    call = {"model": "crm.lead", "records": entries}
+    assert call_areas(odoo_conn, "create_records", call) == frozenset({"sales", "contacts"})
+    call = {"model": "crm.lead", "records": entries[:1]}
+    assert call_areas(odoo_conn, "create_records", call) == frozenset({"sales"})
+
+
+@pytest.mark.parametrize("stored_before", [False, True])
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        # One entry too far among others.
+        ("create_records", {"records": [{"name": "a"}, {"credit_limit": 1}]}),
+        ("create_records", {"records": [{"name": "a"}, {"child_ids": [[4, 9]]}]}),
+        ("create_records", {"records": [{"name": "a"}, {"child_ids": False}]}),
+        ("update_records", {"updates": [{"id": 1, "values": {"credit_limit": 1}}]}),
+        (
+            "update_records",
+            {
+                "updates": [
+                    {"id": 1, "values": {"name": "a"}},
+                    {"id": 2, "values": {"category_id": [[6, 0, [9]]]}},
+                ]
+            },
+        ),
+        ("update_records", {"record_ids": [1, 2], "values": {"credit_limit": 1}}),
+        # Unclear, or with more than the single call may have.
+        ("create_records", {"records": []}),
+        ("create_records", {"records": [{"name": "a"}, "b"]}),
+        ("create_records", {"records": '[{"name": "a"}]'}),
+        ("create_records", {}),
+        ("create_records", {"records": [{"name": "a"}], "values": {"name": "b"}}),
+        ("create_records", {"records": [{"name": "a"}], "context": {"lang": "de_DE"}}),
+        ("create_records", {"records": [{"name": "a"}], "surprise": 1}),
+        ("update_records", {"record_ids": [1], "values": {"name": "a"}, "updates": []}),
+        ("update_records", {"updates": [{"id": 1, "values": {"name": "a"}, "context": {}}]}),
+        ("update_records", {"updates": [{"id": 1, "values": {"name": "a"}}], "record_id": 2}),
+        ("update_records", {"record_ids": [1], "values": {"name": "a"}, "context": {"a": 1}}),
+    ],
+)
+def test_a_bulk_call_with_one_entry_too_far_cannot_be_placed(
+    odoo_conn: m.McpConnection, tool: str, arguments: dict[str, Any], stored_before: bool
+) -> None:
+    conn = _stored_before(odoo_conn) if stored_before else odoo_conn
+    assert call_areas(conn, tool, {"model": "res.partner", **arguments}) is None
+
+
+def test_the_hint_for_a_bulk_call(odoo_conn: m.McpConnection) -> None:
+    call: dict[str, Any] = {"model": "res.partner", "records": [{"credit_limit": 991}]}
+    hint = unplaced_hint(odoo_conn, "create_records", call)
+    assert hint is not None
+    assert "email" in hint and "`context`" in hint and "991" not in hint
+    unclear = {"model": "res.partner", "record_ids": [1], "updates": [{"id": 991}]}
+    hint = unplaced_hint(odoo_conn, "update_records", unclear)
+    assert hint is not None
+    assert "exactly one of record_ids, updates" in hint and "991" not in hint
+
+
 def test_metadata_tools_touch_no_area(odoo_conn: m.McpConnection) -> None:
+    fields = {"model": "account.move", "attributes": ["string"]}
+    assert call_areas(odoo_conn, "get_fields", fields) == frozenset()
+    assert call_areas(odoo_conn, "get_current_context", {}) == frozenset()
     assert call_areas(odoo_conn, "list_models", {}) == frozenset()
     assert call_areas(odoo_conn, "list_resource_templates", {}) == frozenset()
 
@@ -632,6 +747,9 @@ def test_the_hint_names_the_refused_arguments(odoo_conn: m.McpConnection) -> Non
         {"relation_fields": {"c.d": ["name"]}},
         {"sort_arguments": ["order"]},
         {"refused_arguments": {"serch": ["context"]}},
+        {"metadata_tools": ["serch"]},
+        {"unplaceable_tools": ["serch"]},
+        {"metadata_tools": ["search"], "unplaceable_tools": ["search"]},
     ],
 )
 def test_the_manifest_refuses_a_mismatched_rule(extra: dict[str, Any]) -> None:
@@ -941,6 +1059,11 @@ def test_an_approver_cannot_edit_what_decides_the_areas() -> None:
                 *conn.value_arguments,
                 *conn.field_list_arguments.values(),
                 *(name for names in conn.refused_arguments.values() for name in names),
+                *(
+                    seam.get(key)
+                    for seam in (conn.config.get("bulk_tools") or {}).values()
+                    for key in ("items", "ids")
+                ),
             }
             assert not deciding & EDITABLE_KEYS, plugin.name
     assert mapped

@@ -837,6 +837,9 @@ class ToolPackConnection(BaseModel):
     data_areas: dict[str, Area] = {}
     #: Tools that return no records, so they touch no area.
     metadata_tools: list[str] = []
+    #: Tools whose arguments never say what they reach (a file says nothing of
+    #: the area it belongs to): no call of one can be placed.
+    unplaceable_tools: list[str] = []
     #: Per mapped entity, the fields a right on its area covers ("id" always
     #: is). A call naming any other field cannot be placed.
     data_fields: dict[str, list[str]] = {}
@@ -925,6 +928,16 @@ class ToolPackConnection(BaseModel):
         if set(self.sort_arguments + self.filter_arguments) - set(self.path_arguments):
             raise ValueError(
                 f"connection '{self.key}' sort and filter arguments must be path_arguments"
+            )
+        by_name = {*self.metadata_tools, *self.unplaceable_tools}
+        if unknown := sorted(by_name - self.served_tools):
+            raise ValueError(
+                f"connection '{self.key}' metadata_tools or unplaceable_tools it does not "
+                f"serve: {unknown}"
+            )
+        if both := sorted(set(self.metadata_tools) & set(self.unplaceable_tools)):
+            raise ValueError(
+                f"connection '{self.key}' metadata_tools that are unplaceable_tools: {both}"
             )
         if unserved := sorted(set(self.refused_arguments) - self.served_tools):
             raise ValueError(

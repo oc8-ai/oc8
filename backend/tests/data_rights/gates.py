@@ -470,7 +470,7 @@ class Gate:
     async def run_engine(self, turns: list[list[ToolCall]]) -> tuple[list[str], str]:
         """The tool results the model was sent, and how the run ended."""
         self.opened.clear()
-        script = [*turns, []]
+        script = list(turns)
         sent: dict[str, str] = {}
 
         def stream(*_a: Any, messages: Any = (), **_kw: Any) -> Any:
@@ -480,7 +480,8 @@ class Gate:
                     sent[message.tool_call_id] = str(message.content)
 
             async def _gen() -> Any:
-                calls = script.pop(0)
+                # Then it is done, however often the harness has it look again.
+                calls = script.pop(0) if script else []
                 yield chunk_from_result(
                     CompletionResult(
                         text="" if calls else "done",

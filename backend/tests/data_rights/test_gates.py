@@ -955,6 +955,11 @@ BY_AMOUNT: dict[str, Any] = {
 }
 
 
+ONE: dict[str, Any] = {"record_id": 1, "values": {"name": "x"}}
+SEVERAL: dict[str, Any] = {"record_ids": [1, 2], "values": {"name": "x"}}
+
+
+@pytest.mark.parametrize("change", [ONE, SEVERAL], ids=["one", "several"])
 @pytest.mark.parametrize(
     ("released", "model", "reached", "approvals"),
     [
@@ -968,7 +973,12 @@ BY_AMOUNT: dict[str, Any] = {
     ids=["blocked", "released", "rule-reads-further"],
 )
 async def test_a_rule_reads_only_what_the_person_may_see(
-    gate: Gate, released: set[str], model: str, reached: list[str], approvals: int
+    gate: Gate,
+    released: set[str],
+    model: str,
+    reached: list[str],
+    approvals: int,
+    change: dict[str, Any],
 ) -> None:
     await gate.office(guardrails={"schema_version": 1, "basic": "ausgewogen", "rules": [BY_AMOUNT]})
     async with gate.world.app_session(gate.world.tenant) as db:
@@ -989,11 +999,50 @@ async def test_a_rule_reads_only_what_the_person_may_see(
     if released:
         await gate.world.release(gate.team, "odoo", released)
     gate.bridge.answer = '{"record": {"id": 1, "amount_total": 500}}'
-    result = await gate.call(
-        "update_record", {"model": model, "record_id": 1, "values": {"name": "x"}}
-    )
-    assert [name for name, _ in gate.bridge.calls] == reached
+    tool = "update_record" if change is ONE else "update_records"
+    result = await gate.call(tool, {"model": model, **change})
+    assert {name for name, _ in gate.bridge.calls} == set(reached)
     assert result.approvals == approvals
+
+
+BULK = [
+    ("create_records", {"records": [{"name": "a"}, {"name": "b"}]}, {"credit_limit": 1}),
+    (
+        "update_records",
+        {"updates": [{"id": 1, "values": {"name": "a"}}]},
+        {"id": 2, "values": {"credit_limit": 1}},
+    ),
+]
+
+
+@pytest.mark.parametrize(("tool", "arguments", "too_far"), BULK, ids=["create", "update"])
+async def test_one_entry_too_far_blocks_the_whole_bulk_call(
+    gate: Gate, tool: str, arguments: dict[str, Any], too_far: dict[str, Any]
+) -> None:
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.world.release(gate.team, "odoo", {"contacts"})
+    async with gate.world.app_session(gate.world.tenant) as db:
+        conn = await db.get(m.McpConnection, gate.conn.id)
+        assert conn is not None
+        conn.config = {**conn.config, "read_before_write": False}
+    ((name, entries),) = arguments.items()
+    more = {"model": "res.partner", name: [*entries, too_far]}
+    assert REFUSAL in (await gate.call(tool, more)).text
+    assert gate.bridge.calls == []
+    await gate.call(tool, {"model": "res.partner", **arguments})
+    assert [called for called, _ in gate.bridge.calls] == [tool]
+
+
+async def test_files_need_the_persons_own_login(gate: Gate) -> None:
+    """Nothing in the call says what a file is about."""
+    await gate.office()
+    await gate.world.release(gate.team, "odoo", {"contacts", "accounting"})
+    listing = ("list_record_attachments", {"model": "res.partner", "record_id": 1})
+    result = await gate.call(*listing)
+    assert REFUSAL in result.text and "only these fields" not in result.text
+    assert gate.bridge.calls == []
+    await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine")
+    assert "INV-1" in (await gate.call(*listing)).text
 
 
 async def test_a_released_agent_answers_with_its_fixed_login(gate: Gate) -> None:
