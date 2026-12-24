@@ -11,7 +11,7 @@
 name = "google_workspace"
 category = "office"
 label = "Google Workspace"
-version = "1.7.2"
+version = "1.7.3"
 type = "tool_pack"
 trust = "first_party"
 summary = "Connect Google Workspace — Shared Drive knowledge base, plus Gmail, Calendar, Drive, Docs, Sheets and Slides tools"

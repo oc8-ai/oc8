@@ -24,7 +24,7 @@
 name = "odoo_mcp"
 category = "erp"
 label = "Odoo"
-version = "1.14.0"
+version = "1.15.0"
 type = "tool_pack"
 trust = "first_party"
 summary = "Connect Odoo — CRM, sales and contacts over the Model Context Protocol, and Odoo Documents and Knowledge as a knowledge source"
