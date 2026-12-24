@@ -115,6 +115,7 @@ async def fire_trigger(
     from it -- unlike kind='event', a webhook can carry literally anything --
     so it is folded straight into the task text the model reads, the only
     context field build_run_preamble actually surfaces (agent/preamble.py).
+    A call folded onto a waiting run adds its body to that run's task.
 
     `event` (a polled event, `oc8.events.sources`) appends the event's summary
     to the task text inside a block that marks it as data from outside, never
@@ -183,8 +184,10 @@ async def fire_trigger(
     clear_paused_skip(trigger)
     trigger.last_run_at = now
     task = trigger.task_text
+    fold_text = None
     if payload is not None:
-        task = f"{task}\n\nWebhook payload:\n{json.dumps(payload, indent=2, default=str)}"
+        fold_text = f"Webhook payload:\n{json.dumps(payload, indent=2, default=str)}"
+        task = f"{task}\n\n{fold_text}"
     context: dict[str, Any] = {"task": task, "trigger_id": str(trigger.id)}
     asker = AUTOMATIC
     if trigger.kind in ("event", "webhook"):
@@ -224,6 +227,7 @@ async def fire_trigger(
         # carries a thing that happened, and folding it onto a run already
         # past that point would drop it.
         fold_running=trigger.kind == "cron",
+        fold_text=fold_text,
     )
     return True
 

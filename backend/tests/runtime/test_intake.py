@@ -14,7 +14,8 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.runtime.intake import enqueue_run
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, Asker, asker_stamp
+from oc8.runtime.intake import MAX_FOLDED_TASK, enqueue_run
 from oc8.runtime.queue import RunMessage, RunQueue
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
@@ -700,3 +701,115 @@ async def test_a_folded_message_counts_only_when_it_came_in_the_same_way(
         "other": [["1"]],
         "none": [],
     }[login]
+
+
+async def _call(
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    agent: uuid.UUID,
+    payload: str,
+    *,
+    asker: Asker = OUTSIDE,
+) -> tuple[m.AgentRun, bool]:
+    """A webhook call, as `triggers.scheduler.fire_trigger` hands it over."""
+    async with app_session(tenant) as db:
+        return await enqueue_run(
+            db,
+            tenant_id=tenant,
+            agent_id=agent,
+            context={"task": f"Work the ticket\n\n{payload}", **asker_stamp(asker)},
+            source="webhook",
+            coalesce_key="trigger:abc",
+            fold_text=payload,
+        )
+
+
+async def _tasks(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[str]:
+    async with app_session(tenant) as db:
+        rows = await db.scalars(select(m.AgentRun).order_by(m.AgentRun.created_at))
+        return [run.context["task"] for run in rows]
+
+
+async def test_a_folded_fire_brings_its_text(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    try:
+        first, _ = await _call(app_session, tenant, agent, "ticket 1")
+        async with app_session(tenant) as db:
+            row = await db.get(m.AgentRun, first.id)
+            assert row is not None
+            stamped = row.updated_at
+        second, published = await _call(app_session, tenant, agent, "ticket 2")
+        assert (published, second.id, second.coalesced_count) == (False, first.id, 1)
+        assert second.context["task"] == "Work the ticket\n\nticket 1\n\nticket 2"
+        assert len(await _drain(queue)) == 1
+    finally:
+        await queue.close()
+    assert await _tasks(app_session, tenant) == ["Work the ticket\n\nticket 1\n\nticket 2"]
+    async with app_session(tenant) as db:
+        row = await db.get(m.AgentRun, first.id)
+        assert row is not None
+        # The clock a stranded run is found by (`recover_stranded_runs`).
+        assert row.updated_at == stamped
+        # The outside's words, read by the run whichever call brought them.
+        assert "oc8/outside:words" in row.context["data_areas"]
+
+
+@pytest.mark.parametrize("why", ["resumed", "another_asker", "too_long"])
+async def test_a_fire_that_cannot_fold_gets_a_run_of_its_own(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    """Into a run queued again after an approval nobody would read it; one of
+    an organisation's own system must not take a stranger's words on; and a
+    task does not grow without end."""
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    late = "x" * MAX_FOLDED_TASK if why == "too_long" else "ticket 2"
+    try:
+        first, _ = await _call(
+            app_session,
+            tenant,
+            agent,
+            "ticket 1",
+            asker=AUTOMATIC if why == "another_asker" else OUTSIDE,
+        )
+        if why == "resumed":
+            await _resume(app_session, tenant, first.id)
+        second, published = await _call(app_session, tenant, agent, late)
+        assert published is True and second.id != first.id
+        assert len(await _drain(queue)) == 2
+    finally:
+        await queue.close()
+    assert await _tasks(app_session, tenant) == [
+        "Work the ticket\n\nticket 1",
+        f"Work the ticket\n\n{late}",
+    ]
+
+
+async def test_a_fire_skips_a_run_an_executor_has_claimed(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    try:
+        claimed, _ = await _call(app_session, tenant, agent, "ticket 1")
+        async with app_session(tenant) as executor_db:
+            run = await executor_db.get(
+                m.AgentRun, claimed.id, with_for_update=True, populate_existing=True
+            )
+            assert run is not None
+            await RunRepository(executor_db).transition(run, RunState.RUNNING)
+            await executor_db.flush()
+            new, published = await asyncio.wait_for(
+                _call(app_session, tenant, agent, "ticket 2"), timeout=10
+            )
+            assert published is True and new.id != claimed.id
+    finally:
+        await queue.close()

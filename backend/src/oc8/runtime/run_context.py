@@ -112,6 +112,20 @@ async def append_event_messages(db: AsyncSession, run: AgentRun, origin: dict[st
         _adopt(run, stored)
 
 
+#: The row's own clock stays: a waiting run's is what a stranded one is found by.
+_APPEND_TASK = text(
+    "UPDATE agent_run SET context = jsonb_set("
+    "  context, '{task}', to_jsonb((context->>'task') || E'\\n\\n' || CAST(:more AS text))"
+    ") WHERE id = :id RETURNING context"
+)
+
+
+async def append_task_text(db: AsyncSession, run: AgentRun, more: str) -> None:
+    """Add what a fire folded onto the waiting `run` brings to its task."""
+    stored = (await db.execute(_APPEND_TASK, {"more": more, "id": run.id})).scalar_one()
+    _adopt(run, stored)
+
+
 async def merge_context(db: AsyncSession, run: AgentRun, patch: dict[str, Any]) -> dict[str, Any]:
     """Merge `patch` into the run's context, keeping every key it does not name."""
     stored = (await db.execute(_MERGE, {"patch": patch, "id": run.id})).scalar_one()
