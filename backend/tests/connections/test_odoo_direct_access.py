@@ -26,6 +26,7 @@ from oc8.guardrails import setup_read
 from tests.agents.test_mcp_pool import _FakeSession
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, enable_plugin_row, headers
+from tests.data_rights.rights import NOBODY_ASKED
 
 pytestmark = pytest.mark.asyncio
 
@@ -455,6 +456,7 @@ async def test_a_runtime_in_a_container_gets_the_same_answer(
         run_row.task_id = task.id
         run_row.state = "running"
         run_row.context = {
+            **NOBODY_ASKED,
             "task": "x",
             "mcp_connection_id": str(row),
             "tool_file_arguments": {},
