@@ -269,11 +269,20 @@ async def visible_to(
 
 async def of_another_system(db: AsyncSession, row: m.RuleSuggestion) -> bool:
     """Whether a decision behind the suggestion was made on another system
-    than the one that has its connection's name now (`cards_of_another`)."""
+    than the one that has its connection's name now (`cards_of_another`), or
+    nobody can tell. Nobody can for a row written before its decisions were
+    kept with it: superseded, it comes back with the next one."""
+    cards = _cards_behind(row)
+    return cards is None or bool(await cards_of_another(db, cards, name=row.connection))
+
+
+def _cards_behind(row: m.RuleSuggestion) -> set[uuid.UUID] | None:
+    """The decided cards behind the suggestion; None when that is not known
+    of every one."""
     stored = (row.evidence or {}).get(_APPROVALS)
-    cards = {uuid_or_none(card) for card in stored} if isinstance(stored, list) else set()
+    cards = [uuid_or_none(card) for card in stored] if isinstance(stored, list) else []
     known = {card for card in cards if card is not None}
-    return bool(await cards_of_another(db, known, name=row.connection))
+    return known if known and None not in cards else None
 
 
 async def _from_hidden_runs(
@@ -286,11 +295,10 @@ async def _from_hidden_runs(
     from oc8.data_rights.results import hidden_among
     from oc8.runtime.approval_resume import runs_of_decided_approvals
 
-    stored = (row.evidence or {}).get(_APPROVALS)
-    cards = {uuid_or_none(card) for card in stored} if isinstance(stored, list) else set()
-    if not cards or None in cards:
+    cards = _cards_behind(row)
+    if cards is None:
         return True
-    runs = await runs_of_decided_approvals(db, {card for card in cards if card is not None})
+    runs = await runs_of_decided_approvals(db, cards)
     if cards - runs.keys():
         return True
     return bool(await hidden_among(db, runs.values(), member_id=member_id))

@@ -754,6 +754,24 @@ async def card_rule_bridges(db: AsyncSession, *, agent_id: uuid.UUID) -> list[Ap
     return list((await db.execute(stmt)).scalars().all())
 
 
+async def connections_of_cards(
+    db: AsyncSession, approval_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, str | None]:
+    """By card, the id of the connection its call was held on, as stored. A
+    card that is gone is left out.
+
+    No actor: the rules and suggestions made from cards ask
+    (`guardrails.card_rule.cards_of_another`). Nothing else is read out."""
+    if not approval_ids:
+        return {}
+    rows = await db.execute(
+        select(ApprovalRequest.id, ApprovalRequest.payload["connection_id"].astext).where(
+            ApprovalRequest.id.in_(approval_ids)
+        )
+    )
+    return dict(rows.tuples().all())
+
+
 #: The statuses a decision leaves a card in (an expired card was not decided).
 DECIDED_STATUSES: tuple[str, ...] = ("approved", "rejected")
 

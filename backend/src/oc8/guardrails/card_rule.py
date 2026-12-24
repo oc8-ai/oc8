@@ -169,20 +169,17 @@ async def cards_of_another(
 ) -> set[uuid.UUID]:
     """Those of `cards` held on a connection that is not the one system of
     `name` now: renamed, gone, or beside another system with the name. A rule
-    made from them would name whichever has it. The card keeps the id."""
+    made from them would name whichever has it. The card keeps the id; of one
+    that is gone itself nobody can tell, so it counts too."""
+    from oc8.approvals.repo import connections_of_cards
     from oc8.connections.tool_connection import connection_for_context
     from oc8.data_rights.releases import shares_name
 
-    held_on: dict[str, set[uuid.UUID]] = {}
-    for card_id, payload in (
-        await db.execute(
-            select(m.ApprovalRequest.id, m.ApprovalRequest.payload).where(
-                m.ApprovalRequest.id.in_(cards)
-            )
-        )
-    ).tuples():
-        held_on.setdefault(str((payload or {}).get("connection_id")), set()).add(card_id)
-    other: set[uuid.UUID] = set()
+    found = await connections_of_cards(db, cards)
+    held_on: dict[str | None, set[uuid.UUID]] = {}
+    for card_id, connection_id in found.items():
+        held_on.setdefault(connection_id, set()).add(card_id)
+    other = set(cards) - found.keys()
     for connection_id, held in held_on.items():
         conn = await connection_for_context(db, connection_id)
         if conn is None or conn.name != name or await shares_name(db, conn):
