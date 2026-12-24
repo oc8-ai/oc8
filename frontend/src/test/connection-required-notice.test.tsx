@@ -29,6 +29,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
     },
   };
 });
+const { may } = vi.hoisted(() => ({ may: { release: false } }));
+vi.mock("@/lib/data-rights-api", () => ({ useMayManageDataRights: () => may.release }));
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { LanguageProvider } from "@/lib/i18n";
 
@@ -45,7 +47,10 @@ function renderNotice(
 }
 
 describe("ConnectionRequiredNotice", () => {
-  afterEach(() => window.localStorage.removeItem("oc8-lang"));
+  afterEach(() => {
+    window.localStorage.removeItem("oc8-lang");
+    may.release = false;
+  });
 
   it("asks for the person's Microsoft account with a link", async () => {
     window.localStorage.setItem("oc8-lang", "de");
@@ -161,6 +166,33 @@ describe("ConnectionRequiredNotice", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it.each([true, false])("also shows whoever may release where to do it (own run: %s)", (yours) => {
+    may.release = true;
+    window.localStorage.setItem("oc8-lang", "de");
+    const { unmount } = renderNotice(REFUSED, "a1", yours);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Oder gib die Daten aus Odoo für eine Abteilung frei, in der die Person einen Platz hat.",
+    );
+    expect(screen.getByRole("link", { name: "Zu den Abteilungen →" })).toHaveAttribute(
+      "href",
+      "/departments",
+    );
+    expect(screen.queryAllByRole("link", { name: "Jetzt verbinden →" })).toHaveLength(+yours);
+    unmount();
+    window.localStorage.setItem("oc8-lang", "en");
+    renderNotice(REFUSED, "a1", yours);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Or release the data from Odoo to a department the person has a seat in.",
+    );
+    expect(screen.getByRole("link", { name: "Go to departments →" })).toBeInTheDocument();
+  });
+
+  it("says nothing of a release where a login is all that is missing", () => {
+    may.release = true;
+    renderNotice({ ...REFUSED, reason: "not_configured" }, "a1", true);
+    expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
   it("offers to set up an access that is missing", () => {

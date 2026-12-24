@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { ConnectionRequiredInfo } from "@/lib/connections";
+import { useMayManageDataRights } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
 import { providerName, SCHEDULE_CHANGED } from "./texts";
 
@@ -7,7 +8,8 @@ import { providerName, SCHEDULE_CHANGED } from "./texts";
  *  where it gets fixed. Shown in the run detail and the Copilot's run
  *  activity. `agentId` lets a binding that needs confirmation link to the
  *  agent's access setting. `own_login_needed` is a refusal for want of data
- *  rights: only the person whose rights were asked can end it with a login. */
+ *  rights: only the person whose rights were asked can end it with a login,
+ *  and whoever may release data with a release. */
 export function ConnectionRequiredNotice({
   value,
   agentId,
@@ -141,7 +143,28 @@ export function ConnectionRequiredNotice({
           {linkLabel}
         </Link>
       )}
+      {value.reason === "own_login_needed" && <OrReleaseIt system={value.label} />}
     </div>
+  );
+}
+
+/** Only for whoever may release data. To a department, as a release of the
+ *  agent does not exist for Oscar or a personal one. */
+function OrReleaseIt({ system }: { system: string }) {
+  const t = useT();
+  if (!useMayManageDataRights()) return null;
+  return (
+    <>
+      <span>
+        {t(
+          `Or release the data from ${system} to a department the person has a seat in.`,
+          `Oder gib die Daten aus ${system} für eine Abteilung frei, in der die Person einen Platz hat.`,
+        )}
+      </span>
+      <Link to="/departments" className={LINK}>
+        {t("Go to departments →", "Zu den Abteilungen →")}
+      </Link>
+    </>
   );
 }
 
