@@ -17,8 +17,12 @@ import {
 } from "@/lib/connections";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import {
+  editedLoginValues,
   emptyRequiredFields,
+  initialLoginValues,
+  isFieldGroup,
   loginFieldLabel,
+  loginFieldLabelOf,
   loginFieldPlaceholder,
   shownFields,
   urlFieldsWithoutScheme,
@@ -79,13 +83,14 @@ function CredentialForm({
 }: AssistantProps & { stored?: Record<string, string> }) {
   const t = useT();
   const { lang } = useLang();
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
+  const [values, setValues] = useState<Record<string, string>>(() => {
+    const initial = stored ?? initialLoginValues(integration.credentialFields);
+    return Object.fromEntries(
       integration.credentialFields
         .filter((f) => f.kind !== "password")
-        .map((f) => [f.key, stored ? (stored[f.key] ?? "") : (f.default ?? "")]),
-    ),
-  );
+        .map((f) => [f.key, initial[f.key] ?? ""]),
+    );
+  });
   const [result, setResult] = useState<CredentialCheck | null>(null);
   // What the new login is called in lists; empty takes the app's name.
   const [name, setName] = useState("");
@@ -95,10 +100,8 @@ function CredentialForm({
   // Editing keeps a stored secret when its field stays empty.
   const emptyRequired = emptyRequiredFields(fields, values, { keepSecrets: !!editCredentialId });
   const noScheme = urlFieldsWithoutScheme(fields, values);
-  const labelOf = (key: string) => {
-    const field = fields.find((f) => f.key === key);
-    return field ? loginFieldLabel(field, lang) : key;
-  };
+  const labelOf = loginFieldLabelOf(fields, lang);
+  const sent = stored ? editedLoginValues(fields, values, stored) : values;
   const check = useCheckCredential();
   const create = useCreateCredentialConnection();
   const updateOrganisation = useUpdateOrganisationCredential();
@@ -114,12 +117,15 @@ function CredentialForm({
 
   // Editing with a secret left empty checks with the stored one -- which the
   // server only sends where the login already goes: a changed value needs
-  // the secret typed again.
+  // the secret typed again, unless its field says it names no account.
   const secretAgain =
     !!stored &&
     fields.some((f) => f.kind === "password" && !(values[f.key] ?? "").trim()) &&
     fields.some(
-      (f) => f.kind !== "password" && (values[f.key] ?? "").trim() !== (stored[f.key] ?? "").trim(),
+      (f) =>
+        f.kind !== "password" &&
+        f.names_account !== false &&
+        (values[f.key] ?? "").trim() !== (stored[f.key] ?? "").trim(),
     );
   // Checked only what could be saved: an address without https:// fails the
   // check as "unreachable" while saving refuses it outright.
@@ -134,7 +140,7 @@ function CredentialForm({
     try {
       const outcome = await check.mutateAsync({
         integration: integration.name,
-        fieldValues: values,
+        fieldValues: sent,
         // Editing: a secret left empty is checked with the stored one.
         ...(editCredentialId ? { credentialId: editCredentialId } : {}),
       });
@@ -143,7 +149,7 @@ function CredentialForm({
       if (outcome.ok) toast.success(checkOkText(outcome, t));
       else toast.error(checkErrorText(outcome, t));
     } catch (err) {
-      toast.error(secretRequired(err) ? secretAgainText : saveErrorText(err, t, "check"));
+      toast.error(secretRequired(err) ? secretAgainText : saveErrorText(err, t, "check", labelOf));
     }
   };
 
@@ -152,12 +158,12 @@ function CredentialForm({
     setRefused([]);
     try {
       let created: Connection | undefined;
-      if (editCredentialId) await update.mutateAsync({ id: editCredentialId, fieldValues: values });
+      if (editCredentialId) await update.mutateAsync({ id: editCredentialId, fieldValues: sent });
       else
         created = await create.mutateAsync({
           integration: integration.name,
           owner,
-          fieldValues: values,
+          fieldValues: sent,
           ...(name.trim() ? { name: name.trim() } : {}),
         });
       toast.success(t(`${integration.label} saved.`, `${integration.label} gespeichert.`));
@@ -168,7 +174,7 @@ function CredentialForm({
         setRefused(missing);
         return;
       }
-      toast.error(saveErrorText(err, t));
+      toast.error(saveErrorText(err, t, "save", labelOf));
     }
   };
 
@@ -212,10 +218,14 @@ function CredentialForm({
           (empty && required) || refused.includes(field.key) || noScheme.includes(field);
         return (
           <div key={field.key} className="space-y-1">
-            <label htmlFor={id} className="block text-sm font-medium">
-              {loginFieldLabel(field, lang)}
-              {required && <RequiredMark className="ml-0.5" />}
-            </label>
+            {isFieldGroup(field) ? (
+              <p className="text-sm font-medium">{loginFieldLabel(field, lang)}</p>
+            ) : (
+              <label htmlFor={id} className="block text-sm font-medium">
+                {loginFieldLabel(field, lang)}
+                {required && <RequiredMark className="ml-0.5" />}
+              </label>
+            )}
             <LoginFieldInput
               id={id}
               field={field}

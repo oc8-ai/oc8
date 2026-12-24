@@ -2665,7 +2665,8 @@ class ConnectionDTO(CamelModel):
 
 class CredentialCheckDTO(CamelModel):
     ok: bool
-    #: "auth" | "unreachable" | "invalid"; None when ok.
+    #: "auth" | "unreachable" | "address_refused" | "nothing_allowed" |
+    #: "invalid"; None when ok.
     reason: str | None = None
     detail: str | None = None
     #: When ok and the login's validator said who it is (a bot's or an

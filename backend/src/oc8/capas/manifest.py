@@ -9,9 +9,19 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from oc8.authz.pdp import UsageLimit
+from oc8.credentials.access_list import MAX_ENTRY_LENGTH, parse_access_list
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login
 
 logger = logging.getLogger(__name__)
@@ -773,6 +783,18 @@ class LinkedDeletes(BaseModel):
     link_only: dict[str, list[str]] = {}
 
 
+def _omit_defaults(model: BaseModel, dumped: dict[str, Any], names: tuple[str, ...]) -> None:
+    """Take the attributes `names` out of `dumped` where `model` has their
+    default. A manifest is stored and hashed as it dumps, and models here
+    refuse unknown keys: a release that does not know an attribute could read
+    no stored manifest at all once every dump carried it. For attributes added
+    after 0.84.0, whose stored manifests had to stay as they were."""
+    fields = type(model).model_fields
+    for name in names:
+        if getattr(model, name) == fields[name].get_default(call_default_factory=True):
+            dumped.pop(name, None)
+
+
 class ToolPackConnection(BaseModel):
     """An MCP server a tool pack describes. It is materialised DISCONNECTED --
     a manifest may describe a server, but only an operator may declare it
@@ -796,6 +818,12 @@ class ToolPackConnection(BaseModel):
     # env var name -> the credential_type's own field key, mirroring
     # PluginSetupSpec.mcp.secret_env_fields' existing convention exactly.
     credential_env_fields: dict[str, str] = {}
+    #: Login field key -> the values only this connection's own launch (the
+    #: `command` and `args` in `config`) understands. A row that starts
+    #: anything else -- what an earlier version shipped, or a launch set by
+    #: hand -- is refused with such a login until the capa is updated, instead
+    #: of running a server that ignores the value (connections/own_launch.py).
+    credential_launch_values: dict[str, list[str]] = {}
     #: How many calls one session of this connection's server may run at
     #: once. MCP matches answers to requests by id and the SDK's server runs
     #: each request in a task of its own, so a server that shares no unsafe
@@ -829,6 +857,12 @@ class ToolPackConnection(BaseModel):
     #: label, and a label needing one falls back rather than printing the raw
     #: vendor identifier at a user.
     model_labels: dict[str, str] = {}
+
+    @model_serializer(mode="wrap")
+    def _dump_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        _omit_defaults(self, out, ("credential_launch_values",))
+        return out
 
     @property
     def conversation_tools(self) -> dict[str, ConversationToolSpec]:
@@ -871,6 +905,36 @@ class ToolPackConnection(BaseModel):
             raise ValueError(
                 f"connection '{self.key}' declares {BULK_TOOLS} or {LINKED_DELETES} for "
                 f"tool(s) it does not serve: {', '.join(unknown)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _launch_values_can_be_checked(self) -> ToolPackConnection:
+        """A field nobody maps, or a connection without a launch, would turn
+        the refusal off without a word."""
+        if not self.credential_launch_values:
+            return self
+        unknown = sorted(
+            set(self.credential_launch_values) - set(self.credential_env_fields.values())
+        )
+        if unknown:
+            raise ValueError(
+                f"connection '{self.key}' credential_launch_values names field(s) that "
+                f"credential_env_fields does not map: {', '.join(unknown)}"
+            )
+        if not all(values and all(values) for values in self.credential_launch_values.values()):
+            raise ValueError(
+                f"connection '{self.key}' credential_launch_values needs at least one "
+                "value, none of them empty, for each field"
+            )
+        if (
+            self.transport != "stdio"
+            or not isinstance(self.config.get("command"), str)
+            or not isinstance(self.config.get("args"), list)
+        ):
+            raise ValueError(
+                f"connection '{self.key}' credential_launch_values needs a stdio connection "
+                "with command and args in config"
             )
         return self
 
@@ -1067,13 +1131,32 @@ class ShownWhen(BaseModel):
     any_of: list[str] = Field(min_length=1)
 
 
+class FieldChoice(BaseModel):
+    """A level of an `access_list` field: the value stored, the text shown."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1)
+    label: str
+
+
+class AccessEntry(BaseModel):
+    """An entry of an `access_list` field a person gives a level to."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=MAX_ENTRY_LENGTH)
+    label: str
+    help: str = ""
+
+
 class SetupFieldSpec(BaseModel):
     """One input rendered by the generic plugin setup surface."""
 
     model_config = ConfigDict(extra="forbid")
     key: str
     label: str
-    kind: Literal["text", "url", "password", "department", "credential", "select"] = "text"
+    kind: Literal[
+        "text", "url", "password", "department", "credential", "select", "access_list"
+    ] = "text"
     required: bool = True
     default: str = ""
     placeholder: str = ""
@@ -1095,14 +1178,36 @@ class SetupFieldSpec(BaseModel):
     # not a plaintext value (unified credentials framework design, §7).
     credential_type: str = ""
     # Only meaningful when kind == "select": the fixed choices rendered as a
-    # <select>, in order. The submitted value is one of these verbatim --
-    # there is no separate value/label pair, so a plugin that wants a
-    # human-friendly label puts it in `help` rather than here.
+    # <select>, in order. The submitted value is one of these verbatim;
+    # `option_labels` may give an option a text to show instead.
     options: list[str] = []
+    option_labels: dict[str, str] = {}
+    # Only for kind == "access_list" (credential types only): the entries a
+    # person may give one of the `levels` each. The value is stored as
+    # `oc8.credentials.access_list` reads it. Never required: an empty list is
+    # an answer, it allows nothing.
+    levels: list[FieldChoice] = []
+    entries: list[AccessEntry] = []
+    # What a form for a NEW login starts with. Never applied by the server and
+    # never by an edit: `default` stays the meaning of a missing value, so a
+    # select with both is complete without a stored value.
+    preselect: str = ""
+    # False for a field that does not say which account the login reaches: a
+    # changed value neither asks for the stored secret again nor makes what
+    # listens on the login start afresh.
+    names_account: bool = True
     # Hide this field unless a select field declared before it has one of the
     # listed values. A hidden field counts as not required, is not handed to a
     # validator and is not guarded; a value stored for it is kept.
     shown_when: ShownWhen | None = None
+
+    @model_serializer(mode="wrap")
+    def _dump_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        _omit_defaults(
+            self, out, ("option_labels", "levels", "entries", "preselect", "names_account")
+        )
+        return out
 
     @model_validator(mode="after")
     def _credential_kind_needs_a_type(self) -> SetupFieldSpec:
@@ -1134,6 +1239,59 @@ class SetupFieldSpec(BaseModel):
             raise ValueError(
                 f"field {self.key!r} defaults to {self.default!r}, which is not one of "
                 f"its own options {self.options!r}"
+            )
+        if self.kind == "select" and self.preselect and self.preselect not in self.options:
+            raise ValueError(
+                f"field {self.key!r} preselects {self.preselect!r}, which is not one of "
+                f"its own options {self.options!r}"
+            )
+        unknown = sorted(set(self.option_labels) - set(self.options))
+        if unknown:
+            raise ValueError(f"field {self.key!r} has option_labels for no option: {unknown}")
+        return self
+
+    @model_validator(mode="after")
+    def _access_list_has_entries_and_levels(self) -> SetupFieldSpec:
+        if self.kind != "access_list":
+            if self.levels or self.entries:
+                raise ValueError(
+                    f"field {self.key!r} sets levels or entries but kind is {self.kind!r}, "
+                    "not 'access_list'"
+                )
+            return self
+        for name, keys in (
+            ("levels", [level.key for level in self.levels]),
+            ("entries", [entry.key for entry in self.entries]),
+        ):
+            if not keys:
+                raise ValueError(f"field {self.key!r} has kind='access_list' but no {name}")
+            if len(set(keys)) != len(keys):
+                raise ValueError(f"field {self.key!r} names a key twice in {name}")
+        if self.default:
+            raise ValueError(
+                f"field {self.key!r}: an access_list takes no default, a missing list "
+                "allows nothing -- use preselect for what a new login starts with"
+            )
+        if self.required and "required" in self.model_fields_set:
+            raise ValueError(
+                f"field {self.key!r}: an access_list cannot be required, an empty list "
+                "is a complete answer"
+            )
+        self.required = False
+        parse_access_list(self, self.preselect)
+        return self
+
+    @model_validator(mode="after")
+    def _secrets_and_addresses_name_the_account(self) -> SetupFieldSpec:
+        # Otherwise a stored secret could be sent to a new address without
+        # being typed again. Known as an address: a `url` field, and a field
+        # keyed `host` or `..._host`. Any other key is the author's to judge.
+        if not self.names_account and (
+            self.kind in ("password", "url") or self.key == "host" or self.key.endswith("_host")
+        ):
+            raise ValueError(
+                f"field {self.key!r} sets names_account = false, which a password or an "
+                "address may not"
             )
         return self
 
@@ -1172,6 +1330,13 @@ def _check_shown_when(fields: Sequence[SetupFieldSpec]) -> None:
                 raise ValueError(
                     f"field {field.key!r} has shown_when on {cond.field!r}, which is not "
                     "a select field"
+                )
+            if field.names_account and not controller.names_account:
+                # Switching the controller alone would bring up another stored
+                # address and send the stored secret there unasked.
+                raise ValueError(
+                    f"field {field.key!r} names the account but has shown_when on "
+                    f"{cond.field!r}, which sets names_account = false"
                 )
         earlier[field.key] = field
 
@@ -1391,6 +1556,17 @@ class PluginSetupSpec(BaseModel):
     @classmethod
     def _shown_when_names_a_select(cls, v: list[SetupFieldSpec]) -> list[SetupFieldSpec]:
         _check_shown_when(v)
+        return v
+
+    @field_validator("fields")
+    @classmethod
+    def _no_access_list(cls, v: list[SetupFieldSpec]) -> list[SetupFieldSpec]:
+        lists = [f.key for f in v if f.kind == "access_list"]
+        if lists:
+            raise ValueError(
+                f"setup field(s) {lists} have kind='access_list' -- only a credential "
+                "type's own fields may"
+            )
         return v
 
     validation: SetupValidationSpec = SetupValidationSpec()

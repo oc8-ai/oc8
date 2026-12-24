@@ -13,6 +13,7 @@ import os
 import pytest
 
 from oc8.agent.mcp_client import _SITECUSTOMIZE_DIR, _safe_env
+from oc8.config import get_settings
 from oc8.net.outbound import USER_AGENT
 
 
@@ -72,3 +73,16 @@ def test_where_the_image_keeps_its_preinstalled_tools_reaches_the_tool_server(
     # from the network again.
     monkeypatch.setenv("UV_TOOL_DIR", "/opt/uv-tools")
     assert _safe_env(None)["UV_TOOL_DIR"] == "/opt/uv-tools"
+
+
+def test_a_connection_cannot_widen_the_operators_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A tool server that checks addresses itself follows the operator's list.
+    # A connection's env is written by whoever manages the connection.
+    own = {"OC8_OUTBOUND_ALLOWED_PRIVATE": "0.0.0.0/0", "OC8_MCP_EMAIL_ALLOWED_PRIVATE": "mail.lan"}
+    for listed in ("10.20.0.0/16,erp.lan", ""):
+        monkeypatch.setattr(get_settings(), "outbound_allowed_private", listed)
+        assert _safe_env(None)["OC8_OUTBOUND_ALLOWED_PRIVATE"] == listed
+        env = _safe_env(own)
+        assert env["OC8_OUTBOUND_ALLOWED_PRIVATE"] == listed
+        # The mail bridge has a list of its own, which stays as it was.
+        assert env["OC8_MCP_EMAIL_ALLOWED_PRIVATE"] == "mail.lan"

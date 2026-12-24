@@ -13,6 +13,8 @@ PYTHONPATH = "/app/capas/odoo_mcp"
 ODOO_URL = "url"
 ODOO_DB = "database"
 ODOO_USER = "username"
+ODOO_ACCESS = "access"
+ODOO_MODELS = "models"
 
 [secret_env_fields]
 ODOO_PASSWORD = "system"

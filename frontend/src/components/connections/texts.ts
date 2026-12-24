@@ -7,6 +7,7 @@ import type {
   Integration,
   OAuthErrorCode,
 } from "@/lib/connections";
+import { refusedChoice } from "@/lib/connections";
 
 type T = (en: string, de: string) => string;
 
@@ -73,6 +74,18 @@ export function checkErrorText(check: CredentialCheck, t: T): string {
     return t(
       "The username or API key is not correct.",
       "Benutzername oder API-Schlüssel stimmen nicht.",
+    );
+  }
+  if (check.reason === "address_refused") {
+    return t(
+      "oc8 does not connect to this address: it cannot be found, or it is internal. The operator of oc8 can allow an internal address with OC8_OUTBOUND_ALLOWED_PRIVATE.",
+      "oc8 verbindet sich nicht mit dieser Adresse: Sie ist nicht zu finden, oder sie ist intern. Eine interne Adresse kann der Betreiber von oc8 mit OC8_OUTBOUND_ALLOWED_PRIVATE erlauben.",
+    );
+  }
+  if (check.reason === "nothing_allowed") {
+    return t(
+      "The login works, but no area is chosen yet that agents can use. Choose at least one area.",
+      "Der Zugang funktioniert, aber es ist noch kein Bereich gewählt, den Agenten nutzen können. Wähle mindestens einen Bereich.",
     );
   }
   if (check.reason === "unreachable") {
@@ -167,8 +180,39 @@ export function startErrorText(err: unknown, t: T): string {
   );
 }
 
-/** A failed save or check, in plain words; never the backend's own text. */
-export function saveErrorText(err: unknown, t: T, action: "save" | "check" = "save"): string {
+/** The choice a login was refused for, naming its field by `label`; null for
+ *  any other error. */
+export function refusedChoiceText(
+  err: unknown,
+  t: T,
+  label: (key: string) => string,
+): string | null {
+  const refused = refusedChoice(err);
+  if (!refused) return null;
+  return fill(
+    refused.kind === "list"
+      ? t(
+          "{field}: a name or a level in this list is not allowed. Please check the list.",
+          "{field}: Ein Name oder eine Stufe in dieser Liste ist nicht erlaubt. Bitte prüf die Liste.",
+        )
+      : t(
+          "{field}: this choice is not available. Please choose another one.",
+          "{field}: Diese Auswahl ist nicht verfügbar. Bitte wähle eine andere.",
+        ),
+    { field: label(refused.field) },
+  );
+}
+
+/** A failed save or check, in plain words; never the backend's own text.
+ *  `label` turns a login field's key into its label. */
+export function saveErrorText(
+  err: unknown,
+  t: T,
+  action: "save" | "check" = "save",
+  label?: (key: string) => string,
+): string {
+  const refused = label && refusedChoiceText(err, t, label);
+  if (refused) return refused;
   if (err instanceof ApiError) {
     if (err.status === 403) {
       return t("You are not allowed to do this.", "Du hast dafür keine Berechtigung.");
@@ -250,6 +294,15 @@ export function effectiveLoginText(
   const name = login.credentialName ?? "";
   if (login.reason === "incomplete") {
     return incompleteText(t, name, login.missing.map(label));
+  }
+  if (login.reason === "update_required") {
+    return fill(
+      t(
+        "{name} needs the new version of this capa — update it under Capas, or change the start command if it was set by hand",
+        "{name} braucht die neue Version dieser Capa – bitte unter Capas aktualisieren, oder den von Hand gesetzten Startbefehl ändern",
+      ),
+      { name },
+    );
   }
   if (login.reason === "ambiguous") {
     return t(

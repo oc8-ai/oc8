@@ -38,8 +38,10 @@ export function PluginSetupFields({
         const help = field.help
           ? resolveTranslation(field.help, fieldTranslations?.help, lang)
           : field.help;
+        // The login picker holds a whole form of its own.
+        const Box = field.kind === "credential" ? "div" : "label";
         return (
-          <label key={field.key} className="block text-xs text-muted-foreground">
+          <Box key={field.key} className="block text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
               {field.kind === "password" && <KeyRound className="h-3 w-3 text-primary" />}
               {label}
@@ -66,13 +68,18 @@ export function PluginSetupFields({
               >
                 {(field.options ?? []).map((option) => (
                   <option key={option} value={option}>
-                    {option}
+                    {resolveTranslation(
+                      field.option_labels?.[option] ?? option,
+                      fieldTranslations?.option_labels?.[option],
+                      lang,
+                    )}
                   </option>
                 ))}
               </select>
             ) : field.kind === "credential" ? (
               <div className="mt-1">
                 <CredentialPicker
+                  label={label}
                   credentialType={field.credential_type ?? ""}
                   value={values[field.key] ?? ""}
                   onChange={(credentialId) => onChange({ ...values, [field.key]: credentialId })}
@@ -96,7 +103,7 @@ export function PluginSetupFields({
             {help && (
               <span className="mt-1 block text-[11px] text-muted-foreground/80">{help}</span>
             )}
-          </label>
+          </Box>
         );
       })}
     </div>

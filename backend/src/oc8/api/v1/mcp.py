@@ -26,10 +26,12 @@ from oc8.capas.guardrails import GuardrailLibrary
 from oc8.capas.i18n import translations_for
 from oc8.capas.manifest import ManifestError, ToolPackConnection, parse_manifest
 from oc8.capas.service import _artifact_hash
+from oc8.connections.access import ConnectionRequired
 from oc8.connections.checks import classify_check_error
 from oc8.connections.credential_env import with_login
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.login import holds_copied_login
+from oc8.connections.own_launch import require_own_launch
 from oc8.connections.tool_connection import not_retired
 from oc8.connections.usable import needs_department
 from oc8.credentials.errors import CredentialCheckFailed
@@ -529,8 +531,11 @@ async def test_connection(
     if credential_id is not None:
         # The login's own check first -- the one Connections -> Test runs. A
         # bridge comes up whatever the login holds, so without it a wrong
-        # password passed here and failed there (E2E F8).
-        refused = await _login_check_failure(db, principal.tenant_id, credential_id)
+        # password passed here and failed there (E2E F8). Before it, whether
+        # the row starts a server that understands the login at all.
+        refused = _launch_refusal(cfg) or await _login_check_failure(
+            db, principal.tenant_id, credential_id
+        )
         if refused is not None:
             await publish_mcp_test_log(
                 principal.tenant_id,
@@ -622,6 +627,15 @@ _CHECK_REASONS = {
     "unreachable": "The service could not be reached with this login.",
     "invalid": "The login is not valid.",
 }
+
+
+def _launch_refusal(cfg: dict[str, Any]) -> str | None:
+    """Why a run would not start `cfg`'s server with the login in it."""
+    try:
+        require_own_launch(cfg)
+    except ConnectionRequired as exc:
+        return str(exc).removeprefix("connection_required: ")
+    return None
 
 
 async def _login_check_failure(

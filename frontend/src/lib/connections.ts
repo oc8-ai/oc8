@@ -9,7 +9,33 @@ export type IntegrationKind = "oauth" | "credential";
 export type OAuthProviderId = "microsoft" | "google";
 export type Owner = "me" | "organisation";
 
-export interface CredentialField {
+/** What a login field's choices are and how a form starts with them. Passed
+ *  through from the capa's manifest, so snake_case; the `*_translations` are
+ *  absent without a catalog. */
+export interface LoginFieldChoices {
+  /** The fixed choices of a `select` field, in order. */
+  options?: string[];
+  /** The text shown for an option instead of its raw value. */
+  option_labels?: Record<string, string>;
+  /** Per option: locale -> text. */
+  option_labels_translations?: Record<string, Record<string, string>>;
+  /** `access_list` only: the levels an entry can have, and the entries. */
+  levels?: { key: string; label: string; label_translations?: Record<string, string> }[];
+  entries?: {
+    key: string;
+    label: string;
+    help?: string;
+    label_translations?: Record<string, string>;
+    help_translations?: Record<string, string>;
+  }[];
+  /** What the form of a NEW login starts with; never applied to an edit. */
+  preselect?: string;
+  /** False: a change does not say another account, so the stored password
+   *  need not be typed again. */
+  names_account?: boolean;
+}
+
+export interface CredentialField extends LoginFieldChoices {
   key: string;
   label: string;
   kind: string;
@@ -17,8 +43,6 @@ export interface CredentialField {
   default?: string;
   placeholder?: string;
   help?: string;
-  /** The fixed choices of a `select` field, in order. */
-  options?: string[];
   /** Shown only while the select field `field` holds one of `any_of`. */
   shown_when?: { field: string; any_of: string[] } | null;
   label_translations?: Record<string, string>;
@@ -92,7 +116,7 @@ export interface CredentialUsedBy {
 
 export interface CredentialCheck {
   ok: boolean;
-  reason: "auth" | "unreachable" | "invalid" | null;
+  reason: "auth" | "unreachable" | "address_refused" | "nothing_allowed" | "invalid" | null;
   detail: string | null;
   //: When ok and the login's check said who it is (a bot's name).
   label?: string | null;
@@ -113,7 +137,8 @@ export interface ConnectionRequiredInfo {
     | "personal_account_withheld"
     | "not_configured"
     | "ambiguous"
-    | "incomplete";
+    | "incomplete"
+    | "update_required";
   /** `incomplete`: the required field keys the login leaves empty. */
   missing?: string[];
 }
@@ -124,7 +149,7 @@ export interface ToolNoticeInfo {
   tool: string;
   integration: string;
   label: string;
-  reason: "incomplete" | "ambiguous";
+  reason: "incomplete" | "ambiguous" | "update_required";
   missing: string[];
 }
 
@@ -377,6 +402,18 @@ export function incompleteFields(err: unknown): string[] | null {
     | undefined;
   if (detail?.code !== "credential_incomplete" || !Array.isArray(detail.missing)) return null;
   return detail.missing.filter((k): k is string => typeof k === "string");
+}
+
+/** The field a 422 names as holding a choice that is not allowed: an
+ *  `access_list` (`credential_access_list`) or a select
+ *  (`credential_select_option`); else null. */
+export function refusedChoice(err: unknown): { kind: "list" | "option"; field: string } | null {
+  if (!(err instanceof ApiError) || err.status !== 422) return null;
+  const detail = (err.body as { detail?: { code?: unknown; field?: unknown } } | undefined)?.detail;
+  if (typeof detail?.field !== "string") return null;
+  if (detail.code === "credential_access_list") return { kind: "list", field: detail.field };
+  if (detail.code === "credential_select_option") return { kind: "option", field: detail.field };
+  return null;
 }
 
 /** A binding refused with 422 `login_for_another_agent`: the login was

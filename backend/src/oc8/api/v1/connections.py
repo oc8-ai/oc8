@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1.credentials import _to_dto as to_credential_dto
-from oc8.api.v1.credentials import credential_facts, translate_field
+from oc8.api.v1.credentials import audit_credential_update, credential_facts, translate_field
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_principal
@@ -662,6 +662,10 @@ async def update_own_credential_connection(
     update's: a blank secret keeps the stored one."""
     me = await caller_member(db, principal)
     try:
+        stored = await get_credential(
+            db, tenant_id=principal.tenant_id, credential_id=credential_id, owner=me.id
+        )
+        before = dict(stored.field_values or {})
         cred = await update_credential(
             db,
             tenant_id=principal.tenant_id,
@@ -680,16 +684,7 @@ async def update_own_credential_connection(
     _by_provider, by_type = _maps(await installed_integrations(db))
     names = await _names(db, {me.id})
     (dto,) = await credential_dtos(db, principal.tenant_id, [cred], me.id, names, by_type)
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=None,
-        category="connection",
-        action="connection.updated",
-        resource={"kind": "credential", "id": str(cred.id), "owner_member_id": str(me.id)},
-        principal=principal,
-    )
+    await audit_credential_update(db, principal, cred, before=before, sent=body.field_values)
     await db.commit()
     return dto
 

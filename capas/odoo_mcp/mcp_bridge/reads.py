@@ -14,6 +14,7 @@ from typing import Any
 
 from mcp_bridge.arguments import check_record_id
 from mcp_bridge.arguments import with_context as context_argument
+from mcp_bridge.backend import Backend, Operation
 from mcp_bridge.errors import (
     OdooAnswerTooLarge,
     OdooError,
@@ -30,17 +31,17 @@ from mcp_bridge.fields import (
     Rows,
     Selection,
     as_definitions,
+    closed_fields,
     definitions,
     odoo_time,
     plain,
-    readable_fields,
     record_values,
     rows_by_id,
+    secret_fields,
     select_fields,
     unexpected_answer,
 )
 from mcp_bridge.groups import COUNT, read_groups
-from mcp_bridge.module_backend import Backend, Operation
 from mcp_bridge.owners import LEFT_OUT, check_rows, is_open, open_models, open_rows, owner_limits
 from mcp_bridge.paths import check_query, closed_groupings, parse_domain
 from mcp_bridge.properties import (
@@ -49,6 +50,8 @@ from mcp_bridge.properties import (
     withheld_note,
     without_names,
 )
+from mcp_bridge.related import readable_fields
+from mcp_bridge.stored import not_writable, only_emptied
 from mcp_bridge.tasks import together
 
 DEFAULT_RECORDS = 25
@@ -285,15 +288,25 @@ def _shows_content(model: str, spec: str) -> OdooRefused:
 
 
 async def list_models(backend: Backend) -> dict[str, Any]:
-    listed = [(str(m.get("model")), str(m.get("name"))) for m in await backend.models()]
+    rows = await backend.models()
+    listed = [(str(m.get("model")), str(m.get("name"))) for m in rows]
     operations = await _operations(backend, [model for model, _ in listed])
     unknown = sum(model not in operations for model, _ in listed)
-    note = None
-    if unknown:
-        note = (
-            f"What may be done with {unknown} of the models is not known yet (operations is "
-            "null). Call list_models again to complete it."
-        )
+    notes = [
+        f"What may be done with {unknown} of the models is not known yet (operations is "
+        "null). Call list_models again to complete it."
+        if unknown
+        else None,
+        "This Odoo login may not read Odoo's list of models. So their names could not be read, "
+        "and some may not be installed."
+        if any(m.get("unconfirmed") for m in rows)
+        else None,
+        "No model that this Odoo has is open. Which ones are, is set under the areas of the Odoo "
+        "login in oc8."
+        if backend.guards_related and not rows
+        else None,
+        backend.models_note(),
+    ]
     return {
         "models": [
             {"model": model, "name": name, "operations": operations.get(model)}
@@ -302,7 +315,7 @@ async def list_models(backend: Backend) -> dict[str, Any]:
         "yolo_mode": None,
         "total": len(listed),
         "total_available": len(listed),
-        "note": note,
+        "note": _joined(notes),
         "error": None,
     }
 
@@ -323,9 +336,17 @@ async def get_fields(
         described = as_definitions(await _ask(backend, model, "fields_get", [], query))
     rows = []
     cut = False
+    fixed: set[str] = set()
+    emptied: dict[str, str] = {}
+    if "readonly" in asked:
+        fixed = await not_writable(backend, model, names)
+        settable = [n for n in names if n not in fixed and not defs[n].get("readonly")]
+        emptied = await only_emptied(backend, model, settable)
     for name in names:
         known = {k: v for k, v in described.get(name, {}).items() if k in asked}
         row = {"name": name, **dict.fromkeys(_SHOWN_ATTRIBUTES), **plain(known)}
+        if name in fixed:
+            row["readonly"] = True
         choices = row["selection"]
         # Asked for by name, a field is shown with all of its values.
         listed_only = everything and name not in (field_names or [])
@@ -337,6 +358,10 @@ async def get_fields(
             cut = True
         rows.append(row)
     omitted = len(defs) - len(names) if everything else 0
+    # All closed ones when all fields are asked for, else those that are named.
+    closed = [n for n in closed_fields(defs) if everything or n in unknown]
+    secret = sorted(n for n in secret_fields(defs) if everything or n in unknown)
+    unknown = [name for name in unknown if name not in closed and name not in secret]
     nowhere = [a for a in attributes or [] if a not in _SHOWN_ATTRIBUTES]
     nowhere = [a for a in nowhere if names and not any(a in row for row in rows)]
     notes = [
@@ -349,6 +374,20 @@ async def get_fields(
         if cut
         else None,
         f"{model} has no field named {', '.join(unknown)}." if unknown else None,
+        f"Not shown, because they hold data of models that are not open: {', '.join(closed)}. "
+        "Which models are open, is set under the areas of the Odoo login in oc8."
+        if closed
+        else None,
+        "Not shown, because they may hold a password or key and are never read on a direct "
+        f"connection: {', '.join(secret)}."
+        if secret
+        else None,
+        "Can be emptied but not set, because Odoo logs the meeting on the linked record, and that "
+        "may not be changed: "
+        + ", ".join(f"{name} ('{linked}')" for name, linked in emptied.items())
+        + ". What may be, is set under the areas of the Odoo login in oc8."
+        if emptied
+        else None,
         f"No field has the attribute {', '.join(nowhere)}." if nowhere else None,
     ]
     return {

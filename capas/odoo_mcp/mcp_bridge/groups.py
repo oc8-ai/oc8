@@ -10,9 +10,9 @@ from collections.abc import Mapping
 from typing import Any
 from weakref import WeakSet
 
+from mcp_bridge.backend import Backend
 from mcp_bridge.errors import OdooMethodDenied, OdooMethodMissing, OdooRefused
 from mcp_bridge.fields import definitions, property_definitions, unexpected_answer
-from mcp_bridge.module_backend import Backend
 
 COUNT = "__count"
 

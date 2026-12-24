@@ -24,9 +24,12 @@ from mcp.shared.exceptions import MCPError
 from mcp_bridge import resources
 from mcp_bridge.arguments import holds_half_characters
 from mcp_bridge.attachments import FileAnswer
-from mcp_bridge.config import from_env
+from mcp_bridge.backend import Backend
+from mcp_bridge.config import BridgeConfig, from_env
+from mcp_bridge.direct_backend import DirectBackend
 from mcp_bridge.errors import OdooError, OdooRecordMissing, WriteOutcomeUnknown
-from mcp_bridge.module_backend import Backend, ModuleBackend
+from mcp_bridge.module_backend import ModuleBackend
+from mcp_bridge.policy import Policy
 from mcp_bridge.tools import BY_NAME, TOOLS, checked_arguments
 
 INVALID_PARAMS = -32602
@@ -69,29 +72,44 @@ _trace: contextvars.ContextVar[_Trace | None] = contextvars.ContextVar(
 NOTHING_CHANGED = "ai.oc8/nothing-changed"
 
 
-class _TracedBackend(ModuleBackend):
-    async def call(
-        self,
-        model: str,
-        method: str,
-        args: list[Any],
-        kwargs: dict[str, Any],
-        *,
-        write: bool,
-        start_by: float | None = None,
-    ) -> Any:
-        trace = _trace.get()
-        before = trace is not None and trace.changed
-        if trace is not None and write:
-            trace.changed = True
-        try:
-            return await super().call(model, method, args, kwargs, write=write, start_by=start_by)
-        except WriteOutcomeUnknown:
-            raise
-        except OdooError:
-            if trace is not None:
-                trace.changed = before  # provably not carried out
-            raise
+def _traced[B: Backend](cls: type[B]) -> type[B]:
+    """`cls`, noting in the running call's `_Trace` whether a write went out."""
+
+    class Traced(cls):  # type: ignore[misc, valid-type]
+        async def call(
+            self,
+            model: str,
+            method: str,
+            args: list[Any],
+            kwargs: dict[str, Any],
+            *,
+            write: bool,
+            start_by: float | None = None,
+        ) -> Any:
+            trace = _trace.get()
+            before = trace is not None and trace.changed
+            if trace is not None and write:
+                trace.changed = True
+            try:
+                return await super().call(
+                    model, method, args, kwargs, write=write, start_by=start_by
+                )
+            except WriteOutcomeUnknown:
+                raise
+            except OdooError:
+                if trace is not None:
+                    trace.changed = before  # provably not carried out
+                raise
+
+    return Traced
+
+
+_Module = _traced(ModuleBackend)
+_Direct = _traced(DirectBackend)
+
+
+def _policy(config: BridgeConfig) -> Policy:
+    return Policy.parse(config.models)
 
 
 class Bridge:
@@ -104,7 +122,11 @@ class Bridge:
     def backend(self) -> Backend:
         """Made by the first call, inside the running loop. No request yet."""
         if self._backend is None:
-            self._backend = _TracedBackend(from_env(self._env))
+            config = from_env(self._env)
+            if config.access == "direct":
+                self._backend = _Direct(config, _policy(config))
+            else:
+                self._backend = _Module(config)
         return self._backend
 
     async def aclose(self) -> None:

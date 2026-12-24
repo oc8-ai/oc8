@@ -18,17 +18,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from mcp_bridge.arguments import check_record_id
+from mcp_bridge.backend import Backend
 from mcp_bridge.errors import (
     OdooAnswerTooLarge,
     OdooRecordMissing,
     OdooRefused,
 )
-from mcp_bridge.fields import binary_uri, readable_fields, rows_by_id, unexpected_answer
-from mcp_bridge.module_backend import Backend
+from mcp_bridge.fields import binary_uri, check_not_closed, rows_by_id, unexpected_answer
 from mcp_bridge.owned import ATTACHMENT
 from mcp_bridge.owners import check_rows
 from mcp_bridge.pdf import read_pdf
 from mcp_bridge.reads import search_records
+from mcp_bridge.related import readable_fields
 from mcp_bridge.tasks import together
 from mcp_bridge.writes import changed_ids, check_record_exists, latest_start
 
@@ -249,6 +250,7 @@ async def read_field(backend: Backend, model: str, record_id: int, name: str) ->
     """The file in a binary field."""
     defs = await readable_fields(backend, model)
     if name not in defs:
+        check_not_closed(model, defs, name)
         raise OdooRefused(f"Unknown field '{name}' on model '{model}'")
     if defs[name].get("type") != "binary":
         raise OdooRefused(f"Field '{name}' on '{model}' is not a binary field")

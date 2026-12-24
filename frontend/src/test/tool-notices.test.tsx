@@ -41,6 +41,22 @@ describe("ToolNotices", () => {
     );
   });
 
+  it("asks for the capa's update", () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    renderNotices([
+      {
+        tool: "erp",
+        integration: "erp_pack",
+        label: "ERP",
+        reason: "update_required",
+        missing: [],
+      },
+    ]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "ERP war in diesem Lauf nicht verfügbar: Der gewählte Zugang braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde.",
+    );
+  });
+
   it("renders nothing without notices", () => {
     const { container } = renderNotices([]);
     expect(container).toBeEmptyDOMElement();

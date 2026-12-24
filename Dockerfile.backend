@@ -25,7 +25,7 @@ COPY --from=build /opt/venv /opt/venv
 # into OC8; a declared package is fetched only when its connection is tested.
 COPY --from=uv /uv /usr/local/bin/uv
 RUN ln -s /usr/local/bin/uv /usr/local/bin/uvx
-# TO BE REMOVED in the release after 0.84.0. The Odoo bridge that connections
+# To be removed in a later release. The Odoo bridge that connections
 # not yet updated to odoo_mcp 1.13.0 still launch (`uv tool run
 # mcp-server-odoo`, with or without `==0.9.0`); an updated or new one starts
 # the capa's own. Without this install they would fetch the package from PyPI,

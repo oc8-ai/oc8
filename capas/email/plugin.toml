@@ -21,8 +21,8 @@
 # or DAV) needs the operator's allowlist twice:
 # OC8_OUTBOUND_ALLOWED_PRIVATE for the poller and the connection test (they
 # run in core), and OC8_MCP_EMAIL_ALLOWED_PRIVATE (same format) for the tools,
-# which run in the bridge and see only OC8_MCP_* variables. Having the bridge
-# follow OC8_OUTBOUND_ALLOWED_PRIVATE by itself is a follow-up.
+# which run in the bridge. Core hands the bridge its own list too, but the
+# bridge does not read it yet: making it follow that one is a follow-up.
 #
 # Mail servers with a certificate from a private CA. Certificates are always
 # verified; there is no way to skip that. Either paste the CA's certificate
@@ -63,7 +63,7 @@
 name = "email"
 category = "communication"
 label = "Email"
-version = "1.5.3"
+version = "1.5.4"
 type = "tool_pack"
 trust = "first_party"
 summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP, or JMAP: read, search, send, reply and react to new mail, and use a calendar and contacts over JMAP or CalDAV/CardDAV"

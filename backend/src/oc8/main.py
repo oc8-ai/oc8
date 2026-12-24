@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from oc8 import __version__
 from oc8.config import Settings, get_settings
 from oc8.copilot.agent_templates import collect_edition_templates
+from oc8.credentials.errors import InvalidAccessList, UnknownOption
 from oc8.credentials.service import (
     DuplicateRoutingValue,
     IncompleteCredential,
@@ -202,6 +203,24 @@ def create_app(
         return JSONResponse(
             status_code=422,
             content={"detail": {"code": "credential_url_scheme", "fields": exc.fields}},
+        )
+
+    @app.exception_handler(UnknownOption)
+    async def credential_select_option(request: Request, exc: UnknownOption) -> JSONResponse:
+        """A login's select value that is not an option: the same 422 from
+        every route that creates, edits or checks one."""
+        return JSONResponse(
+            status_code=422,
+            content={"detail": {"code": "credential_select_option", "field": exc.field}},
+        )
+
+    @app.exception_handler(InvalidAccessList)
+    async def credential_access_list(request: Request, exc: InvalidAccessList) -> JSONResponse:
+        """A login's list of entries and levels that is not one: the same 422
+        from every route that creates, edits or checks one."""
+        return JSONResponse(
+            status_code=422,
+            content={"detail": {"code": "credential_access_list", "field": exc.field}},
         )
 
     @app.exception_handler(RequestValidationError)

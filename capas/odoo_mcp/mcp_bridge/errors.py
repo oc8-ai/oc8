@@ -87,6 +87,18 @@ class OdooUnreachable(OdooError):
     default_message = "Odoo is not reachable."
 
 
+class AddressRefused(OdooUnreachable):
+    """The address leads somewhere a direct connection must not go. No
+    connection was made. Not an `OdooRefused`: another record or model will not
+    help."""
+
+    default_message = (
+        "oc8 does not connect to this Odoo: the address in the Odoo login leads to a private or "
+        "reserved network address. If this Odoo runs in your own network, the operator of oc8 can "
+        "allow it with OC8_OUTBOUND_ALLOWED_PRIVATE."
+    )
+
+
 class OdooNotStarted(OdooUnreachable):
     """A write was held back, because it could no longer end in time."""
 

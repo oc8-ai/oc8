@@ -139,6 +139,21 @@ describe("ConnectionRequiredNotice", () => {
     );
   });
 
+  it("asks for the capa's update, without offering to connect again", () => {
+    renderNotice({
+      integration: "erp_pack",
+      provider: null,
+      label: "ERP",
+      reason: "update_required",
+    });
+    expect(
+      screen.getByText(
+        "The chosen ERP login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand, then try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("explains a run nobody works with, without a link", () => {
     renderNotice({
       integration: "microsoft365",

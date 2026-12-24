@@ -116,6 +116,12 @@ msgstr ""
 msgid "{field} must start with https:// (for example https://api.example.com/v1)."
 msgstr ""
 
+msgid "{field}: a name or a level in this list is not allowed. Please check the list."
+msgstr ""
+
+msgid "{field}: this choice is not available. Please choose another one."
+msgstr ""
+
 msgid "{from}–{to} of {total}"
 msgstr ""
 
@@ -126,6 +132,9 @@ msgid "{knowledge} knowledge sources, {skills} skills not carried over — no ac
 msgstr ""
 
 msgid "{label} may write content to knowledge bases"
+msgstr ""
+
+msgid "{level} (no longer offered)"
 msgstr ""
 
 msgid "{max} per {per}: {tools}"
@@ -174,6 +183,9 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr ""
 
 msgid "{name} is switched on for the department. What each agent may do there is set on the agent's page."
+msgstr ""
+
+msgid "{name} needs the new version of this capa — update it under Capas, or change the start command if it was set by hand"
 msgstr ""
 
 msgid "{rules} rules not carried over — they do not fit this department."
@@ -390,6 +402,9 @@ msgid "A message for after the answer is text only. Remove the attachments, or s
 msgstr ""
 
 msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
+msgstr ""
+
+msgid "A name may have at most {count} characters."
 msgstr ""
 
 msgid "A new agent of the flow still waits for its hiring approval; publish the flow once it is approved."
@@ -1344,6 +1359,9 @@ msgid "at most … per day"
 msgstr ""
 
 msgid "At most (times)"
+msgstr ""
+
+msgid "At most {count} entries can have access."
 msgstr ""
 
 msgid "At most {n} entries."
@@ -3686,6 +3704,9 @@ msgstr ""
 msgid "Enter ↵ adds the rule"
 msgstr ""
 
+msgid "Enter a name first."
+msgstr ""
+
 msgid "Enter a positive number (at most 28 digits before the decimal point)."
 msgstr ""
 
@@ -4857,6 +4878,9 @@ msgid "Lets an external tool use oc8 over MCP as you, with your own permissions.
 msgstr ""
 
 msgid "Lets them sign in immediately. Min. 8 characters."
+msgstr ""
+
+msgid "Level for the new name"
 msgstr ""
 
 msgid "Limit"
@@ -6098,6 +6122,9 @@ msgstr ""
 msgid "Nothing installed matches this view yet. Install a Capa from the Available tab first."
 msgstr ""
 
+msgid "Nothing is allowed until you choose something here."
+msgstr ""
+
 msgid "Nothing is granted for it now."
 msgstr ""
 
@@ -6186,6 +6213,9 @@ msgid "oc8 did not understand this"
 msgstr ""
 
 msgid "oc8 did not understand this. Please describe it differently, e.g. with the system and what it changes."
+msgstr ""
+
+msgid "oc8 does not connect to this address: it cannot be found, or it is internal. The operator of oc8 can allow an internal address with OC8_OUTBOUND_ALLOWED_PRIVATE."
 msgstr ""
 
 msgid "oc8 object"
@@ -8765,6 +8795,9 @@ msgstr ""
 msgid "Teams, goals, and workload at a glance."
 msgstr ""
 
+msgid "Technical name"
+msgstr ""
+
 msgid "Technical view"
 msgstr ""
 
@@ -9074,6 +9107,9 @@ msgstr ""
 msgid "The chosen login is incomplete. Complete it first."
 msgstr ""
 
+msgid "the chosen login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand."
+msgstr ""
+
 msgid "The code expired before it was confirmed. Start again to get a new one."
 msgstr ""
 
@@ -9243,6 +9279,9 @@ msgid "The login chosen for this agent is not confirmed — runs refuse it"
 msgstr ""
 
 msgid "The login is incomplete: fill in every field and the secret."
+msgstr ""
+
+msgid "The login works, but no area is chosen yet that agents can use. Choose at least one area."
 msgstr ""
 
 msgid "The mode could not be changed."
@@ -9432,6 +9471,9 @@ msgid "The start value is a JSON list: [\"a\", \"b\"] or [{\"name\": \"a\"}]. 1 
 msgstr ""
 
 msgid "The status of an agent handoff changed."
+msgstr ""
+
+msgid "The stored choice could not be read, so no access is shown. Choose again to replace it."
 msgstr ""
 
 msgid "The stored values could not be loaded. Please try again later."
@@ -9852,6 +9894,12 @@ msgid "this month"
 msgstr ""
 
 msgid "This month"
+msgstr ""
+
+msgid "This name is already in the list."
+msgstr ""
+
+msgid "This name is not in the list yet. Choose “Add” to include it."
 msgstr ""
 
 msgid "This one call changes 1 record."
@@ -10454,6 +10502,9 @@ msgstr ""
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
 msgstr ""
 
+msgid "Use only lower-case letters, digits and underscores, with single dots between the parts."
+msgstr ""
+
 msgid "Use passkey"
 msgstr ""
 
@@ -10467,6 +10518,9 @@ msgid "Use the code by email instead"
 msgstr ""
 
 msgid "use the department's"
+msgstr ""
+
+msgid "Use the suggested selection"
 msgstr ""
 
 msgid "Use this model for decisions"

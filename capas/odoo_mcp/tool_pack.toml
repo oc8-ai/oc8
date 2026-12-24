@@ -18,7 +18,7 @@ concurrent_calls = 4
 credential_type = "odoo_login"
 
 # env var name -> the credential_type's own field key (odoo_login.toml: url,
-# database, username, password). Without this a login created from that
+# database, username, password, access, models). Without this a login created from that
 # credential lands in config.env/secret_env keyed "url"/"database"/... --
 # the bridge reads ODOO_URL/ODOO_DB/ODOO_USER/ODOO_PASSWORD and never
 # sees them.
@@ -28,12 +28,24 @@ credential_type = "odoo_login"
 # var name -- not a second secret. Nobody says which of the two the operator
 # entered, so the bridge tries it as an API key first, then as a password
 # (mcp_bridge/config.py, mcp_bridge/module_backend.py).
+#
+# ODOO_ACCESS and ODOO_MODELS are left out while the login has no value for
+# them; the bridge then uses the add-on. Runs read this table from the capa on
+# disk, so it holds for connections that already exist without an update.
+# One that still starts another bridge than `config` below cannot take the
+# direct way: that bridge would go through the add-on and ignore the areas, so
+# oc8 refuses such a login there until the capa is updated.
+[connections.credential_launch_values]
+access = ["direct"]
+
 [connections.credential_env_fields]
 ODOO_URL = "url"
 ODOO_DB = "database"
 ODOO_USER = "username"
 ODOO_PASSWORD = "password"
 ODOO_API_KEY = "password"
+ODOO_ACCESS = "access"
+ODOO_MODELS = "models"
 
 # Right classification for the bridge's tools (drives the frame check): reads vs.
 # modifies. Modifies are the value-gated actions, so a department frame can

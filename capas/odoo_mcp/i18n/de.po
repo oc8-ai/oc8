@@ -755,8 +755,8 @@ msgstr "name@ihre-firma.de"
 msgid "Set up Odoo"
 msgstr "Odoo einrichten"
 
-msgid "Connect your Odoo instance. The Odoo 'MCP Server' add-on must already be installed. If agents are to create activities, also enable the model 'Models' (ir.model) for reading in that add-on."
-msgstr "Verbinden Sie Ihr Odoo. Das Odoo-Add-on „MCP Server“ muss bereits installiert sein. Sollen Agenten Aktivitäten anlegen, geben Sie in diesem Add-on auch das Modell „Modelle“ (ir.model) zum Lesen frei."
+msgid "Connect your Odoo instance. The login says how oc8 reaches it: directly, with nothing to install in Odoo, or through the add-on 'MCP Server', which must then be installed in Odoo. If agents are to create activities through the add-on, also enable the model 'Models' (ir.model) for reading in it."
+msgstr "Verbinden Sie Ihr Odoo. Im Zugang steht, wie oc8 es erreicht: direkt, ohne etwas in Odoo zu installieren, oder über das Add-on „MCP Server“, das dann in Odoo installiert sein muss. Sollen Agenten über das Add-on Aktivitäten anlegen, geben Sie darin auch das Modell „Modelle“ (ir.model) zum Lesen frei."
 
 msgid "Save & test"
 msgstr "Speichern & testen"
@@ -767,5 +767,86 @@ msgstr "Abteilung"
 msgid "The chosen login is enabled for this department; leave it empty to enable it for all departments."
 msgstr "Der gewählte Zugang wird für diese Abteilung freigegeben; bleibt das Feld leer, gilt er für alle Abteilungen."
 
-msgid "The login is only chosen here, never copied: its URL, database and user are read from the login each time the bridge starts, so editing the login takes effect everywhere."
-msgstr "Der Zugang wird hier nur ausgewählt, nie kopiert: Adresse, Datenbank und Benutzer werden bei jedem Start der Verbindung aus ihm gelesen. Eine Änderung am Zugang wirkt deshalb überall."
+msgid "The login is only chosen here, never copied: its URL, database, user, access and areas are read from the login each time the bridge starts, so editing the login takes effect everywhere."
+msgstr "Der Zugang wird hier nur ausgewählt, nie kopiert: Adresse, Datenbank, Benutzer, Zugriff und Bereiche werden bei jedem Start der Verbindung aus ihm gelesen. Eine Änderung am Zugang wirkt deshalb überall."
+
+msgid "Access to Odoo"
+msgstr "Zugriff auf Odoo"
+
+msgid "Directly"
+msgstr "Direkt"
+
+msgid "Through the add-on 'MCP Server'"
+msgstr "Über das Add-on „MCP Server“"
+
+msgid "Directly: nothing has to be installed in Odoo, and you choose here what agents may use. Through the add-on: 'MCP Server' must be installed in Odoo, and its settings say what agents may use."
+msgstr "Direkt: In Odoo muss nichts installiert werden, und Sie wählen hier, was Agenten nutzen dürfen. Über das Add-on: „MCP Server“ muss in Odoo installiert sein, und dessen Einstellungen legen fest, was Agenten nutzen dürfen."
+
+msgid "Areas"
+msgstr "Bereiche"
+
+msgid "What agents may use with this login. An area without access stays closed. The rights of the Odoo user apply as well."
+msgstr "Was Agenten mit diesem Zugang nutzen dürfen. Ein Bereich ohne Zugriff bleibt geschlossen. Die Rechte des Odoo-Benutzers gelten zusätzlich."
+
+msgid "Read"
+msgstr "Lesen"
+
+msgid "Read and change"
+msgstr "Lesen und ändern"
+
+msgid "Read, change and delete"
+msgstr "Lesen, ändern und löschen"
+
+msgid "Contacts"
+msgstr "Kontakte"
+
+msgid "People and companies"
+msgstr "Personen und Unternehmen"
+
+msgid "CRM"
+msgstr "CRM"
+
+msgid "Leads and opportunities. Stages and teams can only be read."
+msgstr "Leads und Chancen. Phasen und Teams können nur gelesen werden."
+
+msgid "Sales"
+msgstr "Verkauf"
+
+msgid "Quotations and orders. Products, prices and taxes can only be read."
+msgstr "Angebote und Aufträge. Produkte, Preise und Steuern können nur gelesen werden."
+
+msgid "Helpdesk"
+msgstr "Helpdesk"
+
+msgid "Tickets. Stages and teams can only be read."
+msgstr "Tickets. Phasen und Teams können nur gelesen werden."
+
+msgid "Projects"
+msgstr "Projekte"
+
+msgid "Projects and tasks. Stages and milestones can only be read."
+msgstr "Projekte und Aufgaben. Phasen und Meilensteine können nur gelesen werden."
+
+msgid "Products"
+msgstr "Produkte"
+
+msgid "Products and their categories. Units and taxes can only be read."
+msgstr "Produkte und ihre Kategorien. Einheiten und Steuern können nur gelesen werden."
+
+msgid "Calendar"
+msgstr "Kalender"
+
+msgid "Meetings"
+msgstr "Termine"
+
+msgid "Activities"
+msgstr "Aktivitäten"
+
+msgid "Planned activities, such as calls and reminders"
+msgstr "Geplante Aktivitäten, etwa Anrufe und Erinnerungen"
+
+msgid "Files and messages"
+msgstr "Dateien und Nachrichten"
+
+msgid "Attachments. Messages can only be read. Both only on records of an area that is open."
+msgstr "Anhänge. Nachrichten können nur gelesen werden. Beides nur an Datensätzen eines geöffneten Bereichs."

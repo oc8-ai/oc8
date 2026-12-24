@@ -88,7 +88,9 @@ OWNED: Mapping[str, Owned] = {
 }
 
 #: Built like an owned model, but the row is a record of its own (a meeting
-#: made from an opportunity) or a setting about a model.
+#: made from an opportunity) or a setting about a model. Such a row is shown
+#: whatever it points at. To make it point at a record changes that record,
+#: though: Odoo puts an activity on it. See `points_at`.
 ONLY_POINTS = frozenset(
     {
         "calendar.event",
@@ -101,6 +103,10 @@ ONLY_POINTS = frozenset(
         "website.page",
     }
 )
+
+#: Links besides `res_id` with which a meeting is put on a record: Odoo logs it
+#: there. A list of those known, as other links to a record leave it alone.
+LOGGED_ON = frozenset({("calendar.event", "opportunity_id"), ("calendar.event", "applicant_id")})
 
 
 #: Fields that name the owner's model in a model that is not in the table. The
@@ -136,6 +142,22 @@ def looks_owned(known: Mapping[str, Mapping[str, Any]]) -> Owned | None:
         if owners:
             return Owned(owners)
     return None
+
+
+def points_at(known: Mapping[str, Mapping[str, Any]]) -> Owned | None:
+    """The fields with which a row of an `ONLY_POINTS` model names a record or
+    a model. None for one that names neither by itself. Where the field with
+    the name is not to be seen, its usual one is given, so it is missed."""
+    links = [
+        name
+        for name, entry in known.items()
+        if entry.get("type") == "many2one" and entry.get("relation") == "ir.model"
+    ]
+    if "res_id" not in known and not links:
+        return None
+    names = [n for n in OWNER_NAMES if known.get(n, {}).get("type") in ("char", "selection")]
+    names = names or [OWNER_NAMES[0]]
+    return Owned(tuple((n, "res_id") for n in names), named_by=dict.fromkeys(links, names[0]))
 
 
 def holds_only_own_rows(model: str, definition: Mapping[str, Any], owned: Owned) -> bool:

@@ -240,6 +240,8 @@ class FakeOdoo:
     """A `Backend`. A query is answered from `answers`, `read` and `fields_get`
     from tables. It fails the test when a model is used unchecked."""
 
+    guards_related = False
+
     def __init__(self) -> None:
         self.fields: dict[str, dict[str, Any]] = {
             COUNTRY: COUNTRY_FIELDS,
@@ -319,6 +321,9 @@ class FakeOdoo:
 
     async def models(self) -> list[dict[str, Any]]:
         return self.listed
+
+    def models_note(self) -> str | None:
+        return None
 
     async def user_id(self) -> int:
         return 7

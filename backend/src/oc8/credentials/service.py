@@ -13,6 +13,7 @@ import importlib
 import inspect
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -24,7 +25,8 @@ from oc8.capas.discovery import DiscoveredPlugin
 from oc8.capas.loader import TRUSTED, import_entry_point
 from oc8.capas.manifest import field_shown, parse_manifest
 from oc8.connections.checks import reason_for_exception
-from oc8.credentials.errors import CredentialCheckFailed
+from oc8.credentials.access_list import canonical_access_list
+from oc8.credentials.errors import CredentialCheckFailed, InvalidAccessList, UnknownOption
 from oc8.credentials.registry import (
     CredentialTypeNotFound,
     find_credential_type_owner,
@@ -166,6 +168,75 @@ def refuse_urls_without_scheme(cred_type: Any, values: dict[str, Any]) -> None:
         raise UrlWithoutScheme(bad)
 
 
+def _canonical_lists(cred_type: Any, values: dict[str, Any]) -> dict[str, Any]:
+    """`values` with each `access_list` in its stored form. Raises
+    `InvalidAccessList` (422 `credential_access_list`)."""
+    lists = {f.key: f for f in cred_type.fields if f.kind == "access_list"}
+    return {
+        key: canonical_access_list(lists[key], value) if key in lists else value
+        for key, value in values.items()
+    }
+
+
+def means_default(field: Any) -> bool:
+    """Whether a missing value of `field` says its declared default: a select
+    with a `preselect`, whose type tells the two apart. A login saved before
+    that field existed lacks nothing. Any other required select still has to
+    be stored: what runs with the login may not know its default."""
+    return field.kind == "select" and bool(field.default) and bool(field.preselect)
+
+
+def _without_unsaid(cred_type: Any, stored: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
+    """`sent` without what an edit form shows for a value the login does not
+    store: a default that a missing value already means, an empty list. Saving
+    a rename or a new password must not write a choice nobody made."""
+    unsaid = {
+        f.key: f.default
+        for f in cred_type.fields
+        if f.key not in stored and (means_default(f) or f.kind == "access_list")
+    }
+    return {k: v for k, v in sent.items() if k not in unsaid or v != unsaid[k]}
+
+
+def _without_blank_choices(cred_type: Any, values: dict[str, Any]) -> dict[str, Any]:
+    """`values` without a blank for a select whose missing value means its
+    default: a blank is no option, so it counts as not sent."""
+    keys = {f.key for f in cred_type.fields if means_default(f)}
+    return {k: v for k, v in values.items() if k not in keys or _text(v)}
+
+
+def refuse_unknown_options(
+    cred_type: Any, values: dict[str, Any], stored: dict[str, Any] | None = None
+) -> None:
+    """Raise `UnknownOption` (422 `credential_select_option`) for a select in
+    `values` whose value is not an option. One that is already `stored` is
+    not re-judged: its type may have changed since."""
+    for field in cred_type.fields:
+        value = _text(values.get(field.key))
+        if field.kind != "select" or not value or value in field.options:
+            continue
+        if value != _text((stored or {}).get(field.key)):
+            raise UnknownOption(field.key)
+
+
+def _edit_values(
+    cred_type: Any, stored: dict[str, Any], field_values: dict[str, Any], secret_keys: set[str]
+) -> dict[str, Any]:
+    """The plain values an edit of a login with `stored` changes or repeats,
+    in their stored form: the one rule for saving an edit and checking it."""
+    sent = keep_origins(cred_type, _plain(field_values, secret_keys))
+    sent = _canonical_lists(cred_type, _without_blank_choices(cred_type, sent))
+    refuse_unknown_options(cred_type, sent, stored)
+    return _without_unsaid(cred_type, stored, sent)
+
+
+def _account_values(cred_type: Any, values: dict[str, Any]) -> dict[str, Any]:
+    """The values that may say which account the login reaches: all but those
+    of a field declared `names_account = false`."""
+    other = {f.key for f in cred_type.fields if not f.names_account}
+    return {k: v for k, v in values.items() if k not in other}
+
+
 def missing_required(
     cred_type: Any, values: dict[str, Any], secret_refs: dict[str, str]
 ) -> list[str]:
@@ -175,7 +246,7 @@ def missing_required(
     for field in cred_type.fields:
         if not field_shown(field, values, cred_type.fields):
             continue
-        if not field.required or secret_refs.get(field.key):
+        if not field.required or secret_refs.get(field.key) or means_default(field):
             continue
         raw = values.get(field.key)
         if raw is None or not str(raw).strip():
@@ -229,7 +300,13 @@ async def create_credential(
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=credential_type)
     secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
     refuse_urls_without_scheme(cred_type, field_values)
-    plain_values = keep_origins(cred_type, _plain(field_values, secret_keys))
+    plain_values = _canonical_lists(
+        cred_type,
+        _without_blank_choices(
+            cred_type, keep_origins(cred_type, _plain(field_values, secret_keys))
+        ),
+    )
+    refuse_unknown_options(cred_type, plain_values)
     # Backfill a non-secret field's TOML-declared `default` when the caller's
     # `field_values` omits it entirely. A `CredentialPicker` create-form only
     # ever shows `field.default` as a placeholder -- it never commits that
@@ -328,7 +405,7 @@ async def update_credential(
         secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
         # Only what this edit changes: a stored address is not re-judged.
         refuse_urls_without_scheme(cred_type, field_values)
-        plain_updates = keep_origins(cred_type, _plain(field_values, secret_keys))
+        plain_updates = _edit_values(cred_type, cred.field_values, field_values, secret_keys)
         merged = {**cred.field_values, **plain_updates}
         # A blank secret leaves the stored one in place, so only a new
         # non-blank value or an existing ref makes a secret present.
@@ -344,12 +421,15 @@ async def update_credential(
             owner_member_id=cred.owner_member_id,
             exclude=cred.id,
         )
-        account_changed = merged != cred.field_values
+        account_changed = _account_values(cred_type, merged) != _account_values(
+            cred_type, cred.field_values
+        )
         cred.field_values = merged
         if account_changed:
             # Any non-secret field may name the account (a host, a user, a
-            # tenant): the login may now reach another one, so whatever
-            # listens on it starts afresh. A new secret alone does not.
+            # tenant) unless its type says otherwise: the login may now reach
+            # another one, so whatever listens on it starts afresh. A new
+            # secret alone does not.
             # Deliberately broad (the safe direction: never a replay, never a
             # missed new id); the cost is that events which arrived since the
             # last poll, at most one poll interval's worth, are taken into
@@ -372,6 +452,36 @@ async def update_credential(
         cred.secret_refs = secret_refs
     await db.flush()
     return cred
+
+
+def edit_changes(
+    cred_type: Any, before: dict[str, Any], after: dict[str, Any], sent: dict[str, Any]
+) -> list[dict[str, str]]:
+    """What an edit changed, for the audit trail: `before` and `after` are the
+    stored plain values, `sent` the submitted ones. A choice (a select, an
+    `access_list`) is told with its old and new value; any other field by its
+    key alone, a new secret included."""
+    changes: list[dict[str, str]] = []
+    declared = set()
+    for field in cred_type.fields:
+        declared.add(field.key)
+        if field.kind == "password":
+            if sent.get(field.key):
+                changes.append({"field": field.key})
+            continue
+        if before.get(field.key) == after.get(field.key):
+            continue
+        if field.kind in ("select", "access_list"):
+            old, new = (str(v.get(field.key) or field.default) for v in (before, after))
+            changes.append({"field": field.key, "old": old, "new": new})
+        else:
+            changes.append({"field": field.key})
+    changes += [
+        {"field": key}
+        for key in sorted((before.keys() | after.keys()) - declared)
+        if before.get(key) != after.get(key)
+    ]
+    return changes
 
 
 def owns_ref(credential_id: uuid.UUID, ref: str) -> bool:
@@ -629,6 +739,26 @@ def check_label(answer: Any) -> str | None:
     return text[:CHECK_LABEL_MAX] or None
 
 
+async def _refusal_of(
+    load: Callable[[], Awaitable[Any]], values: dict[str, str], refused: CredentialCheckFailed
+) -> CredentialCheckFailed:
+    """What to say about an address the guard refused: the validator's words,
+    when it declares an `address_refused` keyword, else `refused` as it is. It
+    is called with `address_refused=True` to raise them and must not connect
+    to anything; whatever else it does, the address stays refused. It is not
+    told why: that a name does not exist, or leads inside, is not to be told
+    apart by whoever typed it in."""
+    try:
+        validate = await load()
+        if "address_refused" in inspect.signature(validate).parameters:
+            await validate(values, address_refused=True)
+    except CredentialCheckFailed as worded:
+        return worded
+    except Exception as exc:
+        logger.warning("no words for a refused address: %s", type(exc).__name__)
+    return refused
+
+
 async def _run_validate(
     db: AsyncSession,
     *,
@@ -643,17 +773,27 @@ async def _run_validate(
     validator may return a short label for the login it checked (the
     account's or bot's name, `check_label`); most return nothing. A
     validator that declares a `tenant_id` keyword is told whose login it
-    checks, so it can compare it with the organisation's other logins."""
+    checks, so it can compare it with the organisation's other logins. One
+    that declares `address_refused` words that refusal (`_refusal_of`)."""
     if not cred_type.validate_entry_point:
         return None
-    await asyncio.to_thread(_guard_url_fields, cred_type, values)
-    try:
+
+    async def load() -> Any:
         if owner is not None:
-            validate = await _load_owner_validator(owner, cred_type)
-        else:
-            validate = await _load_validator(
-                db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
-            )
+            return await _load_owner_validator(owner, cred_type)
+        return await _load_validator(
+            db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
+        )
+
+    try:
+        await asyncio.to_thread(_guard_url_fields, cred_type, values)
+    except CredentialCheckFailed as refused:
+        worded = await _refusal_of(load, values, refused)
+        if worded is refused:
+            raise
+        raise worded from refused
+    try:
+        validate = await load()
         if "tenant_id" in inspect.signature(validate).parameters:
             return check_label(await validate(values, tenant_id=tenant_id))
         return check_label(await validate(values))
@@ -696,6 +836,8 @@ async def check_credential_values(
             cred_type=cred_type,
             field_values=field_values,
         )
+    else:
+        refuse_unknown_options(cred_type, field_values)
     values = collect_required_values(cred_type, field_values)
     return await _run_validate(
         db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type, values=values
@@ -724,6 +866,7 @@ async def check_system_values(
     if cred_type is None:
         raise CredentialTypeNotFound(credential_type)
     refuse_urls_without_scheme(cred_type, field_values)
+    refuse_unknown_options(cred_type, field_values)
     values = collect_required_values(cred_type, field_values)
     return await _run_validate(
         db,
@@ -761,15 +904,15 @@ async def _edited_values(
 ) -> dict[str, Any]:
     """`field_values` over the stored login, by `update_credential`'s rules:
     a field not sent keeps its stored value, a blank secret the stored one --
-    the latter only while every non-secret value is the stored one
-    (`StoredSecretNeedsSameAccount` otherwise)."""
+    the latter only while every non-secret value that may name the account is
+    the stored one (`StoredSecretNeedsSameAccount` otherwise)."""
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id)
     secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
-    sent = keep_origins(cred_type, _plain(field_values, secret_keys))
     stored = dict(cred.field_values or {})
+    sent = _edit_values(cred_type, stored, field_values, secret_keys)
     changed = [
         key
-        for key, value in sent.items()
+        for key, value in _account_values(cred_type, sent).items()
         if key not in secret_keys and _text(value) != _text(stored.get(key))
     ]
     merged: dict[str, Any] = {**stored, **sent}
@@ -803,7 +946,7 @@ def collect_required_values(cred_type: Any, field_values: dict[str, Any]) -> dic
             values[field.key] = value
         elif field.required:
             raise CredentialCheckFailed(f"{field.label} is required", reason="invalid")
-    return keep_origins(cred_type, values)
+    return _canonical_lists(cred_type, keep_origins(cred_type, values))
 
 
 async def test_credential(
@@ -831,6 +974,9 @@ async def test_credential(
                 db, tenant_id=tenant_id, credential_id=credential_id, field_key=field.key
             )
         except CredentialFieldNotSet:
+            if means_default(field):
+                values[field.key] = field.default
+                continue
             if field.required:
                 raise
             # An optional field left blank (e.g. s3_api's `endpoint`, "leave
@@ -840,7 +986,14 @@ async def test_credential(
             # `validate_s3`) applies, the same way the connector itself
             # already tolerates it not being in `config`.
             continue
+        if means_default(field) and not values[field.key].strip():
+            values[field.key] = field.default
     try:
+        try:
+            values = _canonical_lists(cred_type, values)
+        except InvalidAccessList as exc:
+            # Stored before the type changed: a failed test, not a refused one.
+            raise CredentialCheckFailed(str(exc), reason="invalid") from exc
         label = await _run_validate(
             db,
             tenant_id=tenant_id,

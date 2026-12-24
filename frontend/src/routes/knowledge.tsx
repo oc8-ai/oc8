@@ -2014,10 +2014,11 @@ function DynamicConnectorFields({
         }
         if (field.credentialType) {
           return (
-            <label key={key} className="block text-xs text-muted-foreground">
+            <div key={key} className="block text-xs text-muted-foreground">
               {label}
               <div className="mt-1">
                 <CredentialPicker
+                  label={label}
                   credentialType={field.credentialType}
                   value={String(value ?? "")}
                   onChange={(id) => onChange(key, id)}
@@ -2026,7 +2027,7 @@ function DynamicConnectorFields({
               {field.description && (
                 <span className="mt-1 block text-[11px]">{field.description}</span>
               )}
-            </label>
+            </div>
           );
         }
         if (field.type === "boolean") {

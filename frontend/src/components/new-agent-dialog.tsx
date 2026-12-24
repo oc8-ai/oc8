@@ -1,4 +1,5 @@
 import { fill } from "@/components/connections/texts";
+import { loginFieldLabelOf } from "@/components/connections/login-fields";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -1570,7 +1571,18 @@ export function NewAgentDialog({
       }
       toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
         description:
-          connect.length > 0 && err instanceof ApiError ? connectErrorText(err, t) : String(err),
+          connect.length > 0 && err instanceof ApiError
+            ? connectErrorText(
+                err,
+                t,
+                loginFieldLabelOf(
+                  catalogue
+                    .filter((entry) => connect.some((c) => c.capa === entry.name))
+                    .flatMap((entry) => entry.credentialFields),
+                  lang,
+                ),
+              )
+            : String(err),
       });
     }
   }

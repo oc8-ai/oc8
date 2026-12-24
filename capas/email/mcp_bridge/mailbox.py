@@ -107,9 +107,8 @@ SECURITY = ("ssl", "starttls")
 AUTO_REPLIED = "auto-replied"
 AUTO_GENERATED = "auto-generated"
 #: The bridge's allowlist for mail servers on internal addresses: networks
-#: (CIDR) and exact host names, comma-separated. Core passes `OC8_MCP_*`
-#: variables to the bridge; deriving this from core's own
-#: OC8_OUTBOUND_ALLOWED_PRIVATE is a follow-up.
+#: (CIDR) and exact host names, comma-separated. Core also hands over its own
+#: OC8_OUTBOUND_ALLOWED_PRIVATE, which is not read here yet (a follow-up).
 ALLOWLIST_ENV = "OC8_MCP_EMAIL_ALLOWED_PRIVATE"
 #: The deepest MIME nesting looked into; deeper parts are ignored.
 MAX_MIME_DEPTH = 50

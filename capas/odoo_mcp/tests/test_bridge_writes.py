@@ -33,7 +33,7 @@ def _evict() -> None:
 _evict()
 sys.path[:0] = [str(PLUGIN_ROOT), TESTS]
 
-from mcp_bridge import config, module_backend, writes  # noqa: E402
+from mcp_bridge import config, module_backend, reads, transport, writes  # noqa: E402
 from mcp_bridge.errors import (  # noqa: E402
     OdooAccessDenied,
     OdooError,
@@ -216,6 +216,8 @@ KEEP = ALL - {"unlink"}
 class FakeBackend:
     """A `Backend`. `answers` replaces what one method answers: a value, an
     error to raise, or a function of the call's arguments."""
+
+    guards_related = False
 
     def __init__(self) -> None:
         self.access: dict[str, frozenset[str]] = {
@@ -1392,6 +1394,37 @@ async def test_a_field_that_only_looks_delegated_is_not(
 
 
 @pytest.mark.asyncio
+async def test_the_module_judges_what_is_written_through_a_link(
+    odoo: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On this way only the model the call is made on is asked about."""
+    _with_templates(odoo)
+    event = {**COMMON, "opportunity_id": f("many2one", "crm.lead")}
+    price = f("float", related="product_tmpl_id.list_price", store=False)
+    lost = f("char", related="gone_id.name", store=False)
+    monkeypatch.setitem(FIELDS, "calendar.event", event)
+    monkeypatch.setitem(FIELDS, VARIANT, {**FIELDS[VARIANT], "list_price": price, "lost": lost})
+    link = f("many2one", TEMPLATE, related="gone_id.tmpl_id")
+    monkeypatch.setitem(FIELDS, LINE, {**FIELDS[LINE], "tmpl_id": link})
+    odoo.access["calendar.event"] = KEEP
+    del odoo.access[TEMPLATE]
+    values = {"list_price": 5.0, "lost": "x"}
+    await writes.create_record(odoo, VARIANT, values)
+    await writes.update_record(odoo, VARIANT, 5, values)
+    await writes.create_record(odoo, "calendar.event", {"opportunity_id": 1})
+    sent = [args[-1] for _, _, args, _ in odoo.changes]
+    assert sent == [values, values, {"opportunity_id": 1}]
+    assert TEMPLATE not in {model for model, _ in odoo.checked}
+    listed = await reads.get_fields(odoo, VARIANT, ["list_price", "lost"])
+    assert [row["readonly"] for row in listed["fields"]] == [False, False]
+    named = await reads.get_fields(odoo, "calendar.event", ["opportunity_id"])
+    assert named["note"] is None
+    odoo.access[TEMPLATE] = KEEP
+    await writes.update_record(odoo, TEMPLATE, 5, {"line_ids": [[0, 0, {"name": "x"}]]})
+    assert len(odoo.changes) == 4
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("related", ["product_tmpl_id.x_id.line_ids", "other_id.line_ids"])
 async def test_the_path_has_to_match_the_delegation_as_well(
     odoo: FakeBackend, monkeypatch: pytest.MonkeyPatch, related: str
@@ -2261,7 +2294,7 @@ async def test_waiting_for_a_free_slot_counts(
 
     async def call(model: str, method: str, *args: Any, **kwargs: Any) -> Any:
         if method == "write" and not others:
-            for _ in range(module_backend.MAX_REQUESTS):
+            for _ in range(transport.MAX_REQUESTS):
                 work = real(PARTNER, "search_count", [[]], {}, write=False)
                 others.append(asyncio.create_task(work))
             await asyncio.sleep(0.1)
