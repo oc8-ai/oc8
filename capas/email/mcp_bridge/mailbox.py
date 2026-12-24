@@ -2315,26 +2315,7 @@ def _reply_from_raw(
     whom it goes to and a note about the target. IMAP/POP3 and JMAP both
     build their replies here."""
     original = parse(raw)
-    own = account.own_addresses
-
-    def others(header: str) -> list[str]:
-        out = []
-        for name, addr in getaddresses([_header(original, header)]):
-            if addr and addr.lower() not in own:
-                out.append(formataddr((name, addr)) if name else addr)
-        return out
-
-    to, note = _reply_target(original, others("Reply-To"), others("From"))
-    cc: list[str] = []
-    if reply_all:
-        taken = {parseaddr(a)[1].lower() for a in to}
-        for addr in [*others("To"), *others("Cc")]:
-            if parseaddr(addr)[1].lower() not in taken:
-                taken.add(parseaddr(addr)[1].lower())
-                cc.append(addr)
-    if not to:
-        raise MailError("This mail names nobody to reply to except this mailbox.")
-    recipients = _recipients(to, cc, None)
+    recipients, note = _reply_recipients(account, original, reply_all=reply_all)
     own_id = _MESSAGE_ID.findall(_header(original, "Message-ID"))
     message_id = own_id[0] if own_id else ""
     references = _references(_header(original, "References", limit=20_000), message_id)
@@ -2354,6 +2335,32 @@ def _reply_from_raw(
     )
     _attach(msg, _attachment_data(attachments))
     return msg, recipients, note
+
+
+def _reply_recipients(
+    account: Account, original: EmailMessage, *, reply_all: bool
+) -> tuple[Outgoing, str]:
+    """Whom a reply to `original` goes to, and a note about the target."""
+    own = account.own_addresses
+
+    def others(header: str) -> list[str]:
+        out = []
+        for name, addr in getaddresses([_header(original, header)]):
+            if addr and addr.lower() not in own:
+                out.append(formataddr((name, addr)) if name else addr)
+        return out
+
+    to, note = _reply_target(original, others("Reply-To"), others("From"))
+    cc: list[str] = []
+    if reply_all:
+        taken = {parseaddr(a)[1].lower() for a in to}
+        for addr in [*others("To"), *others("Cc")]:
+            if parseaddr(addr)[1].lower() not in taken:
+                taken.add(parseaddr(addr)[1].lower())
+                cc.append(addr)
+    if not to:
+        raise MailError("This mail names nobody to reply to except this mailbox.")
+    return _recipients(to, cc, None), note
 
 
 _NOT_MARKED_NOTE = "The reply was sent, but the original could not be marked as answered and read."
@@ -2861,7 +2868,7 @@ def mail_event(
             ]
     if _skipped(msg, account, skipped):
         return None
-    payload = _payload(fetched, msg, listed)
+    payload = _payload(fetched, msg, listed, account)
     return {
         "delivery_id": fetched.id,
         "payload": payload,
@@ -2882,7 +2889,7 @@ def _header_event(
     msg = parse_headers(fetched.raw)
     if _skipped(msg, account, skipped):
         return None
-    payload = _payload(fetched, msg, [])
+    payload = _payload(fetched, msg, [], account)
     note = (
         "(This mail could not be read; only its headers are shown. Open it with mail_get "
         "to try again.)"
@@ -2894,25 +2901,53 @@ def _header_event(
     }
 
 
-def _answers_its_sender(msg: Message) -> bool:
-    """Whether a reply to this mail goes to the one address it is from. Its
-    writer can name several people in From, or somebody else on the same domain
-    in Reply-To (`_reply_target`), and would choose who else gets the answer."""
-
-    def named(header: str) -> set[str]:
-        # Every such header, and the one as a reply reads it (cut to a length).
-        found = getaddresses([*_headers(msg, header), _header(msg, header)])
-        return {addr.lower() for _, addr in found if addr}
-
-    senders = named("From")
-    return len(senders) == 1 and named("Reply-To") <= senders
+#: A header that is one address and nothing else: bare, or behind a name that
+#: is quoted or plain words. Everything a parser could take for a second entry,
+#: a comment or a group is none.
+_ONE_ADDRESS = re.compile(
+    r"""(?:"[^"\\<>]*"\s*<(?P<quoted>[^<>\s]+)>"""
+    r"""|[^"\\<>()\[\],;:@]*<(?P<named>[^<>\s]+)>"""
+    r"""|(?P<bare>[^<>\s]+))"""
+)
 
 
-def _payload(fetched: Fetched, msg: Message, listed: list[dict[str, Any]]) -> dict[str, Any]:
+def _one_address(msg: Message, header: str) -> str:
+    """The address of a header that is there once and is one address and nothing
+    else (`_ONE_ADDRESS`), lower-cased; "" for any other. As it was sent and as
+    a reply reads it (`_header`): the parser drops what it cannot place."""
+    sent = [str(value) for name, value in msg.raw_items() if name.lower() == header.lower()]
+    if len(sent) != 1:
+        return ""
+    found = [
+        _ONE_ADDRESS.fullmatch(text) for text in (_one_line(sent[0], 1_000), _header(msg, header))
+    ]
+    addresses = {next(filter(None, m.groups()), "") if m else "" for m in found}
+    return plain_address(addresses.pop()) if len(addresses) == 1 else ""
+
+
+def _answers_its_sender(msg: EmailMessage, account: Account) -> bool:
+    """Whether a reply to this mail goes to the one address it is from, and
+    nobody else. Its writer can name several people in From, or somebody else on
+    the same domain in Reply-To, and write either so that it reads as one person
+    here and another there: asked of the code that addresses the reply, and only
+    for headers that can be read in one way."""
+    sender = _one_address(msg, "From")
+    if not sender or ("Reply-To" in msg and _one_address(msg, "Reply-To") != sender):
+        return False
+    try:
+        recipients, _ = _reply_recipients(account, msg, reply_all=False)
+    except MailError:
+        return False
+    return [address.lower() for address in recipients.everyone] == [sender]
+
+
+def _payload(
+    fetched: Fetched, msg: EmailMessage, listed: list[dict[str, Any]], account: Account
+) -> dict[str, Any]:
     return {
         "id": fetched.id,
         # What an answer without a release is compared with (`plugin.toml`).
-        "reply_id": fetched.id if _answers_its_sender(msg) else "",
+        "reply_id": fetched.id if _answers_its_sender(msg, account) else "",
         "folder": fetched.folder,
         "message_id": _header(msg, "Message-ID"),
         "from": _header(msg, "From"),
