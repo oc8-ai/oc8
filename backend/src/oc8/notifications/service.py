@@ -204,13 +204,18 @@ def _drop_rolled_back(session: Session, previous_transaction: SessionTransaction
     pending: list[_Staged] | None = session.info.get(_PENDING_KEY)
     if not pending:
         return
-    if not previous_transaction.nested:
+    # A failed flush reports its own inner transaction, which is no savepoint
+    # itself: what was rolled back is the one around it.
+    rolled_back = previous_transaction
+    while not rolled_back.nested and rolled_back.parent is not None:
+        rolled_back = rolled_back.parent
+    if not rolled_back.nested:
         pending.clear()
         return
 
     def _inside(scope: SessionTransaction | None) -> bool:
         while scope is not None:
-            if scope is previous_transaction:
+            if scope is rolled_back:
                 return True
             scope = scope.parent
         return False

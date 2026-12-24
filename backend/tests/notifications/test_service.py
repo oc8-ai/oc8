@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.notifications import delivery, service
@@ -192,6 +194,69 @@ async def test_rolled_back_savepoint_delivers_nothing(
     await _drain()
     assert len(delivered) == 2
     assert all(c["member_ids"] == [members[0]] for c in delivered)
+
+
+async def _flush_fails(db: AsyncSession) -> None:
+    """A write the database refuses, in the flush itself: SQLAlchemy ends the
+    flush's own transaction first, then the savepoint around it."""
+    db.add(m.Department(tenant_id=uuid.uuid4(), name="Of another organisation"))
+    await db.flush()
+
+
+async def test_a_flush_failing_in_a_savepoint_drops_only_what_was_staged_in_it(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]]
+) -> None:
+    """F2: the transaction commits, and so does what was staged before."""
+    tenant = uuid.uuid4()
+    before, inside, after = await _seed_members(app_session, tenant, 3)
+    async with app_session(tenant) as db:
+        await _notify(db, tenant, [before], uuid.uuid4())
+        with pytest.raises(DBAPIError):
+            async with db.begin_nested():
+                await _notify(db, tenant, [inside], uuid.uuid4())
+                await _flush_fails(db)
+        await _notify(db, tenant, [after], uuid.uuid4())
+    await _drain()
+    assert [c["member_ids"] for c in delivered] == [[before], [after]]
+
+
+@pytest.mark.parametrize("outer_fails", [False, True])
+async def test_a_flush_failing_in_a_nested_savepoint_leaves_the_outer_one_alone(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]], outer_fails: bool
+) -> None:
+    tenant = uuid.uuid4()
+    before, released, outer, inner = await _seed_members(app_session, tenant, 4)
+    async with app_session(tenant) as db:
+        await _notify(db, tenant, [before], uuid.uuid4())
+        try:
+            async with db.begin_nested():
+                async with db.begin_nested():
+                    await _notify(db, tenant, [released], uuid.uuid4())
+                await _notify(db, tenant, [outer], uuid.uuid4())
+                with pytest.raises(DBAPIError):
+                    async with db.begin_nested():
+                        await _notify(db, tenant, [inner], uuid.uuid4())
+                        await _flush_fails(db)
+                if outer_fails:
+                    await _flush_fails(db)
+        except DBAPIError:
+            assert outer_fails
+    await _drain()
+    kept = [[before]] if outer_fails else [[before], [released], [outer]]
+    assert [c["member_ids"] for c in delivered] == kept
+
+
+async def test_a_flush_failing_outside_any_savepoint_delivers_nothing(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]]
+) -> None:
+    tenant = uuid.uuid4()
+    [member] = await _seed_members(app_session, tenant, 1)
+    with pytest.raises(DBAPIError):
+        async with app_session(tenant) as db:
+            await _notify(db, tenant, [member], uuid.uuid4())
+            await _flush_fails(db)
+    await _drain()
+    assert delivered == []
 
 
 async def test_notify_without_members_is_a_noop(
