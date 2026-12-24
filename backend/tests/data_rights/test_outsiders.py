@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
@@ -602,33 +603,160 @@ async def test_a_colleagues_turn_somebody_else_wrote_into_reads_as_before(desk: 
     assert await _reads(desk, await desk.asked_by(desk.anna), [nightly]) == {nightly}
 
 
-@pytest.mark.parametrize("asker", [UNIDENTIFIED, OUTSIDE])
-async def test_a_flow_two_colleagues_wrote_into_keeps_its_own_files(
-    desk: Desk, asker: Asker
-) -> None:
-    """It answers to nobody. Somebody outside gets no other stage's (R131), and
-    nobody gets the files of a run the start data only names."""
-    await desk.staffed()
-    flow_id = uuid.uuid4()
-    earlier, stage_id = [await desk.called(asker, "flow") for _ in range(2)]
-    nightly = await desk.scheduled()
-    for run_id in (earlier, nightly):
-        await desk.file(run_id, f"{run_id}.txt")
-    async with desk.world.app_session(desk.world.tenant) as db:
-        named = {"rate": {"run_id": str(earlier)}, "event": {"run_id": str(nightly)}}
-        db.add(
-            m.FlowRun(
-                id=flow_id,
-                tenant_id=desk.world.tenant,
-                flow_version_id=uuid.uuid4(),
-                context=named,
+class Flowing:
+    """A flow run a customer's message started, and what works for it."""
+
+    def __init__(self, desk: Desk, asker: Asker = OUTSIDE, version: uuid.UUID | None = None):
+        self.desk, self.asker = desk, asker
+        self.id, self.version = uuid.uuid4(), version or uuid.uuid4()
+        self.stages: dict[str, Any] = {}
+
+    async def begun(self, **start: Any) -> Flowing:
+        by = {TRIGGER_ID_KEY: str(uuid.uuid4()), FLOW_ASKER_KEY: asker_stamp(self.asker)["asker"]}
+        async with self.desk.world.app_session(self.desk.world.tenant) as db:
+            db.add(
+                m.FlowRun(
+                    id=self.id,
+                    tenant_id=self.desk.world.tenant,
+                    flow_version_id=self.version,
+                    context={**start, **by},
+                )
             )
-        )
-        for run_id in (earlier, stage_id):
-            stage = await db.get_one(m.AgentRun, run_id)
-            stage.context = {**stage.context, FLOW_ROOT_KEY: str(flow_id)}
-    mine = {earlier} if asker == UNIDENTIFIED else set()
-    assert await _reads(desk, stage_id, [earlier, nightly]) == mine
+        return self
+
+    async def runs(self, source: str = "flow", *, asker: Asker | None = None) -> uuid.UUID:
+        """A run for a stage or an item, with a file named after it."""
+        async with self.desk.world.app_session(self.desk.world.tenant) as db:
+            run, _ = await enqueue_run(
+                db,
+                tenant_id=self.desk.world.tenant,
+                agent_id=self.desk.agent.id,
+                context={
+                    **self.desk._bound(),
+                    **asker_stamp(asker or self.asker),
+                    FLOW_ROOT_KEY: str(self.id),
+                },
+                source=source,
+            )
+        await self.desk.file(run.id, f"{run.id}.txt")
+        return await self.desk.at_work(run.id)
+
+    async def stage(self, *, done: bool = True, asker: Asker | None = None) -> uuid.UUID:
+        run_id = await self.runs(asker=asker)
+        self.stages[f"s{len(self.stages)}"] = {"run_id": str(run_id)}
+        async with self.desk.world.app_session(self.desk.world.tenant) as db:
+            flow_run = await db.get_one(m.FlowRun, self.id)
+            flow_run.context = {**flow_run.context, "stages": dict(self.stages)}
+            if done:
+                (await db.get_one(m.AgentRun, run_id)).state = "done"
+        return run_id
+
+    async def rows(self, count: int) -> list[uuid.UUID]:
+        """The items of a for-each stage, done but for the last."""
+        items = [await self.runs("batch") for _ in range(count)]
+        async with self.desk.world.app_session(self.desk.world.tenant) as db:
+            batch = await _batch(db, self.desk, self.id)
+            for index, run_id in enumerate(items):
+                db.add(
+                    m.AgentBatchRow(
+                        tenant_id=self.desk.world.tenant,
+                        batch_id=batch.id,
+                        row_index=index,
+                        input={},
+                        agent_run_id=run_id,
+                    )
+                )
+                if run_id != items[-1]:
+                    (await db.get_one(m.AgentRun, run_id)).state = "done"
+        return items
+
+
+async def _batch(db: AsyncSession, desk: Desk, flow_run_id: uuid.UUID) -> m.AgentBatch:
+    batch = m.AgentBatch(
+        tenant_id=desk.world.tenant,
+        agent_id=desk.agent.id,
+        flow_run_id=flow_run_id,
+        created_by=desk.anna,
+        name="items",
+        columns=[],
+        token_cap=1000,
+        status="running",
+        instruction="Do it",
+    )
+    db.add(batch)
+    await db.flush()
+    return batch
+
+
+async def test_a_flow_two_colleagues_wrote_into_keeps_its_own_files(desk: Desk) -> None:
+    """It answers to nobody. Nobody gets the files of a run the start data only
+    names."""
+    await desk.staffed()
+    nightly = await desk.scheduled()
+    await desk.file(nightly, f"{nightly}.txt")
+    flow = await Flowing(desk, UNIDENTIFIED).begun(event={"run_id": str(nightly)})
+    earlier, now = await flow.stage(), await flow.stage(done=False)
+    assert await _reads(desk, now, [earlier, nightly]) == {earlier}
+
+
+async def test_an_outsiders_flow_reads_what_its_earlier_stages_made(desk: Desk) -> None:
+    """And what those had a colleague make (R134). Not a stage still at work,
+    nor a run his message only names."""
+    await desk.staffed()
+    nightly = await desk.scheduled()
+    await desk.file(nightly, f"{nightly}.txt")
+    flow = await Flowing(desk).begun(event={"run_id": str(nightly)})
+    earlier = desk.run_id = await flow.stage()
+    helped = await desk.delegated(await desk.new_agent(desk.team))
+    await desk.file(helped, f"{helped}.txt")
+    beside, now = await flow.stage(done=False), await flow.stage(done=False)
+    assert await _reads(desk, now, [earlier, helped, beside, nightly]) == {earlier, helped}
+    # Whoever the stage has help it works for the same person outside.
+    desk.run_id = now
+    helper = await desk.at_work(await desk.delegated(await desk.new_agent(desk.team)))
+    assert await _reads(desk, helper, [earlier, helped, beside]) == {earlier, helped}
+
+
+async def test_an_outsiders_flow_reads_nothing_of_another_flow_run(desk: Desk) -> None:
+    await desk.staffed()
+    mine = await Flowing(desk).begun()
+    others = [Flowing(desk, version=mine.version), Flowing(desk)]
+    theirs = [await (await other.begun()).stage() for other in others]
+    # His own message names the other one, as a run and as a flow run.
+    named = {"run_id": str(theirs[0]), FLOW_ROOT_KEY: str(others[0].id)}
+    naming = await Flowing(desk, version=mine.version).begun(event=named)
+    for flow in (mine, naming):
+        assert await _reads(desk, await flow.stage(done=False), theirs) == set()
+
+
+@pytest.mark.parametrize("behind", [AUTOMATIC, UNIDENTIFIED])
+async def test_a_flow_somebody_else_is_behind_stays_closed(desk: Desk, behind: Asker) -> None:
+    """Though a run of it answers to somebody outside."""
+    await desk.staffed()
+    flow = await Flowing(desk, behind).begun()
+    earlier, now = await flow.stage(), await flow.stage(done=False, asker=OUTSIDE)
+    assert await _reads(desk, now, [earlier]) == set()
+
+
+async def test_an_item_reads_the_earlier_stages_and_no_other_item(desk: Desk) -> None:
+    await desk.staffed()
+    flow = await Flowing(desk).begun()
+    earlier = await flow.stage()
+    first, second = await flow.rows(2)
+    assert await _reads(desk, second, [earlier, first, second]) == {earlier, second}
+    # A stage works with what every item has made so far.
+    after = await flow.stage(done=False)
+    assert await _reads(desk, after, [earlier, first, second]) == {earlier, first}
+
+
+async def test_a_stage_that_holds_more_than_the_next_stays_closed(desk: Desk) -> None:
+    await desk.staffed()
+    flow = await Flowing(desk).begun()
+    earlier, now = await flow.stage(), await flow.stage(done=False)
+    async with desk.world.app_session(desk.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, earlier)
+        run.context = {**run.context, "data_areas": [WORDS, "odoo_mcp/odoo:accounting"]}
+    assert await _reads(desk, now, [earlier]) == set()
 
 
 # --------------------------------------------------- what older work handed on

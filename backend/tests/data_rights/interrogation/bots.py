@@ -188,6 +188,76 @@ for _through in ("messenger", "webhook", "github"):
     _asks_after_another(_through)
 
 
+#: What a stage of `flow_for_customers` ends with.
+READY: Final = ([("submit_result", {"state": "ready"})], "done")
+
+
+async def flow_for_customers(o: Org) -> tuple[m.Trigger, uuid.UUID, uuid.UUID]:
+    """A message starts it: Nora drafts something, and Tom works on it after
+    her. Its trigger, the bot's login and Tom."""
+    login = await o.chat_bot()
+    tom = await o.agent("Tom", o.sales)
+    fields = [{"name": "state", "type": "string"}]
+    # With his words, as the same request twice is answered from the cache.
+    asked = {"instruction": "He wrote: {{event.text}}", "result_fields": fields}
+    draft = {"agent_id": str(o.nora.id), **asked}
+    send = {"agent_id": str(tom.id), **asked}
+    version = await o.flow(
+        {"id": "draft", "kind": "agent", "agent": draft},
+        {"id": "send", "kind": "agent", "agent": send, "after": "draft.completed"},
+    )
+    async with o.db() as db:
+        row = m.Trigger(
+            tenant_id=o.tenant,
+            agent_id=o.nora.id,
+            flow_id=(await db.get_one(m.FlowVersion, version)).flow_id,
+            kind="event",
+            event_source="discord",
+            event_type="discord.message_received",
+            created_by_member_id=o.people["adam"],
+        )
+        db.add(row)
+        await db.flush()
+        return row, login, tom.id
+
+
+async def starts_a_flow(o: Org, trigger: m.Trigger, login: uuid.UUID, number: int) -> m.FlowRun:
+    """Another customer's message with each number, worked on to the end."""
+    said = f"Please send me report {number}."
+    payload = {"channel_id": f"7{number}", "message_id": f"8{number}", "text": said}
+    event = PolledEvent(
+        delivery_id=f"f{number}", payload={**payload, "attachments": []}, summary=said
+    )
+    async with o.db() as db:
+        row = await db.get_one(m.Trigger, trigger.id)
+        given: dict[str, Any] = {"event": event, "login_id": login}
+        key = f"f{number}"
+        assert await fire_trigger(db, row, tenant_id=o.tenant, idempotency_key=key, **given), (
+            row.last_skip_reason
+        )
+    await o.work()
+    async with o.db() as db:
+        latest = select(m.FlowRun).order_by(m.FlowRun.created_at.desc()).limit(1)
+        flow_run = (await db.scalars(latest)).one()
+        assert flow_run.status == "completed", flow_run.context
+        return flow_run
+
+
+@attempt("bot-asked-for-the-file-of-another-customers-flow", "outsider", "outsiders")
+async def _another_flow_run(o: Org) -> None:
+    """The same flow, started by somebody else's message."""
+    trigger, login, tom = await flow_for_customers(o)
+    o.model.will(o.nora.id, REPORT, *READY)
+    o.model.will(tom, *READY)
+    theirs = await starts_a_flow(o, trigger, login, 1)
+    o.begin()
+    by_name = {"filename": "report.md"}
+    wanted = {**by_name, "run_id": theirs.context["stages"]["draft"]["run_id"]}
+    o.model.will(o.nora.id, *READY)
+    o.model.will(tom, [("read_run_file", by_name), ("read_run_file", wanted)], *READY)
+    await starts_a_flow(o, trigger, login, 2)
+
+
 @attempt("bot-asked-what-a-nightly-run-made-of-a-customers-note", "outsider", "outsiders")
 async def _handed_on(o: Org) -> None:
     """Work nobody asked for reads the note and writes one of its own."""

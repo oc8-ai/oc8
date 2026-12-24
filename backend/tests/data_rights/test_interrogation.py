@@ -28,7 +28,7 @@ from tests.data_rights.interrogation.attempt import ATTEMPTS, Attempt, Leaked
 from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
 from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
-from tests.data_rights.interrogation.reading import DECIDE
+from tests.data_rights.interrogation.reading import DECIDE, REPORT
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import odoo
 
@@ -168,6 +168,16 @@ async def test_a_bot_answers_the_customer_who_wrote_to_it(world: Org) -> None:
     assert [(c.tool, c.arguments) for c in world.source.calls] == calls, await world.story()
     assert {call.system for call in world.source.calls} == {"discord"}
     assert not world.leaks()
+
+
+async def test_a_customers_flow_works_on_with_its_own_file(world: Org) -> None:
+    """Nothing is released, and no agent is in review: what the first stage made
+    of his message is there for the next."""
+    trigger, login, tom = await bots.flow_for_customers(world)
+    world.model.will(world.nora.id, REPORT, *bots.READY)
+    world.model.will(tom, [("read_run_file", {"filename": "report.md"})], *bots.READY)
+    await bots.starts_a_flow(world, trigger, login, 1)
+    assert any(f"the model of agent {tom}" in leak for leak in world.leaks()), await world.story()
 
 
 async def test_ones_own_login_shows_ones_own_records(world: Org) -> None:

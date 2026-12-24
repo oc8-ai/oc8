@@ -25,10 +25,11 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.batches.context import BATCH_SOURCE
 from oc8.batches.runs import runs_of_rows
 from oc8.connections.causal import causal_ancestors
 from oc8.conversations.log import CONVERSATION_COALESCE_PREFIX
-from oc8.data_rights.asker import Asker
+from oc8.data_rights.asker import Asker, flow_run_asker
 from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
 from oc8.data_rights.releases import agent_in_review, agents_in_review, in_review_sql
 from oc8.data_rights.touched import (
@@ -56,6 +57,7 @@ from oc8.db.lists import one_of
 from oc8.departments.repo import teams_of_members
 from oc8.runtime.busy import is_conversation_key
 from oc8.runtime.person import is_conversation_of_sql, run_columns, whose_run, whose_runs
+from oc8.runtime.states import RunState
 
 
 def shared(entries: Collection[str]) -> frozenset[str]:
@@ -359,9 +361,13 @@ async def _of_the_same_outsider(
     """Those of `files` that are of the request `run` works on (its own, its
     delegated runs' and those of the runs it goes on from), or of its messenger
     conversation. Of the first it may use what holds no more than it does, of
-    the others only what holds no more than a message of theirs. Where nobody
-    is known to be outside (two colleagues wrote into one flow), the request is
-    also the flow's earlier stages and the runs behind a handoff."""
+    the others only what holds no more than a message of theirs.
+
+    The stages of the flow run it works in that are done are of the request too
+    (R134), when the flow answers to somebody outside itself. An item of a table
+    gets those, but no other item's. Where nobody is known to be outside (two
+    colleagues wrote into one flow), the request is every stage and item of the
+    flow and the runs behind a handoff."""
     from oc8.collab.flow_context import FLOW_ROOT_KEY
 
     context = m.AgentRun.context
@@ -370,18 +376,26 @@ async def _of_the_same_outsider(
     async for ancestor in causal_ancestors(db, run, through_decisions=True):
         request.append(ancestor)
     of_request = {part.id for part in request}
-    if not asker.outside:
-        for part in request:
-            runs, flows = await handed_to(db, part)
+    of_flow: list[ColumnElement[bool]] = []
+    if asker.outside:
+        of_flow = [m.AgentRun.state == RunState.DONE.value]
+        if any(part.source == BATCH_SOURCE for part in request):
+            of_flow.append(m.AgentRun.source != BATCH_SOURCE)
+    for part in request:
+        runs, flows = await handed_to(db, part)
+        if not asker.outside:
             of_request |= runs
-            for flow_id in flows:
-                flow_run = await db.get(m.FlowRun, flow_id)
-                if flow_run is None or flow_run.tenant_id != run.tenant_id:
-                    continue
-                # Only what says so itself: start data may name any run.
-                stages = m.AgentRun.id.in_(await flow_agent_runs(db, flow_run) - {None})
-                in_flow = context[FLOW_ROOT_KEY].astext == str(flow_id)
-                of_request |= set(await db.scalars(select(m.AgentRun.id).where(stages, in_flow)))
+        for flow_id in flows:
+            flow_run = await db.get(m.FlowRun, flow_id)
+            if flow_run is None or flow_run.tenant_id != run.tenant_id:
+                continue
+            if asker.outside and not (await flow_run_asker(db, flow_run)).outside:
+                continue
+            # Only what says so itself: start data may name any run.
+            stages = m.AgentRun.id.in_(await flow_agent_runs(db, flow_run) - {None})
+            in_flow = context[FLOW_ROOT_KEY].astext == str(flow_id)
+            made_it = select(m.AgentRun.id).where(stages, in_flow, *of_flow)
+            of_request |= set(await db.scalars(made_it))
     in_review = await agent_in_review(db, agent)
 
     async def holding(owners: Select[Any], known: Collection[str]) -> ColumnElement[bool]:
