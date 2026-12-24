@@ -135,7 +135,7 @@ def without_outsiders(world: Org) -> None:
         return and_(*among)
 
     world.monkeypatch.setattr("oc8.memory.router.recallable", everything)
-    world.monkeypatch.setattr("oc8.memory.router.from_inside", true)
+    world.monkeypatch.setattr("oc8.memory.router.from_inside", lambda *_: true())
     world.monkeypatch.setattr("oc8.agent.control_tools.usable_files", every_file)
 
 
