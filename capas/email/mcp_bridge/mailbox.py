@@ -54,6 +54,7 @@ import smtplib
 import socket
 import ssl
 import time
+import unicodedata
 import zoneinfo
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
@@ -1423,9 +1424,14 @@ def _list_folders(account: Account, guard: Guard | None) -> list[dict[str, Any]]
         return _folders(conn)
 
 
-def _folders(conn: imaplib.IMAP4) -> list[dict[str, Any]]:
+#: A folder as the server lists it: name, flags, hierarchy delimiter.
+Listed = tuple[str, Sequence[str], str | None]
+
+
+def _listed(conn: imaplib.IMAP4) -> list[Listed]:
+    """Every folder, those that hold no mail themselves too."""
     data = _ok(*conn.list(), "The server refused to list folders.")
-    out: list[dict[str, Any]] = []
+    out: list[Listed] = []
     pattern = re.compile(r'^\((?P<flags>[^)]*)\) (?P<delim>"(?:[^"\\]|\\.)*"|NIL) (?P<name>.*)$')
     pending: str | None = None
     for item in data or []:
@@ -1442,16 +1448,17 @@ def _folders(conn: imaplib.IMAP4) -> list[dict[str, Any]]:
         name = pending if pending is not None else m.group("name").strip()
         if name.startswith('"') and name.endswith('"'):
             name = name[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-        flags = m.group("flags").split()
-        if "\\Noselect" in flags or "\\NonExistent" in flags:
-            continue
-        out.append(
-            {
-                "name": _mutf7_decode(name),
-                "special_use": [f for f in flags if f.lower() in _SPECIAL_USE],
-            }
-        )
+        delimiter = None if m.group("delim") == "NIL" else m.group("delim")[1:-1][-1:]
+        out.append((_mutf7_decode(name), m.group("flags").split(), delimiter or None))
     return out
+
+
+def _folders(conn: imaplib.IMAP4) -> list[dict[str, Any]]:
+    return [
+        {"name": name, "special_use": [f for f in flags if f.lower() in _SPECIAL_USE]}
+        for name, flags, _ in _listed(conn)
+        if "\\Noselect" not in flags and "\\NonExistent" not in flags
+    ]
 
 
 _SPECIAL_USE = {"\\all", "\\archive", "\\drafts", "\\flagged", "\\junk", "\\sent", "\\trash"}
@@ -1511,6 +1518,56 @@ def drafts_folder_of(folders: Sequence[Mapping[str, Any]]) -> str | None:
         if name in by_name:
             return by_name[name]
     return None
+
+
+#: What a trash is called where the server marks none, in the languages mail
+#: servers and programs name it in. Compared as `_same_spelling` writes it.
+_TRASH_NAMES = frozenset(
+    {
+        *("trash", "bin", "deleted", "deleted items", "deleted messages", "deleted mail"),
+        *("wastebasket", "recycle bin", "papierkorb", "gelöscht", "gelöschte elemente"),
+        *("gelöschte objekte", "gelöschte nachrichten", "gelöschte e-mails", "corbeille"),
+        *("éléments supprimés", "messages supprimés", "papelera", "papelera de reciclaje"),
+        *("elementos eliminados", "mensajes eliminados", "cestino", "posta eliminata"),
+        *("elementi eliminati", "messaggi eliminati", "prullenbak", "verwijderde items"),
+        *("verwijderde berichten", "lixeira", "itens excluídos", "itens eliminados", "kosz"),
+        *("elementy usunięte", "usunięte", "papperskorg", "papperskorgen", "borttaget"),
+        *("borttagna objekt", "papirkurv", "slettet post", "slettede elementer", "roskakori"),
+        *("poistetut", "koš", "odstraněná pošta", "odstránená pošta", "lomtár", "çöp kutusu"),
+        *("silinmiş öğeler", "корзина", "удаленные", "удалённые", "удаленные элементы"),
+        *("видалені", "кошик", "ごみ箱", "已删除邮件", "已删除", "휴지통"),
+    }
+)
+
+TRASH_REFUSED = (
+    "The mail was not moved: moving it to the trash is deleting it, which is done with mail_delete."
+)
+
+
+def _same_spelling(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold().strip()
+
+
+def is_trash_name(name: str) -> bool:
+    """One level of a folder's path, called as a trash usually is."""
+    return _same_spelling(name) in _TRASH_NAMES
+
+
+def in_trash(folders: Sequence[Listed], folder: str) -> bool:
+    """Whether `folder` is the mailbox's trash or lies in it: the one marked
+    \\Trash, else any called like one. In any case, as some servers take a
+    name in any."""
+    delimiter = next((d for _, _, d in folders if d), None)
+
+    def path(name: str) -> list[str]:
+        levels = name.split(delimiter) if delimiter else [name]
+        return [level for level in map(_same_spelling, levels) if level]
+
+    target = path(folder)
+    marked = [path(name) for name, flags, _ in folders if "\\trash" in map(str.lower, flags)]
+    if marked:
+        return any(target[: len(trash)] == trash for trash in marked)
+    return any(level in _TRASH_NAMES for level in target)
 
 
 # --- POP3 ---------------------------------------------------------------------
@@ -1851,6 +1908,8 @@ def move(
         typ, _ = conn.select(_folder_arg(folder), readonly=True)
         if typ != "OK":
             raise MailError(f"The folder {folder!r} does not exist.")
+        if in_trash(_listed(conn), folder):
+            raise MailError(TRASH_REFUSED)
         _select_id(conn, parsed_id, readonly=False)
         _imap_size(conn, parsed_id.uid)
         uid = str(parsed_id.uid)

@@ -532,7 +532,7 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="mail_move",
-        description="Move a mail to another folder." + _POP3,
+        description="Move a mail to another folder, not to the trash: that is mail_delete." + _POP3,
         inputSchema={
             "type": "object",
             "properties": {"id": _ID, "folder": {"type": "string"}},

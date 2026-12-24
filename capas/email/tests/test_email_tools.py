@@ -209,8 +209,100 @@ async def test_move_mark_read_and_delete(
     assert deleted["status"] == "deleted"
     assert await call(tools, "mail_search") == []
 
-    with pytest.raises(Exception, match="does not exist"):
+    with pytest.raises(Exception, match=r"^The folder 'Nowhere' does not exist\.$"):
         await call(tools, "mail_move", id=in_done, folder="Nowhere")
+
+
+TRASH_ERROR = (
+    r"^The mail was not moved: moving it to the trash is deleting it, "
+    r"which is done with mail_delete\.$"
+)
+
+
+@pytest.mark.parametrize("folder", ["Trash", "Trash.Old", "Papierkorb", "Gelöschte Elemente"])
+async def test_moving_to_a_trash_nothing_marks_is_refused(
+    tools: ModuleType,
+    mailbox: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    make_mail: Any,
+    folder: str,
+) -> None:
+    conn = greenmail.imap()
+    for name in dict.fromkeys([folder.split(".")[0], folder]):
+        conn.create(mailbox._folder_arg(name))  # maybe there from the test before
+    conn.logout()
+    greenmail.append(make_mail(subject="keep"))
+    [hit] = await call(tools, "mail_search")
+    with pytest.raises(Exception, match=TRASH_ERROR):
+        await call(tools, "mail_move", id=hit["id"], folder=folder)
+    assert len(await call(tools, "mail_search")) == 1
+
+
+@pytest.mark.parametrize("folder", ["Wastepaper", "Wastepaper.Old"])
+async def test_moving_to_the_marked_trash_is_refused(
+    tools: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    make_mail: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    folder: str,
+) -> None:
+    import imaplib
+
+    conn = greenmail.imap()
+    for name in ("Wastepaper", "Wastepaper.Old", "Bin", "Junk"):
+        conn.create(name)
+    conn.logout()
+    greenmail.append(make_mail(subject="keep"))
+    [hit] = await call(tools, "mail_search")
+    listed = [
+        rb'(\HasNoChildren) "." INBOX',
+        rb'(\HasChildren \Trash) "." Wastepaper',
+        rb'(\HasNoChildren) "." Wastepaper.Old',
+        rb'(\HasNoChildren) "." Bin',
+        rb'(\HasNoChildren \Junk) "." Junk',
+    ]
+    monkeypatch.setattr(imaplib.IMAP4, "list", lambda *_a, **_k: ("OK", listed))
+    with pytest.raises(Exception, match=TRASH_ERROR):
+        await call(tools, "mail_move", id=hit["id"], folder=folder)
+    # Where one is marked, a name says nothing. And spam is no deletion.
+    moved = await call(tools, "mail_move", id=hit["id"], folder="Bin")
+    [there] = await call(tools, "mail_search", folder="Bin")
+    assert moved["status"] == "moved"
+    moved = await call(tools, "mail_move", id=there["id"], folder="Junk")
+    assert moved["status"] == "moved"
+
+
+@pytest.mark.parametrize(
+    ("folder", "delimiter"),
+    [
+        ("TRASH", "/"),
+        ("inbox.trash", "."),
+        ("INBOX/Trash/2026", "/"),
+        ("[Gmail]/Papierkorb", "/"),
+        ("Deleted Items", None),
+        ("GELÖSCHTE OBJEKTE", "/"),
+        ("Gelo\u0308schte Elemente", "/"),
+        ("Corbeille/", "/"),
+        (" Trash ", "/"),
+    ],
+)
+def test_the_usual_names_of_a_trash(
+    mailbox: ModuleType, folder: str, delimiter: str | None
+) -> None:
+    assert mailbox.in_trash([("INBOX", [], delimiter), (folder, [], delimiter)], folder)
+
+
+@pytest.mark.parametrize("folder", ["Trashcan offers", "Papierkorb.Angebote", "Archive", "Spam"])
+def test_what_only_begins_like_a_trash_is_none(mailbox: ModuleType, folder: str) -> None:
+    assert not mailbox.in_trash([(folder, [], "/")], folder)
+
+
+def test_a_marked_trash_is_known_in_any_spelling(mailbox: ModuleType) -> None:
+    listed = [("Old", ["\\TRASH"], "/"), ("Older", [], "/"), ("Trash", [], "/")]
+    assert mailbox.in_trash(listed, "OLD") and mailbox.in_trash(listed, "old/x")
+    assert not mailbox.in_trash(listed, "Older") and not mailbox.in_trash(listed, "Trash")
 
 
 # --- sending ----------------------------------------------------------------

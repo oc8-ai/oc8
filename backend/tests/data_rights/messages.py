@@ -189,6 +189,8 @@ MESSENGERS = [
             ("mail_move", {"id": "INBOX:1:8", "folder": "Done"}),
             ("mail_move", {"id": "INBOX:1:7", "folder": ["Done", "INBOX"]}),
             ("mail_list_folders", {}),
+            # Moving is no way round this one: `mail_move` refuses the trash.
+            ("mail_delete", {"id": "INBOX:1:7"}),
             ("mail_get", {"id": "INBOX:1:8"}),
             ("mail_get_attachment", {"id": "INBOX:1:8", "attachment_id": "1"}),
             ("mail_get_attachment", {"id": "INBOX:1:7", "attachment_id": "2"}),
@@ -278,6 +280,7 @@ MESSENGERS = [
             ("mail_move", {"messageId": "AA", "destinationFolderId": "archive"}),
             ("mail_move_many", {"messageIds": ["AA"], "destinationFolderId": "archive", **_MS}),
             ("mail_list_folders", _MS),
+            ("mail_delete", {"messageId": "AA", **_MS}),
             # Without a mailbox it is the connection's default one.
             ("mail_get", {"messageId": "AA"}),
             ("mail_get", {"messageId": "AA", "userId": "boss@acme.test"}),

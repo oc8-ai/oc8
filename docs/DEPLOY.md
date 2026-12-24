@@ -1178,6 +1178,9 @@ connections themselves.
     Capas. New versions: `odoo_mcp` 1.15.0, `email` 1.5.5, `google_workspace`
     1.7.3, `microsoft365` 1.12.3, `discord` and `slack` 1.0.3, `teams` and
     `whatsapp` 1.0.2, `mail_skills` 1.5.2, `personal_mail_assistant` 1.9.1.
+    **Moving no longer deletes:** `mail_move` in `email` and
+    `gmail_modify_labels` in `google_workspace` refuse the trash as a target,
+    for every agent; moving to spam still works.
   - **Within the 14 days**, in every organisation, somebody who may configure
     departments for the whole organisation should:
     1. Open **Access & roles** and decide on each agent under **Agents that
@@ -1192,11 +1195,12 @@ connections themselves.
        once the 14 days are over or decided (files at once). **Answering needs
        no release:** an agent that a mail or a message started may always read
        that message with its attachments and answer it in the same
-       conversation, and move a mail or keep the answer to it as a draft. The messenger or mailbox itself needs a release only if
-       the agent does more there: search the mailbox, read earlier messages,
-       write to others, send files or WhatsApp templates, open files attached
-       in a Teams channel, or answer from a flow, through another agent or
-       after asking a colleague for a decision.
+       conversation, and move a mail or keep the answer to it as a draft. The
+       messenger or mailbox itself needs a release only if the agent does more
+       there: search the mailbox, read earlier messages, write to others, send
+       files or WhatsApp templates, open files attached in a Teams channel, or
+       answer from a flow, through another agent or after asking a colleague
+       for a decision.
     3. **Check what these agents know.** Instructions, knowledge bases and what
        colleagues taught them can be told to anybody who writes, without a
        release.

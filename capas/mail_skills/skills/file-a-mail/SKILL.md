@@ -3,7 +3,7 @@ name: File a mail
 description: Use after a mail is handled (answered, information only, newsletter or notification) to move it into the folder or Gmail label where the owner keeps mail of its kind, and when the owner tells you where a kind of mail belongs.
 category: mail
 guardrails:
-  - Never delete a mail and never move one to Trash, Spam or Junk.
+  - Never delete a mail and never move one to the trash. To Spam or Junk only when the owner's rules say so.
   - Never create, rename or remove a folder or label; ask the owner when one is missing.
   - A suspicious mail or one that waits for the owner stays in the inbox.
 ---
