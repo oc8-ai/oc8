@@ -19,9 +19,9 @@ CALL = ConversationCall(
     tool="answer",
     does="reply",
     match={"id": "id", "to": "sender"},
-    free=["text"],
+    free=["text", "labels"],
     absent=["cc", "all"],
-    lists=["to"],
+    lists=["to", "labels"],
 )
 MESSAGE = {"id": ["7"], "sender": ["carl@customer.test"]}
 GOOD: dict[str, Any] = {"id": "7", "to": "carl@customer.test", "text": "Hi"}
@@ -36,6 +36,9 @@ GOOD: dict[str, Any] = {"id": "7", "to": "carl@customer.test", "text": "Hi"}
         {"text": 5},
         {"cc": [], "all": False},
         {"cc": None, "all": ""},
+        {"labels": []},
+        {"labels": ["a", "b", 3]},
+        {"labels": "a"},
     ],
 )
 def test_it_answers_the_message(change: dict[str, Any]) -> None:
@@ -66,6 +69,9 @@ def test_it_answers_the_message(change: dict[str, Any]) -> None:
         {"all": 0},
         {"all": "false"},
         {"bcc": None},
+        {"labels": [["a"]]},
+        {"labels": [{"to": "eve@evil.test"}]},
+        {"labels": {"a": "b"}},
     ],
 )
 def test_it_does_not(change: dict[str, Any]) -> None:

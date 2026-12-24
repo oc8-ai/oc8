@@ -10,6 +10,16 @@ guardrails:
 
 Sorting first keeps every later step small: once you know the kind, you load only the skill for it, and the owner gets one clear line instead of a wall of text.
 
+## When you were started by one new mail
+
+Then you work for whoever wrote it, and most of what you have is closed to you: searching the mailbox, the list of folders, the calendar, contacts and the other systems. A tool then says "You don't have access to this." That is meant so. Do not try again, do not ask for access, and never write to the sender about it.
+
+- **What you can do:** read this mail and its attachments, mark it read, answer its sender, keep an answer as a draft, and move this mail.
+- **Work with what the mail says**, your instructions and your knowledge. What needs more waits for the owner: say in the report line what you could not look up.
+- **Move the mail last.** Many mailboxes give it a new id when it moves, and you may use only the id you were given.
+
+In the scheduled runs and in the owner's chat you read the whole mailbox.
+
 ## Steps
 
 1. Read sender, subject and body. Open an attachment only when the kind depends on it (an invoice PDF, an invitation).

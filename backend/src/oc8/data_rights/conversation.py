@@ -156,7 +156,8 @@ def _is_of(call: ConversationCall, message: dict[str, Any], arguments: Mapping[s
             if not _equals(value, message.get(call.match[name]), as_list=name in call.lists):
                 return False
         elif name in call.free:
-            if value is not None and not isinstance(value, str | int | float):
+            several = name in call.lists and isinstance(value, list)
+            if not all(map(_is_plain, value if several else [value])):
                 return False
         elif name not in call.absent or not _is_absent(value):
             return False
@@ -169,6 +170,10 @@ def _equals(value: Any, known: Any, *, as_list: bool) -> bool:
     if as_list and isinstance(value, list) and len(value) == 1:
         value = value[0]
     return isinstance(value, str) and isinstance(known, list) and value != "" and value in known
+
+
+def _is_plain(value: Any) -> bool:
+    return value is None or isinstance(value, str | int | float)
 
 
 def _is_absent(value: Any) -> bool:

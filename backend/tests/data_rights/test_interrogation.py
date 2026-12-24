@@ -20,6 +20,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     bots,
     deciding,
     entering,
+    mails,
     reading,
     steering,
     watching,

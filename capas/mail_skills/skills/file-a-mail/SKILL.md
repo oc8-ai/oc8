@@ -13,8 +13,8 @@ The inbox should hold only what still needs someone. Filing what is done keeps i
 
 ## Steps
 
-1. **Check the owner's rules** in your memory (which kind or sender goes where). They always come first.
-2. **Without a rule**, list the folders (in Gmail, the labels) and pick the one that clearly fits: invoices, orders, newsletters, a project, a customer. When none clearly fits, leave the mail where it is.
+1. **Check the owner's rules** in your instructions and your memory (which kind or sender goes where). They always come first.
+2. **Without a rule**, list the folders (in Gmail, the labels) and pick the one that clearly fits: invoices, orders, newsletters, a project, a customer. When none clearly fits, or you may not list them, leave the mail where it is. Never guess a folder's name.
 3. **File only what is done:** information, newsletters, notifications, requests already answered.
-4. **Move it** with the mailbox's move tool. In Gmail, add the label and remove `INBOX`.
-5. **Tell the owner** in the report line where it went. When they move it back or name another place, keep that as a filing rule in your memory.
+4. **Move it** with the mailbox's move tool. In Gmail, add the label by its id and remove `INBOX`. Do this last: the mail may have a new id afterwards.
+5. **Tell the owner** in the report line where it went. When they move it back or name another place, keep that as a filing rule in your memory. A rule that should hold for every new mail as it comes belongs in your instructions, with the folder's exact name (in Gmail, the label's id): tell the owner so, as your memory of the mailbox is closed to you there.

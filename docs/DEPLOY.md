@@ -1171,13 +1171,13 @@ connections themselves.
     with a very large run history it takes a while, but runs can be written
     meanwhile, and what a failed build left behind is replaced. Then it adds two
     tables and some columns. That part gives up after waiting five seconds for
-    a lock; run the migration again then. A development database that already ran an earlier state of 0186 has
-    to go down to 0185 and up again.
+    a lock; run the migration again then. A development database that already
+    ran an earlier state of 0186 has to go down to 0185 and up again.
   - **Update the app and the capas tree together.** The rules are read from the
     capas on disk, so they hold at once: nobody has to click **Update** under
     Capas. New versions: `odoo_mcp` 1.15.0, `email` 1.5.5, `google_workspace`
     1.7.3, `microsoft365` 1.12.3, `discord` and `slack` 1.0.3, `teams` and
-    `whatsapp` 1.0.2.
+    `whatsapp` 1.0.2, `mail_skills` 1.5.2, `personal_mail_assistant` 1.9.1.
   - **Within the 14 days**, in every organisation, somebody who may configure
     departments for the whole organisation should:
     1. Open **Access & roles** and decide on each agent under **Agents that
@@ -1192,7 +1192,7 @@ connections themselves.
        once the 14 days are over or decided (files at once). **Answering needs
        no release:** an agent that a mail or a message started may always read
        that message with its attachments and answer it in the same
-       conversation. The messenger or mailbox itself needs a release only if
+       conversation, and move a mail or keep the answer to it as a draft. The messenger or mailbox itself needs a release only if
        the agent does more there: search the mailbox, read earlier messages,
        write to others, send files or WhatsApp templates, open files attached
        in a Teams channel, or answer from a flow, through another agent or
@@ -1222,6 +1222,12 @@ connections themselves.
     - **Personal agents** give other people nothing from connected systems,
       but may answer the message that came in. Nobody can release them. Their
       owners get a notice.
+    - **The personal mail assistant** handles each new mail with that mail
+      alone: it reads, answers, drafts and moves it, but cannot search the
+      mailbox, list its folders or look into calendar and contacts. Its
+      scheduled runs and its owner's chat read everything as before. The new
+      texts say so; an assistant hired before keeps its old instructions, so
+      its owner should add which mail goes into which folder.
     - Agents on the company's Odoo login can no longer open files or look up
       which login they use when somebody without an own login asks. Only a
       release for **everything** in Odoo covers that, and it covers all files.

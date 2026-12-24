@@ -168,6 +168,8 @@ MESSENGERS = [
         replies=[
             ("mail_reply", {"id": "INBOX:1:7", "body": "Hi"}),
             ("mail_mark_read", {"id": "INBOX:1:7", "read": True}),
+            ("mail_draft", {"reply_to": "INBOX:1:7", "body": "Hi"}),
+            ("mail_move", {"id": "INBOX:1:7", "folder": "Done"}),
         ],
         reads=[
             ("mail_get", {"id": "INBOX:1:7"}),
@@ -178,6 +180,15 @@ MESSENGERS = [
             ("mail_reply", {"id": "INBOX:1:7", "body": "Hi", "reply_all": True}),
             ("mail_reply", {"id": "INBOX:1:7", "body": "Hi", "attachments": ["f"]}),
             ("mail_send", {"to": ["carl@customer.test"], "subject": "Hi", "body": "Hi"}),
+            ("mail_draft", {"reply_to": "INBOX:1:8", "body": "Hi"}),
+            ("mail_draft", {"to": ["carl@customer.test"], "subject": "Hi", "body": "Hi"}),
+            ("mail_draft", {"reply_to": "INBOX:1:7", "to": ["eve@evil.test"], "body": "Hi"}),
+            ("mail_draft", {"reply_to": "INBOX:1:7", "bcc": ["eve@evil.test"], "body": "Hi"}),
+            ("mail_draft", {"reply_to": "INBOX:1:7", "reply_all": True, "body": "Hi"}),
+            ("mail_draft", {"reply_to": "INBOX:1:7", "attachments": ["f"], "body": "Hi"}),
+            ("mail_move", {"id": "INBOX:1:8", "folder": "Done"}),
+            ("mail_move", {"id": "INBOX:1:7", "folder": ["Done", "INBOX"]}),
+            ("mail_list_folders", {}),
             ("mail_get", {"id": "INBOX:1:8"}),
             ("mail_get_attachment", {"id": "INBOX:1:8", "attachment_id": "1"}),
             ("mail_get_attachment", {"id": "INBOX:1:7", "attachment_id": "2"}),
@@ -201,6 +212,10 @@ MESSENGERS = [
                 "mail_reply",
                 {"messageId": "AA", "recipients": ["carl@customer.test"], "body": "Hi", **_MS},
             ),
+            (
+                "mail_create_reply_draft",
+                {"messageId": "AA", "recipients": ["carl@customer.test"], "body": "Hi", **_MS},
+            ),
         ],
         reads=[
             ("mail_get", {"messageId": "AA", **_MS}),
@@ -208,6 +223,7 @@ MESSENGERS = [
             ("mail_get_attachment", {"messageId": "AA", "attachmentId": "1", **_MS}),
             # Graph answers this one with the mail.
             ("mail_mark_read", {"messageId": "AA", "isRead": True, **_MS}),
+            ("mail_move", {"messageId": "AA", "destinationFolderId": "archive", **_MS}),
         ],
         others=[
             (
@@ -234,6 +250,34 @@ MESSENGERS = [
                     **_MS,
                 },
             ),
+            *(
+                (
+                    "mail_create_reply_draft",
+                    {
+                        "messageId": "AA",
+                        "recipients": ["carl@customer.test"],
+                        "body": "Hi",
+                        **_MS,
+                        **change,
+                    },
+                )
+                for change in (
+                    {"messageId": "BB"},
+                    {"recipients": ["eve@evil.test"]},
+                    {"cc": ["eve@evil.test"]},
+                    {"replyAll": True},
+                    {"attachments": ["f"]},
+                    {"userId": "boss@acme.test"},
+                )
+            ),
+            (
+                "mail_create_draft",
+                {"to": ["carl@customer.test"], "subject": "Hi", "body": "Hi", **_MS},
+            ),
+            ("mail_move", {"messageId": "BB", "destinationFolderId": "archive", **_MS}),
+            ("mail_move", {"messageId": "AA", "destinationFolderId": "archive"}),
+            ("mail_move_many", {"messageIds": ["AA"], "destinationFolderId": "archive", **_MS}),
+            ("mail_list_folders", _MS),
             # Without a mailbox it is the connection's default one.
             ("mail_get", {"messageId": "AA"}),
             ("mail_get", {"messageId": "AA", "userId": "boss@acme.test"}),
@@ -272,12 +316,53 @@ MESSENGERS = [
                 "gmail_reply",
                 {"messageId": "g1", "to": ["carl@customer.test"], "body": "Hi", **_GM},
             ),
+            (
+                "gmail_create_draft",
+                {"to": ["carl@customer.test"], "subject": "Re: Hello", "body": "Hi", **_GM},
+            ),
         ],
         reads=[
             ("gmail_get", {"messageId": "g1", **_GM}),
             ("gmail_get_attachment", {"messageId": "g1", "partId": "1", **_GM}),
+            # Gmail answers with every label the mail has.
+            (
+                "gmail_modify_labels",
+                {
+                    "messageId": "g1",
+                    "addLabelIds": ["Label_1", "Label_2"],
+                    "removeLabelIds": ["INBOX"],
+                    **_GM,
+                },
+            ),
         ],
         others=[
+            *(
+                (
+                    "gmail_create_draft",
+                    {
+                        "to": ["carl@customer.test"],
+                        "subject": "Re: Hello",
+                        "body": "Hi",
+                        **_GM,
+                        **change,
+                    },
+                )
+                for change in (
+                    {"to": ["eve@evil.test"]},
+                    {"to": ["carl@customer.test", "eve@evil.test"]},
+                    {"cc": ["eve@evil.test"]},
+                    {"attachments": ["f"]},
+                    {"mailbox": "boss@acme.test"},
+                )
+            ),
+            (
+                "gmail_create_draft",
+                {"to": ["carl@customer.test"], "subject": "Re: Hello", "body": "Hi"},
+            ),
+            ("gmail_modify_labels", {"messageId": "g2", "addLabelIds": ["Label_1"], **_GM}),
+            ("gmail_modify_labels", {"messageId": "g1", "addLabelIds": ["Label_1"]}),
+            ("gmail_modify_labels", {"messageId": "g1", "addLabelIds": [["Label_1"]], **_GM}),
+            ("gmail_list_labels", _GM),
             ("gmail_reply", {"messageId": "g1", "to": ["eve@evil.test"], "body": "Hi", **_GM}),
             (
                 "gmail_reply",

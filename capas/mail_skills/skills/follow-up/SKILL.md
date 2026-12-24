@@ -15,7 +15,7 @@ Things slip when nobody answers. A short reminder after a few days is polite and
 
 1. **Find open threads.** Search the sent folder for mails the owner sent in the last 14 days that asked something or expected an answer (a question, an offer, a request).
 2. **Check for answers.** For each, search the inbox for a reply from that recipient since. Skip it when there is one.
-3. **Skip** what waits less than 3 working days, automatic mails, newsletters, and threads your memory marks as done or as already reminded this week.
+3. **Skip** what waits less than 3 working days, automatic mails, newsletters, and threads your memory marks as done or as already reminded this week. In a scheduled run your memory may not show what you noted of the mailbox: skip a thread also when a reminder to that recipient is in the drafts folder or was sent this week.
 4. **Draft a reminder** for each one still open: two or three sentences in the recipient's language and the owner's voice, referring to the first mail by subject and date. Keep it as a draft and note the reminder in your memory.
 5. **Tell the owner** in one list: who, about what, since when, and that the reminder waits as a draft. In a scheduled run, also send that list once with `notify_owner` when you have it, so they see the drafts are ready.
 

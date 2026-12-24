@@ -136,16 +136,19 @@ create events in it unless the agent names another zone. Empty means UTC.
    **Only from** and **Only with subject**.
 
 The **Personal mail assistant** template does both at hire, with the
-mailbox you pick.
+mailbox you pick. For each new mail it works with that mail alone; its
+scheduled runs and your chat with it read the whole mailbox (see [Personal
+agents](../data-rights.md#personal-agents)).
 
 ## Who gets which data
 
 Whoever writes to the agent counts as a person from outside, also a colleague.
-When a mail starts the agent, it may read that mail with its attachments and
-answer it in the same conversation. It needs a release for **People from
-outside** to do more in Email (search the mailbox, read other mails, reply to
-all, forward, send files, or use contacts and calendars) and for every other
-system it answers from. Agents from before 0.86.0 have 14 days. See [Data
+When a mail starts the agent, it may read that mail with its attachments,
+answer it in the same conversation, keep the answer as a draft and move the
+mail. It needs a release for **People from outside** to do more in Email (search
+the mailbox, list its folders, read other mails, reply to all, forward, send
+files, or use contacts and calendars) and for every other system it answers
+from. Agents from before 0.86.0 have 14 days. See [Data
 rights](../data-rights.md#answering-the-message-that-came-in).
 
 ## Guardrails

@@ -155,10 +155,12 @@ colleague**.
 
 **Without any release**, the agent may read that message and the files attached
 to it, answer it in the same conversation, and react to it or mark it as read.
+A mail it may also move, and it may keep its answer to the sender as a draft.
 **Everything else needs a release for People from outside**, for the mailbox or
 messenger too:
 
-- searching, or reading earlier messages, threads or channels
+- searching, listing the folders of a mailbox, or reading earlier messages,
+  threads or channels
 - writing to anybody else, copies, reply to all, forwarding, or mentioning
   others in Teams
 - sending files, cards or WhatsApp templates
@@ -200,6 +202,14 @@ A personal agent works for its owner, with the owner's own login or with what
 is released to the owner's departments. After the 14 days it gives **other
 people** nothing from connected systems. It may only answer the message that
 came in.
+
+**A new mail counts as its sender asking**, also in your own mailbox. While your
+mail assistant works on one, it cannot search the mailbox, list the folders or
+look into your calendar: what is in them could reach the sender. It goes on
+without them and leaves the rest for you. In its scheduled runs and in your chat
+it reads everything as before. Tell it in its **instructions** which folder a
+kind of mail belongs in, by the exact name; otherwise the mail stays where it
+is.
 
 Nobody can release a personal agent, neither its owner nor an administrator.
 If others need it, set up an agent in a department for them. Owners get a

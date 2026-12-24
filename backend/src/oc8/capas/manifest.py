@@ -1870,14 +1870,16 @@ class ConversationCall(BaseModel):
     #: file, an id nothing can be compared with.
     absent: list[str] = []
 
-    #: Those of `match` the tool takes as a list: one that holds the field's
-    #: value alone counts too.
+    #: Those the tool takes as a list. Of `match`: one that holds the field's
+    #: value alone counts too. Of `free`: one of texts and plain values does.
     lists: list[str] = []
 
     @model_validator(mode="after")
     def _lists_each_argument_once(self) -> ConversationCall:
-        if not set(self.lists) <= self.match.keys():
-            raise ValueError(f"conversation call {self.tool!r}: `lists` names what is not matched")
+        if not set(self.lists) <= {*self.match, *self.free}:
+            raise ValueError(
+                f"conversation call {self.tool!r}: `lists` names what is neither matched nor free"
+            )
         listed = [*self.match, *self.free, *self.absent]
         if len(listed) != len(set(listed)):
             raise ValueError(f"conversation call {self.tool!r} lists an argument twice")

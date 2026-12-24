@@ -86,6 +86,23 @@ lists = ["recipients"]
 free = ["body", "html", "importance"]
 absent = ["cc", "bcc", "attachments"]
 
+# The same answer kept as a draft: returns its id and link.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_create_reply_draft"
+does = "reply"
+match = { messageId = "id", userId = "mailbox", recipients = "from_address" }
+lists = ["recipients"]
+free = ["body", "html", "importance"]
+absent = ["replyAll", "cc", "bcc", "attachments"]
+
+# Graph answers this one with the mail, so it counts as reading it. An error
+# names no folder but the one the call names.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_move"
+does = "read"
+match = { messageId = "id", userId = "mailbox" }
+free = ["destinationFolderId"]
+
 [[plugin.triggers.conversation.calls]]
 tool = "mail_get"
 does = "read"

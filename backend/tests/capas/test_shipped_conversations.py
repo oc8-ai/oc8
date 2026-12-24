@@ -76,7 +76,8 @@ def test_every_argument_of_a_declared_tool_is_decided_on(capa: str, event: str) 
         taken = set(schemas[call.tool]["properties"])
         assert taken == {*call.match, *call.free, *call.absent}, call.tool
         assert not set(schemas[call.tool].get("required", [])) & set(call.absent), call.tool
-        takes_list = {n for n in call.match if "array" in _types(schemas[call.tool], n)}
+        given = [*call.match, *call.free]
+        takes_list = {n for n in given if "array" in _types(schemas[call.tool], n)}
         assert takes_list == set(call.lists), call.tool
 
 
@@ -93,16 +94,22 @@ DECLARED = {
     },
     "teams": {"reply": {"teams_reply"}, "read": {"teams_get_message", "teams_get_attachment"}},
     "email": {
-        "reply": {"mail_reply", "mail_mark_read"},
+        "reply": {"mail_reply", "mail_mark_read", "mail_draft", "mail_move"},
         "read": {"mail_get", "mail_get_attachment"},
     },
     "microsoft365": {
-        "reply": {"mail_reply"},
-        "read": {"mail_get", "mail_list_attachments", "mail_get_attachment", "mail_mark_read"},
+        "reply": {"mail_reply", "mail_create_reply_draft"},
+        "read": {
+            "mail_get",
+            "mail_list_attachments",
+            "mail_get_attachment",
+            "mail_mark_read",
+            "mail_move",
+        },
     },
     "google_workspace": {
-        "reply": {"gmail_reply"},
-        "read": {"gmail_get", "gmail_get_attachment"},
+        "reply": {"gmail_reply", "gmail_create_draft"},
+        "read": {"gmail_get", "gmail_get_attachment", "gmail_modify_labels"},
     },
     "whatsapp": {
         "reply": {"whatsapp_send_message", "whatsapp_react", "whatsapp_mark_read"},
@@ -142,7 +149,8 @@ BROKEN: dict[str, Callable[[dict[str, Any]], None]] = {
     "an unknown key": lambda t: t["conversation"].update(anyone=True),
     "an unknown key of a call": lambda t: _first(t).update(optional=["x"]),
     "nothing to match": lambda t: _first(t).update(match={}),
-    "a list that is not matched": lambda t: _first(t).update(lists=["text"]),
+    "a list it does not take": lambda t: _first(t).update(lists=["also_channel_id"]),
+    "a list that is absent": lambda t: _first(t).update(absent=["files"], lists=["files"]),
     "an argument in two lists": lambda t: _first(t).update(absent=["text"]),
     "neither reply nor read": lambda t: _first(t).update(does="send"),
     "no calls": lambda t: t["conversation"].update(calls=[]),

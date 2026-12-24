@@ -26,7 +26,7 @@ A missed deadline costs more than a reminder too many. Write every deadline down
 
 ## 3. Write it down
 
-Your mailbox skill may keep deadlines in the mail itself (a flag, a category): then follow it. Otherwise memory holds them, as ONE list: search your memory for "Frist offen / deadline open", take the newest list, change it and write it back whole as a new note. One line per deadline:
+Your mailbox skill may keep deadlines in the mail itself (a flag, a category): then follow it. Otherwise memory holds them, as ONE list: search your memory for "Frist offen / deadline open", take the newest list, change it and write it back whole as a new note. Started by one new mail you may not see that list: then write a note with this mail's line alone. Whenever you do see it, add the single lines written since. One line per deadline:
 
 `Frist offen / deadline open (2026-12-08) | due 2026-12-12 17:00 Europe/Berlin | from anna@weber-bau.de | subject "Liefertermin", received 2026-12-05 | ask: confirm the delivery date | high | reminded: -`
 
@@ -39,6 +39,8 @@ For each line of the newest list:
 - **Closed** when the owner answered after the mail: a mail in the sent folder to that sender, in that conversation, sent later. A draft is no answer. Also closed when the mailbox marks it done or the owner says so. Drop the line.
 - Otherwise remind once per stage: **2 workdays before**, **on the day**, **once when overdue**; add the stage to `reminded:`.
 - Write the list back once at the end, as one note.
+
+No list in a scheduled run? Notes from the mailbox may show only in the owner's chat. Read the deadlines from the mails of the last 30 days instead, and as you cannot see what was reminded, remind only in the day's first check, and of an overdue one only on the first workday after.
 
 ## 5. Remind
 

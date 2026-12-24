@@ -131,6 +131,23 @@ match = { id = "reply_id" }
 free = ["body"]
 absent = ["reply_all", "attachments"]
 
+# The same answer kept in Drafts: with `reply_to` the bridge takes recipients
+# and subject from that mail.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_draft"
+does = "reply"
+match = { reply_to = "reply_id" }
+free = ["body"]
+absent = ["reply_all", "to", "cc", "bcc", "subject", "attachments"]
+
+# Answers with the folder as it was named and the mail's new id; an error
+# names no other folder.
+[[plugin.triggers.conversation.calls]]
+tool = "mail_move"
+does = "reply"
+match = { id = "id" }
+free = ["folder"]
+
 [[plugin.triggers.conversation.calls]]
 tool = "mail_mark_read"
 does = "reply"

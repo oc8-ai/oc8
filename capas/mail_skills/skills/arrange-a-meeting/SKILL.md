@@ -15,15 +15,15 @@ Agreeing a time commits the owner, so they choose; you do the legwork of finding
 ## Steps
 
 1. **Read what is asked:** who, about what, how long, in person or online, and any dates the sender named.
-2. **Find free slots.** Use `calendar_check_free_busy` (or `calendar_list_events`) for the next two weeks. Read each tool's own argument list: the names of the time range differ between mailboxes. Pick two or three slots inside working hours (Mon–Fri, 9–17 unless your memory says otherwise), with at least 15 minutes buffer around other appointments. Without a calendar tool, ask the owner for times with ask_user.
+2. **Find free slots.** Use `calendar_check_free_busy` (or `calendar_list_events`) for the next two weeks. Read each tool's own argument list: the names of the time range differ between mailboxes. Pick two or three slots inside working hours (Mon–Fri, 9–17 unless your memory says otherwise), with at least 15 minutes buffer around other appointments. Without a calendar tool, or when it says you don't have access, ask the owner for times with ask_user.
 3. **Check the sender's dates first** when they named some, and say which of them fit.
 4. **Let the owner choose** with ask_user: each slot an option, their own answer allowed.
 5. **Answer the sender** with the chosen time, or the chosen two or three to pick from, through the reply tool (the owner approves it) or as a draft.
-6. **Enter the appointment** with `calendar_create_event` only after the sender confirmed. Name the attendees exactly.
+6. **Enter the appointment** with `calendar_create_event` only after the sender confirmed. Name the attendees exactly. If that is refused, tell the owner that it still has to be entered; they can ask you to do it in the chat.
 
 ## A calendar invitation
 
-Show the owner the time and the conflicts, then answer with `calendar_respond_to_invite` once they decided. Some tools ask you to repeat the event's title, start and organizer: copy them from `calendar_get_event`. To move or cancel an event, some tools ask you to repeat its present title, start, attendees and rooms (`resources`): copy them from `calendar_get_event`.
+Show the owner the time and the conflicts, or that you could not look for any, then answer with `calendar_respond_to_invite` once they decided. Some tools ask you to repeat the event's title, start and organizer: copy them from `calendar_get_event`. To move or cancel an event, some tools ask you to repeat its present title, start, attendees and rooms (`resources`): copy them from `calendar_get_event`.
 
 When a calendar tool refuses a change (a recurring series, attendees it cannot see, an event that changed meanwhile), tell the owner what was refused; do not work around it.
 

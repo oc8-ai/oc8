@@ -11,6 +11,7 @@ import pytest
 from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.conversations.log import ConversationRef
+from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.conversation import ORIGIN_KEY
 from oc8.data_rights.touched import OUTSIDE_WORDS, system_key
 from oc8.modelrouter import ToolCall
@@ -106,7 +107,12 @@ async def test_a_mail_whose_answer_would_reach_others_is_only_read(gate: Gate) -
     mail = BY_CAPA["email"]
     login = await open_office(gate, mail)
     gate.run_id = await arrives(gate, mail, login, {**mail.payload, "reply_id": ""})
-    for to_answer in (mail.replies[0], ("mail_reply", {"id": "", "body": "Hi"})):
+    for to_answer in (
+        mail.replies[0],
+        ("mail_reply", {"id": "", "body": "Hi"}),
+        ("mail_draft", {"reply_to": mail.payload["id"], "body": "Hi"}),
+        ("mail_draft", {"reply_to": "", "body": "Hi"}),
+    ):
         assert REFUSAL in (await gate.call(*to_answer)).text
         await gate.goes_on()
     await gate.call(*mail.reads[0])
@@ -152,6 +158,17 @@ async def test_a_held_answer_goes_out_once_approved(gate: Gate) -> None:
     held = await gate.call(*REPLY)
     assert (held.approvals, gate.bridge.calls) == (1, []), held.text
     await gate.decided_by("boss@acme.test", "approve")
+    result = await gate.call(*REPLY)
+    assert gate.bridge.calls == [REPLY], result.text
+
+
+async def test_a_mail_is_answered_once_its_owner_was_asked(gate: Gate) -> None:
+    """A question to the owner (`ask_user`), answered in their own words."""
+    login = await open_office(gate, DISCORD)
+    gate.run_id = await arrives(gate, DISCORD, login)
+    async with gate.world.app_session(gate.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, gate.run_id)
+        await record_text_author(db, run, uuid.uuid4())
     result = await gate.call(*REPLY)
     assert gate.bridge.calls == [REPLY], result.text
 

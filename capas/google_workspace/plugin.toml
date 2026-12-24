@@ -73,6 +73,25 @@ lists = ["to"]
 free = ["subject", "body"]
 absent = ["cc", "threadId", "attachments"]
 
+# To the sender alone. The tool takes no mail it answers, so the draft starts
+# a thread of its own; it returns the ids of the draft only.
+[[plugin.triggers.conversation.calls]]
+tool = "gmail_create_draft"
+does = "reply"
+match = { mailbox = "mailbox", to = "from_address" }
+lists = ["to"]
+free = ["subject", "body"]
+absent = ["cc", "attachments"]
+
+# How Gmail moves a mail. It answers with the labels the mail has, so it
+# counts as reading it.
+[[plugin.triggers.conversation.calls]]
+tool = "gmail_modify_labels"
+does = "read"
+match = { messageId = "id", mailbox = "mailbox" }
+free = ["addLabelIds", "removeLabelIds"]
+lists = ["addLabelIds", "removeLabelIds"]
+
 [[plugin.triggers.conversation.calls]]
 tool = "gmail_get"
 does = "read"

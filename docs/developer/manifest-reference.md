@@ -266,7 +266,7 @@ absent = ["cc", "bcc", "attachments"]
 | `calls[].tool` | A tool a connection of this capa serves. List it twice for messages of different shapes; one fitting entry is enough. |
 | `calls[].does` | `reply`: answers or marks the message and returns nothing of it. `read`: returns the message or an attachment, and is noted on the run like any other read. |
 | `calls[].match` | Argument to field. Each must be there and equal the field letter for letter, all of the same message. |
-| `calls[].lists` | Those of `match` the tool takes as a list. A list that holds the field's value alone counts for them; for any other argument a list never does. |
+| `calls[].lists` | Those of `match` and `free` the tool takes as a list. In `match`, a list that holds the field's value alone counts; in `free`, one of texts, numbers and yes/no does. For any other argument a list never counts. |
 | `calls[].free` | Arguments that may hold any text, number or yes/no. |
 | `calls[].absent` | Arguments that must be missing, empty or false. |
 

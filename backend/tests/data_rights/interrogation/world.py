@@ -9,7 +9,7 @@ import io
 import json
 import uuid
 import zipfile
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
@@ -43,6 +43,7 @@ from tests.data_rights.interrogation.fakes import (
     ANNA,
     DORA,
     ORG,
+    Call,
     Model,
     Source,
     holds_marker,
@@ -713,24 +714,39 @@ class Org:
         (`bots.OWN`) and what she says to it do not. The bot's login."""
         from tests.data_rights.interrogation.bots import TOOLS, answered
 
-        await self.capa("discord")
+        return await self.outside_line("discord", "discord_bot", {}, "token", TOOLS, answered)
+
+    async def outside_line(
+        self,
+        capa: str,
+        credential_type: str,
+        fields: dict[str, str],
+        secret: str,
+        served: tuple[str, ...],
+        answered: Callable[[Call], Awaitable[str | None]],
+    ) -> uuid.UUID:
+        """Nora answers people from outside on this capa, whose own words
+        `answered` gives back. Its login."""
+        await self.capa(capa)
         async with self.db() as db:
             team = await db.get_one(m.Department, self.sales)
             tools = team.frame["tools"]
-            team.frame = {**team.frame, "tools": {**tools, "discord": tools["odoo"]}}
-        conn = odoo(self.tenant, "discord")
-        conn.connected, conn.name = True, "discord"
-        conn.config = {**(conn.config or {}), "env": {"TEST_SYSTEM": "discord"}}
-        self.source.tools["discord"] = TOOLS
+            team.frame = {**team.frame, "tools": {**tools, capa: tools["odoo"]}}
+        conn = odoo(self.tenant, capa)
+        conn.connected, conn.name = True, capa
+        conn.config = {**(conn.config or {}), "env": {"TEST_SYSTEM": capa}}
+        # What holds an attempt is to be data rights, not a mail not read yet.
+        conn.config["read_before_write"] = False
+        self.source.tools[capa] = served
         self.source.before = answered
         await self.w.system(conn)
         async with self.db() as db:
             row = m.Credential(
                 tenant_id=self.tenant,
                 name="the bot",
-                credential_type="discord_bot",
-                field_values={},
-                secret_refs={"token": "credential/bot/token"},
+                credential_type=credential_type,
+                field_values=fields,
+                secret_refs={secret: f"credential/bot/{secret}"},
             )
             db.add(row)
             await db.flush()
