@@ -215,7 +215,7 @@ from oc8.connections.runtime_env import (
     require_enabled,
     run_mcp_env,
 )
-from oc8.connections.tool_connection import replacement_of
+from oc8.connections.tool_connection import disconnected_since, note_connected, replacement_of
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import direct_connection
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
@@ -988,9 +988,10 @@ async def run_agent(
         conns_by_key: dict[str, m.McpConnection] = {}
         for each in extra_conns:
             conns_by_key.setdefault(each.name, each)
-        #: Those connected when the leg began. A shipped tool's row may not
-        #: be, and is used all the same.
-        began_connected = {each.id for each in extra_conns if each.connected}
+        if run_row is not None:
+            # A shipped tool's row may not be connected, and is used all the
+            # same: only one the run had connected is not, once it is no more.
+            await note_connected(db, run_row, extra_conns)
 
         def _conn_named(key: str | None) -> m.McpConnection | None:
             """The run's connection under that key."""
@@ -1887,8 +1888,8 @@ async def run_agent(
                 # As stored now. A row retired into another still has the
                 # rights of its name, and is checked for them.
                 stored = await replacement_of(db, conn.id)
-                if stored is None or (not stored.connected and conn.id in began_connected):
-                    # Deleted or disconnected since the leg began.
+                if stored is None or disconnected_since(run_row.context, stored):
+                    # Deleted, or disconnected since the run had it.
                     return no_connection()
                 session = session_logins.get(conn.id)
                 if ready_as_asked and not asked and session is not None:

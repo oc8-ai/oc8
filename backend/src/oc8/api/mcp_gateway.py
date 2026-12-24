@@ -130,6 +130,7 @@ from oc8.connections.tool_connection import (
     CONNECTED_KEY,
     connections_of_context,
     disconnected_since,
+    lost_a_connection,
     with_listed,
 )
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
@@ -303,15 +304,6 @@ async def _reachable(
             continue
         seen[conn.name] = conn
     return await _with_integrations(db, run, dept, list(seen.values()))
-
-
-async def _lost_its_own(db: DbSession, run: m.AgentRun, conns: Sequence[m.McpConnection]) -> bool:
-    """Whether the run has no system left because the one it is bound to was
-    disconnected: a tool no route names would have gone to that one."""
-    if conns:
-        return False
-    bound = await connections_of_context(db, run.context)
-    return any(disconnected_since(run.context, conn) for conn in bound)
 
 
 async def _guardrails(
@@ -1174,6 +1166,9 @@ async def _call_tool(
             needs_approval=needs_approval,
         )
 
+    #: No route names the tool, and a system it may have been meant for is gone:
+    #: it does not go to the one that is left.
+    lost = False
     if conns or run.context.get("tool_routes"):
         routes = await _routes(db, run, agent, dept, conns)
         route = resolve(name, routes)
@@ -1183,6 +1178,12 @@ async def _call_tool(
             name = route.tool
         else:
             conn = conns[0] if len(conns) == 1 else None
+    if (
+        route is None
+        and name not in CONTROL_TOOL_NAMES
+        and await lost_a_connection(db, run.context)
+    ):
+        conn, lost = None, True
     cfg = _cfg(conn)
     value_spec = cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
@@ -1580,8 +1581,7 @@ async def _call_tool(
             if conn is not None and not is_core_call(tc.name, routed=routed)
             # Offered by a system the run can no longer find.
             else no_connection()
-            if not is_core_call(tc.name, routed=routed)
-            and (route is not None or await _lost_its_own(db, run, conns))
+            if not is_core_call(tc.name, routed=routed) and (route is not None or lost)
             else DataCheck()
         )
     # The record the rules compare is read first, on the arguments decided

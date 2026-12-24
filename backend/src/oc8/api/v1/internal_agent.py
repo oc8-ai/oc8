@@ -197,7 +197,7 @@ from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
-from oc8.connections.tool_connection import CONNECTED_KEY, disconnected_since, with_listed
+from oc8.connections.tool_connection import CONNECTED_KEY, lost_a_connection, with_listed
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
@@ -3846,7 +3846,7 @@ async def _precompute_leading_reads(
             return {}
         conn = routed[0]
         via_routes = True
-    if conn is None or len(calls) < 2 or disconnected_since(ctx, conn):
+    if conn is None or len(calls) < 2 or await lost_a_connection(db, ctx):
         return {}
     if is_rehearsal(run):
         # A rehearsal runs a call only once the rehearsal module allowed it,
@@ -4596,11 +4596,12 @@ async def _dispatch_one_tool(
     # every one of them unusable on a run without a connection.
     if (
         routed is None
+        and unreachable is None
         and not is_control_call
-        and conn is not None
-        and disconnected_since(run.context, conn)
+        and await lost_a_connection(db, run.context)
     ):
-        # No route names it: the run's own connection, which its id still finds.
+        # No route names it, and a system it may have been meant for is gone:
+        # it does not go to the run's own connection.
         conn, unreachable = None, no_access_text()
     if conn is None and not is_control_call and unreachable is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no tool connection bound to this run")

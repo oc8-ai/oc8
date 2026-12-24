@@ -362,6 +362,12 @@ class Gate:
             run.context = {k: v for k, v in run.context.items() if k != "isolated_result"}
             run.state = "running"
 
+    async def next_leg(self) -> None:
+        """The executor takes the run up again."""
+        await self.goes_on()
+        async with self.world.app_session(self.world.tenant) as db:
+            await note_connected(db, await db.get_one(m.AgentRun, self.run_id))
+
     async def decided_before_the_upgrade(self) -> None:
         """The run's decisions as they were stored without their connection."""
         async with self.world.app_session(self.world.tenant) as db:

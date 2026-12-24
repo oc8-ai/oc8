@@ -961,19 +961,20 @@ async def test_two_resolved_pins_are_both_stamped_onto_the_run_context(
 async def test_a_leg_notes_which_of_its_connections_are_connected(
     app_session: AppSessionFactory,
 ) -> None:
-    """What the gateways tell a system disconnected since from one the leg
-    began with unconnected by; noted again with every leg."""
+    """What tells a system disconnected since from one the run never had
+    connected. What an earlier leg noted stays."""
     tenant = uuid.UUID(str(ACME_TENANT_ID))
     async with app_session(tenant) as db:
         on, off = await _pin(db, tenant, "Aardvark"), await _pin(db, tenant, "Zulip")
         on.connected, off.connected = True, False
+        earlier = str(uuid.uuid4())
         tools = {c.name: {"enabled": True, "connection_id": str(c.id)} for c in (on, off)}
         agent = await _agent(db, tenant, dept_id=uuid.uuid4(), narrowing={"tools": tools})
         run_id = (
             await RunRepository(db).create(
                 tenant_id=tenant,
                 agent_id=agent.id,
-                context={"task": "do it", "connected_systems": [str(off.id)]},
+                context={"task": "do it", "connected_systems": [earlier]},
             )
         ).id
         connected = str(on.id)
@@ -987,7 +988,7 @@ async def test_a_leg_notes_which_of_its_connections_are_connected(
     )
     async with app_session(tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
-        assert run.context["connected_systems"] == [connected]
+        assert set(run.context["connected_systems"]) == {connected, earlier}
 
 
 async def test_the_department_fallback_is_not_stamped(app_session: AppSessionFactory) -> None:

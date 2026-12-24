@@ -36,8 +36,8 @@ from oc8.runtime.run_context import merge_context
 RETIRED_KEY = "_retired_into"
 #: Config key on a tool row: the ids of the rows folded into it.
 FOLDED_KEY = "_consolidated_from"
-#: Run-context key: the ids of the run's connections that were connected when
-#: its leg began, or were listed connected since (`note_connected`).
+#: Run-context key: the ids of the connections the run had connected, in any of
+#: its legs (`note_connected`).
 CONNECTED_KEY = "connected_systems"
 
 
@@ -305,37 +305,61 @@ async def connections_of_context(
     return list(found.values())
 
 
-def _noted(context: Mapping[str, Any]) -> list[str]:
-    noted = context.get(CONNECTED_KEY)
-    return [str(each) for each in noted] if isinstance(noted, list) else []
-
-
-async def note_connected(db: AsyncSession, run: m.AgentRun) -> None:
-    """At the start of a leg: which of the run's connections are connected.
-
-    The tool gateway and the isolated runtime have no leg of their own, each
-    request loads the run's connections again, and an id finds a disconnected
-    row too. Not connected now, a row is one the leg begins with unconnected,
-    also when an earlier leg had it connected: the engine's rule."""
-    bound = {row.id for row in await connections_of_context(db, run.context)}
-    asked = bound | {each for raw in _noted(run.context) if (each := uuid_or_none(raw))}
-    row = m.McpConnection
-    connected = (
-        await db.scalars(select(row.id).where(row.id.in_(asked), row.connected.is_(True)))
-        if asked
-        else ()
-    )
-    now = sorted(str(each) for each in connected)
-    if now != _noted(run.context):
+async def note_connected(
+    db: AsyncSession, run: m.AgentRun, conns: Iterable[m.McpConnection] | None = None
+) -> None:
+    """At the start of a leg: note which of `conns`, or of the connections the
+    run is bound to, are connected. What an earlier leg noted stays: disconnected
+    while the run waited is disconnected too. A gateway request loads the run's
+    connections again, and an id finds a disconnected one as well, so nothing
+    but this note tells it from one the run never had connected."""
+    if conns is None:
+        conns = await connections_of_context(db, run.context)
+    now = with_listed(run.context, conns)
+    if set(now) != _noted(run.context):
         await merge_context(db, run, {CONNECTED_KEY: now})
 
 
+def _noted(context: Mapping[str, Any]) -> set[str]:
+    noted = context.get(CONNECTED_KEY)
+    return {str(each) for each in noted} if isinstance(noted, list) else set()
+
+
 def with_listed(context: Mapping[str, Any], listed: Iterable[m.McpConnection]) -> list[str]:
-    """What `CONNECTED_KEY` holds once `listed` were offered to the run."""
+    """What `CONNECTED_KEY` holds once the run has `listed`."""
     return sorted({*_noted(context), *(str(c.id) for c in listed if c.connected)})
 
 
 def disconnected_since(context: Mapping[str, Any], conn: m.McpConnection) -> bool:
-    """Whether the run had `conn` connected, and it is so no more: then it is
-    not called. A row the run began with unconnected (a shipped tool's) is."""
-    return not conn.connected and str(conn.id) in _noted(context)
+    """Whether the run had `conn` connected, itself or as a row folded into it
+    since, and it is so no more: then it is not called. One the run never had
+    connected (a shipped tool's may not be) is called all the same."""
+    if conn.connected:
+        return False
+    folded = conn.config.get(FOLDED_KEY) if isinstance(conn.config, dict) else None
+    ids = {str(conn.id), *map(str, folded if isinstance(folded, list) else [])}
+    return not ids.isdisjoint(_noted(context))
+
+
+async def lost_a_connection(db: AsyncSession, context: Mapping[str, Any]) -> bool:
+    """Whether a connection the run had connected was disconnected or deleted
+    since. Then nobody can say which system a tool that no route names was
+    meant for. Reads the rows as stored, into no session (`replacement_of`)."""
+    for raw in sorted(_noted(context)):
+        conn_id = uuid_or_none(raw)
+        row = await replacement_of(db, conn_id) if conn_id is not None else None
+        connected = row is not None and row.connected
+        if row is None:
+            connected = bool(
+                await db.scalar(
+                    select(m.McpConnection.id)
+                    .where(
+                        m.McpConnection.config.contains({FOLDED_KEY: [raw]}),
+                        m.McpConnection.connected.is_(True),
+                    )
+                    .limit(1)
+                )
+            )
+        if not connected:
+            return True
+    return False
