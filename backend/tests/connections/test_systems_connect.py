@@ -528,7 +528,7 @@ async def test_a_concurrent_first_install_answers_409(
     tenant = uuid.uuid4()
     admin = headers(tenant, "admin@acme.test", "org_admin")
 
-    async def installed_meanwhile(db: Any, *, tenant_id: Any, found: Any, origin: str) -> Any:
+    async def installed_meanwhile(db: Any, *, tenant_id: Any, **_kwargs: Any) -> Any:
         async with app_session(tenant) as other:
             other.add(m.Capa(tenant_id=tenant, name="odoo_mcp", type="tool_pack"))
         db.add(m.Capa(tenant_id=tenant_id, name="odoo_mcp", type="tool_pack"))
