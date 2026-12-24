@@ -253,7 +253,8 @@ def _resolve(folders: Sequence[Mapping[str, Any]], folder: str) -> str:
 
 def _in_trash(folders: Sequence[Mapping[str, Any]], mailbox_id: str) -> bool:
     """Whether the mailbox is the trash or lies in it: the one with the trash
-    role, else any called like one."""
+    role, else any called like one. By id, the very one the move then names, so
+    no spelling of a folder gets round it."""
     path = next(found["path"] for found in folders if found["id"] == mailbox_id)
     marked = {found["id"] for found in folders if found["role"] == "trash"}
     if marked:

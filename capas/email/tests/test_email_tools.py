@@ -274,6 +274,9 @@ async def test_moving_to_the_marked_trash_is_refused(
     assert moved["status"] == "moved"
 
 
+INBOX = ("INBOX", [], "/")
+
+
 @pytest.mark.parametrize(
     ("folder", "delimiter"),
     [
@@ -291,18 +294,102 @@ async def test_moving_to_the_marked_trash_is_refused(
 def test_the_usual_names_of_a_trash(
     mailbox: ModuleType, folder: str, delimiter: str | None
 ) -> None:
-    assert mailbox.in_trash([("INBOX", [], delimiter), (folder, [], delimiter)], folder)
+    entry = (folder, [], delimiter)
+    assert mailbox.in_trash([INBOX, entry], entry)
 
 
 @pytest.mark.parametrize("folder", ["Trashcan offers", "Papierkorb.Angebote", "Archive", "Spam"])
 def test_what_only_begins_like_a_trash_is_none(mailbox: ModuleType, folder: str) -> None:
-    assert not mailbox.in_trash([(folder, [], "/")], folder)
+    entry = (folder, [], "/")
+    assert not mailbox.in_trash([INBOX, entry], entry)
 
 
-def test_a_marked_trash_is_known_in_any_spelling(mailbox: ModuleType) -> None:
-    listed = [("Old", ["\\TRASH"], "/"), ("Older", [], "/"), ("Trash", [], "/")]
-    assert mailbox.in_trash(listed, "OLD") and mailbox.in_trash(listed, "old/x")
-    assert not mailbox.in_trash(listed, "Older") and not mailbox.in_trash(listed, "Trash")
+def test_a_marked_trash_leaves_the_other_folders_alone(mailbox: ModuleType) -> None:
+    trash, inside = ("Old", ["\\TRASH"], "/"), ("Old/x", [], "/")
+    older, named = ("Older", [], "/"), ("Projects/Bin", [], "/")
+    listed = [INBOX, trash, inside, older, named]
+    assert mailbox.in_trash(listed, trash) and mailbox.in_trash(listed, inside)
+    assert not mailbox.in_trash(listed, older) and not mailbox.in_trash(listed, named)
+
+
+def test_each_folder_is_split_by_its_own_delimiter(mailbox: ModuleType) -> None:
+    trash, inside = ("#shared.Trash", [], "."), ("#shared.Trash.x", [], ".")
+    listed = [INBOX, trash, inside]
+    assert mailbox.in_trash(listed, trash) and mailbox.in_trash(listed, inside)
+    marked = [INBOX, ("#shared.Old", ["\\Trash"], "."), ("#shared.Old.x", [], ".")]
+    assert mailbox.in_trash(marked, marked[2])
+
+
+@pytest.mark.parametrize(
+    ("asked", "found"),
+    [
+        ("inbox", "INBOX"),
+        ("Done", "Done"),
+        ("done", "Done"),
+        ("offers", None),  # "Offers" and "OFFERS"
+        ("OFFERS", "OFFERS"),
+        ("Trash", None),  # without its prefix
+        ("[Google Mail]/Trash", None),  # listed as [Gmail]/Trash
+        ("&AFQ-rash", None),  # "Trash", encoded
+        ("", None),
+    ],
+)
+def test_a_folder_is_one_the_server_lists(
+    mailbox: ModuleType, asked: str, found: str | None
+) -> None:
+    names = ["INBOX", "Done", "Offers", "OFFERS", "INBOX.Trash", "[Gmail]/Trash"]
+    entry = mailbox.listed_folder([(name, [], "/") for name in names], asked)
+    assert (entry[0] if entry else None) == found
+
+
+@pytest.mark.parametrize(
+    ("listed", "folder", "error"),
+    [
+        # The server opens both, whatever it lists.
+        ([rb'(\Trash) "/" "[Gmail]/Trash"'], "Wastepaper", r"^The folder 'Wastepaper' does not"),
+        ([rb'(\Trash) "." INBOX.Wastepaper'], "Wastepaper", r"^The folder 'Wastepaper' does not"),
+        ([], "Wastepaper", r"^The folder 'Wastepaper' does not exist\.$"),
+        ([None], "Wastepaper", r"^The folder 'Wastepaper' does not exist\.$"),
+        (None, "Wastepaper", "refused to list folders"),
+    ],
+)
+async def test_a_folder_the_server_opens_but_does_not_list_is_no_target(
+    tools: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    make_mail: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    listed: list[bytes | None] | None,
+    folder: str,
+    error: str,
+) -> None:
+    import imaplib
+
+    conn = greenmail.imap()
+    conn.create("Wastepaper")
+    conn.logout()
+    greenmail.append(make_mail(subject="keep"))
+    [hit] = await call(tools, "mail_search")
+    answer = ("NO", [b"no"]) if listed is None else ("OK", listed)
+    monkeypatch.setattr(imaplib.IMAP4, "list", lambda *_a, **_k: answer)
+    with pytest.raises(Exception, match=error):
+        await call(tools, "mail_move", id=hit["id"], folder=folder)
+    assert len(await call(tools, "mail_search")) == 1
+
+
+async def test_a_mail_goes_to_the_folder_as_the_server_spells_it(
+    tools: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    make_mail: Any,
+) -> None:
+    conn = greenmail.imap()
+    conn.create("Done")
+    conn.logout()
+    greenmail.append(make_mail(subject="keep"))
+    [hit] = await call(tools, "mail_search")
+    moved = await call(tools, "mail_move", id=hit["id"], folder="done")
+    assert moved["status"] == "moved" and moved["folder"] == "Done"
 
 
 # --- sending ----------------------------------------------------------------

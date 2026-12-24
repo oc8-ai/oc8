@@ -1553,18 +1553,30 @@ def is_trash_name(name: str) -> bool:
     return _same_spelling(name) in _TRASH_NAMES
 
 
-def in_trash(folders: Sequence[Listed], folder: str) -> bool:
-    """Whether `folder` is the mailbox's trash or lies in it: the one marked
-    \\Trash, else any called like one. In any case, as some servers take a
-    name in any."""
-    delimiter = next((d for _, _, d in folders if d), None)
+def listed_folder(folders: Sequence[Listed], folder: str) -> Listed | None:
+    """The one folder of the server's list that `folder` names: INBOX in any
+    case, others exactly, else a single one that differs only in spelling. A
+    server also opens names it does not list (another prefix, an alias), and
+    nothing says what those are."""
+    name = "INBOX" if folder.upper() == "INBOX" else folder
+    for entry in folders:
+        if entry[0] == name:
+            return entry
+    alike = [entry for entry in folders if _same_spelling(entry[0]) == _same_spelling(name)]
+    return alike[0] if len(alike) == 1 else None
 
-    def path(name: str) -> list[str]:
-        levels = name.split(delimiter) if delimiter else [name]
+
+def in_trash(folders: Sequence[Listed], entry: Listed) -> bool:
+    """Whether `entry`, one of the listed `folders`, is the mailbox's trash or
+    lies in it: the one marked \\Trash, else any called like one."""
+    name, _, delimiter = entry
+
+    def path(of: str) -> list[str]:
+        levels = of.split(delimiter) if delimiter else [of]
         return [level for level in map(_same_spelling, levels) if level]
 
-    target = path(folder)
-    marked = [path(name) for name, flags, _ in folders if "\\trash" in map(str.lower, flags)]
+    target = path(name)
+    marked = [path(of) for of, flags, _ in folders if "\\trash" in map(str.lower, flags)]
     if marked:
         return any(target[: len(trash)] == trash for trash in marked)
     return any(level in _TRASH_NAMES for level in target)
@@ -1905,11 +1917,16 @@ def move(
     _need_imap(account, "folders to move mail between")
     parsed_id = ImapId.parse(mail_id)
     with imap_session(account, guard) as conn:
+        folders = _listed(conn)
+        entry = listed_folder(folders, folder)
+        if entry is None:
+            raise MailError(f"The folder {folder!r} does not exist.")
+        if in_trash(folders, entry):
+            raise MailError(TRASH_REFUSED)
+        asked, folder = folder, entry[0]
         typ, _ = conn.select(_folder_arg(folder), readonly=True)
         if typ != "OK":
-            raise MailError(f"The folder {folder!r} does not exist.")
-        if in_trash(_listed(conn), folder):
-            raise MailError(TRASH_REFUSED)
+            raise MailError(f"The folder {asked!r} does not exist.")
         _select_id(conn, parsed_id, readonly=False)
         _imap_size(conn, parsed_id.uid)
         uid = str(parsed_id.uid)

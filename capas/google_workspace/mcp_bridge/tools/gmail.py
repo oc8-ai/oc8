@@ -327,8 +327,9 @@ async def gmail_list_labels(args: dict[str, Any]) -> Any:
     )
 
 
-#: Gmail's own label id, and what the trash is called in Gmail and other mail
-#: programs: a label's name is no id, but nothing rests on Google refusing it.
+#: The API takes label ids only. The trash has one, TRASH, and no other label
+#: stands for it. What the trash is called is refused as well, so that nothing
+#: rests on Google refusing a name.
 _TRASH_LABELS = frozenset(
     {
         *("trash", "bin", "deleted items", "papierkorb", "gelöschte elemente", "corbeille"),
