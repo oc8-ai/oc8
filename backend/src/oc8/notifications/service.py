@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
 from oc8 import models as m
+from oc8.db.savepoints import rolled_back_by, staged_inside
 from oc8.notifications import delivery
 
 logger = logging.getLogger(__name__)
@@ -204,23 +205,8 @@ def _drop_rolled_back(session: Session, previous_transaction: SessionTransaction
     pending: list[_Staged] | None = session.info.get(_PENDING_KEY)
     if not pending:
         return
-    # A failed flush reports its own inner transaction, which is no savepoint
-    # itself: what was rolled back is the one around it.
-    rolled_back = previous_transaction
-    while not rolled_back.nested and rolled_back.parent is not None:
-        rolled_back = rolled_back.parent
-    if not rolled_back.nested:
-        pending.clear()
-        return
-
-    def _inside(scope: SessionTransaction | None) -> bool:
-        while scope is not None:
-            if scope is rolled_back:
-                return True
-            scope = scope.parent
-        return False
-
-    pending[:] = [p for p in pending if not _inside(p.scope)]
+    rolled_back = rolled_back_by(previous_transaction)
+    pending[:] = [p for p in pending if not staged_inside(p.scope, rolled_back)]
 
 
 @event.listens_for(Session, "after_transaction_end")

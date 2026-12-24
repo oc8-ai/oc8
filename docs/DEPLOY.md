@@ -1172,6 +1172,8 @@ connections themselves.
     stays "never".
   - Push and messenger notifications no longer get lost when a step inside the
     same transaction fails and is skipped.
+  - Nor do entries of the audit log. What was lost before cannot be told
+    afterwards: the chain stayed valid without it.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**

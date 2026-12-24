@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.audit.helpers import flush_audit
 from tests.conftest import AppSessionFactory
@@ -129,6 +130,80 @@ async def test_savepoint_rollback_discards_its_events(app_session: AppSessionFac
         "outer.after",
     ]
     assert await _verified(app_session, tenant) is True
+
+
+async def _flush_fails(s: AsyncSession) -> None:
+    """A write the database refuses, in the flush itself: SQLAlchemy ends the
+    flush's own transaction first, then the savepoint around it."""
+    s.add(m.Department(tenant_id=uuid.uuid4(), name="Of another organisation"))
+    await s.flush()
+
+
+async def _block_raises(_s: AsyncSession) -> None:
+    raise RuntimeError("savepoint fails")
+
+
+FAILS = pytest.mark.parametrize("fails", [_flush_fails, _block_raises])
+
+
+@FAILS
+async def test_a_failed_savepoint_drops_only_the_events_staged_in_it(
+    app_session: AppSessionFactory, fails: Any
+) -> None:
+    """The transaction commits, and with it the events of what was done before
+    and after. The refused work never happened: no event says it did."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as s:
+        await _append(s, tenant, "before.1")
+        await _append(s, tenant, "before.2")
+        with pytest.raises((DBAPIError, RuntimeError)):
+            async with s.begin_nested():
+                await _append(s, tenant, "rolled-back")
+                async with s.begin_nested():
+                    await _append(s, tenant, "released, then rolled-back")
+                await fails(s)
+        await _append(s, tenant, "after")
+    assert await _actions(app_session, tenant) == ["before.1", "before.2", "after"]
+    assert await _verified(app_session, tenant) is True
+
+
+@FAILS
+@pytest.mark.parametrize("outer_fails", [False, True])
+async def test_a_failed_nested_savepoint_leaves_the_outer_one_its_events(
+    app_session: AppSessionFactory, fails: Any, outer_fails: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as s:
+        await _append(s, tenant, "before")
+        try:
+            async with s.begin_nested():
+                async with s.begin_nested():
+                    await _append(s, tenant, "released")
+                await _append(s, tenant, "outer.1")
+                with pytest.raises((DBAPIError, RuntimeError)):
+                    async with s.begin_nested():
+                        await _append(s, tenant, "inner")
+                        await fails(s)
+                await _append(s, tenant, "outer.2")
+                if outer_fails:
+                    await fails(s)
+        except (DBAPIError, RuntimeError):
+            assert outer_fails
+        await _append(s, tenant, "after")
+    outer = [] if outer_fails else ["released", "outer.1", "outer.2"]
+    assert await _actions(app_session, tenant) == ["before", *outer, "after"]
+    assert await _verified(app_session, tenant) is True
+
+
+async def test_a_flush_failing_outside_any_savepoint_writes_nothing(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    with pytest.raises(DBAPIError):
+        async with app_session(tenant) as s:
+            await _append(s, tenant, "rolled-back")
+            await _flush_fails(s)
+    assert await _actions(app_session, tenant) == []
 
 
 async def test_releasing_a_savepoint_does_not_write_the_chain(
@@ -394,6 +469,31 @@ async def test_a_downgrade_at_commit_writes_neither_the_business_row_nor_the_eve
                 await _append(s, tenant, "downgraded")
         assert await _business_rows(app_session, tenant, "business") == 0
         assert await _actions(app_session, tenant) == ["keyed.head"]
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_a_failed_savepoint_does_not_lift_the_poison(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the root's rollback does: the business rows are still there."""
+    from oc8.audit.chain import MacDowngrade
+    from oc8.config import get_settings
+
+    try:
+        tenant = await _keyed_head(app_session, monkeypatch)
+        async with app_session(tenant) as s:
+            s.add(m.Department(tenant_id=tenant, name="poisoned", frame={}))
+            await _append(s, tenant, "lost?")
+            with pytest.raises(MacDowngrade):
+                await s.commit()
+            with pytest.raises(DBAPIError):
+                async with s.begin_nested():
+                    await _flush_fails(s)
+            with pytest.raises(AuditChainPoisoned):
+                await s.commit()
+            await s.rollback()
+        assert await _business_rows(app_session, tenant, "poisoned") == 0
     finally:
         get_settings.cache_clear()
 
