@@ -24,10 +24,12 @@ from oc8.capas.manifest import (
 from tests.capas.test_shipped_message_events import SHIPPED
 
 _CAPAS = Path(__file__).resolve().parents[3] / "capas"
+#: In a process of its own, so no other capa's `mcp_bridge` can answer it and
+#: none is left behind.
 _LIST_TOOLS = """
-import asyncio, json, sys
+import asyncio, importlib, json, sys
 sys.path.insert(0, sys.argv[1])
-import mcp_bridge.__main__ as bridge
+bridge = importlib.import_module("mcp_bridge.__main__")
 tools = asyncio.run(bridge._on_list_tools(None, None)).tools
 print(json.dumps({t.name: t.input_schema for t in tools}))
 """
