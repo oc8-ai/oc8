@@ -95,6 +95,13 @@ def asker_stamp(asker: Asker) -> dict[str, Any]:
     return {ASKER_KEY: {"kind": asker.kind, "member_id": member_id, "outside": asker.outside}}
 
 
+def from_nobody_known(context: Mapping[str, Any]) -> bool:
+    """Whether the run `context` is for was caused by somebody nobody can name,
+    a person outside among them. Two such stamps are equal and still two people."""
+    stamp = context.get(ASKER_KEY)
+    return isinstance(stamp, Mapping) and stamp.get("kind") == UNIDENTIFIED.kind
+
+
 async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
     """The person `run` answers to, `automatic`, or `unidentified`.
 

@@ -14,7 +14,12 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
-from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES, TEXT_AUTHORS_KEY
+from oc8.data_rights.asker import (
+    ASKER_KEY,
+    STAMPED_SOURCES,
+    TEXT_AUTHORS_KEY,
+    from_nobody_known,
+)
 from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
 from oc8.data_rights.touched import OUTSIDE_WORDS, Mark, take_over
 from oc8.models.run import AgentRun
@@ -85,6 +90,10 @@ async def enqueue_run(
     (``data_rights.touched``) the run then has; anywhere else, or past
     ``MAX_FOLDED_TASK``, the fire gets a run of its own.
 
+    A fire from somebody nobody can name never folds: the run that answers one
+    person would tell them what another wrote. Only a conversation says who it
+    is with, by its key (``conversations.log.ConversationRef``).
+
     Raises ``TenantInactive`` for an organisation that may not run
     (``oc8.tenants.activity``), before any query: nothing is created, reused
     or committed, and ``db`` keeps whatever its caller had pending.
@@ -137,8 +146,9 @@ async def enqueue_run(
     #    that would leave the key unpersisted and let a redelivery create a
     #    duplicate run. So skip coalescing entirely and let the savepoint +
     #    partial unique index be the sole dedup, guaranteeing the key is stored.
-    if coalesce_key is not None and idempotency_key is None:
-        conversation = is_conversation_key(coalesce_key)
+    conversation = is_conversation_key(coalesce_key)
+    alone = idempotency_key is not None or (from_nobody_known(context) and not conversation)
+    if coalesce_key is not None and not alone:
         brings_words = conversation or fold_text is not None
         fold = (
             select(AgentRun)

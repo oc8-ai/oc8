@@ -51,7 +51,9 @@ PRUNE_INTERVAL_S: Final = 24 * 3600
 @dataclass(frozen=True)
 class ConversationRef:
     """One message of a conversation: the conversation's key, the text, its
-    kind ("text", "image", ...) and the platform's message id, if any."""
+    kind ("text", "image", ...) and the platform's message id, if any. The key
+    names one person, as the platform proved them: messages of one key may be
+    answered by one run (`runtime.intake`)."""
 
     key: str
     text: str
