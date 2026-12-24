@@ -138,6 +138,14 @@ create events in it unless the agent names another zone. Empty means UTC.
 The **Personal mail assistant** template does both at hire, with the
 mailbox you pick.
 
+## Who gets which data
+
+Whoever writes to the agent counts as a person from outside, also a colleague.
+When a mail starts the agent, it can use Email **and** any other
+system only if it is released to **People from outside** for each of them.
+Without the release for Email itself it cannot reply. Agents from
+before 0.86.0 have 14 days. See [Data rights](../data-rights.md).
+
 ## Guardrails
 
 What the agent may do with the mailbox is its **Was darf er?** on its

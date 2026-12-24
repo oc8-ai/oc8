@@ -536,4 +536,5 @@ a client how to use it well.
 ## Related
 
 - [Key concepts — Oscar](../key-concepts.mdx#oscar-ai-workplace)
+- [Data rights](../data-rights.md)
 - [Governance](../governance-and-approvals.md)

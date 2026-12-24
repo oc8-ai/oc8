@@ -28,7 +28,7 @@ Department exists + model + capas → ★ Agent configured → Run / schedule / 
 |-----|---------|
 | **Overview** | Status, mission, current task |
 | **Instructions** | The agent's mission and instruction files |
-| **Tools & Access** ("Tools & Zugriff") | **Was darf er?** (its rules), its connections and the login each uses |
+| **Tools & Access** ("Tools & Zugriff") | **Was darf er?** (its rules), its connections and the login each uses, and **Releases of this agent** (see [Data rights](../data-rights.md#an-agent)) |
 | **Live** | The active run; its *Technical view* is the streaming log |
 | **Files** | Workspace files for this agent |
 | **Configuration** | Model, triggers, web search |
@@ -65,7 +65,7 @@ anyone asking it:
 | Trigger | Starts the agent |
 |---------|------------------|
 | **Schedule** | At the times you set (the organisation's time zone unless you pick another). |
-| **Webhook** | When anything sends a POST request to the agent's own URL. |
+| **Webhook** | When anything sends a POST request to the agent's own URL. If it carries messages from people, switch on **Messages from people arrive through this webhook** (see [Data rights](../data-rights.md#who-counts-as-asking)). |
 | **From your apps** | When something happens in a connected app: a new email, a new message for a Discord or Slack bot. |
 
 The group **From your apps** lists the triggers your organisation's enabled
@@ -362,6 +362,7 @@ When isolation is on, each run can execute in a **sandbox container**. Details:
 
 ## Related
 
+- [Data rights](../data-rights.md)
 - [Skills](skills.md)
 - [Departments](departments.md)
 - [How work moves](how-work-moves.md)

@@ -422,6 +422,35 @@ access = ["direct"]
 - Each field must be mapped in `credential_env_fields`, and the connection must
   be `stdio` with `command` and `args` in `config`.
 
+### Data areas: `data_areas`
+
+[Data rights](../user/data-rights.md) decide per area who may get a system's
+records through an agent. Without `data_areas` a system is one single area, all
+or nothing. A connection that names areas maps its entities to `contacts`,
+`sales`, `accounting`, `support` or `projects` and says which fields and
+arguments are safe to judge. **What is not listed cannot be placed**, and is
+refused for anyone without an own login or a release of the agent for the whole
+system. `capas/odoo_mcp/tool_pack.toml` is the full example.
+
+| Key | Meaning |
+|-----|---------|
+| `data_areas` | Entity to area, e.g. `"crm.lead" = "sales"`. The entity is what `focus_spec` finds in the call |
+| `data_fields` | Per entity, the fields the area covers. `id` always is |
+| `field_areas` | Per entity, listed fields that need another area as well |
+| `relation_fields` | Per entity, listed fields that point to another record. Filtered by id only, never sorted by |
+| `to_many_fields` | Of those, the ones to many records. Read, never written |
+| `path_arguments` | Arguments that name fields |
+| `filter_arguments`, `sort_arguments` | Which of the `path_arguments` are filters, and which set the order |
+| `value_arguments` | Arguments that hold written values |
+| `field_list_arguments` | Per read tool, the argument that must name the fields |
+| `plain_arguments` | Arguments that name no field and reach no other record |
+| `refused_arguments` | Per tool, arguments that must stay empty |
+| `metadata_tools` | Tools that return no records; always allowed |
+| `unplaceable_tools` | Tools that no area ever covers, such as files |
+
+The keys are read from the capa on disk, never from a manifest posted over the
+API.
+
 ## Next
 
 - [Guardrails & Permissions](guardrails-and-permissions.md) for `guardrails/*.toml`.

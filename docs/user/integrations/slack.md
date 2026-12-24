@@ -118,6 +118,14 @@ watched channels first, then direct-message conversations in turn — with more
 people writing to the bot than that, each conversation is looked at every few
 polls.
 
+## Who gets which data
+
+Whoever writes to the agent counts as a person from outside, also a colleague.
+When a message starts the agent, it can use Slack **and** any other
+system only if it is released to **People from outside** for each of them.
+Without the release for Slack itself it cannot reply. Agents from
+before 0.86.0 have 14 days. See [Data rights](../data-rights.md).
+
 ## Guardrails
 
 What the bot may do is the agent's **Was darf er?** on its **Tools &

@@ -500,6 +500,11 @@ no longer read the runs a finished-trigger listens to), the trigger is
 switches it on or makes a new webhook URL takes the trigger over: from then
 on it runs as them, and only if they may start the flow.
 
+If a webhook carries messages from people, such as a contact form, switch on
+**Messages from people arrive through this webhook**. Otherwise the call counts
+as automatic work, and the flow's agents can use everything they reach (see
+[Data rights](../data-rights.md#who-counts-as-asking)).
+
 The flow's agents act through their own logins. They act through the
 trigger creator's **personal account** (for example their own mailbox) only
 if the creator explicitly agreed to it for that trigger and the agent's
@@ -611,6 +616,7 @@ Agent stages never send the usual run-failed notification on top of it.
 ## Related
 
 - [How work moves](how-work-moves.md) — Flows vs Handoffs in plain language
+- [Data rights](../data-rights.md)
 - [Handoffs](handoffs.md)
 - [Departments](departments.md)
 - [Let Oscar build a solution](oscar.md#let-oscar-build-a-solution)

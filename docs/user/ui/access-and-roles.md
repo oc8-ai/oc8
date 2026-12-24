@@ -29,9 +29,11 @@ department seat and its **Manage flows** switch (see [Users](users.md) and
 
 ## What you do here
 
-1. Check **Your access** if something is blocked.
-2. Review tenant / built-in roles.
-3. Adjust carefully; then assign people under [Users](users.md).
+1. Decide on the agents under **Agents that need a decision**, if the list is
+   there (see [Data rights](../data-rights.md#the-14-days-after-the-upgrade)).
+2. Check **Your access** if something is blocked.
+3. Review tenant / built-in roles.
+4. Adjust carefully; then assign people under [Users](users.md).
 
 ## Where work goes next
 
@@ -43,5 +45,6 @@ department seat and its **Manage flows** switch (see [Users](users.md) and
 
 ## Related
 
+- [Data rights](../data-rights.md)
 - [Governance and approvals](../governance-and-approvals.md)
 - [Users](users.md)

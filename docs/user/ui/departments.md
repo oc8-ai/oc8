@@ -27,14 +27,14 @@ Departments sit between **platform setup** and **day-to-day agent work**.
 | Tab | Purpose |
 |-----|---------|
 | **Overview** | Task board, agents in this team, recent activity |
-| **Integrations & Permissions** | Which connections this department's agents may use, and their default login |
+| **Connections** | Which connections this department's agents may use, their default login, and what the department may see without its own login (see [Data rights](../data-rights.md#to-a-department)) |
 | **Collaboration** | How this team participates in handoffs: emitted events, intakes, and the contract bindings that turn an event into a handoff (remove one there to stop it) |
 | **Settings** | Department-level options (e.g. prompt caching) |
 
 ## What you do here
 
 1. Create or open a department.
-2. On **Integrations & Permissions**, switch on only the connections this
+2. On **Connections**, switch on only the connections this
    team needs. What each agent may do on them is set on the agent, in **Was
    darf er?** ([Governance and approvals](../governance-and-approvals.md#what-may-this-agent-do-was-darf-er)).
 3. Hire or assign [Agents](agents.md) into the department.
@@ -60,11 +60,12 @@ Departments sit between **platform setup** and **day-to-day agent work**.
 | Situation | Next screen |
 |-----------|-------------|
 | Need a worker | [Agents](agents.md) |
-| Need a tool | [Capas](capas.md) then back to Integrations & Permissions |
+| Need a tool | [Capas](capas.md) then back to Connections |
 | Pass work to another team | [Handoffs](handoffs.md) / [Flows](flows.md) |
 | Human gate | [My work](my-work.md) |
 
 ## Related
 
 - [Key concepts — Department](../key-concepts.mdx#department)
+- [Data rights](../data-rights.md)
 - [How work moves](how-work-moves.md)

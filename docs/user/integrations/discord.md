@@ -102,6 +102,14 @@ bot's answer about a minute after the message plus the time the agent needs,
 not instantly. A poll hands over at most 20 new messages; a busier moment is
 worked off over the next polls.
 
+## Who gets which data
+
+Whoever writes to the agent counts as a person from outside, also a colleague.
+When a message starts the agent, it can use Discord **and** any other
+system only if it is released to **People from outside** for each of them.
+Without the release for Discord itself it cannot reply. Agents from
+before 0.86.0 have 14 days. See [Data rights](../data-rights.md).
+
 ## Guardrails
 
 What the bot may do is the agent's **Was darf er?** on its **Tools &

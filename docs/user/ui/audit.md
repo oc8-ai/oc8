@@ -97,5 +97,6 @@ query is shown only to the person it belongs to.
 
 ## Related
 
+- [Data rights](../data-rights.md)
 - [Governance and approvals](../governance-and-approvals.md)
 - [Backup and restore](../../BACKUP_RESTORE)

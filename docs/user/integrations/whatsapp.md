@@ -86,6 +86,14 @@ Anyone who writes to the number is answered, and the agent may tell them
 what it knows: keep the agent's mission and knowledge to what you want
 customers to hear.
 
+## Who gets which data
+
+Whoever writes to the agent counts as a person from outside, also a colleague.
+When a message starts the agent, it can use WhatsApp **and** any other
+system only if it is released to **People from outside** for each of them.
+Without the release for WhatsApp itself it cannot reply. Agents from
+before 0.86.0 have 14 days. See [Data rights](../data-rights.md).
+
 ## Approvals hold the conversation
 
 While a reply waits for approval, **that customer's conversation is held**

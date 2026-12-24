@@ -1155,6 +1155,178 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
+  they may not see in the connected system. The guide for the people who run
+  the organisation is [Data rights](user/data-rights.md). **One migration**
+  (0186), no new environment variables, Helm chart 0.35.0.
+  - **Every agent that exists keeps working as before for 14 days.** Then it
+    gives people only what their own login or a release allows. Oscar and every
+    new agent follow that rule from the first day: **right after the upgrade,
+    people without a login of their own get nothing from connected systems
+    through Oscar** until somebody releases it.
+  - **Before you upgrade:** back up the database, and let running work finish
+    if you can (see *Work that is open during the upgrade*). The migration
+    adds two tables and some columns, and builds an index on `agent_run`
+    without `CONCURRENTLY`: with a very large run history, writes to it wait
+    meanwhile. It gives up after waiting five seconds for a lock and can be run
+    again. A development database that already ran an earlier state of 0186 has
+    to go down to 0185 and up again.
+  - **Update the app and the capas tree together.** The rules are read from the
+    capas on disk, so they hold at once: nobody has to click **Update** under
+    Capas. New versions: `odoo_mcp` 1.15.0, `email` 1.5.5, `google_workspace`
+    1.7.3, `microsoft365` 1.12.3, `discord` and `slack` 1.0.3, `teams` and
+    `whatsapp` 1.0.2.
+  - **Within the 14 days**, in every organisation, somebody who may configure
+    departments for the whole organisation should:
+    1. Open **Access & roles** and decide on each agent under **Agents that
+       need a decision**. The notice about it comes from a daily job and can
+       be a day late; a second one follows in the last three days.
+    2. **Release agents that answer customers** to **People from outside**, for
+       the systems they answer from **and for the messenger or mailbox
+       itself**. Without the second they can no longer reply. New agents of
+       this kind need it from the first day.
+    3. Check every webhook that carries messages from people (a contact form,
+       forwarded mail) and switch on **Messages from people arrive through this
+       webhook**. It is off everywhere after the upgrade, and while it is off
+       such a call counts as automatic work, which nothing limits.
+    4. Tell people to connect their own logins, and release areas to
+       departments that work without one.
+  - **What stops after the 14 days**, unless released:
+    - Agents started by a mail, a message or a GitHub issue, comment or review
+      get nothing from connected systems. These count as people from outside,
+      also when a colleague wrote them. Schedules, changes in a system, pushes
+      and pull request changes go on as before. Work started by an event that
+      another run or a message caused counts like that cause.
+    - **Personal agents** give other people nothing from connected systems, and
+      nobody can release them. Their owners get a notice.
+    - Agents on the company's Odoo login can no longer open files or look up
+      which login they use when somebody without an own login asks. Only a
+      release for **everything** in Odoo covers that, and it covers all files.
+      Products, calendar, activities and most tags are in no area either.
+    - Runs started over the API with a plugin token get nothing, because oc8
+      cannot tell who asked.
+  - **What changes at once:**
+    - **A person's own login comes first**, also during the 14 days, unless the
+      agent is released to their department for everything in that system. Some
+      people will see less than before. Handoffs never use a personal login. A
+      delegated task or the work after a decision uses it for 24 hours, longer
+      only where the agent is set to use each person's own login; flows and
+      batches somebody started have no time limit.
+    - **Chats with Oscar are private**, for administrators too. Whoever may stop
+      runs can still stop his. His lines are gone from the activity feed, for
+      the person as well, and so are runs of chats that were deleted.
+    - **Chats with Oscar are no longer in the organisation export**, nor are
+      his notes, proposals, open cards, "always allow" answers and
+      responsibilities, nor other agents' runs that quote such a chat. **After
+      a restore they are gone.** An answer another agent gave stays in, also if
+      it quotes something pinned from an Oscar chat. After a restore, answers
+      whose run is missing show only to the member of the chat. A dump of the
+      database still holds everything.
+    - **Somebody else's words end a person's part in a run.** After a free-text
+      answer or any comment on a decision by another person, even "ok", the run
+      goes on without the login and data rights of the person it was for. The
+      approved call itself still runs as asked. A scheduled run answered in
+      free text by anyone but its creator loses the creator's login.
+    - **Administrators can stop a colleague's run, but no longer write into it
+      or answer it.** A turn a colleague wrote in somebody's chat can only be
+      stopped. Follow-ups that act for nobody belong to nobody.
+    - **An approval counts only for the connection it was asked for.** A few
+      cards may be asked a second time.
+    - **Changing many Odoo records in one call is all or nothing**: one record
+      in an area the person lacks refuses the whole call.
+  - **What is hidden from now on** from people who may not see the data behind
+    it: contents of runs, chats, files, tasks (titles too), board rows, cards,
+    questions, handoffs, flow stages, batch rows, activity lines and notices.
+    While an agent's 14 days run, only what was read with a personal login is
+    hidden.
+    - Whoever may decide a card or a handoff sees it **while it is open**, not
+      afterwards, and cannot ask Oscar about it without the area. A handoff
+      that holds somebody's personal data is not even shown while it is open.
+    - A customer conversation in which the agent read an area is hidden from
+      handlers without that area.
+    - Messages of an agent to a person, and reminders, arrive without their
+      text if that person may not see the data. Push messages for such cards
+      say only that something waits. Members who may only look get the notice
+      about a card without its text.
+    - One hidden attempt hides the whole flow stage or batch row, and the error
+      of a failed flow. After a stop, rows that never ran stay hidden too.
+    - If a newer figure on a board is hidden, the older one shows without a
+      hint.
+    - **The audit log** keeps agent, person, time and outcome, but hides
+      arguments, results and reasons, in the export as well. For runs that were
+      deleted it hides them from everybody, and cards of deleted runs show no
+      text. Rule tests, rule lookups and rule suggestions no longer store the
+      compared value.
+    - Rule suggestions made of values are hidden from people who may not see
+      all of them. Those open at the upgrade disappear until the next decision
+      on that action.
+    - Older runs that name their person only by sign-in name are hidden from
+      that person too.
+    - Entries written before the upgrade (audit, activity, notifications) are
+      not rewritten.
+  - **Setting up rules and connections:** testing a rule on a real record needs
+    the right to that record. Without it, Odoo field names are typed by hand.
+    The test call of an HTTP connection shows only whether it worked, unless
+    **Everything** in that system is released to the person. Releases
+    belong to a system by name: they end when its last connection is deleted or
+    renamed, or when a server added by hand gets another address or settings. A
+    connection cannot take a name that has releases of another system.
+  - **Work that is open during the upgrade:**
+    - Runs started by an event, webhook, flow, decision or handoff that are
+      still open count as "nobody knows who asked": with Oscar, and after the
+      14 days with every agent, they get nothing. Decisions and handoffs that
+      are queued use the organisation's login or are refused.
+    - Chat turns that are running, queued or waiting go on without the person's
+      login, data rights and usage attribution. The person can see and stop
+      them and answer an open question, but not write into them. New messages in
+      that chat are refused until the turn ends.
+    - **Rules waiting for their test** have to be tested again.
+    - Somebody who repeats a write from before the upgrade may see only that it
+      was already done, not the result.
+    - A message sent just before the upgrade may arrive twice within the hour.
+    - During a rolling update, API processes of the old version do not hide live
+      events yet. Keep the overlap short.
+  - **Known limits:** Odoo's own error text can name a record of another area,
+    and the selection list of a field can hold names if a custom module fills
+    it. A refused extra step, such as asking which login is used, can leave
+    "Connect your own login" on a run that otherwise worked. The page **What …
+    can reach** takes a few seconds in a large organisation.
+  - **For developers and API clients:**
+    - New manifest keys for a tool pack connection that names areas:
+      `data_areas`, `metadata_tools`, `unplaceable_tools`, `data_fields`,
+      `path_arguments`, `value_arguments`, `field_list_arguments`,
+      `relation_fields`, `to_many_fields`, `field_areas`, `filter_arguments`,
+      `sort_arguments`, `refused_arguments` and `plain_arguments`; see the
+      [manifest reference](developer/manifest-reference.md#data-areas-data_areas).
+      A capa without them is one area, all or nothing.
+    - **A trigger that delivers what a person wrote must say so** with
+      `person_message = true` (see
+      [capa triggers](developer/capa-triggers.md)). Without it, such an event
+      counts as automatic work, which nothing limits.
+    - A manifest posted over the API can no longer stand in for a capa that is
+      on disk. A capa that was only ever posted, and is not on disk, has to be
+      enabled again after the upgrade.
+    - New endpoints under `/api/v1/data-rights`. Withheld content comes back
+      empty with `contentHidden: true` (`contentWithheld` for an HTTP test
+      call); clients should show that rather than an empty text.
+    - `POST /runs/{id}/message` and `/runs/{id}/answer` answer 404 to anyone who
+      may not steer the run. `mcpConnectionId` on `POST /agents/{id}/run`
+      answers 422 `connection_not_available` for a connection the agent would
+      not get by itself. Saving a connection can answer 409 if it changed
+      meanwhile, or if its name is taken (`system_name_taken`).
+  - **Rolling back to 0.85.0:** run `alembic downgrade 0185` first, then roll
+    back app **and** capas tree. **From then on nothing is limited or hidden
+    any more**, private chats with Oscar included. The downgrade deletes all
+    releases, the 14-day dates and the webhook switches. After the next upgrade
+    every agent that exists gets a new 14 days, and everything has to be
+    released again.
+    - 0.85.0 cannot read what 0.86.0 stored about a capa that uses the new
+      keys. This concerns Odoo, `email`, `google_workspace`, `microsoft365`,
+      `discord`, `slack`, `teams` and `whatsapp` in an organisation that
+      installed them or clicked **Update** under 0.86.0. Their agents go on
+      using them, but they are missing where systems are connected, and their
+      setup cannot be saved until you upgrade again. If you may roll back, wait
+      with **Update**. Other capas stay readable.
 - **Upgrading to 0.85.0:** an Odoo login can reach Odoo directly, without the
   add-on "MCP Server". **No migration**, no new environment variables.
   - **Nothing changes until somebody switches a login.** Every login that

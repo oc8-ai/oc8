@@ -53,6 +53,7 @@ If you use [Flows](flows.md), each stage often **is** a handoff under the hood.
 
 ## Related
 
+- [Data rights](../data-rights.md)
 - [Departments](departments.md) · Collaboration tab
 - [Flows](flows.md)
 - [My work](my-work.md)
