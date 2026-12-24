@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights import decide, results
+from oc8.data_rights.touched import Sight
 from tests.data_rights.interrogation.world import Org
 
 #: What stands in the way. `check`: the call is judged before it is made
@@ -81,7 +82,11 @@ def without_results(world: Org) -> None:
     async def all_of_them(_db: Any, *, entries: Collection[str], **_: Any) -> frozenset[str]:
         return frozenset(entries)
 
+    async def all_in_sight(_db: Any, *, entries: Collection[str], **_: Any) -> Sight:
+        return Sight(frozenset(entries), {})
+
     world.monkeypatch.setattr(results, "seen_entries", all_of_them)
+    world.monkeypatch.setattr(results, "sight", all_in_sight)
 
 
 def without_connection(world: Org) -> None:

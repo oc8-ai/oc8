@@ -29,6 +29,7 @@ from oc8.collab import flow_agent_stage
 from oc8.config import get_settings
 from oc8.connections.access_write import write_tool_access
 from oc8.data_rights import decide, results
+from oc8.data_rights.touched import Sight
 from oc8.db.base import Base
 from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.modelrouter.router import ModelRouter
@@ -192,7 +193,7 @@ class Org:
 
     def _listen(self) -> None:
         """Notes what the two protections of data rights say, and changes nothing."""
-        decided, seen = decide.decide_data, results.seen_entries
+        decided, seen, sight = decide.decide_data, results.seen_entries, results.sight
 
         async def judge(*args: Any, **kw: Any) -> decide.DataVerdict:
             verdict = await decided(*args, **kw)
@@ -204,6 +205,11 @@ class Org:
             self.withheld.append(bool(frozenset(kw["entries"]) - found))
             return found
 
+        async def in_sight(*args: Any, **kw: Any) -> Sight:
+            found = await sight(*args, **kw)
+            self.withheld.append(bool(frozenset(kw["entries"]) - found.seen))
+            return found
+
         asked = engine.login_now
 
         async def whose(*args: Any, **kw: Any) -> Any:
@@ -213,6 +219,7 @@ class Org:
         self.monkeypatch.setattr(engine, "login_now", whose)
         self.monkeypatch.setattr(decide, "decide_data", judge)
         self.monkeypatch.setattr(results, "seen_entries", look)
+        self.monkeypatch.setattr(results, "sight", in_sight)
 
     # -------------------------------------------------------------- who and what
 
