@@ -14,8 +14,9 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker, asker_stamp
-from oc8.runtime.intake import MAX_FOLDED_TASK, enqueue_run
+from oc8.runtime.intake import enqueue_run
 from oc8.runtime.queue import RunMessage, RunQueue
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
@@ -790,7 +791,8 @@ async def test_a_fire_that_cannot_fold_gets_a_run_of_its_own(
     does not grow without end."""
     queue = _isolated_queue(redis_url, monkeypatch)
     tenant, agent = uuid.uuid4(), uuid.uuid4()
-    late = "x" * MAX_FOLDED_TASK if why == "too_long" else "ticket 2"
+    room = SPILL_THRESHOLD_CHARS - len("Work the ticket\n\nticket 1\n\n")
+    late = "x" * (room + 1) if why == "too_long" else "ticket 2"
     try:
         first, _ = await _call(
             app_session,
@@ -810,6 +812,24 @@ async def test_a_fire_that_cannot_fold_gets_a_run_of_its_own(
         "Work the ticket\n\nticket 1",
         f"Work the ticket\n\n{late}",
     ]
+
+
+async def test_calls_fold_until_the_task_is_as_long_as_one_result_may_be(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that fails on a small model's context takes every call with it."""
+    queue = _isolated_queue(redis_url, monkeypatch)
+    tenant, agent = uuid.uuid4(), uuid.uuid4()
+    calls = [f"{i:02d}" + "x" * 1498 for i in range(12)]
+    try:
+        for payload in calls:
+            await _call(app_session, tenant, agent, payload)
+    finally:
+        await queue.close()
+    tasks = await _tasks(app_session, tenant)
+    assert [sum(payload in task for task in tasks) for payload in calls] == [1] * 12
+    assert [len(task) for task in tasks] == [7525, 7525, 3019]
+    assert max(map(len, tasks)) <= SPILL_THRESHOLD_CHARS
 
 
 async def test_a_fire_skips_a_run_an_executor_has_claimed(

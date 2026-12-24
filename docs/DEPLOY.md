@@ -1167,8 +1167,9 @@ connections themselves.
     counts for every system, so a repeat is refused rather than sent twice.
     One message per person and task stays, whichever mailbox sends it.
   - **A webhook call that arrives while the last one still waits keeps its
-    body.** It joins the waiting run, or gets a run of its own; a busy webhook
-    may start more runs than before. Where **Messages from people arrive
+    body.** It joins the waiting run while that run's task stays under 8,000
+    characters, or gets a run of its own; a busy webhook may start more runs
+    than before. Where **Messages from people arrive
     through this webhook** is on, every call gets a run of its own, so that no
     run answers one person with another's words in it.
   - **Two systems with the same name:** an agent's rule that names it asks for

@@ -30,10 +30,6 @@ from oc8.runtime.run_context import append_event_messages, append_task_text
 from oc8.runtime.states import RunState
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
-#: How long a waiting run's task may grow by what is folded onto it, in
-#: characters: about one of the largest calls a webhook takes.
-MAX_FOLDED_TASK = 256 * 1024
-
 
 async def enqueue_run(
     db: AsyncSession,
@@ -87,8 +83,11 @@ async def enqueue_run(
     ``fold_text`` is what this fire alone brings, already part of the task in
     ``context``: folded, it is added to the waiting run's task. It folds only
     where the run will still read it and answers to the same asker, whose mark
-    (``data_rights.touched``) the run then has; anywhere else, or past
-    ``MAX_FOLDED_TASK``, the fire gets a run of its own.
+    (``data_rights.touched``) the run then has; anywhere else the fire gets a
+    run of its own. So it does once the task would be longer than one tool
+    result may be before a model gets only a preview of it
+    (``SPILL_THRESHOLD_CHARS``): a run that fails on its length would take
+    every call folded into it along.
 
     A fire from somebody nobody can name never folds: the run that answers one
     person would tell them what another wrote. Only a conversation says who it
@@ -149,6 +148,9 @@ async def enqueue_run(
     conversation = is_conversation_key(coalesce_key)
     alone = idempotency_key is not None or (from_nobody_known(context) and not conversation)
     if coalesce_key is not None and not alone:
+        # Imported here for the same reason as above.
+        from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
+
         brings_words = conversation or fold_text is not None
         fold = (
             select(AgentRun)
@@ -179,8 +181,8 @@ async def enqueue_run(
                 *(
                     [
                         AgentRun.context[ASKER_KEY] == context.get(ASKER_KEY),
-                        func.length(AgentRun.context["task"].astext)
-                        <= MAX_FOLDED_TASK - len(fold_text),
+                        func.length(AgentRun.context["task"].astext) + len(f"\n\n{fold_text}")
+                        <= SPILL_THRESHOLD_CHARS,
                     ]
                     if fold_text is not None
                     else []
