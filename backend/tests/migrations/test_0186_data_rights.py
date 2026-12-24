@@ -184,12 +184,74 @@ def test_0186_keeps_the_data_areas_of_a_run_through_every_write(pg_url: str) -> 
         assert write({"data_areas": "broken"})["data_areas"] == ["x:accounting", "x:sales"]
         # Who read them likewise: without it a release of one agent would open
         # what another one read.
-        write({"data_areas_read_by": ["b x:sales"]})
-        assert write({"a": 3})["data_areas_read_by"] == ["b x:sales"]
-        assert write({"data_areas_read_by": ["a x:sales"]})["data_areas_read_by"] == [
-            "a x:sales",
-            "b x:sales",
+        write({"data_areas": ["x:hr"], "data_areas_read_by": ["b x:hr"]})
+        assert write({"a": 3})["data_areas_read_by"] == ["b x:hr"]
+        # Noted again by another agent's read: from then on both have.
+        assert write({"data_areas_read_by": ["a x:hr"]})["data_areas_read_by"] == [
+            "a x:hr",
+            "b x:hr",
         ]
+
+
+NORA, BOB, NOBODY = (str(uuid.UUID(int=n)) for n in (1, 2, 0))
+
+
+@pytest.mark.parametrize(
+    ("before", "write", "readers"),
+    [
+        # Held, and nobody known read it: that stays said, beside the new one.
+        (
+            {"data_areas": ["x y:sales"]},
+            {"data_areas": ["x y:sales"], "data_areas_read_by": [f"{NORA} x y:sales"]},
+            [f"{NOBODY} x y:sales", f"{NORA} x y:sales"],
+        ),
+        (
+            {"data_areas": ["x:a", "x:b"], "data_areas_read_by": [f"{NORA} x:a"]},
+            {"data_areas_read_by": [f"{NORA} x:a", f"{NORA} x:b"]},
+            [f"{NOBODY} x:b", f"{NORA} x:a", f"{NORA} x:b"],
+        ),
+        # New in the same write, beside one that was held.
+        (
+            {"data_areas": ["x:a"]},
+            {"data_areas": ["x:a", "x:b"], "data_areas_read_by": [f"{NORA} x:b"]},
+            [f"{NORA} x:b"],
+        ),
+        (
+            {},
+            {"data_areas": ["x:a"], "data_areas_read_by": [f"{NORA} x:a"]},
+            [f"{NORA} x:a"],
+        ),
+        # Read again, by the same agent and by another one.
+        (
+            {"data_areas": ["x:a"], "data_areas_read_by": [f"{NORA} x:a"]},
+            {"data_areas_read_by": [f"{NORA} x:a", f"{BOB} x:a"]},
+            [f"{NORA} x:a", f"{BOB} x:a"],
+        ),
+        # A reader of what the run does not hold: it would wait for the entry.
+        ({}, {"data_areas_read_by": [f"{NORA} x:a"]}, None),
+        (
+            {"data_areas": ["x:a"], "data_areas_read_by": [f"{NORA} x:a"]},
+            {"data_areas_read_by": [f"{NORA} x:b"]},
+            [f"{NORA} x:a"],
+        ),
+    ],
+)
+def test_0186_takes_a_reader_only_with_an_entry(
+    pg_url: str, before: dict[str, Any], write: dict[str, Any], readers: list[str] | None
+) -> None:
+    """A reader opens an entry to whoever that agent is released to."""
+    command.upgrade(_cfg(), "head")
+    with psycopg.connect(_dsn(pg_url), autocommit=True) as conn:
+        run = uuid.uuid4()
+        conn.execute(
+            "INSERT INTO agent_run (id, tenant_id, agent_id, state, cursor, messages, context, "
+            "source, created_at, updated_at) "
+            "VALUES (%s, %s, %s, 'running', '{}', '[]', %s, 'manual', now(), now())",
+            (run, uuid.uuid4(), uuid.uuid4(), json.dumps(before)),
+        )
+        conn.execute("UPDATE agent_run SET context = %s WHERE id = %s", (json.dumps(write), run))
+        stored = _one(conn, "SELECT context FROM agent_run WHERE id = %s", run)
+    assert stored.get("data_areas_read_by") == readers
 
 
 def test_0186_tables_are_held_to_their_organisation(pg_url: str) -> None:

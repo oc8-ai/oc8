@@ -15,7 +15,9 @@
   everything else, so nobody who writes a run waits for it -- as in 0179.
 - `agent_run.context.data_areas` and `data_areas_read_by` are only ever added
   to: a trigger keeps the entries a write of the whole context leaves out
-  (`oc8.data_rights.touched`).
+  (`oc8.data_rights.touched`). It takes a reader only for an entry the run
+  holds, and lets an entry held without one stay read by nobody known: a
+  reader alone would open the entry to whoever that agent is released to.
 - `activity_event.run_id`: the run a feed line is about. Older lines have none.
 - `file_attachment.data_rights`: what a run had read when it kept the file.
   Older files have none: their run says it.
@@ -178,6 +180,9 @@ def upgrade() -> None:
         DECLARE
           kept jsonb;
           list text;
+          held jsonb;
+          said jsonb;
+          had jsonb;
         BEGIN
           FOREACH list IN ARRAY ARRAY['data_areas', 'data_areas_read_by'] LOOP
             IF jsonb_typeof(OLD.context->list) = 'array'
@@ -189,6 +194,28 @@ def upgrade() -> None:
                 FROM jsonb_array_elements_text((OLD.context->list) || kept) AS e));
             END IF;
           END LOOP;
+          said := NEW.context->'data_areas_read_by';
+          IF jsonb_typeof(said) = 'array'
+             AND said IS DISTINCT FROM OLD.context->'data_areas_read_by' THEN
+            held := CASE WHEN jsonb_typeof(OLD.context->'data_areas') = 'array'
+                    THEN OLD.context->'data_areas' ELSE '[]'::jsonb END;
+            had := CASE WHEN jsonb_typeof(OLD.context->'data_areas_read_by') = 'array'
+                   THEN OLD.context->'data_areas_read_by' ELSE '[]'::jsonb END;
+            -- `r` is "<agent id> <entry>"; the nil id is no known agent.
+            SELECT jsonb_agg(DISTINCT r COLLATE "C" ORDER BY r COLLATE "C") INTO said FROM (
+              SELECT r FROM jsonb_array_elements_text(said) AS r
+              WHERE had ? r OR NEW.context->'data_areas' ? substr(r, strpos(r, ' ') + 1)
+              UNION ALL
+              SELECT '00000000-0000-0000-0000-000000000000 ' || e
+              FROM (SELECT substr(r, strpos(r, ' ') + 1) AS e
+                    FROM jsonb_array_elements_text(said) AS r) AS named
+              WHERE held ? e AND NOT EXISTS (
+                SELECT 1 FROM jsonb_array_elements_text(had) AS h
+                WHERE substr(h, strpos(h, ' ') + 1) = e)
+            ) AS allowed(r);
+            NEW.context := CASE WHEN said IS NULL THEN NEW.context - 'data_areas_read_by'
+              ELSE NEW.context || jsonb_build_object('data_areas_read_by', said) END;
+          END IF;
           IF OLD.context ? 'data_areas_unasked' AND NOT NEW.context ? 'data_areas_unasked' THEN
             NEW.context := NEW.context || '{"data_areas_unasked": true}'::jsonb;
           END IF;
@@ -199,7 +226,8 @@ def upgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS trg_agent_run_keep_data_areas ON agent_run")
     op.execute(
         "CREATE TRIGGER trg_agent_run_keep_data_areas BEFORE UPDATE OF context ON agent_run "
-        "FOR EACH ROW WHEN (OLD.context ? 'data_areas') EXECUTE FUNCTION oc8_keep_data_areas()"
+        "FOR EACH ROW WHEN (OLD.context ? 'data_areas' OR NEW.context ? 'data_areas_read_by') "
+        "EXECUTE FUNCTION oc8_keep_data_areas()"
     )
     op.execute("ALTER TABLE activity_event ADD COLUMN IF NOT EXISTS run_id uuid")
     op.execute("ALTER TABLE file_attachment ADD COLUMN IF NOT EXISTS data_rights jsonb")
