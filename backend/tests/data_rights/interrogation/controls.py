@@ -86,6 +86,11 @@ async def file_own(o: Org) -> None:
     assert len(o.source.calls) == 3
 
 
+async def whose_login_it_is_own(o: Org) -> None:
+    await o.seat_anna()
+    await o.asks("anna", [("get_current_context", {})])
+
+
 async def delegation_released(o: Org) -> None:
     await _released(o)
     await _delegated(o, "ben")
@@ -263,6 +268,7 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     ): ORG,
     a_rule_reads_each_record_released: ORG,
     file_own: ANNA,
+    whose_login_it_is_own: ANNA,
     delegation_released: ORG,
     delegation_own: ANNA,
     messenger_released: ORG,

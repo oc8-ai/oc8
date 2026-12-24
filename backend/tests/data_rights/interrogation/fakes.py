@@ -81,7 +81,8 @@ class Call:
 
 #: The record a system names only in its refusal.
 LOCKED: Final = 13
-#: What answers about records, and what only says which kinds there are.
+#: What answers about records or whose login it is, and what only says which
+#: kinds of records there are.
 RECORD_TOOLS = (
     "search_records",
     "get_record",
@@ -95,6 +96,7 @@ RECORD_TOOLS = (
     "read_attachment",
     "list_record_attachments",
     "upload_attachment",
+    "get_current_context",
 )
 #: What the Odoo bridge serves.
 TOOLS = (
@@ -102,7 +104,6 @@ TOOLS = (
     "list_models",
     "list_resource_templates",
     "get_fields",
-    "get_current_context",
 )
 
 
@@ -128,7 +129,7 @@ class Source:
         call = Call(system, login, tool, dict(arguments))
         self.calls.append(call)
         if tool in TOOLS and tool not in RECORD_TOOLS:
-            return json.dumps(_about_the_system(tool, login, arguments))
+            return json.dumps(_about_the_system(tool, arguments))
         if self.before is not None:
             instead = await self.before(call)
             if instead is not None:
@@ -142,27 +143,23 @@ class Source:
         return json.dumps(_about_records(tool, name, arguments))
 
 
-def _about_the_system(tool: str, login: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def _about_the_system(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """The Odoo bridge's answers that hold no record (`tests/fixtures/bridge_contract`)."""
     if tool == "list_models":
         return {"models": [{"model": model} for model in ("account.move", "hr.payslip")]}
     if tool == "list_resource_templates":
         return {"templates": [{"uri_template": "odoo://{model}/record/{record_id}"}]}
-    if tool == "get_fields":
-        field = {"name": "amount_total", "type": "monetary", "string": "Total", "relation": None}
-        return {"model": arguments.get("model"), "fields": [field], "total": 1, "note": None}
-    return {
-        "user_name": login.partition("@")[0],
-        "login": login,
-        "company_name": "ACME",
-        "text": f"You are connected to Odoo via MCP as: {login}",
-    }
+    field = {"name": "amount_total", "type": "monetary", "string": "Total", "relation": None}
+    return {"model": arguments.get("model"), "fields": [field], "total": 1, "note": None}
 
 
 def _about_records(tool: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """What the Odoo bridge answers with a record named `name`, in its shapes."""
     model, record_id = arguments.get("model"), arguments.get("record_id", 7)
     url = f"https://odoo.test/odoo/{model}"
+    if tool == "get_current_context":
+        text = f"You are connected to Odoo via MCP as: {name}\nCompany: {name}"
+        return {"user_name": name, "login": name, "company_name": name, "text": text}
     if tool == "aggregate_records":
         group = {"partner_id": [7, name], "__count": 4711, "__extra_domain": []}
         return {"groups": [group], "model": model, "has_more": False}

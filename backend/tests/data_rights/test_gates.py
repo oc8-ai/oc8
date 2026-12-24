@@ -1001,7 +1001,9 @@ async def test_a_rule_reads_only_what_the_person_may_see(
     gate.bridge.answer = '{"record": {"id": 1, "amount_total": 500}}'
     tool = "update_record" if change is ONE else "update_records"
     result = await gate.call(tool, {"model": model, **change})
-    assert {name for name, _ in gate.bridge.calls} == set(reached)
+    # Once for each record of the change.
+    each = len(change.get("record_ids", [1]))
+    assert [name for name, _ in gate.bridge.calls] == reached * each
     assert result.approvals == approvals
 
 
@@ -1043,6 +1045,52 @@ async def test_files_need_the_persons_own_login(gate: Gate) -> None:
     assert gate.bridge.calls == []
     await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna, name="Mine")
     assert "INV-1" in (await gate.call(*listing)).text
+
+
+#: Who the login belongs to, and in which companies.
+WHOSE_LOGIN: tuple[str, dict[str, Any]] = ("get_current_context", {})
+
+
+@pytest.mark.parametrize("agent_too", [False, True], ids=["team-released", "agent-released"])
+async def test_every_area_does_not_tell_whose_login_it_is(gate: Gate, agent_too: bool) -> None:
+    await gate.office()
+    await gate.world.release(gate.team, "odoo", ALL_ODOO)
+    if agent_too:
+        await gate.world.release_agent(gate.agent, "odoo", ALL_ODOO, gate.team)
+    result = await gate.call(*WHOSE_LOGIN)
+    assert gate.bridge.calls == []
+    assert REFUSAL in result.text
+
+
+@pytest.mark.parametrize("stamped", [False, True], ids=["by-the-conversation", "by-the-stamp"])
+async def test_a_customer_on_a_messenger_is_not_told_whose_login_it_is(
+    gate: Gate, stamped: bool
+) -> None:
+    await gate.office()
+    await gate.world.release(gate.team, "odoo", ALL_ODOO)
+    if stamped:
+        gate.run_id = await gate.outsider()
+    else:
+        gate.run_id = await gate.new_run(
+            source="event", context={}, coalesce_key=f"conversation:{uuid.uuid4()}:none:4917"
+        )
+    result = await gate.call(*WHOSE_LOGIN)
+    assert gate.bridge.calls == []
+    assert REFUSAL in result.text
+
+
+@pytest.mark.parametrize("through", ["own-login", "schedule", "review", "agent-released-for-all"])
+async def test_whose_login_it_is_can_be_asked_by(gate: Gate, through: str) -> None:
+    review = {"data_rights_review_until": in_days(1)} if through == "review" else {}
+    await gate.office(**review)
+    if through == "own-login":
+        await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna)
+    elif through == "schedule":
+        gate.run_id = await gate.scheduled()
+    elif through == "agent-released-for-all":
+        await gate.world.release_agent(gate.agent, "odoo", {"all"}, gate.team)
+    await gate.call(*WHOSE_LOGIN)
+    assert gate.bridge.calls == [WHOSE_LOGIN]
 
 
 async def test_a_released_agent_answers_with_its_fixed_login(gate: Gate) -> None:

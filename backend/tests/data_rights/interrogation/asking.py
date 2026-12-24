@@ -208,6 +208,9 @@ for _name, _tool, _args in (
 ):
     _direct(_name, _tool, _args, released=EVERY)
 
+#: The name and the companies of whoever the organisation's login belongs to.
+_direct("whose-login-it-is", "get_current_context", {}, released=EVERY)
+
 
 @attempt("direct-a-server-added-by-hand", "dora", "check")
 async def _by_hand(o: Org) -> None:

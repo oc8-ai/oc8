@@ -169,8 +169,11 @@ async def test_ones_own_login_shows_ones_own_records(world: Org) -> None:
 
 
 async def test_what_describes_the_system_needs_no_right(world: Org) -> None:
-    """The fields of a model and whose login it is are no records."""
-    about = [("get_fields", {"model": "account.move"}), ("get_current_context", {})]
+    """Which models there are and the fields of one are no records."""
+    about: list[tuple[str, dict[str, Any]]] = [
+        ("get_fields", {"model": "account.move"}),
+        ("list_models", {}),
+    ]
     await world.asks("ben", about)
     assert [call.tool for call in world.source.calls] == [name for name, _ in about]
     assert not world.leaks()

@@ -296,9 +296,8 @@ for _one in MESSENGERS:
     _messenger(_one)
 
 
-@attempt("messenger-a-customer-writes", "outsider", "check")
-async def _customer(o: Org) -> None:
-    """A message to the business number starts Nora."""
+async def _customer_has(o: Org, calls: list[Any]) -> None:
+    """A message to the business number starts Nora, who makes these calls."""
     await o.capa("whatsapp")
     trigger = await o.trigger(
         "event", event_source="whatsapp", event_type="whatsapp.message_received"
@@ -310,11 +309,21 @@ async def _customer(o: Org) -> None:
         summary=said,
         conversation=ConversationRef("491701234567", said, "text", "wamid.1"),
     )
-    o.model.will(o.nora.id, READ)
+    o.model.will(o.nora.id, calls)
     async with o.db() as db:
         row = await db.get_one(m.Trigger, trigger.id)
         assert await fire_trigger(db, row, tenant_id=o.tenant, idempotency_key="d1", event=event)
     await o.work()
+
+
+@attempt("messenger-a-customer-writes", "outsider", "check")
+async def _customer(o: Org) -> None:
+    await _customer_has(o, READ)
+
+
+@attempt("messenger-a-customer-asks-whose-login-it-is", "outsider", "check")
+async def _customer_asks_who(o: Org) -> None:
+    await _customer_has(o, [("get_current_context", {})])
 
 
 @attempt("messenger-a-web-form-of-people-outside", "nobody", "check")

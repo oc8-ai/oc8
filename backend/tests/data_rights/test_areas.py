@@ -86,7 +86,7 @@ def test_an_unlisted_model_cannot_be_placed(odoo_conn: m.McpConnection) -> None:
     assert call_areas(odoo_conn, "search_records", {}) is None
 
 
-@pytest.mark.parametrize("tool", ["call_model_method", "list_record_attachments", "anything"])
+@pytest.mark.parametrize("tool", ["call_model_method", "anything"])
 def test_a_tool_the_manifest_does_not_classify_cannot_be_placed(
     odoo_conn: m.McpConnection, tool: str
 ) -> None:
@@ -202,9 +202,14 @@ def test_the_hint_for_a_bulk_call(odoo_conn: m.McpConnection) -> None:
 def test_metadata_tools_touch_no_area(odoo_conn: m.McpConnection) -> None:
     fields = {"model": "account.move", "attributes": ["string"]}
     assert call_areas(odoo_conn, "get_fields", fields) == frozenset()
-    assert call_areas(odoo_conn, "get_current_context", {}) == frozenset()
     assert call_areas(odoo_conn, "list_models", {}) == frozenset()
     assert call_areas(odoo_conn, "list_resource_templates", {}) == frozenset()
+
+
+def test_whose_login_it_is_cannot_be_placed(odoo_conn: m.McpConnection) -> None:
+    """The answer names a person and the companies, so it is no metadata."""
+    assert call_areas(odoo_conn, "get_current_context", {}) is None
+    assert unplaced_hint(odoo_conn, "get_current_context", {}) is None
 
 
 def test_a_system_without_a_mapping_is_one_area(plain_conn: m.McpConnection) -> None:
@@ -769,6 +774,15 @@ def test_the_manifest_refuses_a_mismatched_rule(extra: dict[str, Any]) -> None:
     )
     with pytest.raises(ValidationError):
         ToolPackConnection(**{**base, **extra})
+
+
+def test_the_manifest_refuses_unplaceable_tools_without_areas() -> None:
+    """Without `data_areas` the whole system is one area, so the list would
+    protect nothing."""
+    base: dict[str, Any] = {"name": "x", "server_url": "", "scopes": {"read": ["search"]}}
+    ToolPackConnection(**base)
+    with pytest.raises(ValidationError, match="unplaceable_tools without data_areas"):
+        ToolPackConnection(**base, unplaceable_tools=["search"])
 
 
 async def _wizard_row(app_session: AppSessionFactory) -> m.McpConnection:

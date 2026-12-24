@@ -43,6 +43,7 @@ TOOLS = [
     "update_record",
     "list_models",
     "post_message",
+    "get_current_context",
 ]
 #: Calls the shipped mapping can place.
 READ_INVOICES = {"model": "account.move", "fields": ["name", "amount_total"]}

@@ -219,7 +219,8 @@ TOOLS = (
         "get_current_context",
         reads.get_current_context,
         "Who this connection works as in Odoo: user, company, other companies and time zone. "
-        'Useful before you filter by "my" records or work with dates.',
+        'Useful before you filter by "my" records or work with dates. It may be refused: '
+        "then go on without it, and ask whose records are meant if you need to know.",
         _object({}),
         _object(
             {

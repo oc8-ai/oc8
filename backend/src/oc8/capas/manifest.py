@@ -983,6 +983,11 @@ class ToolPackConnection(BaseModel):
             raise ValueError(
                 f"connection '{self.key}' sort and filter arguments must be path_arguments"
             )
+        if self.unplaceable_tools and not self.data_areas:
+            raise ValueError(
+                f"connection '{self.key}' unplaceable_tools without data_areas: the whole "
+                f"system is one area then, and they would not be held back"
+            )
         by_name = {*self.metadata_tools, *self.unplaceable_tools}
         if unknown := sorted(by_name - self.served_tools):
             raise ValueError(
