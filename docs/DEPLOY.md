@@ -1179,6 +1179,9 @@ connections themselves.
     same transaction fails and is skipped.
   - Nor do entries of the audit log. What was lost before cannot be told
     afterwards: the chain stayed valid without it.
+  - **A system that is disconnected while an agent works** is no longer called
+    from the next call on, reads included. So is one whose settings are saved
+    or whose test fails meanwhile, until it is connected again.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**

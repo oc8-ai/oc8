@@ -644,6 +644,43 @@ async def test_a_system_deleted_mid_leg_is_not_called_any_more(gate: Gate) -> No
     assert await gate.cards() == []
 
 
+async def test_a_system_disconnected_mid_leg_is_not_called_any_more(gate: Gate) -> None:
+    """Withdrawn rights take effect at once, for whoever asks: the schedule
+    here, which may see all. The core and the other system work on."""
+    if gate.kind == "gateway":
+        # A run bound to its connections by id, as here, keeps them there.
+        pytest.skip("a request of its own per call: no leg, and no batch to end")
+    second = await _two_companies(gate)
+    gate.run_id = await gate.scheduled()
+    await gate.offers()
+    _during(gate, 1, lambda: gate.world.change(m.McpConnection, second.id, connected=False))
+    read = gate.named(second, "search_records")
+    _, change, again, core, other = await gate.calls(
+        [
+            (read, READ_INVOICES),
+            (gate.named(second, "create_record"), WRITE_INVOICE),
+            (read, {**READ_INVOICES, "limit": 5}),
+            _REMEMBER,
+            (gate.named(gate.conn, "search_records"), READ_INVOICES),
+        ]
+    )
+    assert gate.bridge.systems == ["odoo_b", "odoo"]
+    assert "You don't have access to this." in again.text
+    assert "You don't have access to this." in change.text
+    assert not core.text.startswith("ERROR")
+    assert not other.text.startswith("ERROR")
+    assert await gate.cards() == []
+
+
+async def test_a_system_the_run_began_with_unconnected_is_still_called(gate: Gate) -> None:
+    """A shipped tool's row starts unconnected, and is used all the same."""
+    await gate.office()
+    gate.run_id = await gate.scheduled()
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    result = await gate.call("search_records", READ_INVOICES)
+    assert "INV-1" in result.text
+
+
 async def test_a_system_retired_mid_leg_is_still_checked(gate: Gate) -> None:
     second = await _two_companies(gate)
     config = {**second.config, RETIRED_KEY: str(gate.conn.id)}

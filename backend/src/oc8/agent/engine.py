@@ -987,6 +987,9 @@ async def run_agent(
         conns_by_key: dict[str, m.McpConnection] = {}
         for each in extra_conns:
             conns_by_key.setdefault(each.name, each)
+        #: Those connected when the leg began. A shipped tool's row may not
+        #: be, and is used all the same.
+        began_connected = {each.id for each in extra_conns if each.connected}
 
         def _conn_named(key: str | None) -> m.McpConnection | None:
             """The run's connection under that key."""
@@ -1878,13 +1881,13 @@ async def run_agent(
                     # The caller's own tools, or a run with no system at all.
                     return DataCheck()
                 conn = _conn_named(call_key)
-                if (
-                    conn is None
-                    or run_row is None
-                    # Deleted since the leg began. A row retired into another
-                    # still has the rights of its name, and is checked for them.
-                    or await replacement_of(db, conn.id) is None
-                ):
+                if conn is None or run_row is None:
+                    return no_connection()
+                # As stored now. A row retired into another still has the
+                # rights of its name, and is checked for them.
+                stored = await replacement_of(db, conn.id)
+                if stored is None or (not stored.connected and conn.id in began_connected):
+                    # Deleted or disconnected since the leg began.
                     return no_connection()
                 session = session_logins.get(conn.id)
                 if ready_as_asked and not asked and session is not None:

@@ -204,11 +204,19 @@ async def replacement_of(db: AsyncSession, conn_id: uuid.UUID) -> m.McpConnectio
 
     To compare rows, not to work on one: that is `connection_for_context`,
     which redirects a run only to a tool row. It is a copy with only what
-    `data_rights.systems.same_tool` compares, in no session: read into the
-    session, it would change under whoever holds the row, between the check of
-    a call and the call."""
+    `data_rights.systems.same_tool` compares and whether it is connected, in
+    no session: read into the session, it would change under whoever holds the
+    row, between the check of a call and the call."""
     row = m.McpConnection
-    read = (row.id, row.tenant_id, row.name, row.config, row.server_url, row.transport)
+    read = (
+        row.id,
+        row.tenant_id,
+        row.name,
+        row.config,
+        row.server_url,
+        row.transport,
+        row.connected,
+    )
     seen: set[uuid.UUID] = set()
     following: uuid.UUID | None = conn_id
     while following is not None and following not in seen:
