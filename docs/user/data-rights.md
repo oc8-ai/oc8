@@ -144,10 +144,36 @@ work go on, and people with their own login or a release can still use it.
 
 **Look first at agents that answer customers**, by mail, WhatsApp or chat.
 Without a release for **People from outside** they get nothing from any
-connected system after the 14 days. **That includes the mailbox or messenger
-itself, so they can no longer reply through it.** Release the messenger or mail
-system as well as the system the answers come from. The same holds from the
-first day for every such agent you set up new.
+connected system after the 14 days. The same holds from the first day for
+every such agent you set up new. What they may always do is
+[answer the message](#answering-the-message-that-came-in). Release the systems
+the answers come from.
+
+### Answering the message that came in
+
+An agent that a mail or a message starts may, **without any release**:
+
+- answer that message, in the same conversation and to the person who wrote it
+- read that message and the files attached to it
+- react to it or mark it as read, where the system offers that
+
+This holds for Discord, Slack, Microsoft Teams, WhatsApp, Email, Microsoft 365
+and Google Workspace. **Everything else needs a release for People from
+outside**, for the mailbox or messenger too:
+
+- searching the mailbox, or reading earlier messages, threads or channels
+- writing to anybody else: another address or channel, a copy (Cc or Bcc),
+  reply to all, forwarding, mentioning others in Teams
+- sending files, cards or WhatsApp templates
+- contacts and calendars
+- answering from another agent it hands the work to, from a flow, from a
+  schedule, or in the work that follows a decision it asked for (an answer
+  held for approval does go out once approved)
+- a mail in Microsoft 365 or Google Workspace that does not name one plain
+  sender, and in Microsoft 365 one that asks for answers at another address
+
+So an agent that must look up earlier mails before it answers still needs the
+mailbox released. Its rules and approvals hold for every answer as before.
 
 ## Personal agents
 
@@ -282,8 +308,9 @@ it.
 
 **You are the administrator?** Open **What … can reach** on the person's page
 under **Users**. It shows what is missing. For an agent that answers customers,
-check the release for **People from outside**, for the messenger or mailbox
-too.
+check the release for **People from outside**. It needs one for the messenger
+or mailbox as well if it does more there than
+[answer the message](#answering-the-message-that-came-in).
 
 ## Related
 

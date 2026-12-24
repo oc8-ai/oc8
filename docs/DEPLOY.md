@@ -1182,9 +1182,13 @@ connections themselves.
        need a decision**. The notice about it comes from a daily job and can
        be a day late; a second one follows in the last three days.
     2. **Release agents that answer customers** to **People from outside**, for
-       the systems they answer from **and for the messenger or mailbox
-       itself**. Without the second they can no longer reply. New agents of
-       this kind need it from the first day.
+       the systems they answer from. New agents of this kind need it from
+       the first day. **Answering needs no release:** an agent that a mail or
+       a message started may always read that message with its attachments
+       and answer it in the same conversation. The messenger or mailbox
+       itself needs a release only if the agent does more there: search the
+       mailbox, read earlier messages, write to others, send files or
+       WhatsApp templates, or answer from a flow or through another agent.
     3. Check every webhook that carries messages from people (a contact form,
        forwarded mail) and switch on **Messages from people arrive through this
        webhook**. It is off everywhere after the upgrade, and while it is off
@@ -1193,7 +1197,8 @@ connections themselves.
        departments that work without one.
   - **What stops after the 14 days**, unless released:
     - Agents started by a mail, a message or a GitHub issue, comment or review
-      get nothing from connected systems. These count as people from outside,
+      get nothing from connected systems but the mail or message itself, which
+      they may answer. These count as people from outside,
       also when a colleague wrote them. Schedules, changes in a system, pushes
       and pull request changes go on as before. Work started by an event that
       another run or a message caused counts like that cause.

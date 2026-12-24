@@ -215,6 +215,7 @@ default = "inbox"
 | `label`, `description` | Shown in the editor; translated through the capa's `i18n/` catalogs. |
 | `polled` | `true`: core polls for the event with a poller this capa registers (below). A pushed event (`false`) arrives through `/events` as before. |
 | `person_message` | `true`: the event delivers a message a person wrote (a mail, a chat message). Its runs answer to somebody outside the organisation, so they get no unrestricted data rights. Leave it out (`false`) for a record change or a technical event. |
+| `conversation` | With `person_message` only: the calls that answer or read that message. See [Answering the message](#answering-the-message). |
 | `editor_label` | The trigger editor's tab name (e.g. "On new email"). |
 | `task_default` | The task text a new trigger starts with. |
 | `config` | The settings a trigger takes; nothing else is accepted in its `event_config`. |
@@ -239,6 +240,51 @@ triggers on one agent, a worked example -- is
 A polled trigger listens on the organisation login the agent is fixed to for
 the capa's tools — a credential, or an OAuth connection of the capa's
 provider — and is switched off when that login goes or changes.
+
+### Answering the message
+
+Whoever wrote the message that started a run is a person from outside, and
+nothing is released to those by default. `[plugin.triggers.conversation]` says
+which calls stay within that message, so that the agent can answer it anyway:
+
+```toml
+[plugin.triggers.conversation]  # belongs to the [[plugin.triggers]] above it
+fields = ["id", "from_address"] # the payload fields calls are compared with
+
+[[plugin.triggers.conversation.calls]]
+tool = "mail_reply"
+does = "reply"                  # or "read"
+match = { messageId = "id", recipients = "from_address" }
+free = ["body"]
+absent = ["cc", "bcc", "attachments"]
+```
+
+| Key | Meaning |
+|-----|---------|
+| `fields` | Fields of the event's payload, or `list.field` for the objects of a list (`attachments.id`). Exactly the ones `match` uses. oc8 keeps their values on the run when the event comes in; only text counts. |
+| `calls[].tool` | A tool a connection of this capa serves. List it twice for messages of different shapes; one fitting entry is enough. |
+| `calls[].does` | `reply`: answers or marks the message and returns nothing of it. `read`: returns the message or an attachment, and is noted on the run like any other read. |
+| `calls[].match` | Argument to field. Each must be there and equal the field letter for letter, all of the same message. A list argument must hold that one value alone. |
+| `calls[].free` | Arguments that may hold any text, number or yes/no. |
+| `calls[].absent` | Arguments that must be missing, empty or false. |
+
+**An argument in none of the three lists makes the call an ordinary one**, which
+needs a release. The same goes for a call in any run but the one the message
+started (a delegated run, a flow stage, the work after a decision), and on any
+other connection or login. The declaration is read from the capa on disk. It
+lifts the data check only: rules, approvals and limits hold as always.
+
+Declare a tool only when you know what it returns and whom it reaches:
+
+- Look at what it adds by itself. One that quotes the thread, or falls back to
+  a default mailbox, needs the argument that prevents it in `match` or `absent`.
+- An id the tool looks up inside the matched message may be `free`. One it
+  fetches by itself must be in `match`.
+- Put files to send in `absent`: they are not something the agent wrote.
+
+`tests/capas/test_shipped_conversations.py` holds the shipped declarations
+against the tools the bridges serve; a new argument of a declared tool fails it
+until it is in one of the lists.
 
 ### The `event_sources` entry point
 

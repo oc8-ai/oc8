@@ -89,10 +89,12 @@ customers to hear.
 ## Who gets which data
 
 Whoever writes to the agent counts as a person from outside, also a colleague.
-When a message starts the agent, it can use WhatsApp **and** any other
-system only if it is released to **People from outside** for each of them.
-Without the release for WhatsApp itself it cannot reply. Agents from
-before 0.86.0 have 14 days. See [Data rights](../data-rights.md).
+When a message starts the agent, it may read that message with its attachments
+and answer it in the same conversation. It needs a release for **People from
+outside** to do more in WhatsApp (send files or templates, or write to other
+numbers) and for every other system it answers from. Agents from before 0.86.0
+have 14 days. See [Data
+rights](../data-rights.md#answering-the-message-that-came-in).
 
 ## Approvals hold the conversation
 
