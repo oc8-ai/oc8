@@ -20,12 +20,11 @@ from oc8 import models as m
 from oc8.agent.engine import run_agent
 from oc8.modelrouter import NeutralTool, ToolCall
 from oc8.records.registry import issued_links
-from oc8.runtime.person import FOR_MEMBER
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
 from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
 from tests.api.test_mcp_gateway import _rpc, _seed, _token
 from tests.conftest import AppSessionFactory
-from tests.data_rights.rights import NOBODY_ASKED, released_chat
+from tests.data_rights.rights import NOBODY_ASKED, released_chat, turn_in
 
 pytestmark = pytest.mark.asyncio
 
@@ -168,11 +167,7 @@ async def test_the_isolated_runtime_hands_the_model_a_record_link(
         assert agent is not None
         chat = await released_chat(db, agent, conn.name)
         session = chat.id
-        run.context = {
-            **run.context,
-            "chat_session_id": str(session),
-            FOR_MEMBER: str(chat.member_id),
-        }
+        run.context = {**run.context, **turn_in(chat)}
 
     code, body = await _post_tool(tenant, agent_id, run_id, "search_records", ARGS)
     assert code == 200, body

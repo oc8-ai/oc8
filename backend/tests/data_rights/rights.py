@@ -20,6 +20,7 @@ from oc8.capas.materialise import unbound_connection
 from oc8.data_rights.asker import AUTOMATIC, asker_stamp
 from oc8.data_rights.releases import ALL_AREAS
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.runtime.person import FOR_MEMBER
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import member
 
@@ -90,6 +91,12 @@ async def released_chat(db: AsyncSession, agent: m.Agent, tool_key: str) -> m.Ch
     db.add(session)
     await db.flush()
     return session
+
+
+def turn_in(chat: m.ChatSession) -> dict[str, Any]:
+    """What the context of a run carries that answers the chat's member. A
+    turn without its writer's id is nobody's (`runtime.person`)."""
+    return {"chat_session_id": str(chat.id), FOR_MEMBER: str(chat.member_id)}
 
 
 @dataclass

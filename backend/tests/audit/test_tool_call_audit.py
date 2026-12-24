@@ -17,7 +17,7 @@ from tests.agent.test_engine_parallel_reads import (
     _turn,
 )
 from tests.conftest import AppSessionFactory
-from tests.data_rights.rights import NOBODY_ASKED, released_chat
+from tests.data_rights.rights import NOBODY_ASKED, released_chat, turn_in
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
@@ -94,7 +94,7 @@ async def _run(
             if chat:
                 session = await released_chat(db, agent, "things")
                 session_id = session.id
-                context["chat_session_id"] = str(session.id)
+                context |= turn_in(session)
             run = m.AgentRun(
                 tenant_id=tenant,
                 agent_id=agent.id,
@@ -279,8 +279,9 @@ async def test_isolated_and_gateway_calls_are_audited_the_same_way(
         assert run is not None and agent is not None
         conn = await db.get(m.McpConnection, uuid.UUID(run.context["mcp_connection_id"]))
         assert conn is not None
-        session_id = (await released_chat(db, agent, conn.name)).id
-        run.context = {**run.context, "chat_session_id": str(session_id)}
+        chat = await released_chat(db, agent, conn.name)
+        session_id = chat.id
+        run.context = {**run.context, **turn_in(chat)}
         await db.flush()
     code, body = await _post_tool(isolated, agent_id, run_id, "search_records", {"model": "x"})
     assert code == 200, body
