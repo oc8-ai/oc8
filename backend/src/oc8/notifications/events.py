@@ -285,7 +285,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
     """Tell the person behind the run that raised it, unless they decided it."""
 
     async def _hook() -> None:
-        from oc8.approvals.content import read_data, withheld_from
+        from oc8.approvals.content import read_data, withheld_from, yes_if_unknown
         from oc8.channels.dispatch import _classification_of
 
         if approval.task_id is None:
@@ -319,7 +319,9 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
             neutral = "Abgelehnt: eine Anfrage"
         # Whose run it is need not see all it read: a schedule's, say.
-        if await withheld_from(db, [approval], member_id=person):
+        if await yes_if_unknown(
+            db, approval, lambda: withheld_from(db, [approval], member_id=person)
+        ):
             title = withheld_title("approval.decided", approval.status)
         session_id = (run.context or {}).get("chat_session_id")
         # A chat lives in the Copilot page (`frontend/src/routes/oscar.tsx`).
@@ -335,7 +337,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             link=link,
             classification=_classification_of(approval),
             neutral_text=neutral,
-            quiet_push=await read_data(db, approval),
+            quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)
@@ -478,7 +480,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
     what for only when the work that asks read no data."""
 
     async def _hook() -> None:
-        from oc8.approvals.content import read_data
+        from oc8.approvals.content import read_data, yes_if_unknown
         from oc8.channels.dispatch import _classification_of
 
         if approval.status != "pending":
@@ -497,7 +499,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
             link=f"/approvals?approval={quote(str(approval.id), safe='')}",
             classification=_classification_of(approval),
             neutral_text=_NEUTRAL_APPROVAL,
-            quiet_push=await read_data(db, approval),
+            quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
             # `channels.dispatch.announce` already tells each decider's
             # messenger, with buttons, and reads this kind's messenger setting.
             messenger=False,

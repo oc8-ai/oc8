@@ -572,12 +572,12 @@ async def publish_created(
         }
     )
     # Imported here: it reads what runs touched, which reaches back here.
-    from oc8.approvals.content import read_data
+    from oc8.approvals.content import read_data, yes_if_unknown
 
     raiser = await db.get(m.Agent, approval.agent_id) if approval.agent_id is not None else None
     if (
         approval.agent_id is not None and (raiser is None or raiser.is_tenant_assistant)
-    ) or await read_data(db, approval):
+    ) or await yes_if_unknown(db, approval, lambda: read_data(db, approval)):
         # What Oscar asks quotes a member's chat (`copilot.privacy`), what a
         # run asks the data it read, and the whole tenant hears this event: ids
         # only. Who may see the card fetches it.

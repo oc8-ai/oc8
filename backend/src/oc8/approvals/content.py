@@ -10,8 +10,9 @@ Every place that sends a card or its words asks here."""
 
 from __future__ import annotations
 
+import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -23,6 +24,8 @@ from oc8.authz.scope import DecisionActor
 from oc8.data_rights.results import flows_hidden, hidden_among
 from oc8.data_rights.touched import AREAS_KEY, NO_MARK, Mark, flow_mark, runs_mark
 from oc8.ids import uuid_or_none
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -96,6 +99,20 @@ async def read_data(db: AsyncSession, card: m.ApprovalRequest) -> bool:
     area. Work that is gone may have."""
     work = await _work_behind(db, [card])
     return bool(work.lost) or bool((await _mark_of(db, work)).entries)
+
+
+async def yes_if_unknown(
+    db: AsyncSession, card: m.ApprovalRequest, question: Callable[[], Awaitable[object]]
+) -> bool:
+    """The answer to `read_data` or `withheld_from` where somebody is told of the
+    card: they are told even if it cannot be found out, but not what it says. In
+    a savepoint, as a statement that failed would take the telling with it."""
+    try:
+        async with db.begin_nested():
+            return bool(await question())
+    except Exception:
+        logger.warning("could not find out what card %s was raised for", card.id, exc_info=True)
+        return True
 
 
 async def withheld_from(
