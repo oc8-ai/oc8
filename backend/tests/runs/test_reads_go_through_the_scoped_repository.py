@@ -182,6 +182,15 @@ ALLOWED: dict[str, str] = {
         "the Copilot's own executing run's context (door_of), for its own tool call; "
         "no human reads another person's run through it"
     ),
+    # --- What a run read decides who sees the rest (ids only).
+    "api/v1/handoffs.py": (
+        "ids of the runs behind a handoff the caller already has, only to decide "
+        "whether its payload is withheld; nothing of a run is returned"
+    ),
+    "chat/told.py": (
+        "which of the runs behind a chat's messages still exist, only to hide more: an "
+        "answer whose run is gone; no run content leaves"
+    ),
 }
 
 #: Path -> the later PR 3 task that makes the read private-safe. Not ALLOWED:

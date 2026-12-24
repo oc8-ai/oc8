@@ -365,6 +365,19 @@ ALLOWED: dict[str, str] = {
         "names the agent of the caller's OWN always-allow rules (member_rules, filtered "
         "on the caller's member id) for their profile list; name only, never content"
     ),
+    "data_rights/releases.py": (
+        "locks the agent whose release is set, which the route authorised "
+        "(department:manage tenant-wide, require_administered); which of the given ids "
+        "are in review; whether the departments named in a release are teams"
+    ),
+    "data_rights/results.py": (
+        "ids of the agents in review, as a subquery of the condition that narrows runs "
+        "each caller already limits by its own reach; no agent is returned"
+    ),
+    "data_rights/touched.py": (
+        "whether the agent of a run's ancestor is the assistant, when a run takes over "
+        "what it was told; the runtime asks, no person reads the agent"
+    ),
 }
 
 #: Path -> why it is a PINNED, DISCLOSED gap rather than an ALLOWED exception.
