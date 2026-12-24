@@ -33,7 +33,7 @@ from oc8.connections.credential_env import with_login
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.login import holds_copied_login
 from oc8.connections.own_launch import require_own_launch
-from oc8.connections.tool_connection import not_retired
+from oc8.connections.tool_connection import RETIRED_KEY, not_retired
 from oc8.connections.usable import needs_department
 from oc8.credentials.errors import CredentialCheckFailed
 from oc8.credentials.registry import get_credential_type
@@ -44,6 +44,13 @@ from oc8.credentials.service import (
     get_credential,
     missing_required,
     test_credential,
+)
+from oc8.data_rights.lost_names import (
+    claim_for_connection,
+    claim_set_up,
+    lost_now,
+    remember,
+    system_named,
 )
 from oc8.data_rights.releases import ALL_AREAS, lock_systems, released_areas, shares_name
 from oc8.data_rights.systems import (
@@ -399,6 +406,7 @@ async def create_connection(
     # input, and that input is the address with the password in it.
     if body.transport == "manual_http" and base_url_has_login(body.server_url):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, LOGIN_IN_BASE_URL)
+    before = await lost_now(db, principal.tenant_id, {body.name})
     await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
     conn = m.McpConnection(
         id=uuid.uuid4(),
@@ -415,6 +423,9 @@ async def create_connection(
             "secret_env": body.secret_env,
         },
         connected=False,
+    )
+    await claim_for_connection(
+        db, conn, principal=principal, confirmed=body.confirmed_names, before=before
     )
     db.add(conn)
     await db.flush()
@@ -436,12 +447,16 @@ async def update_connection(
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
     old_name = conn.name
-    if body.model_fields_set - {"department_id", "scopes"}:
+    # Asked for, but nothing of the connection.
+    changed = body.model_fields_set - {"confirmed_names"}
+    before = await lost_now(db, principal.tenant_id, {body.name or old_name})
+    if changed - {"department_id", "scopes"}:
         # Which system has the name may change: compared with what is stored
         # once a release being saved for it is through. Named are the fields
         # that are no part of it (`systems.target_of`), so a new one locks.
         await lock_systems(db, principal.tenant_id, {old_name, body.name or old_name})
         await _reread_locked(db, conn, name=old_name)
+    was = await system_named(db, conn)
     renamed = body.name is not None and body.name != old_name
     if body.name is not None and renamed:
         await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
@@ -466,7 +481,7 @@ async def update_connection(
         cfg["secret_env"] = body.secret_env
     # A changed command/config invalidates the previous health assertion.
     # Moving it to a department does not: it runs the same server either way.
-    if body.model_fields_set - {"department_id"}:
+    if changed - {"department_id"}:
         conn.connected = False
         conn.health = {}
         # Every pooled session of the connection, of every identity, was
@@ -475,6 +490,13 @@ async def update_connection(
         _close_sessions_after_commit(db, conn.id)
     moved = not same_target(conn, conn.config or {}, cfg)
     conn.config = cfg
+    # As the request leaves it: a rename may move the server too.
+    if renamed:
+        await claim_for_connection(
+            db, conn, principal=principal, confirmed=body.confirmed_names, before=before
+        )
+    elif moved:
+        await claim_set_up(db, conn, principal=principal, confirmed=body.confirmed_names)
     # Flush, don't commit: the RLS GUC is transaction-local, so committing here
     # leaves the session unbound and the reload that followed ran with
     # app.tenant_id = '' and failed the uuid cast -- a 500 for a change that had
@@ -482,6 +504,7 @@ async def update_connection(
     await db.flush()
     if renamed:
         await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
+        await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
     elif moved:
         await withdraw(db, tenant_id=conn.tenant_id, name=old_name, principal=principal)
     return _to_dto(conn)
@@ -522,16 +545,21 @@ async def delete_connection(
     own docstring confirms the convention), so nothing holds a foreign key to
     it -- at worst a stale name reference resolves to "no connection", the
     same already-handled case as a name that was never configured. Data
-    releases, which name it too, go with the last connection of the name."""
+    releases, which name it too, go with the last connection of the name; rules
+    stay, and the name is kept for the system (`lost_names`)."""
     conn = await db.get(m.McpConnection, conn_id)
     if conn is None or conn.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found")
     name = conn.name
     await lock_systems(db, principal.tenant_id, {name})
     await _reread_locked(db, conn, name=name)
+    was = await system_named(db, conn)
+    retired = RETIRED_KEY in (conn.config or {})
     await db.delete(conn)
     await db.flush()
     await withdraw_unless_kept(db, principal=principal, name=name, conn=conn, deleted=True)
+    if not retired:
+        await remember(db, tenant_id=principal.tenant_id, conn_id=conn_id, name=name, system=was)
     await db.commit()
     # Its pooled sessions hold its secrets: closed now, not at their idle
     # timeout. After the commit, so a call in between cannot reopen one.

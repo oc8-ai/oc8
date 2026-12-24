@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fill } from "@/components/connections/texts";
 import { ApiError, api } from "@/lib/api";
+import { withConfirmedNames } from "@/lib/confirmed-names";
 import { errorCode } from "@/lib/hire-error";
 import type {
   HireConnectionBody,
@@ -157,10 +158,13 @@ export function useInstallTemplateCapa() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (pluginId: string) => {
-      const version = await api.post<{ pluginId: string }>("/capas/install-from-disk", {
-        pluginId,
-        enable: true,
-      });
+      const version = await withConfirmedNames((confirmed) =>
+        api.post<{ pluginId: string }>("/capas/install-from-disk", {
+          pluginId,
+          enable: true,
+          ...confirmed,
+        }),
+      );
       return { capaId: version.pluginId };
     },
     onSuccess: async () => {

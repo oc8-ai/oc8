@@ -1,6 +1,7 @@
 // TanStack Query hooks over the oc8 control-plane API. Return shapes match the
 // existing TypeScript interfaces so screens swap mock imports for these hooks.
 
+import { withConfirmedNames } from "@/lib/confirmed-names";
 import { errorCode } from "@/lib/hire-error";
 import type {
   ConnectionRequiredInfo,
@@ -2386,7 +2387,9 @@ export function useCreateMcpConnection() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: Record<string, unknown>) =>
-      api.post<McpConnection>("/mcp/connections", body),
+      withConfirmedNames((confirmed) =>
+        api.post<McpConnection>("/mcp/connections", { ...body, ...confirmed }),
+      ),
     onSuccess: () => connectionsChanged(qc),
   });
 }
@@ -2433,7 +2436,9 @@ export function useUpdateMcpConnection(id: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: Record<string, unknown>) =>
-      api.patch<McpConnection>(`/mcp/connections/${id}`, body),
+      withConfirmedNames((confirmed) =>
+        api.patch<McpConnection>(`/mcp/connections/${id}`, { ...body, ...confirmed }),
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
   });
 }
@@ -3976,9 +3981,12 @@ export function useInstallPluginFromDisk() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (pluginId: string) =>
-      api.post<{ id: string; name: string; semver: string }>("/capas/install-from-disk", {
-        pluginId,
-      }),
+      withConfirmedNames((confirmed) =>
+        api.post<{ id: string; name: string; semver: string }>("/capas/install-from-disk", {
+          pluginId,
+          ...confirmed,
+        }),
+      ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["plugins", "available"] });
       qc.invalidateQueries({ queryKey: ["plugins"] });
@@ -4005,17 +4013,20 @@ export function useInstallCustomCapa() {
     // distinguishes this from a disk-discovered catalog capa anywhere
     // downstream reads it.
     mutationFn: (body: { manifest: Record<string, unknown> }) =>
-      api.post<InstalledCustomCapa>("/capas", {
-        manifest: body.manifest,
-        origin: "custom",
-        // Unlike a disk-discovered capa, nothing here has been through any
-        // review -- it's whatever an admin typed into the wizard. Matches
-        // the same origin->trust mapping seed/__init__.py already uses for
-        // non-local capas, rather than falling back to the manifest's own
-        // (unset) trust, which install_plugin would otherwise default to
-        // "first_party".
-        trustLevel: "community",
-      }),
+      withConfirmedNames((confirmed) =>
+        api.post<InstalledCustomCapa>("/capas", {
+          ...confirmed,
+          manifest: body.manifest,
+          origin: "custom",
+          // Unlike a disk-discovered capa, nothing here has been through any
+          // review -- it's whatever an admin typed into the wizard. Matches
+          // the same origin->trust mapping seed/__init__.py already uses for
+          // non-local capas, rather than falling back to the manifest's own
+          // (unset) trust, which install_plugin would otherwise default to
+          // "first_party".
+          trustLevel: "community",
+        }),
+      ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["plugins", "available"] });
       qc.invalidateQueries({ queryKey: ["plugins"] });
@@ -4032,7 +4043,10 @@ export function useEnablePlugin() {
     }: {
       pluginId: string;
       grantedPermissions: string[];
-    }) => api.post(`/capas/${pluginId}/enable`, { grantedPermissions }),
+    }) =>
+      withConfirmedNames((confirmed) =>
+        api.post(`/capas/${pluginId}/enable`, { grantedPermissions, ...confirmed }),
+      ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["plugins", "available"] });
       qc.invalidateQueries({ queryKey: ["knowledge", "connectors"] });
@@ -4057,11 +4071,13 @@ export function useConfigurePlugin(pluginId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (values: Record<string, string>) =>
-      api.post<{
-        connectionId: string | null;
-        credentialId?: string | null;
-        appLogin?: AppLogin | null;
-      }>(`/capas/${pluginId}/setup`, { values }),
+      withConfirmedNames((confirmed) =>
+        api.post<{
+          connectionId: string | null;
+          credentialId?: string | null;
+          appLogin?: AppLogin | null;
+        }>(`/capas/${pluginId}/setup`, { values, ...confirmed }),
+      ),
     onSuccess: () => connectionsChanged(qc),
   });
 }

@@ -38,6 +38,7 @@ from oc8.capas.discovery import find_plugin
 from oc8.capas.manifest import Manifest, SkillTemplateSpec, ToolPackConnection
 from oc8.connections.tool_connection import RETIRED_KEY, without_reserved
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.data_rights.lost_names import came_back
 from oc8.data_rights.systems import known_targets, withdraw_if_new_target
 from oc8.skills.schema import SkillDefinitionError, parse_definition
 from oc8.skills.shipped import artifact_hash, is_customized, record_shipped, sync_shipped_skill
@@ -462,6 +463,8 @@ async def _materialise_tool_pack(
             # releases went when a version with another target was installed.
             await withdraw_if_new_target(db, principal=principal, conn=row, known=set())
         db.add(row)
+        await db.flush()
+        await came_back(db, row)
     await db.flush()
 
 

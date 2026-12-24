@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any, cast
@@ -299,8 +299,11 @@ async def install_plugin(
     origin: str = "local",
     trust_level: str | None = None,
     principal: Principal | None = None,
+    confirmed: Collection[str] = (),
 ) -> CapaVersion:
-    """`principal`: who installs it, for the audit of what that withdraws."""
+    """`principal`: who installs it, for the audit of what that withdraws.
+    `confirmed`: names whose rules that person says are meant for the capa's
+    connections (`data_rights.lost_names`)."""
     manifest = parse_manifest(manifest_data)
     check_manifest_limits(manifest)
     _check_core_compat(manifest.core_compat)
@@ -327,7 +330,12 @@ async def install_plugin(
     if plugin is not None and (origin == "custom") != (plugin.origin == "custom"):
         raise PluginError(f"{manifest.name!r} is already installed from elsewhere")
     await claim_capa_names(
-        db, tenant_id=tenant_id, capa=manifest.name, manifest=manifest.model_dump(mode="json")
+        db,
+        tenant_id=tenant_id,
+        capa=manifest.name,
+        manifest=manifest.model_dump(mode="json"),
+        principal=principal,
+        confirmed=confirmed,
     )
     if plugin is None:
         plugin = Capa(
@@ -393,6 +401,8 @@ async def install_with_dependencies(
     tenant_id: uuid.UUID,
     found: DiscoveredPlugin,
     origin: str,
+    principal: Principal | None = None,
+    confirmed: Collection[str] = (),
     _seen: set[str] | None = None,
 ) -> CapaVersion | None:
     """Install `found` for `tenant_id`, first recursively installing any
@@ -427,12 +437,23 @@ async def install_with_dependencies(
                 msg = f"{plugin_id} depends on a plugin not found on disk: {dep_name}"
                 raise MissingDependencyError(msg)
             await install_with_dependencies(
-                db, tenant_id=tenant_id, found=dep, origin=origin, _seen=seen
+                db,
+                tenant_id=tenant_id,
+                found=dep,
+                origin=origin,
+                principal=principal,
+                confirmed=confirmed,
+                _seen=seen,
             )
 
     try:
         return await install_plugin(
-            db, tenant_id=tenant_id, manifest_data=found.manifest, origin=origin
+            db,
+            tenant_id=tenant_id,
+            manifest_data=found.manifest,
+            origin=origin,
+            principal=principal,
+            confirmed=confirmed,
         )
     except DuplicateVersionError:
         raise

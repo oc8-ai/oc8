@@ -887,6 +887,9 @@ msgstr ""
 msgid "Agents that want to learn something"
 msgstr ""
 
+msgid "Agents: {names}."
+msgstr ""
+
 msgid "Alerts"
 msgstr ""
 
@@ -1077,6 +1080,9 @@ msgid "Another automatic start"
 msgstr ""
 
 msgid "another condition"
+msgstr ""
+
+msgid "Another connection has got the name “{name}” meanwhile. Load the page again."
 msgstr ""
 
 msgid "another department"
@@ -1296,6 +1302,9 @@ msgid "Archive test case"
 msgstr ""
 
 msgid "Archived"
+msgstr ""
+
+msgid "Are the rules for “{name}” meant for this system?"
 msgstr ""
 
 msgid "Arguments (JSON)"
@@ -1998,6 +2007,9 @@ msgid "Choose a starting layout"
 msgstr ""
 
 msgid "Choose an agent…"
+msgstr ""
+
+msgid "Choose another name, or switch the system off there and remove its rules first. If the rules are meant for the new system, add or install it under Capas and confirm that there."
 msgstr ""
 
 msgid "Choose at least one area."
@@ -3395,6 +3407,9 @@ msgstr ""
 msgid "Departments saved."
 msgstr ""
 
+msgid "Departments: {names}."
+msgstr ""
+
 msgid "Describe it in your own words"
 msgstr ""
 
@@ -4614,6 +4629,9 @@ msgid "If you change this switch, the webhook is yours afterwards."
 msgstr ""
 
 msgid "If you reject, the work goes on without the account of the person it is for."
+msgstr ""
+
+msgid "If you say yes, they apply to this system: agents may then do there what they were allowed on the old one. Only say yes if it is the same system, for example with a new address."
 msgstr ""
 
 msgid "If you write something here, the work goes on without the account of the person it is for."
@@ -6117,6 +6135,9 @@ msgid "No values in this period"
 msgstr ""
 
 msgid "no version"
+msgstr ""
+
+msgid "No, cancel"
 msgstr ""
 
 msgid "No, don't suggest"
@@ -7865,6 +7886,9 @@ msgstr ""
 msgid "Rules in your own words"
 msgstr ""
 
+msgid "Rules made for another system still use the name “{name}”."
+msgstr ""
+
 msgid "Rules saved"
 msgstr ""
 
@@ -8652,6 +8676,9 @@ msgid "Skipped: the responsibility is not active"
 msgstr ""
 
 msgid "Skipped: you were mid-conversation"
+msgstr ""
+
+msgid "So do others that you may not see."
 msgstr ""
 
 msgid "So you see approvals and questions right away."
@@ -9891,6 +9918,9 @@ msgid "These releases are lost with it. They do not come back when you connect t
 msgstr ""
 
 msgid "These stages are already connected that way."
+msgstr ""
+
+msgid "They belong to departments or agents that you may not see."
 msgstr ""
 
 msgid "They take effect once you publish this version."
@@ -11556,6 +11586,9 @@ msgid "Yes, remove them"
 msgstr ""
 
 msgid "Yes, use as template"
+msgstr ""
+
+msgid "Yes, use the rules"
 msgstr ""
 
 msgid "Yes, without approval"

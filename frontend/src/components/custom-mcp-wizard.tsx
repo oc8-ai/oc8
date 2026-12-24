@@ -58,6 +58,7 @@ import {
   type HttpToolProblem,
   type HttpLoginDraft,
 } from "@/lib/http-tools";
+import { withConfirmedNames } from "@/lib/confirmed-names";
 import { connectFailureText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -675,9 +676,9 @@ export function CustomMcpWizard({
     // yields a new connection; the one the first department had -- with the
     // login -- must not stay reachable to that department's agents.
     async function setUp(id: string): Promise<string | null> {
-      const result = await api.post<{ connectionId: string | null }>(`/capas/${id}/setup`, {
-        values,
-      });
+      const result = await withConfirmedNames((confirmed) =>
+        api.post<{ connectionId: string | null }>(`/capas/${id}/setup`, { values, ...confirmed }),
+      );
       const before = installedConnectionId;
       installedConnectionId = result.connectionId;
       update({ installedConnectionId: result.connectionId, installedSetupKey: setupKey });

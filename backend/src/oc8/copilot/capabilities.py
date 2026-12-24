@@ -892,7 +892,7 @@ async def apply_operation(
                 granted_permissions=operation.grantedPermissions,
             )
         except SystemNameTaken as exc:
-            raise InvalidOperation("system_name_taken") from exc
+            raise InvalidOperation(exc.code) from exc
         return None
     if isinstance(operation, CapaInstall):
         found = find_plugin(operation.diskPluginId)
@@ -901,7 +901,7 @@ async def apply_operation(
         try:
             await install_with_dependencies(db, tenant_id=tenant_id, found=found, origin="local")
         except SystemNameTaken as exc:
-            raise InvalidOperation("system_name_taken") from exc
+            raise InvalidOperation(exc.code) from exc
         except PluginError as exc:
             raise InvalidOperation() from exc
         return None

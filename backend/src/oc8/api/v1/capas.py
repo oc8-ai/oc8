@@ -105,6 +105,7 @@ from oc8.credentials.service import (
     resolve_credential_field,
 )
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
+from oc8.data_rights.lost_names import claim_set_up, remember, system_named
 from oc8.data_rights.results import tasks_hidden
 from oc8.data_rights.systems import (
     claim_capa_names,
@@ -141,6 +142,8 @@ class InstallRequest(CamelModel):
     author: str = ""
     origin: str = "local"
     trust_level: str | None = None
+    #: As on `CreateMcpConnectionRequest`.
+    confirmed_names: list[str] = []
 
 
 class InstantiateRequest(CamelModel):
@@ -355,10 +358,14 @@ class InstallFromDiskRequest(CamelModel):
     #: makes it available"). An update that asks for more permissions than
     #: were granted still needs the explicit enable/consent step.
     enable: bool = True
+    #: As on `CreateMcpConnectionRequest`.
+    confirmed_names: list[str] = []
 
 
 class EnableRequest(CamelModel):
     granted_permissions: list[str] = []
+    #: As on `CreateMcpConnectionRequest`.
+    confirmed_names: list[str] = []
 
 
 class GrantRequest(CamelModel):
@@ -378,6 +385,8 @@ class InstallationDTO(CamelModel):
 
 class PluginSetupRequest(CamelModel):
     values: dict[str, str]
+    #: As on `CreateMcpConnectionRequest`.
+    confirmed_names: list[str] = []
 
 
 class PluginSetupResult(CamelModel):
@@ -447,6 +456,7 @@ async def install(
             # What a shipped capa is trusted with is its manifest's to say.
             trust_level=None if shipped else body.trust_level,
             principal=principal,
+            confirmed=body.confirmed_names,
         )
     except PluginError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
@@ -746,6 +756,7 @@ async def configure_plugin(
         capa_id=plugin.id,
         granted_permissions=consent_required(version),
         principal=principal,
+        confirmed=body.confirmed_names,
     )
     try:
         return await apply_plugin_setup(plugin, version, installation, body, db, principal)
@@ -987,7 +998,12 @@ async def apply_plugin_setup(
     # belongs to another system by now.
     names = {item.id: item.name for item in candidates}
     await claim_capa_names(
-        db, tenant_id=principal.tenant_id, capa=manifest.name, manifest=version.manifest
+        db,
+        tenant_id=principal.tenant_id,
+        capa=manifest.name,
+        manifest=version.manifest,
+        principal=principal,
+        confirmed=body.confirmed_names,
     )
     locked_rows = await db.scalars(
         select(m.McpConnection)
@@ -1133,10 +1149,12 @@ async def apply_plugin_setup(
             cfg["delegated_scope"] = setup.oauth_provision.delegated_scope
 
     old_name = conn.name
+    was = await system_named(db, conn)
     conn.name = setup.mcp.name
     if old_name != conn.name:
         await db.flush()
         await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
+        await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
     # Only when the form's own spec declares scopes. `SetupMcpSpec.scopes`
     # defaults to `[]` and no tool pack in this repo sets it, so this line used
     # to wipe the {"read": [...], "send": [...]} classification materialise.py
@@ -1159,6 +1177,7 @@ async def apply_plugin_setup(
         conn.health = {}
     await db.flush()
     await withdraw_if_new_target(db, principal=principal, conn=conn, known=known)
+    await claim_set_up(db, conn, principal=principal, confirmed=body.confirmed_names)
     if chosen is not None and share_login:
         if target_department_id is not None:
             # The setup names THE department's login: it replaces any other
@@ -1621,7 +1640,12 @@ async def install_from_disk(
         # fetched from a store). Provenance is anyway derivable -- /capas/available
         # cross-references installed rows against what discovery finds on disk.
         version = await install_with_dependencies(
-            db, tenant_id=principal.tenant_id, found=found, origin="local"
+            db,
+            tenant_id=principal.tenant_id,
+            found=found,
+            origin="local",
+            principal=principal,
+            confirmed=body.confirmed_names,
         )
     except MissingDependencyError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
@@ -1646,6 +1670,7 @@ async def install_from_disk(
             capa_id=version.capa_id,
             granted_permissions=sorted(required | (granted_before & deferred)),
             principal=principal,
+            confirmed=body.confirmed_names,
         )
     plugin = await db.get(m.Capa, version.capa_id)
     assert plugin is not None
@@ -2136,6 +2161,7 @@ async def enable(
             capa_id=capa_id,
             granted_permissions=body.granted_permissions,
             principal=principal,
+            confirmed=body.confirmed_names,
         )
     except ConsentError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc

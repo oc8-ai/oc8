@@ -1155,10 +1155,10 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.86.1:** four older faults. **One migration** (0187: one
-  nullable column on `tool_invocation`, no rewrite; it gives up after waiting
-  five seconds for a lock, run it again then), no new environment variables,
-  Helm chart 0.35.1.
+- **Upgrading to 0.86.1:** older faults. **Two migrations** (0187: one
+  nullable column on `tool_invocation`, no rewrite; 0188: one new table,
+  `lost_system_name`; each gives up after waiting five seconds for a lock, run
+  it again then), no new environment variables, Helm chart 0.35.1.
   - **The same write on two systems now reaches both.** Within one task a call
     counts as already made per system, no longer for all of them. The rows
     departments have of one tool are one system, also after
@@ -1187,6 +1187,16 @@ connections themselves.
     sent and not asked for again. The run and the approval say so, and that the
     task has to be started again. For a rename this holds for approvals asked
     for after the upgrade.
+  - **A name that rules still use is not given to another system.** After a
+    system is renamed or deleted, a department or an agent may still have rules
+    under its name. Another system, added, renamed or installed as a capa, is
+    refused that name until nothing uses it any more, or until whoever adds it
+    confirms that the rules are meant for it, for example after a new address.
+    The confirmation is in the audit log. The same system gets its name back
+    without a question. Scripts that call the API confirm with `confirmedNames`.
+  - **After the upgrade, check the rules if systems were renamed or deleted
+    before.** oc8 only knows of names lost from now on; an older one is free,
+    and a system that gets it still takes over the rules.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**

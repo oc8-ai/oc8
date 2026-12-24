@@ -8,6 +8,7 @@ import type {
   OAuthErrorCode,
 } from "@/lib/connections";
 import { refusedChoice } from "@/lib/connections";
+import { nameRefusalText } from "@/lib/failure-text";
 
 type T = (en: string, de: string) => string;
 
@@ -164,6 +165,8 @@ export function returnErrorText(code: string, t: T): string {
 }
 
 export function startErrorText(err: unknown, t: T): string {
+  const named = nameRefusalText(err, t);
+  if (named) return named;
   if (
     err instanceof ApiError &&
     err.status === 400 &&
@@ -213,6 +216,8 @@ export function saveErrorText(
 ): string {
   const refused = label && refusedChoiceText(err, t, label);
   if (refused) return refused;
+  const named = nameRefusalText(err, t);
+  if (named) return named;
   if (err instanceof ApiError) {
     if (err.status === 403) {
       return t("You are not allowed to do this.", "Du hast dafür keine Berechtigung.");

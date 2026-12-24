@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { AppShell } from "../components/app-shell";
+import { NameInUseDialog } from "../components/connections/name-in-use-dialog";
 import { Toaster } from "../components/ui/sonner";
 import { LanguageProvider, useT } from "../lib/i18n";
 import { LiveUpdatesProvider } from "../lib/live/provider";
@@ -404,6 +405,7 @@ function RootComponent() {
             <LiveUpdatesProvider>
               <AuthGate>
                 <ChatSlotProviders>{gatedContent}</ChatSlotProviders>
+                <NameInUseDialog />
               </AuthGate>
               {/*
                 The ONE <Toaster/> in the app, deliberately a sibling of `gatedContent`

@@ -586,6 +586,9 @@ class CreateMcpConnectionRequest(CamelModel):
     # stores secret *names*. Values are resolved inside the backend at launch.
     env: dict[str, str] = {}
     secret_env: dict[str, str] = {}
+    #: Names another system had and rules still use (409 `system_name_in_use`):
+    #: the person says that those rules are meant for this one.
+    confirmed_names: list[str] = []
 
 
 class UpdateMcpConnectionRequest(CamelModel):
@@ -602,6 +605,8 @@ class UpdateMcpConnectionRequest(CamelModel):
     scopes: list[str] | None = None
     env: dict[str, str] | None = None
     secret_env: dict[str, str] | None = None
+    #: As on `CreateMcpConnectionRequest`.
+    confirmed_names: list[str] = []
 
 
 class HttpTestCallRequest(CamelModel):

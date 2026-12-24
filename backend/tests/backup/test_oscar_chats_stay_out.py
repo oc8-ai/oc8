@@ -1460,6 +1460,7 @@ _JSON_COLUMNS: dict[str, dict[str, str]] = {
     "mcp_connection": {"scopes": _SETTING, "config": _SETTING, "health": _FIGURE},
     "member_dashboard_layout": {"widgets": _SETTING},
     "memory_record": {"metadata": _WITH_ROW},
+    "lost_system_name": {"target": _SETTING, "declared": _SETTING},
     "model_config": {
         "params": _SETTING,
         "fallbacks": _SETTING,
