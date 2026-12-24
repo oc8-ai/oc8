@@ -203,17 +203,22 @@ async def replacement_of(db: AsyncSession, conn_id: uuid.UUID) -> m.McpConnectio
     retired into, however often. None when that is gone, or nowhere.
 
     To compare rows, not to work on one: that is `connection_for_context`,
-    which redirects a run only to a tool row."""
+    which redirects a run only to a tool row. It is a copy with only what
+    `data_rights.systems.same_tool` compares, in no session: read into the
+    session, it would change under whoever holds the row, between the check of
+    a call and the call."""
+    row = m.McpConnection
+    read = (row.id, row.tenant_id, row.name, row.config, row.server_url, row.transport)
     seen: set[uuid.UUID] = set()
     following: uuid.UUID | None = conn_id
     while following is not None and following not in seen:
         seen.add(following)
-        row = await db.get(m.McpConnection, following, populate_existing=True)
-        if row is None:
+        stored = (await db.execute(select(*read).where(row.id == following))).one_or_none()
+        if stored is None:
             return None
-        cfg = row.config if isinstance(row.config, dict) else {}
+        cfg = stored.config if isinstance(stored.config, dict) else {}
         if RETIRED_KEY not in cfg:
-            return row
+            return m.McpConnection(**stored._mapping)
         following = uuid_or_none(cfg[RETIRED_KEY])
     return None
 

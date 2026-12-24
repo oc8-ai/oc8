@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent import engine as engine_module
 from oc8.agent import mcp_pool
 from oc8.agent.control_tools import READ_RESOURCE, _execute_read_resource
 from oc8.agent.harness.calls import call_sig
 from oc8.agent.outward import outward_target, remember_delivery
+from oc8.api import mcp_gateway
+from oc8.api.v1 import internal_agent
 from oc8.connections.consolidate import consolidate_tenant
+from oc8.data_rights import decide
 from oc8.data_rights.asker import OUTSIDE, asker_stamp
 from oc8.data_rights.decide import DataCheck, Reader, stored_reader
 from oc8.guardrails.model import GuardrailRule, rule_hash
@@ -494,6 +499,72 @@ _ONCE = pytest.mark.parametrize(
     ],
     ids=["write", "message"],
 )
+
+
+_SALARIES = {"model": "hr.employee", "fields": ["name", "private_email"]}
+
+
+async def _two_companies(gate: Gate) -> m.McpConnection:
+    """Two systems of one capa, whose sales and nothing of whose staff Anna's
+    team may see. Unattended. Returns the second."""
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.writes_unread()
+    await gate.world.release(gate.team, "odoo", {"accounting", "sales"})
+    second = await _attach(gate)
+    await gate.world.release(gate.team, "odoo_b", {"sales"})
+    return second
+
+
+def _during(gate: Gate, call: int, change: Callable[[], Awaitable[None]]) -> None:
+    """`change` happens while the far system works on its `call`-th call."""
+    answer = gate.bridge.call
+
+    async def and_then(name: str, arguments: dict[str, Any]) -> str:
+        result = await answer(name, arguments)
+        if len(gate.bridge.calls) == call:
+            await change()
+        return result
+
+    gate.bridge.call = and_then  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("record", [5, 6], ids=["repeat", "other_record"])
+async def test_a_system_renamed_mid_leg_is_still_checked(gate: Gate, record: int) -> None:
+    """The same message to the same number makes the once-guard look the
+    systems up; the next call is checked all the same."""
+    second = await _two_companies(gate)
+    _during(gate, 1, lambda: gate.world.change(m.McpConnection, second.id, name="renamed"))
+    results = await gate.calls(
+        [
+            (gate.named(gate.conn, "post_message"), _MESSAGE),
+            (gate.named(second, "post_message"), {**_MESSAGE, "record_id": record}),
+            (gate.named(second, "search_records"), _SALARIES),
+        ]
+    )
+    assert "search_records" not in [name for name, _ in gate.bridge.calls]
+    assert results[-1].text.startswith("ERROR")
+
+
+async def test_a_call_goes_to_the_system_it_was_checked_for(
+    gate: Gate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody points the connection elsewhere just after the check, and the
+    once-guard looks it up before the call."""
+    second = await _two_companies(gate)
+    await gate.call(gate.named(gate.conn, "post_message"), _MESSAGE)
+    await gate.goes_on()
+    module = {"engine": engine_module, "gateway": mcp_gateway, "internal_agent": internal_agent}
+    check = decide.check_data
+
+    async def and_then_moved(*args: Any, **kw: Any) -> DataCheck:
+        found = await check(*args, **kw)
+        config = {**second.config, "args": ["elsewhere"]}
+        await gate.world.change(m.McpConnection, second.id, config=config)
+        return found
+
+    monkeypatch.setattr(module[gate.kind], "check_data", and_then_moved)
+    await gate.call(gate.named(second, "post_message"), _MESSAGE)
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
 
 
 @_ONCE

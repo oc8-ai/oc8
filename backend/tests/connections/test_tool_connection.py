@@ -23,7 +23,7 @@ from oc8.connections.access import (
     resolve_tool_access,
 )
 from oc8.connections.runtime_env import integration_connections
-from oc8.connections.tool_connection import tool_connection
+from oc8.connections.tool_connection import RETIRED_KEY, replacement_of, tool_connection
 from oc8.connections.usable import department_systems, member_may_use
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row, member
@@ -396,3 +396,30 @@ async def test_binding_fingerprint_is_unchanged_for_an_unconsolidated_tenant(
         every = await binding_fingerprint(db, live, None, version_id=_FP_VERSION)
         one = await binding_fingerprint(db, live, KEY, version_id=_FP_VERSION)
     assert (every, one) == (_FP_BASE_ALL, _FP_BASE_ONE)
+
+
+async def test_looking_up_a_replacement_leaves_the_rows_the_session_holds(
+    app_session: AppSessionFactory,
+) -> None:
+    """A run holds its rows from the check of a call to the call itself."""
+    tenant = uuid.uuid4()
+    old, new = uuid.uuid4(), uuid.uuid4()
+    async with app_session(tenant) as db:
+        for row_id, config in ((old, {RETIRED_KEY: str(new)}), (new, {"args": ["here"]})):
+            db.add(
+                m.McpConnection(
+                    id=row_id, tenant_id=tenant, name="ledger", server_url="", config=config
+                )
+            )
+    async with app_session(tenant) as db:
+        held = [await db.get_one(m.McpConnection, row_id) for row_id in (old, new)]
+        async with app_session(tenant) as other:
+            row = await other.get_one(m.McpConnection, new)
+            row.name, row.config = "renamed", {"args": ["elsewhere"]}
+        found = await replacement_of(db, old)
+        assert found is not None
+        assert (found.id, found.name, found.config) == (new, "renamed", {"args": ["elsewhere"]})
+        assert [row.name for row in held] == ["ledger", "ledger"]
+        assert held[1].config == {"args": ["here"]}
+        assert found not in db
+        assert not db.new
