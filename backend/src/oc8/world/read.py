@@ -80,7 +80,7 @@ _MOST_NEXT_ASKED: Final = 1000
 _FURTHER: Final = 10
 #: Visible records that are few, and how many events are gone back over for many.
 _FEW: Final = 2000
-_BACK: Final = (1000, 8000, 32000)
+_BACK: Final = (1000, 4000, 16000)
 #: What an agent did, and what the source tells of the same. Nothing else: that an
 #: order was cancelled is not what an agent's change of it says.
 _TELLS: Final = {"agent_changed": "status_changed", "agent_created": "created"}
