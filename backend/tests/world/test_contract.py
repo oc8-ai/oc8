@@ -169,6 +169,15 @@ def _page(**more: Any) -> Change:
     return lambda _, world: world["page"].update(more)
 
 
+def _with_relation(
+    connection: dict[str, Any], world: dict[str, Any], shows: dict[str, str]
+) -> None:
+    """The bill keeps the text of a field that points to another record."""
+    connection["data_fields"][BILL].append("stage")
+    connection["relation_fields"][BILL].append("stage")
+    world["entities"][BILL].update(facts=["stage"], shows=shows)
+
+
 REFUSED: dict[str, tuple[Change, str]] = {
     "an entity without a data area": (
         lambda _, world: world["entities"].update(secret=world["entities"][PARTY]),
@@ -300,6 +309,87 @@ REFUSED: dict[str, tuple[Change, str]] = {
     "a single value compared with in": (_entity(BILL, open_when=[["state", "in", "a"]]), "a list"),
     "a misspelt argument of the list tool": (_page(limit="maximum"), "cannot be placed"),
     "an argument that is fixed as well": (_page(fixed={"where": []}), "named twice, or fixed"),
+    "a fixed argument no list classifies": (
+        _page(fixed={"include": "all"}),
+        r"fixed arguments .*: \['include'\]",
+    ),
+    "a fixed argument that names fields": (
+        lambda connection, world: (
+            connection["path_arguments"].append("groups"),
+            connection["refused_arguments"]["find"].append("groups"),
+            world["page"].update(fixed={"groups": "title"}),
+        ),
+        r"fixed arguments .*: \['groups'\]",
+    ),
+    "a fixed argument that writes": (
+        lambda connection, world: (
+            connection.update(value_arguments=["values"]),
+            connection["plain_arguments"].append("values"),
+            world["page"].update(fixed={"values": "x"}),
+        ),
+        r"fixed arguments .*: \['values'\]",
+    ),
+    "a fixed list of names": (_page(fixed={"mode": ["margin"]}), "only plain settings"),
+    "a fixed list of names in a table": (
+        _page(fixed={"mode": {"also": ["margin"]}}),
+        "only plain settings",
+    ),
+    "a fixed list written as a text": (_page(fixed={"mode": ' ["margin"]'}), "only plain settings"),
+    "a leave_out that lacks a condition": (
+        _entity(PARTY, leave_out=["|", ["is_staff", "=", False]]),
+        "not a complete filter",
+    ),
+    "a leave_out of an operator alone": (_entity(PARTY, leave_out=["!"]), "not a complete filter"),
+    "a leave_out that is no filter": (
+        _entity(PARTY, leave_out=[5, {"is_staff": False}]),
+        "not a complete filter",
+    ),
+    "a leave_out with half a condition": (
+        _entity(PARTY, leave_out=[["is_staff", "="]]),
+        "not a complete filter",
+    ),
+    "a link as the name": (_entity(BILL, name="payer"), r"links as plain values: \['payer'\]"),
+    "a link as a due date": (_entity(BILL, due="payer"), r"links as plain values: \['payer'\]"),
+    "a link as a key": (
+        _entity(BILL, keys={"mail": "payer"}),
+        r"links as plain values: \['payer'\]",
+    ),
+    "a relation as the name of a part": (
+        lambda _, world: world["entities"][PARTY]["part_of"].update(name="above"),
+        r"links as plain values: \['above'\]",
+    ),
+    "a link as a fact": (_entity(BILL, facts=["payer"]), r"keeps the text of links: \['payer'\]"),
+    "a link as the status": (
+        _entity(BILL, status="payer", events=[]),
+        r"keeps the text of links: \['payer'\]",
+    ),
+    "a link nobody knows as a relation as a fact": (
+        lambda connection, world: (
+            connection["relation_fields"].pop(BILL),
+            world["entities"][BILL].update(facts=["payer"]),
+        ),
+        r"keeps the text of links: \['payer'\]",
+    ),
+    "a relation as a fact without its target": (
+        lambda connection, world: _with_relation(connection, world, {}),
+        r"`shows` has to say .*: \['stage'\]",
+    ),
+    "a relation to a record of the map as a fact": (
+        lambda connection, world: _with_relation(connection, world, {"stage": PARTY}),
+        r"another data area or of the map: \['stage'\]",
+    ),
+    "a relation to another area as a fact": (
+        lambda connection, world: _with_relation(connection, world, {"stage": "note"}),
+        r"another data area or of the map: \['stage'\]",
+    ),
+    "a target of a field that is not kept": (
+        _entity(BILL, shows={"title": "x"}),
+        r"`shows` names fields .*: \['title'\]",
+    ),
+    "a list tool that reads and changes": (
+        lambda connection, _: connection["scopes"]["modify"].append("find"),
+        "'find' is not one of the tools in scopes.read",
+    ),
     "a word that is no kind": (_entity(BILL, kind="Big Bill"), "should match pattern"),
     "an unknown attribute": (_entity(BILL, nmae="title"), "Extra inputs"),
 }
@@ -310,6 +400,40 @@ def test_is_refused(name: str) -> None:
     change, said = REFUSED[name]
     with pytest.raises(ManifestError, match=said):
         _parsed(change)
+
+
+def test_a_relation_that_is_no_record_of_the_map_may_be_a_fact() -> None:
+    """A country, or a stage of the same area."""
+    for target in ("country", "phase"):
+
+        def change(connection: dict[str, Any], world: dict[str, Any], to: str = target) -> None:
+            connection["data_areas"]["phase"] = "accounting"
+            connection["data_fields"]["phase"] = ["title"]
+            _with_relation(connection, world, {"stage": to})
+
+        assert _parsed(change).world.entities[BILL].facts == ["stage"]
+
+
+@pytest.mark.parametrize(
+    "leave_out",
+    [
+        [],
+        ["|", ["a", "=", 1], ["b.c", "in", [1, 2]]],
+        [["a", "=", 1], "|", "!", ["b", "=", 1], "&", ["c", "=", 1], ["d", "=", 1]],
+    ],
+)
+def test_a_complete_leave_out_is_accepted(leave_out: list[Any]) -> None:
+    party = _parsed(_entity(PARTY, leave_out=leave_out)).world.entities[PARTY]
+    assert party.leave_out == leave_out
+
+
+@pytest.mark.parametrize("fixed", [{}, {"mode": {"all": True, "of": [1, 2]}}, {"skip_note": "yes"}])
+def test_a_fixed_setting_is_accepted(fixed: dict[str, Any]) -> None:
+    def change(connection: dict[str, Any], world: dict[str, Any]) -> None:
+        connection["plain_arguments"].append("skip_note")
+        world["page"].update(fixed=fixed)
+
+    assert _parsed(change).world.page.fixed == fixed
 
 
 def test_leave_out_alone_may_name_what_is_not_released() -> None:

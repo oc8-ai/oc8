@@ -968,6 +968,7 @@ changed = "write_date"
 created = "create_date"
 archived_when = [["active", "=", false]]
 facts = ["function", "city", "country_id"]
+shows = { country_id = "res.country" }
 keys = { vat = "vat", mail = "email", domain = "website" }
 only_when_linked = [["is_company", "=", false], ["parent_id", "=", false]]
 # `partner_share` is false for the contact of an internal user. Of the types
@@ -1008,6 +1009,7 @@ status = "stage_id"
 open_when = [["active", "=", true], ["probability", "<", 100]]
 archived_when = [["active", "=", false]]
 due = "date_deadline"
+shows = { stage_id = "crm.stage" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 events = [{ what = "created" }, { what = "status_changed", field = "stage_id" }]
 
@@ -1022,6 +1024,7 @@ status = "state"
 open_when = [["state", "in", ["draft", "sent", "sale"]]]
 due = "commitment_date"
 facts = ["amount_untaxed", "amount_total", "currency_id", "date_order", "client_order_ref"]
+shows = { currency_id = "res.currency" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 roles = [{ role = "customer", field = "partner_id", when = [["state", "=", "sale"]] }]
 events = [
@@ -1044,6 +1047,7 @@ facts = [
     "move_type", "payment_state", "amount_untaxed", "amount_total", "amount_residual",
     "currency_id", "invoice_date", "ref",
 ]
+shows = { currency_id = "res.currency" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 roles = [
     { role = "customer", field = "partner_id", when = [["move_type", "in", ["out_invoice", "out_refund"]]] },
@@ -1067,6 +1071,7 @@ status = "stage_id"
 open_when = [["active", "=", true], ["close_date", "=", false]]
 archived_when = [["active", "=", false]]
 facts = ["ticket_ref", "priority", "close_date"]
+shows = { stage_id = "helpdesk.stage" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 events = [{ what = "created" }, { what = "status_changed", field = "stage_id" }]
 
@@ -1092,6 +1097,7 @@ open_when = [["active", "=", true], ["state", "not in", ["1_done", "1_canceled"]
 archived_when = [["active", "=", false]]
 due = "date_deadline"
 facts = ["priority", "state"]
+shows = { stage_id = "project.task.type" }
 links = [
     { field = "project_id", kind = "belongs_to", entity = "project.project" },
     { field = "parent_id", kind = "belongs_to", entity = "project.task" },

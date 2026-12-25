@@ -64,6 +64,47 @@ def _fields_of(*conditions: Condition | None) -> set[str]:
     return {field for condition in conditions for field, _, _ in condition or []}
 
 
+def _conditions(filter_: Sequence[Any]) -> list[tuple[list[Any], bool]]:
+    """The conditions of a complete filter in the source's form (operators stand
+    before what they join), each with whether every record found meets it: it is
+    under no `|` or `!`. Raises ValueError for a filter that lacks a condition,
+    which would take the next one put behind it."""
+    found: list[tuple[list[Any], bool]] = []
+    missing: list[bool] = []
+    for item in filter_:
+        always = missing.pop() if missing else True
+        if item in ("&", "|", "!"):
+            missing += [always and item == "&"] * (1 if item == "!" else 2)
+        elif _is_condition(item):
+            found.append((item, always))
+        else:
+            raise ValueError(f"not a complete filter: {item!r} is no condition")
+    if missing:
+        raise ValueError(f"not a complete filter: it lacks {len(missing)} condition(s)")
+    return found
+
+
+def _is_condition(item: Any) -> bool:
+    if not isinstance(item, list) or len(item) != 3 or not (item[0] and item[1]):
+        return False
+    compared = item[2] if isinstance(item[2], list) else [item[2]]
+    named = isinstance(item[0], str) and isinstance(item[1], str)
+    return named and all(isinstance(value, bool | int | float | str) for value in compared)
+
+
+def _is_plain_setting(value: Any) -> bool:
+    """A number, a word, a list of numbers, or a table of these: nothing that
+    could list fields or write values."""
+    if isinstance(value, Mapping):
+        return all(
+            _is_plain_setting(item) and not isinstance(item, Mapping) for item in value.values()
+        )
+    if isinstance(value, list):
+        return all(isinstance(item, bool | int | float) for item in value)
+    # The server may read a text as the JSON it holds.
+    return not (isinstance(value, str) and value.strip().startswith(("[", "{", '"')))
+
+
 class _Declared(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,7 +122,12 @@ class _Declared(BaseModel):
 
 
 class LinkDecl(_Declared):
-    """`field` names a record of `entity`. `when`: only on records it holds for."""
+    """`field` names a record of `entity`. `when`: only on records it holds for.
+
+    A source may answer such a field with the other record's name beside its id.
+    Of a field declared here, in a role or in a part only the ID is ever kept:
+    the name belongs to the other record and its area, and that record may be one
+    `leave_out` holds back."""
 
     field: Name
     kind: LinkKind
@@ -143,6 +189,10 @@ class EntityDecl(_Declared):
     archived_when: Condition | None = None
     due: Name | None = None
     facts: list[Name] = []
+    #: What the status or a fact points to, where it is a relation (a country, a
+    #: stage): its text is kept with this record, so it may be no record of the
+    #: map and of no other data area.
+    shows: dict[Name, Name] = {}
     keys: dict[KeyRule, Name] = {}
     links: list[LinkDecl] = []
     roles: list[RoleDecl] = []
@@ -150,8 +200,9 @@ class EntityDecl(_Declared):
     #: Records it holds for come only when another record names them.
     only_when_linked: Condition | None = None
     #: Added to EVERY request for this entity, one by id included, in the
-    #: source's own form: what it does not let through stays out. Its fields need
-    #: not be released, as they are never fetched.
+    #: source's own form: what it does not let through stays out. Core adds it
+    #: last, behind every other condition, and it is a complete filter, so it can
+    #: only narrow. Its fields need not be released, as they are never fetched.
     leave_out: list[Any] = []
     events: list[EventDecl] = []
 
@@ -169,6 +220,14 @@ class EntityDecl(_Declared):
         if part is not None:
             named |= {part.field, part.name or self.name} | _fields_of(part.when)
         return sorted(named)
+
+    @model_validator(mode="after")
+    def _leave_out_only_narrows(self) -> EntityDecl:
+        try:
+            _conditions(self.leave_out)
+        except ValueError as exc:
+            raise ValueError(f"leave_out is {exc}") from None
+        return self
 
     @model_validator(mode="after")
     def _refers_to_what_it_keeps(self) -> EntityDecl:
@@ -220,7 +279,8 @@ class PageDecl(_Declared):
     #: Fields of the answer that, unless empty, say that something is missing.
     incomplete: list[Name] = []
     #: Added by core to every page, never by an agent: the connection's
-    #: `refused_arguments` hold for agents as before.
+    #: `refused_arguments` hold for agents as before. Plain settings only, of an
+    #: argument that is in that list or in `plain_arguments`.
     fixed: dict[str, Any] = {}
 
     def arguments(
@@ -263,12 +323,16 @@ class WorldDecl(_Declared):
     def check(self, connection: ToolPackConnection) -> None:
         """Raise ValueError for anything the connection's data rights do not
         cover, or that names what is not there."""
+        from oc8.authz.pdp import required_right
+
         where = f"connection '{connection.key}' world"
-        scopes = connection.scopes if isinstance(connection.scopes, dict) else {}
-        read = scopes.get("read") or []
+        scopes = connection.scopes if isinstance(connection.scopes, dict) else None
         for tool in (self.list_tool, *(query.tool for query in self.queries)):
-            if tool not in read:
-                raise ValueError(f"{where}: '{tool}' is not one of the tools in scopes.read")
+            if required_right(tool, scopes) != "read":
+                raise ValueError(
+                    f"{where}: '{tool}' is not one of the tools in scopes.read, or changes as well"
+                )
+        self._check_fixed(where, connection)
         for name, entity in self.entities.items():
             self._check_entity(f"{where} entity '{name}'", name, entity, connection)
         keys = [query.key for query in self.queries]
@@ -276,6 +340,23 @@ class WorldDecl(_Declared):
             raise ValueError(f"{where}: two queries have one key")
         for query in self.queries:
             self._check_query(f"{where} query '{query.key}'", query, connection)
+
+    def _check_fixed(self, where: str, connection: ToolPackConnection) -> None:
+        """The pages below are judged without the fixed arguments, so none may
+        bring in what they do not show."""
+        fixed = self.page.fixed
+        allowed = {
+            *connection.plain_arguments,
+            *connection.refused_arguments.get(self.list_tool, ()),
+        }
+        allowed -= {*connection.path_arguments, *connection.value_arguments}
+        if bad := sorted(set(fixed) - allowed):
+            raise ValueError(
+                f"{where} page: fixed arguments have to be plain_arguments or refused_arguments "
+                f"of the list tool: {bad}"
+            )
+        if bad := sorted(name for name, value in fixed.items() if not _is_plain_setting(value)):
+            raise ValueError(f"{where} page: fixed arguments take only plain settings: {bad}")
 
     def _check_entity(
         self, where: str, name: str, entity: EntityDecl, connection: ToolPackConnection
@@ -295,6 +376,7 @@ class WorldDecl(_Declared):
         targets |= {entity.part_of.entity} if entity.part_of else set()
         if unknown := sorted(targets - set(self.entities)):
             raise ValueError(f"{where} links to undeclared entities: {unknown}")
+        self._check_linked_texts(where, name, entity, connection)
         # The pages core will ask for, judged like anybody's call. This finds a
         # misspelt argument and a link compared with anything but ids.
         for condition in (entity.open_when, entity.archived_when, entity.only_when_linked, []):
@@ -310,6 +392,35 @@ class WorldDecl(_Declared):
                     f"{where}: a page of it cannot be placed in its data area; check the "
                     "argument names under page, and that links are compared with ids only"
                 )
+
+    def _check_linked_texts(
+        self, where: str, name: str, entity: EntityDecl, connection: ToolPackConnection
+    ) -> None:
+        """The text a source gives for a link is the other record's."""
+        links = {link.field for link in entity.links}
+        links |= {entity.part_of.field} if entity.part_of else set()
+        relations = links | set(connection.relation_fields.get(name, ()))
+        plain = {entity.name, entity.changed, entity.created, *entity.kind_when}
+        plain |= {entity.due or "", entity.part_of.name if entity.part_of else ""}
+        plain |= set(entity.keys.values())
+        if bad := sorted(plain & relations):
+            raise ValueError(f"{where} reads links as plain values: {bad}")
+        kept = {entity.status or "", *entity.facts}
+        if bad := sorted(kept & links):
+            raise ValueError(f"{where} keeps the text of links: {bad}")
+        if stray := sorted(set(entity.shows) - kept):
+            raise ValueError(f"{where}: `shows` names fields that are no status or fact: {stray}")
+        if silent := sorted((kept & relations) - set(entity.shows)):
+            raise ValueError(f"{where}: `shows` has to say what these point to: {silent}")
+        area = connection.data_areas[name]
+        if others := sorted(
+            field
+            for field, target in entity.shows.items()
+            if target in self.entities or connection.data_areas.get(target, area) != area
+        ):
+            raise ValueError(
+                f"{where} keeps the text of records of another data area or of the map: {others}"
+            )
 
     def _check_query(self, where: str, query: QueryDecl, connection: ToolPackConnection) -> None:
         from oc8.data_rights.areas import declared_call_areas
