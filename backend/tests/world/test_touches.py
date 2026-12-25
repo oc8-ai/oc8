@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, event, select, text, update
+from sqlalchemy import delete, event, select, text, true, update
 from sqlalchemy.engine import Engine
 
 from oc8 import models as m
@@ -1262,28 +1262,134 @@ async def test_a_tick_looks_back_to_the_last_full_one(
     assert await one.told() == BOTH
 
 
-@pytest.mark.parametrize("limit", ["runs", "time"])
-async def test_a_tick_makes_up_for_only_so_much_and_the_next_goes_on(
-    one: Office, limit: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def _missed_runs(one: Office, *hours_ago: float) -> list[uuid.UUID]:
+    """Each changed invoice 7 before the page with it was committed."""
     await one.open()
     await one.organisation()
     await one.emptied()
+    ended: list[uuid.UUID] = []
     async with one.world.app_session(one.world.tenant) as page:
         await one.delivered(one.source, "7", page)
-        for _ in range(3):
+        for hours in hours_ago:
             one.run_id = await one.scheduled()
             async with one.world.app_session(one.world.tenant) as db:
                 await one.noted(db)
             await one.ends()
+            await _ended_ago(one, hours)
+            ended.append(one.run_id)
+    return ended
+
+
+async def _changes_told(one: Office) -> set[uuid.UUID | None]:
+    return {e.run_id for e in await one.rows(m.WorldEvent) if e.what == "agent_changed"}
+
+
+async def test_a_tick_makes_up_for_only_so_much_and_the_next_goes_on(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = await _missed_runs(one, 0.3, 0.2, 0.1)
     await _alone(one, monkeypatch)
-    if limit == "runs":
-        monkeypatch.setattr(touches, "_RUNS_A_TICK", 1)
-    else:
-        monkeypatch.setattr(touches, "_SECONDS_A_TICK", 0.0)
+    monkeypatch.setattr(touches, "_RUNS_A_TICK", 1)
     for told in (1, 2, 3):
         await touches.make_up_events()
-        assert (await one.told()).count(("agent_changed", "7")) == told
+        assert await _changes_told(one) == set(runs[:told])
+
+
+async def test_what_was_not_committed_is_looked_at_again(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = await _missed_runs(one, 20, 19, 18)
+    await _alone(one, monkeypatch)
+    monkeypatch.setattr(touches, "_RUNS_A_TICK", 1)
+    await touches.make_up_events()
+
+    @asynccontextmanager
+    async def fails(tenant_id: uuid.UUID | None) -> AsyncIterator[Any]:
+        async with tenant_session(tenant_id) as db:
+            yield db
+            if tenant_id == one.world.tenant:
+                raise ConnectionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr("oc8.db.session.tenant_session", fails)
+        await touches.make_up_events()
+    assert await _changes_told(one) == set(runs[:1])
+    for _ in range(3):
+        await touches.make_up_events()
+    assert await _changes_told(one) == set(runs)
+
+
+async def test_a_run_whose_events_fail_does_not_stop_the_others(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, bad, last = await _missed_runs(one, 0.3, 0.2, 0.1)
+    await _alone(one, monkeypatch)
+    tells = touches._events_of_ended
+
+    async def fails(db: Any, notes: Any) -> Any:
+        if bad in {note.run_id for note in notes}:
+            await db.execute(text("SELECT 'SECRET-1' || chr(0)"))
+        return await tells(db, notes)
+
+    monkeypatch.setattr(touches, "_events_of_ended", fails)
+    await touches.make_up_events()
+    assert await _changes_told(one) == {first, last}
+
+
+async def test_the_next_tick_begins_after_the_organisation_the_last_stopped_at(
+    monkeypatch: pytest.MonkeyPatch, one: Office
+) -> None:
+    """A large one fills every tick; the small ones get their turn all the same."""
+    await one.organisation()
+    small = uuid.uuid4()
+    async with one.world.app_session(small) as db:
+        db.add(m.Organization(id=small, slug=small.hex, name="Small", settings={}))
+    async with tenant_session(None) as db:
+        everyone = sorted(await db.scalars(select(m.Organization.id)))
+    large, seen = everyone[0], list[uuid.UUID]()
+
+    async def step(tenant_id: uuid.UUID, left: int, _until: float) -> int:
+        seen.append(tenant_id)
+        return 0 if tenant_id == large else left
+
+    monkeypatch.setattr(touches, "_no_system", {})
+    monkeypatch.setattr(touches, "_stopped_at", {})
+    for _ in range(3):
+        await touches._for_tenants("a test", true(), step, 1)
+    assert seen == [large, *everyone[1:], large, *everyone[1:], large]
+
+
+async def test_a_look_costs_the_same_however_many_runs_ended(one: Office) -> None:
+    await _missed_runs(one, *[0.1] * 3)
+    asked: list[str] = []
+
+    def count(*said: Any) -> None:
+        asked.append(said[2])
+
+    async def cost() -> int:
+        await touches.make_up_events()
+        async with tenant_session(one.world.tenant) as db:
+            work = await touches._ended_or_decided(db, one.world.tenant, _a_day_ago(), 200)
+            asked.clear()
+            event.listen(Engine, "before_cursor_execute", count)
+            try:
+                await touches._tell_all(db, [note for *_, note in work])
+            finally:
+                event.remove(Engine, "before_cursor_execute", count)
+        return len(asked)
+
+    few = await cost()
+    for _ in range(5):
+        one.run_id = await one.scheduled()
+        async with one.world.app_session(one.world.tenant) as db:
+            await one.noted(db)
+        await one.ends()
+    assert len(await _changes_told(one)) == 8 and await cost() == few
+
+
+def _a_day_ago() -> touches._Sweep:
+    now = dt.datetime.now(dt.UTC)
+    return touches._Sweep(now, now - dt.timedelta(days=1), uuid.UUID(int=0))
 
 
 async def test_a_delivery_waits_for_nobody_and_never_fails(
@@ -1346,6 +1452,17 @@ async def test_a_task_is_told_of_the_records_it_changed(
     await one.emptied()
     await one.delivered(one.source, "7")
     assert await one.told() == [("agent_changed", "7"), (what, "7")]
+
+
+async def test_a_run_not_over_yet_has_no_end_to_tell(one: Office) -> None:
+    """Another run of its task is, and the task with it."""
+    await one.open()
+    await one.emptied()
+    await one.call("update_record", UPDATE)
+    await one.next_run(None)
+    await one.ends()
+    await one.delivered(one.source, "7")
+    assert await one.told() == [("agent_changed", "7")]
 
 
 async def test_a_task_that_touched_nothing_is_not_told(one: Office) -> None:

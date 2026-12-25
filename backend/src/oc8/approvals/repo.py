@@ -834,14 +834,14 @@ async def decided_tool_cards(
     *,
     tenant_id: uuid.UUID,
     run_ids: Collection[uuid.UUID],
-    task_id: uuid.UUID | None = None,
+    card_ids: Collection[uuid.UUID] = (),
     connection_id: uuid.UUID | None = None,
     naming: tuple[Collection[str], Collection[str]] = ((), ()),
     tools: Collection[str] = (),
     since: dt.datetime | None = None,
 ) -> list[ApprovalRequest]:
-    """The held-call cards a person decided that one of the runs raised, that
-    name one of the records (`naming`: the arguments that hold an id, and the
+    """The held-call cards a person decided that one of the runs raised, that are
+    among `card_ids`, that name one of the records (`naming`: the arguments that hold an id, and the
     ids), or that hold a call of one of the `tools`.
 
     No actor: the map of records (`world.touches`) notes who decided what about
@@ -851,6 +851,7 @@ async def decided_tool_cards(
     fields, ids = naming
     any_of = [
         one_of(payload["run_id"].astext, [str(run_id) for run_id in run_ids]),
+        one_of(ApprovalRequest.id, card_ids),
         one_of(payload["tool"].astext, tools),
         *(one_of(payload["arguments"][name].astext, ids) for name in fields),
     ]
@@ -861,8 +862,6 @@ async def decided_tool_cards(
         ApprovalRequest.decided_by.is_not(None),
         or_(*any_of),
     )
-    if task_id is not None:
-        stmt = stmt.where(ApprovalRequest.task_id == task_id)
     if connection_id is not None:
         stmt = stmt.where(payload["connection_id"].astext == str(connection_id))
     if since is not None:

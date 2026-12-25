@@ -171,11 +171,13 @@ class _Called:
 
 @dataclass(frozen=True)
 class _Decided:
+    tenant_id: uuid.UUID
     card_id: uuid.UUID
 
 
 @dataclass(frozen=True)
 class _Ended:
+    tenant_id: uuid.UUID
     run_id: uuid.UUID
     task_id: uuid.UUID
 
@@ -232,7 +234,7 @@ async def note_decision(db: AsyncSession, approval: m.ApprovalRequest) -> None:
             # event that is lost.
             approval.payload = {**approval.payload, PLACE_KEY: place}
             await db.flush()
-        _stage(db, _Decided(approval.id))
+        _stage(db, _Decided(approval.tenant_id, approval.id))
     except Exception as exc:
         _missed("a decision", exc)
 
@@ -241,7 +243,7 @@ async def note_run_ended(db: AsyncSession, run: m.AgentRun) -> None:
     """After a run ended and its task with it: what became of the task, and of
     the calls people approved. Never raises."""
     if run.task_id is not None:
-        _stage(db, _Ended(run.id, run.task_id))
+        _stage(db, _Ended(run.tenant_id, run.id, run.task_id))
 
 
 async def note_handoff(db: AsyncSession, handoff: m.Handoff) -> None:
@@ -346,9 +348,9 @@ async def _write(db: AsyncSession, notes: Sequence[_Note]) -> None:
 
         async def outcomes() -> None:
             if await _is_mapped(db):
-                for run_id in runs:
-                    cards = await _cards_of(db, run_id)
-                    await _store(db, await _decisions(db, cards, marks=marks))
+                tenant_id = called[0].touches[0]["tenant_id"]
+                cards = await decided_tool_cards(db, tenant_id=tenant_id, run_ids=runs)
+                await _store(db, await _decisions(db, cards, marks=marks))
 
         await _tried("a change", db, changes)
         await _tried("what came of a decision", db, outcomes)
@@ -358,16 +360,37 @@ async def _write(db: AsyncSession, notes: Sequence[_Note]) -> None:
 
 
 async def _tell(db: AsyncSession, note: _Decided | _Ended | _HandedOver) -> None:
-    if isinstance(note, _Decided):
-        card = await db.get_one(m.ApprovalRequest, note.card_id)
-        await _store(db, await _decisions(db, [card]))
-    elif isinstance(note, _HandedOver):
+    if isinstance(note, _HandedOver):
         await _store(db, await _handoffs(db, m.Handoff.id == note.handoff_id))
     elif await _is_mapped(db):
-        of_task = m.AgentRun.task_id == note.task_id
-        events = [*await _changes(db, of_task), *await _tasks(db, of_task)]
-        events += await _handoffs(db, of_task)
-        await _store(db, events + await _decisions(db, await _cards_of(db, note.run_id)))
+        await _tell_all(db, [note])
+
+
+async def _tell_all(db: AsyncSession, notes: Sequence[_Decided | _Ended]) -> None:
+    """Of one organisation. Asked for all at once: a tick has many."""
+    if not notes:
+        return
+    ended = [note for note in notes if isinstance(note, _Ended)]
+    events = await _events_of_ended(db, ended)
+    cards = await decided_tool_cards(
+        db,
+        tenant_id=notes[0].tenant_id,
+        run_ids=[note.run_id for note in ended],
+        card_ids=[note.card_id for note in notes if isinstance(note, _Decided)],
+    )
+    await _store(db, events + await _decisions(db, cards))
+
+
+async def _events_of_ended(db: AsyncSession, notes: Sequence[_Ended]) -> list[Event]:
+    # Looked up once: runs have no index by task.
+    of_tasks = one_of(m.AgentRun.task_id, {note.task_id for note in notes})
+    runs = list(await db.scalars(select(m.AgentRun.id).where(of_tasks)))
+    of_runs = one_of(m.AgentRun.id, runs)
+    return [
+        *await _changes(db, of_runs),
+        *await _tasks(db, of_runs),
+        *await _handoffs(db, of_runs),
+    ]
 
 
 async def _tried(what: str, db: AsyncSession, step: Callable[[], Awaitable[Any]]) -> bool:
@@ -682,16 +705,22 @@ async def _tasks(db: AsyncSession, *where: ColumnElement[bool]) -> list[Event]:
     """What became of the tasks whose runs changed a record. Not of those that
     only read it: a schedule that looks at a record every hour does nothing
     to it."""
+    ending = m.RunStateTransition
+    # Of these runs only: the history of all is long.
     ended = (
-        select(m.RunStateTransition.run_id, func.max(m.RunStateTransition.at).label("at"))
-        .where(m.RunStateTransition.to_state.in_(_ENDED))
-        .group_by(m.RunStateTransition.run_id)
-        .subquery()
+        select(func.max(ending.at).label("at"))
+        .where(
+            ending.tenant_id == m.AgentRun.tenant_id,
+            ending.run_id == m.AgentRun.id,
+            ending.to_state.in_(_ENDED),
+        )
+        .correlate(m.AgentRun)
+        .lateral()
     )
     found = await db.execute(
         _of_touches(m.Task.id.label("task_id"), m.Task.state, ended.c.at)
         .join(m.Task, m.Task.id == m.AgentRun.task_id)
-        .join(ended, ended.c.run_id == m.AgentRun.id)
+        .join(ended, ended.c.at.is_not(None))
         .where(m.WorldTouch.action != "read", m.Task.state.in_(_TASK_EVENTS), *where)
         .distinct(m.WorldRef.id, m.Task.id)
         .order_by(m.WorldRef.id, m.Task.id, m.WorldTouch.at.desc())
@@ -875,15 +904,6 @@ async def _is_mapped(db: AsyncSession, connection_ids: Collection[uuid.UUID] | N
     if connection_ids is not None:
         query = query.where(one_of(m.WorldSource.connection_id, connection_ids))
     return await db.scalar(query) is not None
-
-
-async def _cards_of(db: AsyncSession, run_id: uuid.UUID) -> list[m.ApprovalRequest]:
-    run = await db.get_one(m.AgentRun, run_id)
-    if run.task_id is None:
-        return []
-    return await decided_tool_cards(
-        db, tenant_id=run.tenant_id, task_id=run.task_id, run_ids=[run.id]
-    )
 
 
 async def _cards_naming(db: AsyncSession, refs: Collection[uuid.UUID]) -> list[m.ApprovalRequest]:
@@ -1205,23 +1225,30 @@ async def backfill_touches() -> None:
     await _for_tenants("earlier work", due, _backfill, _RUNS_A_TICK)
 
 
+#: By kind of work: the organisation the last tick came to. The next one begins
+#: after it, as a large one can use up a tick.
+_stopped_at: dict[str, uuid.UUID] = {}
+
+
 async def _for_tenants(
     what: str,
     due: ColumnElement[bool],
     step: Callable[[uuid.UUID, int, float], Awaitable[int]],
     left: int,
 ) -> None:
-    """One tick: `step` for each organisation, until `left` or the time is used up."""
+    """One tick: `step` for each organisation in turn, until `left` or the time is
+    used up."""
     from oc8.db.session import tenant_session
 
     async with tenant_session(None) as db:
-        # By chance: many wait for a system, and those behind them are to have a turn.
-        found = select(m.Organization.id).where(due).order_by(func.random())
-        tenants = list(await db.scalars(found))
+        tenants = sorted(await db.scalars(select(m.Organization.id).where(due)))
+    last = _stopped_at.get(what, uuid.UUID(int=0))
+    tenants.sort(key=lambda tenant_id: tenant_id <= last)
     now = time.monotonic()
     until = now + _SECONDS_A_TICK
     tenants = [t for t in tenants if t not in _no_system or now - _no_system[t] >= _LOOK_AGAIN]
     for tenant_id in tenants:
+        _stopped_at[what] = tenant_id
         try:
             left = await step(tenant_id, left, until)
         except Exception as exc:
@@ -1247,7 +1274,7 @@ async def _systems(db: AsyncSession, tenant_id: uuid.UUID) -> dict[uuid.UUID, m.
     return conns
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Sweep:
     """A look at what ended or was decided, up to where it has come."""
 
@@ -1277,58 +1304,54 @@ async def _make_up(tenant_id: uuid.UUID, left: int, until: float) -> int:
         now, full = dt.datetime.now(dt.UTC), _swept.get(tenant_id)
         since = now - _AFTER_RESTART if full is None else min(full - _OVERLAP, now - _AT_LEAST)
         sweep = _Sweep(now, since, uuid.UUID(int=0))
-    while True:
-        async with tenant_session(tenant_id) as db:
-            if not await _systems(db, tenant_id) or not await _is_mapped(db):
-                return left
-            at_once = min(_RUNS_AT_ONCE, left)
-            work = await _ended_or_decided(db, tenant_id, sweep, at_once)
+    async with tenant_session(tenant_id) as db:
+        if not await _systems(db, tenant_id) or not await _is_mapped(db):
+            return left
+        work = await _ended_or_decided(db, tenant_id, sweep, left)
+        looked_at = len(work)
+        notes = [note for *_, note in work]
+        if not await _tried("events", db, partial(_tell_all, db, notes)):
+            # One by one, as one of them is at fault.
             looked_at = 0
-            for at, what, note in work:
-                if note is not None:
-                    await _tried("an event", db, partial(_tell, db, note))
-                sweep.at, sweep.last = at, what
+            for note in notes:
+                await _tried("an event", db, partial(_tell_all, db, [note]))
                 looked_at += 1
                 if time.monotonic() >= until:
                     break
-        left -= looked_at
-        if looked_at == len(work) < at_once:
-            _swept[tenant_id] = sweep.began
-            _sweeps.pop(tenant_id, None)
-            return left
-        _sweeps[tenant_id] = sweep
-        if left <= 0 or time.monotonic() >= until:
-            return left
+    # Only now, as the commit may fail.
+    if looked_at == len(work) < left:
+        _swept[tenant_id] = sweep.began
+        _sweeps.pop(tenant_id, None)
+    else:
+        at, last, _ = work[looked_at - 1]
+        _sweeps[tenant_id] = _Sweep(sweep.began, at, last)
+    return left - looked_at
 
 
 async def _ended_or_decided(
     db: AsyncSession, tenant_id: uuid.UUID, sweep: _Sweep, limit: int
-) -> list[tuple[dt.datetime, uuid.UUID, _Ended | _Decided | None]]:
-    """The next ones, in the order of time. None: a run that did nothing to tell."""
+) -> list[tuple[dt.datetime, uuid.UUID, _Ended | _Decided]]:
+    """The next ones, in the order of time."""
     ended = m.RunStateTransition
-    touched = select(m.WorldTouch.id).where(m.WorldTouch.run_id == ended.run_id).exists()
-    found = await db.execute(
-        select(ended.at, ended.run_id, m.AgentRun.task_id, touched.label("touched"))
+    runs = await db.execute(
+        select(ended.at, ended.run_id, m.AgentRun.task_id)
         .join(m.AgentRun, m.AgentRun.id == ended.run_id)
         .where(
             ended.to_state.in_(_ENDED),
             ended.at >= sweep.at,
             tuple_(ended.at, ended.run_id) > (sweep.at, sweep.last),
+            m.AgentRun.task_id.is_not(None),
         )
         .order_by(ended.at, ended.run_id)
         .limit(limit)
     )
-    runs = found.all()
-    cards = await decided_tool_cards(db, tenant_id=tenant_id, run_ids=[run.run_id for run in runs])
-    asked = {str(card.payload.get("run_id")) for card in cards}
-    work: list[tuple[dt.datetime, uuid.UUID, _Ended | _Decided | None]] = []
-    for run in runs:
-        told = run.task_id is not None and (run.touched or str(run.run_id) in asked)
-        work.append((run.at, run.run_id, _Ended(run.run_id, run.task_id) if told else None))
-    for at, card_id in await tool_cards_decided_after(
+    cards = await tool_cards_decided_after(
         db, tenant_id=tenant_id, after=(sweep.at, sweep.last), limit=limit
-    ):
-        work.append((at, card_id, _Decided(card_id)))
+    )
+    work: list[tuple[dt.datetime, uuid.UUID, _Ended | _Decided]] = [
+        *((run.at, run.run_id, _Ended(tenant_id, run.run_id, run.task_id)) for run in runs),
+        *((at, card_id, _Decided(tenant_id, card_id)) for at, card_id in cards),
+    ]
     return sorted(work, key=lambda one: one[:2])[:limit]
 
 
