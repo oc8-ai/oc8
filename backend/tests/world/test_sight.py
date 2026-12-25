@@ -16,7 +16,7 @@ from oc8.world import sight as sight_module
 from oc8.world.read import search, view
 from oc8.world.sight import confirmed, visible, world_sight
 from oc8.world.sources import place_of
-from tests.data_rights.rights import ALL_ODOO, custom, in_days
+from tests.data_rights.rights import ALL_ODOO, custom, in_days, odoo
 from tests.world.chart import NOW, Chart
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
@@ -187,6 +187,36 @@ async def test_a_release_of_one_name_opens_no_other_place_of_the_system(chart: C
     await chart.acme.change(m.WorldSource, chart.sources["second"], target=place)
     assert await _sees(chart, anna) == {"Here"}
     assert await _sees(chart, ben) == {"There"}
+
+
+async def test_a_release_takes_the_connection_its_department_would_use(chart: Chart) -> None:
+    """Until they are made one, a department may have a row of its own by the name."""
+    await _records(chart)
+    anna, ben = await chart.person("anna", *ALL_ODOO), await chart.person("ben", *ALL_ODOO)
+    bens = odoo(chart.acme.tenant)
+    bens.server_url, bens.department_id = "https://ben.example", await _team_of(chart, ben)
+    await chart.acme.system(bens)
+    # The older one: whoever takes just any row of the name takes this.
+    await chart.acme.change(m.McpConnection, bens.id, created_at=in_days(-9))
+    # One login for both teams: only the address of the connection differs.
+    for who in (anna, ben):
+        team = await _team_of(chart, who)
+        chosen = {"credential_id": chart.acme.login, "department_id": team}
+        await chart.add(m.CredentialDepartment(tenant_id=chart.acme.tenant, **chosen))
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+    assert await _sees(chart, ben) == set()
+    # Records read through his row are of his place, and Anna's team has no way there.
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        place = place_of(
+            await db.get_one(m.McpConnection, bens.id),
+            await db.get_one(m.Credential, chart.acme.login),
+        )
+    await chart.acme.change(
+        m.WorldSource, chart.sources["odoo"], target=place, connection_id=bens.id
+    )
+    await chart.acme.change(m.McpConnection, chart.acme.conn.id, name="another")
+    assert await _sees(chart, ben) == {"Solar21", "S1", "INV1"}
+    assert await _sees(chart, anna) == set()
 
 
 async def test_another_organisation_sees_nothing(chart: Chart, app_session: Any) -> None:
@@ -431,9 +461,7 @@ async def test_a_field_the_login_may_not_read_is_not_shown(chart: Chart, closed:
         assert (thing := await view(db, sight, firm)) and thing.roles == ["customer"]
     chart.bridge.unknown_fields = {closed}
     async with chart.asks(anna) as (db, sight):
-        client = sight_module._redis()
-        await client.flushdb()
-        await client.aclose()
+        await chart.forget()
         bare = await view(db, sight, order)
         thing = await view(db, sight, firm)
         found = [hit.record.name for hit in (await search(db, sight, "s1")).hits]
@@ -447,6 +475,33 @@ async def test_a_field_the_login_may_not_read_is_not_shown(chart: Chart, closed:
     assert told == ("S1", None, None, False, None)
     assert (record.facts, record.created_at, bare.links, bare.roles) == ({}, None, [], [])
     assert bare.history == []
+
+
+async def test_what_the_organisations_login_lacks_is_asked_of_ones_own(chart: Chart) -> None:
+    """Its version of the system had no such field, or it may not read it: that says
+    nothing of what this person may read."""
+    facts = {"state": "1_done", "priority": "1"}
+    task = await chart.ref("T1", "project.task", facts=facts, is_open=False, status="New")
+    done = {"field": "state", "to": "1_done"}
+    await chart.event(task, "done", params=done)
+    await chart.event(task, "status_changed", params={"field": "stage_id", "to": "New"})
+    lacks = {"project.task": NOW.isoformat()}
+    await chart.acme.change(m.WorldSource, chart.sources["odoo"], without_optional=lacks)
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(task)
+    async with chart.asks(anna) as (db, sight):
+        whole = await view(db, sight, task)
+    assert whole and whole.records[0].facts == facts and len(whole.history) == 2
+    await chart.forget()
+    chart.bridge.unknown_fields = {"state"}
+    async with chart.asks(anna) as (db, sight):
+        partly = await view(db, sight, task)
+    # All but what comes of that field.
+    assert partly and not partly.silent
+    [record] = partly.records
+    assert (record.facts, record.is_open, record.status) == ({"priority": "1"}, None, "New")
+    assert [line.what for line in partly.history] == ["status_changed"]
 
 
 async def test_an_own_login_to_another_database_confirms_nothing(chart: Chart) -> None:
@@ -573,7 +628,7 @@ async def test_the_system_is_asked_as_often_for_what_is_hidden_as_for_nothing(
             assert await view(db, sight, ref_id) is None
         asked.append(len(chart.bridge.calls))
     # Seven kinds, three of which are not open to the login and asked for by name too.
-    assert asked == [10, 10, 10]
+    assert asked == [9, 9, 9]
 
 
 async def test_a_kind_the_login_does_not_open_is_an_answer(chart: Chart) -> None:

@@ -272,9 +272,30 @@ class EntityDecl(_Declared):
 
     @property
     def name_fields(self) -> list[str]:
-        """What says which record it is, and nothing more of it."""
-        part = {self.part_of.name} - {""} if self.part_of is not None else set()
-        return sorted({self.name, self.changed} | part)
+        """What says which record it is and of what kind, and nothing more of it."""
+        named = {self.name, self.changed, *self.kind_when}
+        if self.part_of is not None:
+            named |= {self.part_of.name or self.name} | _fields_of(self.part_of.when)
+        return sorted(named)
+
+    @property
+    def optional_keys(self) -> frozenset[str]:
+        """The rules whose value is in an optional field."""
+        return frozenset(rule for rule, name in self.keys.items() if name in self.optional)
+
+    def without_optional(self, record: Mapping[str, Any]) -> dict[str, Any]:
+        """The status, facts, due date and so on of a stored `record` as somebody has
+        them who may not read the optional fields."""
+        lost = set(self.optional)
+        roles = {role.role for role in self.roles if not _fields_of(role.when) & lost}
+        return {
+            "status": None if self.status in lost else record["status"],
+            "due_on": None if self.due in lost else record["due_on"],
+            "is_open": None if _fields_of(self.open_when) & lost else record["is_open"],
+            "archived": not _fields_of(self.archived_when) & lost and record["archived"],
+            "facts": {name: value for name, value in record["facts"].items() if name not in lost},
+            "roles": [role for role in record["roles"] if role in roles],
+        }
 
     @model_validator(mode="after")
     def _optional_fields_decide_nothing(self) -> EntityDecl:

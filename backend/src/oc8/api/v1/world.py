@@ -27,9 +27,9 @@ from oc8.schemas.dto import (
     WorldKindPreviewDTO,
     WorldPreviewDTO,
     WorldSourceDTO,
-    WorldStepDTO,
-    WorldSuggestionDTO,
+    WorldSuggestedDTO,
     WorldThingDTO,
+    WorldWayDTO,
 )
 from oc8.schemas.requests import (
     ChangeWorldSourceRequest,
@@ -257,18 +257,18 @@ async def view_thing(
     return WorldThingDTO.model_validate(thing)
 
 
-@router.get("/path", response_model=list[WorldStepDTO], dependencies=_VIEW)
+@router.get("/path", response_model=WorldWayDTO, dependencies=_VIEW)
 async def find_path(
     db: DbSession,
     principal: CurrentPrincipal,
     a: uuid.UUID,
     b: uuid.UUID,
     steps: Annotated[int, Query(ge=1, le=read.MOST_STEPS)] = read.MOST_STEPS,
-) -> list[WorldStepDTO]:
+) -> WorldWayDTO:
     found = await read.path(db, await _sight(db, principal), a, b, steps=steps)
     if found is None:
         raise _nothing()
-    return [WorldStepDTO.model_validate(step) for step in found]
+    return WorldWayDTO.model_validate(found)
 
 
 @router.get("/changes", response_model=WorldChangesDTO, dependencies=_VIEW)
@@ -284,10 +284,10 @@ async def list_changes(
     return WorldChangesDTO.model_validate(found)
 
 
-@router.get("/suggestions", response_model=list[WorldSuggestionDTO], dependencies=_VIEW)
-async def list_suggestions(db: DbSession, principal: CurrentPrincipal) -> list[WorldSuggestionDTO]:
+@router.get("/suggestions", response_model=WorldSuggestedDTO, dependencies=_VIEW)
+async def list_suggestions(db: DbSession, principal: CurrentPrincipal) -> WorldSuggestedDTO:
     found = await read.suggestions(db, await _sight(db, principal))
-    return [WorldSuggestionDTO.model_validate(one) for one in found]
+    return WorldSuggestedDTO.model_validate(found)
 
 
 @router.post("/corrections", status_code=status.HTTP_204_NO_CONTENT, dependencies=_CORRECT)

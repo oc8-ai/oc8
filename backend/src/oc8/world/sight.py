@@ -20,15 +20,20 @@ import datetime as dt
 import hashlib
 import logging
 import time
+import typing
 import uuid
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import redis.asyncio as redis
 from sqlalchemy import (
+    ARRAY,
     ColumnElement,
+    Text,
     and_,
+    cast,
     exists,
     false,
     func,
@@ -58,7 +63,7 @@ from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 from oc8.world.contract import WITHIN_A_THING
-from oc8.world.fetch import Question, Shown, lacks_optional, look
+from oc8.world.fetch import Level, Question, Shown, look
 from oc8.world.sources import Login, SourceRefused, mapped, organisation_login, place_of
 from oc8.world.translate import as_id
 
@@ -79,6 +84,8 @@ MOST_ASKED: Final = 300
 #: What one step may take of the time that is left: a system that hangs must not use
 #: up the time of the steps after it.
 _STEP: Final = 2 / 3
+#: Less time than this is not enough for another step.
+_WORTH_ASKING_S: Final = 0.3
 #: A cache that hangs is asked once in a question.
 _REDIS_WITHIN_S: Final = 0.2
 #: The id of no record, asked about where there is nothing to ask.
@@ -86,8 +93,9 @@ _NO_RECORD: Final = "0"
 
 #: Of a source, its kind of record and the record's id.
 _Name = tuple[uuid.UUID, str, str]
-#: What a login is shown of a record: everything the map has, its name, or nothing.
-_Told = Literal["whole", "bare", "nothing"]
+#: What a login is shown of a record.
+_Told = Level | Literal["nothing"]
+_TOLD: Final = frozenset({"whole", "required", "bare", "nothing"})
 
 
 @dataclass
@@ -118,8 +126,39 @@ class Own:
     def fields_of(self, entity: str) -> str:
         """What confirming asks for, as one word."""
         decl = self.world.entities[entity]
-        fields = decl.required_fields if lacks_optional(self.source, entity) else decl.fields
-        return hashlib.sha256(" ".join([*fields, *decl.name_fields]).encode()).hexdigest()[:16]
+        fields = [decl.fields, decl.required_fields, decl.name_fields]
+        return hashlib.sha256(repr(fields).encode()).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class SeenRef:
+    """A record as the asker may see it. Only this module makes one, and an answer is
+    built of nothing else: what their login may not read is not in it."""
+
+    id: uuid.UUID
+    source_id: uuid.UUID
+    entity: str
+    record_id: str
+    kind: str
+    name: str
+    changed_there: dt.datetime
+    status: str | None = None
+    is_open: bool | None = None
+    archived: bool = False
+    due_on: dt.date | None = None
+    created_there: dt.datetime | None = None
+    facts: Mapping[str, Any] = field(default_factory=dict)
+    roles: Sequence[str] = ()
+    #: Nothing but which record it is: neither what it names nor what its system
+    #: tells of it, nor its keys.
+    bare: bool = False
+    #: Fields that the login may not read, and the rules of keys that are in them.
+    lacks: frozenset[str] = frozenset()
+    closed_keys: frozenset[str] = frozenset()
+
+    def tells(self, rule: str) -> bool:
+        """Whether its key of this rule is known."""
+        return not self.bare and rule not in self.closed_keys
 
 
 @dataclass(frozen=True)
@@ -154,6 +193,18 @@ class WorldSight:
     def opens(self, ref: m.WorldRef) -> bool:
         """Whether a release shows the area the reference is of."""
         return ref.entry in self.entries.get(ref.source_id, ())
+
+    @property
+    def by_own_login(self) -> bool:
+        """The asker's own login decides what is shown, so that not everything there is
+        may be. Said of every answer to them alike: it tells nothing."""
+        return bool(self.own)
+
+    @property
+    def has_time(self) -> bool:
+        """Whether the systems can be asked once more."""
+        ends = self.asking.ends
+        return ends is None or ends - time.monotonic() > _WORTH_ASKING_S
 
     @property
     def silent(self) -> frozenset[str]:
@@ -372,15 +423,30 @@ class _Releases:
 
     async def to(self, departments: frozenset[uuid.UUID]) -> frozenset[_Opened]:
         """What the departments have. Each counts for the place its own login leads to."""
+        from oc8.connections.tool_connection import tool_connections
+
         opened: set[_Opened] = set()
         of_teams = await areas_by_department(
             self.db, tenant_id=self.tenant_id, department_ids=departments
         )
-        for (department_id, name), areas in of_teams.items():
-            for conn, entries in await self._entries(name, Released(to_departments=areas)):
+        mapped_here = {system.source.system_key for system in self.live}
+        for department_id in departments:
+            names = {name for of, name in of_teams if of == department_id}
+            # Not any row of the name: the one its calls would go through.
+            used = {
+                conn.name: conn
+                for conn in await tool_connections(
+                    self.db, names=names, department_id=department_id, connected_only=False
+                )
+                if system_key(conn) in mapped_here
+            }
+            for name in names:
+                entries = await self._entries(
+                    name, Released(to_departments=of_teams[department_id, name])
+                )
                 opened |= {(None, entry) for entry in entries}
-                if any(system.source.system_key == system_key(conn) for system in self.live):
-                    place = await self._place_for(department_id, conn)
+                if entries and name in used:
+                    place = await self._place_for(department_id, used[name])
                     opened |= self._at(place, entries)
         return frozenset(opened)
 
@@ -396,26 +462,24 @@ class _Releases:
         for (_, name), areas in released.items():
             if name not in reach.systems:
                 continue
-            for _, entries in await self._entries(name, Released(through_agent=areas)):
-                opened |= {(None, entry) for entry in entries}
-                opened |= self._at(reach.places.get(name), entries)
+            entries = await self._entries(name, Released(through_agent=areas))
+            opened |= {(None, entry) for entry in entries}
+            opened |= self._at(reach.places.get(name), entries)
         return frozenset(opened)
 
-    async def _entries(
-        self, name: str, released: Released
-    ) -> list[tuple[m.McpConnection, frozenset[str]]]:
-        """The entries that are released under a name, by its connection."""
+    async def _entries(self, name: str, released: Released) -> frozenset[str]:
+        """The entries that are released under a name."""
         if name in await self.shared():
-            return []
-        found = []
+            return frozenset()
+        entries: set[str] = set()
         for key, conns in self.systems.items():
             for conn in conns:
                 if conn.name != name:
                     continue
                 areas = [a for a in declared_areas(conn) if released.covers(frozenset({a}))]
                 areas += [UNPLACED] if released.covers(None) else []
-                found.append((conn, frozenset(f"{key}:{area}" for area in areas)))
-        return found
+                entries |= {f"{key}:{area}" for area in areas}
+        return frozenset(entries)
 
     def _at(self, place: tuple[str, str] | None, entries: Collection[str]) -> set[_Opened]:
         return {(id_, entry) for id_ in self._sources_at(place) for entry in entries}
@@ -597,17 +661,13 @@ def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
 
 async def confirmed(
     db: AsyncSession, sight: WorldSight, refs: Sequence[m.WorldRef]
-) -> list[m.WorldRef]:
-    """Those of `refs` the asker may see, in their order; of one whose fields their
-    login may not all read a copy that has nothing but its name (`is_bare`). One step
-    of a question: every system the person has a login to is asked, also about
-    nothing."""
-    ids = [ref.id for ref in refs]
-    free = set(
-        await db.scalars(select(m.WorldRef.id).where(one_of(m.WorldRef.id, ids), visible(sight)))
-    )
+) -> list[SeenRef]:
+    """Those of `refs` the asker may see, in their order, with what they may see of
+    each. One step of a question: every system the person has a login to is asked, also
+    about nothing."""
+    free = await released(db, sight, refs)
     if not sight.own:
-        return [ref for ref in refs if ref.id in free]
+        return [free[ref.id] for ref in refs if ref.id in free]
     rest = [ref for ref in refs if ref.id not in free and ref.source_id in sight.own]
     by = await _named_by(db, sight, [ref.id for ref in rest if ref.only_when_named])
     behind = [one for _, *some in by for one in some if one is not None]
@@ -615,17 +675,28 @@ async def confirmed(
     named = {
         id_
         for id_, middle, namer in by
-        if _told(sight, namer) == "whole" and (middle is None or _told(sight, middle) == "whole")
+        # A bare one does not tell whom it names.
+        if all(_told(sight, one) in ("whole", "required") for one in (middle, namer) if one)
     }
     shown = []
     for ref in refs:
         if ref.id in free:
-            shown.append(ref)
+            shown.append(free[ref.id])
         elif ref.source_id in sight.own and (not ref.only_when_named or ref.id in named):
-            told = _told(sight, ref)
-            if told != "nothing":
-                shown.append(ref if told == "whole" else _bare(ref))
+            if (seen := _as_told(sight, ref)) is not None:
+                shown.append(seen)
     return shown
+
+
+async def released(
+    db: AsyncSession, sight: WorldSight, refs: Collection[m.WorldRef]
+) -> dict[uuid.UUID, SeenRef]:
+    """Those of `refs` that may be seen without asking their system."""
+    ids = [ref.id for ref in refs]
+    free = set(
+        await db.scalars(select(m.WorldRef.id).where(one_of(m.WorldRef.id, ids), visible(sight)))
+    )
+    return {ref.id: _whole(ref) for ref in refs if ref.id in free}
 
 
 def _told(sight: WorldSight, ref: m.WorldRef) -> _Told:
@@ -634,16 +705,87 @@ def _told(sight: WorldSight, ref: m.WorldRef) -> _Told:
     return sight.asking.said.get((ref.source_id, ref.entity, ref.record_id), "nothing")
 
 
-def is_bare(sight: WorldSight, ref: m.WorldRef) -> bool:
-    """The person may know the name of this visible record, and nothing that its other
-    fields tell: no link from it, no key, no event of its system."""
-    return _told(sight, ref) == "bare"
+def _as_told(sight: WorldSight, ref: m.WorldRef) -> SeenRef | None:
+    told = _told(sight, ref)
+    if told == "nothing":
+        return None
+    if told == "whole":
+        return _whole(ref)
+    if told == "bare":
+        return SeenRef(**_which(ref), bare=True)
+    decl = sight.own[ref.source_id].world.entities[ref.entity]
+    stored = {"status": ref.status, "due_on": ref.due_on, "is_open": ref.is_open}
+    kept = decl.without_optional(
+        {**stored, "archived": ref.archived, "facts": ref.facts, "roles": ref.roles}
+    )
+    return SeenRef(
+        **_which(ref),
+        **kept,
+        created_there=ref.created_there,
+        lacks=frozenset(decl.optional),
+        closed_keys=decl.optional_keys,
+    )
 
 
-def _bare(ref: m.WorldRef) -> m.WorldRef:
-    same = ("id", "tenant_id", "source_id", "entity", "record_id", "kind", "entry", "name")
-    kept = {name: getattr(ref, name) for name in (*same, "only_when_named", "changed_there")}
-    return m.WorldRef(**kept, status=None, facts={}, roles=[], is_open=None, archived=False)
+def _which(ref: m.WorldRef) -> dict[str, Any]:
+    same = ("id", "source_id", "entity", "record_id", "kind", "name", "changed_there")
+    return {name: getattr(ref, name) for name in same}
+
+
+def _whole(ref: m.WorldRef) -> SeenRef:
+    told = ("status", "is_open", "archived", "due_on", "created_there", "facts", "roles")
+    return SeenRef(**_which(ref), **{name: getattr(ref, name) for name in told})
+
+
+async def naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenRef]) -> set[uuid.UUID]:
+    """The newest records that name one of `refs`, as the systems show them to the
+    person's own login, which knows them better than any choice of the map's. Only such
+    as are on the map. A step as `confirmed`: every system is asked about every kind."""
+    if not sight.own:
+        return set()
+    questions: list[Question] = []
+    for source_id, own in sight.own.items():
+        there: dict[str, list[int | str]] = defaultdict(list)
+        for ref in refs:
+            if sight.places[ref.source_id] == sight.places[source_id]:
+                there[ref.entity].append(as_id(ref.record_id))
+        for entity in own.kinds:
+            decl = own.world.entities[entity]
+            pointing = {link.field: link.entity for link in decl.links}
+            if decl.part_of is not None:
+                pointing[decl.part_of.field] = decl.part_of.entity
+            if not pointing or (source_id, entity) in sight.asking.closed:
+                continue
+            nobody = [as_id(_NO_RECORD)]
+            tests = [[name, "in", there[to] or nobody] for name, to in pointing.items()]
+            where = [*["|"] * (len(tests) - 1), *tests]
+            newest = f"{decl.changed} desc,id desc"
+            questions.append(
+                Question(own.source, own.login, entity, where, newest, own.world.page.size)
+            )
+    said: dict[_Name, _Told] = {}
+    for question, shown in zip(questions, await _answers(db, sight, questions), strict=True):
+        if shown is not None and shown.level is not None:
+            kind = question.source.id, question.entity
+            said |= {(*kind, id_): shown.level for id_ in shown.ids}
+    sight.asking.said |= said
+    await _keep(sight, said)
+    # A list for each part: a tuple would send a parameter for every value.
+    parts = [[str(name[n]) for name in said] for n in range(3)]
+    columns = func.unnest(*(literal(part, ARRAY(Text)) for part in parts))
+    listed = columns.table_valued("s", "e", "r").render_derived()
+    row = m.WorldRef
+    rows = await db.scalars(
+        select(row.id).join(
+            listed,
+            and_(
+                row.source_id == cast(listed.c.s, row.source_id.type),
+                row.entity == listed.c.e,
+                row.record_id == listed.c.r,
+            ),
+        )
+    )
+    return set(rows)
 
 
 async def _named_by(
@@ -717,16 +859,16 @@ async def _ask(db: AsyncSession, sight: WorldSight, refs: Iterable[m.WorldRef]) 
     ]
     said: dict[_Name, _Told] = {}
     for kind, shown in zip(waiting, await _answers(db, sight, questions), strict=True):
-        if shown is not None:
-            said |= {(*kind, id_): _told_by(shown, id_) for id_ in waiting[kind]}
+        if shown is None:
+            continue
+        if shown.level is None:
+            asking.closed.add(kind)
+        told = {id_: shown.level for id_ in shown.ids if shown.level is not None}
+        # Of those after a page that did not come nothing is known.
+        asked = [id_ for id_ in waiting[kind] if shown.complete or id_ in told]
+        said |= {(*kind, id_): told.get(id_, "nothing") for id_ in asked}
     asking.said |= said
     await _keep(sight, said)
-
-
-def _told_by(shown: Shown, record_id: str) -> _Told:
-    if record_id in shown.whole:
-        return "whole"
-    return "bare" if record_id in shown.bare else "nothing"
 
 
 async def _answers(
@@ -739,7 +881,7 @@ async def _answers(
     until = now + max(asking.ends - now, 0) * _STEP
     answers = await look(db, questions, deadline=until)
     for question, shown in zip(questions, answers, strict=True):
-        if shown is None or shown.closed:
+        if shown is None:
             asking.closed.add((question.source.id, question.entity))
     if asking.silent is None:
         pairs = zip(questions, answers, strict=True)
@@ -790,11 +932,11 @@ async def _kept(sight: WorldSight, names: Collection[_Name]) -> dict[_Name, _Tol
     listed = [_nothing(sight), *names]
 
     async def read(client: redis.Redis) -> list[str | None]:
-        return cast(list[str | None], await client.mget([_key(sight, n) for n in listed]))
+        return typing.cast(list[str | None], await client.mget([_key(sight, n) for n in listed]))
 
     values = await _cached(sight, read) or [None] * len(listed)
     known = zip(listed[1:], values[1:], strict=True)
-    return {name: cast(_Told, value) for name, value in known if value in get_args(_Told)}
+    return {name: typing.cast(_Told, value) for name, value in known if value in _TOLD}
 
 
 async def _keep(sight: WorldSight, said: Mapping[_Name, _Told]) -> None:
@@ -809,10 +951,12 @@ async def _keep(sight: WorldSight, said: Mapping[_Name, _Told]) -> None:
 
 __all__ = [
     "MOST_ASKED",
+    "SeenRef",
     "WorldSight",
     "askable",
     "confirmed",
-    "is_bare",
+    "naming",
+    "released",
     "visible",
     "world_sight",
 ]

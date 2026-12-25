@@ -17,6 +17,9 @@ person or a system keeps apart.
 computed from what is stored now, for everything that hangs together with the
 references that changed: the order in which they came makes no difference.
 
+What is stored was judged over all records. An answer is judged anew over those its
+asker may see, by the same rules (`alike`, `corrected`, `things`): see `world.things`.
+
 Whatever writes references or corrections holds the organisation's map (`hold`),
 always before its sources (`sources`) and their references: two passes at once
 would each miss what the other brings.
@@ -26,10 +29,10 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations, product
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from sqlalchemy import Select, delete, func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
@@ -69,13 +72,15 @@ class MapBusy(Exception):
 # ------------------------------------------------------------------ what is stored
 
 
-_Pair = tuple[uuid.UUID, uuid.UUID]
+Pair = tuple[uuid.UUID, uuid.UUID]
 #: A record as a correction names it.
-_Name = tuple[str, str, str, str]
+Name = tuple[str, str, str, str]
+#: A rule and the value two have in common.
+Key = tuple[str, str]
 
 
 @dataclass(frozen=True)
-class _Ref:
+class Ref:
     id: uuid.UUID
     system: str
     #: `WorldSource.target`: several sources may read one place.
@@ -92,12 +97,12 @@ class _Ref:
     alone: bool
 
     @property
-    def name(self) -> _Name:
+    def name(self) -> Name:
         return self.system, self.place, *self.record
 
 
 @dataclass(frozen=True)
-class _Join:
+class Join:
     rule: str
     certainty: Literal["sure", "likely", "confirmed"]
 
@@ -304,7 +309,7 @@ async def _rejoin(db: AsyncSession, tenant_id: uuid.UUID, ids: list[uuid.UUID], 
     reached = await db.scalars(_REACH, {"ids": ids, "tenant": tenant_id, "most": most})
     rows = await db.execute(_REFS, {"ids": list(reached)})
     refs = {
-        id_: _Ref(
+        id_: Ref(
             id_, system, place, (entity, record), kind, group, title, firms, main, main and top
         )
         for (
@@ -325,10 +330,10 @@ async def _rejoin(db: AsyncSession, tenant_id: uuid.UUID, ids: list[uuid.UUID], 
         return
     within = list(refs)
     joined = await db.execute(_STORED, {"ids": within})
-    stored = {(a, b): (id_, _Join(rule, how)) for id_, a, b, rule, how in joined.tuples()}
+    stored = {(a, b): (id_, Join(rule, how)) for id_, a, b, rule, how in joined.tuples()}
     same, apart = await _corrected(db, tenant_id, refs)
-    alike = await _alike(db, tenant_id, refs)
-    joins, groups = _things(refs, alike, same, apart)
+    by_keys = await _alike(db, tenant_id, refs)
+    joins, groups = things(refs, by_keys, same, apart)
 
     if gone := [id_ for pair, (id_, _) in stored.items() if pair not in joins]:
         await db.execute(_DROP, {"ids": gone})
@@ -355,26 +360,34 @@ async def _rejoin(db: AsyncSession, tenant_id: uuid.UUID, ids: list[uuid.UUID], 
 
 
 async def _corrected(
-    db: AsyncSession, tenant_id: uuid.UUID, refs: Mapping[uuid.UUID, _Ref]
-) -> tuple[list[_Pair], set[_Pair]]:
+    db: AsyncSession, tenant_id: uuid.UUID, refs: Mapping[uuid.UUID, Ref]
+) -> tuple[list[Pair], set[Pair]]:
     """What people said of every two of `refs`: the same, the newest first, and not."""
-    called: dict[_Name, list[uuid.UUID]] = defaultdict(list)
-    for ref in refs.values():
-        called[ref.name].append(ref.id)
-    systems, places, entities, records = zip(*called, strict=True)
+    systems, places, entities, records = zip(*{ref.name for ref in refs.values()}, strict=True)
     asked = {"systems": systems, "places": places, "entities": entities, "records": records}
     rows = await db.execute(_CORRECTED, {"tenant": tenant_id, **asked})
-    same: list[_Pair] = []
-    apart: set[_Pair] = set()
-    for *sides, verdict in rows.tuples():
+    return corrected(refs, rows.tuples())
+
+
+def corrected(
+    refs: Mapping[uuid.UUID, Ref], rows: Iterable[Sequence[str]]
+) -> tuple[list[Pair], set[Pair]]:
+    """`rows`: the names of both sides and the verdict, the newest first."""
+    called: dict[Name, list[uuid.UUID]] = defaultdict(list)
+    for ref in refs.values():
+        called[ref.name].append(ref.id)
+    same: list[Pair] = []
+    apart: set[Pair] = set()
+    for *sides, verdict in rows:
         # Several connections may read a record.
-        found = product(called.get(tuple(sides[:4]), ()), called.get(tuple(sides[4:]), ()))
+        first, second = cast(Name, tuple(sides[:4])), cast(Name, tuple(sides[4:]))
+        found = product(called.get(first, ()), called.get(second, ()))
         for a, b in found:
             if verdict != "same":
-                apart.add(_pair(a, b))
+                apart.add(pair_of(a, b))
             elif refs[a].kind == refs[b].kind:
                 # Otherwise one became a person since: it rests until they are alike.
-                same.append(_pair(a, b))
+                same.append(pair_of(a, b))
     return same, apart
 
 
@@ -382,44 +395,55 @@ async def _corrected(
 
 
 async def _alike(
-    db: AsyncSession, tenant_id: uuid.UUID, refs: Mapping[uuid.UUID, _Ref]
-) -> dict[_Pair, _Join]:
+    db: AsyncSession, tenant_id: uuid.UUID, refs: Mapping[uuid.UUID, Ref]
+) -> dict[Pair, Join]:
     """What the keys say of every two of `refs`."""
     rows = await db.execute(_KEYS, {"ids": list(refs)})
-    carriers: dict[tuple[str, str], list[_Ref]] = defaultdict(list)
+    carriers: dict[Key, list[Ref]] = defaultdict(list)
     for rule, value, ref_id in rows.tuples():
         carriers[rule, value].append(refs[ref_id])
-    shared = [name for name, some in carriers.items() if len(some) > 1]
+    shared = {name: some for name, some in carriers.items() if len(some) > 1}
     if not shared:
         return {}
-    counted: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
-    held: dict[tuple[str, str], int] = defaultdict(int)
+    counted: dict[Key, dict[str, int]] = defaultdict(dict)
+    held: dict[Key, int] = defaultdict(int)
     asked = {"rules": [r for r, _ in shared], "values": [v for _, v in shared]}
     rows = await db.execute(_CARRIED, {"tenant": tenant_id, "most": MOST_HELD, **asked})
     for rule, value, place, references, count in rows.tuples():
         counted[rule, value][place] = count
         held[rule, value] += references
-    found: dict[_Pair, _Join] = {}
-    for rule, value in shared:
-        if held[rule, value] > MOST_HELD:
+    return alike(shared, counted, held)
+
+
+def alike(
+    carriers: Mapping[Key, Sequence[Ref]],
+    counted: Mapping[Key, Mapping[str, int]],
+    held: Mapping[Key, int],
+) -> dict[Pair, Join]:
+    """What the keys say of those that have them. `counted`: on how many records of
+    each place a key is, and `held` on how many references, whether they are among
+    the `carriers` or not."""
+    found: dict[Pair, Join] = {}
+    for (rule, value), some in carriers.items():
+        if len(some) < 2 or held[rule, value] > MOST_HELD:
             continue
         in_place = counted[rule, value]
         total = sum(in_place.values())
         if (total**2 - sum(count**2 for count in in_place.values())) // 2 > MOST_PAIRS:
             continue
         once = max(in_place.values()) == 1
-        for a, b in _comparable(carriers[rule, value], in_place):
+        for a, b in _comparable(some, in_place):
             if (certainty := _certainty(rule, value, a, b, once=once)) is None:
                 continue
-            pair, said = _pair(a.id, b.id), _Join(rule, certainty)
+            pair, said = pair_of(a.id, b.id), Join(rule, certainty)
             if pair not in found or said.strength > found[pair].strength:
                 found[pair] = said
     return found
 
 
-def _comparable(some: list[_Ref], in_place: Mapping[str, int]) -> Iterable[tuple[_Ref, _Ref]]:
+def _comparable(some: Sequence[Ref], in_place: Mapping[str, int]) -> Iterable[tuple[Ref, Ref]]:
     """Two of one kind: a company is no person, whatever they share."""
-    places: dict[tuple[str, str], list[_Ref]] = defaultdict(list)
+    places: dict[tuple[str, str], list[Ref]] = defaultdict(list)
     for ref in some:
         places[ref.kind, ref.place].append(ref)
     for (kind, place), here in places.items():
@@ -431,7 +455,7 @@ def _comparable(some: list[_Ref], in_place: Mapping[str, int]) -> Iterable[tuple
 
 
 def _certainty(
-    rule: str, value: str, a: _Ref, b: _Ref, *, once: bool
+    rule: str, value: str, a: Ref, b: Ref, *, once: bool
 ) -> Literal["sure", "likely"] | None:
     """`once`: no system has the key on two records, of whatever kind."""
     if rule == "mail" and a.kind == "person" and is_shared(value):
@@ -454,33 +478,33 @@ def _certainty(
     return "sure" if sure else "likely"
 
 
-def _things(
-    refs: Mapping[uuid.UUID, _Ref],
-    alike: Mapping[_Pair, _Join],
-    same: Iterable[_Pair],
-    apart: Collection[_Pair],
-) -> tuple[dict[_Pair, _Join], dict[uuid.UUID, uuid.UUID]]:
+def things(
+    refs: Mapping[uuid.UUID, Ref],
+    by_keys: Mapping[Pair, Join],
+    same: Iterable[Pair],
+    apart: Collection[Pair],
+) -> tuple[dict[Pair, Join], dict[uuid.UUID, uuid.UUID]]:
     """The joins to store, and the group of every reference that has one. `same`:
     the newest first."""
-    joins = {pair: found for pair, found in alike.items() if pair not in apart}
-    said = _Sets(refs)
+    joins = {pair: found for pair, found in by_keys.items() if pair not in apart}
+    said = Sets(refs)
     for a, b in same:
         # Two that somebody told apart stay apart, by whatever way they would meet.
         ends = {said.of(a), said.of(b)}
         clash = len(ends) > 1 and any({said.of(x), said.of(y)} == ends for x, y in apart)
-        joins[a, b] = _Join(BY_PERSON, "likely" if clash else "confirmed")
+        joins[a, b] = Join(BY_PERSON, "likely" if clash else "confirmed")
         if not clash:
             said.unite(a, b)
 
     sure = [pair for pair, found in joins.items() if found.certainty == "sure"]
-    all_ = _Sets(refs)
+    all_ = Sets(refs)
     for id_ in refs:
         all_.unite(id_, said.of(id_))
     for a, b in sure:
         all_.unite(a, b)
     # Which of the automatic joins is the wrong one, nobody can tell.
     doubtful = {all_.of(a) for a, b in apart if all_.of(a) == all_.of(b)}
-    seen: dict[tuple[uuid.UUID, str], _Ref] = {}
+    seen: dict[tuple[uuid.UUID, str], Ref] = {}
     for ref in refs.values():
         first = seen.setdefault((all_.of(ref.id), ref.place), ref)
         if first.record != ref.record and said.of(first.id) != said.of(ref.id):
@@ -489,7 +513,7 @@ def _things(
         if said.of(a) == said.of(b):
             continue
         if all_.of(a) in doubtful:
-            joins[a, b] = _Join(joins[a, b].rule, "likely")
+            joins[a, b] = Join(joins[a, b].rule, "likely")
     for (a, b), found in joins.items():
         if found.certainty == "sure":
             said.unite(a, b)
@@ -499,7 +523,7 @@ def _things(
     return joins, {id_: min(ids) for ids in members.values() if len(ids) > 1 for id_ in ids}
 
 
-class _Sets:
+class Sets:
     """Which are one, as more and more are united."""
 
     def __init__(self, ids: Iterable[uuid.UUID]) -> None:
@@ -514,7 +538,7 @@ class _Sets:
         self._up[self.of(a)] = self.of(b)
 
 
-def _pair(a: uuid.UUID, b: uuid.UUID) -> _Pair:
+def pair_of(a: uuid.UUID, b: uuid.UUID) -> Pair:
     return (a, b) if a < b else (b, a)
 
 
@@ -625,7 +649,7 @@ async def correct(
     and for a company and a person, `MapBusy` when a pass has the map for too long.
 
     "same" joins them unless that would bring together two that somebody told apart:
-    it is kept, but shown as a suggestion until that is taken back."""
+    it is kept, but joins nothing until that is taken back."""
     said = m.WorldCorrection
     member, (first, second), kinds = await _asked(db, actor, a, b)
     if first[1:] == second[1:]:
@@ -661,7 +685,7 @@ async def withdraw(db: AsyncSession, *, actor: Principal, a: uuid.UUID, b: uuid.
 
 async def _asked(
     db: AsyncSession, actor: Principal, a: uuid.UUID, b: uuid.UUID
-) -> tuple[uuid.UUID | None, list[_Name], set[str]]:
+) -> tuple[uuid.UUID | None, list[Name], set[str]]:
     """The member, the two records in the order a correction has them, and their
     kinds. Holds the map."""
     from oc8.data_rights.systems import member_of
@@ -698,7 +722,7 @@ def _refs_of(tenant_id: uuid.UUID) -> Select[Any]:
     return joined.where(m.WorldRef.tenant_id == tenant_id)
 
 
-def _sides(first: _Name, second: _Name) -> dict[str, str]:
+def _sides(first: Name, second: Name) -> dict[str, str]:
     parts = ("system_key", "target", "entity", "record_id")
     return {
         f"{side}_{part}": value
@@ -713,7 +737,7 @@ async def _decided(
     member: uuid.UUID | None,
     action: str,
     told: dict[str, str],
-    *names: _Name,
+    *names: Name,
 ) -> None:
     await append_event(
         db,
@@ -731,4 +755,23 @@ async def _decided(
     await rejoin(db, set(refs), came=0)
 
 
-__all__ = ["MapBusy", "correct", "hold", "rejoin", "remove", "sharing", "withdraw", "working_at"]
+__all__ = [
+    "Join",
+    "Key",
+    "MapBusy",
+    "Name",
+    "Pair",
+    "Ref",
+    "Sets",
+    "alike",
+    "correct",
+    "corrected",
+    "hold",
+    "pair_of",
+    "rejoin",
+    "remove",
+    "sharing",
+    "things",
+    "withdraw",
+    "working_at",
+]

@@ -17,7 +17,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -245,15 +245,18 @@ class Question:
     most: int = 1000
 
 
+#: How much of a record a login may read: every field the map has, all but the
+#: optional ones, or only which record it is (`EntityDecl.name_fields`).
+Level = Literal["whole", "required", "bare"]
+
+
 @dataclass(frozen=True)
 class Shown:
-    """The ids: `whole` with every field the map has of them, `bare` with their name
-    alone, as the login may not read some of the others."""
-
-    whole: frozenset[str] = frozenset()
-    bare: frozenset[str] = frozenset()
-    #: Nothing of this kind is open to the login.
-    closed: bool = False
+    #: None: nothing of this kind is open to the login.
+    level: Level | None
+    ids: frozenset[str] = frozenset()
+    #: False: there are more, which nobody could be asked about in time.
+    complete: bool = True
 
 
 async def look(
@@ -261,8 +264,10 @@ async def look(
 ) -> list[Shown | None]:
     """The answer to each, None where there is none by `deadline`. All are asked at
     the same time, and one page each unless the login is shown more: how long it takes
-    tells nothing of the records it is not shown. Never raises for a system."""
-    answers: list[Shown | None] = [None] * len(questions)
+    tells nothing of the records it is not shown. Never raises for a system.
+
+    What the organisation's login turned out not to know (`without_optional`) says
+    nothing of this one: every field is asked for."""
     logins = {question.source.id: question.login for question in questions}
     by_source: dict[uuid.UUID, list[int]] = {}
     for n, question in enumerate(questions):
@@ -276,57 +281,66 @@ async def look(
         except WorldProblem as exc:
             logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
 
-    async def ask(n: int, *, bare: bool) -> frozenset[str] | _Refused | WorldProblem:
+    async def ask(n: int, level: Level) -> Shown | _Refused | WorldProblem:
         question = questions[n]
         conn, world, launch = ready[question.source.id]
         decl, size = world.entities[question.entity], world.page.size
-        without = lacks_optional(question.source, question.entity)
-        fields = decl.required_fields if without else decl.fields
-        asked = ["id", *(decl.name_fields if bare else fields)]
+        fields = {
+            "whole": decl.fields,
+            "required": decl.required_fields,
+            "bare": decl.name_fields,
+        }[level]
         shown: list[str] = []
-        try:
-            while True:
-                arguments = world.page.arguments(
-                    question.entity,
-                    fields=asked,
-                    where=[*question.where, *decl.leave_out],
-                    order=question.order,
-                    limit=size,
-                    offset=len(shown),
-                )
-                arguments |= world.page.fixed
+        while True:
+            arguments = world.page.arguments(
+                question.entity,
+                fields=["id", *fields],
+                where=[*question.where, *decl.leave_out],
+                order=question.order,
+                limit=size,
+                offset=len(shown),
+            )
+            arguments |= world.page.fixed
+            try:
                 text = await _call(conn, launch, world.list_tool, arguments, deadline=deadline)
-                page = _page(text, world.page, asked, limit=size, offset=len(shown))
-                shown += [str(record["id"]) for record in page.records]
-                if len(shown) >= min(page.total, question.most):
-                    return frozenset(shown)
-        except (_Refused, WorldProblem) as exc:
-            return exc
+                page = _page(text, world.page, ["id", *fields], limit=size, offset=len(shown))
+            except (_Refused, WorldProblem) as exc:
+                # What came before is an answer all the same.
+                return Shown(level, frozenset(shown), complete=False) if shown else exc
+            shown += [str(record["id"]) for record in page.records]
+            if len(shown) >= min(page.total, question.most):
+                return Shown(level, frozenset(shown))
 
-    async def round_of(some: Sequence[int], *, bare: bool) -> list[tuple[int, Any]]:
-        found = await asyncio.gather(*(ask(n, bare=bare) for n in some))
-        return list(zip(some, found, strict=True))
+    def entity_of(n: int) -> EntityDecl:
+        return ready[questions[n].source.id][1].entities[questions[n].entity]
 
-    first = await round_of([n for id_ in ready for n in by_source[id_]], bare=False)
-    # A login that shows one kind works.
-    works = {questions[n].source.id for n, found in first if isinstance(found, frozenset)}
-    again: list[int] = []
-    for n, found in first:
-        if isinstance(found, frozenset):
-            answers[n] = Shown(whole=found)
-        elif isinstance(found, _Refused | Incomplete):
-            again.append(n)
-    for source_id in {questions[n].source.id for n in again} - works:
-        try:
-            await LoginCheck().require(db, logins[source_id], deadline=deadline)
-        except WorldProblem as exc:
-            logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
-            again = [n for n in again if questions[n].source.id != source_id]
-    for n, found in await round_of(again, bare=True):
-        if isinstance(found, frozenset):
-            answers[n] = Shown(bare=found)
-        elif isinstance(found, _Refused):
-            answers[n] = Shown(closed=True)
+    answers: list[Shown | None] = [None] * len(questions)
+    left = [n for source_id in ready for n in by_source[source_id]]
+    levels: tuple[Level, ...] = ("whole", "required", "bare")
+    for level in levels:
+        # Without optional fields that would be the first question again.
+        same = {n for n in left if level == "required" and not entity_of(n).optional}
+        now = [n for n in left if n not in same]
+        found = await asyncio.gather(*(ask(n, level) for n in now))
+        refused = sorted(same)
+        for n, answer in zip(now, found, strict=True):
+            if isinstance(answer, Shown):
+                answers[n] = answer
+            elif isinstance(answer, _Refused | Incomplete):
+                refused.append(n)
+                answers[n] = Shown(None) if isinstance(answer, _Refused) else None
+        if level == "whole":
+            # A login that shows one kind works.
+            works = {questions[n].source.id for n, a in enumerate(answers) if a and a.level}
+            for source_id in {questions[n].source.id for n in refused} - works:
+                try:
+                    await LoginCheck().require(db, logins[source_id], deadline=deadline)
+                except WorldProblem as exc:
+                    logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
+                    refused = [n for n in refused if questions[n].source.id != source_id]
+                    for n in by_source[source_id]:
+                        answers[n] = None
+        left = refused
     for source_id in ready:
         # The address may have changed while the system answered.
         try:

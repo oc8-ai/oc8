@@ -4032,6 +4032,9 @@ class WorldThingDTO(CamelModel):
     #: Systems the person has a login to that did not answer: something may be
     #: missing. It says so whether anything is.
     silent: list[str]
+    #: The person's own login decided what is here, and not everything there is may be
+    #: shown. Said with every answer to them alike: it tells nothing of this one.
+    by_own_login: bool
 
 
 class WorldHitDTO(CamelModel):
@@ -4043,12 +4046,14 @@ class WorldFoundDTO(CamelModel):
     hits: list[WorldHitDTO]
     more: bool
     silent: list[str]
+    by_own_login: bool
 
 
 class WorldChangesDTO(CamelModel):
     lines: list[WorldLineDTO]
     more: bool
     silent: list[str]
+    by_own_login: bool
 
 
 class WorldStepDTO(CamelModel):
@@ -4058,8 +4063,19 @@ class WorldStepDTO(CamelModel):
     outward: bool | None
 
 
+class WorldWayDTO(CamelModel):
+    steps: list[WorldStepDTO]
+    by_own_login: bool
+
+
 class WorldSuggestionDTO(CamelModel):
     a: WorldCardDTO
     b: WorldCardDTO
     #: What they have in common, not its value.
-    reason: Literal["vat", "mail", "domain"]
+    reason: Literal["vat", "mail", "domain", "person"]
+
+
+class WorldSuggestedDTO(CamelModel):
+    pairs: list[WorldSuggestionDTO]
+    silent: list[str]
+    by_own_login: bool

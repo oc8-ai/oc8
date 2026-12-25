@@ -9,11 +9,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights.asker import Asker
 from oc8.data_rights.touched import AREAS_KEY, system_key
+from oc8.world import joins
+from oc8.world import sight as sight_module
+from oc8.world.contract import WITHIN_A_THING
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.sources import place_of
 from tests.connections.helpers import enable_plugin_row
@@ -27,6 +31,7 @@ ENTITIES = {
     "sale.order": ("order", "sales"),
     "account.move": ("invoice", "accounting"),
     "helpdesk.ticket": ("ticket", "support"),
+    "project.task": ("task", "projects"),
 }
 
 
@@ -54,7 +59,6 @@ def ship(root: Path, system: str) -> None:
         text = text.replace("integration:odoo", f"integration:{system}")
         for _, area in ENTITIES.values():
             text = text.replace(f'= "{area}"', '= "all"')
-        text = text.replace('= "projects"', '= "all"')
         (made / to).write_text(text)
 
 
@@ -147,12 +151,35 @@ class Chart:
     async def join(
         self, a: uuid.UUID, b: uuid.UUID, certainty: str = "sure", rule: str = "vat"
     ) -> None:
-        a, b = sorted((a, b))
-        await self.add(
-            m.WorldJoin(
-                tenant_id=self.acme.tenant, ref_a_id=a, ref_b_id=b, rule=rule, certainty=certainty
-            )
-        )
+        """What makes the two one thing (`sure`: a key only they have; `confirmed`:
+        somebody said so) or perhaps one (`likely`: a web address)."""
+        if certainty == "confirmed":
+            return await self.said(a, b)
+        self._last += 1
+        for ref in (a, b):
+            await self.key(ref, "domain" if certainty == "likely" else rule, f"v{self._last}")
+        await self.rejoin(a, b)
+
+    async def said(self, a: uuid.UUID, b: uuid.UUID, verdict: str = "same") -> None:
+        async with self.acme.app_session(self.acme.tenant) as db:
+            sides = []
+            for id_ in (a, b):
+                ref = await db.get_one(m.WorldRef, id_)
+                source = await db.get_one(m.WorldSource, ref.source_id)
+                sides.append((source.system_key, source.target, ref.entity, ref.record_id))
+            parts = ("system_key", "target", "entity", "record_id")
+            named = {
+                f"{side}_{part}": value
+                for side, name in zip("ab", sorted(sides), strict=True)
+                for part, value in zip(parts, name, strict=True)
+            }
+            db.add(m.WorldCorrection(tenant_id=self.acme.tenant, verdict=verdict, **named))
+        await self.rejoin(a, b)
+
+    async def rejoin(self, *refs: uuid.UUID) -> None:
+        """The joins as a pass would store them; of all records when none is given."""
+        async with self.acme.app_session(self.acme.tenant) as db:
+            await joins.rejoin(db, refs or list(await db.scalars(select(m.WorldRef.id))), came=0)
 
     async def key(self, ref: uuid.UUID, rule: str, value: str) -> None:
         await self.add(m.WorldKey(tenant_id=self.acme.tenant, ref_id=ref, rule=rule, value=value))
@@ -199,6 +226,13 @@ class Chart:
         """What the system shows to a person's own login: these and no others."""
         async with self.acme.app_session(self.acme.tenant) as db:
             rows = [await db.get_one(m.WorldRef, ref) for ref in refs]
+            links = list(await db.scalars(select(m.WorldLink)))
+        named = {
+            (one.from_ref_id, "parent_id" if one.kind in WITHIN_A_THING else "partner_id"): int(
+                one.to_record_id
+            )
+            for one in links
+        }
         self.bridge.records = {entity: [] for entity in ENTITIES}
         for row in rows:
             self.bridge.records[row.entity].append(
@@ -209,8 +243,17 @@ class Chart:
                     "employee": False,
                     "type": "contact",
                     "move_type": "out_invoice",
+                    "project_id": 1,
+                    "partner_id": named.get((row.id, "partner_id"), False),
+                    "parent_id": named.get((row.id, "parent_id"), False),
                 }
             )
+
+    async def forget(self) -> None:
+        """What logins were told, as after five minutes."""
+        client = sight_module._redis()
+        await client.flushdb()
+        await client.aclose()
 
     @asynccontextmanager
     async def asks(
