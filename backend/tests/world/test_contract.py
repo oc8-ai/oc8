@@ -68,7 +68,7 @@ BASE: dict[str, Any] = {
                         "records": "found",
                         "total": "total",
                         "incomplete": ["warning"],
-                        "fixed": {"mode": "all"},
+                        "fixed": {"mode": True},
                     },
                     "entities": {
                         PARTY: {
@@ -204,6 +204,11 @@ def _with_relation(
     world["entities"][BILL].update(facts=["stage"], shows=shows)
 
 
+def _with_second_filter(connection: dict[str, Any]) -> None:
+    for known in ("path_arguments", "filter_arguments"):
+        connection[known].append("also")
+
+
 REFUSED: dict[str, tuple[Change, str]] = {
     "an entity without a data area": (
         lambda _, world: world["entities"].update(secret=world["entities"][PARTY]),
@@ -311,6 +316,20 @@ REFUSED: dict[str, tuple[Change, str]] = {
         NOT_ASKED,
     ),
     "ids compared with a link to something else": (_query(of=BILL), NOT_ASKED),
+    "ids in a filter that is not the page's": (
+        lambda connection, world: (
+            _with_second_filter(connection),
+            world["queries"][0]["arguments"].update(where=[], also=[ASKED]),
+        ),
+        NOT_ASKED,
+    ),
+    "another tool where two filters are known": (
+        lambda connection, world: (
+            _with_second_filter(connection),
+            world["queries"][0].update(tool="peek"),
+        ),
+        r"'peek' .*which filter .*: \['also', 'where'\]",
+    ),
     "a query with an incomplete filter": (
         _arguments(where=["&", ASKED]),
         "not a complete filter",
@@ -393,7 +412,28 @@ REFUSED: dict[str, tuple[Change, str]] = {
         _page(fixed={"mode": {"also": ["margin"]}}),
         "only plain settings",
     ),
-    "a fixed list written as a text": (_page(fixed={"mode": ' ["margin"]'}), "only plain settings"),
+    "a fixed list written as a text": (
+        lambda connection, world: (
+            connection["plain_arguments"].append("note"),
+            world["page"].update(fixed={"note": ' ["margin"]'}),
+        ),
+        "only plain settings",
+    ),
+    "a fixed word for what agents are refused": (
+        _page(fixed={"mode": "margin"}),
+        r"only plain settings.*: \['mode'\]",
+    ),
+    "a fixed word in a table for what agents are refused": (
+        _page(fixed={"mode": {"by": "margin"}}),
+        r"only plain settings.*: \['mode'\]",
+    ),
+    "a fixed word for a plain argument agents are refused": (
+        lambda connection, world: (
+            connection["plain_arguments"].append("mode"),
+            world["page"].update(fixed={"mode": "margin"}),
+        ),
+        r"only plain settings.*: \['mode'\]",
+    ),
     "a leave_out that lacks a condition": (
         _entity(PARTY, leave_out=["|", ["is_staff", "=", False]]),
         "not a complete filter",
@@ -503,7 +543,10 @@ def test_a_complete_leave_out_is_accepted(leave_out: list[Any]) -> None:
     assert party.leave_out == leave_out
 
 
-@pytest.mark.parametrize("fixed", [{}, {"mode": {"all": True, "of": [1, 2]}}, {"skip_note": "yes"}])
+@pytest.mark.parametrize(
+    "fixed",
+    [{}, {"mode": {"all": True, "of": [1, 2]}}, {"skip_note": "yes"}, {"skip_note": {"as": "yes"}}],
+)
 def test_a_fixed_setting_is_accepted(fixed: dict[str, Any]) -> None:
     def change(connection: dict[str, Any], world: dict[str, Any]) -> None:
         connection["plain_arguments"].append("skip_note")
@@ -575,6 +618,15 @@ def test_a_query_is_filled_with_the_ids_as_they_are() -> None:
 def test_a_query_about_nothing_is_never_filled() -> None:
     with pytest.raises(ValueError, match="no record"):
         _parsed().world.queries[0].call_arguments([])
+
+
+def test_a_query_with_another_tool_may_use_the_only_filter() -> None:
+    assert _parsed(_query(tool="peek")).world.queries[0].tool == "peek"
+
+
+def test_the_page_says_which_of_two_filters_the_list_tool_reads() -> None:
+    query = _parsed(lambda connection, _: _with_second_filter(connection)).world.queries[0]
+    assert query.arguments["where"] == [ASKED]
 
 
 def test_a_query_may_join_further_conditions() -> None:

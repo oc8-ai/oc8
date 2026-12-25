@@ -104,17 +104,20 @@ def _is_condition(item: Any) -> bool:
     return named and all(isinstance(value, bool | int | float | str) for value in compared)
 
 
-def _is_plain_setting(value: Any) -> bool:
-    """A number, a word, a list of numbers, or a table of these: nothing that
-    could list fields or write values."""
+def _is_plain_setting(value: Any, *, words: bool) -> bool:
+    """A number, true or false, a list of these, with `words` a word, or a table
+    of all that: nothing that could list fields or write values."""
     if isinstance(value, Mapping):
         return all(
-            _is_plain_setting(item) and not isinstance(item, Mapping) for item in value.values()
+            _is_plain_setting(item, words=words) and not isinstance(item, Mapping)
+            for item in value.values()
         )
     if isinstance(value, list):
         return all(isinstance(item, bool | int | float) for item in value)
-    # The server may read a text as the JSON it holds.
-    return not (isinstance(value, str) and value.strip().startswith(("[", "{", '"')))
+    if isinstance(value, str):
+        # The server may read a text as the JSON it holds.
+        return words and not value.strip().startswith(("[", "{", '"'))
+    return isinstance(value, bool | int | float)
 
 
 class _Declared(BaseModel):
@@ -161,7 +164,7 @@ class LinkDecl(_Declared):
 
     @property
     def names_another(self) -> bool:
-        """Whether this link brings in a record that waits for one
+        """Whether this link by itself brings in a record that waits for one
         (`EntityDecl.only_when_linked`)."""
         return self.kind not in WITHIN_A_THING
 
@@ -236,9 +239,9 @@ class EntityDecl(_Declared):
     #: not happen.
     optional: list[Name] = []
     #: Records it holds for come only when another record names them by a link that
-    #: `names_another`. Being the company somebody works at, or the one an address
-    #: is part of (`part_of` too), does not count: such a person or part comes
-    #: only together with the record it belongs to, and never brings it in.
+    #: `names_another`. A person or an address below one never brings it in by
+    #: itself (`works_at`, `part_of`). But when another record names that person or
+    #: address, the one it belongs to comes in as well.
     only_when_linked: Condition | None = None
     #: Added to EVERY request for this entity, one by id included, in the
     #: source's own form: what it does not let through stays out. Core adds it
@@ -346,7 +349,8 @@ class PageDecl(_Declared):
     incomplete: list[Name] = []
     #: Added by core to every page, never by an agent: the connection's
     #: `refused_arguments` hold for agents as before. Plain settings only, of an
-    #: argument that is in that list or in `plain_arguments`.
+    #: argument that is in that list or in `plain_arguments`. A word only for the
+    #: latter: what agents are refused may take the name of a field.
     fixed: dict[str, Any] = {}
 
     def arguments(
@@ -411,18 +415,23 @@ class WorldDecl(_Declared):
         """The pages below are judged without the fixed arguments, so none may
         bring in what they do not show."""
         fixed = self.page.fixed
-        allowed = {
-            *connection.plain_arguments,
-            *connection.refused_arguments.get(self.list_tool, ()),
-        }
+        refused = connection.refused_arguments.get(self.list_tool, ())
+        allowed = {*connection.plain_arguments, *refused}
         allowed -= {*connection.path_arguments, *connection.value_arguments}
         if bad := sorted(set(fixed) - allowed):
             raise ValueError(
                 f"{where} page: fixed arguments have to be plain_arguments or refused_arguments "
                 f"of the list tool: {bad}"
             )
-        if bad := sorted(name for name, value in fixed.items() if not _is_plain_setting(value)):
-            raise ValueError(f"{where} page: fixed arguments take only plain settings: {bad}")
+        if bad := sorted(
+            name
+            for name, value in fixed.items()
+            if not _is_plain_setting(value, words=name not in refused)
+        ):
+            raise ValueError(
+                f"{where} page: fixed arguments take only plain settings, and refused_arguments "
+                f"no words: {bad}"
+            )
 
     def _check_entity(
         self, where: str, name: str, entity: EntityDecl, connection: ToolPackConnection
@@ -505,8 +514,17 @@ class WorldDecl(_Declared):
         links = {
             link.field for link in self.entities[query.entity].links if link.entity == query.of
         }
+        # In an argument the tool does not read, the ids would narrow nothing.
+        filters = sorted(connection.filter_arguments)
+        if query.tool == self.list_tool:
+            filters = [name for name in filters if name == self.page.filter]
+        elif len(filters) > 1:
+            raise ValueError(
+                f"{where}: '{query.tool}' is not the list tool, so which filter it reads cannot "
+                f"be told: {filters}"
+            )
         found = []
-        for name in connection.filter_arguments:
+        for name in filters:
             try:
                 conditions = _conditions(query.arguments.get(name) or [])
             except ValueError as exc:
