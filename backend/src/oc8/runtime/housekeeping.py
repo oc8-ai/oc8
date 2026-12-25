@@ -129,7 +129,8 @@ async def run_worker_housekeeping() -> None:
     18. tell the administrators, or remind them, that agents wait for a
         decision on who may ask them (`data_rights.review`) -- once a day;
     19. add what agents changed before the map of records kept it
-        (`world.touches`) -- once per organisation, some runs a tick.
+        (`world.touches`) -- once per organisation, some runs a tick; then make
+        the events still missing of runs that ended lately and late decisions.
 
     Only the run queue gets these -- an ingestion job has no containers, no
     agent to free and no evidence on disk. A sandbox runtime syncs its own

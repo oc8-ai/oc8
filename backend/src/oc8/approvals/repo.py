@@ -39,6 +39,7 @@ from sqlalchemy import (
     not_,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
@@ -869,3 +870,24 @@ async def decided_tool_cards(
     # Read again: the session of a run may hold the card as it raised it.
     stmt = stmt.execution_options(populate_existing=True)
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def tool_cards_decided_after(
+    db: AsyncSession, *, tenant_id: uuid.UUID, after: tuple[dt.datetime, uuid.UUID], limit: int
+) -> list[tuple[dt.datetime, uuid.UUID]]:
+    """When and which: the next held-call cards people decided, in the order of
+    time and id, `after` the last one seen. No actor, as `decided_tool_cards`."""
+    when = ApprovalRequest.decided_at
+    found = await db.execute(
+        select(when, ApprovalRequest.id)
+        .where(
+            ApprovalRequest.tenant_id == tenant_id,
+            ApprovalRequest.action_type == "tool_send",
+            ApprovalRequest.status.in_(DECIDED_STATUSES),
+            ApprovalRequest.decided_by.is_not(None),
+            tuple_(when, ApprovalRequest.id) > after,
+        )
+        .order_by(when, ApprovalRequest.id)
+        .limit(limit)
+    )
+    return [(at, card_id) for at, card_id in found if at is not None]

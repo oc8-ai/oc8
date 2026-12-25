@@ -99,23 +99,17 @@ class Office(Gate):
             await self.delivered(source_id, record)
         return source_id
 
-    async def delivered(self, source: uuid.UUID, record: str) -> uuid.UUID:
-        """The sync brings a record in, and its history with it."""
-        async with self.world.app_session(self.world.tenant) as db:
-            ref = m.WorldRef(
-                tenant_id=self.world.tenant,
-                source_id=source,
-                entity=INVOICE,
-                record_id=record,
-                kind="invoice",
-                entry="odoo_mcp/default:accounting",
-                name=f"INV-{record}",
-                changed_there=dt.datetime.now(dt.UTC),
-            )
-            db.add(ref)
-            await db.flush()
-            await touches.attach_history(db, [ref])
-            return ref.id
+    async def delivered(self, source: uuid.UUID, record: str, page: Any = None) -> uuid.UUID:
+        """The sync brings a record in, and its history with it: in the open
+        transaction `page`, or in one of its own."""
+        if page is None:
+            async with self.world.app_session(self.world.tenant) as page:
+                return await self.delivered(source, record, page)
+        ref = _reference(self, source, record)
+        page.add(ref)
+        await page.flush()
+        await touches.attach_history(page, [ref])
+        return ref.id
 
     async def again(self) -> None:
         """The history of everything on the map, once more."""
@@ -216,6 +210,19 @@ class Office(Gate):
             raise McpToolError(error) if isinstance(error, str) else error
 
         self.bridge.call = call  # type: ignore[method-assign]
+
+
+def _reference(one: Office, source: uuid.UUID, record: str) -> m.WorldRef:
+    return m.WorldRef(
+        tenant_id=one.world.tenant,
+        source_id=source,
+        entity=INVOICE,
+        record_id=record,
+        kind="invoice",
+        entry="odoo_mcp/default:accounting",
+        name=f"INV-{record}",
+        changed_there=dt.datetime.now(dt.UTC),
+    )
 
 
 async def _office(kind: str, app: AppSessionFactory, patch: pytest.MonkeyPatch) -> Office:
@@ -420,9 +427,40 @@ async def test_a_call_that_failed_before_the_yes_says_nothing_of_the_one_after(
     async with one.world.app_session(one.world.tenant) as db:
         run = await db.get_one(m.AgentRun, one.run_id)
         call = {"tool": "update_record", "arguments": UPDATE, "startedAt": long_ago}
-        run.context = {**run.context, "toolCalls": [{**call, "state": "failed"}]}
+        run.context = {**run.context, "toolCalls": [{**call, "state": "denied"}]}
     await one.ends()
     assert await one.outcome() is None
+
+
+@pytest.mark.parametrize(
+    ("calls", "outcome"),
+    [
+        (["failed", "denied"], None),
+        (["done", "denied"], None),
+        (["denied"], "not_done"),
+        (["awaiting_approval", "changed_nothing", "denied"], "not_done"),
+    ],
+)
+async def test_only_a_record_without_doubt_says_it_was_not_done(
+    one: Office, calls: list[str], outcome: str | None
+) -> None:
+    """A call that timed out is often tried again, and that may be refused."""
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_record", UPDATE)
+    await one.decided_by(BEN, "approve")
+    async with one.world.app_session(one.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, one.run_id)
+        listed: list[dict[str, Any]] = []
+        for state in calls:
+            call: dict[str, Any] = {"tool": "update_record", "arguments": UPDATE, "state": state}
+            if state == "changed_nothing":
+                call |= {"state": "failed", "changedNothing": True}
+            if state in ("failed", "done"):
+                call["startedAt"] = dt.datetime.now(dt.UTC).isoformat()
+            listed.append(call)
+        run.context = {**run.context, "toolCalls": listed}
+    await one.ends()
+    assert await one.outcome() == outcome
 
 
 async def test_a_bulk_yes_that_failed_unnoted_says_nothing(one: Office) -> None:
@@ -1100,6 +1138,7 @@ async def test_the_end_of_the_run_tells_its_handoffs_too(one: Office) -> None:
     await one.emptied()
     await one.call("update_record", UPDATE)
     worked = one.run_id
+    await asyncio.sleep(0.05)  # The database's clock may be behind.
     await _handed_over(one, worked)
     one.run_id = worked
     async with one.world.app_session(one.world.tenant) as leg:
@@ -1109,6 +1148,19 @@ async def test_the_end_of_the_run_tells_its_handoffs_too(one: Office) -> None:
         assert await one.told() == []
         await RunRepository(leg).transition(run, RunState.DONE)
     assert await one.told() == [("agent_changed", "7"), ("handed_over", "7"), ("task_done", "7")]
+
+
+async def test_what_nobody_holds_is_told_all_the_same(one: Office) -> None:
+    await one.open()
+    await one.emptied()
+    await one.call("update_record", UPDATE)
+    at_work, one.run_id = one.run_id, await one.scheduled()
+    async with one.world.app_session(one.world.tenant) as db:
+        await one.noted(db)
+    async with one.world.app_session(one.world.tenant) as leg:
+        await leg.get_one(m.AgentRun, at_work, with_for_update=True)
+        await one.delivered(one.source, "7")
+        assert await one.told() == [("agent_changed", "7")]
 
 
 async def test_a_card_in_use_is_not_waited_for(one: Office) -> None:
@@ -1126,33 +1178,155 @@ async def test_a_card_in_use_is_not_waited_for(one: Office) -> None:
     assert await one.told() == [("rejected", "7")]
 
 
-async def test_what_no_run_makes_up_for_comes_with_the_next_tick(one: Office) -> None:
-    async with _delivered_during_a_leg(one):
-        await touches.make_up_events()  # The run is still at work.
-        assert await one.told() == []
+async def _missed(one: Office) -> None:
+    """A run changes invoice 7 and ends while somebody holds the record."""
+    async with one.world.app_session(one.world.tenant) as db:
+        await db.execute(select(m.WorldRef.id).with_for_update())
+        await one.call("update_record", UPDATE)
+        await one.ends()
+    assert await one.told() == []
+
+
+async def _ended_ago(one: Office, hours: float) -> None:
+    async with one.world.app_session(one.world.tenant) as db:
+        at = dt.datetime.now(dt.UTC) - dt.timedelta(hours=hours)
+        of_run = m.RunStateTransition.run_id == one.run_id
+        await db.execute(update(m.RunStateTransition).where(of_run).values(at=at))
+
+
+async def _alone(one: Office, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tick may begin with any organisation, also one another test left."""
+    async with tenant_session(None) as db:
+        others = set(await db.scalars(select(m.Organization.id))) - {one.world.tenant}
+    now = time.monotonic()
+    monkeypatch.setattr(touches, "_no_system", dict.fromkeys(others, now))
+
+
+BOTH = [("agent_changed", "7"), ("task_done", "7")]
+
+
+async def test_a_run_that_ends_before_the_page_commits_is_made_up_for(one: Office) -> None:
+    """The page does not see the run's touch, nor the run the page's record."""
+    await one.open()
+    await one.organisation()
+    await one.emptied()
+    async with one.world.app_session(one.world.tenant) as page:
+        await one.delivered(one.source, "7", page)
+        await one.call("update_record", UPDATE)
+        await one.ends()
     assert await one.told() == []
     await touches.make_up_events()
-    assert await one.told() == [("agent_changed", "7")]
-    [organisation] = await one.rows(m.Organization)
-    assert organisation.settings == {"kept": 1, "world_events_due": []}
+    assert await one.told() == BOTH
+    await touches.make_up_events()
+    assert await one.told() == BOTH
 
 
-async def test_a_tick_makes_up_for_only_so_many(
+async def test_so_is_one_that_ended_while_the_record_was_held(one: Office) -> None:
+    await one.open()
+    await one.organisation()
+    await _missed(one)
+    await touches.make_up_events()
+    assert await one.told() == BOTH
+
+
+async def test_after_a_restart_a_tick_looks_back_a_day(
     one: Office, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await one.open()
     await one.organisation()
+    await touches.make_up_events()
+    await _missed(one)
+    await _ended_ago(one, 3)
+    await touches.make_up_events()
+    assert await one.told() == []
+    monkeypatch.setattr(touches, "_swept", {})
+    await _ended_ago(one, 25)
+    await touches.make_up_events()
+    assert await one.told() == []
+    monkeypatch.setattr(touches, "_swept", {})
+    await _ended_ago(one, 23)
+    await touches.make_up_events()
+    assert await one.told() == BOTH
+
+
+async def test_a_tick_looks_back_to_the_last_full_one(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await one.open()
+    await one.organisation()
+    long_ago = dt.datetime.now(dt.UTC) - dt.timedelta(hours=5)
+    monkeypatch.setattr(touches, "_swept", {one.world.tenant: long_ago})
+    await _missed(one)
+    await _ended_ago(one, 5.1)
+    await touches.make_up_events()
+    assert await one.told() == BOTH
+
+
+@pytest.mark.parametrize("limit", ["runs", "time"])
+async def test_a_tick_makes_up_for_only_so_much_and_the_next_goes_on(
+    one: Office, limit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await one.open()
+    await one.organisation()
     await one.emptied()
-    await one.call("update_records", BULK)
-    async with one.world.app_session(one.world.tenant) as db:
-        await db.execute(select(m.AgentRun.id).with_for_update())
-        async with asyncio.timeout(10):
-            await one.delivered(one.source, "7")
-            await one.delivered(one.source, "8")
-    monkeypatch.setattr(touches, "_REFS_A_TICK", 1)
-    for told in (1, 2):
+    async with one.world.app_session(one.world.tenant) as page:
+        await one.delivered(one.source, "7", page)
+        for _ in range(3):
+            one.run_id = await one.scheduled()
+            async with one.world.app_session(one.world.tenant) as db:
+                await one.noted(db)
+            await one.ends()
+    await _alone(one, monkeypatch)
+    if limit == "runs":
+        monkeypatch.setattr(touches, "_RUNS_A_TICK", 1)
+    else:
+        monkeypatch.setattr(touches, "_SECONDS_A_TICK", 0.0)
+    for told in (1, 2, 3):
         await touches.make_up_events()
-        assert len(await one.told()) == told
+        assert (await one.told()).count(("agent_changed", "7")) == told
+
+
+async def test_a_delivery_waits_for_nobody_and_never_fails(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await one.open()
+    await one.call("update_record", UPDATE)
+    async with one.world.app_session(one.world.tenant) as db:
+        await db.execute(delete(m.WorldEvent))
+    async with one.world.app_session(one.world.tenant) as other:
+        # The same event, not committed yet.
+        await touches.attach_history(other, list(await other.scalars(select(m.WorldRef))))
+        async with asyncio.timeout(5), one.world.app_session(one.world.tenant) as page:
+            refs = list(await page.scalars(select(m.WorldRef).order_by(m.WorldRef.record_id)))
+            page.add(_reference(one, one.source, "9"))
+            await touches.attach_history(page, refs)
+
+    async def broken(db: Any, *_where: Any) -> Any:
+        return await db.execute(text("SELECT 'SECRET-1' || chr(0)"))
+
+    monkeypatch.setattr(touches, "_tasks", broken)
+    await one.delivered(one.source, "10")
+    assert {ref.record_id for ref in await one.rows(m.WorldRef)} == {"7", "8", "9", "10"}
+
+
+async def test_an_organisation_without_a_system_costs_no_transaction(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await one.open()
+    await one.organisation()
+    opened: list[uuid.UUID | None] = []
+
+    def counted(tenant_id: uuid.UUID | None) -> Any:
+        opened.append(tenant_id)
+        return tenant_session(tenant_id)
+
+    monkeypatch.setattr("oc8.db.session.tenant_session", counted)
+    monkeypatch.setattr(touches, "mapped", lambda _conn: None)
+    await touches.backfill_touches()
+    assert opened.count(one.world.tenant) == 1
+    await touches.backfill_touches()
+    await touches.make_up_events()
+    assert opened.count(one.world.tenant) == 1
 
 
 # ------------------------------------------------------------ tasks, handoffs
@@ -1367,15 +1541,7 @@ async def test_a_tick_adds_only_so_much_and_the_next_goes_on(
         monkeypatch.setattr(touches, "_RUNS_A_TICK", 2)
     else:
         monkeypatch.setattr(touches, "_SECONDS_A_TICK", 0.0)
-    # A tick may begin with any organisation, also one another test left.
-    async with tenant_session(None) as db:
-        others = set(await db.scalars(select(m.Organization.id))) - {one.world.tenant}
-    for other in others:
-        async with tenant_session(other) as db:
-            settings = {touches.BACKFILLED_KEY: "x"}
-            await db.execute(
-                update(m.Organization).where(m.Organization.id == other).values(settings=settings)
-            )
+    await _alone(one, monkeypatch)
     before = 0
     for _ in range(len(ids) + 1):
         done = await _backfilled(one)
@@ -1399,6 +1565,7 @@ async def test_an_organisation_waits_for_its_first_mapped_system(
         patch.setattr(touches, "mapped", lambda _conn: None)
         await touches.backfill_touches()
     assert (await _backfilled(one), await one.touched()) == (False, set())
+    monkeypatch.setattr(touches, "_LOOK_AGAIN", 0.0)
     await touches.backfill_touches()
     assert (await _backfilled(one), await one.touched()) == (True, {(INVOICE, "7", "changed")})
 
