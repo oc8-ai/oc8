@@ -121,7 +121,7 @@ BASE: dict[str, Any] = {
                             "tool": "find",
                             "arguments": {
                                 "type": BILL,
-                                "where": [["payer", "=", "{record_id}"]],
+                                "where": [["payer", "in", "{record_ids}"]],
                                 "columns": ["title", "sum"],
                             },
                         }
@@ -189,6 +189,10 @@ def _arguments(**more: Any) -> Change:
 
 def _page(**more: Any) -> Change:
     return lambda _, world: world["page"].update(more)
+
+
+ASKED = ["payer", "in", "{record_ids}"]
+NOT_ASKED = r"exactly one condition \[link to 'of', \"in\", \"\{record_ids\}\"\]"
 
 
 def _with_relation(
@@ -265,19 +269,52 @@ REFUSED: dict[str, tuple[Change, str]] = {
         _arguments(columns=["title", "payer_mail"]),
         r"touches \['accounting', 'contacts'\], not just 'accounting'",
     ),
-    "a query of another area than its entity": (_query(entity=PARTY), "not just 'contacts'"),
+    "a query for another entity than it says": (
+        _query(entity=PARTY),
+        "asks for 'bill', not 'party'",
+    ),
     "a query for an undeclared entity": (_query(entity="note"), r"undeclared entities: \['note'\]"),
     "a query about an undeclared entity": (_query(of="note"), r"undeclared entities: \['note'\]"),
     "another variable": (
-        _arguments(where=[["payer", "=", "{record_id}"], ["title", "=", "{user}"]]),
+        _arguments(where=[ASKED, ["title", "=", "{user}"]]),
         r"only variable.*\{user\}",
     ),
+    "the id of one record": (
+        _arguments(where=[["payer", "=", "{record_id}"]]),
+        r"only variable.*\{record_id\}",
+    ),
     "a variable inside a text": (
-        _arguments(where=[["title", "=", "x {record_id}"], ["payer", "=", "{record_id}"]]),
+        _arguments(where=[ASKED, ["title", "=", "x {record_ids}"]]),
         "only variable",
     ),
-    "a variable as a key": (_arguments(**{"{record_id}": 1}), "only variable"),
-    "a query about no record": (_arguments(where=[]), r"\{record_id\} is missing"),
+    "a variable as a key": (_arguments(**{"{record_ids}": 1}), "only variable"),
+    "a query about no record": (_arguments(where=[]), NOT_ASKED),
+    "a query for all but the record's": (
+        _arguments(where=[["payer", "not in", "{record_ids}"]]),
+        NOT_ASKED,
+    ),
+    "ids compared as one": (_arguments(where=[["payer", "=", "{record_ids}"]]), NOT_ASKED),
+    "ids in a list of their own": (
+        _arguments(where=[["payer", "in", ["{record_ids}"]]]),
+        NOT_ASKED,
+    ),
+    "a query the record only widens": (
+        _arguments(where=["|", ASKED, ["sum", ">", 0]]),
+        NOT_ASKED,
+    ),
+    "a query that denies the record": (_arguments(where=["!", ASKED]), NOT_ASKED),
+    "a query that asks twice": (_arguments(where=[ASKED, ASKED]), NOT_ASKED),
+    "ids as another argument": (_arguments(count="{record_ids}"), NOT_ASKED),
+    "ids only as another argument": (_arguments(where=[], count="{record_ids}"), NOT_ASKED),
+    "ids compared with a field that is no link": (
+        _arguments(where=[["title", "in", "{record_ids}"]]),
+        NOT_ASKED,
+    ),
+    "ids compared with a link to something else": (_query(of=BILL), NOT_ASKED),
+    "a query with an incomplete filter": (
+        _arguments(where=["&", ASKED]),
+        "not a complete filter",
+    ),
     "two queries with one key": (
         lambda _, world: world["queries"].append(world["queries"][0]),
         "two queries have one key",
@@ -528,11 +565,21 @@ def test_a_page_is_refused_to_an_agent_only_for_what_core_adds() -> None:
     assert declared_call_areas(connection, "find", {**asked, **page.fixed}) is None
 
 
-def test_a_query_is_filled_with_the_id_as_it_is() -> None:
+def test_a_query_is_filled_with_the_ids_as_they_are() -> None:
     query = _parsed().world.queries[0]
-    assert query.call_arguments(7)["where"] == [["payer", "=", 7]]
-    assert query.call_arguments("a7")["where"] == [["payer", "=", "a7"]]
-    assert query.arguments["where"] == [["payer", "=", "{record_id}"]]
+    assert query.call_arguments([7, 8])["where"] == [["payer", "in", [7, 8]]]
+    assert query.call_arguments(["a7"])["where"] == [["payer", "in", ["a7"]]]
+    assert query.arguments["where"] == [ASKED]
+
+
+def test_a_query_about_nothing_is_never_filled() -> None:
+    with pytest.raises(ValueError, match="no record"):
+        _parsed().world.queries[0].call_arguments([])
+
+
+def test_a_query_may_join_further_conditions() -> None:
+    where = ["&", ASKED, "|", ["sum", ">", 0], ["state", "=", "new"], ["title", "!=", ""]]
+    assert _parsed(_arguments(where=where)).world.queries[0].arguments["where"] == where
 
 
 @pytest.mark.parametrize("word", ["a", "Course", "1course", "course\n", "c" * 32, ""])

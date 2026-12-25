@@ -1125,8 +1125,8 @@ tool = "search_records"
 [connections.world.queries.arguments]
 model = "account.move"
 domain = [
-    ["partner_id", "=", "{record_id}"], ["move_type", "=", "out_invoice"],
-    ["state", "=", "posted"], ["payment_state", "in", ["not_paid", "partial"]],
+    ["partner_id", "in", "{record_ids}"], ["move_type", "=", "out_invoice"],
+    ["state", "=", "posted"], ["payment_state", "in", ["not_paid", "partial", "blocked"]],
 ]
 fields = [
     "display_name", "invoice_date", "invoice_date_due", "amount_total", "amount_residual",
@@ -1144,22 +1144,21 @@ tool = "search_records"
 
 [connections.world.queries.arguments]
 model = "helpdesk.ticket"
-domain = [["partner_id", "=", "{record_id}"], ["close_date", "=", false]]
+domain = [["partner_id", "in", "{record_ids}"], ["close_date", "=", false]]
 fields = ["name", "ticket_ref", "stage_id", "priority", "create_date"]
 order = "create_date,id"
 limit = 100
 
 [[connections.world.queries]]
-key = "open_orders"
-label = "Open quotes and orders"
+key = "quotes_and_orders"
+label = "Quotes and orders"
 entity = "sale.order"
 of = "res.partner"
 tool = "search_records"
 
 [connections.world.queries.arguments]
 model = "sale.order"
-domain = [["partner_id", "=", "{record_id}"], ["state", "in", ["draft", "sent", "sale"]]]
+domain = [["partner_id", "in", "{record_ids}"], ["state", "!=", "cancel"]]
 fields = ["name", "state", "date_order", "commitment_date", "amount_total", "currency_id"]
-# The newest first, as finished ones are among them.
 order = "date_order desc,id desc"
 limit = 100

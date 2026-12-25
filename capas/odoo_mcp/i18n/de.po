@@ -857,5 +857,5 @@ msgstr "Offene Rechnungen"
 msgid "Open tickets"
 msgstr "Offene Tickets"
 
-msgid "Open quotes and orders"
-msgstr "Offene Angebote und Aufträge"
+msgid "Quotes and orders"
+msgstr "Angebote und Aufträge"

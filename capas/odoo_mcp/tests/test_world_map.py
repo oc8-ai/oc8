@@ -121,7 +121,7 @@ def test_the_queries_are_those_of_a_customer() -> None:
     assert found == {
         "open_invoices": (PARTNER, "account.move"),
         "open_tickets": (PARTNER, "helpdesk.ticket"),
-        "open_orders": (PARTNER, "sale.order"),
+        "quotes_and_orders": (PARTNER, "sale.order"),
     }
     for query in WORLD.queries:
         assert "de" in translations_for(FOUND.i18n, query.label), query.label

@@ -66,8 +66,10 @@ Test = tuple[Name, Literal["=", "!=", "<", "<=", ">", ">=", "in", "not in"], Sca
 #: Holds when every test does.
 Condition = Annotated[list[Test], Field(min_length=1)]
 
-#: The one variable of a checked query, always a whole value.
-RECORD_ID: Final = "{record_id}"
+#: The one variable of a checked query, always a whole value: the ids of the
+#: record asked about and, for a company, of its addresses and people the asker
+#: may see. An invoice often goes to one of those.
+RECORD_IDS: Final = "{record_ids}"
 
 
 def _fields_of(*conditions: Condition | None) -> set[str]:
@@ -189,7 +191,8 @@ class PartDecl(_Declared):
 
 class EventDecl(_Declared):
     """Without `field`: the record was created. Otherwise `field`, which the map
-    has to keep (the status or a fact), changed to one of `to`, or at all."""
+    has to keep (the status or a fact), changed to one of `to`, or at all. From one
+    of `to` to another is no event: it has already happened."""
 
     what: EventCode
     field: str = ""
@@ -306,15 +309,19 @@ class QueryDecl(_Declared):
     label: LocalizedText
     #: What it finds; the call reaches this entity's area and no other.
     entity: Name
-    #: The entity whose record is asked about: `{record_id}` is its id.
+    #: The entity whose record is asked about. The call's filter holds exactly one
+    #: `[link to it, "in", "{record_ids}"]` that everything found has to meet.
     of: Name
     tool: Name
     arguments: dict[str, Any]
 
-    def call_arguments(self, record_id: int | str) -> dict[str, Any]:
-        """The arguments of the call for one record, its id as the source's
-        filters take it (a number stays a number)."""
-        filled: dict[str, Any] = _filled(self.arguments, record_id)
+    def call_arguments(self, record_ids: Sequence[int | str]) -> dict[str, Any]:
+        """The arguments of the call, the ids as the source's filters take them (a
+        number stays a number). Raises ValueError for none: what a source finds
+        for an empty list is its own affair."""
+        if not record_ids:
+            raise ValueError(f"query '{self.key}' was asked about no record")
+        filled: dict[str, Any] = _filled(self.arguments, list(record_ids))
         return filled
 
 
@@ -482,19 +489,40 @@ class WorldDecl(_Declared):
             )
 
     def _check_query(self, where: str, query: QueryDecl, connection: ToolPackConnection) -> None:
+        from oc8.agent.tool_semantics import call_entity
         from oc8.data_rights.areas import declared_call_areas
 
         if unknown := sorted({query.entity, query.of} - set(self.entities)):
             raise ValueError(f"{where} names undeclared entities: {unknown}")
+        asked = call_entity(query.tool, query.arguments, connection.config.get("focus_spec"))
+        if asked != query.entity:
+            raise ValueError(f"{where} asks for '{asked}', not '{query.entity}'")
         texts = list(_texts(query.arguments))
-        if stray := sorted({t for t in texts if re.search(r"[{}]", t) and t != RECORD_ID}):
+        if stray := sorted({t for t in texts if re.search(r"[{}]", t) and t != RECORD_IDS}):
             raise ValueError(
-                f"{where}: {RECORD_ID} is the only variable, and always a whole value: {stray}"
+                f"{where}: {RECORD_IDS} is the only variable, and always a whole value: {stray}"
             )
-        if RECORD_ID not in texts:
-            raise ValueError(f"{where} does not ask about a record: {RECORD_ID} is missing")
+        links = {
+            link.field for link in self.entities[query.entity].links if link.entity == query.of
+        }
+        found = []
+        for name in connection.filter_arguments:
+            try:
+                conditions = _conditions(query.arguments.get(name) or [])
+            except ValueError as exc:
+                raise ValueError(f"{where}: '{name}' is {exc}") from None
+            found += [
+                condition
+                for condition, always in conditions
+                if always and condition[0] in links and condition[1:] == ["in", RECORD_IDS]
+            ]
+        if len(found) != 1 or texts.count(RECORD_IDS) != 1:
+            raise ValueError(
+                f'{where} needs exactly one condition [link to \'of\', "in", "{RECORD_IDS}"], '
+                "under no | or !, and the ids nowhere else"
+            )
         area = connection.data_areas[query.entity]
-        areas = declared_call_areas(connection, query.tool, query.call_arguments(1))
+        areas = declared_call_areas(connection, query.tool, query.call_arguments([1]))
         if areas is None:
             raise ValueError(f"{where}: its data areas cannot be told")
         if areas != frozenset({area}):
@@ -521,13 +549,13 @@ class WorldDecl(_Declared):
             raise ValueError(f"{where} needs a place: the login fields that say where it leads")
 
 
-def _filled(value: Any, record_id: int | str) -> Any:
-    if value == RECORD_ID:
-        return record_id
+def _filled(value: Any, record_ids: list[int | str]) -> Any:
+    if value == RECORD_IDS:
+        return list(record_ids)
     if isinstance(value, Mapping):
-        return {key: _filled(item, record_id) for key, item in value.items()}
+        return {key: _filled(item, record_ids) for key, item in value.items()}
     if isinstance(value, list):
-        return [_filled(item, record_id) for item in value]
+        return [_filled(item, record_ids) for item in value]
     return value
 
 
