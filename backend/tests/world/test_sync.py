@@ -15,6 +15,7 @@ from sqlalchemy import func, select, text
 from oc8 import models as m
 from oc8.agent.mcp_client import McpToolError
 from oc8.world import position, sync
+from oc8.world.contract import WorldDecl
 from oc8.world.sync import PassResult, sync_once, sync_source
 from tests.world.source import MARKER, Bridge, Call, Company
 from tests.world.test_sources import call
@@ -741,6 +742,27 @@ async def test_a_long_list_comes_round_soon_and_changes_come_first(erp: Erp) -> 
     assert all(c.next_at == began + STEP for c in (await erp.cursors()).values())
 
 
+async def test_a_mass_change_comes_round_soon(erp: Erp) -> None:
+    tenant = erp.acme.tenant
+    await fill(erp, 2500)
+    for n in range(1, 2501):
+        erp.change(PARTNER, n)
+    began = erp.clock
+    await erp.once()
+    soon = began + dt.timedelta(seconds=sync.TICK_S)
+    # In a place of its own, so that no other source waits for it.
+    assert await sync.due_sources(tenant, soon) == [(erp.id, True)]
+    erp.change(PARTNER, 1, name="Solar22")
+    passes = 0
+    while (await sync.due_sources(tenant, erp.clock - STEP + sync.SOON)) == [(erp.id, True)]:
+        await erp.once()
+        passes += 1
+    # Until the round is over; then at rest again. What changed meanwhile is of the next.
+    assert 1 <= passes <= 3
+    await erp.quiet()
+    assert (await erp.refs())[1].name == "Solar22"
+
+
 async def test_what_the_list_of_a_night_costs(erp: Erp) -> None:
     await fill(erp, 2500)
     erp.bridge.calls.clear()
@@ -1205,23 +1227,31 @@ async def test_a_slow_source_does_not_hold_up_another(monkeypatch: pytest.Monkey
     assert read.count(fast) == 3 and read.count(slow) == 2
 
 
-async def test_long_lists_take_no_place_from_others(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_long_lists_leave_places_to_others(monkeypatch: pytest.MonkeyPatch) -> None:
     tenant, stop = uuid.uuid4(), asyncio.Event()
-    listing = [uuid.uuid4() for _ in range(20)]
-    others = [uuid.uuid4() for _ in range(sync.SOURCES_AT_ONCE)]
-    read: list[uuid.UUID] = []
+    listing = {uuid.uuid4() for _ in range(20)}
+    others = {uuid.uuid4() for _ in range(sync.SOURCES_AT_ONCE)}
+    now: set[uuid.UUID] = set()
+    read: set[uuid.UUID] = set()
+    most = most_lists = 0
 
     async def tenants() -> list[uuid.UUID]:
         return [tenant]
 
     async def due(*_: Any) -> list[tuple[uuid.UUID, bool]]:
-        return [*((one, True) for one in listing), *((one, False) for one in others)]
+        left = others - read
+        return [*((one, True) for one in listing), *((one, False) for one in left)]
 
     async def one(source_id: uuid.UUID, **_: Any) -> PassResult:
-        read.append(source_id)
-        if set(others) <= set(read):
+        nonlocal most, most_lists
+        now.add(source_id)
+        read.add(source_id)
+        most, most_lists = max(most, len(now)), max(most_lists, len(now & listing))
+        if others <= read:
             stop.set()
-        await stop.wait()
+        # A long list does not end; the others do.
+        await (stop.wait() if source_id in listing else asyncio.sleep(0.02))
+        now.discard(source_id)
         return PassResult()
 
     monkeypatch.setattr("oc8.triggers.scheduler.list_runnable_tenant_ids", tenants)
@@ -1229,7 +1259,38 @@ async def test_long_lists_take_no_place_from_others(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(sync, "sync_source", one)
     monkeypatch.setattr(sync, "TICK_S", 0.01)
     await asyncio.wait_for(sync.run_world_sync(stop), timeout=10)
-    assert len(read) == sync.SOURCES_AT_ONCE + sync.LISTS_AT_ONCE
+    assert (most, most_lists) == (sync.SOURCES_AT_ONCE, sync.LISTS_AT_ONCE)
+
+
+def test_what_names_a_record_through_others_is_followed() -> None:
+    def kind(**fields: Any) -> dict[str, Any]:
+        return {"kind": "thing", "name": "n", "changed": "c", "created": "d", **fields}
+
+    def link(kind_: str, entity: str) -> dict[str, str]:
+        return {"field": f"{entity}_id", "kind": kind_, "entity": entity}
+
+    part = {"when": [["p", "=", True]], "kind": "thing", "field": "f", "entity": "contact"}
+    world = WorldDecl.model_validate(
+        {
+            "list_tool": "l",
+            "page": {
+                **{name: name for name in ("entity", "filter", "fields", "order")},
+                **{name: name for name in ("limit", "offset", "records", "total")},
+                "size": 1,
+                "time_format": "%Y",
+            },
+            "entities": {
+                "company": kind(),
+                "contact": kind(links=[link("works_at", "company")]),
+                # Names the company itself, and is within a contact.
+                "desk": kind(links=[link("belongs_to", "company")], part_of=part),
+                "deal": kind(links=[link("belongs_to", "contact")]),
+                "ticket": kind(links=[link("concerns", "desk")]),
+                "note": kind(links=[link("belongs_to", "deal")]),
+            },
+        }
+    )
+    assert sync._naming(world, "company") == {"company", "contact", "desk", "deal", "ticket"}
 
 
 async def test_only_what_is_due_and_runs_is_read(erp: Erp) -> None:

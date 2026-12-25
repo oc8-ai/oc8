@@ -101,8 +101,8 @@ CLOSED_PASSES: Final = 3
 #: How often is looked for sources that are due, and how many are read at once.
 TICK_S: Final = 30.0
 SOURCES_AT_ONCE: Final = 6
-#: A source with nightly work left is read again by the next look, in one of these
-#: places of its own: no other source waits for it.
+#: A source with nightly work or a round of changes left is read again by the next
+#: look. Such take no more than these of the places: other sources go on.
 SOON: Final = dt.timedelta(seconds=TICK_S - 5)
 LISTS_AT_ONCE: Final = 4
 
@@ -346,7 +346,7 @@ class _Pass:
                     cursors[kind.entity].next_at = None
                 return
             now = self.now()
-            soon = problem is None and any(self._night_is_left(kind) for kind in mine)
+            soon = problem is None and any(self._is_left(kind) for kind in mine)
             for kind in mine:
                 self._release(
                     kind, cursors[kind.entity], now, everything=problem is not None, soon=soon
@@ -392,10 +392,16 @@ class _Pass:
         if kind.live_done and (kind.phase == "live" or cursor.last_ok_at is not None):
             cursor.last_ok_at = dt.datetime.fromisoformat(kind.token["began"])
 
-    def _night_is_left(self, kind: _Kind) -> bool:
-        if kind.phase != "live" or not kind.live_done or kind.unmatched or kind.refused:
+    def _is_left(self, kind: _Kind) -> bool:
+        """What cannot wait for the next ordinary pass."""
+        if kind.refused or kind.problem is not None or "live" not in kind.token:
             return False
-        return kind.problem is None and (self._open_is_due(kind) or self._list_is_due(kind))
+        if not kind.live_done:
+            # What changes meanwhile comes only with the round after it.
+            return not Position.load(kind.token["live"]).settled
+        if kind.phase != "live" or kind.unmatched:
+            return False
+        return self._open_is_due(kind) or self._list_is_due(kind)
 
     async def _arrived(
         self, db: AsyncSession, source: m.WorldSource, cursors: list[m.WorldCursor]
@@ -1035,17 +1041,17 @@ def _split(ids: list[int], size: int) -> tuple[list[int], list[int]]:
 def _naming(world: WorldDecl, entity: str) -> set[str]:
     """The kinds that may name a record of `entity`, also through what belongs to
     it, and itself."""
-    found, looked = {entity}, [entity]
+    found, followed, looked = {entity}, {entity}, [entity]
     while looked:
-        named_ = looked.pop()
+        to = looked.pop()
         for kind, decl in world.entities.items():
-            within = decl.part_of is not None and decl.part_of.entity == named_
-            for link in decl.links:
-                if link.entity == named_:
-                    within = within or not link.names_another
-                    found.add(kind)
-            if within and kind not in found:
+            links = [link for link in decl.links if link.entity == to]
+            within = decl.part_of is not None and decl.part_of.entity == to
+            within = within or any(not link.names_another for link in links)
+            if links or within:
                 found.add(kind)
+            if within and kind not in followed:
+                followed.add(kind)
                 looked.append(kind)
     return found
 
@@ -1089,7 +1095,7 @@ def _ascending(page: Page, last: int | None) -> list[int]:
 
 
 async def due_sources(tenant_id: uuid.UUID, now: dt.datetime) -> list[tuple[uuid.UUID, bool]]:
-    """Each with whether only its nightly work brings it round before its time.
+    """Each with whether only what was left over brings it round before its time.
     One that has waited since counts like any other."""
     cursor, source = m.WorldCursor, m.WorldSource
     of_it = cursor.source_id == source.id
@@ -1142,8 +1148,7 @@ async def _start_due(running: _Places, listing: _Places, stop: asyncio.Event) ->
     # Of more than fit, not always the same ones wait.
     random.shuffle(tenants)
     for tenant_id in tenants:
-        full = len(running) >= SOURCES_AT_ONCE and len(listing) >= LISTS_AT_ONCE
-        if full or stop.is_set():
+        if len(running) + len(listing) >= SOURCES_AT_ONCE or stop.is_set():
             return
         try:
             due = await due_sources(tenant_id, dt.datetime.now(dt.UTC))
@@ -1151,9 +1156,13 @@ async def _start_due(running: _Places, listing: _Places, stop: asyncio.Event) ->
             logger.warning("map: no sources for tenant %s: %s", tenant_id, type(exc).__name__)
             continue
         for source_id, soon in due:
-            places, most = (listing, LISTS_AT_ONCE) if soon else (running, SOURCES_AT_ONCE)
-            if source_id in running or source_id in listing or len(places) >= most:
+            if source_id in running or source_id in listing:
                 continue
+            if len(running) + len(listing) >= SOURCES_AT_ONCE:
+                return
+            if soon and len(listing) >= LISTS_AT_ONCE:
+                continue
+            places = listing if soon else running
             task = asyncio.create_task(_guarded(tenant_id, source_id, stop))
             places[source_id] = task
             task.add_done_callback(_forget(places, source_id))
