@@ -12,7 +12,7 @@ import uuid
 from typing import Any, get_args
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.auth import Principal
@@ -23,7 +23,7 @@ from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.credentials.service import delete_credential, update_credential
 from oc8.data_rights.systems import target_of, withdraw_if_new_target, withdraw_unless_kept
 from oc8.world.problems import Problem
-from oc8.world.sources import follow, place_of, source_of, stop
+from oc8.world.sources import connection_removed, follow, place_of, source_of, stop
 from tests.connections.helpers import api, headers, oauth_row
 from tests.data_rights.rights import custom, odoo
 from tests.world.source import ADMIN, MARKER, Bridge, Company, records
@@ -351,6 +351,39 @@ async def test_a_pass_does_not_end_a_pause(acme: Company) -> None:
         await stop(db, await source_of(db, acme.tenant, source), "login_refused")
     stored = await acme.source(source)
     assert stored is not None and stored.state == "paused"
+
+
+async def test_an_emptied_source_forgets_what_it_was(acme: Company) -> None:
+    """Its rows are gone: starting again as `live` would leave them missing."""
+    source = await acme.on(state="live")
+    async with acme.app_session(acme.tenant) as db:
+        await stop(db, await source_of(db, acme.tenant, source), "login_refused")
+    await edit(acme, acme.login, database="other")
+    stored = await acme.source(source)
+    assert stored is not None
+    assert (await acme.rows(), stored.state, stored.stopped_from) == (0, "filling", None)
+
+
+async def test_a_removed_connection_is_locked_before_its_source(acme: Company) -> None:
+    """As a rename does: the other way round the two wait for each other."""
+    source = await acme.on()
+
+    async def remove() -> None:
+        async with acme.app_session(acme.tenant) as db:
+            await connection_removed(db, await db.get_one(m.McpConnection, acme.conn.id))
+
+    async with acme.app_session(acme.tenant) as renaming:
+        await renaming.execute(
+            select(m.McpConnection.id).where(m.McpConnection.id == acme.conn.id).with_for_update()
+        )
+        removing = asyncio.create_task(remove())
+        await asyncio.sleep(1)
+        assert not removing.done()
+        # Free, as the removal waits for the connection and holds nothing yet.
+        await renaming.execute(text("SET LOCAL lock_timeout = '2s'"))
+        assert await source_of(renaming, acme.tenant, source) is not None
+    await asyncio.wait_for(removing, timeout=10)
+    assert await acme.source(source) is None
 
 
 async def test_a_paused_source_stays_paused(acme: Company) -> None:

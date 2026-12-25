@@ -177,11 +177,10 @@ async def validate_odoo_login(values: dict[str, str], *, address_refused: bool =
             ) from exc
     # Error text below is fixed wording: an upstream body or URL is never
     # copied into a message a person will read.
+    if resp.status_code in (401, 403):
+        raise _refused_before_odoo(resp.status_code)
     if resp.status_code != 200:
-        raise CredentialCheckFailed(
-            f"Odoo answered with HTTP {resp.status_code}",
-            reason="auth" if resp.status_code in (401, 403) else "invalid",
-        )
+        raise CredentialCheckFailed(f"Odoo answered with HTTP {resp.status_code}", reason="invalid")
     try:
         data = resp.json()
     except ValueError as exc:
@@ -326,12 +325,7 @@ class _DirectCheck:
         if answer.status_code == 404:
             raise _NotServed
         if answer.status_code in (401, 403):
-            # Odoo itself answers 200 here, also to a wrong login.
-            raise CredentialCheckFailed(
-                "The request was refused before it reached Odoo (HTTP "
-                f"{answer.status_code}). Check the firewall or proxy in front of Odoo.",
-                reason="unreachable",
-            )
+            raise _refused_before_odoo(answer.status_code)
         if answer.status_code != 200:
             raise CredentialCheckFailed(
                 f"Odoo answered with HTTP {answer.status_code}", reason="invalid"
@@ -361,6 +355,16 @@ class _DirectCheck:
             raise CredentialCheckFailed(
                 "could not reach the Odoo server", reason="unreachable"
             ) from exc
+
+
+def _refused_before_odoo(status: int) -> CredentialCheckFailed:
+    """For a 401 or 403 at `/jsonrpc`, where Odoo itself answers 200, also to a
+    wrong login."""
+    return CredentialCheckFailed(
+        f"The request was refused before it reached Odoo (HTTP {status}). Check the firewall or "
+        "proxy in front of Odoo.",
+        reason="unreachable",
+    )
 
 
 def _unclear() -> CredentialCheckFailed:

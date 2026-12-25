@@ -306,6 +306,11 @@ async def connection_removed(
 ) -> None:
     """Before a connection is deleted or retired: its source goes too, and the
     audit says so."""
+    # The connection first, as a rename locks them.
+    await db.flush()
+    await db.execute(
+        select(m.McpConnection.id).where(m.McpConnection.id == conn.id).with_for_update()
+    )
     for source in await _held(db, m.WorldSource.connection_id == conn.id, conn.tenant_id):
         await _record(db, source, "world.source_removed", principal)
         await db.delete(source)
@@ -389,6 +394,8 @@ async def _empty(db: AsyncSession, source: m.WorldSource) -> None:
     for table in (m.WorldRef, m.WorldCursor):
         await db.execute(delete(table).where(table.source_id == source.id))
     source.without_optional = {}
+    # What it was then, it was with the rows that are gone.
+    source.stopped_from = None
 
 
 async def _record(

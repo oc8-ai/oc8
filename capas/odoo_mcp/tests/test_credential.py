@@ -406,12 +406,13 @@ async def test_a_list_that_cannot_be_read_opens_nothing(raw: str) -> None:
     assert Policy.parse(raw).models() == []
 
 
+@pytest.mark.parametrize("access", ["direct", "module"])
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_firewall_in_front_of_odoo_is_not_a_wrong_password(
-    odoo: DirectOdoo, status: int
+    odoo: DirectOdoo, status: int, access: str
 ) -> None:
     odoo.routes["/jsonrpc"] = lambda request: Reply(status, b"<html>blocked</html>")
-    failed = await _refused(_direct(odoo))
+    failed = await _refused(_direct(odoo, access=access))
     assert failed.reason == "unreachable" and "firewall or proxy" in str(failed)
 
 
