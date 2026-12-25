@@ -1029,6 +1029,7 @@ async def test_a_waiting_run_survives_consolidation(app_session: AppSessionFacto
             context={"mcp_connection_id": str(named)},
         )
         db.add(run)
+        db.add(m.WorldSource(tenant_id=tenant, connection_id=named, system_key="x", target="y"))
         await db.flush()
         run_id = run.id
 
@@ -1036,6 +1037,8 @@ async def test_a_waiting_run_survives_consolidation(app_session: AppSessionFacto
 
     assert (report.collapsed, report.retired) == (0, 1)
     async with app_session(tenant) as db:
+        # Nothing is fetched through it any more, so its map would only age.
+        assert await db.scalar(select(m.WorldSource.id)) is None
         retired = await db.get(m.McpConnection, named)
         assert retired is not None and not retired.connected
         assert retired.config[RETIRED_KEY] == str(keep)

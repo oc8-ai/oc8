@@ -78,6 +78,7 @@ from oc8.api.v1 import (
     triggers,
     two_factor,
     webhooks,
+    world,
 )
 
 api_router = APIRouter()
@@ -149,6 +150,7 @@ api_router.include_router(copilot_solutions.router, tags=["copilot"])
 api_router.include_router(flows.router, tags=["flows"])
 api_router.include_router(flow_triggers.router, tags=["flows"])
 api_router.include_router(data_rights.router, tags=["data-rights"])
+api_router.include_router(world.router, tags=["world"])
 api_router.include_router(governance.router, tags=["governance"])
 api_router.include_router(triggers.router, tags=["triggers"])
 api_router.include_router(webhooks.router, tags=["webhooks"])

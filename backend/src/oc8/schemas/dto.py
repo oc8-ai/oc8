@@ -12,6 +12,7 @@ from pydantic import Field, PlainSerializer
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
 from oc8.schemas.paging import Page
+from oc8.world.problems import Problem
 
 
 class AgentDTO(CamelModel):
@@ -3903,3 +3904,51 @@ class SystemReleasesDTO(DataSystemDTO):
     #: Its setup may point it at another server, and then they go as well. Not
     #: a shipped capa's, which stays the system it is.
     target_may_change: bool
+
+
+# The map of connected systems (`oc8.world`), for administrators. No answer
+# carries a record or a text of the system.
+
+
+class WorldKindPreviewDTO(CamelModel):
+    #: The system's own name of the kind, and what it is to oc8.
+    entity: str
+    kind: str
+    fields: list[str]
+    #: At most so many. None: see `problem`.
+    count: int | None
+    #: `kind_not_readable`: the login does not open this kind. An administrator
+    #: can add it to the login; the others are read all the same.
+    problem: Problem | None
+
+
+class WorldAreaPreviewDTO(CamelModel):
+    area: str
+    kinds: list[WorldKindPreviewDTO]
+    #: Whose people see it now, without a login of their own.
+    departments: list[NamedDTO]
+
+
+class WorldPreviewDTO(CamelModel):
+    areas: list[WorldAreaPreviewDTO]
+    #: Several systems have the name, so no release under it applies.
+    name_shared: bool
+    #: The map only reads: a login that cannot do more is the better one.
+    advice: Literal["read_only_login"] = "read_only_login"
+
+
+class WorldSourceDTO(CamelModel):
+    id: uuid.UUID
+    connection_id: uuid.UUID
+    name: str
+    #: Exactly one, or neither once the login was removed.
+    credential_id: uuid.UUID | None
+    oauth_connection_id: uuid.UUID | None
+    login: str | None
+    state: Literal["filling", "live", "paused", "failed"]
+    problem: Problem | None
+    #: The first fill, over all kinds. `total` None: not known yet.
+    done: int
+    total: int | None
+    #: Everything is at least as new as this. None: not all was read yet.
+    updated_at: datetime | None

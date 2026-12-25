@@ -465,6 +465,26 @@ _PROSE: Final[dict[str, tuple[str, str, str, str]]] = {
         "View triggers",
         "Sees which triggers exist and when they last fired.",
     ),
+    "world:correct": (
+        "Firmenübersicht berichtigen",
+        "Legt fest, ob zwei Einträge dasselbe sind. Das gilt für die ganze Organisation.",
+        "Correct the company overview",
+        "Decides whether two entries are the same thing. That holds for the whole organisation.",
+    ),
+    "world:manage": (
+        "Firmenübersicht einrichten",
+        "Nimmt verbundene Systeme mit einem Zugang der Organisation in die Übersicht auf, "
+        "hält sie an und nimmt sie wieder heraus.",
+        "Set up the company overview",
+        "Takes connected systems into the overview with a login of the organisation, pauses them "
+        "and takes them out again.",
+    ),
+    "world:view": (
+        "Firmenübersicht ansehen",
+        "Öffnet die Übersicht. Zu sehen ist nur, was die eigenen Datenrechte freigeben.",
+        "View the company overview",
+        "Opens the overview. It shows only what the person's own data rights allow.",
+    ),
 }
 
 

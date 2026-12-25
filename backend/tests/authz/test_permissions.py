@@ -62,10 +62,11 @@ def test_the_role_that_guarded_a_route_still_grants_nothing_operationally() -> N
     or `:manage` permission tenant-wide, and `menber` (a typo) still resolves to
     truly nothing.
     """
-    assert BUILTIN_ROLE_PERMISSIONS["member"] == frozenset(
-        {CONNECTION_OWN, COPILOT_USE, DEPARTMENT_OWN}
-    )
-    assert permissions_for("member") == frozenset({CONNECTION_OWN, COPILOT_USE, DEPARTMENT_OWN})
+    # `world:view` opens the map, on which data rights decide about every record.
+    held = frozenset({CONNECTION_OWN, COPILOT_USE, DEPARTMENT_OWN, "world:view"})
+    assert BUILTIN_ROLE_PERMISSIONS["member"] == held
+    assert permissions_for("member") == held
+    assert not role_has("member", "world:manage") and not role_has("member", "world:correct")
     assert permissions_for("menber") == frozenset()
     assert not role_has("member", APPROVAL_DECIDE)
 
@@ -152,3 +153,13 @@ def test_department_own_goes_wherever_connection_own_goes() -> None:
     assert DEPARTMENT_OWN in DELEGATABLE_PERMISSIONS
     for role, granted in BUILTIN_ROLE_PERMISSIONS.items():
         assert (DEPARTMENT_OWN in granted) == (CONNECTION_OWN in granted), role
+
+
+def test_who_may_do_what_with_the_map() -> None:
+    def holders(permission: str) -> set[str]:
+        return {role for role, held in BUILTIN_ROLE_PERMISSIONS.items() if permission in held}
+
+    people = set(BUILTIN_ROLE_PERMISSIONS) - {"agent_default"}
+    assert holders("world:view") == people
+    assert holders("world:manage") == {"org_admin"}
+    assert holders("world:correct") == {"org_admin", "dept_manager"}

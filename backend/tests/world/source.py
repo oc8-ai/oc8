@@ -1,0 +1,202 @@
+"""A connected system without a network: the bridge's list tool over records
+held here, in the shape the shipped capa's bridge answers."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.agent import mcp_pool
+from oc8.agent.mcp_client import McpToolError
+from oc8.credentials import service as credentials
+from oc8.credentials.errors import CredentialCheckFailed
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import enable_plugin_row
+from tests.data_rights.rights import World, odoo
+
+ADMIN = "admin@acme.test"
+#: In every name and every error text of the system: it may be in no answer,
+#: no log line and no column.
+MARKER = "GEHEIM-4711"
+PASSWORD = "read-only-key"
+
+
+@dataclass(frozen=True)
+class Call:
+    tool: str
+    arguments: dict[str, Any]
+    env: dict[str, str]
+    read: bool
+    identity: mcp_pool.SessionIdentity
+
+
+@dataclass
+class Bridge:
+    """Stands in for `mcp_pool.call` and for the check of a login."""
+
+    #: The records of each kind; a missing kind is one the login may not read.
+    records: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: Fields this version of the system does not have.
+    unknown_fields: set[str] = field(default_factory=set)
+    #: Changes an answer before it is sent; what it returns is sent as it is.
+    changes: Callable[[dict[str, Any]], Any] | None = None
+    #: Raised instead of an answer.
+    fails: BaseException | None = None
+    #: Awaited before an answer.
+    meanwhile: Callable[[], Awaitable[None]] | None = None
+    #: What the check of the login says: None, or why it fails.
+    login_problem: str | None = None
+    calls: list[Call] = field(default_factory=list)
+    checks: int = 0
+
+    async def call(self, connection_id: uuid.UUID, **asked: Any) -> str:
+        arguments = asked["arguments"]
+        self.calls.append(
+            Call(asked["tool"], arguments, asked["env"], asked["read"], asked["identity"])
+        )
+        if self.meanwhile is not None:
+            await self.meanwhile()
+        if self.fails is not None:
+            raise self.fails
+        if self.login_problem is not None:
+            raise McpToolError(f"{MARKER}: the login was refused")
+        kind = arguments["model"]
+        if kind not in self.records:
+            raise McpToolError(f"{MARKER}: '{kind}' is not open")
+        named = {*arguments["fields"], *(c[0] for c in arguments["domain"] if isinstance(c, list))}
+        if missing := sorted(named & self.unknown_fields):
+            raise McpToolError(f"{MARKER}: invalid field {missing}")
+        found = self.records[kind]
+        page = found[arguments["offset"] :][: arguments["limit"]]
+        answer: dict[str, Any] = {
+            "records": [
+                {"id": row["id"], **{f: row.get(f, False) for f in arguments["fields"]}}
+                for row in page
+            ],
+            "total": len(found),
+            "note": None,
+            "skipped_fields": None,
+        }
+        sent = self.changes(answer) if self.changes is not None else answer
+        return sent if isinstance(sent, str) else json.dumps(sent)
+
+    async def check(self, *_: Any, **__: Any) -> None:
+        self.checks += 1
+        if self.login_problem is not None:
+            raise CredentialCheckFailed(MARKER, reason=self.login_problem)
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> Bridge:
+        async def secret(*_: Any, **__: Any) -> str:
+            return PASSWORD
+
+        monkeypatch.setattr(mcp_pool, "call", self.call)
+        monkeypatch.setattr(credentials, "_run_validate", self.check)
+        monkeypatch.setattr(credentials, "resolve_secret", secret)
+        monkeypatch.setattr(credentials, "store_secret", secret)
+        monkeypatch.setattr("oc8.agent.mcp_env.resolve_secret", secret)
+        return self
+
+
+def records(count: int, **fields: Any) -> list[dict[str, Any]]:
+    return [{"id": n, "name": f"{MARKER} {n}", **fields} for n in range(1, count + 1)]
+
+
+@dataclass
+class Company(World):
+    """An organisation with the shipped system connected and one login."""
+
+    conn: m.McpConnection = field(init=False)
+    login: uuid.UUID = field(init=False)
+    admin: uuid.UUID = field(init=False)
+
+    async def set_up(self) -> Company:
+        self.admin = await self.person(ADMIN)
+        await enable_plugin_row(self.app_session, self.tenant, "odoo_mcp")
+        self.conn = odoo(self.tenant)
+        self.conn.connected = True
+        await self.system(self.conn)
+        self.login = await self.credential()
+        return self
+
+    async def credential(self, *, owner: uuid.UUID | None = None, **values: str) -> uuid.UUID:
+        async with self.app_session(self.tenant) as db:
+            row = m.Credential(
+                tenant_id=self.tenant,
+                # The first is "Reader": a name is taken once.
+                name="Reader" if not hasattr(self, "login") else f"Reader {uuid.uuid4().hex}",
+                credential_type="odoo_login",
+                field_values={
+                    "url": "https://odoo.acme.test",
+                    "database": "acme",
+                    "username": "reader",
+                    **values,
+                },
+                secret_refs={},
+                owner_member_id=owner,
+            )
+            db.add(row)
+            await db.flush()
+            row.secret_refs = {"password": f"credential/{row.id}/password"}
+            return row.id
+
+    async def on(self, **fields: Any) -> uuid.UUID:
+        """The system in the map, with one record and one cursor."""
+        from oc8.data_rights.touched import system_key
+        from oc8.world.sources import place_of
+
+        async with self.app_session(self.tenant) as db:
+            conn = await db.get_one(m.McpConnection, self.conn.id)
+            login = await db.get_one(m.Credential, self.login)
+            stored = {
+                "system_key": system_key(conn),
+                "target": place_of(conn, login),
+                "credential_id": login.id,
+                "state": "live",
+                **fields,
+            }
+            source = m.WorldSource(tenant_id=self.tenant, connection_id=conn.id, **stored)
+            db.add(source)
+            await db.flush()
+            await self.fill(source.id, db)
+            return source.id
+
+    async def fill(self, source_id: uuid.UUID, db: Any = None) -> None:
+        if db is None:
+            async with self.app_session(self.tenant) as own:
+                return await self.fill(source_id, own)
+        db.add(m.WorldCursor(tenant_id=self.tenant, source_id=source_id, entity="res.partner"))
+        db.add(
+            m.WorldRef(
+                tenant_id=self.tenant,
+                source_id=source_id,
+                entity="res.partner",
+                record_id="1",
+                kind="company",
+                entry="odoo_mcp/default:contacts",
+                name="Solar21",
+                changed_there=dt.datetime.now(dt.UTC),
+            )
+        )
+        await db.flush()
+
+    async def source(self, source_id: uuid.UUID) -> m.WorldSource | None:
+        async with self.app_session(self.tenant) as db:
+            return await db.get(m.WorldSource, source_id)
+
+    async def rows(self) -> int:
+        """How many records and cursors the map holds."""
+        async with self.app_session(self.tenant) as db:
+            refs = (await db.scalars(select(m.WorldRef.id))).all()
+            return len(refs) + len((await db.scalars(select(m.WorldCursor.id))).all())
+
+
+async def company(app_session: AppSessionFactory) -> Company:
+    return await Company(app_session).set_up()

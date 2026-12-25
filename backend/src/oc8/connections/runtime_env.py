@@ -52,6 +52,7 @@ from oc8.connections.access import (
 )
 from oc8.connections.credential_env import copied_missing, with_login
 from oc8.connections.integrations import (
+    Integration,
     enabled_tool_pack_connection,
     integration_enabled,
     integration_for_connection,
@@ -518,6 +519,41 @@ async def run_mcp_env(
             right=access.right,
             login=_login_id(access, cfg),
         ),
+    )
+
+
+async def launch_with_login(
+    db: AsyncSession,
+    *,
+    conn: m.McpConnection,
+    integration: Integration,
+    login: m.Credential | m.OAuthConnection,
+) -> McpLaunchEnv:
+    """The launch for a read with exactly this login, without a run or an agent:
+    for a caller that chose the login itself and has checked whose it is. Raises
+    `ConnectionRequired` for a login that is not complete."""
+    signed_in = isinstance(login, m.OAuthConnection)
+    access = ToolAccess(
+        kind="oauth" if signed_in else "credential",
+        integration=integration,
+        on_behalf_of=login.owner_member_id,
+        oauth_connection=login if isinstance(login, m.OAuthConnection) else None,
+        credential=login if isinstance(login, m.Credential) else None,
+        right="read",
+    )
+    await _require_complete(db, access, conn.tenant_id, conn)
+    env = await resolve_mcp_env(
+        db,
+        tenant_id=conn.tenant_id,
+        cfg=await _effective(db, _cfg(conn), access, conn.tenant_id),
+        connection_name=conn.name,
+        allow_personal=signed_in,
+    )
+    return McpLaunchEnv(
+        env,
+        reusable=True,
+        right="read",
+        identity=SessionIdentity(on_behalf_of=login.owner_member_id, right="read", login=login.id),
     )
 
 

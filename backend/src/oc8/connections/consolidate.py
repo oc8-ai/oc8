@@ -43,7 +43,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -725,6 +725,10 @@ class _Pass:
                     **_stripped_config(row, cred_type, integration),
                     RETIRED_KEY: str(keep.id),
                 }
+                # Nothing is fetched through it any more.
+                await self.db.execute(
+                    delete(m.WorldSource).where(m.WorldSource.connection_id == row.id)
+                )
                 self.report.retired += 1
             else:
                 await self.db.delete(row)

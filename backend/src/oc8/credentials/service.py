@@ -451,6 +451,10 @@ async def update_credential(
             secret_refs[key] = ref
         cred.secret_refs = secret_refs
     await db.flush()
+    if field_values is not None:
+        from oc8.world.sources import login_edited
+
+        await login_edited(db, cred)
     return cred
 
 
@@ -525,6 +529,9 @@ async def delete_credential(
     from oc8.events.sources import LoginTarget, disable_triggers_on_login
 
     await disable_triggers_on_login(db, tenant_id, LoginTarget("credential", credential_id))
+    from oc8.world.sources import login_removed
+
+    await login_removed(db, cred)
     refs = [ref for ref in dict(cred.secret_refs or {}).values() if owns_ref(cred.id, ref)]
     from oc8.connections.revoke import close_sessions_after_commit
 
@@ -767,6 +774,7 @@ async def _run_validate(
     cred_type: Any,
     values: dict[str, str],
     owner: DiscoveredPlugin | None = None,
+    log_text: bool = True,
 ) -> str | None:
     """Run the type's validator (`owner`: the plugin on disk that declares the
     type, when it is not installed). Raises CredentialCheckFailed only. A
@@ -774,7 +782,8 @@ async def _run_validate(
     account's or bot's name, `check_label`); most return nothing. A
     validator that declares a `tenant_id` keyword is told whose login it
     checks, so it can compare it with the organisation's other logins. One
-    that declares `address_refused` words that refusal (`_refusal_of`)."""
+    that declares `address_refused` words that refusal (`_refusal_of`).
+    `log_text` False: an unexpected error is logged by its type alone."""
     if not cred_type.validate_entry_point:
         return None
 
@@ -803,7 +812,8 @@ async def _run_validate(
         # Anything the validator did not word itself (a plain ValueError
         # included) can carry upstream text or an internal address: log it,
         # show nothing but the class of failure.
-        logger.warning("credential check %s failed: %r", credential_type, exc)
+        said = repr(exc) if log_text else type(exc).__name__
+        logger.warning("credential check %s failed: %s", credential_type, said)
         raise CredentialCheckFailed(
             None, reason=reason_for_exception(exc), internal=f"{type(exc).__name__}: {exc}"
         ) from exc
@@ -955,9 +965,11 @@ async def test_credential(
     tenant_id: uuid.UUID,
     credential_id: uuid.UUID,
     owner: OwnerFilter = "any",
+    log_text: bool = True,
 ) -> str | None:
     """Raises on failure; on success, records last_tested_at/last_test_ok
-    and returns the validator's label for the login, when it gave one."""
+    and returns the validator's label for the login, when it gave one.
+    `log_text`: see `_run_validate`."""
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id, owner=owner)
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=cred.credential_type)
     if not cred_type.validate_entry_point:
@@ -1000,6 +1012,7 @@ async def test_credential(
             credential_type=cred.credential_type,
             cred_type=cred_type,
             values=values,
+            log_text=log_text,
         )
     except CredentialCheckFailed:
         cred.last_tested_at = dt.datetime.now(tz=dt.UTC)

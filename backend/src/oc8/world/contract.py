@@ -76,7 +76,7 @@ def _fields_of(*conditions: Condition | None) -> set[str]:
     return {field for condition in conditions for field, _, _ in condition or []}
 
 
-def _conditions(filter_: Sequence[Any]) -> list[tuple[list[Any], bool]]:
+def complete_filter(filter_: Sequence[Any]) -> list[tuple[list[Any], bool]]:
     """The conditions of a complete filter in the source's form (operators stand
     before what they join), each with whether every record found meets it: it is
     under no `|` or `!`. Raises ValueError for a filter that lacks a condition,
@@ -289,7 +289,7 @@ class EntityDecl(_Declared):
     @model_validator(mode="after")
     def _leave_out_only_narrows(self) -> EntityDecl:
         try:
-            _conditions(self.leave_out)
+            complete_filter(self.leave_out)
         except ValueError as exc:
             raise ValueError(f"leave_out is {exc}") from None
         return self
@@ -526,7 +526,7 @@ class WorldDecl(_Declared):
         found = []
         for name in filters:
             try:
-                conditions = _conditions(query.arguments.get(name) or [])
+                conditions = complete_filter(query.arguments.get(name) or [])
             except ValueError as exc:
                 raise ValueError(f"{where}: '{name}' is {exc}") from None
             found += [

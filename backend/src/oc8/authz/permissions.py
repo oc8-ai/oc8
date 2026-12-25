@@ -161,6 +161,11 @@ CONNECTION: Final = "connection"
 #: not the agent's behaviour, and is not part of the version payload.
 AGENT_TEST_GATE: Final = "agent_test_gate"
 
+#: The map of the records in connected systems (`oc8.world`). `world:view` opens
+#: the page and shows nothing by itself: every record on it is held to the data
+#: rights of the person who looks, an administrator's too.
+WORLD: Final = "world"
+
 
 def perm(resource: str, action: str) -> str:
     return f"{resource}:{action}"
@@ -200,6 +205,10 @@ AGENT_VERSION_PUBLISH: Final = perm(AGENT_VERSION, "publish")
 #: check that may refuse the publish. Held by whoever governs the agent's
 #: guardrails -- department managers and administrators.
 AGENT_TEST_GATE_MANAGE: Final = perm(AGENT_TEST_GATE, MANAGE)
+
+#: Say that two records are the same thing, or are not. For everybody, so not for
+#: whoever may look.
+WORLD_CORRECT: Final = perm(WORLD, "correct")
 
 #: Reading, and answering, a parked question. `clarification:view` is swept into
 #: `_VIEW_EVERYTHING` by ending in `:view`; `clarification:answer` is not a view
@@ -319,6 +328,9 @@ ALL_PERMISSIONS: Final[frozenset[str]] = frozenset(
         perm(AGENT_VERSION, VIEW),
         AGENT_VERSION_PUBLISH,
         AGENT_TEST_GATE_MANAGE,
+        perm(WORLD, VIEW),
+        perm(WORLD, MANAGE),
+        WORLD_CORRECT,
         BACKUP_EXPORT,
         BACKUP_RESTORE,
     }
@@ -432,6 +444,10 @@ NOT_YET_DELEGATABLE: Final[dict[str, str]] = {
     # stored grant goes inert at resolve time (`authz.authority`), no backfill.
     perm(FLOW, VIEW): (
         "a flow's sight comes from a seat in its department; a tenant-defined role cannot narrow it"
+    ),
+    perm(WORLD, VIEW): (
+        "no route reads the map yet; graduates with the first one, which holds "
+        "every record to the data rights of the person who looks"
     ),
 }
 
@@ -551,6 +567,14 @@ NEVER_DELEGATABLE: Final[dict[str, str]] = {
         "tenant-defined role that could switch it could route around the eval "
         "gate the same way agent_version:publish could. EXIT: the same "
         "graduation every :manage is waiting on"
+    ),
+    perm(WORLD, MANAGE): (
+        "takes a whole connected system into the map with a login of the "
+        "organisation, for every department at once"
+    ),
+    WORLD_CORRECT: (
+        "joins or separates two records for everybody in the organisation, "
+        "whichever department they are of"
     ),
     # ---- the agent's vocabulary, which is not a human right at all
     TOOL_READ: (
@@ -674,6 +698,7 @@ _DEPT_MANAGER: Final[frozenset[str]] = _OPERATOR | {
     # Whoever configures the department's agents decides whether their tests
     # warn or block; an operator, who only runs them, does not.
     AGENT_TEST_GATE_MANAGE,
+    WORLD_CORRECT,
 }
 
 #: Read-only, and the only role that reaches the audit trail. Deliberately holds
@@ -714,7 +739,7 @@ BUILTIN_ROLE_PERMISSIONS: Final[dict[str, frozenset[str]]] = {
     # see COPILOT_USE's own docstring. This is the one thing that keeps
     # `member` from being the empty set: a bare member still holds nothing
     # that lets them see or change the OFFICE, but they can talk to it.
-    MEMBER_ROLE: frozenset({COPILOT_USE, CONNECTION_OWN, DEPARTMENT_OWN}),
+    MEMBER_ROLE: frozenset({COPILOT_USE, CONNECTION_OWN, DEPARTMENT_OWN, perm(WORLD, VIEW)}),
 }
 
 

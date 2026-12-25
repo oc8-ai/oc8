@@ -128,6 +128,15 @@ async def installed_integrations(db: AsyncSession) -> list[InstalledIntegration]
 def integration_for_connection(conn: m.McpConnection) -> Integration | None:
     """The integration a materialised McpConnection belongs to, from the
     plugin on disk (the same source `resolve_tool_pack_connection` reads)."""
+    integration = integration_of_row(conn)
+    if integration is None or integration.tool_key != conn.name:
+        return None
+    return integration
+
+
+def integration_of_row(conn: m.McpConnection) -> Integration | None:
+    """`integration_for_connection`, also for a row that was renamed: a run
+    finds its login by the tool's name, a caller that names the login need not."""
     cfg = conn.config if isinstance(conn.config, dict) else {}
     plugin = str(cfg.get("_plugin_name", ""))
     if not plugin:
@@ -139,10 +148,7 @@ def integration_for_connection(conn: m.McpConnection) -> Integration | None:
         manifest = parse_manifest(found.manifest)
     except ManifestError:
         return None
-    integration = integration_from_manifest(manifest)
-    if integration is None or integration.tool_key != conn.name:
-        return None
-    return integration
+    return integration_from_manifest(manifest)
 
 
 async def integration_enabled(db: AsyncSession, integration: Integration) -> bool:

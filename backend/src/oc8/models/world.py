@@ -64,8 +64,13 @@ class WorldSource(Base, PkMixin, TenantMixin):
     state: Mapped[str] = mapped_column(
         Text, nullable=False, default="filling", server_default="filling"
     )
-    #: A code of oc8's own, never a text of the system: it may quote a record.
+    #: One of `world.problems`, never a text of the system: it may quote a record.
     problem: Mapped[str | None] = mapped_column(Text)
+    #: The kinds of record whose `optional` fields this login was refused: they
+    #: are asked for without them.
+    without_optional: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
     switched_on_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("org_member.id", ondelete="SET NULL")
     )

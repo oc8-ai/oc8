@@ -123,6 +123,11 @@ async def withdraw_unless_kept(
     inherit what may have been the first one's. A `deleted` row is not missed
     when its capa makes it again on the next use. The caller holds the name
     (`lock_systems`) and has flushed its change."""
+    if not deleted:
+        from oc8.world.sources import follow
+
+        # Whoever keeps the releases: they are not of this connection's records.
+        await follow(db, conn, principal=principal, renamed=True)
     if not await _kept_without(db, conn, name, deleted=deleted):
         await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
 
@@ -246,7 +251,11 @@ async def withdraw_if_new_target(
     """After a capa's connection was made or changed: withdraw what is released
     under its name unless its target is one the system had (`known`), or for a
     shipped capa the one on disk: a version that only used its name could be
-    installed once."""
+    installed once. The map is emptied for any other target, also one that keeps
+    the releases (`world.sources`)."""
+    from oc8.world.sources import follow
+
+    await follow(db, conn, principal=principal)
     new = target_of(conn) - known
     if not new or (is_shipped(conn) and new <= on_disk(conn)):
         return
@@ -291,6 +300,9 @@ async def withdraw(
 ) -> None:
     """Withdraw everything released under the name, with the events a
     withdrawal by hand leaves. `principal` None: the system's own upkeep."""
+    from oc8.world.sources import follow_name
+
+    await follow_name(db, tenant_id=tenant_id, name=name, principal=principal)
     released = (
         await db.execute(
             delete(m.DataAreaRelease)

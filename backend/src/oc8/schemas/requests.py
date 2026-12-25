@@ -1632,3 +1632,34 @@ class SetAgentReleaseRequest(CamelModel):
     department_ids: list[uuid.UUID] = Field(max_length=1000)
     conversations: bool
     seen: SeenAgentRelease
+
+
+class WorldLoginChoice(CamelModel):
+    """The organisation's login a system is read with into the map."""
+
+    credential_id: uuid.UUID | None = None
+    oauth_connection_id: uuid.UUID | None = None
+
+
+class SwitchOnWorldSourceRequest(WorldLoginChoice):
+    connection_id: uuid.UUID
+
+    @model_validator(mode="after")
+    def _one_login(self) -> SwitchOnWorldSourceRequest:
+        if (self.credential_id is None) == (self.oauth_connection_id is None):
+            raise ValueError("name exactly one login")
+        return self
+
+
+class ChangeWorldSourceRequest(WorldLoginChoice):
+    """Another login, or `paused`: true stops the fetching, false goes on with
+    it, also after a problem."""
+
+    paused: bool | None = None
+
+    @model_validator(mode="after")
+    def _one_change(self) -> ChangeWorldSourceRequest:
+        asked = [self.credential_id, self.oauth_connection_id, self.paused]
+        if sum(value is not None for value in asked) != 1:
+            raise ValueError("name one login, or whether it is paused")
+        return self

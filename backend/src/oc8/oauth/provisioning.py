@@ -171,6 +171,9 @@ async def _provision_microsoft(
 
             await reset_cursors_on_login(db, LoginTarget("oauth", conn.id))
         conn.azure_tenant_id = azure_tenant_id
+        from oc8.world.sources import login_edited
+
+        await login_edited(db, conn)
         conn.grant_type = grant_type
         conn.status = "active"
         # A rotated secret makes the cached access token worthless; clearing the
