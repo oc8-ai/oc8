@@ -213,6 +213,8 @@ async def apply(
     try:
         await apply_proposal(db, proposal_id, principal)
     except ProposalRejected as exc:
+        if exc.name_refusal is not None:
+            raise exc.name_refusal from None
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     proposal = await db.get(CopilotProposal, proposal_id)
     assert proposal is not None

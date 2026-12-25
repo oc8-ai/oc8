@@ -807,6 +807,7 @@ async def apply_operation(
     data: dict[str, Any],
     actor_member_id: uuid.UUID | None = None,
     publish: bool = True,
+    principal: Principal | None = None,
 ) -> uuid.UUID | None:
     """Apply exactly one validated operation through existing service boundaries.
 
@@ -817,7 +818,9 @@ async def apply_operation(
     `publish=False` leaves an agent change in the working copy -- `agent.create`
     then writes no v1 either -- for a caller that publishes the agent once
     after its last step (`apply_builder_proposal`: the person's "Create" is
-    one decision, so the new agent's first version holds all of it)."""
+    one decision, so the new agent's first version holds all of it).
+    `principal`: who applies it, and is told who uses a system's name as far as
+    they may see it."""
     operation = parse_operations([data])[0]
     await refuse_personal_agent(db, operation)
     if isinstance(operation, MissionSet):
@@ -890,6 +893,7 @@ async def apply_operation(
                 tenant_id=tenant_id,
                 capa_id=operation.pluginId,
                 granted_permissions=operation.grantedPermissions,
+                principal=principal,
             )
         except SystemNameTaken as exc:
             raise InvalidOperation(exc.code) from exc
@@ -899,7 +903,9 @@ async def apply_operation(
         if found is None:
             raise InvalidOperation()
         try:
-            await install_with_dependencies(db, tenant_id=tenant_id, found=found, origin="local")
+            await install_with_dependencies(
+                db, tenant_id=tenant_id, found=found, origin="local", principal=principal
+            )
         except SystemNameTaken as exc:
             raise InvalidOperation(exc.code) from exc
         except PluginError as exc:

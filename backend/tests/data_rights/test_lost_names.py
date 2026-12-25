@@ -201,6 +201,13 @@ async def test_an_oscar_proposal_is_refused(
             await apply_operation(db, tenant_id=world.tenant, data=data, actor_member_id=None)
         assert refused.value.reason == "system_name_in_use"
         await db.rollback()
+    # Whoever applies it is told what everybody is who adds a system.
+    body = {"operations": [data]}
+    proposed = await client.post("/api/v1/copilot/proposals", json=body, headers=_admin(world))
+    assert proposed.status_code == 201, proposed.text
+    url = f"/api/v1/copilot/proposals/{proposed.json()['id']}"
+    _refused(await client.post(f"{url}/apply", headers=_admin(world)), name, departments=["Sales"])
+    assert (await client.get(url, headers=_admin(world))).json()["status"] == "draft"
 
 
 # ---------------------------------------------------------------- what uses it

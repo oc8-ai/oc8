@@ -15,6 +15,7 @@ import { CopilotPersonaHeader } from "@/components/copilot-persona";
 import type { SigilItem } from "@/components/composer-sigils";
 import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
+import { nameRefusalText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
 import { useCan, useMay } from "@/lib/governance-hooks";
 import type { CopilotProposal } from "@/lib/hooks";
@@ -87,7 +88,7 @@ export function PendingProposals({ de }: { de: boolean }) {
   // proposal first, or any transport failure), and without this the card
   // simply vanished while the proposal stayed `draft` — the reader is told
   // nothing and believes a structural change went through that did not.
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   // An Apply that only reached an agent's pending draft. The proposal reads
   // "applied", yet runs keep the published version: said here, or the change
   // looks as if it did nothing.
@@ -98,15 +99,18 @@ export function PendingProposals({ de }: { de: boolean }) {
   // if the server refuses.
   function answer(
     id: string,
-    run: (options: { onError: () => void; onSuccess: (p: CopilotProposal) => void }) => void,
+    run: (options: {
+      onError: (error: unknown) => void;
+      onSuccess: (p: CopilotProposal) => void;
+    }) => void,
   ) {
-    setFailed(false);
+    setFailed(null);
     setAwaiting([]);
     setAnswered((ids) => [...ids, id]);
     run({
-      onError: () => {
+      onError: (error) => {
         setAnswered((ids) => ids.filter((answeredId) => answeredId !== id));
-        setFailed(true);
+        setFailed(nameRefusalText(error, t) ?? proposalFailedText(de));
       },
       onSuccess: (proposal) => setAwaiting(proposal?.awaitingPublish ?? []),
     });
@@ -134,7 +138,7 @@ export function PendingProposals({ de }: { de: boolean }) {
           role="alert"
           className="mb-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
         >
-          {proposalFailedText(de)}
+          {failed}
         </p>
       )}
       {awaiting.length > 0 && (
