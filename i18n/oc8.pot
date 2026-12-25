@@ -8849,6 +8849,9 @@ msgstr ""
 msgid "Somebody changed the releases meanwhile. This is how they are now."
 msgstr ""
 
+msgid "Somebody has already answered this. Look at the system again."
+msgstr ""
+
 msgid "Somebody holds this role. Choose where they go first."
 msgstr ""
 
@@ -9204,6 +9207,9 @@ msgid "System"
 msgstr ""
 
 msgid "Systems"
+msgstr ""
+
+msgid "Systems that are no longer read"
 msgstr ""
 
 msgid "Table"

@@ -12,6 +12,7 @@ Problem = Literal[
     "unknown_login",
     "unknown_source",
     # What cannot be chosen.
+    "already_answered",
     "already_on",
     "no_map",
     "personal_login",
@@ -30,6 +31,8 @@ Problem = Literal[
     "login_refused",
     # The answer is not whole: asked again later.
     "incomplete",
+    # More records are missing than are removed without asking.
+    "many_gone",
 ]
 
 

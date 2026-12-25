@@ -59,6 +59,7 @@ from oc8.schemas.requests import (
     StartOAuthRequest,
 )
 from oc8.secrets.keyprovider import SecretStoreUnavailable
+from oc8.world.sources import login_edited
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,7 @@ async def create_google_service_connection(
     except ValueError as exc:
         await db.rollback()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    await login_edited(db, conn)
     await db.commit()
     return _to_dto(conn)
 
@@ -295,6 +297,7 @@ async def create_service_connection(
         await db.rollback()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
+    await login_edited(db, conn)
     await db.commit()
     return _to_dto(conn)
 
@@ -544,6 +547,8 @@ async def _store_connection(
     conn.expires_at = expiry_from(tokens.expires_in)
     await persist_tokens(db, tenant_id=st.tenant_id, connection_id=conn.id, tokens=tokens)
     await db.flush()
+    if existing is not None:
+        await login_edited(db, conn)
     return conn
 
 

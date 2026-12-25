@@ -15,8 +15,10 @@ import uuid
 from typing import Any, Final
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -66,11 +68,13 @@ class WorldSource(Base, PkMixin, TenantMixin):
     )
     #: One of `world.problems`, never a text of the system: it may quote a record.
     problem: Mapped[str | None] = mapped_column(Text)
-    #: The kinds of record whose `optional` fields this login was refused: they
-    #: are asked for without them.
-    without_optional: Mapped[list[str]] = mapped_column(
-        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    #: The kinds of record whose `optional` fields this login was refused, and
+    #: when: for a while they are asked for without them (`world.fetch`).
+    without_optional: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
     )
+    #: The state before it stopped, to go on from (`world.sources.stop`).
+    stopped_from: Mapped[str | None] = mapped_column(Text)
     switched_on_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("org_member.id", ondelete="SET NULL")
     )
@@ -80,6 +84,7 @@ class WorldSource(Base, PkMixin, TenantMixin):
         CheckConstraint(
             "state IN ('filling','live','paused','failed')", name="ck_world_source_state"
         ),
+        CheckConstraint("stopped_from IN ('filling','live')", name="ck_world_source_stopped_from"),
         CheckConstraint(
             "credential_id IS NULL OR oauth_connection_id IS NULL",
             name="ck_world_source_one_login",
@@ -128,10 +133,21 @@ class WorldRef(Base, PkMixin, TenantMixin):
     )
     entity: Mapped[str] = mapped_column(Text, nullable=False)
     record_id: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The id as the number it is, to compare a range of them; NULL if it is none.
+    record_number: Mapped[int | None] = mapped_column(
+        BigInteger,
+        Computed(
+            "CASE WHEN record_id ~ '^[0-9]{1,18}$' THEN record_id::bigint END", persisted=True
+        ),
+    )
     #: What it is to oc8: company, person, order ...
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     #: `<system_key>:<area>`, as in `data_rights.touched`: who may see the row.
     entry: Mapped[str] = mapped_column(Text, nullable=False)
+    #: It is there only while another record names it (`only_when_linked`).
+    only_when_named: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     #: At most `NAME_CHARS`.
     name: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str | None] = mapped_column(Text)
@@ -161,6 +177,8 @@ class WorldRef(Base, PkMixin, TenantMixin):
         UniqueConstraint("source_id", "entity", "record_id", name="uq_world_ref_record"),
         CheckConstraint(f"char_length(name) <= {NAME_CHARS}", name="ck_world_ref_name"),
         Index("ix_world_ref_entry_kind_changed", "tenant_id", "entry", "kind", "changed_there"),
+        # A range of the nightly list.
+        Index("ix_world_ref_number", "source_id", "entity", "record_number"),
         # For `lower(name) LIKE 'abc%'`.
         Index("ix_world_ref_lower_name", "tenant_id", text("lower(name) text_pattern_ops")),
         Index(
@@ -281,6 +299,15 @@ class WorldCorrection(Base, PkMixin, TenantMixin):
             '< (b_system_key COLLATE "C", b_target COLLATE "C", '
             'b_entity COLLATE "C", b_record_id COLLATE "C")',
             name="ck_world_correction_order",
+        ),
+        # The other side; the unique constraint begins with `a`.
+        Index(
+            "ix_world_correction_b",
+            "tenant_id",
+            "b_system_key",
+            "b_target",
+            "b_entity",
+            "b_record_id",
         ),
     )
 

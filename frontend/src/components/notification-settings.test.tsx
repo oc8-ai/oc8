@@ -27,6 +27,7 @@ const settings = [
   { kind: "agent_rule_suggested", pushEnabled: true, messengerEnabled: true },
   { kind: "trigger.paused", pushEnabled: true, messengerEnabled: true },
   { kind: "data_rights.review", pushEnabled: true, messengerEnabled: true },
+  { kind: "world.source_stopped", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -79,6 +80,17 @@ describe("NotificationSettings", () => {
     expect(screen.getByLabelText("Data access of agents: Messenger")).toBeTruthy();
   });
 
+  it("lists the world.source_stopped kind", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("Systems that are no longer read: Push")).toBeTruthy();
+  });
+
   it("lists the flow.finished kind", async () => {
     vi.mocked(api.get).mockResolvedValue(settings);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -129,6 +141,7 @@ describe("NotificationSettings", () => {
       settings[10],
       settings[11],
       settings[12],
+      settings[13],
     ]);
   });
 

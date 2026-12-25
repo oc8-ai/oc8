@@ -980,17 +980,24 @@ async def test_credential(
     owner: OwnerFilter = "any",
     log_text: bool = True,
     within_s: float | None = None,
+    record: bool = True,
 ) -> str | None:
     """Raises on failure; on success, records last_tested_at/last_test_ok
     and returns the validator's label for the login, when it gave one.
     `log_text`, `within_s`: see `_run_validate`; a check that took too long is
-    not recorded."""
+    not recorded, nor any when `record` is False: writing it locks the row until
+    the caller's transaction ends."""
+
+    async def note(ok: bool) -> None:
+        if record:
+            cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
+            cred.last_test_ok = ok
+            await db.flush()
+
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id, owner=owner)
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=cred.credential_type)
     if not cred_type.validate_entry_point:
-        cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
-        cred.last_test_ok = True
-        await db.flush()
+        await note(True)
         return None
     values: dict[str, str] = {}
     for field in cred_type.fields:
@@ -1031,11 +1038,7 @@ async def test_credential(
             within_s=within_s,
         )
     except CredentialCheckFailed:
-        cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
-        cred.last_test_ok = False
-        await db.flush()
+        await note(False)
         raise
-    cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
-    cred.last_test_ok = True
-    await db.flush()
+    await note(True)
     return label

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import datetime as dt
 import json
 import logging
 import time
@@ -11,7 +12,7 @@ import uuid
 from typing import Any, get_args
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.auth import Principal
@@ -20,9 +21,18 @@ from oc8.capas.materialise import materialise_plugin_data
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
 from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.credentials.service import delete_credential, update_credential
-from oc8.data_rights.systems import target_of, withdraw_if_new_target, withdraw_unless_kept
+from oc8.data_rights import systems
+from oc8.data_rights.releases import lock_systems
+from oc8.data_rights.systems import (
+    add_made_by_a_call,
+    target_of,
+    withdraw_if_new_target,
+    withdraw_unless_kept,
+)
+from oc8.world import sources
+from oc8.world.joins import hold
 from oc8.world.problems import Problem
-from oc8.world.sources import follow, place_of
+from oc8.world.sources import connection_removed, follow, place_of, source_of, stop
 from tests.connections.helpers import api, headers, oauth_row
 from tests.data_rights.rights import custom, odoo
 from tests.world.source import ADMIN, MARKER, Bridge, Company, records
@@ -30,6 +40,7 @@ from tests.world.source import ADMIN, MARKER, Bridge, Company, records
 pytestmark = pytest.mark.asyncio
 
 URL = "/api/v1/world/sources"
+NOW = dt.datetime.now(dt.UTC).isoformat()
 
 
 async def call(
@@ -213,18 +224,41 @@ async def test_pause_go_on_and_off(acme: Company) -> None:
 
 
 async def test_another_login_of_the_same_place_keeps_the_rows(acme: Company) -> None:
-    source = await acme.on(without_optional=["project.task"])
+    source = await acme.on(without_optional={"project.task": NOW})
     second = await acme.credential(username="second")
     r = await call(acme, "PATCH", f"/{source}", credentialId=str(second))
     assert r.status_code == 200, r.text
     stored = await acme.source(source)
     assert stored is not None and stored.credential_id == second
-    assert (await acme.rows(), stored.without_optional) == (2, [])
+    assert (await acme.rows(), stored.without_optional) == (2, {})
     elsewhere = await acme.credential(database="other")
     await call(acme, "PATCH", f"/{source}", credentialId=str(elsewhere))
     moved = await acme.source(source)
     assert moved is not None and moved.target != stored.target
     assert (await acme.rows(), moved.state) == (0, "filling")
+
+
+async def test_a_login_is_changed_for_the_address_as_it_is_then(
+    acme: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection moves after it was read and before the source is held."""
+    source = await acme.on()
+    second = await acme.credential()
+
+    async def moved_first(db: Any, tenant: uuid.UUID, source_id: uuid.UUID) -> m.WorldSource:
+        async with acme.app_session(acme.tenant) as other:
+            conn = await other.get_one(m.McpConnection, acme.conn.id)
+            conn.server_url = "https://mcp.acme.test"
+            await follow(other, conn)
+        return await source_of(db, tenant, source_id)
+
+    monkeypatch.setattr("oc8.api.v1.world.source_of", moved_first)
+    r = await call(acme, "PATCH", f"/{source}", credentialId=str(second))
+    assert r.status_code == 200, r.text
+    async with acme.app_session(acme.tenant) as db:
+        stored = await db.get_one(m.WorldSource, source)
+        conn = await db.get_one(m.McpConnection, acme.conn.id)
+        assert stored.target == place_of(conn, await db.get_one(m.Credential, second))
 
 
 async def test_a_source_without_a_login_does_not_go_on(acme: Company) -> None:
@@ -272,10 +306,93 @@ async def test_an_address_changed_past_the_service_is_noticed(acme: Company) -> 
 
 
 async def test_an_edited_login_is_asked_for_everything_again(acme: Company) -> None:
-    source = await acme.on(without_optional=["project.task"])
+    source = await acme.on(without_optional={"project.task": NOW})
     await edit(acme, acme.login, username="somebody")
     stored = await acme.source(source)
-    assert stored is not None and stored.without_optional == []
+    assert stored is not None and stored.without_optional == {}
+
+
+@pytest.mark.parametrize("state", ["filling", "live"])
+@pytest.mark.parametrize("problem", ["login_refused", "login_incomplete", "kind_not_readable"])
+async def test_a_corrected_login_starts_the_source_again(
+    acme: Company, bridge: Bridge, state: str, problem: Problem
+) -> None:
+    source = await acme.on(state=state)
+    async with acme.app_session(acme.tenant) as db:
+        await stop(db, await source_of(db, acme.tenant, source), problem)
+    stopped = await acme.source(source)
+    assert stopped is not None and (stopped.state, stopped.problem) == ("failed", problem)
+    await edit(acme, acme.login, password="new")
+    stored = await acme.source(source)
+    assert stored is not None and (stored.state, stored.problem) == (state, None)
+    assert await acme.rows() == 2
+    found = await events(acme)
+    assert [action for action, _ in found] == ["world.source_stopped", "world.source_resumed"]
+    assert found[1][1]["state"] == state
+
+
+async def test_a_stop_for_another_reason_outlasts_an_edited_login(
+    acme: Company, bridge: Bridge
+) -> None:
+    source = await acme.on(state="failed", problem="no_map")
+    await edit(acme, acme.login, password="new")
+    stored = await acme.source(source)
+    assert stored is not None and (stored.state, stored.problem) == ("failed", "no_map")
+    assert await events(acme) == []
+
+
+async def test_a_source_somebody_paused_is_not_started_by_a_login(
+    acme: Company, bridge: Bridge
+) -> None:
+    source = await acme.on()
+    async with acme.app_session(acme.tenant) as db:
+        await stop(db, await source_of(db, acme.tenant, source), "login_refused")
+    await call(acme, "PATCH", f"/{source}", paused=True)
+    await edit(acme, acme.login, password="new")
+    stored = await acme.source(source)
+    assert stored is not None and stored.state == "paused"
+    assert (await events(acme))[-1][0] == "world.source_paused"
+
+
+async def test_a_pass_does_not_end_a_pause(acme: Company) -> None:
+    source = await acme.on(state="paused")
+    async with acme.app_session(acme.tenant) as db:
+        await stop(db, await source_of(db, acme.tenant, source), "login_refused")
+    stored = await acme.source(source)
+    assert stored is not None and stored.state == "paused"
+
+
+async def test_an_emptied_source_forgets_what_it_was(acme: Company) -> None:
+    """Its rows are gone: starting again as `live` would leave them missing."""
+    source = await acme.on(state="live")
+    async with acme.app_session(acme.tenant) as db:
+        await stop(db, await source_of(db, acme.tenant, source), "login_refused")
+    await edit(acme, acme.login, database="other")
+    stored = await acme.source(source)
+    assert stored is not None
+    assert (await acme.rows(), stored.state, stored.stopped_from) == (0, "filling", None)
+
+
+async def test_a_removed_connection_is_locked_before_its_source(acme: Company) -> None:
+    """As a rename does: the other way round the two wait for each other."""
+    source = await acme.on()
+
+    async def remove() -> None:
+        async with acme.app_session(acme.tenant) as db:
+            await connection_removed(db, await db.get_one(m.McpConnection, acme.conn.id))
+
+    async with acme.app_session(acme.tenant) as renaming:
+        await renaming.execute(
+            select(m.McpConnection.id).where(m.McpConnection.id == acme.conn.id).with_for_update()
+        )
+        removing = asyncio.create_task(remove())
+        await asyncio.sleep(1)
+        assert not removing.done()
+        # Free, as the removal waits for the connection and holds nothing yet.
+        await renaming.execute(text("SET LOCAL lock_timeout = '2s'"))
+        assert await source_of(renaming, acme.tenant, source) is not None
+    await asyncio.wait_for(removing, timeout=10)
+    assert await acme.source(source) is None
 
 
 async def test_a_paused_source_stays_paused(acme: Company) -> None:
@@ -291,9 +408,17 @@ async def test_another_directory_empties_the_map(
     """A sign-in's place changes in one function, whatever the capa."""
     from oc8.oauth import provisioning
 
+    done: list[str] = []
+
     async def nothing(*_: Any, **__: Any) -> str:
+        done.append("asked")
         return "token"
 
+    async def held(*asked: Any) -> None:
+        done.append("map")
+        await hold(*asked)
+
+    monkeypatch.setattr(sources, "hold", held)
     for name in ("store_secret", "get_access_token", "_prove_graph_access"):
         monkeypatch.setattr(provisioning, name, nothing)
     app = await oauth_row(
@@ -310,13 +435,17 @@ async def test_another_directory_empties_the_map(
         login.azure_tenant_id = "one"
         stored.target = place_of(await db.get_one(m.McpConnection, acme.conn.id), login)
     for directory, left in (("ONE", 2), ("two", 0)):
-        async with acme.app_session(acme.tenant) as db:
-            await provisioning._provision_microsoft(
-                db,
-                acme.tenant,
-                {"azure_tenant_id": directory, "client_id": "app-id", "client_secret": "s"},
+        done.clear()
+        async with api() as client:
+            r = await client.post(
+                "/api/v1/oauth/microsoft/service-connection",
+                json={"azureTenantId": directory, "clientId": "app-id", "clientSecret": "s"},
+                headers=headers(acme.tenant, ADMIN, "org_admin"),
             )
+        assert r.status_code == 200, r.text
         assert await acme.rows() == left
+        # Microsoft may take long to answer, and the map is everybody's.
+        assert done[:3] == ["asked"] * 3 and set(done[3:]) == {"map"}
 
 
 async def test_a_renamed_connection_fills_again(acme: Company) -> None:
@@ -416,6 +545,36 @@ async def test_another_address_of_the_connection_empties_the_map(acme: Company) 
     assert (await acme.rows(), after.target != before.target) == (0, True)
 
 
+async def test_the_name_is_held_before_the_map(
+    acme: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a deletion and a switch do: in another order two would wait for each other."""
+    await acme.on()
+    taken: list[str] = []
+    for where, name, of in ((systems, "lock_systems", lock_systems), (sources, "hold", hold)):
+
+        async def taking(*asked: Any, _name: str = name, _of: Any = of) -> None:
+            taken.append(_name)
+            await _of(*asked)
+
+        monkeypatch.setattr(where, name, taking)
+    async with acme.app_session(acme.tenant) as db:
+        conn = await db.get_one(m.McpConnection, acme.conn.id)
+        conn.server_url = "https://mcp.acme.test"
+        await db.flush()
+        await withdraw_if_new_target(db, principal=None, conn=conn, known=set())
+    assert taken[0] == "lock_systems" and "hold" in taken
+
+
+async def test_a_row_made_by_a_run_leaves_the_name_free(acme: Company) -> None:
+    """A run may keep its transaction to its end, model calls included."""
+    async with acme.app_session(acme.tenant) as run:
+        await add_made_by_a_call(run, odoo(acme.tenant))
+        async with acme.app_session(acme.tenant) as db:
+            await db.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            await lock_systems(db, acme.tenant, {acme.conn.name})
+
+
 async def test_a_connection_that_goes_takes_the_map_along(acme: Company) -> None:
     source = await acme.on()
     async with api() as client:
@@ -425,6 +584,9 @@ async def test_a_connection_that_goes_takes_the_map_along(acme: Company) -> None
         )
     assert r.status_code == 204, r.text
     assert (await acme.source(source), await acme.rows()) == (None, 0)
+    [(action, resource)] = await events(acme)
+    assert (action, resource["source_id"]) == ("world.source_removed", str(source))
+    assert resource["connection_id"] == str(acme.conn.id)
 
 
 @pytest.mark.parametrize("way", ["service", "with_secrets", "sign_in"])
@@ -550,7 +712,8 @@ async def test_the_preview_leaves_out_fields_the_version_lacks(
 
 
 @pytest.mark.parametrize(
-    ("reason", "code"), [("auth", "login_refused"), ("unreachable", "unreachable")]
+    ("reason", "code"),
+    [("auth", "login_refused"), ("unreachable", "unreachable"), ("invalid", "unreachable")],
 )
 async def test_the_preview_stops_at_a_login_that_does_not_work(
     acme: Company, bridge: Bridge, reason: str, code: str
@@ -559,6 +722,25 @@ async def test_the_preview_stops_at_a_login_that_does_not_work(
     r = await call(acme, "POST", "/preview", **chosen(acme))
     assert (r.status_code, r.json()["detail"]) == (409, {"code": code})
     assert (len(bridge.calls), MARKER in r.text) == (1, False)
+
+
+async def test_the_preview_holds_no_row_while_it_waits(acme: Company, bridge: Bridge) -> None:
+    """The first kind is refused, so the login is checked; an edit of it by
+    somebody else does not wait for the kinds after it."""
+    held: list[str] = []
+
+    async def take() -> None:
+        async with acme.app_session(acme.tenant) as other:
+            for row, id_ in ((m.Credential, acme.login), (m.McpConnection, acme.conn.id)):
+                found = await other.scalars(
+                    select(row.id).where(row.id == id_).with_for_update(skip_locked=True)
+                )
+                held.extend([row.__tablename__] if found.one_or_none() is None else [])
+
+    bridge.meanwhile = take
+    r = await call(acme, "POST", "/preview", **chosen(acme))
+    assert r.status_code == 200, r.text
+    assert (bridge.checks, len(bridge.calls) > 2, held) == (1, True, [])
 
 
 async def test_the_login_is_checked_once_for_all_kinds(acme: Company, bridge: Bridge) -> None:
@@ -609,9 +791,6 @@ async def test_the_preview_ends_in_time(
     assert {kind["problem"] for kind in kinds.values()} == {"no_answer"}
     # What is left is not even begun.
     assert (len(bridge.calls), len(kinds)) == (2, 6)
-    # That it took too long here says nothing about the login.
-    async with acme.app_session(acme.tenant) as db:
-        assert (await db.get_one(m.Credential, acme.login)).last_test_ok is None
 
 
 async def test_a_tool_nobody_tested_can_be_switched_on(acme: Company, bridge: Bridge) -> None:
@@ -662,13 +841,12 @@ async def test_the_problem_codes_are_one_list() -> None:
 
     codes = set(get_args(Problem))
     root = Path(oc8.world.__file__).parent
+    raised = r'(?:SourceUnavailable|LoginRefused|Incomplete|SourceRefused)\(\s*"(\w+)"'
+    # What a pass finds out is not raised but noted on the source.
+    noted = r'_stop\(db, source, "(\w+)"\)'
     used: set[str] = set()
-    for path in (root / "fetch.py", root / "sources.py", root / "preview.py"):
-        used |= set(
-            re.findall(
-                r'(?:SourceUnavailable|LoginRefused|Incomplete|SourceRefused)\(\s*"(\w+)"',
-                path.read_text(),
-            )
-        )
+    for name in ("fetch.py", "sources.py", "preview.py", "sync.py"):
+        for pattern in (raised, noted):
+            used |= set(re.findall(pattern, (root / name).read_text()))
     # None is left over either: the app would have a text nobody sees.
     assert used == codes

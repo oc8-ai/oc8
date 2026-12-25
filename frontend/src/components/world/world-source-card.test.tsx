@@ -138,8 +138,7 @@ describe("problem codes", () => {
     const list = /Problem = Literal\[([\s\S]*?)\n\]/.exec(file)?.[1] ?? "";
     const backend = [...list.matchAll(/^\s*"(\w+)",/gm)].map(([, code]) => code);
     expect(backend.length).toBeGreaterThan(0);
-    // Task 4 of the plan adds this one there.
-    expect(new Set([...backend, "many_gone"])).toEqual(new Set(WORLD_PROBLEMS));
+    expect(new Set(backend)).toEqual(new Set(WORLD_PROBLEMS));
   });
 
   it("promise a retry only where oc8 does it itself", () => {

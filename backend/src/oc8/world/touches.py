@@ -97,6 +97,7 @@ from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 from oc8.runtime.states import TERMINAL
 from oc8.runtime.step_record import CHANGED_NOTHING_KEY
+from oc8.world.retention import KEPT_FOR
 from oc8.world.sources import mapped, place_of
 
 logger = logging.getLogger(__name__)
@@ -117,9 +118,6 @@ Action = Literal["read", "changed", "created"]
 Record = tuple[str, str]
 Event = dict[str, Any]
 
-#: Older touches and events are removed (`runtime.housekeeping`), so a delivery
-#: must not make them again.
-KEPT: Final = dt.timedelta(days=730)
 #: How far back the work done before there was a map is looked at.
 BACKFILL: Final = dt.timedelta(days=90)
 #: In a decided card's payload: the place its call would have gone to. A refused
@@ -671,7 +669,7 @@ def _of_touches(*columns: Any) -> Select[Any]:
             ),
         )
         .join(m.AgentRun, m.AgentRun.id == touch.run_id)
-        .where(touch.at > func.now() - KEPT)
+        .where(touch.at > func.now() - KEPT_FOR)
     )
 
 
@@ -937,7 +935,7 @@ async def _cards_naming(db: AsyncSession, refs: Collection[uuid.UUID]) -> list[m
             run_ids=runs,
             naming=(system.id_fields, ids),
             tools=system.bulk_names,
-            since=dt.datetime.now(dt.UTC) - KEPT,
+            since=dt.datetime.now(dt.UTC) - KEPT_FOR,
         )
         found |= {card.id: card for card in cards}
     return list(found.values())

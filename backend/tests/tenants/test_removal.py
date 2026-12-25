@@ -155,7 +155,9 @@ def _value_for(table: Table, column: Any, allowed: dict[tuple[str, str], str]) -
 async def _another_ref(db: AsyncSession, ref_id: uuid.UUID) -> uuid.UUID:
     """A join needs two references, and `_populate` makes one."""
     ref = table_by_name("world_ref")
-    row = dict((await db.execute(select(ref).where(ref.c.id == ref_id))).one()._mapping)
+    # Without what the database computes itself.
+    stored = [column for column in ref.c if column.computed is None]
+    row = dict((await db.execute(select(*stored).where(ref.c.id == ref_id))).one()._mapping)
     other = uuid.uuid4()
     await db.execute(insert(ref).values({**row, "id": other, "record_id": "another"}))
     return other
