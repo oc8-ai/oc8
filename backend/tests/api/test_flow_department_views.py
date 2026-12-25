@@ -11,6 +11,7 @@ without a usable `D` is tenant-wide only.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
@@ -345,6 +346,87 @@ async def test_a_seat_sees_only_its_departments_runs(
     for key in ("einkauf", "none"):
         one = await client.get(f"/api/v1/flow-runs/{world.runs[key]}", headers=world.anna())
         assert one.status_code == 404, one.text
+
+
+async def test_the_pages_hold_the_runs_the_whole_list_held(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Newest first, each run once, and for each reader those it always held."""
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        db.add(m.OrgMember(tenant_id=world.tenant, subject="aud", subject_uuid=uuid.uuid4()))
+        versions = list(await db.scalars(select(m.FlowVersion)))
+        moment = dt.datetime.now(dt.UTC)
+        for n in range(20):
+            db.add(
+                m.FlowRun(
+                    tenant_id=world.tenant,
+                    flow_version_id=versions[n % 3].id,
+                    status="completed",
+                    context={},
+                    created_at=moment - dt.timedelta(minutes=n // 4),
+                )
+            )
+    seats = {"anna": {world.vertrieb}, "mia": {world.vertrieb, world.einkauf}}
+    readers = {
+        "anna": world.anna(),
+        "mia": world.mia(),
+        "admin": world.admin(),
+        "aud": _headers(world.tenant, "aud", "auditor"),
+    }
+    for who, headers in readers.items():
+        for flow in (None, *world.flows.values()):
+            async with app_session(world.tenant) as db:
+                # The statement of before, which named every run at once.
+                before = select(m.FlowRun).join(
+                    m.FlowVersion, m.FlowVersion.id == m.FlowRun.flow_version_id
+                )
+                if who in seats:
+                    before = before.where(m.FlowVersion.department_id.in_(seats[who]))
+                if flow is not None:
+                    before = before.where(m.FlowVersion.flow_id == flow)
+                held = sorted(
+                    await db.scalars(before), key=lambda r: (r.created_at, r.id), reverse=True
+                )
+            params = {"limit": "3"} | ({"flowId": str(flow)} if flow else {})
+            seen: list[str] = []
+            while True:
+                r = await client.get("/api/v1/flow-runs", params=params, headers=headers)
+                assert r.status_code == 200, r.text
+                seen += [run["id"] for run in r.json()]
+                if len(r.json()) < 3:
+                    break
+                params["before"] = seen[-1]
+            assert seen == [str(run.id) for run in held], (who, flow)
+    # A run the reader may not see says nothing, not even where it would be.
+    foreign = {"before": str(world.runs["einkauf"])}
+    for params in (foreign, {"before": str(uuid.uuid4())}):
+        r = await client.get("/api/v1/flow-runs", params=params, headers=world.anna())
+        assert r.json() == []
+
+
+async def test_runs_with_more_versions_and_cards_than_one_statement_takes(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        run = await db.get_one(m.FlowRun, world.runs["vertrieb"])
+        round_ = {"round": 1, "status": "rejected"}
+        cards = [round_ | {"approval_id": str(uuid.uuid4())} for _ in range(33_000)]
+        run.context = {**run.context, "__history": {"buy": cards}}
+        await db.execute(
+            text(
+                "INSERT INTO flow_run (id, tenant_id, flow_version_id, status, current_stages,"
+                " context, started_by_trigger_id) SELECT gen_random_uuid(), tenant_id,"
+                " flow_version_id, status, current_stages, '{}', gen_random_uuid()"
+                " FROM flow_run, generate_series(1, 33000) WHERE id = :run"
+            ),
+            {"run": world.runs["none"]},
+        )
+    r = await client.get("/api/v1/flow-runs", headers=world.admin())
+    assert (r.status_code, len(r.json())) == (200, 100), r.text[:300]
+    r = await client.get("/api/v1/flow-runs", headers=world.mia())
+    assert (r.status_code, len(r.json())) == (200, 2), r.text[:300]
 
 
 def _assert_hidden(stage: dict[str, Any]) -> None:

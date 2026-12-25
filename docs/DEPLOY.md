@@ -1166,6 +1166,10 @@ connections themselves.
     waits up to ten minutes for a run that is being written and then stops;
     start it again, it goes on where it was. Nobody sees more or less than
     before.
+  - **`GET /flow-runs` answers in pages:** the newest 100 runs, up to 200 with
+    `limit`, the next ones with `before=<id of the last run>`, one flow's with
+    `flowId`. A script that read every run from one answer has to follow the
+    pages.
   - **The same write on two systems now reaches both.** Within one task a call
     counts as already made per system, no longer for all of them. The rows
     departments have of one tool are one system, also after

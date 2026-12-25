@@ -45,6 +45,7 @@ from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import aliased
 
+from oc8.db.lists import one_of
 from oc8.departments.repo import is_private_to, private_department_ids
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department
 from oc8.models.identity import OrgMember
@@ -210,7 +211,7 @@ async def admin_kept_approval_ids(
         return set()
     rows = await db.execute(
         select(ApprovalRequest.id).where(
-            ApprovalRequest.id.in_(approval_ids),
+            one_of(ApprovalRequest.id, approval_ids),
             ApprovalRequest.action_type.in_(ADMIN_KEPT_ACTIONS),
         )
     )
@@ -331,7 +332,7 @@ async def decided_flow_cards(
         .outerjoin(OrgMember, OrgMember.id == ApprovalRequest.decided_by)
         .where(
             ApprovalRequest.tenant_id == actor.member.tenant_id,
-            ApprovalRequest.id.in_(approval_ids),
+            one_of(ApprovalRequest.id, approval_ids),
             ApprovalRequest.status.in_(DECIDED_FLOW_STATUSES),
             visible_to(actor),
         )
@@ -354,7 +355,7 @@ async def cards_told_of(
         return []
     rows = await db.scalars(
         select(ApprovalRequest).where(
-            ApprovalRequest.id.in_(approval_ids), ApprovalRequest.tenant_id == tenant_id
+            one_of(ApprovalRequest.id, approval_ids), ApprovalRequest.tenant_id == tenant_id
         )
     )
     return list(rows)
@@ -372,7 +373,7 @@ async def visible_flow_cards(
     rows = await db.execute(
         select(ApprovalRequest.id).where(
             ApprovalRequest.tenant_id == actor.member.tenant_id,
-            ApprovalRequest.id.in_(approval_ids),
+            one_of(ApprovalRequest.id, approval_ids),
             visible_to(actor),
         )
     )
@@ -567,7 +568,7 @@ async def awaiting_department(db: AsyncSession, approval_ids: list[uuid.UUID]) -
     if not approval_ids:
         return set()
     stmt = select(ApprovalRequest.id).where(
-        ApprovalRequest.id.in_(approval_ids),
+        one_of(ApprovalRequest.id, approval_ids),
         ApprovalRequest.status == "approved",
         ApprovalRequest.id.in_(_department_stages_pending()),
     )
@@ -799,7 +800,7 @@ async def connections_of_cards(
         return {}
     rows = await db.execute(
         select(ApprovalRequest.id, ApprovalRequest.payload["connection_id"].astext).where(
-            ApprovalRequest.id.in_(approval_ids)
+            one_of(ApprovalRequest.id, approval_ids)
         )
     )
     return dict(rows.tuples().all())

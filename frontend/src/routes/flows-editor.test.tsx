@@ -81,7 +81,7 @@ function serve(permissions: string[], me: Record<string, unknown> = {}) {
     if (path === "/me") return me;
     // As the server answers: the flow says whether its reader manages it.
     if (path === "/flows") return [{ ...flow, mayManage: permissions.includes("flow:manage") }];
-    if (path === "/flow-runs") return [];
+    if (path.startsWith("/flow-runs?")) return [];
     if (path.startsWith("/departments?"))
       return {
         items: [
@@ -174,7 +174,7 @@ describe("flow editor routes", () => {
       if (path === "/governance") return { callerPermissions: [], seats: [seat] };
       if (path === "/me") return {};
       if (path === "/flows") return [{ ...flow, mayManage: true }, theirs];
-      if (path === "/flow-runs") return [];
+      if (path.startsWith("/flow-runs?")) return [];
       if (path.startsWith("/departments?"))
         return {
           items: [

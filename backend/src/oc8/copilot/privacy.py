@@ -135,7 +135,7 @@ async def oscar_session_members(
         return {}
     rows = await db.execute(
         select(ChatSession.id, ChatSession.member_id).where(
-            ChatSession.id.in_(session_ids), ChatSession.agent_id.in_(oscar_agent_ids())
+            one_of(ChatSession.id, session_ids), ChatSession.agent_id.in_(oscar_agent_ids())
         )
     )
     return {row[0]: row[1] for row in rows.all()}
@@ -151,7 +151,7 @@ async def oscar_task_members(
     rows = await db.execute(
         select(Task.id, ChatSession.member_id)
         .outerjoin(ChatSession, ChatSession.task_id == Task.id)
-        .where(Task.id.in_(task_ids), Task.assigned_agent_id.in_(oscar_agent_ids()))
+        .where(one_of(Task.id, task_ids), Task.assigned_agent_id.in_(oscar_agent_ids()))
     )
     return {row[0]: row[1] for row in rows.all()}
 
@@ -165,7 +165,7 @@ async def cards_of_others_chats(
     if not agent_ids:
         return frozenset()
     oscar = set(
-        (await db.execute(oscar_agent_ids().where(Agent.id.in_(agent_ids)))).scalars().all()
+        (await db.execute(oscar_agent_ids().where(one_of(Agent.id, agent_ids)))).scalars().all()
     )
     raised = [c for c in cards if c.agent_id in oscar]
     if not raised:

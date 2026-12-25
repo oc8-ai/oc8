@@ -35,6 +35,7 @@ import {
   useCancelFlowRun,
   useDepartments,
   useFlows,
+  useFlowRun,
   useFlowRuns,
   type FlowLayout,
   type FlowListDTO,
@@ -130,7 +131,6 @@ function runLabel(r: FlowRunDTO): string {
 
 export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   const { data: flowDtos = [] } = useFlows();
-  const { data: runDtos = [] } = useFlowRuns();
   // Picker over the whole tenant, not a paginated list view.
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
   const departments = useMemo(() => departmentsPage?.items ?? [], [departmentsPage]);
@@ -139,7 +139,10 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   const [view, setView] = useState<"canvas" | "yaml">("canvas");
   const [openRun, setOpenRun] = useState<string | null>(initialRunId ?? null);
   // Until a flow is picked, a run opened from the address bar shows its flow.
-  const selected = picked ?? runDtos.find((r) => r.id === openRun)?.flowId ?? null;
+  // Asked for by itself: it may be older than the first page of runs.
+  const { data: linkedRun } = useFlowRun(initialRunId ?? null);
+  const selected = picked ?? linkedRun?.flowId ?? null;
+  const runPages = useFlowRuns(selected);
   const t = useT();
   const may = useMay();
   // A new flow needs the right to manage flows somewhere; archive, cancel and
@@ -184,8 +187,10 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
     () => ({ department: deptName, agent: agentName }),
     [deptName, agentName],
   );
-  const runs = flow ? runDtos.filter((r) => r.flowId === flow.id) : [];
-  const run = openRun ? (runs.find((r) => r.id === openRun) ?? null) : null;
+  const runs = (flow && runPages.data) || [];
+  const run =
+    runs.find((r) => r.id === openRun) ??
+    (linkedRun && linkedRun.id === openRun && linkedRun.flowId === flow?.id ? linkedRun : null);
 
   async function onArchive(f: FlowDef) {
     const ok = await confirm({
@@ -424,6 +429,18 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
                 />
               </button>
             ))}
+            {runPages.hasNextPage && (
+              <button
+                type="button"
+                onClick={() => void runPages.fetchNextPage()}
+                disabled={runPages.isFetchingNextPage}
+                className="w-full px-4 py-2 text-center text-xs text-muted-foreground transition hover:bg-muted/30 disabled:opacity-50"
+              >
+                {runPages.isFetchingNextPage
+                  ? t("Loading…", "Lädt…")
+                  : t("Load more", "Mehr laden")}
+              </button>
+            )}
           </Panel>
 
           {run && (

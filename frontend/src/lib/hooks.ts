@@ -17,6 +17,7 @@ import {
   useQueries,
   useQuery,
   useQueryClient,
+  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -3139,11 +3140,25 @@ export function flowRunsRefetchInterval(runs: FlowRunDTO[] | undefined): number 
   return runs?.some((r) => r.status === "running") ? 5000 : false;
 }
 
-export function useFlowRuns() {
-  return useQuery({
-    queryKey: ["flow-runs"],
-    queryFn: () => api.get<FlowRunDTO[]>("/flow-runs"),
-    refetchInterval: (q) => flowRunsRefetchInterval(q.state.data),
+const FLOW_RUNS_PAGE = 50;
+
+const flowRunsKey = (flowId: string | null) => ["flow-runs", flowId ?? ""] as const;
+
+/** A flow's runs, the newest first, a page at a time. `data` is every loaded
+ *  page together; a page that is not full is the last one. */
+export function useFlowRuns(flowId: string | null) {
+  return useInfiniteQuery({
+    queryKey: flowRunsKey(flowId),
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ flowId: flowId ?? "", limit: String(FLOW_RUNS_PAGE) });
+      if (pageParam) params.set("before", pageParam);
+      return api.get<FlowRunDTO[]>(`/flow-runs?${params}`);
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => (page.length < FLOW_RUNS_PAGE ? null : page[page.length - 1].id),
+    select: (data) => data.pages.flat(),
+    enabled: !!flowId,
+    refetchInterval: (q) => flowRunsRefetchInterval(q.state.data?.pages.flat()),
   });
 }
 
@@ -3184,6 +3199,7 @@ export function useCancelFlowRun() {
       api.post<FlowRunDTO>(`/flow-runs/${encodeURIComponent(runId)}/cancel`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["flow-runs"] });
+      qc.invalidateQueries({ queryKey: ["flow-run"] });
       qc.invalidateQueries({ queryKey: ["handoffs"] });
     },
   });
@@ -3418,10 +3434,16 @@ export function useStartFlow() {
       api.post<FlowRunDTO>(`/flow-versions/${versionId}/start`, { context }),
     onSuccess: (run) => {
       // Show the new run at once; the refetch then brings the list up to date.
-      qc.setQueryData<FlowRunDTO[]>(["flow-runs"], (runs) => [
-        run,
-        ...(runs ?? []).filter((r) => r.id !== run.id),
-      ]);
+      qc.setQueryData<InfiniteData<FlowRunDTO[], string | null>>(
+        flowRunsKey(run.flowId),
+        (list) => {
+          const [first = [], ...older] = list?.pages ?? [];
+          return {
+            pages: [[run, ...first.filter((r) => r.id !== run.id)], ...older],
+            pageParams: list?.pageParams ?? [null],
+          };
+        },
+      );
       qc.invalidateQueries({ queryKey: ["flow-runs"] });
       qc.invalidateQueries({ queryKey: ["flows"] });
     },
@@ -3431,8 +3453,9 @@ export function useStartFlow() {
 export function useFlowRun(runId: string | null) {
   return useQuery({
     queryKey: ["flow-run", runId],
-    queryFn: () => api.get<FlowRunDTO>(`/flow-runs/${runId}`),
+    queryFn: () => api.get<FlowRunDTO>(`/flow-runs/${encodeURIComponent(runId ?? "")}`),
     enabled: !!runId,
+    refetchInterval: (q) => flowRunsRefetchInterval(q.state.data && [q.state.data]),
   });
 }
 

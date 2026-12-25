@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import not_, select
 
 from oc8 import models as m
 from oc8.agents.pause import is_paused
@@ -19,6 +19,7 @@ from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
 from oc8.copilot.privacy import cards_of_others_chats
 from oc8.data_rights.results import hidden_among, tasks_hidden
+from oc8.db.lists import one_of
 from oc8.knowledge.access_report import AccessReport
 from oc8.knowledge.browse import BrowseListing
 from oc8.knowledge.chunks import ChunkRow, DocumentSummary
@@ -310,12 +311,12 @@ async def resolve_approval_names(
     member_ids = {a.decided_by for a in rows if a.decided_by is not None}
     member_id = reader.member.id if reader is not None else None
     # Whoever may read a card to decide it may still not read the task.
-    withheld = await tasks_hidden(db, m.Task.id.in_(task_ids), member_id=member_id)
+    withheld = await tasks_hidden(db, one_of(m.Task.id, task_ids), member_id=member_id)
 
     async def _names(column: Any, label: Any, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
         if not ids:
             return {}
-        found = (await db.execute(select(column, label).where(column.in_(ids)))).all()
+        found = (await db.execute(select(column, label).where(one_of(column, ids)))).all()
         return {row[0]: row[1] or "" for row in found}
 
     async def _turns() -> dict[str, str]:
@@ -329,14 +330,15 @@ async def resolve_approval_names(
                 continue
         if not run_ids:
             return {}
+        hidden = await hidden_among(db, run_ids, member_id=member_id)
         replies = (
             await db.execute(
                 select(m.AgentRun.id, m.AgentRun.context["reply_to_message_id"].astext).where(
-                    m.AgentRun.id.in_(run_ids),
+                    one_of(m.AgentRun.id, run_ids),
                     # The raising agent's own run only: the card was admitted,
                     # so its agent is one the caller may see the content of.
-                    m.AgentRun.agent_id.in_(agent_ids),
-                    m.AgentRun.id.not_in(await hidden_among(db, run_ids, member_id=member_id)),
+                    one_of(m.AgentRun.agent_id, agent_ids),
+                    not_(one_of(m.AgentRun.id, hidden)),
                 )
             )
         ).all()
@@ -351,7 +353,7 @@ async def resolve_approval_names(
         found = (
             await db.execute(
                 select(m.ChatMessage.id, m.ChatMessage.content).where(
-                    m.ChatMessage.id.in_(set(message_of))
+                    one_of(m.ChatMessage.id, message_of)
                 )
             )
         ).all()
@@ -367,7 +369,7 @@ async def resolve_approval_names(
         rows = (
             await db.execute(
                 select(m.AgentRun.task_id, m.AgentRun.id)
-                .where(m.AgentRun.task_id.in_(ids), m.AgentRun.agent_id.in_(agent_ids))
+                .where(one_of(m.AgentRun.task_id, ids), one_of(m.AgentRun.agent_id, agent_ids))
                 .order_by(m.AgentRun.updated_at.asc())
             )
         ).all()

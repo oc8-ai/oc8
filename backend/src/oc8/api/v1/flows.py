@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import AfterValidator, Field
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, select, tuple_, update
 
 from oc8 import models as m
 from oc8.agents.repo import (
@@ -97,6 +97,7 @@ from oc8.collab.flow_validation import (
 from oc8.copilot.solution_triggers import create_draft_triggers
 from oc8.copilot.solutions import agent_namer, department_namer
 from oc8.data_rights.results import flow_start_hidden, stages_hidden
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
@@ -840,17 +841,30 @@ async def list_runs(
     request: Request,
     db: DbSession,
     actor: Annotated[HumanActor, Depends(require_flow_read())],
+    flow_id: Annotated[uuid.UUID | None, Query(alias="flowId")] = None,
+    before: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[FlowRunDTO]:
     """The runs whose own version's department the caller may see (every run
-    for a tenant-wide `flow:view` holder)."""
+    for a tenant-wide `flow:view` holder), the newest first, of one flow with
+    `flowId`. A page holds `limit` of them; the next one starts after the last
+    run of this one (`before`), and none is left when a page is not full."""
     authority = await authority_for_principal(request, db, actor.principal)
     query = select(m.FlowRun)
     departments = viewable_flow_departments(authority, actor.scope)
+    if departments is not None or flow_id is not None:
+        query = query.join(m.FlowVersion, m.FlowVersion.id == m.FlowRun.flow_version_id)
     if departments is not None:
         # Narrowed in the statement: a run's own version's department.
-        query = query.join(m.FlowVersion, m.FlowVersion.id == m.FlowRun.flow_version_id).where(
-            m.FlowVersion.department_id.in_(departments)
-        )
+        query = query.where(m.FlowVersion.department_id.in_(departments))
+    if flow_id is not None:
+        query = query.where(m.FlowVersion.flow_id == flow_id)
+    place = (m.FlowRun.created_at, m.FlowRun.id)
+    if before is not None:
+        # Of the caller's own runs too: any other id is the end of the list.
+        last = query.with_only_columns(*place).where(m.FlowRun.id == before)
+        query = query.where(tuple_(*place) < last.scalar_subquery())
+    query = query.order_by(*(column.desc() for column in place)).limit(limit)
     rows = (await db.execute(query)).scalars().all() if departments != frozenset() else []
     # Loads the runs' versions in one query for the DTOs.
     owners = await _run_owners(db, rows)
@@ -882,7 +896,7 @@ async def _run_owners(
     version_ids = {r.flow_version_id for r in runs}
     versions: dict[uuid.UUID, m.FlowVersion] = {}
     if version_ids:
-        found = await db.execute(select(m.FlowVersion).where(m.FlowVersion.id.in_(version_ids)))
+        found = await db.execute(select(m.FlowVersion).where(one_of(m.FlowVersion.id, version_ids)))
         versions = {v.id: v for v in found.scalars()}
     out: dict[uuid.UUID, uuid.UUID | None] = {}
     for run in runs:
@@ -911,7 +925,7 @@ async def _triggers_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UU
     ids = {r.started_by_trigger_id for r in runs if r.started_by_trigger_id is not None}
     if not ids:
         return {}
-    rows = (await db.execute(select(m.Trigger).where(m.Trigger.id.in_(ids)))).scalars()
+    rows = (await db.execute(select(m.Trigger).where(one_of(m.Trigger.id, ids)))).scalars()
     return {t.id: t for t in rows}
 
 
@@ -936,9 +950,11 @@ async def _layouts_of(db: DbSession, runs: Iterable[m.FlowRun]) -> dict[uuid.UUI
     if not version_ids:
         return {}
     flow_ids = (
-        await db.execute(select(m.FlowVersion.flow_id).where(m.FlowVersion.id.in_(version_ids)))
+        await db.execute(select(m.FlowVersion.flow_id).where(one_of(m.FlowVersion.id, version_ids)))
     ).scalars()
-    rows = await db.execute(select(m.Flow.id, m.Flow.layout).where(m.Flow.id.in_(set(flow_ids))))
+    rows = await db.execute(
+        select(m.Flow.id, m.Flow.layout).where(one_of(m.Flow.id, set(flow_ids)))
+    )
     return {fid: layout for fid, layout in rows}
 
 
@@ -1031,7 +1047,7 @@ async def list_flows(
             for flow_id, count in (
                 await db.execute(
                     select(m.FlowVersion.flow_id, func.count())
-                    .where(m.FlowVersion.flow_id.in_([f.id for f in flows]))
+                    .where(one_of(m.FlowVersion.flow_id, [f.id for f in flows]))
                     .group_by(m.FlowVersion.flow_id)
                 )
             ).all()
@@ -1399,7 +1415,7 @@ async def _batch_stats(
                 m.AgentBatchRow.rehearsal.is_(False),
             ),
         )
-        .where(m.AgentBatch.id.in_(batches))
+        .where(one_of(m.AgentBatch.id, batches))
         .group_by(m.AgentBatch.id, m.AgentBatchRow.status)
     )
     out: dict[uuid.UUID, _BatchStats] = {}
