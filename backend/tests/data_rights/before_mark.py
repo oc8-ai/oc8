@@ -54,7 +54,7 @@ async def sight(
     if member is None:
         return Sight(outside, {})
     departments = await team_departments(db, member)
-    systems = await touched._systems(db, member.tenant_id)
+    systems = await touched.systems_in_use(db, member.tenant_id)
     seen: set[str] = set(outside)
     for entry in set(of_systems):
         owner = touched.member_of(entry)
