@@ -33,6 +33,7 @@ import {
   type WorldSwitchOnProps,
 } from "@/components/world/world-switch-on";
 import type { CredentialCheck } from "@/lib/connections";
+import { useShown } from "@/hooks/use-shown";
 import { useDepartments } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import {
@@ -315,6 +316,7 @@ function valuesKey(values: Readonly<Record<string, string>>): string {
 }
 
 function ConnectForm({
+  open,
   onOpenChange,
   system,
   context,
@@ -349,6 +351,7 @@ function ConnectForm({
   const connect = useConnectSystem();
   const mayAddToOverview = useMayManageWorld() && !!system.world && !pending && !hiring;
   const sources = useWorldSources(mayAddToOverview);
+  const shown = useShown(open);
 
   const labelOf = loginFieldLabelOf(fields, lang);
   const current = valuesKey(values);
@@ -430,6 +433,8 @@ function ConnectForm({
         ),
       );
       onConnected?.(outcome);
+      // Closed meanwhile: whatever this window shows now is not for this system.
+      if (!shown.current) return;
       const { connectionId, credential } = outcome;
       const added =
         Array.isArray(sources.data) &&

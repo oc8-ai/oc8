@@ -180,8 +180,10 @@ async def system_entries(
                 connected_scope=login_scope,
                 connected_credential_id=str(login_id) if login_id is not None else None,
                 world=(
-                    # The connection the integration is made of.
-                    manifest.tool_pack is not None
+                    # The connection the integration is made of, and of a shipped
+                    # capa only, as `world.sources.mapped` reads it.
+                    (capa is None or capa.origin != "custom")
+                    and manifest.tool_pack is not None
                     and manifest.tool_pack.connections[0].world is not None
                 ),
             )

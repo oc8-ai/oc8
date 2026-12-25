@@ -15,12 +15,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useShown } from "@/hooks/use-shown";
 import { areaLabel, nameSharedText } from "@/lib/data-rights-api";
 import { useLang, useT } from "@/lib/i18n";
 import {
   type LoginChoice,
   type WorldAreaPreview,
   type WorldPreview,
+  type WorldProblem,
+  useChangeSource,
   useSwitchOnSource,
   useWorldPreview,
 } from "@/lib/world-api";
@@ -90,14 +93,28 @@ function counted(area: WorldAreaPreview, label: (kind: string) => string) {
   return [...counts];
 }
 
+const nothingReadable = (preview: WorldPreview) =>
+  preview.areas.length > 0 &&
+  preview.areas.every((area) => area.kinds.every((one) => one.count === null));
+
+/** The kinds without an answer, by the reason: each is explained once. */
+function unread(preview: WorldPreview, label: (kind: string) => string) {
+  const found = new Map<WorldProblem | null, Set<string>>();
+  for (const { kind, count, problem } of preview.areas.flatMap((area) => area.kinds)) {
+    if (count === null) found.set(problem, (found.get(problem) ?? new Set()).add(label(kind)));
+  }
+  return [...found].map(([problem, kinds]) => ({ problem, kinds: [...kinds].join(", ") }));
+}
+
 function WhatIsRead({ preview }: { preview: WorldPreview }) {
   const t = useT();
   const { lang } = useLang();
+  const areas = preview.areas.filter((area) => area.kinds.some((one) => one.count !== null));
   return (
     <section aria-label={t("What is read", "Was gelesen wird")} className="space-y-2">
       <h3 className="text-sm font-medium">{t("What is read", "Was gelesen wird")}</h3>
       <ul className="space-y-1 text-sm">
-        {preview.areas.map((area) => (
+        {areas.map((area) => (
           <li key={area.area}>
             <span className="font-medium">{areaLabel(area.area, t)}</span>
             <ul className="text-muted-foreground">
@@ -109,21 +126,27 @@ function WhatIsRead({ preview }: { preview: WorldPreview }) {
                   })}
                 </li>
               ))}
-              {area.kinds
-                .filter((one) => one.count === null)
-                .map((one) => (
-                  <li key={one.entity}>
-                    {kindLabel(one.kind, t)}: {problemText(one.problem, t)}
-                  </li>
-                ))}
             </ul>
           </li>
         ))}
       </ul>
+      {unread(preview, (kind) => kindLabel(kind, t)).map(({ problem, kinds }) => (
+        <Warning key={problem}>
+          <p>{`${kinds}: ${problemText(problem, t)}`}</p>
+        </Warning>
+      ))}
+      {nothingReadable(preview) && (
+        <p className="text-sm">
+          {t(
+            "No records can be read, so there is nothing to add yet.",
+            "Es lassen sich keine Datensätze lesen, also gibt es noch nichts aufzunehmen.",
+          )}
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">
         {t(
-          "oc8 keeps names, status, dates and a few details such as an email address or an amount. It does not keep notes, attachments or full texts, and it changes nothing in the system.",
-          "oc8 merkt sich Namen, Status, Zeitangaben und wenige Angaben wie E-Mail-Adresse oder Betrag. Notizen, Anhänge und ganze Texte merkt es sich nicht, und es ändert nichts im System.",
+          "oc8 keeps names, status, dates and a few details such as an email address or an amount. It does not keep notes, attachments or full texts. For the overview, oc8 only reads.",
+          "oc8 merkt sich Namen, Status, Zeitangaben und wenige Angaben wie E-Mail-Adresse oder Betrag. Notizen, Anhänge und ganze Texte merkt es sich nicht. Für die Übersicht liest oc8 nur.",
         )}
       </p>
     </section>
@@ -136,6 +159,8 @@ export interface WorldSwitchOnProps {
   system: string;
   login: LoginChoice;
   loginName: string;
+  /** Already in the overview: read it with this login from now on. */
+  sourceId?: string;
   /** Switched on, or "Not now". */
   onDone: () => void;
 }
@@ -145,29 +170,38 @@ export function WorldSwitchOn({
   system,
   login,
   loginName,
+  sourceId,
   onDone,
 }: WorldSwitchOnProps) {
   const t = useT();
   const preview = useWorldPreview(connectionId, login);
   const switchOn = useSwitchOnSource();
+  const change = useChangeSource(sourceId ?? "");
+  const busy = switchOn.isPending || change.isPending;
+  const error = switchOn.error ?? change.error;
+  const shown = useShown();
 
   const add = async () => {
     try {
-      await switchOn.mutateAsync({ connectionId, ...login });
-    } catch {
-      // Shown below.
+      if (sourceId) await change.mutateAsync(login);
+      else await switchOn.mutateAsync({ connectionId, ...login });
+    } catch (failure) {
+      // Shown below, unless the window was closed meanwhile.
+      if (!shown.current) toast.error(worldErrorText(failure, t));
       return;
     }
     toast.success(
       fill(
-        t(
-          "{system} is being added to the company overview. See how far it is under Connections, Organisation.",
-          "{system} kommt in die Firmenübersicht. Wie weit es ist, siehst du unter Verbindungen, Organisation.",
-        ),
+        sourceId
+          ? t("{system} is read with the new login.", "{system} wird mit dem neuen Zugang gelesen.")
+          : t(
+              "{system} is being added to the company overview. See how far it is under Connections, Organisation.",
+              "{system} kommt in die Firmenübersicht. Wie weit es ist, siehst du unter Verbindungen, Organisation.",
+            ),
         { system },
       ),
     );
-    onDone();
+    if (shown.current) onDone();
   };
 
   return (
@@ -203,24 +237,36 @@ export function WorldSwitchOn({
         </div>
       )}
 
-      {switchOn.isError && (
+      {preview.data?.elsewhere && !preview.isFetching && (
+        <Warning>
+          <p>
+            {t(
+              "This login leads to another address or database. The records read so far are then removed from the overview and read anew from there.",
+              "Dieser Zugang führt zu einer anderen Adresse oder Datenbank. Die bisher gelesenen Datensätze werden dann aus der Übersicht entfernt und von dort neu eingelesen.",
+            )}
+          </p>
+        </Warning>
+      )}
+      {error && (
         <p role="alert" className="text-sm text-destructive">
-          {worldErrorText(switchOn.error, t)}
+          {worldErrorText(error, t)}
         </p>
       )}
 
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" disabled={switchOn.isPending} onClick={onDone}>
-          {t("Not now", "Jetzt nicht")}
+        <Button variant="outline" disabled={busy} onClick={onDone}>
+          {sourceId ? t("Cancel", "Abbrechen") : t("Not now", "Jetzt nicht")}
         </Button>
         <Button
           // Nobody switches on what they could not read about first.
-          disabled={!preview.data || preview.isFetching || switchOn.isPending}
-          aria-busy={switchOn.isPending || undefined}
+          disabled={!preview.data || preview.isFetching || nothingReadable(preview.data) || busy}
+          aria-busy={busy || undefined}
           onClick={() => void add()}
         >
-          {switchOn.isPending && <Loader2 className="animate-spin" aria-hidden />}
-          {t("Add to the company overview", "In die Firmenübersicht aufnehmen")}
+          {busy && <Loader2 className="animate-spin" aria-hidden />}
+          {sourceId
+            ? t("Use this login", "Diesen Zugang nutzen")
+            : t("Add to the company overview", "In die Firmenübersicht aufnehmen")}
         </Button>
       </div>
     </div>
@@ -228,18 +274,27 @@ export function WorldSwitchOn({
 }
 
 /** The step's heading, the same in both windows. */
-export function WorldSwitchOnHeader({ system }: { system: string }) {
+export function WorldSwitchOnHeader({
+  system,
+  another = false,
+}: {
+  system: string;
+  /** Another login for a system that is in it already. */
+  another?: boolean;
+}) {
   const t = useT();
   return (
     <DialogHeader>
       <DialogTitle>
-        {t("Add to the company overview", "In die Firmenübersicht aufnehmen")}
+        {another
+          ? t("Use another login", "Anderen Zugang nutzen")
+          : t("Add to the company overview", "In die Firmenübersicht aufnehmen")}
       </DialogTitle>
       <DialogDescription>
         {fill(
           t(
-            "The company overview shows which records {system} has and what belongs together. Everyone sees only what they may see.",
-            "Die Firmenübersicht zeigt, welche Datensätze es in {system} gibt und was zusammengehört. Jeder sieht nur, was er sehen darf.",
+            "oc8 collects which records {system} has and recognises what belongs together. Agents and pages will use this step by step. Everyone sees only what they may see.",
+            "oc8 sammelt, welche Datensätze es in {system} gibt, und erkennt, was zusammengehört. Agenten und Seiten nutzen das nach und nach. Jeder sieht nur, was er sehen darf.",
           ),
           { system },
         )}
@@ -252,7 +307,7 @@ export function WorldSwitchOnDialog(props: WorldSwitchOnProps) {
   return (
     <Dialog open onOpenChange={(open) => !open && props.onDone()}>
       <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
-        <WorldSwitchOnHeader system={props.system} />
+        <WorldSwitchOnHeader system={props.system} another={!!props.sourceId} />
         <WorldSwitchOn {...props} />
       </DialogContent>
     </Dialog>

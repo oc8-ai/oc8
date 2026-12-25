@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -45,6 +45,8 @@ class Preview:
     areas: list[AreaPreview]
     #: Another system has the name as well, so no release under it applies.
     name_shared: bool
+    #: `change_login` would remove what the map holds of the system.
+    elsewhere: bool
 
 
 async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> Preview:
@@ -94,8 +96,24 @@ async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> P
     shared = await shares_name(db, conn)
     seen_by = {} if shared else await _released(db, conn)
     return Preview(
-        [AreaPreview(area, kinds[area], seen_by.get(area, [])) for area in sorted(kinds)], shared
+        [AreaPreview(area, kinds[area], seen_by.get(area, [])) for area in sorted(kinds)],
+        shared,
+        await _elsewhere(db, conn, source.target),
     )
+
+
+async def _elsewhere(db: AsyncSession, conn: m.McpConnection, target: str) -> bool:
+    held = await db.scalar(
+        select(m.WorldSource.id)
+        .where(
+            m.WorldSource.tenant_id == conn.tenant_id,
+            m.WorldSource.connection_id == conn.id,
+            m.WorldSource.target != target,
+            exists().where(m.WorldRef.source_id == m.WorldSource.id),
+        )
+        .limit(1)
+    )
+    return held is not None
 
 
 async def _released(db: AsyncSession, conn: m.McpConnection) -> dict[str, list[m.Department]]:

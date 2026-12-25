@@ -20,6 +20,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 import { ConnectSystemButton } from "@/components/systems/connect-system-button";
+import { toast } from "sonner";
 import { SystemConnectDialog } from "@/components/systems/system-connect-dialog";
 import { ApiError } from "@/lib/api";
 import { LanguageProvider } from "@/lib/i18n";
@@ -178,6 +179,100 @@ describe("the step after connecting a system", () => {
     expect(who.compareDocumentPosition(button)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     // Nothing of the system's own or of ours to decipher.
     expect(document.body.textContent).not.toMatch(/x_name|x\.move|kind_not_readable/);
+    // The way on, and no more than is true today.
+    expect(read).toHaveTextContent("under Connections or in the system itself");
+    expect(read).toHaveTextContent("For the overview, oc8 only reads.");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Agents and pages will use this step by step.",
+    );
+  });
+
+  it("says once what to do about several unreadable kinds", async () => {
+    const [contacts, accounting] = PREVIEW.areas;
+    preview = () =>
+      Promise.resolve({
+        ...PREVIEW,
+        areas: [
+          contacts,
+          {
+            ...accounting,
+            kinds: [...accounting.kinds, { ...accounting.kinds[0], entity: "y", kind: "order" }],
+          },
+        ],
+      });
+    await connect();
+    expect(await screen.findByText(/^Invoices, Orders: The login may not/)).toBeInTheDocument();
+    expect(screen.getAllByText(/The login may not read/)).toHaveLength(1);
+  });
+
+  it("adds nothing when no records can be read at all", async () => {
+    preview = () => Promise.resolve({ ...PREVIEW, areas: [PREVIEW.areas[1]] });
+    await connect();
+    await screen.findByRole("region", { name: "Who sees it now" });
+    expect(screen.getByText(/nothing to add yet/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: ADD })).toBeDisabled();
+  });
+
+  it("says that nothing is released while two systems share the name", async () => {
+    preview = () => Promise.resolve({ ...PREVIEW, nameShared: true });
+    await connect();
+    const who = await screen.findByRole("region", { name: "Who sees it now" });
+    expect(who).toHaveTextContent("Several systems have this name");
+    expect(who).not.toHaveTextContent("everyone in");
+  });
+
+  it("forgets the step when the window is closed while connecting", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const usual = post.getMockImplementation()!;
+    post.mockImplementation((path: string, body: { scope?: string }) =>
+      path === "/systems/connect"
+        ? new Promise((resolve) => {
+            void usual(path, body).then((value: unknown) => (answer = () => resolve(value)));
+          })
+        : usual(path, body),
+    );
+    wrap(<ConnectSystemButton />);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect a system" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Acme ERP/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Test connection" }));
+    await screen.findByText("Connected as ann");
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(post.mock.calls.some(([path]) => path === "/systems/connect")).toBe(true),
+    );
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Connect a system" }));
+    await screen.findByRole("dialog");
+    answer(null);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The window opened again is neither closed nor taken over.
+    expect(screen.getByRole("heading", { name: "Connect a system" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: ADD })).toBeNull();
+  });
+
+  it("still says so when switching on fails after the window was closed", async () => {
+    let refuse: (error: unknown) => void = () => {};
+    switchOn = () => new Promise((_, reject) => (refuse = reject));
+    const said = vi.spyOn(toast, "error");
+    const { WorldSwitchOnDialog } = await import("./world-switch-on");
+    const { unmount } = wrap(
+      <WorldSwitchOnDialog
+        connectionId="conn-1"
+        system="Acme ERP"
+        login={{ credentialId: "cred-1" }}
+        loginName="ERP reader"
+        onDone={vi.fn()}
+      />,
+    );
+    await screen.findByRole("region", { name: "Who sees it now" });
+    fireEvent.click(screen.getByRole("button", { name: ADD }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/world/sources", expect.anything()));
+    unmount();
+    refuse(new ApiError("x", 409, { detail: { code: "not_enabled" } }));
+    await waitFor(() =>
+      expect(said).toHaveBeenCalledWith(expect.stringContaining("switched off in oc8")),
+    );
   });
 
   it("keeps the button off until the preview is there", async () => {

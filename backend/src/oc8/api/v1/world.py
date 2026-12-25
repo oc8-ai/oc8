@@ -103,6 +103,7 @@ async def preview_source(
             for area in found.areas
         ],
         name_shared=found.name_shared,
+        elsewhere=found.elsewhere,
     )
 
 

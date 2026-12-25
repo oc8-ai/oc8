@@ -5,16 +5,17 @@ import { toast } from "sonner";
 
 import { Panel } from "@/components/app-shell";
 import { fill } from "@/components/connections/texts";
-import { LoadFailed, Warning } from "@/components/data-rights/states";
+import { LoadFailed, LoadingLine, Warning } from "@/components/data-rights/states";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useConfirm } from "@/hooks/use-confirm";
 import { type Connection, useOrganisationConnections } from "@/lib/connections";
-import { areaList, nameSharedText, useSystemReleases } from "@/lib/data-rights-api";
-import { type McpConnection, useMcpConnections } from "@/lib/hooks";
+import { areaList, nameSharedText, refusalCode, useSystemReleases } from "@/lib/data-rights-api";
+import { useMcpConnections } from "@/lib/hooks";
 import { useLang, useT } from "@/lib/i18n";
 import { type SystemEntry, useSystems } from "@/lib/systems";
 import {
+  type SourceChange,
   type WorldSource,
   loginChoice,
   useChangeSource,
@@ -22,17 +23,19 @@ import {
   useSwitchOffSource,
   useWorldSources,
 } from "@/lib/world-api";
-import { NotReleased, WorldSwitchOnDialog } from "./world-switch-on";
+import { NotReleased, WorldSwitchOnDialog, type WorldSwitchOnProps } from "./world-switch-on";
 import { formatWhen, problemText, progressText, worldErrorText } from "./world-texts";
 
 const SELECT =
   "min-h-9 min-w-0 rounded-md border border-border bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function LoginSelect({
+  system,
   logins,
   value,
   onChange,
 }: {
+  system: string;
   logins: Connection[];
   value: string;
   onChange: (id: string) => void;
@@ -40,7 +43,7 @@ function LoginSelect({
   const t = useT();
   return (
     <select
-      aria-label={t("Login", "Zugang")}
+      aria-label={fill(t("Login for {system}", "Zugang für {system}"), { system })}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       className={SELECT}
@@ -89,11 +92,14 @@ export function WorldSourceCard({
   source,
   label,
   logins,
+  onLogin,
 }: {
   source: WorldSource;
   label: string;
   /** The organisation's logins to this system. */
   logins: Connection[];
+  /** Another login was chosen: what it means is shown before it is used. */
+  onLogin: (login: Connection) => void;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -103,6 +109,8 @@ export function WorldSourceCard({
   const [chosen, setChosen] = useState("");
   const busy = change.isPending || off.isPending;
   const failed = source.state === "failed";
+  const running = source.state === "filling" || source.state === "live";
+  const manyGone = source.problem === "many_gone";
   const others = logins.filter(
     (one) => one.id !== source.credentialId && one.id !== source.oauthConnectionId,
   );
@@ -113,6 +121,10 @@ export function WorldSourceCard({
       ? Math.min(100, Math.round((source.done / source.total) * 100))
       : null;
 
+  // The card goes with its system, so it cannot say this itself.
+  const lost = (failure: unknown) => {
+    if (refusalCode(failure) === "unknown_source") toast.error(worldErrorText(failure, t));
+  };
   const switchOff = async () => {
     const ok = await confirm({
       title: fill(
@@ -123,19 +135,24 @@ export function WorldSourceCard({
         { system: label },
       ),
       description: t(
-        "Its records disappear from the overview, and so does what people corrected about them. Nothing changes in the system itself, and it stays connected.",
-        "Die Datensätze verschwinden aus der Übersicht, auch das, was daran korrigiert wurde. Im System selbst ändert sich nichts, und es bleibt verbunden.",
+        "The records disappear from the overview. What people corrected is kept and counts again if you add the system again. Nothing changes in the system itself, and it stays connected.",
+        "Die Datensätze verschwinden aus der Übersicht. Korrekturen bleiben gespeichert und gelten wieder, wenn du das System neu aufnimmst. Im System selbst ändert sich nichts, und es bleibt verbunden.",
       ),
       confirmLabel: t("Switch off", "Ausschalten"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });
     if (!ok) return;
     change.reset();
-    off.mutate(undefined, { onSuccess: () => toast.success(t("Done.", "Erledigt.")) });
+    try {
+      await off.mutateAsync();
+      toast.success(t("Done.", "Erledigt."));
+    } catch (failure) {
+      lost(failure);
+    }
   };
-  const set = (body: Parameters<typeof change.mutate>[0]) => {
+  const set = (body: SourceChange) => {
     off.reset();
-    change.mutate(body, { onSuccess: () => setChosen("") });
+    change.mutateAsync(body).catch(lost);
   };
 
   return (
@@ -157,7 +174,7 @@ export function WorldSourceCard({
               .join(" · ")}
           </p>
         </div>
-        {(source.state === "filling" || source.state === "live") && (
+        {running && (
           <Button
             size="sm"
             variant="outline"
@@ -169,7 +186,7 @@ export function WorldSourceCard({
           </Button>
         )}
         {/* Without a login there is nothing to go on with. */}
-        {(source.state === "paused" || failed) && source.login !== null && (
+        {(source.state === "paused" || failed) && source.login !== null && !manyGone && (
           <Button
             size="sm"
             disabled={busy}
@@ -211,15 +228,39 @@ export function WorldSourceCard({
           </p>
         </div>
       )}
-      {source.problem !== null && <Warning>{problemText(source.problem, t)}</Warning>}
+      {source.problem !== null && (
+        <Warning>
+          <p>{problemText(source.problem, t, { system: label, retries: running })}</p>
+          {manyGone && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => set({ confirmGone: true })}
+              >
+                {t("Yes, remove them here too", "Ja, hier auch entfernen")}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => set({ paused: false })}
+              >
+                {t("Read again", "Neu einlesen")}
+              </Button>
+            </div>
+          )}
+        </Warning>
+      )}
       {(failed || source.login === null) && others.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
-          <LoginSelect logins={others} value={next?.id ?? ""} onChange={setChosen} />
+          <LoginSelect system={label} logins={others} value={next?.id ?? ""} onChange={setChosen} />
           <Button
             size="sm"
             variant="outline"
             disabled={!next || busy}
-            onClick={() => next && set(loginChoice(next))}
+            onClick={() => next && onLogin(next)}
           >
             {t("Use this login", "Diesen Zugang nutzen")}
           </Button>
@@ -238,15 +279,14 @@ export function WorldSourceCard({
 /** A connected system that is not in the overview: "Not now" is not for ever. */
 function NotAddedRow({
   system,
-  connection,
   logins,
+  onAdd,
 }: {
   system: SystemEntry;
-  connection: McpConnection;
   logins: Connection[];
+  onAdd: (login: Connection) => void;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const [chosen, setChosen] = useState("");
   const login = logins.length === 1 ? logins[0] : logins.find((one) => one.id === chosen);
   return (
@@ -258,26 +298,22 @@ function NotAddedRow({
         </p>
       </div>
       {logins.length > 1 && (
-        <LoginSelect logins={logins} value={login?.id ?? ""} onChange={setChosen} />
+        <LoginSelect
+          system={system.label}
+          logins={logins}
+          value={login?.id ?? ""}
+          onChange={setChosen}
+        />
       )}
       <Button
         size="sm"
         variant="outline"
         disabled={!login}
         aria-label={fill(t("Add {system}", "{system} aufnehmen"), { system: system.label })}
-        onClick={() => setOpen(true)}
+        onClick={() => login && onAdd(login)}
       >
         {t("Add", "Aufnehmen")}
       </Button>
-      {open && login && (
-        <WorldSwitchOnDialog
-          connectionId={connection.id}
-          system={system.label}
-          login={loginChoice(login)}
-          loginName={login.accountLabel}
-          onDone={() => setOpen(false)}
-        />
-      )}
     </li>
   );
 }
@@ -293,9 +329,15 @@ export function WorldSources() {
 
 function Sources({ title }: { title: string }) {
   const sources = useWorldSources();
-  const systems = listed(useSystems({}).data);
-  const connections = listed(useMcpConnections().data);
-  const logins = listed(useOrganisationConnections(true).data);
+  const catalogue = useSystems({});
+  const connected = useMcpConnections();
+  const organisation = useOrganisationConnections(true);
+  const systems = listed(catalogue.data);
+  const connections = listed(connected.data);
+  const logins = listed(organisation.data);
+  // Held here: the row it was opened from may go while it still has to say
+  // why something failed.
+  const [step, setStep] = useState<Omit<WorldSwitchOnProps, "onDone"> | null>(null);
 
   const loginsOf = (system: SystemEntry | undefined) =>
     logins.filter((one) => system !== undefined && one.integration === system.name);
@@ -318,14 +360,22 @@ function Sources({ title }: { title: string }) {
       })
     : [];
 
-  if (rows.length === 0 && missing.length === 0 && !sources.isError) return null;
+  const failed = [sources, catalogue, connected, organisation].filter((one) => one.isError);
+  const loading = [sources, catalogue, connected, organisation].some((one) => one.isLoading);
+  const nothing = rows.length === 0 && missing.length === 0;
+  if (nothing && failed.length === 0 && !loading && !step) return null;
   return (
     <Panel className="px-4 py-3">
       <section aria-label={title}>
         <h3 className="text-sm font-medium">{title}</h3>
-        {sources.isError && (
-          <LoadFailed outdated={rows.length > 0} onRetry={() => void sources.refetch()} />
+        {failed.length > 0 && (
+          <LoadFailed
+            outdated={failed.every((one) => one.data !== undefined)}
+            onRetry={() => failed.forEach((one) => void one.refetch())}
+          />
         )}
+        {nothing && loading && <LoadingLine />}
+        {step && <WorldSwitchOnDialog {...step} onDone={() => setStep(null)} />}
         <ul className="divide-y divide-border/60">
           {rows.map((source) => {
             const system = systemOf(source);
@@ -335,6 +385,15 @@ function Sources({ title }: { title: string }) {
                 source={source}
                 label={system?.label ?? source.name}
                 logins={loginsOf(system)}
+                onLogin={(login) =>
+                  setStep({
+                    connectionId: source.connectionId,
+                    sourceId: source.id,
+                    system: system?.label ?? source.name,
+                    login: loginChoice(login),
+                    loginName: login.accountLabel,
+                  })
+                }
               />
             );
           })}
@@ -342,8 +401,15 @@ function Sources({ title }: { title: string }) {
             <NotAddedRow
               key={connection.id}
               system={system}
-              connection={connection}
               logins={loginsOf(system)}
+              onAdd={(login) =>
+                setStep({
+                  connectionId: connection.id,
+                  system: system.label,
+                  login: loginChoice(login),
+                  loginName: login.accountLabel,
+                })
+              }
             />
           ))}
         </ul>

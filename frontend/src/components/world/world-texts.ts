@@ -6,9 +6,8 @@ import type { WorldProblem, WorldSource } from "@/lib/world-api";
 
 type T = (en: string, de: string) => string;
 
-/** What happened and what to do about it. A code this app does not know gets a
- *  general text, never the code itself. */
-export function problemText(problem: WorldProblem | string | null, t: T): string {
+/** What happened and what to do about it, without the last step: trying again. */
+function whatToDo(problem: WorldProblem | string | null, t: T): string {
   switch (problem as WorldProblem | null) {
     case "unknown_connection":
       return t(
@@ -22,8 +21,8 @@ export function problemText(problem: WorldProblem | string | null, t: T): string
       );
     case "unknown_source":
       return t(
-        "This system is no longer in the company overview. Reload the page.",
-        "Dieses System ist nicht mehr in der Firmenübersicht. Lade die Seite neu.",
+        "This system is no longer in the company overview. Add it again if it should be there.",
+        "Dieses System ist nicht mehr in der Firmenübersicht. Nimm es neu auf, wenn es dort stehen soll.",
       );
     case "already_on":
       return t(
@@ -46,44 +45,41 @@ export function problemText(problem: WorldProblem | string | null, t: T): string
         "Dieser Zugang gehört nicht zu diesem System. Wähle einen anderen.",
       );
     case "busy":
-      return t(
-        "The system has too much to do right now. Try again in a few minutes.",
-        "Das System ist gerade überlastet. Versuch es in ein paar Minuten noch einmal.",
-      );
+      return t("The system has too much to do right now.", "Das System ist gerade überlastet.");
     case "no_answer":
       return t(
-        "The system did not answer in time. Try again later.",
-        "Das System hat nicht rechtzeitig geantwortet. Versuch es später noch einmal.",
+        "The system did not answer in time.",
+        "Das System hat nicht rechtzeitig geantwortet.",
       );
     case "not_enabled":
       return t(
-        "This system is switched off in oc8. Switch it on under Capas, then try again.",
-        "Dieses System ist in oc8 ausgeschaltet. Schalte es unter Capas ein und versuch es dann noch einmal.",
+        "This system is switched off in oc8. Switch it on under Capas.",
+        "Dieses System ist in oc8 ausgeschaltet. Schalte es unter Capas ein.",
       );
     case "place_changed":
       return t(
-        "The login now leads to another address or database. Check it under Connections, then try again.",
-        "Der Zugang führt jetzt zu einer anderen Adresse oder Datenbank. Prüf ihn unter Verbindungen und versuch es dann noch einmal.",
+        "The login now leads to another address or database. Check it under Connections.",
+        "Der Zugang führt jetzt zu einer anderen Adresse oder Datenbank. Prüf ihn unter Verbindungen.",
       );
     case "unreachable":
       return t(
-        "The system cannot be reached. Check that it is running and that the address is right, then try again.",
-        "Das System ist nicht erreichbar. Prüf, ob es läuft und ob die Adresse stimmt, und versuch es dann noch einmal.",
+        "The system cannot be reached. Check that it is running and that the address is right.",
+        "Das System ist nicht erreichbar. Prüf, ob es läuft und ob die Adresse stimmt,.",
       );
     case "update_required":
       return t(
-        "This login needs the new version of the capa. Update it under Capas, then try again.",
-        "Dieser Zugang braucht die neue Version der Capa. Aktualisiere sie unter Capas und versuch es dann noch einmal.",
+        "This login needs the new version of the capa. Update it under Capas.",
+        "Dieser Zugang braucht die neue Version der Capa. Aktualisiere sie unter Capas.",
       );
     case "kind_not_readable":
       return t(
-        "The login may not read these records. To include them, allow it for this login.",
-        "Der Zugang darf diese Datensätze nicht lesen. Sollen sie dabei sein, erlaube es für diesen Zugang.",
+        "The login may not read these records. To include them, allow it in this login under Connections or in the system itself, or ask whoever looks after the system.",
+        "Der Zugang darf diese Datensätze nicht lesen. Sollen sie dabei sein, erlaube es in diesem Zugang unter Verbindungen oder im System selbst, oder frag, wer das System betreut.",
       );
     case "login_incomplete":
       return t(
-        "Something is missing in the login. Complete it under Connections, then try again.",
-        "Im Zugang fehlt eine Angabe. Ergänze sie unter Verbindungen und versuch es dann noch einmal.",
+        "Something is missing in the login. Complete it under Connections.",
+        "Im Zugang fehlt eine Angabe. Ergänze sie unter Verbindungen.",
       );
     case "login_missing":
       return t(
@@ -92,13 +88,18 @@ export function problemText(problem: WorldProblem | string | null, t: T): string
       );
     case "login_refused":
       return t(
-        "The system does not accept the login. Check the username and password under Connections, then try again.",
-        "Das System nimmt den Zugang nicht an. Prüf Benutzer und Passwort unter Verbindungen und versuch es dann noch einmal.",
+        "The system does not accept the login. Check the username and password under Connections.",
+        "Das System nimmt den Zugang nicht an. Prüf Benutzer und Passwort unter Verbindungen.",
       );
     case "incomplete":
       return t(
-        "The system's answer was not complete. Try again later.",
-        "Die Antwort des Systems war nicht vollständig. Versuch es später noch einmal.",
+        "The system's answer was not complete.",
+        "Die Antwort des Systems war nicht vollständig.",
+      );
+    case "many_gone":
+      return t(
+        "Many records are no longer in {system}. Were they deleted there on purpose?",
+        "Viele Datensätze gibt es in {system} nicht mehr. Wurden sie dort absichtlich gelöscht?",
       );
     default:
       return t(
@@ -106,6 +107,36 @@ export function problemText(problem: WorldProblem | string | null, t: T): string
         "Das hat nicht geklappt. Bitte versuch es noch einmal.",
       );
   }
+}
+
+/** Pass by themselves, or once somebody has done what the text says. */
+const LATER: readonly string[] = ["busy", "no_answer", "incomplete"];
+const AFTERWARDS: readonly string[] = [
+  "not_enabled",
+  "place_changed",
+  "unreachable",
+  "update_required",
+  "login_incomplete",
+  "login_refused",
+];
+
+/** What happened and what to do about it. A code this app does not know gets a
+ *  general text, never the code itself. `retries`: oc8 goes on trying, so
+ *  nobody has to. */
+export function problemText(
+  problem: WorldProblem | string | null,
+  t: T,
+  { system, retries = false }: { system?: string; retries?: boolean } = {},
+): string {
+  const text = fill(whatToDo(problem, t), { system: system ?? t("the system", "dem System") });
+  const later = LATER.includes(problem ?? "");
+  if (!later && !AFTERWARDS.includes(problem ?? "")) return text;
+  const again = retries
+    ? t("oc8 tries again by itself.", "oc8 versucht es von selbst wieder.")
+    : later
+      ? t("Try again later.", "Versuch es später noch einmal.")
+      : t("Then try again.", "Versuch es danach noch einmal.");
+  return `${text} ${again}`;
 }
 
 /** Why a request about the overview was refused. */

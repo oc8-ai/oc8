@@ -29,6 +29,7 @@ export const WORLD_PROBLEMS = [
   "login_missing",
   "login_refused",
   "incomplete",
+  "many_gone",
 ] as const;
 export type WorldProblem = (typeof WORLD_PROBLEMS)[number];
 
@@ -58,6 +59,9 @@ export interface WorldPreview {
   areas: WorldAreaPreview[];
   /** Several systems have the name, so no release under it applies. */
   nameShared: boolean;
+  /** The login leads to another address or database than what was read so far,
+   *  which is then removed and read anew. */
+  elsewhere: boolean;
 }
 
 export interface WorldSource {
@@ -79,7 +83,13 @@ export interface WorldSource {
 
 // Under the connections: a login that is changed or removed changes these too.
 const SOURCES = [...connectionKeys.all, "world"] as const;
-const FILLING_REFRESH_MS = 5_000;
+
+/** How soon to ask again: a running one may have met a problem meanwhile. */
+export function refreshEvery(sources: WorldSource[] | undefined): number | false {
+  if (!Array.isArray(sources)) return false;
+  if (sources.some((one) => one.state === "filling")) return 5_000;
+  return sources.some((one) => one.state === "live") ? 60_000 : false;
+}
 
 /** Whether the caller switches systems on and off here. */
 export function useMayManageWorld(): boolean {
@@ -92,10 +102,7 @@ export function useWorldSources(enabled = true) {
     queryKey: SOURCES,
     queryFn: () => api.get<WorldSource[]>("/world/sources"),
     enabled: may && enabled,
-    refetchInterval: (query) =>
-      Array.isArray(query.state.data) && query.state.data.some((one) => one.state === "filling")
-        ? FILLING_REFRESH_MS
-        : false,
+    refetchInterval: (query) => refreshEvery(query.state.data),
   });
 }
 
@@ -122,11 +129,14 @@ export function useSwitchOnSource() {
   });
 }
 
-/** `paused` false goes on, also after a problem; or another login. */
+/** `paused` false goes on, also after a problem. `confirmGone`: the many
+ *  records that are gone there (`many_gone`) may go here too. */
+export type SourceChange = { paused: boolean } | { confirmGone: true } | LoginChoice;
+
 export function useChangeSource(id: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (change: { paused: boolean } | LoginChoice) =>
+    mutationFn: (change: SourceChange) =>
       api.patch<WorldSource>(`/world/sources/${encodeURIComponent(id)}`, change),
     onSettled: () => qc.invalidateQueries({ queryKey: SOURCES }),
   });

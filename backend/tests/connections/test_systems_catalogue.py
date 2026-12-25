@@ -124,6 +124,22 @@ async def test_catalogue_says_which_systems_the_map_can_take_in(
     assert len(declared) < len(body)
 
 
+async def test_a_custom_capa_of_the_name_has_no_map(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    """The map is read from a shipped capa's manifest only (`world.sources.mapped`)."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        await install(c, admin, "odoo_mcp")
+        assert _odoo(await _systems(c, admin))["world"] is True
+        async with app_session(tenant) as db:
+            capa = await db.scalar(select(m.Capa).where(m.Capa.name == "odoo_mcp"))
+            assert capa is not None
+            capa.origin = "custom"
+        assert _odoo(await _systems(c, admin))["world"] is False
+
+
 async def test_catalogue_lists_shipped_systems_before_install(
     app_session: AppSessionFactory, system_validator: list[dict[str, str]]
 ) -> None:
