@@ -185,6 +185,13 @@ async def test_auto_router_catalog_agent_run_cascade_and_audit(
             )
             assert bound.status_code == 200, bound.text
             assert bound.json()["modelConfigId"] == auto_id
+            # A run takes the published version, never the draft.
+            published = await client.post(
+                f"/api/v1/agents/{agent_id}/versions",
+                json={"expectedCurrentVersionNo": 1},
+                headers=headers,
+            )
+            assert published.status_code == 201, published.text
 
     # 6. Real run_agent path: short task → fast; uncertain → cascade to balanced.
     router = _CascadeCapturingRouter()
@@ -204,6 +211,8 @@ async def test_auto_router_catalog_agent_run_cascade_and_audit(
             ("openai", "gpt-4o-mini"),
         ]
 
+    # The chain is written when the run's session commits.
+    async with app_session(tenant) as db:
         events = (
             (
                 await db.execute(
