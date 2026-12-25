@@ -8,6 +8,9 @@
   systems do and outlives the rows.
 - `world_event`, `world_touch`: what happened, and what runs read or changed.
 
+A `target` says which place (server, database) a record id belongs to: the same
+id at another one is another record.
+
 Deleting a connection takes its map along. Deleting a run, an approval, a member
 or a login empties the column that named it: the history of a record is the
 organisation's, not theirs. The partial indexes are what those deletes read.
@@ -106,25 +109,30 @@ _TABLES = {
     """,
     "world_correction": """
         a_system_key text NOT NULL,
+        a_target text NOT NULL,
         a_entity text NOT NULL,
         a_record_id text NOT NULL,
         b_system_key text NOT NULL,
+        b_target text NOT NULL,
         b_entity text NOT NULL,
         b_record_id text NOT NULL,
         verdict text NOT NULL,
         member_id uuid REFERENCES org_member(id) ON DELETE SET NULL,
         made_at timestamptz NOT NULL DEFAULT now(),
         CONSTRAINT uq_world_correction_pair UNIQUE (
-            tenant_id, a_system_key, a_entity, a_record_id, b_system_key, b_entity, b_record_id
+            tenant_id, a_system_key, a_target, a_entity, a_record_id,
+            b_system_key, b_target, b_entity, b_record_id
         ),
         CONSTRAINT ck_world_correction_verdict CHECK (verdict IN ('same','different')),
         CONSTRAINT ck_world_correction_order CHECK (
-            (a_system_key COLLATE "C", a_entity COLLATE "C", a_record_id COLLATE "C")
-            < (b_system_key COLLATE "C", b_entity COLLATE "C", b_record_id COLLATE "C")
+            (a_system_key COLLATE "C", a_target COLLATE "C",
+             a_entity COLLATE "C", a_record_id COLLATE "C")
+            < (b_system_key COLLATE "C", b_target COLLATE "C",
+               b_entity COLLATE "C", b_record_id COLLATE "C")
         )
     """,
     "world_event": """
-        ref_id uuid REFERENCES world_ref(id) ON DELETE CASCADE,
+        ref_id uuid NOT NULL REFERENCES world_ref(id) ON DELETE CASCADE,
         what text NOT NULL,
         happened_at timestamptz NOT NULL,
         params jsonb NOT NULL DEFAULT '{}',
@@ -139,6 +147,7 @@ _TABLES = {
         run_id uuid REFERENCES agent_run(id) ON DELETE SET NULL,
         connection_id uuid NOT NULL REFERENCES mcp_connection(id) ON DELETE CASCADE,
         login_key uuid NOT NULL,
+        target text NOT NULL,
         entity text NOT NULL,
         record_id text NOT NULL,
         action text NOT NULL,
@@ -160,7 +169,7 @@ _INDEXES = {
     "ix_world_event_run_id": "world_event (run_id) WHERE run_id IS NOT NULL",
     "ix_world_event_approval_id": "world_event (approval_id) WHERE approval_id IS NOT NULL",
     "ix_world_event_member_id": "world_event (member_id) WHERE member_id IS NOT NULL",
-    "ix_world_touch_record": "world_touch (connection_id, entity, record_id)",
+    "ix_world_touch_record": "world_touch (connection_id, target, entity, record_id)",
     "ix_world_touch_run_id": "world_touch (run_id) WHERE run_id IS NOT NULL",
 }
 

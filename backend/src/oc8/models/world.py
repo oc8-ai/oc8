@@ -49,7 +49,9 @@ class WorldSource(Base, PkMixin, TenantMixin):
     )
     #: `data_rights.touched.system_key` when it was switched on.
     system_key: Mapped[str] = mapped_column(Text, nullable=False)
-    #: SHA-256 of `data_rights.systems.target_of`: another one is another system.
+    #: SHA-256 of the place the records come from: where the connection leads and
+    #: the address and database its login names. Another one is another system,
+    #: whose equal record ids mean other records.
     target: Mapped[str] = mapped_column(Text, nullable=False)
     #: The organisation's login the records are fetched with, one of the two.
     #: Neither once it was removed: nothing is fetched then.
@@ -231,16 +233,19 @@ class WorldJoin(Base, PkMixin, TenantMixin):
 
 class WorldCorrection(Base, PkMixin, TenantMixin):
     """What a person said of two records: the same thing, or not. It names them
-    as their systems do, so it holds after the map was filled again."""
+    as their systems do, so it holds after the map was filled again, and only for
+    records of the same place (`WorldSource.target`)."""
 
     __tablename__ = "world_correction"
 
-    #: The side whose three parts sort first (as Python compares tuples) is `a`:
+    #: The side whose four parts sort first (as Python compares tuples) is `a`:
     #: one row per pair, so two verdicts cannot stand beside each other.
     a_system_key: Mapped[str] = mapped_column(Text, nullable=False)
+    a_target: Mapped[str] = mapped_column(Text, nullable=False)
     a_entity: Mapped[str] = mapped_column(Text, nullable=False)
     a_record_id: Mapped[str] = mapped_column(Text, nullable=False)
     b_system_key: Mapped[str] = mapped_column(Text, nullable=False)
+    b_target: Mapped[str] = mapped_column(Text, nullable=False)
     b_entity: Mapped[str] = mapped_column(Text, nullable=False)
     b_record_id: Mapped[str] = mapped_column(Text, nullable=False)
     verdict: Mapped[str] = mapped_column(Text, nullable=False)
@@ -255,32 +260,35 @@ class WorldCorrection(Base, PkMixin, TenantMixin):
         UniqueConstraint(
             "tenant_id",
             "a_system_key",
+            "a_target",
             "a_entity",
             "a_record_id",
             "b_system_key",
+            "b_target",
             "b_entity",
             "b_record_id",
             name="uq_world_correction_pair",
         ),
         CheckConstraint("verdict IN ('same','different')", name="ck_world_correction_verdict"),
         CheckConstraint(
-            '(a_system_key COLLATE "C", a_entity COLLATE "C", a_record_id COLLATE "C") '
-            '< (b_system_key COLLATE "C", b_entity COLLATE "C", b_record_id COLLATE "C")',
+            '(a_system_key COLLATE "C", a_target COLLATE "C", '
+            'a_entity COLLATE "C", a_record_id COLLATE "C") '
+            '< (b_system_key COLLATE "C", b_target COLLATE "C", '
+            'b_entity COLLATE "C", b_record_id COLLATE "C")',
             name="ck_world_correction_order",
         ),
     )
 
 
 class WorldEvent(Base, PkMixin, TenantMixin):
-    """Something that happened. One about a record names it in `ref_id`: whoever
-    may not see the record does not see the event, and it goes with the record."""
+    """Something that happened to a record: whoever may not see the record does
+    not see the event, and it goes with the record."""
 
     __tablename__ = "world_event"
 
-    #: NULL: about no record. Never for one the map does not know: such an event
-    #: would stay when the connection goes.
-    ref_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("world_ref.id", ondelete="CASCADE"), index=True
+    #: What happened to a record the map does not know is a `WorldTouch` only.
+    ref_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("world_ref.id", ondelete="CASCADE"), nullable=False, index=True
     )
     #: A code of oc8's own; `params` fill its text.
     what: Mapped[str] = mapped_column(Text, nullable=False)
@@ -333,6 +341,9 @@ class WorldTouch(Base, PkMixin, TenantMixin):
     #: `data_rights.decide.login_key`. No foreign key: it names a login of either
     #: kind or the connection, and is only compared.
     login_key: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    #: The place of that login, as in `WorldSource.target`: the touch is of the
+    #: source's record only where the two are equal.
+    target: Mapped[str] = mapped_column(Text, nullable=False)
     entity: Mapped[str] = mapped_column(Text, nullable=False)
     record_id: Mapped[str] = mapped_column(Text, nullable=False)
     action: Mapped[str] = mapped_column(Text, nullable=False)
@@ -342,6 +353,6 @@ class WorldTouch(Base, PkMixin, TenantMixin):
 
     __table_args__ = (
         CheckConstraint("action IN ('read','changed','created')", name="ck_world_touch_action"),
-        Index("ix_world_touch_record", "connection_id", "entity", "record_id"),
+        Index("ix_world_touch_record", "connection_id", "target", "entity", "record_id"),
         Index("ix_world_touch_run_id", "run_id", postgresql_where=text("run_id IS NOT NULL")),
     )

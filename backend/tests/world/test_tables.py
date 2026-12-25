@@ -122,6 +122,7 @@ async def _fill(db: AsyncSession, tenant: uuid.UUID) -> Filled:
                 run_id=run.id,
                 connection_id=connection.id,
                 login_key=login.id,
+                target="0" * 64,
                 entity="sale",
                 record_id="7",
                 action="changed",
@@ -129,9 +130,11 @@ async def _fill(db: AsyncSession, tenant: uuid.UUID) -> Filled:
             m.WorldCorrection(
                 tenant_id=tenant,
                 a_system_key="x",
+                a_target="0" * 64,
                 a_entity="partner",
                 a_record_id="7",
                 b_system_key="y",
+                b_target="1" * 64,
                 b_entity="contact",
                 b_record_id="9",
                 verdict="different",
@@ -205,6 +208,7 @@ async def test_a_restore_brings_the_corrections_and_no_map(
         assert await _counts(db) == {**dict.fromkeys(_ALL, 0), "world_correction": 1}
         restored = (await db.scalars(select(m.WorldCorrection))).one()
         assert (restored.verdict, restored.member_id) == ("different", filled.member)
+        assert (restored.a_target, restored.b_target) == ("0" * 64, "1" * 64)
         assert await db.get(m.McpConnection, filled.connection) is not None
 
 
@@ -348,17 +352,72 @@ async def test_a_join_has_one_order_and_a_source_one_login(app_session: AppSessi
                     await db.execute(text(statement))
 
 
+@pytest.mark.parametrize("side", ["a_target", "b_target"])
+async def test_the_same_ids_at_another_target_are_another_correction(
+    app_session: AppSessionFactory, side: str
+) -> None:
+    """Record 7 of the test database is not record 7 of the live one."""
+    tenant, table = uuid.uuid4(), table_by_name("world_correction")
+    async with app_session(tenant) as db:
+        await _fill(db, tenant)
+        row = dict((await db.execute(select(table))).one()._mapping)
+        other = {**row, "id": uuid.uuid4(), side: "2" * 64, "verdict": "same"}
+        await db.execute(insert(table).values(other))
+        assert await _count(db, table) == 2
+
+
+async def test_one_id_at_two_targets_can_be_corrected_in_one_order(
+    app_session: AppSessionFactory,
+) -> None:
+    """Two databases of one system: only the target tells the sides apart."""
+    tenant, table = uuid.uuid4(), table_by_name("world_correction")
+    async with app_session(tenant) as db:
+        await _fill(db, tenant)
+        row = dict((await db.execute(select(table))).one()._mapping)
+        row |= {"b_system_key": "x", "b_entity": "partner", "b_record_id": "7"}
+        await db.execute(insert(table).values({**row, "id": uuid.uuid4()}))
+        turned = {"id": uuid.uuid4(), "a_target": "1" * 64, "b_target": "0" * 64}
+        with pytest.raises(IntegrityError, match="ck_world_correction_order"):
+            async with db.begin_nested():
+                await db.execute(insert(table).values({**row, **turned}))
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("world_touch", "target"),
+        ("world_correction", "a_target"),
+        ("world_correction", "b_target"),
+        # Nothing would say who may see it, and it would outlive the connection.
+        ("world_event", "ref_id"),
+    ],
+)
+async def test_what_has_to_be_said(app_session: AppSessionFactory, table: str, column: str) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _fill(db, tenant)
+        with pytest.raises(IntegrityError, match=f'"{column}".*not-null'):
+            async with db.begin_nested():
+                await db.execute(text(f"UPDATE {table} SET {column} = NULL"))
+
+
 async def test_an_event_without_a_mark_holds_no_json_null(app_session: AppSessionFactory) -> None:
     """JSON null is neither "read nothing" nor a mark: a filter would trip."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
+        filled = await _fill(db, tenant)
         db.add(
             m.WorldEvent(
-                tenant_id=tenant, what="created", happened_at=_NOW, origin="o", data_rights=None
+                tenant_id=tenant,
+                ref_id=filled.order,
+                what="created",
+                happened_at=_NOW,
+                origin="o",
+                data_rights=None,
             )
         )
         await db.flush()
-        missing = text("SELECT data_rights IS NULL FROM world_event")
+        missing = text("SELECT data_rights IS NULL FROM world_event WHERE origin = 'o'")
         assert (await db.execute(missing)).scalar_one() is True
 
 
