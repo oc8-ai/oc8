@@ -38,6 +38,7 @@ from oc8.data_rights.systems import (
     is_shipped,
     member_of,
     on_disk,
+    same_tool,
     target_of,
 )
 
@@ -238,7 +239,7 @@ async def claim_for_connection(
         row for row in await live_connections(db, conn.tenant_id, conn.name) if row.id != conn.id
     ]
     records = await _records(db, conn.tenant_id, conn.name)
-    has_it = any(_same(conn, row) for row in others)
+    has_it = any(same_tool(conn, row) for row in others)
     if not records:
         if others and not has_it and conn.name in {*confirmed, *before}:
             raise SystemNameGiven(conn.name)
@@ -249,12 +250,6 @@ async def claim_for_connection(
         await _refuse_or_confirm(
             db, conn.tenant_id, conn.name, principal, confirmed, {"connection_id": str(conn.id)}
         )
-
-
-def _same(a: m.McpConnection, b: m.McpConnection) -> bool:
-    if is_shipped(a) != is_shipped(b):
-        return False
-    return system_of(a) == system_of(b) if is_shipped(a) else target_of(a) == target_of(b)
 
 
 async def claim_for_capa(
