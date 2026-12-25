@@ -21,7 +21,11 @@ from oc8.capas.materialise import materialise_plugin_data
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
 from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.credentials.service import delete_credential, update_credential
+from oc8.data_rights import systems
+from oc8.data_rights.releases import lock_systems
 from oc8.data_rights.systems import target_of, withdraw_if_new_target, withdraw_unless_kept
+from oc8.world import sources
+from oc8.world.joins import hold
 from oc8.world.problems import Problem
 from oc8.world.sources import connection_removed, follow, place_of, source_of, stop
 from tests.connections.helpers import api, headers, oauth_row
@@ -399,9 +403,17 @@ async def test_another_directory_empties_the_map(
     """A sign-in's place changes in one function, whatever the capa."""
     from oc8.oauth import provisioning
 
+    done: list[str] = []
+
     async def nothing(*_: Any, **__: Any) -> str:
+        done.append("asked")
         return "token"
 
+    async def held(*asked: Any) -> None:
+        done.append("map")
+        await hold(*asked)
+
+    monkeypatch.setattr(sources, "hold", held)
     for name in ("store_secret", "get_access_token", "_prove_graph_access"):
         monkeypatch.setattr(provisioning, name, nothing)
     app = await oauth_row(
@@ -418,13 +430,17 @@ async def test_another_directory_empties_the_map(
         login.azure_tenant_id = "one"
         stored.target = place_of(await db.get_one(m.McpConnection, acme.conn.id), login)
     for directory, left in (("ONE", 2), ("two", 0)):
-        async with acme.app_session(acme.tenant) as db:
-            await provisioning._provision_microsoft(
-                db,
-                acme.tenant,
-                {"azure_tenant_id": directory, "client_id": "app-id", "client_secret": "s"},
+        done.clear()
+        async with api() as client:
+            r = await client.post(
+                "/api/v1/oauth/microsoft/service-connection",
+                json={"azureTenantId": directory, "clientId": "app-id", "clientSecret": "s"},
+                headers=headers(acme.tenant, ADMIN, "org_admin"),
             )
+        assert r.status_code == 200, r.text
         assert await acme.rows() == left
+        # Microsoft may take long to answer, and the map is everybody's.
+        assert done[:3] == ["asked"] * 3 and set(done[3:]) == {"map"}
 
 
 async def test_a_renamed_connection_fills_again(acme: Company) -> None:
@@ -522,6 +538,27 @@ async def test_another_address_of_the_connection_empties_the_map(acme: Company) 
     after = await acme.source(source)
     assert before is not None and after is not None
     assert (await acme.rows(), after.target != before.target) == (0, True)
+
+
+async def test_the_name_is_held_before_the_map(
+    acme: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a deletion and a switch do: in another order two would wait for each other."""
+    await acme.on()
+    taken: list[str] = []
+    for where, name, of in ((systems, "lock_systems", lock_systems), (sources, "hold", hold)):
+
+        async def taking(*asked: Any, _name: str = name, _of: Any = of) -> None:
+            taken.append(_name)
+            await _of(*asked)
+
+        monkeypatch.setattr(where, name, taking)
+    async with acme.app_session(acme.tenant) as db:
+        conn = await db.get_one(m.McpConnection, acme.conn.id)
+        conn.server_url = "https://mcp.acme.test"
+        await db.flush()
+        await withdraw_if_new_target(db, principal=None, conn=conn, known=set())
+    assert taken[0] == "lock_systems" and "hold" in taken
 
 
 async def test_a_connection_that_goes_takes_the_map_along(acme: Company) -> None:

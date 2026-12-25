@@ -248,6 +248,7 @@ async def create_google_service_connection(
     except ValueError as exc:
         await db.rollback()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    await login_edited(db, conn)
     await db.commit()
     return _to_dto(conn)
 
@@ -296,6 +297,7 @@ async def create_service_connection(
         await db.rollback()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
+    await login_edited(db, conn)
     await db.commit()
     return _to_dto(conn)
 

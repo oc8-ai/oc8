@@ -70,7 +70,7 @@ from oc8.connections.tool_connection import FOLDED_KEY, RETIRED_KEY
 from oc8.credentials.enablement import enable_for_department, enabled_credentials
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import secret_ref_for
-from oc8.data_rights.releases import system_of
+from oc8.data_rights.releases import lock_systems, system_of
 from oc8.data_rights.systems import withdraw
 from oc8.runtime.states import TERMINAL
 from oc8.secrets.service import SecretNotFound, resolve_secret, store_secret
@@ -804,15 +804,21 @@ async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: Consolida
         done.update(str(i) for i in ids or [])
     live_refs = await _live_run_references(db)
 
-    rows = list(
-        (
-            await db.execute(
-                select(m.McpConnection)
-                .where(m.McpConnection.tenant_id == tenant_id)
-                .order_by(m.McpConnection.created_at, m.McpConnection.id)
-            )
-        ).scalars()
+    await db.flush()
+    # All of them, in the order a deletion takes them (`connection_removed`): the names,
+    # the rows, and only then the map.
+    here = m.McpConnection.tenant_id == tenant_id
+    await lock_systems(
+        db, tenant_id, set(await db.scalars(select(m.McpConnection.name).where(here)))
     )
+    locked = await db.scalars(
+        select(m.McpConnection)
+        .where(here)
+        .order_by(m.McpConnection.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    rows = sorted(locked, key=lambda row: (row.created_at, row.id))
     # Rows an earlier pass retired: removed once no unfinished run names them.
     by_name: dict[str, list[m.McpConnection]] = defaultdict(list)
     for row in rows:

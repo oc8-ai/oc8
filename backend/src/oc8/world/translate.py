@@ -17,7 +17,7 @@ from typing import Any, Final
 
 from oc8.models.world import NAME_CHARS
 from oc8.world.contract import WITHIN_A_THING, Condition, EntityDecl
-from oc8.world.joins import normalise
+from oc8.world.keys import normalise
 
 _EPOCH: Final = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 

@@ -41,6 +41,8 @@ class Written:
     changed: list[m.WorldRef] = field(default_factory=list)
     #: Keys (rule and value) that one of them has no longer.
     lost: set[tuple[str, str]] = field(default_factory=set)
+    #: Those that one of them belongs to no longer.
+    left: set[uuid.UUID] = field(default_factory=set)
 
 
 async def write(
@@ -261,7 +263,7 @@ async def _store(
     await db.flush()
     of_them = {refs[record_id].id: t for record_id, t in records.items()}
     other = await _store_keys(db, source.tenant_id, of_them, before, done.lost)
-    other |= await _store_links(db, source.tenant_id, of_them, before)
+    other |= await _store_links(db, source.tenant_id, of_them, before, done.left)
     for ref in refs.values():
         if ref.id in other and ref.id in before:
             changed[ref.id] = ref
@@ -320,18 +322,24 @@ async def _store_links(
     tenant_id: uuid.UUID,
     records: dict[uuid.UUID, Translated],
     before: Collection[uuid.UUID],
+    left: set[uuid.UUID],
 ) -> set[uuid.UUID]:
-    old: dict[uuid.UUID, dict[LinkTo, uuid.UUID]] = {}
+    old: dict[uuid.UUID, dict[LinkTo, tuple[uuid.UUID, uuid.UUID | None]]] = {}
     known = [ref_id for ref_id in records if ref_id in before]
     if known:
         link = m.WorldLink
         rows = await db.execute(
-            select(link.from_ref_id, link.id, link.kind, link.to_entity, link.to_record_id).where(
-                link.from_ref_id.in_(known)
-            )
+            select(
+                link.from_ref_id,
+                link.id,
+                link.to_ref_id,
+                link.kind,
+                link.to_entity,
+                link.to_record_id,
+            ).where(link.from_ref_id.in_(known))
         )
-        for ref_id, link_id, kind, entity, record_id in rows.tuples():
-            old.setdefault(ref_id, {})[LinkTo(kind, entity, record_id)] = link_id
+        for ref_id, link_id, target, kind, entity, record_id in rows.tuples():
+            old.setdefault(ref_id, {})[LinkTo(kind, entity, record_id)] = (link_id, target)
     changed: set[uuid.UUID] = set()
     gone: list[uuid.UUID] = []
     for ref_id, t in records.items():
@@ -339,7 +347,12 @@ async def _store_links(
         if was.keys() == t.links:
             continue
         changed.add(ref_id)
-        gone += [link_id for to, link_id in was.items() if to not in t.links]
+        for to, (link_id, target) in was.items():
+            if to in t.links:
+                continue
+            gone.append(link_id)
+            if to.kind == "belongs_to" and target is not None:
+                left.add(target)
         db.add_all(
             m.WorldLink(
                 tenant_id=tenant_id,

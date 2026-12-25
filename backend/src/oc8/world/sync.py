@@ -593,7 +593,8 @@ class _Pass:
         """Every reference that arrived (`written.new`) or changed is known here,
         before the page is committed. What hangs on them is done here."""
         refs = {ref.id for ref in (*written.new, *written.changed)}
-        await rejoin(db, refs | await sharing(db, source.tenant_id, written.lost))
+        refs |= written.left | await sharing(db, source.tenant_id, written.lost)
+        await rejoin(db, refs)
 
     # -------------------------------------------------------------------- links
 

@@ -37,7 +37,7 @@ def test_a_company(decls: dict[str, EntityDecl]) -> None:
             decl,
             is_company=True,
             active=True,
-            vat="de 123.456",
+            vat="de 811.234.565",
             email="Info@Solar21.DE",
             website="https://www.Solar21.de/kontakt",
             country_id=[57, "Germany"],
@@ -48,7 +48,7 @@ def test_a_company(decls: dict[str, EntityDecl]) -> None:
     assert t.ref["changed_there"] == dt.datetime(2026, 3, 4, 5, 6, 7, tzinfo=dt.UTC)
     assert t.ref["archived"] is False
     assert t.ref["facts"] == {"function": None, "city": "Bonn", "country_id": "Germany"}
-    assert t.keys == {"vat": "DE123456", "mail": "info@solar21.de", "domain": "solar21.de"}
+    assert t.keys == {"vat": "DE811234565", "mail": "info@solar21.de", "domain": "solar21.de"}
     assert not t.waits
 
 
@@ -81,13 +81,13 @@ def test_a_person_waits_unless_it_belongs_to_a_company(decls: dict[str, EntityDe
 
 def test_an_employee_has_no_vat_id_of_its_own(decls: dict[str, EntityDecl]) -> None:
     decl = decls["res.partner"]
-    who = {"vat": "DE811234567", "email": "anna@solar21.de", "type": "contact"}
-    assert translate(decl, of(decl, **who)).keys["vat"] == "DE811234567"
+    who = {"vat": "DE811234565", "email": "anna@solar21.de", "type": "contact"}
+    assert translate(decl, of(decl, **who)).keys["vat"] == "DE811234565"
     works = translate(decl, of(decl, **who, parent_id=[3, "x"]))
     assert works.keys == {"vat": None, "mail": "anna@solar21.de", "domain": None}
     # A daughter company does.
     daughter = translate(decl, of(decl, **who, is_company=True, parent_id=[3, "x"]))
-    assert daughter.keys["vat"] == "DE811234567"
+    assert daughter.keys["vat"] == "DE811234565"
 
 
 def test_what_was_not_asked_for_is_not_known(decls: dict[str, EntityDecl]) -> None:

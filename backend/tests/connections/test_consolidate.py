@@ -5,6 +5,7 @@ Built on a throwaway tool pack and login type, so no vendor is involved."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from collections.abc import Iterator
@@ -30,8 +31,10 @@ from oc8.connections.consolidate import consolidate_tenant
 from oc8.credentials import registry
 from oc8.credentials.enablement import department_ids_by_credential, set_departments
 from oc8.credentials.service import delete_credential, missing_required, update_credential
+from oc8.data_rights.releases import lock_systems
 from oc8.runtime.executor import _resolve_mcp_connection
 from oc8.secrets.service import SecretNotFound, resolve_secret, store_secret
+from oc8.world.sources import connection_removed
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, enable_plugin_row, headers, member
 from tests.factories import _make_agent
@@ -243,6 +246,37 @@ async def test_two_departments_with_the_same_login_share_one_credential(
     assert tool_row.config["env"] == {"FOLD_MODE": "plain"}
     assert tool_row.config["secret_env"] == {}
     assert (report.created, report.enabled, report.collapsed) == (1, 2, 1)
+
+
+@pytest.mark.parametrize("has", ["name", "row"])
+async def test_a_row_deleted_meanwhile_blocks_nobody(
+    app_session: AppSessionFactory, has: str
+) -> None:
+    """Both are in the map: a deletion that has the name or the second row and goes on
+    to the map must not meet a pass that has the map and waits for the second row."""
+    agent = await _tenant(app_session)
+    tenant = agent.tenant_id
+    rows = [await _row(app_session, tenant, department_id=agent.department_id, age=30)]
+    for n in (1, 2):
+        sales = await _department(app_session, tenant, f"Sales {n}")
+        rows.append(await _row(app_session, tenant, department_id=sales, age=30 - n))
+    async with app_session(tenant) as db:
+        for id_ in rows[1:]:
+            source = {"system_key": "capa/x", "target": "place", "state": "live"}
+            db.add(m.WorldSource(tenant_id=tenant, connection_id=id_, **source))
+    async with app_session(tenant) as db:
+        last = await db.get_one(m.McpConnection, rows[2], with_for_update=has == "row")
+        if has == "name":
+            await lock_systems(db, tenant, {KEY})
+        consolidating = asyncio.create_task(_consolidate(app_session, tenant))
+        await asyncio.sleep(1)
+        assert not consolidating.done()
+        await asyncio.wait_for(connection_removed(db, last), 20)
+        await db.delete(last)
+    await asyncio.wait_for(consolidating, 20)
+    assert [row.id for row in await _rows(app_session, tenant)] == rows[:1]
+    async with app_session(tenant) as db:
+        assert (await db.scalars(select(m.WorldSource))).all() == []
 
 
 async def test_different_logins_become_two_credentials_each_enabled_once(

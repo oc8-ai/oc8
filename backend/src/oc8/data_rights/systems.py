@@ -255,12 +255,12 @@ async def withdraw_if_new_target(
     whether or not the releases stay (`world.sources.place_of`)."""
     from oc8.world.sources import follow
 
+    # Before the map. Mostly held already; a row made by a call takes it here.
+    await lock_systems(db, conn.tenant_id, {conn.name})
     await follow(db, conn, principal=principal)
     new = target_of(conn) - known
     if not new or (is_shipped(conn) and new <= on_disk(conn)):
         return
-    # Mostly held already. A row made by a call takes it here.
-    await lock_systems(db, conn.tenant_id, {conn.name})
     await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=principal)
 
 

@@ -15,7 +15,7 @@ def company(name: str = "Solar21", **fields: Any) -> dict[str, Any]:
     return {"name": name, "is_company": True, **fields}
 
 
-def person(name: str = "Anna Meier", **fields: Any) -> dict[str, Any]:
+def person(name: str | bool = "Anna Meier", **fields: Any) -> dict[str, Any]:
     return {"name": name, "is_company": False, **fields}
 
 
@@ -40,8 +40,73 @@ class Case:
     suggested: Pairs = field(default_factory=set)
 
 
-VAT, OTHER_VAT = "DE811234567", "DE299876543"
+def german(number: int) -> str:
+    """A German VAT id with the check digit that belongs to it (ISO 7064)."""
+    digits, product = f"{number:08d}", 10
+    for digit in digits:
+        product = 2 * ((int(digit) + product) % 10 or 10) % 11
+    return f"DE{digits}{(11 - product) % 10}"
+
+
+VAT, OTHER_VAT = german(81123456), german(29987654)
 A1, A2, A3, B1, B2, C1 = ("a", 1), ("a", 2), ("a", 3), ("b", 1), ("b", 2), ("c", 1)
+
+#: Texts and samples that stand in the field of the VAT id.
+NO_VAT_IDS = (
+    "Kleinunternehmer § 19 UStG",
+    "steuerfrei nach §4 Nr. 11",
+    "beantragt 2025",
+    "HRB 12345",
+    "St.-Nr. 12",
+    "not available 1",
+    "ID 1001",
+    "EU123",
+    "DE12",
+    "DE123456789",
+    "DE123456788",
+    "DE111111111",
+    "ATU12345678",
+    "DE811234567",
+    "XX811234565",
+    "US811234565",
+)
+NO_ADDRESSES = (
+    "test@example.com",
+    "anna@example.org",
+    "anna@firma.example",
+    "anna@firma.test",
+    "anna@mail.invalid",
+    "keine@email.de",
+    "keine.email@x.de",
+    "unbekannt@web.de",
+    "noemail@nomail.com",
+    "no-reply@x.de",
+    "donotreply@x.de",
+    "test2@x.de",
+)
+SHARED = """
+    rechnungseingang werkstatt rezeption infobonn filiale12 backoffice assistenz projekte
+    muenchen vorstand kreditoren accountspayable buergermeister
+""".split()
+#: Two names, and whether they may be one person's.
+NAMES = (
+    ("Anna Meier", "Bernd Schulz", False),
+    ("Anna Meier", "A. Meier", True),
+    ("Anna Meier", "meier, anna", True),
+    ("Anna Meier", "Anna Schulz", True),
+    ("Jörg Müller", "J. MUELLER", True),
+    ("René Weiß", "Rene Schulz", True),
+    ("U. Weiß", "Ulf Weiss", True),
+    ("Dr. Anna Meier", "Dr. Bernd Schulz", False),
+    ("Frau Meier", "Frau Schulz", False),
+    ("Anna von Berg", "Bernd von Thal", False),
+    ("A. Meier", "A. Schulz", False),
+    ("Buchhaltung Nord", "Buchhaltung Süd", False),
+    ("Alpha GmbH", "Beta GmbH", False),
+    (False, "Anna Meier", False),
+    (False, False, False),
+    ("info@x.de", "info@x.de", False),
+)
 
 CASES = [
     # ---------------------------------------------------------- the same for sure
@@ -52,7 +117,7 @@ CASES = [
     ),
     Case(
         "VAT id with spaces, dots and small letters",
-        {A1: company(vat="de 811.234-567 "), B1: company(vat=VAT)},
+        {A1: company(vat="de 811.234-565 "), B1: company(vat=VAT)},
         joined=pairs((A1, B1)),
     ),
     Case(
@@ -85,9 +150,9 @@ CASES = [
         "a person who changed the company: the person, not the companies",
         {
             A1: company("Solar21", vat=VAT),
-            A2: person(email="anna@meier.example", **under(1)),
+            A2: person(email="anna@meier-solar.de", **under(1)),
             B1: company("Windig AG", vat=OTHER_VAT),
-            B2: person(email="anna@meier.example", **under(1)),
+            B2: person(email="anna@meier-solar.de", **under(1)),
         },
         joined=pairs((A2, B2)),
     ),
@@ -115,6 +180,35 @@ CASES = [
             B1: company("Solar", vat=VAT),
         },
         suggested=pairs((A1, B1), (A2, B1)),
+    ),
+    Case(
+        "the holding has the VAT id, its daughter none",
+        {
+            A1: company("Solar Holding", vat=VAT),
+            A2: company("Solar Nord", **under(1)),
+            B1: company("Solar Nord", vat=VAT),
+        },
+        suggested=pairs((A1, B1)),
+    ),
+    Case(
+        "the daughter has a VAT id of its own",
+        {
+            A1: company("Solar Holding", vat=VAT),
+            A2: company("Solar Nord", vat=OTHER_VAT, **under(1)),
+            B1: company("Solar Holding", vat=VAT),
+            B2: company("Solar Nord", vat=OTHER_VAT),
+        },
+        suggested=pairs((A1, B1), (A2, B2)),
+    ),
+    Case(
+        "a company with an address and an employee has no daughter",
+        {A1: company(vat=VAT), A2: person(**under(1)), A3: address(1), B1: company(vat=VAT)},
+        joined=pairs((A1, B1)),
+    ),
+    Case(
+        "a company below a person",
+        {A1: person(), A2: company(vat=VAT, **under(1)), B1: company(vat=VAT)},
+        joined=pairs((A2, B1)),
     ),
     Case(
         "only the daughter has the VAT id",
@@ -205,8 +299,43 @@ CASES = [
     Case("VAT id of nines", {A1: company(vat="DE999999999"), B1: company(vat="DE999999999")}),
     Case(
         "a number without its country",
-        {A1: company(vat="811234567"), B1: company(vat="811234567")},
-        suggested=pairs((A1, B1)),
+        {A1: company(vat="811234565"), B1: company(vat="811234565")},
+    ),
+    Case(
+        "what else stands in the field of the VAT id",
+        {
+            (system, n): company(name, vat=value)
+            for system, name in (("a", "Alpha GmbH"), ("b", "Beta AG"))
+            for n, value in enumerate(NO_VAT_IDS)
+        },
+    ),
+    Case(
+        "what is written where an address had to be",
+        {
+            (system, 2 * n + is_company): {"name": name, "is_company": is_company, "email": value}
+            for system, name in (("a", "Anna Meier"), ("b", "A. Meier"))
+            for n, value in enumerate(NO_ADDRESSES)
+            for is_company in (False, True)
+        },
+    ),
+    # ------------------------------------------------- one address, but other people
+    Case(
+        "mailboxes that are no person's",
+        {
+            (system, n): person(email=f"{local}@x.de")
+            for system in "ab"
+            for n, local in enumerate(SHARED)
+        },
+    ),
+    Case(
+        "one address and two names",
+        {
+            (system, n): person(names[side], email=f"am{n}@x.de")
+            for n, names in enumerate(NAMES)
+            for side, system in enumerate("ab")
+        },
+        joined=pairs(*((("a", n), ("b", n)) for n, (*_, same) in enumerate(NAMES) if same)),
+        suggested=pairs(*((("a", n), ("b", n)) for n, (*_, same) in enumerate(NAMES) if not same)),
     ),
     Case(
         "two addresses in one field",

@@ -21,7 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.auth import Principal
 from oc8.world import joins, sync
-from oc8.world.joins import correct, normalise, remove
+from oc8.world.joins import MapBusy, correct, remove, withdraw
+from oc8.world.keys import normalise
 from oc8.world.sources import mapped, source_of, switch_off
 from oc8.world.translate import translate
 from oc8.world.write import write
@@ -40,6 +41,7 @@ from tests.world.hard_cases import (
     Pairs,
     R,
     company,
+    german,
     pairs,
     person,
     under,
@@ -165,6 +167,11 @@ class Map:
         async with self.acme.app_session(self.acme.tenant) as db:
             await correct(db, actor=self.actor, a=ids[a], b=ids[b], verdict=verdict)
 
+    async def takes_back(self, a: R, b: R) -> None:
+        ids = {record: id_ for id_, record in (await self.ids()).items()}
+        async with self.acme.app_session(self.acme.tenant) as db:
+            await withdraw(db, actor=self.actor, a=ids[a], b=ids[b])
+
     @property
     def actor(self) -> Principal:
         tenant = self.acme.tenant
@@ -213,8 +220,23 @@ async def test_there_are_at_least_25_hard_cases() -> None:
 @pytest.mark.parametrize(
     ("rule", "value", "found"),
     [
-        ("vat", " de 811.234-567", "DE811234567"),
-        ("vat", "ATU12345678", "ATU12345678"),
+        ("vat", " de 811.234-565", "DE811234565"),
+        ("vat", "ATU13585627", "ATU13585627"),
+        ("vat", "ATU13585628", None),
+        ("vat", "CHE-116.281.710 MWST", "CHE116281710"),
+        ("vat", "CHE-116.281.711", None),
+        ("vat", "BE 0403.170.701", "BE0403170701"),
+        ("vat", "FR 40 303 265 045", "FR40303265045"),
+        ("vat", "IT 00743110157", "IT00743110157"),
+        ("vat", "NL 0044 95445 B01", "NL004495445B01"),
+        ("vat", "PL 8567346215", "PL8567346215"),
+        ("vat", "GR 094259216", "EL094259216"),
+        ("vat", "GB 980 7806 84", "GB980780684"),
+        ("vat", "XI 980 7806 84", "XI980780684"),
+        ("vat", "NO 995 525 828 MVA", "NO995525828"),
+        ("vat", "SE556042722001", "SE556042722001"),
+        ("vat", "RO12", None),
+        ("vat", "\u0664\u0664", None),
         ("vat", "n/a", None),
         ("vat", "DE 000 000 000", None),
         ("mail", " Anna@Solar21.DE", "anna@solar21.de"),
@@ -222,6 +244,8 @@ async def test_there_are_at_least_25_hard_cases() -> None:
         ("domain", "https://WWW.Solar21.de/kontakt?x=1", "solar21.de"),
         ("domain", "solar21.de:8080", "solar21.de"),
         ("domain", "gmail.com", None),
+        ("domain", "www.example.com", None),
+        ("domain", "firma.test", None),
         ("domain", "http://[", None),
         ("domain", "localhost", None),
         ("else", "x", None),
@@ -278,6 +302,48 @@ async def test_a_company_that_becomes_a_daughter_is_not_joined(map_: Map) -> Non
     assert await map_.things() == set()
     await map_.put({A2: company(vat=VAT)})
     assert await map_.things() == {frozenset((A2, B1))}
+
+
+async def test_a_daughter_that_comes_and_goes_bears_on_its_parent(map_: Map) -> None:
+    await map_.put({A1: company("Holding", vat=VAT), A3: company("Else"), B1: company(vat=VAT)})
+    alone = {frozenset((A1, B1))}
+    nord = company("Nord")
+    assert await map_.things() == alone
+    for leave in (
+        {A2: nord},
+        {A2: {**nord, **under(3)}},
+        {A2: person(**under(1))},
+        {A2: company(**under(99))},
+        None,
+    ):
+        await map_.put({A2: {**nord, **under(1)}})
+        assert await map_.state() == ({frozenset((A1, B1)): ("vat", "likely")}, set())
+        await (map_.put(leave) if leave else map_.drop(A2))
+        assert await map_.things() == alone, leave
+    # The daughter first, its parent after it.
+    await map_.drop(A1)
+    await map_.put({A2: {**nord, **under(1)}})
+    await map_.put({A1: company("Holding", vat=VAT)})
+    assert await map_.things() == set()
+
+
+async def test_a_parent_that_turns_out_a_person_is_no_parent(map_: Map) -> None:
+    await map_.put({A1: company(), A2: company(vat=VAT, **under(1)), B1: company(vat=VAT)})
+    assert await map_.things() == set()
+    await map_.put({A1: person()})
+    assert await map_.things() == {frozenset((A2, B1))}
+    await map_.put({A1: company()})
+    assert await map_.things() == set()
+
+
+async def test_another_name_at_the_address_decides_again(map_: Map) -> None:
+    mail = {"email": "anna@solar21.de"}
+    await map_.put({A1: person(**mail), B1: person(**mail)})
+    assert await map_.things() == {frozenset((A1, B1))}
+    await map_.put({B1: person("Bernd Schulz", **mail)})
+    assert await map_.state() == ({frozenset((A1, B1)): ("mail", "likely")}, set())
+    await map_.put({B1: person("A. Meier", **mail)})
+    assert await map_.things() == {frozenset((A1, B1))}
 
 
 async def test_a_record_that_goes_leaves_its_thing(map_: Map) -> None:
@@ -342,6 +408,7 @@ async def test_the_order_in_which_records_come_makes_no_difference(map_: Map) ->
         company(vat=VAT, website="solar21.de"),
         company(vat=OTHER_VAT, website="solar21.de"),
         company(website="solar21.de"),
+        company(vat=VAT, **under(1)),
         person(email="anna@solar21.de"),
         person(email="anna@solar21.de", vat=VAT),
         person(email="bernd@solar21.de"),
@@ -361,7 +428,11 @@ async def test_the_order_in_which_records_come_makes_no_difference(map_: Map) ->
                 del now[gone]
                 await map_.drop(gone)
             else:
-                a, b = rng.sample(list(now), 2)
+                kind = rng.choice([True, False])
+                alike = [name for name, one in now.items() if one["is_company"] is kind]
+                if len(alike) < 2:
+                    continue
+                a, b = rng.sample(alike, 2)
                 await map_.says(a, b, rng.choice(["same", "different"]))
         found = await map_.state()
         corrections = await _corrections(map_)
@@ -396,9 +467,9 @@ async def test_undo_restores_what_was(map_: Map) -> None:
         {
             A1: company(vat=VAT),
             B1: company(vat=VAT),
-            A2: company("Windig", website="windig.example"),
+            A2: company("Windig", website="windig.de"),
             B2: company("Windig AG"),
-            C1: company("Windig Nord", website="windig.example"),
+            C1: company("Windig Nord", website="windig.de"),
         }
     )
     before = await map_.state()
@@ -414,6 +485,61 @@ async def test_undo_restores_what_was(map_: Map) -> None:
     assert await map_.things() == before[1]
     # The last word on each pair, once.
     assert len(await _corrections(map_)) == 2
+
+
+async def test_a_correction_withdrawn_leaves_it_to_the_rules(map_: Map) -> None:
+    await map_.put(
+        {A1: company(vat=VAT), B1: company(vat=VAT), A2: company("Windig"), B2: company("W. AG")}
+    )
+    before = await map_.state()
+    await map_.says(A1, B1, "different")
+    await map_.says(A2, B2, "same")
+    corrections = {str(c.id) for c in await _corrections(map_)}
+    await map_.takes_back(B1, A1)
+    assert await map_.things() == {frozenset((A1, B1)), frozenset((A2, B2))}
+    await map_.takes_back(A2, B2)
+    assert (await map_.state(), await _corrections(map_)) == (before, [])
+    async with map_.acme.app_session(map_.acme.tenant) as db:
+        told = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "world.correction_withdrawn")
+        )
+        found = [(event.actor_id, event.category, event.resource) for event in told]
+    assert {resource["correction_id"] for _, _, resource in found} == corrections
+    assert all(
+        (actor, category, set(resource)) == (map_.acme.admin, "world", {"correction_id"})
+        for actor, category, resource in found
+    )
+    # There is nothing left to take back.
+    with pytest.raises(LookupError):
+        await map_.takes_back(A2, B2)
+
+
+async def test_a_company_is_no_person_whoever_says_so(map_: Map) -> None:
+    await map_.put({A1: company(), B1: person()})
+    for verdict in ("same", "different"):
+        with pytest.raises(ValueError, match="two kinds"):
+            await map_.says(A1, B1, verdict)
+    assert await _corrections(map_) == []
+
+
+async def test_a_person_does_not_wait_long_for_a_pass(
+    map_: Map, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert joins.PATIENCE == "5s"
+    monkeypatch.setattr(joins, "PATIENCE", "100ms")
+    await map_.put({A1: company("1"), B1: company("2")})
+    ids = {record: id_ for id_, record in (await map_.ids()).items()}
+    asked = {"actor": map_.actor, "a": ids[A1], "b": ids[B1]}
+    async with map_.acme.app_session(map_.acme.tenant) as db:
+        async with map_.held("a"):
+            for ask in (correct(db, **asked, verdict="same"), withdraw(db, **asked)):
+                with pytest.raises(MapBusy):
+                    await asyncio.wait_for(ask, 10)
+        # The caller can go on, and waits for others as it did.
+        assert await db.scalar(text("SHOW lock_timeout")) == "0"
+        await correct(db, **asked, verdict="same")
+        assert await db.scalar(text("SHOW lock_timeout")) == "0"
+    assert await map_.things() == {frozenset((A1, B1))}
 
 
 async def test_a_correction_outlives_the_next_sync(acme: Company, bridge: Bridge) -> None:
@@ -581,14 +707,14 @@ async def test_two_sources_written_at_once_miss_nothing(map_: Map) -> None:
 
 async def test_passes_and_corrections_at_once_do_not_block_each_other(map_: Map) -> None:
     names: list[R] = [(system, id_) for system in "abc" for id_ in range(1, 21)]
-    await map_.put({name: company(vat=f"DE{name[1]:09d}7") for name in names})
+    await map_.put({name: company(vat=german(81000000 + name[1])) for name in names})
 
     async def passes(system: str) -> None:
         for turn in range(6):
             async with map_.held(system) as (db, source):
                 ids = random.Random(turn).sample(range(1, 21), 20)
                 await map_.page(db, source, {n: company(str(turn), vat=VAT) for n in ids[:3]})
-                await map_.page(db, source, {n: company(vat=f"DE{n:09d}7") for n in ids})
+                await map_.page(db, source, {n: company(vat=german(81000000 + n)) for n in ids})
 
     async def people() -> None:
         for turn in range(12):
@@ -665,6 +791,67 @@ async def test_a_value_everybody_has_is_no_suggestion(
     assert await map_.pairs() == {}
     await map_.drop(A3)
     assert len(await map_.pairs()) == 6
+
+
+async def test_a_value_on_too_many_records_is_not_followed(
+    map_: Map, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Above the number no pair is left, however it is crossed, and below it all are
+    back."""
+    monkeypatch.setattr(joins, "MOST_HELD", 6)
+
+    def of(system: str, *ids: int, site: str = "solar21.de") -> dict[R, dict[str, Any]]:
+        return {(system, n): company(str(n), website=site) for n in ids}
+
+    await map_.put(of("a", 1, 2, 3) | of("b", 1, 2, 3))
+    full = await map_.pairs()
+    assert len(full) == 15
+    # One by one, and more at once than the number itself.
+    for more in ((4,), tuple(range(4, 24))):
+        await map_.put(of("a", *more))
+        assert await map_.pairs() == {}, len(more)
+        await map_.put(of("a", *more, site="else.de"))
+        assert full.items() <= (await map_.pairs()).items()
+        await map_.put(of("a", *more))
+        await map_.drop(*(("a", n) for n in more))
+        assert await map_.pairs() == full
+    # A whole source comes and goes.
+    await map_.put(of("c", *range(1, 21)))
+    assert await map_.pairs() == {}
+    async with map_.held("c") as (db, source):
+        await remove(db, source)
+    assert await map_.pairs() == full
+
+
+async def test_a_page_does_not_read_all_who_have_a_value(
+    map_: Map, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(joins, "MOST_HELD", 20)
+    shared = {"website": "solar21.de"}
+    await map_.put({(system, n): company(**shared) for system in "ab" for n in range(1, 101)})
+    ids = {record: id_ for id_, record in (await map_.ids()).items()}
+    async with map_.held("a") as (db, _):
+        asked = {"ids": [ids[A1]], "tenant": map_.acme.tenant, "most": 20 + 1}
+        assert list(await db.scalars(joins._REACH, asked)) == [ids[A1]]
+
+
+async def test_a_customer_is_looked_at_without_its_orders(map_: Map) -> None:
+    """They belong to it as well, and there may be thousands."""
+    await map_.put({A1: company(), A2: company(**under(1))})
+    ids = {record: id_ for id_, record in (await map_.ids()).items()}
+    async with map_.held("a") as (db, source):
+        order = {"entity": "sale.order", "record_id": "7", "kind": "order", "name": "S7"}
+        at = {"tenant_id": source.tenant_id, "changed_there": NOW, "entry": "x:y"}
+        ref = m.WorldRef(source_id=source.id, **order, **at)
+        db.add(ref)
+        await db.flush()
+        to = {"to_entity": PARTNER, "to_record_id": "1", "to_ref_id": ids[A1]}
+        link = {"tenant_id": source.tenant_id, "from_ref_id": ref.id, "kind": "belongs_to"}
+        db.add(m.WorldLink(**link, **to))
+        await db.flush()
+        for asked, reached in ((ids[A1], {ids[A1], ids[A2]}), (ref.id, {ref.id})):
+            found = {"ids": [asked], "tenant": source.tenant_id, "most": 9}
+            assert set(await db.scalars(joins._REACH, found)) == reached
 
 
 async def test_nothing_of_another_organisation_is_joined(map_: Map, acme: Company) -> None:

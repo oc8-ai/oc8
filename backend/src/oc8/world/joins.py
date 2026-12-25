@@ -7,7 +7,9 @@ compared across systems.
 
 A pair is `sure` or `confirmed`, and joined, or `likely`, a suggestion. `sure` is
 only a key that one record per system has: a second one, which may come later,
-makes it a suggestion again. A wrong join would show one customer's matters under
+makes it a suggestion again. So does another name at the same mail address, and a
+company that has a daughter or a parent: which of them another system means, its
+number does not say. A wrong join would show one customer's matters under
 another, so an automatic one also yields where it would bring together what a
 person or a system keeps apart.
 
@@ -22,29 +24,26 @@ would each miss what the other brings.
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import combinations, product
 from typing import TYPE_CHECKING, Any, Final, Literal
-from urllib.parse import urlsplit
 
-from sqlalchemy import func, select, text, tuple_
+from sqlalchemy import Select, delete, func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
 from oc8.db.base import uuid7
-from oc8.guardrails.addresses import base_address, is_free_mail, normalised_address
+from oc8.world.keys import RULES, is_shared, may_be_the_company, share_a_word
 
 if TYPE_CHECKING:
     from oc8.auth import Principal
 
-#: The strongest first.
-_RULES: Final = ("vat", "mail", "domain")
 #: `WorldJoin.rule` of what a person said.
 BY_PERSON: Final = "person"
 
@@ -56,54 +55,15 @@ MOST_PAIRS: Final = 1000
 #: The most changed references whose surroundings are looked at together.
 _AT_ONCE: Final = 1000
 
-#: Words of a mailbox that several people read, or a machine. Rather one too many:
-#: it costs a join, not a wrong one.
-_SHARED: Final = frozenset(
-    """
-    abuse accounting accounts admin administration alle anfrage anfragen ap ar auftrag
-    auftraege bestellung bestellungen bewerbung billing booking buchhaltung buchung buero
-    career careers company contact customerservice datenschutz dispo dispatch edv einkauf
-    empfang enquiries enquiry export faktura feedback finance finanzen firma geschaeftsfuehrung
-    geschaeftsleitung hallo hello help helpdesk hilfe hostmaster hr import info information
-    inquiry invoice invoices it jobs kanzlei karriere kontakt kundendienst kundenservice lager
-    legal logistik mail mailbox marketing newsletter noreply office order orders
-    personal post postmaster praxis presse press privacy purchasing rechnung rechnungen
-    reception reply reservierung root sales sekretariat service shop support team technik
-    verkauf versand vertrieb verwaltung webmaster welcome zentrale
-    """.split()
-)
+#: Above so many references a value says nothing, and those that have it are not read.
+#: It loses no pair: one more, in two systems, already makes more than `MOST_PAIRS`.
+MOST_HELD: Final = MOST_PAIRS + 1
+#: How long a person waits for a pass that has the map.
+PATIENCE: Final = "5s"
 
 
-def normalise(rule: str, value: str) -> str | None:
-    """One spelling for the same value; None for one that tells nobody apart."""
-    if rule == "vat":
-        found = re.sub(r"[\W_]", "", value).upper()
-        digits = re.sub(r"\D", "", found)
-        # "none", "0", "DE999999999": written where a number had to be.
-        filler = not digits.strip("0") or (len(digits) > 2 and len(set(digits)) == 1)
-        return None if filler else found
-    if rule == "mail":
-        return normalised_address(value)
-    if rule == "domain":
-        value = value.strip().lower()
-        try:
-            host = urlsplit(value if "://" in value else f"//{value}").hostname or ""
-        except ValueError:
-            return None
-        host = host.removeprefix("www.").rstrip(".")
-        return host if "." in host and not is_free_mail(host) else None
-    return None
-
-
-def _stands_for_the_company(address: str) -> bool:
-    local = base_address(address).partition("@")[0]
-    return any(word.strip("0123456789") in _SHARED for word in re.split(r"[^a-z0-9]+", local))
-
-
-def _may_be_the_company(address: str) -> bool:
-    """`meier@meier.example`: the firm, or the one of that name."""
-    local, _, domain = base_address(address).partition("@")
-    return local == domain.partition(".")[0]
+class MapBusy(Exception):
+    """A pass had the map for too long: to be asked again."""
 
 
 # ------------------------------------------------------------------ what is stored
@@ -123,8 +83,11 @@ class _Ref:
     record: tuple[str, str]
     kind: str
     group: uuid.UUID | None
-    #: It names no company it belongs to.
+    title: str
+    #: No daughter of another company.
     main: bool
+    #: Nor has it one.
+    alone: bool
 
     @property
     def name(self) -> _Name:
@@ -138,7 +101,7 @@ class _Join:
 
     @property
     def strength(self) -> tuple[bool, int]:
-        return self.certainty == "sure", -_RULES.index(self.rule)
+        return self.certainty == "sure", -RULES.index(self.rule)
 
 
 #: From a correction's side to the references of the other one. `OFFSET 0`: looked up
@@ -163,19 +126,44 @@ _SAID: Final = """
         AND other.entity = said.{b}_entity AND other.record_id = said.{b}_record_id
 """
 
-#: Everything whose joins or group the given references may bear on: what shares a
-#: key or a join with one, and from there on whatever may be one thing with it. A
-#: key on more records than there are sources is on two of one system: it joins
-#: nothing, and nothing is followed through it.
+#: The daughters of `{of}`. Orders and projects belong to a company too, but are none:
+#: each is looked up by itself, as above.
+_DAUGHTERS: Final = """
+    SELECT link.from_ref_id AS id FROM world_link link
+    WHERE link.to_ref_id = {of} AND link.kind = 'belongs_to'
+        AND (SELECT kind FROM world_ref WHERE id = link.from_ref_id) = 'company'
+"""
+#: And its parent.
+_FAMILY: Final = f"""
+    {_DAUGHTERS}
+    UNION ALL
+    SELECT link.to_ref_id FROM world_link link
+    WHERE link.from_ref_id = {{of}} AND link.kind = 'belongs_to' AND link.to_ref_id IS NOT NULL
+        AND (SELECT kind FROM world_ref WHERE id = {{of}}) = 'company'
+"""
+
+#: Everything whose joins or group the given references may bear on: their parents and
+#: daughters, what shares a key or a join with one, and from there on whatever may be
+#: one thing with it. A key on more records than there are sources is on two of one
+#: system: it joins nothing, and nothing is followed through it. `:most`: see `rejoin`.
 _REACH: Final = text(f"""
-    WITH RECURSIVE near (id) AS (
+    WITH RECURSIVE asked (id) AS (
         SELECT id FROM world_ref WHERE id = ANY (CAST(:ids AS uuid[]))
-        UNION SELECT ref_b_id FROM world_join WHERE ref_a_id = ANY (CAST(:ids AS uuid[]))
-        UNION SELECT ref_a_id FROM world_join WHERE ref_b_id = ANY (CAST(:ids AS uuid[]))
-        UNION SELECT other.ref_id FROM world_key own
-        JOIN world_key other ON other.tenant_id = own.tenant_id
-            AND other.rule = own.rule AND other.value = own.value
-        WHERE own.ref_id = ANY (CAST(:ids AS uuid[]))
+        UNION SELECT family.id FROM unnest(CAST(:ids AS uuid[])) AS one (id)
+        CROSS JOIN LATERAL ({_FAMILY.format(of="one.id")}) AS family
+    ), said AS MATERIALIZED (
+        SELECT DISTINCT rule, value FROM world_key WHERE ref_id IN (SELECT id FROM asked)
+    ), near (id) AS (
+        SELECT id FROM asked
+        UNION SELECT ref_b_id FROM world_join WHERE ref_a_id IN (SELECT id FROM asked)
+        UNION SELECT ref_a_id FROM world_join WHERE ref_b_id IN (SELECT id FROM asked)
+        UNION SELECT unnest(held.ids) FROM said CROSS JOIN LATERAL (
+            SELECT array_agg(first.ref_id) AS ids FROM (
+                SELECT ref_id FROM world_key
+                WHERE tenant_id = :tenant AND rule = said.rule AND value = said.value
+                LIMIT CAST(:most AS int) + 1
+            ) AS first
+        ) AS held WHERE cardinality(held.ids) <= CAST(:most AS int)
     ), reach (id) AS (
         SELECT id FROM near
         UNION
@@ -201,12 +189,17 @@ _REACH: Final = text(f"""
     SELECT id FROM reach
 """)
 
-_REFS: Final = text("""
+_REFS: Final = text(f"""
     SELECT ref.id, source.system_key, source.target, ref.entity, ref.record_id, ref.kind,
-        ref.group_id,
+        ref.group_id, ref.name,
         ref.kind <> 'company' OR NOT EXISTS (
-            SELECT 1 FROM world_link link
+            SELECT 1 FROM world_link link LEFT JOIN world_ref parent ON parent.id = link.to_ref_id
             WHERE link.from_ref_id = ref.id AND link.kind = 'belongs_to'
+                -- One that is not here may be a company.
+                AND coalesce(parent.kind, 'company') = 'company'
+        ),
+        ref.kind <> 'company' OR NOT EXISTS (
+            {_DAUGHTERS.format(of="ref.id")}
         )
     FROM world_ref ref JOIN world_source source ON source.id = ref.source_id
     WHERE ref.id = ANY (CAST(:ids AS uuid[]))
@@ -216,15 +209,16 @@ _KEYS: Final = text(
     "SELECT rule, value, ref_id FROM world_key WHERE ref_id = ANY (CAST(:ids AS uuid[]))"
 )
 
-#: On how many records of each place a key is.
+#: On how many references and records of each place a key is, as far as `MOST_HELD`.
 _CARRIED: Final = text("""
-    SELECT asked.rule, asked.value, source.target, count(DISTINCT (ref.entity, ref.record_id))
+    SELECT asked.rule, asked.value, source.target, count(*),
+        count(DISTINCT (ref.entity, ref.record_id))
     FROM unnest(CAST(:rules AS text[]), CAST(:values AS text[])) AS asked (rule, value)
     CROSS JOIN LATERAL (
         SELECT ref.source_id, ref.entity, ref.record_id
         FROM world_key key JOIN world_ref ref ON ref.id = key.ref_id
         WHERE key.tenant_id = :tenant AND key.rule = asked.rule AND key.value = asked.value
-        OFFSET 0
+        LIMIT CAST(:most AS int) + 1
     ) AS ref
     JOIN world_source source ON source.id = ref.source_id
     GROUP BY 1, 2, 3
@@ -292,16 +286,19 @@ async def rejoin(db: AsyncSession, ref_ids: Collection[uuid.UUID]) -> None:
     # How far `_REACH` goes the planner guesses far too high: compiling the statement
     # would take longer than running it.
     await db.execute(select(func.set_config("jit", "off", True)))
+    # A value has pairs only if at most `MOST_HELD` had it before, and all who came by
+    # it are among these: on more, no pair is left to be taken back.
+    most = MOST_HELD + len(ids)
     for start in range(0, len(ids), _AT_ONCE):
-        await _rejoin(db, tenant_id, ids[start : start + _AT_ONCE])
+        await _rejoin(db, tenant_id, ids[start : start + _AT_ONCE], most)
 
 
-async def _rejoin(db: AsyncSession, tenant_id: uuid.UUID, ids: list[uuid.UUID]) -> None:
-    reached = await db.scalars(_REACH, {"ids": ids, "tenant": tenant_id})
+async def _rejoin(db: AsyncSession, tenant_id: uuid.UUID, ids: list[uuid.UUID], most: int) -> None:
+    reached = await db.scalars(_REACH, {"ids": ids, "tenant": tenant_id, "most": most})
     rows = await db.execute(_REFS, {"ids": list(reached)})
     refs = {
-        id_: _Ref(id_, system, place, (entity, record_id), kind, group, main)
-        for id_, system, place, entity, record_id, kind, group, main in rows.tuples()
+        id_: _Ref(id_, system, place, (entity, record_id), kind, group, title, main, main and top)
+        for id_, system, place, entity, record_id, kind, group, title, main, top in rows.tuples()
     }
     if not refs:
         return
@@ -374,11 +371,16 @@ async def _alike(
     if not shared:
         return {}
     counted: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
-    asked = {"tenant": tenant_id, "rules": [r for r, _ in shared], "values": [v for _, v in shared]}
-    for rule, value, place, count in (await db.execute(_CARRIED, asked)).tuples():
+    held: dict[tuple[str, str], int] = defaultdict(int)
+    asked = {"rules": [r for r, _ in shared], "values": [v for _, v in shared]}
+    rows = await db.execute(_CARRIED, {"tenant": tenant_id, "most": MOST_HELD, **asked})
+    for rule, value, place, references, count in rows.tuples():
         counted[rule, value][place] = count
+        held[rule, value] += references
     found: dict[_Pair, _Join] = {}
     for rule, value in shared:
+        if held[rule, value] > MOST_HELD:
+            continue
         in_place = counted[rule, value]
         total = sum(in_place.values())
         if (total**2 - sum(count**2 for count in in_place.values())) // 2 > MOST_PAIRS:
@@ -410,7 +412,7 @@ def _certainty(
     rule: str, value: str, a: _Ref, b: _Ref, *, once: bool
 ) -> Literal["sure", "likely"] | None:
     """`once`: no system has the key on two records, of whatever kind."""
-    if rule == "mail" and a.kind == "person" and _stands_for_the_company(value):
+    if rule == "mail" and a.kind == "person" and is_shared(value):
         return None
     main = a.main and b.main
     if a.place == b.place:
@@ -419,12 +421,15 @@ def _certainty(
         return "likely" if main and a.record != b.record else None
     if not once:
         return "likely"
-    if rule == "vat" and a.kind == "company" and main and value[:2].isalpha():
-        # Without its country a number may be another company's elsewhere.
-        return "sure"
-    if rule == "mail" and a.kind == "person" and not _may_be_the_company(value):
-        return "sure"
-    return "likely"
+    if rule == "vat":
+        sure = a.kind == "company" and a.alone and b.alone
+    elif rule == "mail":
+        # A placeholder and a mailbox of several nobody can list to the last.
+        one_person = a.kind == "person" and share_a_word(a.title, b.title)
+        sure = one_person and not may_be_the_company(value)
+    else:
+        sure = False
+    return "sure" if sure else "likely"
 
 
 def _things(
@@ -503,10 +508,12 @@ async def sharing(
         return set()
     rows = await db.scalars(
         text("""
-            SELECT DISTINCT ON (key.rule, key.value) key.ref_id
+            SELECT DISTINCT has.ref_id
             FROM unnest(CAST(:rules AS text[]), CAST(:values AS text[])) AS lost (rule, value)
-            JOIN world_key key ON key.tenant_id = :tenant
-                AND key.rule = lost.rule AND key.value = lost.value
+            CROSS JOIN LATERAL (
+                SELECT ref_id FROM world_key
+                WHERE tenant_id = :tenant AND rule = lost.rule AND value = lost.value LIMIT 1
+            ) AS has
         """),
         {"tenant": tenant_id, "rules": [r for r, _ in keys], "values": [v for _, v in keys]},
     )
@@ -521,16 +528,27 @@ async def remove(
     await db.flush()
     await hold(db, source.tenant_id)
     of_it = "source_id = :source" + ("" if ids is None else " AND id = ANY (CAST(:ids AS uuid[]))")
-    asked: dict[str, Any] = {"source": source.id} | ({} if ids is None else {"ids": list(ids)})
-    # Those that stay and shared a key or a join with one.
+    asked: dict[str, Any] = {"source": source.id, "tenant": source.tenant_id} | (
+        {} if ids is None else {"ids": list(ids)}
+    )
+    # Those that stay and shared a key or a join with one, or were its parent or daughter.
     left = await db.scalars(
         text(f"""
-            WITH gone AS MATERIALIZED (SELECT id FROM world_ref WHERE {of_it}), beside (id) AS (
-                (SELECT DISTINCT ON (own.rule, own.value) other.ref_id
+            WITH gone AS MATERIALIZED (
+                SELECT id FROM world_ref WHERE {of_it}
+            ), lost AS MATERIALIZED (
+                SELECT DISTINCT own.rule, own.value
                 FROM gone JOIN world_key own ON own.ref_id = gone.id
-                JOIN world_key other ON other.tenant_id = own.tenant_id
-                    AND other.rule = own.rule AND other.value = own.value
-                WHERE NOT EXISTS (SELECT 1 FROM gone too WHERE too.id = other.ref_id))
+            ), beside (id) AS (
+                SELECT has.ref_id FROM lost CROSS JOIN LATERAL (
+                    SELECT key.ref_id FROM world_key key
+                    WHERE key.tenant_id = :tenant AND key.rule = lost.rule
+                        AND key.value = lost.value
+                        AND NOT EXISTS (SELECT 1 FROM gone too WHERE too.id = key.ref_id)
+                    LIMIT 1
+                ) AS has
+                UNION SELECT family.id FROM gone
+                CROSS JOIN LATERAL ({_FAMILY.format(of="gone.id")}) AS family
                 UNION SELECT j.ref_b_id FROM gone JOIN world_join j ON j.ref_a_id = gone.id
                 UNION SELECT j.ref_a_id FROM gone JOIN world_join j ON j.ref_b_id = gone.id
             )
@@ -549,6 +567,16 @@ async def remove(
 # ---------------------------------------------------------------- what people say
 
 
+#: SQLSTATE of a lock not given within `lock_timeout`.
+_LOCK_NOT_AVAILABLE: Final = "55P03"
+_NAME: Final = (
+    m.WorldSource.system_key,
+    m.WorldSource.target,
+    m.WorldRef.entity,
+    m.WorldRef.record_id,
+)
+
+
 async def correct(
     db: AsyncSession,
     *,
@@ -559,55 +587,114 @@ async def correct(
 ) -> None:
     """`actor` says that two references are the same thing, or not. The caller has
     checked that they may, and that they see both. Raises LookupError where one is
-    not there, ValueError for one record given twice (two connections may read it).
+    not there, ValueError for one record given twice (two connections may read it)
+    and for a company and a person, `MapBusy` when a pass has the map for too long.
 
     "same" joins them unless that would bring together two that somebody told apart:
     it is kept, but shown as a suggestion until that is taken back."""
-    from oc8.data_rights.systems import member_of
-
-    await db.flush()
-    # Before the member's row, as in `sources`.
-    await hold(db, actor.tenant_id)
-    member = await member_of(db, actor)
-    ref, source, said = m.WorldRef, m.WorldSource, m.WorldCorrection
-    name = (source.system_key, source.target, ref.entity, ref.record_id)
-    there = select(ref.id, *name).join(source, source.id == ref.source_id)
-    there = there.where(ref.tenant_id == actor.tenant_id)
-    rows = await db.execute(there.where(ref.id.in_([a, b])))
-    names = {row[0]: tuple(row[1:]) for row in rows.tuples()}
-    if names.keys() != {a, b}:
-        raise LookupError("no such reference")
-    first, second = sorted((names[a], names[b]))
+    said = m.WorldCorrection
+    member, (first, second), kinds = await _asked(db, actor, a, b)
     if first[1:] == second[1:]:
         raise ValueError("one record")
-    sides = zip(("a", "b"), (first, second), strict=True)
-    parts = ("system_key", "target", "entity", "record_id")
-    values = {
-        f"{side}_{part}": value
-        for side, of_it in sides
-        for part, value in zip(parts, of_it, strict=True)
-    }
+    if len(kinds) > 1:
+        raise ValueError("two kinds")
     # Not `now()`: of two in one transaction the later one counts.
     judged = {"verdict": verdict, "member_id": member, "made_at": func.clock_timestamp()}
     correction_id = await db.scalar(
         insert(said)
-        .values(id=uuid7(), tenant_id=actor.tenant_id, **values, **judged)
+        .values(id=uuid7(), tenant_id=actor.tenant_id, **_sides(first, second), **judged)
         .on_conflict_do_update(constraint="uq_world_correction_pair", set_=judged)
         .returning(said.id)
     )
+    told = {"correction_id": str(correction_id), "verdict": verdict}
+    await _decided(db, actor, member, "world.corrected", told, first, second)
+
+
+async def withdraw(db: AsyncSession, *, actor: Principal, a: uuid.UUID, b: uuid.UUID) -> None:
+    """`actor` takes back what was said of two references, whoever said it: the rules
+    decide again. As `correct`; LookupError also where nothing was said."""
+    said = m.WorldCorrection
+    member, (first, second), _ = await _asked(db, actor, a, b)
+    which = (getattr(said, name) == value for name, value in _sides(first, second).items())
+    correction_id = await db.scalar(
+        delete(said).where(said.tenant_id == actor.tenant_id, *which).returning(said.id)
+    )
+    if correction_id is None:
+        raise LookupError("no such correction")
+    told = {"correction_id": str(correction_id)}
+    await _decided(db, actor, member, "world.correction_withdrawn", told, first, second)
+
+
+async def _asked(
+    db: AsyncSession, actor: Principal, a: uuid.UUID, b: uuid.UUID
+) -> tuple[uuid.UUID | None, list[_Name], set[str]]:
+    """The member, the two records in the order a correction has them, and their
+    kinds. Holds the map."""
+    from oc8.data_rights.systems import member_of
+
+    await db.flush()
+    # Before the member's row, as in `sources`.
+    await _hold_soon(db, actor.tenant_id)
+    member = await member_of(db, actor)
+    there = _refs_of(actor.tenant_id).add_columns(m.WorldRef.kind, *_NAME)
+    rows = await db.execute(there.where(m.WorldRef.id.in_([a, b])))
+    found = {id_: (kind, tuple(name)) for id_, kind, *name in rows.tuples()}
+    if found.keys() != {a, b}:
+        raise LookupError("no such reference")
+    names = sorted((found[a][1], found[b][1]))
+    return member, names, {kind for kind, _ in found.values()}
+
+
+async def _hold_soon(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    before = await db.scalar(select(func.current_setting("lock_timeout")))
+    try:
+        # Undone, the transaction can go on.
+        async with db.begin_nested():
+            await db.execute(select(func.set_config("lock_timeout", PATIENCE, True)))
+            await hold(db, tenant_id)
+            await db.execute(select(func.set_config("lock_timeout", before, True)))
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
+            raise MapBusy from None
+        raise
+
+
+def _refs_of(tenant_id: uuid.UUID) -> Select[Any]:
+    joined = select(m.WorldRef.id).join(m.WorldSource, m.WorldSource.id == m.WorldRef.source_id)
+    return joined.where(m.WorldRef.tenant_id == tenant_id)
+
+
+def _sides(first: _Name, second: _Name) -> dict[str, str]:
+    parts = ("system_key", "target", "entity", "record_id")
+    return {
+        f"{side}_{part}": value
+        for side, name in (("a", first), ("b", second))
+        for part, value in zip(parts, name, strict=True)
+    }
+
+
+async def _decided(
+    db: AsyncSession,
+    actor: Principal,
+    member: uuid.UUID | None,
+    action: str,
+    told: dict[str, str],
+    *names: _Name,
+) -> None:
     await append_event(
         db,
         tenant_id=actor.tenant_id,
         actor_type="operator",
         actor_id=member,
         category="world",
-        action="world.corrected",
+        action=action,
         # Not which records: whoever reads the audit may not see them.
-        resource={"correction_id": str(correction_id), "verdict": verdict},
+        resource=told,
         principal=actor,
     )
     # Several connections may read the same record.
-    await rejoin(db, set(await db.scalars(there.where(tuple_(*name).in_([first, second])))))
+    refs = await db.scalars(_refs_of(actor.tenant_id).where(tuple_(*_NAME).in_(names)))
+    await rejoin(db, set(refs))
 
 
-__all__ = ["correct", "hold", "normalise", "rejoin", "remove", "sharing"]
+__all__ = ["MapBusy", "correct", "hold", "rejoin", "remove", "sharing", "withdraw"]
