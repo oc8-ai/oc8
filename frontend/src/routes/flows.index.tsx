@@ -141,6 +141,8 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   // Until a flow is picked, a run opened from the address bar shows its flow.
   // Asked for by itself: it may be older than the first page of runs.
   const { data: linkedRun } = useFlowRun(initialRunId ?? null);
+  // So may the open one be, once newer runs push it off that page.
+  const { data: opened } = useFlowRun(openRun);
   const selected = picked ?? linkedRun?.flowId ?? null;
   const runPages = useFlowRuns(selected);
   const t = useT();
@@ -189,8 +191,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   );
   const runs = (flow && runPages.data) || [];
   const run =
-    runs.find((r) => r.id === openRun) ??
-    (linkedRun && linkedRun.id === openRun && linkedRun.flowId === flow?.id ? linkedRun : null);
+    runs.find((r) => r.id === openRun) ?? (opened && opened.flowId === flow?.id ? opened : null);
 
   async function onArchive(f: FlowDef) {
     const ok = await confirm({

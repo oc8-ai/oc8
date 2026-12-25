@@ -1,5 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -462,6 +470,53 @@ describe("FlowsPage", () => {
     fireEvent.click(screen.getByText("Flow f2"));
     await waitFor(() => expect(rows()).toBe(1));
     expect(screen.queryByText("Customer 110")).toBeNull();
+  });
+
+  it("keeps the open run when newer ones push it off the first page", async () => {
+    const run = (n: number) => ({
+      id: `run-${n}`,
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "completed",
+      currentStages: [],
+      context: { customer: `Customer ${n}` },
+      stages: [],
+    });
+    let runs = Array.from({ length: 60 }, (_, n) => run(n + 100));
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Lead check",
+            semver: "1.0.0",
+            versionId: "v1",
+            spec: { trigger: { from_department_id: "d-sales" }, stages: [] },
+            runCount: 60,
+          },
+        ];
+      if (path.startsWith("/flow-runs")) return flowRuns(path, runs);
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows.index");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <FlowsPage />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByText("Lead check"));
+    const row = (n: number) => screen.queryByRole("button", { name: new RegExp(`^Customer ${n}`) });
+    await waitFor(() => expect(row(149)).not.toBeNull());
+    fireEvent.click(row(149)!);
+    await waitFor(() => expect(screen.getAllByText("Customer 149")).toHaveLength(2));
+    runs = [run(99), ...runs];
+    await act(() => qc.invalidateQueries({ queryKey: ["flow-runs"] }));
+    await waitFor(() => expect(row(99)).not.toBeNull());
+    expect(row(149)).toBeNull();
+    expect(screen.getAllByText("Customer 149")).toHaveLength(1); // still open
   });
 
   it("offers Cancel run by the run's own mayCancel, not the flow's mayManage", async () => {
