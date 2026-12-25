@@ -54,6 +54,13 @@ class AgentRun(Base, PkMixin, TenantMixin, TimestampMixin):
     cursor: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     messages: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     context: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    #: The keys of `context` the rights checks read, for a run that read
+    #: anything; NULL for any other. Written by a trigger alone (migration
+    #: 0189), and read in queries alone (`data_rights.touched.run_mark`): the
+    #: context holds the transcript too, which every look at a key unpacks.
+    data_mark: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), deferred=True, deferred_raiseload=True
+    )
     source: Mapped[str] = mapped_column(Text, nullable=False, server_default="manual")
     idempotency_key: Mapped[str | None] = mapped_column(Text)
     coalesce_key: Mapped[str | None] = mapped_column(Text)

@@ -86,11 +86,10 @@ async def list_activity(
     readable = await readable_runs(
         db, m.AgentRun.tenant_id == actor.principal.tenant_id, member_id=actor.member.id
     )
-    query = query.where(
-        or_(
-            m.ActivityEvent.run_id.is_(None),
-            select(m.AgentRun.id).where(m.AgentRun.id == m.ActivityEvent.run_id, readable).exists(),
-        )
+    # A join, not `EXISTS`: the condition is long, and by its cost as a subquery
+    # PostgreSQL compiles the statement (JIT), which takes longer than running it.
+    query = query.outerjoin(m.AgentRun, m.AgentRun.id == m.ActivityEvent.run_id).where(
+        or_(m.ActivityEvent.run_id.is_(None), and_(m.AgentRun.id.is_not(None), readable))
     )
     if agent_id is not None:
         query = query.where(m.ActivityEvent.agent_id == agent_id)

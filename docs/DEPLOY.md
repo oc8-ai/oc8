@@ -1155,10 +1155,17 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.86.1:** older faults. **Two migrations** (0187: one
+- **Upgrading to 0.86.1:** older faults. **Three migrations** (0187: one
   nullable column on `tool_invocation`, no rewrite; 0188: one new table,
-  `lost_system_name`; each gives up after waiting five seconds for a lock, run
-  it again then), no new environment variables, Helm chart 0.35.1.
+  `lost_system_name`; 0189: one nullable column on `agent_run`, filled for the
+  runs that read data of a system, and two indexes; each gives up after waiting
+  five seconds for a lock, run it again then), no new environment variables, Helm chart 0.35.1.
+  - **Lists of runs, reports, files and activity are fast again** in an
+    organisation whose agents read a lot of data. 0189 fills its column a few
+    runs at a time and holds nobody up, some seconds for 10,000 such runs. It
+    waits up to ten minutes for a run that is being written and then stops;
+    start it again, it goes on where it was. Nobody sees more or less than
+    before.
   - **The same write on two systems now reaches both.** Within one task a call
     counts as already made per system, no longer for all of them. The rows
     departments have of one tool are one system, also after

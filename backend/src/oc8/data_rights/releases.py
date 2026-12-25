@@ -481,6 +481,35 @@ async def release_for(
     return Released(through_agent=through).covers(areas)
 
 
+async def released_by_name(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    names: Collection[str],
+    departments: frozenset[uuid.UUID],
+    agent: m.Agent | None = None,
+) -> dict[str, Released]:
+    """What `release_for` finds for somebody of these (live) departments, for
+    many connections in use at once, by their name. No name without anything."""
+    if not departments or not names:
+        return {}
+    alone = set(names) - await shared_names(db, tenant_id, names)
+    of_teams = await areas_by_department(db, tenant_id=tenant_id, department_ids=departments)
+    through: dict[tuple[uuid.UUID, str], frozenset[str]] = {}
+    if agent is not None:
+        through = await areas_through_agents(
+            db, tenant_id=tenant_id, agent_ids=[agent.id], department_ids=departments
+        )
+    to_departments: dict[str, frozenset[str]] = {}
+    for (_, name), areas in of_teams.items():
+        to_departments[name] = to_departments.get(name, frozenset()) | areas
+    through_agent = {name: areas for (_, name), areas in through.items()}
+    return {
+        name: Released(to_departments.get(name, frozenset()), through_agent.get(name, frozenset()))
+        for name in alone & (to_departments.keys() | through_agent.keys())
+    }
+
+
 def in_review_sql(now: dt.datetime | None = None) -> ColumnElement[bool]:
     """Whether the queried agent existed before data rights and its review
     still runs. Never the organisation's assistant's, nor a deleted agent's."""

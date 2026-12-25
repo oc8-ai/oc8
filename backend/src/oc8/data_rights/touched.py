@@ -60,9 +60,10 @@ from oc8 import models as m
 from oc8.batches.runs import runs_of_rows
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.data_rights.releases import (
+    Released,
     agents_released_in_full,
     live_member,
-    release_for,
+    released_by_name,
     system_of,
     team_departments,
 )
@@ -93,6 +94,13 @@ OUTSIDE_WORDS: Final = "oc8/outside:words"
 #: In what `FLOW_AREAS_KEY` holds: the agents whose runs read it.
 _AGENTS_KEY: Final = "agents"
 _MEMBERS_OWN = re.compile(r"(?s).*:member:([0-9a-f-]{36})")
+
+
+def run_mark() -> ColumnElement[Any]:
+    """What the checks here read of `m.AgentRun.context`, for a query: the
+    entries, who read them and for whom, and whose run it is (`runtime.person`).
+    NULL for a run that read nothing (migration 0189)."""
+    return m.AgentRun.data_mark.expression
 
 
 def system_key(conn: m.McpConnection) -> str:
@@ -316,7 +324,7 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
     if not ids:
         return frozenset()
     these = one_of(m.AgentRun.id, ids)
-    entries = await distinct_entries(db, m.AgentRun.context.expression, these)
+    entries = await distinct_entries(db, run_mark(), these)
     if OUTSIDE_WORDS not in entries and ids - set(await db.scalars(started_inside(these))):
         entries |= {OUTSIDE_WORDS}
     return entries
@@ -330,8 +338,8 @@ async def distinct_entries(
     return frozenset(
         await db.scalars(
             select(func.jsonb_array_elements_text(entries))
-            # The first condition is the partial index's (migration 0186).
-            .where(stored.has_key(AREAS_KEY), *where, func.jsonb_typeof(entries) == "array")
+            # The first condition is a run's partial index's (migration 0189).
+            .where(stored.is_not(None), *where, func.jsonb_typeof(entries) == "array")
             .distinct()
         )
     )
@@ -425,10 +433,10 @@ async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Ma
     entries = await run_entries(db, ids)
     if not entries:
         return NO_MARK
-    unasked = m.AgentRun.context[UNASKED_KEY].astext.is_not_distinct_from("true")
+    unasked = run_mark()[UNASKED_KEY].astext.is_not_distinct_from("true")
     rows = await db.execute(
         select(m.AgentRun.agent_id, func.bool_or(unasked))
-        .where(one_of(m.AgentRun.id, ids), m.AgentRun.context.has_key(AREAS_KEY))
+        .where(one_of(m.AgentRun.id, ids), run_mark().is_not(None))
         .group_by(m.AgentRun.agent_id)
     )
     by_agent = {agent_id: bool(some) for agent_id, some in rows}
@@ -448,8 +456,8 @@ async def run_readers(
     # By run: one that says no reader of an entry another run names one of
     # still holds it with none.
     rows = await db.execute(
-        select(*(m.AgentRun.context[key] for key in keys))
-        .where(one_of(m.AgentRun.id, ids), m.AgentRun.context.has_key(AREAS_KEY))
+        select(*(run_mark()[key] for key in keys))
+        .where(one_of(m.AgentRun.id, ids), run_mark().is_not(None))
         .distinct()
     )
     return frozenset().union(*(readers_of(dict(zip(keys, row, strict=True))) for row in rows))
@@ -742,6 +750,7 @@ async def _look(
         return _Look(outside)
     departments: frozenset[uuid.UUID] | None = None
     systems: dict[str, list[m.McpConnection]] = {}
+    released: dict[str, Released] = {}
     seen: set[str] = set()
     for entry in set(entries):
         owner = member_of(entry)
@@ -752,13 +761,17 @@ async def _look(
         if departments is None:
             departments = await team_departments(db, member)
             systems = await _systems(db, member.tenant_id)
+            released = await released_by_name(
+                db,
+                tenant_id=member.tenant_id,
+                names={conn.name for conns in systems.values() for conn in conns},
+                departments=departments,
+                agent=agent,
+            )
         system, areas = area_of(entry)
-        for conn in systems.get(system, []):
-            if await release_for(
-                db, conn=conn, departments=departments, outside=False, areas=areas, agent=agent
-            ):
-                seen.add(entry)
-                break
+        names = [conn.name for conn in systems.get(system, [])]
+        if any(name in released and released[name].covers(areas) for name in names):
+            seen.add(entry)
     return _Look(outside | seen, member.tenant_id, departments or frozenset(), systems)
 
 

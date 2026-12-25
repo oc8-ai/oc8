@@ -21,6 +21,7 @@ from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.permissions import AGENT, RUN, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.data_rights.results import readable_runs
+from oc8.db.lists import newest
 from oc8.schemas.dto import ReportDTO
 
 router = APIRouter()
@@ -58,23 +59,18 @@ async def list_reports(
     readable = await readable_runs(
         db, m.AgentRun.agent_id.in_(agent_ids), member_id=actor.member.id
     )
-    stmt = restrict_runs_to_reach(
-        select(m.AgentRun)
-        .where(
-            m.AgentRun.tenant_id == actor.principal.tenant_id,
-            m.AgentRun.agent_id.in_(agent_ids),
-            m.AgentRun.state == "done",
-            # A rehearsal's cards are test output, not a report.
-            m.AgentRun.source != "rehearsal",
-            has_components,
-            # Nor a report on data the caller may not see.
-            readable,
-        )
-        .order_by(m.AgentRun.updated_at.desc())
-        .limit(limit),
-        reach,
+    finished = (
+        m.AgentRun.tenant_id == actor.principal.tenant_id,
+        m.AgentRun.agent_id.in_(agent_ids),
+        m.AgentRun.state == "done",
+        # A rehearsal's cards are test output, not a report.
+        m.AgentRun.source != "rehearsal",
     )
-    rows = (await db.execute(stmt)).scalars().all()
+    # Nor is one on data the caller may not see.
+    stmt = restrict_runs_to_reach(
+        select(m.AgentRun).where(*finished, has_components, readable), reach
+    )
+    rows = await newest(db, stmt, *finished, by=(m.AgentRun.updated_at, m.AgentRun.id), limit=limit)
     return [
         ReportDTO(
             run_id=str(run.id),

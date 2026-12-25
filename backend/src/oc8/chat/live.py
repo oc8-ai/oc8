@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.copilot.privacy import others_oscar_run
+from oc8.db.lists import newest
 from oc8.runtime.person import (
     autonomous_sql,
     ctx_text,
@@ -312,29 +313,30 @@ async def live_timeline(
     run_stmt = timeline_runs(
         agent=agent, member=member, all_runs=all_runs, reaches_runs=reaches_runs
     )
+    # What `timeline_runs` asks of the columns alone.
+    candidates = [
+        m.AgentRun.tenant_id == agent.tenant_id,
+        m.AgentRun.agent_id == agent.id,
+        m.AgentRun.source.not_in(("rehearsal",) if all_runs else ("rehearsal", "chat")),
+    ]
     if before is not None:
         if before_id is not None:
-            msg_stmt = msg_stmt.where(
-                tuple_(m.ChatMessage.created_at, m.ChatMessage.id)
-                < tuple_(literal(before), literal(before_id))
-            )
-            run_stmt = run_stmt.where(
-                tuple_(m.AgentRun.created_at, m.AgentRun.id)
-                < tuple_(literal(before), literal(before_id))
-            )
+            cursor = tuple_(literal(before), literal(before_id))
+            msg_stmt = msg_stmt.where(tuple_(m.ChatMessage.created_at, m.ChatMessage.id) < cursor)
+            older = tuple_(m.AgentRun.created_at, m.AgentRun.id) < cursor
         else:
             msg_stmt = msg_stmt.where(m.ChatMessage.created_at < before)
-            run_stmt = run_stmt.where(m.AgentRun.created_at < before)
+            older = m.AgentRun.created_at < before
+        run_stmt = run_stmt.where(older)
+        candidates.append(older)
     msgs = (
         await db.execute(
             msg_stmt.order_by(m.ChatMessage.created_at.desc(), m.ChatMessage.id.desc()).limit(limit)
         )
     ).scalars()
-    runs = (
-        await db.execute(
-            run_stmt.order_by(m.AgentRun.created_at.desc(), m.AgentRun.id.desc()).limit(limit)
-        )
-    ).scalars()
+    runs = await newest(
+        db, run_stmt, *candidates, by=(m.AgentRun.created_at, m.AgentRun.id), limit=limit
+    )
     items = [LiveItem("message", msg.created_at, message=msg) for msg in msgs]
     items += [LiveItem("run", run.created_at, run=run) for run in runs]
     items.sort(key=lambda i: (i.at, i.id), reverse=True)

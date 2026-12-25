@@ -203,14 +203,19 @@ async def content_reach(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uuid.U
     What it read is looked up every time: whichever process noted it, the next
     event knows. Only who may see exactly that is remembered."""
     from oc8.data_rights.results import content_audience
-    from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, UNASKED_KEY, stored_mark
+    from oc8.data_rights.touched import (
+        AREAS_KEY,
+        READ_BY_KEY,
+        UNASKED_KEY,
+        run_mark,
+        stored_mark,
+    )
 
     # One read by the key, and only these keys: it is made for every event.
-    context = m.AgentRun.context
     keys = (AREAS_KEY, READ_BY_KEY, UNASKED_KEY)
     row = (
         await db.execute(
-            select(*(context[key].label(key) for key in keys)).where(m.AgentRun.id == run_id)
+            select(*(run_mark()[key].label(key) for key in keys)).where(m.AgentRun.id == run_id)
         )
     ).one_or_none()
     read = stored_mark(dict(zip(keys, row, strict=True))) if row is not None else None

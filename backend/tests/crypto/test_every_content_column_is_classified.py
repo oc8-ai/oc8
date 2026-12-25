@@ -41,6 +41,7 @@ EXEMPT: dict[str, str] = {
     "agent_run.cursor": "not individually named in spec section 6; structural/config/identifier column, not customer free text -- see design spec §6",
     "agent_run.messages": "dead column: no readers or writers anywhere in the codebase; scheduled for removal, not migration, design spec §6c",
     "agent_run.context": "carries the isolated-runtime transcript and the operator's task text; merged via raw SQL (context || :patch) so Postgres' row lock serializes the run executor and the approvals endpoint -- encryption is incompatible with an in-SQL JSON merge. Deferred to its own isolated task, see spec section 7.2 -- not scheduled in this plan, design spec §7.2",
+    "agent_run.data_mark": "names of systems and areas, and member and agent ids, copied from agent_run.context by a trigger and matched in SQL (migration 0189); no transcript, no task text",
     "agent_run.source": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
     "agent_run.idempotency_key": "encryptable with a defined workaround, not yet migrated (equality-queried, caller-supplied opaque key -- becomes DeterministicText), design spec §6b",
     "agent_run.coalesce_key": "encryptable with a defined workaround, not yet migrated (equality-queried, caller-supplied opaque key -- becomes DeterministicText), design spec §6b",
