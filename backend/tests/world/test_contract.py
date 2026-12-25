@@ -14,7 +14,7 @@ from sqlalchemy import CheckConstraint
 from oc8.capas.manifest import ManifestError, parse_manifest
 from oc8.data_rights.areas import declared_call_areas
 from oc8.models.world import WorldKey
-from oc8.world.contract import KeyRule, Kind, WorldDecl
+from oc8.world.contract import KeyRule, Kind, LinkDecl, WorldDecl
 
 PARTY, BILL = "party", "bill"
 BASE: dict[str, Any] = {
@@ -151,6 +151,28 @@ def test_the_example_is_accepted_and_reads_the_same_when_stored() -> None:
     assert WorldDecl.model_validate(stored["world"]) == parsed.world
     bill = parsed.world.entities[BILL]
     assert bill.fields == ["at", "born", "payer", "state", "sum", "title"]
+
+
+def test_only_what_is_set_is_stored() -> None:
+    """An attribute added later must change no stored manifest and no hash, or
+    the release before it could not read one after a rollback."""
+
+    def without_defaults(_: dict[str, Any], world: dict[str, Any]) -> None:
+        world["entities"][PARTY].update(facts=[], due=None, roles=[])
+        world["entities"][BILL]["events"][0].update(field="", to=[])
+
+    plain = _parsed().model_dump(mode="json")["world"]
+    assert plain == BASE["tool_pack"]["connections"][0]["world"]
+    assert _parsed(without_defaults).model_dump(mode="json")["world"] == plain
+
+
+def test_a_later_attribute_changes_no_hash() -> None:
+    class Later(LinkDecl):
+        weight: int = 0
+
+    link = {"field": "payer", "kind": "belongs_to", "entity": PARTY}
+    assert Later.model_validate(link).model_dump(mode="json") == link
+    assert Later.model_validate({**link, "weight": 1}).model_dump(mode="json")["weight"] == 1
 
 
 def _entity(name: str, /, **more: Any) -> Change:

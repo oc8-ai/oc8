@@ -13,7 +13,15 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+    model_validator,
+)
 
 if TYPE_CHECKING:
     from oc8.capas.manifest import CredentialTypeSpec, ToolPackConnection
@@ -107,6 +115,19 @@ def _is_plain_setting(value: Any) -> bool:
 
 class _Declared(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @model_serializer(mode="wrap")
+    def _dump_only_what_is_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A manifest is stored and hashed as it dumps, and unknown keys are
+        refused: see `oc8.capas.manifest._omit_defaults`. Here it holds for every
+        attribute, also for one added later."""
+        out: dict[str, Any] = handler(self)
+        for name, field in type(self).model_fields.items():
+            if field.is_required():
+                continue
+            if getattr(self, name) == field.get_default(call_default_factory=True):
+                out.pop(name, None)
+        return out
 
     @model_validator(mode="after")
     def _lists_are_compared_as_lists(self) -> _Declared:
