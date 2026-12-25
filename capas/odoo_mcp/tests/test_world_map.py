@@ -127,6 +127,49 @@ def test_the_queries_are_those_of_a_customer() -> None:
         assert "de" in translations_for(FOUND.i18n, query.label), query.label
 
 
+def _query(key: str) -> dict[str, Any]:
+    (query,) = [query for query in WORLD.queries if query.key == key]
+    return query.call_arguments([1, 2])
+
+
+def _finds(key: str, **row: Any) -> bool:
+    return matches(_query(key)["domain"], {"partner_id": 2, **row}.__getitem__)
+
+
+def test_quotes_and_orders_are_all_but_the_cancelled_ones() -> None:
+    states = ("draft", "sent", "sale", "done", "cancel")
+    found = [state for state in states if _finds("quotes_and_orders", state=state)]
+    assert found == ["draft", "sent", "sale", "done"]
+    assert _query("quotes_and_orders")["order"] == "date_order desc,id desc"
+    assert not matches(
+        _query("quotes_and_orders")["domain"], {"partner_id": 3, "state": "sale"}.__getitem__
+    )
+
+
+#: Every value a version from 16 to 20 has.
+PAYMENT = ["not_paid", "in_payment", "paid", "partial", "reversed", "blocked", "invoicing_legacy"]
+
+
+def test_an_unpaid_invoice_is_open_also_when_it_is_blocked() -> None:
+    move = WORLD.entities["account.move"]
+    due = ["not_paid", "partial", "blocked"]
+    assert [
+        p for p in PAYMENT if _holds(move.open_when, {"state": "posted", "payment_state": p})
+    ] == due
+    row = {"move_type": "out_invoice", "state": "posted"}
+    assert [p for p in PAYMENT if _finds("open_invoices", **row, payment_state=p)] == due
+
+
+def test_an_order_is_open_as_a_quote_only_and_confirmed_when_locked() -> None:
+    order = WORLD.entities["sale.order"]
+    states = ("draft", "sent", "sale", "done", "cancel")
+    assert [s for s in states if _holds(order.open_when, {"state": s})] == ["draft", "sent"]
+    (role,) = order.roles
+    assert [s for s in states if _holds(role.when, {"state": s})] == ["sale", "done"]
+    (confirmed,) = [event for event in order.events if event.what == "confirmed"]
+    assert confirmed.to == ["sale", "done"]
+
+
 def test_an_agent_is_still_refused_the_context() -> None:
     page = WORLD.page.arguments(PARTNER, fields=["name"], where=[], order="id", limit=1)
     assert WORLD.page.fixed == {"context": {"active_test": False}}
@@ -136,7 +179,7 @@ def test_an_agent_is_still_refused_the_context() -> None:
 
 def _partner(**more: Any) -> dict[str, Any]:
     plain = {"is_company": False, "type": "contact", "parent_id": False, "active": True}
-    return {**plain, "partner_share": True, **more}
+    return {**plain, "partner_share": True, "employee": False, **more}
 
 
 def _holds(condition: Condition | None, row: dict[str, Any]) -> bool:
@@ -179,12 +222,16 @@ def test_a_private_customer_comes_only_with_a_record() -> None:
 
 # ---- through the bridge, as core calls it ------------------------------------
 
-CUSTOMER, ARCHIVED, EMPLOYEE, PRIVATE = 1, 2, 3, 4
+CUSTOMER, ARCHIVED, EMPLOYEE, PRIVATE, FORMER, WORKER = 1, 2, 3, 4, 5, 6
 ROWS = {
     CUSTOMER: _partner(is_company=True, name="Solar21"),
     ARCHIVED: _partner(is_company=True, name="Old customer", active=False),
     EMPLOYEE: _partner(parent_id=9, name="Employee", partner_share=False),
     PRIVATE: _partner(parent_id=9, name="Home address", type="private"),
+    # Odoo leaves an archived user out of `partner_share`, and an employee may
+    # never have had one.
+    FORMER: _partner(parent_id=9, name="Former employee", employee=True),
+    WORKER: _partner(name="Worker without a user", employee=True),
 }
 
 
@@ -210,6 +257,7 @@ class Partners:
 
     def _fields_get(self, call: Call) -> Any:
         kinds = {"is_company": "boolean", "active": "boolean", "partner_share": "boolean"}
+        kinds["employee"] = "boolean"
         kinds |= {"type": "selection", "name": "char", "write_date": "datetime"}
         fields = {n: {"type": k, "string": n, "store": True} for n, k in kinds.items()}
         fields["parent_id"] = {"type": "many2one", "relation": PARTNER, "store": True}
@@ -297,13 +345,19 @@ async def fetch(
 async def test_employees_stay_out(fetch: tuple[Fetch, Partners]) -> None:
     call, partners = fetch
     everybody = await call([], WORLD.page.fixed)
-    assert everybody == {"ids": [CUSTOMER, ARCHIVED, EMPLOYEE, PRIVATE], "total": 4}
+    assert everybody == {"ids": list(ROWS), "total": len(ROWS)}
     kept = await call(WORLD.entities[PARTNER].leave_out, WORLD.page.fixed)
     assert kept == {"ids": [CUSTOMER, ARCHIVED], "total": 2}
+    # Core adds it last: a condition before it, operators included, stays apart.
+    either = ["|", ["name", "=", "Solar21"], ["name", "=", "Former employee"]]
+    behind = await call([*either, *WORLD.entities[PARTNER].leave_out], WORLD.page.fixed)
+    assert behind == {"ids": [CUSTOMER], "total": 1}
+    kept = await call(WORLD.entities[PARTNER].leave_out, WORLD.page.fixed)
     # The bridge hands the filter on as it is and asks for no value of its field.
     asked = [c for c in partners.calls if c.method in ("search", "search_count")][-2:]
     assert [c.args[0] for c in asked] == [WORLD.entities[PARTNER].leave_out] * 2
-    assert not any("partner_share" in c.args[1] for c in partners.calls if c.method == "read")
+    read = {name for c in partners.calls if c.method == "read" for name in c.args[1]}
+    assert read == {"id", "name"}
 
 
 @pytest.mark.asyncio

@@ -973,9 +973,11 @@ shows = { country_id = "res.country" }
 keys = { vat = "vat", mail = "email", domain = "website" }
 only_when_linked = [["is_company", "=", false], ["parent_id", "=", false]]
 # `partner_share` is false for the contact of an internal user. Of the types
-# only these: an employee's home address is of type "private" before Odoo 17.
+# only these: an employee's home address is of type "private" in Odoo 16.
+# `employee` holds back those whose user is archived or who never had one. Later versions
+# fill it from the employees; in 16 it is a box somebody has to tick.
 leave_out = [
-    ["partner_share", "=", true],
+    ["partner_share", "=", true], ["employee", "=", false],
     "|", ["type", "=", false], ["type", "in", ["contact", "invoice", "delivery", "other"]],
 ]
 events = [{ what = "created" }]
@@ -1020,17 +1022,18 @@ name = "name"
 changed = "write_date"
 created = "create_date"
 status = "state"
-# A confirmed order stays open: what tells a finished one is what was invoiced,
-# and that is accounting's.
-open_when = [["state", "in", ["draft", "sent", "sale"]]]
+# Only a quote is called open: whether a confirmed order is finished tells what
+# was invoiced, and that is accounting's.
+open_when = [["state", "in", ["draft", "sent"]]]
 due = "commitment_date"
 facts = ["amount_untaxed", "amount_total", "currency_id", "date_order", "client_order_ref"]
 shows = { currency_id = "res.currency" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
-roles = [{ role = "customer", field = "partner_id", when = [["state", "=", "sale"]] }]
+# "done" is a confirmed order somebody locked, in Odoo 16.
+roles = [{ role = "customer", field = "partner_id", when = [["state", "in", ["sale", "done"]]] }]
 events = [
     { what = "created" },
-    { what = "confirmed", field = "state", to = ["sale"] },
+    { what = "confirmed", field = "state", to = ["sale", "done"] },
     { what = "cancelled", field = "state", to = ["cancel"] },
 ]
 
@@ -1042,7 +1045,10 @@ name = "display_name"
 changed = "write_date"
 created = "create_date"
 status = "state"
-open_when = [["state", "=", "posted"], ["payment_state", "in", ["not_paid", "partial"]]]
+# "blocked" is unpaid as well: somebody holds the payment back. Odoo 16 lacks it.
+open_when = [
+    ["state", "=", "posted"], ["payment_state", "in", ["not_paid", "partial", "blocked"]],
+]
 due = "invoice_date_due"
 facts = [
     "move_type", "payment_state", "amount_untaxed", "amount_total", "amount_residual",
