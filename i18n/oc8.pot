@@ -3044,6 +3044,9 @@ msgstr ""
 msgid "Created, switched off"
 msgstr ""
 
+msgid "Creating the webhook…"
+msgstr ""
+
 msgid "Creating…"
 msgstr ""
 
@@ -7679,6 +7682,12 @@ msgstr ""
 msgid "Removing a grant is not yet supported"
 msgstr ""
 
+msgid "Removing the schedule…"
+msgstr ""
+
+msgid "Removing the webhook…"
+msgstr ""
+
 msgid "Rename"
 msgstr ""
 
@@ -8067,6 +8076,9 @@ msgid "Saving starts a permission check right away."
 msgstr ""
 
 msgid "Saving the schedule…"
+msgstr ""
+
+msgid "Saving the webhook…"
 msgstr ""
 
 msgid "Saving…"
@@ -9020,7 +9032,19 @@ msgstr ""
 msgid "Switched off now: {names}."
 msgstr ""
 
+msgid "Switching the schedule off, then the webhook starts…"
+msgstr ""
+
+msgid "Switching the schedule off…"
+msgstr ""
+
 msgid "Switching the webhook off, then the schedule starts…"
+msgstr ""
+
+msgid "Switching the webhook off…"
+msgstr ""
+
+msgid "Switching the webhook on…"
 msgstr ""
 
 msgid "Switching the webhooks off, then the schedule starts…"
@@ -9782,6 +9806,9 @@ msgstr ""
 msgid "The schedule has ended"
 msgstr ""
 
+msgid "The schedule is switched off now. Reason: {reason}"
+msgstr ""
+
 msgid "The schedule or event is not valid."
 msgstr ""
 
@@ -9792,6 +9819,9 @@ msgid "The selection was empty at the last sync – its content is hidden and ca
 msgstr ""
 
 msgid "The server cannot be reached. Please check the address."
+msgstr ""
+
+msgid "The server did not answer."
 msgstr ""
 
 msgid "the server refused it. Check the rule and try again."

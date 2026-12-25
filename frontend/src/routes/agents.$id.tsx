@@ -145,7 +145,7 @@ import { AgentTestsTab } from "@/components/agent-tests-tab";
 import { AgentRuntimePanel } from "@/components/agent-runtime-panel";
 import { LiveTimeline } from "@/components/conversation/live-timeline";
 import { urlId } from "@/lib/ids";
-import { useScheduleWork } from "@/lib/schedule-work";
+import { reasonOf, useScheduleWork } from "@/lib/schedule-work";
 import { webhookLabels } from "@/lib/webhook-labels";
 import { InlineRename } from "@/components/inline-rename";
 import { AgentInstructionsPanel } from "@/components/agent-instructions-panel";
@@ -163,6 +163,7 @@ import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
 import { RunStartPhase } from "@/components/run-start-phase";
 import { isStartPhase, phaseLabel } from "@/lib/run-start-phase";
+import { fill } from "@/components/connections/texts";
 import { TriggerOwner } from "@/components/connections/trigger-owner";
 import {
   PolledEventTriggerPanel,
@@ -2419,7 +2420,7 @@ export function TriggerEditor({
   const { data: events } = useTriggerEvents();
   const { data: access } = useAgentToolAccess(agentId);
   const polledEvents = (events ?? []).filter((event) => event.polled && event.toolKey);
-  const { sign: scheduleWork } = useScheduleWork(agentId);
+  const { sign: scheduleWork } = useScheduleWork(agentId, agentName);
   // One is made here; Oscar or the API may have added more.
   const webhookTriggers = (triggers ?? []).filter((tr) => tr.kind === "webhook");
   const linked = webhookTriggers.find((tr) => tr.id === linkedTrigger)?.id;
@@ -2667,73 +2668,112 @@ function WebhookTriggerPanel({
   const createTrigger = useCreateAgentTrigger();
   const updateTrigger = useUpdateAgentTrigger();
   const deleteTrigger = useDeleteAgentTrigger();
-  // The schedule starts once the webhooks are off: none changes meanwhile.
-  const scheduleStarts = useScheduleWork(agentId).sign !== undefined;
+  // Shared with the schedule: one change at a time, and it goes on to its end
+  // when the tab is left.
+  const { run, change, sign } = useScheduleWork(agentId, agentName);
+  const locked = !mayManage || sign !== undefined;
   const [copied, setCopied] = useState(false);
   const [ask, setAsk] = useState<"create" | "enable" | null>(null);
   const cron = triggers?.find((tr) => tr.kind === "cron");
 
   // A schedule that is on keeps firing unseen next to a new webhook: ask first.
   function requestCreate() {
-    if (!mayManage) return;
+    if (locked) return;
     if (cron?.enabled) setAsk("create");
-    else create();
-  }
-
-  function enableWebhook() {
-    if (!trigger) return;
-    updateTrigger.mutate(
-      { agentId, triggerId: trigger.id, enabled: true },
-      {
-        onError: (error: unknown) =>
-          toast.error(
-            t("Couldn't switch the webhook on", "Webhook konnte nicht eingeschaltet werden"),
-            { description: error instanceof Error ? error.message : String(error) },
-          ),
-      },
-    );
+    else start("create", false);
   }
 
   function switchMessages(carriesMessages: boolean) {
-    if (!trigger || !mayManage) return;
-    updateTrigger.mutate(
-      { agentId, triggerId: trigger.id, carriesMessages },
-      {
-        onError: (error: unknown) =>
-          toast.error(t("Couldn't save the change", "Änderung konnte nicht gespeichert werden"), {
-            description: error instanceof Error ? error.message : String(error),
-          }),
-      },
+    if (!trigger || locked) return;
+    change(
+      t("Saving the webhook…", "Webhook wird gespeichert …"),
+      () => updateTrigger.mutateAsync({ agentId, triggerId: trigger.id, carriesMessages }),
+      t("Couldn't save the change", "Änderung konnte nicht gespeichert werden"),
     );
   }
 
   // Switching the webhook on next to a schedule that is on asks the same question.
   function switchWebhook(enabled: boolean) {
-    if (!mayManage) return;
+    if (!trigger || locked) return;
     if (enabled && cron?.enabled) setAsk("enable");
-    else if (trigger) updateTrigger.mutate({ agentId, triggerId: trigger.id, enabled });
+    else if (enabled) start("enable", false);
+    else
+      change(
+        t("Switching the webhook off…", "Webhook wird abgeschaltet …"),
+        () => updateTrigger.mutateAsync({ agentId, triggerId: trigger.id, enabled: false }),
+        t("Couldn't switch the webhook off", "Webhook konnte nicht abgeschaltet werden"),
+      );
   }
 
   function answer(disableSchedule: boolean) {
     const what = ask;
     setAsk(null);
-    if (!mayManage || !what) return;
-    if (what === "create") {
-      create(disableSchedule ? cron?.id : undefined);
-    } else if (disableSchedule && cron) {
-      updateTrigger.mutate(
-        { agentId, triggerId: cron.id, enabled: false },
-        {
-          onSuccess: enableWebhook,
-          onError: () =>
-            toast.error(
-              t("Couldn't switch the schedule off", "Zeitplan konnte nicht abgeschaltet werden"),
-            ),
-        },
-      );
-    } else {
-      enableWebhook();
-    }
+    if (mayManage && what) start(what, disableSchedule);
+  }
+
+  /** Creates the webhook or switches it on; before that switches the schedule
+   *  off, if asked to. Nothing starts while the schedule stayed on. */
+  function start(what: "create" | "enable", disableSchedule: boolean) {
+    const schedule = disableSchedule ? cron : undefined;
+    const doing = schedule
+      ? t(
+          "Switching the schedule off, then the webhook starts…",
+          "Zeitplan wird abgeschaltet, danach startet der Webhook …",
+        )
+      : what === "create"
+        ? t("Creating the webhook…", "Webhook wird erstellt …")
+        : t("Switching the webhook on…", "Webhook wird eingeschaltet …");
+    run(doing, async ({ answered, failed }) => {
+      if (schedule) {
+        try {
+          await answered(
+            updateTrigger.mutateAsync({ agentId, triggerId: schedule.id, enabled: false }),
+          );
+        } catch (error) {
+          return failed(
+            t("Couldn't switch the schedule off", "Zeitplan konnte nicht abgeschaltet werden"),
+            reasonOf(error),
+          );
+        }
+      }
+      try {
+        if (what === "create") {
+          await answered(
+            createTrigger.mutateAsync({
+              agentId,
+              kind: "webhook",
+              taskText: t(
+                `React to whatever this webhook sends, on ${agentName}'s behalf.`,
+                `Reagiere auf das, was dieser Webhook sendet, im Namen von ${agentName}.`,
+              ),
+            }),
+          );
+        } else if (trigger) {
+          await answered(
+            updateTrigger.mutateAsync({ agentId, triggerId: trigger.id, enabled: true }),
+          );
+        }
+      } catch (error) {
+        const reason = reasonOf(error);
+        return failed(
+          what === "create"
+            ? t("Couldn't create webhook", "Webhook konnte nicht erstellt werden")
+            : t("Couldn't switch the webhook on", "Webhook konnte nicht eingeschaltet werden"),
+          schedule
+            ? fill(
+                t(
+                  "The schedule is switched off now. Reason: {reason}",
+                  "Der Zeitplan ist jetzt abgeschaltet. Grund: {reason}",
+                ),
+                { reason },
+              )
+            : reason,
+        );
+      }
+      if (what === "create") {
+        toast.success(t("Webhook created", "Webhook erstellt"), { description: agentName });
+      }
+    });
   }
 
   const askDialog = (
@@ -2750,46 +2790,13 @@ function WebhookTriggerPanel({
     />
   );
 
-  function create(disableCron?: string) {
-    if (disableCron) {
-      updateTrigger.mutate(
-        { agentId, triggerId: disableCron, enabled: false },
-        {
-          onSuccess: () => create(),
-          onError: () =>
-            toast.error(
-              t("Couldn't switch the schedule off", "Zeitplan konnte nicht abgeschaltet werden"),
-            ),
-        },
-      );
-      return;
-    }
-    createTrigger.mutate(
-      {
-        agentId,
-        kind: "webhook",
-        taskText: t(
-          `React to whatever this webhook sends, on ${agentName}'s behalf.`,
-          `Reagiere auf das, was dieser Webhook sendet, im Namen von ${agentName}.`,
-        ),
-      },
-      {
-        onSuccess: () => toast.success(t("Webhook created", "Webhook erstellt")),
-        onError: () =>
-          toast.error(t("Couldn't create webhook", "Webhook konnte nicht erstellt werden")),
-      },
-    );
-  }
-
   function remove() {
-    if (!trigger || !mayManage) return;
-    deleteTrigger.mutate(
-      { agentId, triggerId: trigger.id },
-      {
-        onSuccess: () => toast.success(t("Webhook removed", "Webhook entfernt")),
-        onError: () =>
-          toast.error(t("Couldn't remove webhook", "Webhook konnte nicht entfernt werden")),
-      },
+    if (!trigger || locked) return;
+    change(
+      t("Removing the webhook…", "Webhook wird entfernt …"),
+      () => deleteTrigger.mutateAsync({ agentId, triggerId: trigger.id }),
+      t("Couldn't remove webhook", "Webhook konnte nicht entfernt werden"),
+      () => toast.success(t("Webhook removed", "Webhook entfernt"), { description: agentName }),
     );
   }
 
@@ -2812,13 +2819,11 @@ function WebhookTriggerPanel({
         <button
           type="button"
           onClick={requestCreate}
-          disabled={createTrigger.isPending || !mayManage}
+          disabled={locked}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Webhook className="h-3.5 w-3.5" />
-          {createTrigger.isPending
-            ? t("Creating…", "Wird erstellt…")
-            : t("Create webhook URL", "Webhook-URL erstellen")}
+          {t("Create webhook URL", "Webhook-URL erstellen")}
         </button>
         {askDialog}
       </div>
@@ -2848,7 +2853,7 @@ function WebhookTriggerPanel({
         <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
           <Switch
             checked={trigger.enabled}
-            disabled={updateTrigger.isPending || scheduleStarts || !mayManage}
+            disabled={locked}
             aria-label={t("Webhook active", "Webhook aktiv")}
             onCheckedChange={switchWebhook}
           />
@@ -2859,7 +2864,7 @@ function WebhookTriggerPanel({
         <button
           type="button"
           onClick={remove}
-          disabled={deleteTrigger.isPending || scheduleStarts || !mayManage}
+          disabled={locked}
           className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition hover:text-foreground disabled:opacity-50"
         >
           <Trash2 className="h-3 w-3" />
@@ -2869,7 +2874,7 @@ function WebhookTriggerPanel({
       <WebhookMessagesSwitch
         checked={!!trigger.carriesMessages}
         trigger={trigger}
-        disabled={updateTrigger.isPending || !mayManage}
+        disabled={locked}
         onChange={switchMessages}
       />
       {askDialog}

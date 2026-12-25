@@ -43,7 +43,9 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     api: {
       get: async (path: string) =>
-        path === "/agents/a1/triggers" ? rows().map((row) => ({ ...row })) : [],
+        rows()
+          .filter((row) => path === `/agents/${row.agentId}/triggers`)
+          .map((row) => ({ ...row })),
       patch: async (path: string, body: Partial<TriggerDTO>) => {
         const id = idOf(path);
         const what = body.enabled === undefined ? "save" : body.enabled ? "on" : "off";
@@ -56,7 +58,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
       },
       post: async (_path: string, body: Partial<TriggerDTO>) =>
         write("create", () => {
-          server.rows = [...rows(), { ...body, id: "c1", enabled: true }];
+          const id = body.kind === "webhook" ? "new" : "c1";
+          server.rows = [...rows(), { ...body, agentId: "a1", id, enabled: true }];
         }),
       delete: async (path: string) =>
         write(`remove ${idOf(path)}`, () => {
@@ -94,16 +97,18 @@ const cron = (over: Partial<Row> = {}): Row => ({
 const three = () => [hook("w1", { name: "Formular" }), hook("w2"), hook("w3")];
 
 let view: ReturnType<typeof render>;
+let qc: QueryClient;
+const page = (agentId = "a1", agentName = "Ada") => (
+  <LanguageProvider>
+    <QueryClientProvider client={qc}>
+      <TriggerEditor initial="" agentName={agentName} agentId={agentId} />
+    </QueryClientProvider>
+  </LanguageProvider>
+);
 async function open(rows: Row[]) {
   server.rows = rows;
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  view = render(
-    <LanguageProvider>
-      <QueryClientProvider client={qc}>
-        <TriggerEditor initial="" agentName="Ada" agentId="a1" />
-      </QueryClientProvider>
-    </LanguageProvider>,
-  );
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  view = render(page());
   await screen.findByText(rows.some((row) => row.enabled) ? /^Aktiv/ : /^Kein/);
 }
 
@@ -243,7 +248,7 @@ describe.each(["create", "enable"] as const)("a schedule next to webhooks: %s", 
         "Webhook konnte nicht abgeschaltet werden: Webhook 1",
         {
           description:
-            "Der Zeitplan wurde nicht gestartet. Abgeschaltet sind jetzt: Formular. Grund: boom",
+            "Ada · Der Zeitplan wurde nicht gestartet. Abgeschaltet sind jetzt: Formular. Grund: boom",
         },
       ),
     );
@@ -280,7 +285,7 @@ describe.each(["create", "enable"] as const)("a schedule next to webhooks: %s", 
       "Webhook konnte nicht abgeschaltet werden: Webhook 2",
       {
         description:
-          "Der Zeitplan wurde nicht gestartet. Abgeschaltet sind jetzt: Formular, Webhook 1. Grund: boom",
+          "Ada · Der Zeitplan wurde nicht gestartet. Abgeschaltet sind jetzt: Formular, Webhook 1. Grund: boom",
       },
     );
   });
@@ -293,7 +298,7 @@ describe.each(["create", "enable"] as const)("a schedule next to webhooks: %s", 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(COULD_NOT[what], {
         description:
-          "Der Zeitplan wurde nicht gestartet. Abgeschaltet sind jetzt: Webhook 1, Webhook 2. Grund: boom",
+          "Ada · Der Zeitplan wurde nicht gestartet. Abgeschaltet sind jetzt: Webhook 1, Webhook 2. Grund: boom",
       }),
     );
     expect(toast.success).not.toHaveBeenCalled();
@@ -323,7 +328,7 @@ describe.each(["create", "enable"] as const)("a schedule next to webhooks: %s", 
     fireEvent.click(button("Webhook abschalten"));
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith("Webhook konnte nicht abgeschaltet werden", {
-        description: "Der Zeitplan wurde nicht gestartet. Grund: boom",
+        description: "Ada · Der Zeitplan wurde nicht gestartet. Grund: boom",
       }),
     );
     await written("off w1");
@@ -347,4 +352,110 @@ it("makes one schedule of two quick clicks on save", async () => {
   fireEvent.click(save);
   await waitFor(() => expect(toast.success).toHaveBeenCalled());
   expect(server.writes).toEqual(["create"]);
+});
+
+describe.each(["create", "enable"] as const)("a webhook next to a schedule: %s", (what) => {
+  const id = what === "enable" ? "w1" : "new";
+  const rows = () => [
+    cron({ enabled: true }),
+    ...(what === "enable" ? [hook("w1", { enabled: false })] : []),
+  ];
+  const turnOn = what === "enable" ? "on w1" : "create";
+  const askWebhook = () => {
+    tab("Webhook");
+    if (what === "enable") fireEvent.click(screen.getByRole("switch", { name: "Webhook aktiv" }));
+    else fireEvent.click(button("Webhook-URL erstellen"));
+    fireEvent.click(button("Zeitplan abschalten"));
+  };
+
+  it("goes on to its end when the tab is left, and shows what is stored", async () => {
+    server.hold = true;
+    await open(rows());
+    askWebhook();
+    await written("off c1");
+    tab("Zeitplan");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Zeitplan wird abgeschaltet, danach startet der Webhook …",
+    );
+    expect(scheduleSwitch()).toBeDisabled();
+    for (let i = 0; i < 2; i += 1) await answerNext();
+    await written("off c1", turnOn);
+    expect(webhooksOn()).toEqual([id]);
+    expect(await screen.findByText("Aktiv: Webhook")).toBeInTheDocument();
+    expect(scheduleSwitch()).not.toBeChecked();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("does not start while the schedule is still on", async () => {
+    server.refuse.add("off c1");
+    await open(rows());
+    askWebhook();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Zeitplan konnte nicht abgeschaltet werden", {
+        description: "Ada · boom",
+      }),
+    );
+    await written("off c1");
+  });
+
+  it("says that the schedule is off when the webhook itself fails", async () => {
+    server.hold = true;
+    server.refuse.add(turnOn);
+    await open(rows());
+    askWebhook();
+    await written("off c1");
+    view.unmount();
+    for (let i = 0; i < 2; i += 1) await answerNext();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        what === "enable"
+          ? "Webhook konnte nicht eingeschaltet werden"
+          : "Webhook konnte nicht erstellt werden",
+        { description: "Ada · Der Zeitplan ist jetzt abgeschaltet. Grund: boom" },
+      ),
+    );
+  });
+});
+
+it("locks one agent only, and names it when its change fails", async () => {
+  server.hold = true;
+  server.refuse.add("off w1");
+  await open([hook("w1"), hook("w9", { agentId: "a2" })]);
+  const webhook = () => screen.getByRole("switch", { name: "Webhook aktiv" });
+  fireEvent.click(webhook());
+  await written("off w1");
+  await waitFor(() => expect(webhook()).toBeDisabled());
+  view.rerender(page("a2", "Bob"));
+  await screen.findByText("https://x/w9");
+  expect(webhook()).toBeEnabled();
+  expect(screen.queryByRole("status")).toBeNull();
+  await answerNext();
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("Webhook konnte nicht abgeschaltet werden", {
+      description: "Ada · boom",
+    }),
+  );
+});
+
+it("unlocks when the server never answers, and says so", async () => {
+  server.hold = true;
+  await open([hook("w1")]);
+  const webhook = () => screen.getByRole("switch", { name: "Webhook aktiv" });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    fireEvent.click(webhook());
+    await waitFor(() => expect(webhook()).toBeDisabled());
+    await act(() => vi.advanceTimersByTimeAsync(29_000));
+    expect(webhook()).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await waitFor(() => expect(webhook()).toBeEnabled());
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(toast.error).toHaveBeenCalledWith("Webhook konnte nicht abgeschaltet werden", {
+    description: "Ada · Der Server hat nicht geantwortet.",
+  });
+  // It came through after all: the page shows what is stored.
+  await answerNext();
+  expect(await screen.findByText("Webhook ist aus")).toBeInTheDocument();
 });
