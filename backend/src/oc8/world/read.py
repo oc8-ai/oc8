@@ -26,6 +26,7 @@ from sqlalchemy import (
     Select,
     and_,
     case,
+    exists,
     false,
     func,
     literal,
@@ -43,9 +44,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from oc8 import models as m
-from oc8.data_rights.touched import holds_only
+from oc8.data_rights.touched import entries_of, holds_only
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
+from oc8.world import joins
 from oc8.world.contract import WITHIN_A_THING, LinkKind
 from oc8.world.keys import RULES, normalise
 from oc8.world.sight import (
@@ -74,10 +76,11 @@ MOST_STEPS: Final = 3
 _MOST_NEXT: Final = 5000
 #: The most of them that only a login can confirm.
 _MOST_NEXT_ASKED: Final = 1000
-#: How many times more than `MOST_ASKED` the systems are asked about after the first
-#: step. That one has the best; the next is taken by every question, so that nobody
-#: can tell by the time how many records there were.
-_FURTHER: Final = 10
+#: How often a question to the systems goes on with the next `MOST_ASKED` records: what
+#: was found, how many there are and what is asked for change nothing about it, as
+#: the number of rounds would tell of hidden ones. What is not reached then,
+#: `by_own_login` covers, which says the same to everybody.
+_ROUNDS: Final = 2
 #: Visible records that are few, and how many events are gone back over for many.
 _FEW: Final = 2000
 _BACK: Final = (1000, 4000, 16000)
@@ -85,6 +88,12 @@ _BACK: Final = (1000, 4000, 16000)
 #: order was cancelled is not what an agent's change of it says.
 _TELLS: Final = {"agent_changed": "status_changed", "agent_created": "created"}
 _FROM_SOURCE: Final = "source:"
+
+
+#: What an answer was made from, as a run is marked that read it in the systems
+#: (`data_rights.touched`): the areas, and `<system>:member:<id>` where the asker's own
+#: login decided. For whoever puts it into words; no endpoint sends it.
+Marks = frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -162,6 +171,7 @@ class Thing:
     corrections: list[Correction]
     silent: list[str]
     by_own_login: bool
+    made_from: Marks
 
 
 @dataclass(frozen=True)
@@ -179,6 +189,7 @@ class Found:
     more: bool
     silent: list[str]
     by_own_login: bool
+    made_from: Marks
 
 
 @dataclass(frozen=True)
@@ -187,6 +198,7 @@ class Changes:
     more: bool
     silent: list[str]
     by_own_login: bool
+    made_from: Marks
 
 
 @dataclass(frozen=True)
@@ -203,6 +215,7 @@ class Step:
 class Way:
     steps: list[Step]
     by_own_login: bool
+    made_from: Marks
 
 
 #: Why two may be the same: a key they have in common, or a person's word.
@@ -223,6 +236,7 @@ class Suggested:
     pairs: list[Suggestion]
     silent: list[str]
     by_own_login: bool
+    made_from: Marks
 
 
 # --------------------------------------------------------------------- searching
@@ -237,8 +251,8 @@ async def search(
     limit: int = MOST_FOUND,
 ) -> Found:
     """Things by their name, a part of it, or a mail address, VAT id or web address
-    they have. What only the person's own login can confirm is asked of `MOST_ASKED`
-    records, the best first, and of the next ones while there is time."""
+    they have. What only the person's own login can confirm is asked of the best
+    `MOST_ASKED` records, `_ROUNDS` times."""
     limit = max(1, min(limit, MOST_FOUND))
     wanted = text.strip().lower()
     ref = m.WorldRef
@@ -257,48 +271,52 @@ async def search(
     )
     rows = list((await db.execute(ranked.where(visible(sight)).limit(MOST_ASKED))).tuples())
     found: dict[uuid.UUID, tuple[Any, SeenRef]] = {}
-    hits: list[Hit] = []
-    asked, size, steps = 0, MOST_ASKED, 0
-    while True:
+    for step in range(_ROUNDS if sight.own else 1):
         if sight.own:
-            others = ranked.where(askable(sight), not_(visible(sight))).offset(asked).limit(size)
+            others = ranked.where(askable(sight), not_(visible(sight)))
+            others = others.offset(step * MOST_ASKED).limit(MOST_ASKED)
             rows += (await db.execute(others)).tuples()
         fit = {one.id: (name, key) for one, name, key in rows}
-        seen = await confirmed(db, sight, [one for one, _, _ in rows])
-        for one in seen:
+        for one in await confirmed(db, sight, [one for one, _, _ in rows]):
             name, key = fit[one.id]
             # That it has the address or number is told by a field of it.
             known = key and all(one.tells(rule) for rule, _ in keys)
             if (rank := 0 if known else name) is not None:
                 found[one.id] = (rank, one.archived, one.name.lower(), one.id), one
-        steps += 1
-        # Whether there are more to ask about would tell of hidden ones.
-        done = not sight.own or not sight.has_time or (steps > 1 and not seen)
-        if done or len(found) > limit:
-            best = [one for _, one in sorted(found.values(), key=_first)]
-            hits = await _hits(db, sight, best)
-        if done or len(hits) > limit:
-            break
-        asked, size, rows = asked + size, MOST_ASKED * _FURTHER, []
-    return Found(hits[:limit], len(hits) > limit, sorted(sight.silent), sight.by_own_login)
+        rows = []
+    best = [one for _, one in sorted(found.values(), key=_first)]
+    hits, made_from = await _hits(db, sight, best, limit)
+    more = len(hits) > limit
+    return Found(hits[:limit], more, sorted(sight.silent), sight.by_own_login, made_from)
 
 
 def _first(row: tuple[Any, SeenRef]) -> Any:
     return row[0]
 
 
-async def _hits(db: AsyncSession, sight: WorldSight, seen: Sequence[SeenRef]) -> list[Hit]:
-    """`seen` as things, each by the first of its records."""
+async def _hits(
+    db: AsyncSession, sight: WorldSight, seen: Sequence[SeenRef], limit: int
+) -> tuple[list[Hit], Marks]:
+    """`seen` as things, each by the first of its records, and what the first `limit`
+    were made from."""
     around = await judged(db, sight, seen)
     hits: list[Hit] = []
+    made_from: list[SeenRef] = []
     told: set[uuid.UUID] = set()
     for one in seen:
         if one.id in told:
             continue
         thing = around.thing(one.id)
         told |= {ref.id for ref in thing}
+        made_from += thing if len(hits) < limit else ()
         hits.append(Hit(_card(sight, one), sorted({_system(sight, ref) for ref in thing})))
-    return hits
+    return hits, _marks(sight, made_from)
+
+
+def _marks(sight: WorldSight, refs: Iterable[SeenRef]) -> Marks:
+    """Where an own login may decide it is in every answer, also in that there is
+    nothing."""
+    return sight.own_marks | {ref.mark for ref in refs}
 
 
 def _fits(
@@ -382,11 +400,11 @@ async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing 
         return None
     records = (await judged(db, sight, [ref])).thing(ref.id)
     records = [ref, *(one for one in records if one.id != ref.id)]
-    linked, more_of, roles = await _linked(db, sight, records)
+    linked, more_of, roles, behind = await _linked(db, sight, records)
     about = {one.id: one for one in [*records, *(other for _, _, other in linked)]}
     of_these = and_(one_of(m.WorldRef.id, about), _told_of(about.values()))
-    history, more_history = await _lines(db, sight, of_these, about, limit=MOST_EVENTS)
-    corrections = await _corrections(db, sight, records)
+    history, more_history, read = await _lines(db, sight, of_these, about, limit=MOST_EVENTS)
+    corrections, others = await _corrections(db, sight, records)
     return Thing(
         ref_id=ref.id,
         kind=ref.kind,
@@ -403,6 +421,7 @@ async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing 
         corrections=corrections,
         silent=sorted(sight.silent),
         by_own_login=sight.by_own_login,
+        made_from=_marks(sight, [*records, *others]) | behind | read,
     )
 
 
@@ -411,10 +430,11 @@ _Linked = tuple[LinkKind, bool, SeenRef]
 
 async def _linked(
     db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef]
-) -> tuple[list[_Linked], list[str], list[str]]:
+) -> tuple[list[_Linked], list[str], list[str], Marks]:
     """The visible records linked to those of a thing, open and new ones first; the
     kinds of which there are more; and what the thing is to them, a customer or a
-    supplier: an invoice nobody may see makes nobody one."""
+    supplier: an invoice nobody may see makes nobody one. Last what all that was made
+    from."""
     link, ref = m.WorldLink, m.WorldRef
     ids = {one.id for one in records}
     telling = {one.id for one in records if not one.bare}
@@ -430,14 +450,14 @@ async def _linked(
             .where(*within, *where)
         )
 
-    newest = ("is_open", "changed_there", "id")
+    newest = ("is_open", "changed_there", "id", "link", "outward")
 
     async def of(
         where: ColumnElement[bool], per_kind: int | None
     ) -> list[tuple[LinkKind, bool, m.WorldRef]]:
         rows = union_all(ends(True, where), ends(False, where)).subquery()
-        is_open, changed, id_ = (rows.c[name] for name in newest)
-        order = (is_open.desc().nulls_last(), changed.desc(), id_)
+        is_open, changed, *rest = (rows.c[name] for name in newest)
+        order = (is_open.desc().nulls_last(), changed.desc(), *rest)
         found: Select[Any]
         if per_kind is None:
             found = select(rows).order_by(*order).limit(MOST_ASKED)
@@ -475,15 +495,17 @@ async def _linked(
         if not outward and kind not in WITHIN_A_THING
         for role in one.roles
     }
-    named = select(func.unnest(ref.roles)).join(link, link.from_ref_id == ref.id)
-    roles |= set(
-        await db.scalars(
-            named.where(
-                one_of(link.to_ref_id, ids), link.kind.not_in(WITHIN_A_THING), visible(sight)
-            ).distinct()
-        )
+    behind = {one.mark for _, _, one in links}
+    named = select(func.unnest(ref.roles), ref.entry).join(link, link.from_ref_id == ref.id)
+    named = named.where(
+        one_of(link.to_ref_id, ids), link.kind.not_in(WITHIN_A_THING), visible(sight)
     )
-    links.sort(key=lambda row: (row[2].kind, not row[2].is_open, -_time(row[2]), row[2].id))
+    for role, entry in (await db.execute(named.distinct())).tuples():
+        roles.add(role)
+        behind.add(entry)
+    links.sort(
+        key=lambda row: (row[2].kind, not row[2].is_open, -_time(row[2]), row[2].id, *row[:2])
+    )
     kept: list[_Linked] = []
     more: set[str] = set()
     told: set[Any] = set()
@@ -497,7 +519,7 @@ async def _linked(
             continue
         count[one.kind] += 1
         kept.append((kind, outward, one))
-    return kept, sorted(more), sorted(roles)
+    return kept, sorted(more), sorted(roles), frozenset(behind)
 
 
 def _time(ref: SeenRef) -> float:
@@ -506,9 +528,9 @@ def _time(ref: SeenRef) -> float:
 
 async def _corrections(
     db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef]
-) -> list[Correction]:
-    """What was said of the thing's records. Of one whose other side is hidden, or no
-    longer on the map, nothing."""
+) -> tuple[list[Correction], list[SeenRef]]:
+    """What was said of the thing's records, and the other sides. Of one whose other side
+    is hidden, or no longer on the map, nothing."""
     said, ref, source = m.WorldCorrection, m.WorldRef, m.WorldSource
     here = {(*sight.places[one.source_id], one.entity, one.record_id): one for one in records}
     a = (said.a_system_key, said.a_target, said.a_entity, said.a_record_id)
@@ -541,11 +563,12 @@ async def _corrections(
     there: dict[tuple[Any, ...], SeenRef] = {}
     for one in seen:
         there.setdefault((*sight.places[one.source_id], one.entity, one.record_id), one)
-    return [
+    said_of = [
         Correction(mine.id, _card(sight, there[name[4:]]), cast(Any, verdict))
         for name, (mine, verdict) in found.items()
         if name[4:] in there
     ]
+    return said_of, list(there.values())
 
 
 # ---------------------------------------------------------------- what happened
@@ -565,13 +588,13 @@ async def changes(
     of_kind = one_of(ref.kind, kinds) if kinds else true()
     about: dict[uuid.UUID, SeenRef] = {}
     to_ask = and_(askable(sight), not_(visible(sight)), of_kind)
-    end: _At | None = None
-    # The second step goes further back, whatever the first one found.
-    for many in _BACK[1:] if sight.own else ():
-        recent, end = await _newest(db, sight, to_ask, since, end, many)
-        new = [id_ for id_ in dict.fromkeys(ref_id for _, ref_id in recent) if id_ not in about]
-        rows = await db.scalars(select(ref).where(one_of(ref.id, new[: MOST_ASKED * _FURTHER])))
-        about |= {one.id: one for one in await confirmed(db, sight, list(rows))}
+    if sight.own:
+        recent, _ = await _newest(db, sight, to_ask, since, None, _BACK[-1])
+        ids = list(dict.fromkeys(ref_id for _, ref_id in recent))
+        for step in range(_ROUNDS):
+            some = ids[step * MOST_ASKED :][:MOST_ASKED]
+            rows = await db.scalars(select(ref).where(one_of(ref.id, some)))
+            about |= {one.id: one for one in await confirmed(db, sight, list(rows))}
     ways = [and_(one_of(ref.id, about), _told_of(about.values()))] if about else []
     free = and_(visible(sight), of_kind)
     # Few are looked up one by one: among all the events there is little of them.
@@ -580,12 +603,13 @@ async def changes(
     if few:
         ways.append(free if many else one_of(ref.id, few))
     lines: list[Line] = []
-    more = False
+    more, read = False, frozenset[str]()
     if ways:
-        lines, more = await _lines(
+        lines, more, read = await _lines(
             db, sight, or_(*ways), about, limit=limit, since=since, free=free if many else None
         )
-    return Changes(lines, more, sorted(sight.silent), sight.by_own_login)
+    made_from = sight.own_marks | read
+    return Changes(lines, more, sorted(sight.silent), sight.by_own_login, made_from)
 
 
 #: Where an event is among all, by time.
@@ -602,12 +626,12 @@ async def _lines(
     limit: int,
     since: dt.datetime | None = None,
     free: ColumnElement[bool] | None = None,
-) -> tuple[list[Line], bool]:
+) -> tuple[list[Line], bool, Marks]:
     """The newest events of the references `about` holds for, all of them visible,
-    and whether there are more. `known`: some of these as they may be shown. Of an
-    agent's work only what its run had read nothing beside. One change is one line
-    (`_told_twice`). `free`: many references that may be seen, `known` beside them; see
-    `_newest`."""
+    whether there are more, and what they are made from. `known`: some of these as they
+    may be shown. Of an agent's work only what its run had read nothing beside. One
+    change is one line (`_told_twice`). `free`: many references that may be seen,
+    `known` beside them; see `_newest`."""
     event, ref = m.WorldEvent, m.WorldRef
     base = (
         select(event, ref)
@@ -648,8 +672,12 @@ async def _lines(
         beyond = end
     names = await _names(db, sight, [happened for happened, _ in kept[:limit]])
     seen = {**await released(db, sight, [one for _, one in kept[:limit]]), **known}
-    lines = [_line(sight, names, happened, seen[one.id]) for happened, one in kept[:limit]]
-    return lines, len(kept) > limit
+    lines: list[Line] = []
+    made_from: set[str] = set()
+    for happened, one in kept[:limit]:
+        lines.append(_line(sight, names, happened, seen[one.id]))
+        made_from |= {seen[one.id].mark, *entries_of(happened.data_rights)}
+    return lines, len(kept) > limit, frozenset(made_from)
 
 
 async def _newest(
@@ -852,11 +880,12 @@ async def path(
                 for before, to, kind, outward in reversed(other.way(middle))
             ]
             seen = {**one.seen, **other.seen}
-            found = [Step(_card(sight, ends[a]))]
+            found, passed = [Step(_card(sight, ends[a]))], [ends[a]]
             for _, to, kind, outward in one.way(middle) + back:
+                passed.append(seen[to])
                 if kind is not None:  # else the same thing in another system
                     found.append(Step(_card(sight, seen[to]), kind, outward))
-            return Way(found, sight.by_own_login)
+            return Way(found, sight.by_own_login, _marks(sight, passed))
         if not left:
             break
         side, far = (one, other) if len(one.frontier) <= len(other.frontier) else (other, one)
@@ -916,18 +945,20 @@ async def _with_the_same(db: AsyncSession, sight: WorldSight, side: _Side) -> No
 
 async def suggestions(db: AsyncSession, sight: WorldSight) -> Suggested:
     """Pairs that may be the same thing, for a person to say, unless somebody has. Both
-    sides visible: one alone would tell that there is another. The stored joins only
-    say where to look."""
-    found: dict[frozenset[Any], Suggestion] = {}
-    ways = [_Pairs(sight, own=own) for own in ((False, True) if sight.own else (False,))]
+    sides visible: one alone would tell that there is another. What is stored only
+    says where to look: the pairs that may be one over all records (`_Pairs`), and what
+    hidden records took out of these (`_Crowded`, `_held_together`)."""
+    found: dict[frozenset[Any], tuple[Suggestion, SeenRef, SeenRef]] = {}
+    ways: list[_Pairs | _Crowded] = []
+    for own in (False, True) if sight.own else (False,):
+        ways += [_Pairs(sight, own=own), _Crowded(sight, own=own)]
     first = await _held_together(db, sight)
-    steps = 0
+    step = 0
     while True:
-        rows = [row for way in ways for row in await way.next(db)]
-        refs = {ref.id: ref for row in rows for ref in row} | first
+        refs = {ref.id: ref for way in ways for ref in await way.next(db)} | first
         seen = await confirmed(db, sight, list(refs.values()))
         around = await judged(db, sight, seen, by_domain=True)
-        for (a, b), join in around.joins.items():
+        for (a, b), join in sorted(around.joins.items(), key=lambda row: row[0]):
             # Of others not everything that joins them was looked at.
             if join.certainty != "likely" or not {a, b} & around.followed:
                 continue
@@ -937,15 +968,19 @@ async def suggestions(db: AsyncSession, sight: WorldSight) -> Suggested:
             name = frozenset((_record_of(sight, one), _record_of(sight, other)))
             if name not in found:
                 cards = _card(sight, one), _card(sight, other)
-                found[name] = Suggestion(*cards, cast(Reason, join.rule))
+                found[name] = Suggestion(*cards, cast(Reason, join.rule)), one, other
         first = {}
-        steps += 1
-        # As in `search`; how many visible pairs there are may be told.
-        done = ways[0].done and (not sight.own or (steps > 1 and not seen))
-        if len(found) > MOST_SUGGESTED or done or not sight.has_time:
+        step += 1
+        # How many visible pairs there are may be told.
+        done = len(found) > MOST_SUGGESTED or all(way.done for way in ways)
+        if step == _ROUNDS if sight.own else done:
             break
-    pairs = sorted(found.values(), key=lambda p: (p.a.name.lower(), p.a.ref_id, p.b.ref_id))
-    return Suggested(pairs[:MOST_SUGGESTED], sorted(sight.silent), sight.by_own_login)
+    pairs = sorted(found.values(), key=lambda row: (row[1].name.lower(), row[1].id, row[2].id))
+    pairs = pairs[:MOST_SUGGESTED]
+    made_from = _marks(sight, (ref for _, *both in pairs for ref in both))
+    return Suggested(
+        [pair for pair, _, _ in pairs], sorted(sight.silent), sight.by_own_login, made_from
+    )
 
 
 class _Pairs:
@@ -957,7 +992,7 @@ class _Pairs:
         both = and_(visible(sight, self.a), visible(sight, b))
         if own:
             both = and_(askable(sight, self.a), askable(sight, b), not_(both))
-        self.size = MOST_ASKED * (_FURTHER if own else 1) // 2
+        self.size = MOST_ASKED // 2
         self.order = func.lower(self.a.name), self.a.id, b.id
         self.rows = (
             select(self.a, b)
@@ -971,7 +1006,7 @@ class _Pairs:
         self.after: tuple[str, uuid.UUID, uuid.UUID] | None = None
         self.done = False
 
-    async def next(self, db: AsyncSession) -> list[tuple[m.WorldRef, m.WorldRef]]:
+    async def next(self, db: AsyncSession) -> list[m.WorldRef]:
         if self.done:
             return []
         rows = self.rows.add_columns(self.order[0])
@@ -982,19 +1017,80 @@ class _Pairs:
         if found:
             a, b, name = found[-1]
             self.after = name, a.id, b.id
-        return [(a, b) for a, b, _ in found]
+        return [ref for a, b, _ in found for ref in (a, b)]
+
+
+class _Crowded:
+    """The records that share a key with more than may be alike, though not with so many
+    that may be seen: all holders count for what is stored, the visible ones for what
+    is told. At most `MOST_ASKED` a round."""
+
+    def __init__(self, sight: WorldSight, *, own: bool) -> None:
+        key, ref, holder = m.WorldKey, m.WorldRef, aliased(m.WorldKey)
+        crowded = (
+            select(key.rule, key.value, func.count().label("held"))
+            .where(key.tenant_id == sight.tenant_id)
+            .group_by(key.rule, key.value)
+            .having(func.count() > joins.MOST_ALIKE)
+            .cte("crowded")
+            .prefix_with("MATERIALIZED")
+        )
+        there = (
+            select(crowded, ref.id, ref.source_id)
+            .join(holder, and_(holder.rule == crowded.c.rule, holder.value == crowded.c.value))
+            .join(ref, ref.id == holder.ref_id)
+            .where(holder.tenant_id == sight.tenant_id)
+        )
+        if own:
+            some = there.where(askable(sight), not_(visible(sight))).subquery()
+        else:
+            shown = there.where(visible(sight)).subquery()
+            name = shown.c.rule, shown.c.value
+            some = select(
+                shown,
+                func.count().over(partition_by=name).label("shown"),
+                func.count().over(partition_by=(*name, shown.c.source_id)).label("beside"),
+            ).subquery()
+        found = select(ref).join(some, some.c.id == ref.id)
+        if not own:
+            found = found.where(some.c.shown < some.c.held, some.c.shown <= joins.MOST_HELD)
+        if not own and not sight.own:
+            # Else those of the own login come to them.
+            alike = or_(some.c.beside <= joins.MOST_ALIKE, some.c.beside < some.c.shown)
+            found = found.where(some.c.shown > 1, alike)
+        self.rows = found.order_by(some.c.rule, some.c.value, ref.id)
+        self.asked, self.done = 0, False
+
+    async def next(self, db: AsyncSession) -> list[m.WorldRef]:
+        if self.done:
+            return []
+        rows = list(await db.scalars(self.rows.offset(self.asked).limit(MOST_ASKED)))
+        self.asked += len(rows)
+        self.done = len(rows) < MOST_ASKED
+        return rows
 
 
 async def _held_together(db: AsyncSession, sight: WorldSight) -> dict[uuid.UUID, m.WorldRef]:
-    """Of the things that somebody joined to a hidden record what may be seen: without
-    it, it may be a suggestion what is joined for certain."""
+    """What may be seen of the things that are joined for certain only with something
+    hidden in view: without it, some of it may be a suggestion. Somebody joined them to
+    a hidden record, or one is a company below somebody hidden, who may be one too."""
     join, a, b, ref = m.WorldJoin, aliased(m.WorldRef), aliased(m.WorldRef), m.WorldRef
+    link, above = aliased(m.WorldLink), aliased(m.WorldRef)
+    below = exists().where(
+        or_(link.from_ref_id == a.id, link.from_ref_id == b.id),
+        link.kind == "belongs_to",
+        above.id == link.to_ref_id,
+        not_(visible(sight, above)),
+    )
+    hidden = not_(and_(visible(sight, a), visible(sight, b)))
     groups = (
         select(a.group_id)
         .join(join, join.ref_a_id == a.id)
         .join(b, b.id == join.ref_b_id)
-        .where(join.tenant_id == sight.tenant_id, join.certainty == "confirmed")
-        .where(not_(and_(visible(sight, a), visible(sight, b))))
+        .where(join.tenant_id == sight.tenant_id)
+        .where(
+            or_(and_(join.certainty == "confirmed", hidden), and_(join.certainty == "sure", below))
+        )
     )
     rows = await db.scalars(
         select(ref)

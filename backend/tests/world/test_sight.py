@@ -13,7 +13,9 @@ from sqlalchemy import delete, select, update
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
+from oc8.guardrails.model import GuardrailSet, own_action_id, rule_hash
 from oc8.world import sight as sight_module
+from oc8.world.preview import preview
 from oc8.world.read import search, view
 from oc8.world.sight import confirmed, visible, world_sight
 from oc8.world.sources import place_of
@@ -153,15 +155,103 @@ async def _values(chart: Chart) -> dict[str, Any]:
         return dict((await db.get_one(m.Credential, chart.acme.login)).field_values)
 
 
-async def test_a_department_without_a_login_sees_nothing(chart: Chart) -> None:
+async def test_logins_enabled_for_nobody_lead_nowhere(chart: Chart) -> None:
     await _records(chart)
     anna = await chart.person("anna", *ALL_ODOO)
-    # Two for the whole organisation: nobody can tell which one it works with.
+    # Two for the whole organisation: nobody said which one the departments work with.
     second = await chart.acme.credential()
     assert await _sees(chart, anna) == set()
     # Somebody's own is no department's.
     await chart.acme.change(m.Credential, second, owner_member_id=chart.acme.admin)
     assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+
+
+async def _enable(chart: Chart, login: uuid.UUID, team: uuid.UUID) -> None:
+    enabled = {"credential_id": login, "department_id": team}
+    await chart.add(m.CredentialDepartment(tenant_id=chart.acme.tenant, **enabled))
+
+
+@pytest.mark.parametrize("several", [False, True])
+async def test_a_department_without_one_login_has_the_place_all_logins_lead_to(
+    chart: Chart, several: bool
+) -> None:
+    """None, because the organisation's is enabled for another department, or two."""
+    await _records(chart)
+    anna, ben = await chart.person("anna", *ALL_ODOO), await chart.person("ben")
+    await _enable(chart, chart.acme.login, await _team_of(chart, ben))
+    if several:
+        for _ in range(2):
+            await _login_for(chart, await _team_of(chart, anna))
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+    # One that leads elsewhere, whoever has it, and nobody can tell any more.
+    elsewhere = await _login_for(chart, await chart.acme.team("Far"), database="far")
+    assert await _sees(chart, anna) == set()
+    # Somebody's own, or one enabled for nobody, says nothing.
+    await chart.acme.change(m.Credential, elsewhere, owner_member_id=ben)
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+
+
+async def test_a_login_kept_with_a_departments_connection_counts_too(chart: Chart) -> None:
+    """Copied into the row before logins were enabled: where it leads nobody can tell."""
+    await _records(chart)
+    anna, ben = await chart.person("anna", *ALL_ODOO), await chart.person("ben")
+    await _enable(chart, chart.acme.login, await _team_of(chart, ben))
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+    bens = odoo(chart.acme.tenant)
+    bens.department_id = await _team_of(chart, ben)
+    await chart.acme.system(bens)
+    assert await _sees(chart, anna) == set()
+
+
+async def test_through_an_agent_its_login_says_where_a_release_counts(chart: Chart) -> None:
+    """As with its calls: whoever has the release is answered with what it reads."""
+    await _records(chart)
+    sales = await _agent(chart, *ALL_ODOO)
+    await _enable(chart, chart.acme.login, sales.department_id)
+    boss = await chart.person("boss", *ALL_ODOO)
+    everything = {"Solar21", "S1", "INV1"}
+    assert await _sees(chart, boss) == await _sees(chart, boss, sales) == everything
+    # Her own department works elsewhere, the agent does not.
+    await _login_for(chart, await _team_of(chart, boss), database="far")
+    assert await _sees(chart, boss) == set()
+    assert await _sees(chart, boss, sales) == everything
+    # And the other way round.
+    far = await chart.acme.credential(database="far")
+    await chart.acme.add_access(sales, mode="fixed", credential_id=far)
+    assert await _sees(chart, boss, sales) == await _sees(chart, AUTOMATIC, sales) == set()
+
+
+async def test_the_preview_names_those_who_will_see_the_records(chart: Chart) -> None:
+    """The same function says who does."""
+    await _records(chart)
+    login = chart.acme.login
+    people = {name: await chart.person(name, *ALL_ODOO) for name in ("here", "far", "none")}
+    people["few"] = await chart.person("few", "contacts")
+    await _enable(chart, login, await _team_of(chart, people["here"]))
+    for kind in (*ENTITIES, "crm.lead", "project.project"):
+        chart.bridge.records.setdefault(kind, [])
+
+    async def named() -> dict[str, set[str]]:
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            conn = await db.get_one(m.McpConnection, chart.acme.conn.id)
+            found = await preview(db, conn=conn, login=await db.get_one(m.Credential, login))
+            return {
+                area.area: {row.name.removeprefix("Team of ") for row in area.departments}
+                for area in found.areas
+            }
+
+    async def seen() -> dict[str, set[str]]:
+        told: dict[str, set[str]] = {"contacts": set(), "sales": set(), "accounting": set()}
+        for name, who in people.items():
+            for ref in await _sees(chart, who):
+                told[{"Solar21": "contacts", "S1": "sales", "INV1": "accounting"}[ref]].add(name)
+        return told
+
+    for expected in ({"here", "far", "none"}, {"here"}):
+        by_area = await named()
+        assert by_area["sales"] == expected
+        assert {area: by_area[area] for area in ("contacts", "sales", "accounting")} == await seen()
+        await _login_for(chart, await _team_of(chart, people["far"]), database="far")
 
 
 async def test_a_release_of_one_name_opens_no_other_place_of_the_system(chart: Chart) -> None:
@@ -306,6 +396,115 @@ async def test_an_agent_sees_only_what_it_could_read(chart: Chart, why: str) -> 
     for who in everybody:
         assert await _sees(chart, who, agent) == set()
     assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+
+
+def _rules(*rules: dict[str, Any], **more: Any) -> dict[str, Any]:
+    plain = {"state": None, "accepted": True}
+    listed = [{"id": f"r{n}", **plain, **rule} for n, rule in enumerate(rules)]
+    return {"schema_version": 1, "rules": listed, **more}
+
+
+def _when(field: str, value: str, then: str, **scope: str) -> dict[str, Any]:
+    condition = {"field": {"source": "arg", "path": field}, "type": "text", "op": "eq"}
+    return {
+        "scope": {"connection": "odoo", **scope},
+        "conditions": [{**condition, "value": value, "then": then}],
+    }
+
+
+_INVOICES = {"model": "account.move"}
+_READ_INVOICES = own_action_id("odoo", "search_records", _INVOICES)
+_OWN = {"id": _READ_INVOICES, "label": "Read invoices", "connection": "odoo"}
+_OWN |= {"tool": "search_records", "match": _INVOICES}
+_OWN_SCOPE = {"connection": "odoo", "tool": "search_records", "own_action": _READ_INVOICES}
+_AMOUNT = {"field": {"source": "capa", "key": "value_eur"}, "type": "number", "op": "gt"}
+_EVERYTHING = {"Solar21", "S1", "INV1", "T1"}
+#: What a rule of the agent leaves of the map: the kinds a call would read.
+RULED: dict[str, tuple[dict[str, Any], set[str]]] = {
+    "never for one kind": (
+        _rules(_when("model", "account.move", "never")),
+        _EVERYTHING - {"INV1"},
+    ),
+    "ask first for one kind": (
+        _rules(_when("model", "account.move", "approval", tool="search_records")),
+        _EVERYTHING - {"INV1"},
+    ),
+    "never for an own action": (
+        _rules({"scope": _OWN_SCOPE, "state": "never"}, own_actions=[_OWN]),
+        _EVERYTHING - {"INV1"},
+    ),
+    "never for the tool": (
+        _rules({"scope": {"connection": "odoo", "tool": "search_records"}, "state": "never"}),
+        set(),
+    ),
+    "ask first for the system": (
+        _rules({"scope": {"connection": "odoo"}, "state": "approval"}),
+        set(),
+    ),
+    "ask first but for one kind": (
+        _rules({**_when("model", "res.partner", "auto"), "state": "approval"}),
+        {"Solar21"},
+    ),
+    # Of the tool itself, and the map's call does not say it.
+    "ask first for something unsaid": (
+        _rules(_when("company", "2", "approval", tool="search_records")),
+        set(),
+    ),
+    # Of no read: the calls of the map have no amount, and no such argument.
+    "ask first from an amount": (
+        _rules(
+            {
+                "scope": {"connection": "odoo"},
+                "conditions": [{**_AMOUNT, "value": 1000, "then": "approval"}],
+            },
+            _when("subtype", "comment", "approval"),
+        ),
+        _EVERYTHING,
+    ),
+}
+
+
+async def _rule(chart: Chart, agent: m.Agent, guardrails: dict[str, Any]) -> None:
+    """Rules in effect: accepted and checked."""
+    await chart.acme.change(m.Agent, agent.id, guardrails=guardrails)
+    of_it = {"tenant_id": chart.acme.tenant, "agent_id": agent.id, "check": "checkable"}
+    for rule in GuardrailSet.model_validate(guardrails).rules:
+        await chart.add(
+            m.AgentGuardrailRuleStatus(rule_id=rule.id, rule_hash=rule_hash(rule), **of_it)
+        )
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+@pytest.mark.parametrize("rule", RULED)
+async def test_an_agent_sees_no_kind_it_may_not_read_unasked(
+    chart: Chart, rule: str, own_login: bool
+) -> None:
+    """Each kind is judged as the call that would read it."""
+    await _records(chart)
+    await chart.ref("T1", "helpdesk.ticket")
+    guardrails, left = RULED[rule]
+    released = () if own_login else ALL_ODOO
+    agent = await _agent(chart, *released, narrowing=REACH["frame"])
+    anna = await chart.acme.person("anna@acme.test", agent.department_id)
+    askers: list[Asker | uuid.UUID] = [anna]
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            every = list(await db.scalars(select(m.WorldRef.id)))
+        await chart.opens(*every)
+    else:
+        await chart.acme.release_agent(agent, "odoo", {"all"}, None)
+        askers += [AUTOMATIC, OUTSIDE]
+    for who in askers:
+        assert await _sees(chart, who, agent) == _EVERYTHING
+    await _rule(chart, agent, guardrails)
+    chart.bridge.calls.clear()
+    for who in askers:
+        assert await _sees(chart, who, agent) == left
+    # Nor is the system asked about what would not be shown.
+    if "INV1" not in left:
+        assert not chart.bridge.asked("account.move")
+    assert await _sees(chart, anna) == _EVERYTHING
 
 
 async def test_an_agent_with_a_login_to_another_place_sees_nothing_of_this_one(

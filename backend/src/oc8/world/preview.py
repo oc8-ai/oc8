@@ -11,7 +11,7 @@ from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.data_rights.releases import areas_by_department, shares_name
+from oc8.data_rights.releases import shares_name
 from oc8.data_rights.touched import system_key
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 from oc8.world.fetch import (
@@ -23,6 +23,7 @@ from oc8.world.fetch import (
     lacks_optional,
 )
 from oc8.world.problems import Problem
+from oc8.world.sight import departments_shown
 from oc8.world.sources import Login, SourceRefused, mapped, place_of
 
 #: The most a preview may take for all kinds together: somebody waits for it.
@@ -100,11 +101,10 @@ async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> P
         kinds.setdefault(declared.data_areas[entity], []).append(
             KindPreview(entity, decl.kind, fields, count, problem)
         )
-    shared = await shares_name(db, conn)
-    seen_by = {} if shared else await _released(db, conn)
+    seen_by = await _seen_by(db, conn, login)
     return Preview(
         [AreaPreview(area, kinds[area], seen_by.get(area, [])) for area in sorted(kinds)],
-        shared,
+        await shares_name(db, conn),
         await _elsewhere(db, conn, source.target),
     )
 
@@ -123,7 +123,9 @@ async def _elsewhere(db: AsyncSession, conn: m.McpConnection, target: str) -> bo
     return held is not None
 
 
-async def _released(db: AsyncSession, conn: m.McpConnection) -> dict[str, list[m.Department]]:
+async def _seen_by(
+    db: AsyncSession, conn: m.McpConnection, login: Login
+) -> dict[str, list[m.Department]]:
     departments = (
         await db.scalars(
             select(m.Department)
@@ -135,14 +137,5 @@ async def _released(db: AsyncSession, conn: m.McpConnection) -> dict[str, list[m
             .order_by(m.Department.name, m.Department.id)
         )
     ).all()
-    released = await areas_by_department(
-        db,
-        tenant_id=conn.tenant_id,
-        department_ids=[department.id for department in departments],
-        tool_key=conn.name,
-    )
-    found: dict[str, list[m.Department]] = {}
-    for department in departments:
-        for area in released.get((department.id, conn.name), ()):
-            found.setdefault(area, []).append(department)
-    return found
+    shown = await departments_shown(db, conn, login, [row.id for row in departments])
+    return {area: [row for row in departments if row.id in ids] for area, ids in shown.items()}

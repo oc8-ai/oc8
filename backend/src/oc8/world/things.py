@@ -85,7 +85,7 @@ class Judged:
         #: The pairs people decided about, either way.
         self.decided: set[Pair] = set()
         self._asked = set(self.seen)
-        self._holders: dict[Key, list[uuid.UUID]] = {}
+        self._holders: dict[Key, set[uuid.UUID]] = {}
         self._twins: set[Pair] = set()
         self._said: dict[uuid.UUID, Sequence[object]] = {}
         self._family: dict[uuid.UUID, _Family] = {}
@@ -96,9 +96,12 @@ class Judged:
         return self._things[ref_id]
 
     async def look(self, db: AsyncSession) -> Judged:
-        """How many steps it takes hangs on what is visible alone."""
+        """How many steps it takes hangs on what is visible alone; with an own login it
+        is one also for nothing."""
         follow, relate = set(self.seen), set[uuid.UUID]()
-        while follow or relate:
+        first = bool(self.sight.own)
+        while follow or relate or first:
+            first = False
             self.followed |= follow
             near = await self._keyed(db, follow)
             near |= await self._read_twice(db, follow)
@@ -132,12 +135,13 @@ class Judged:
         rows = await db.execute(
             select(key.ref_id, key.rule, key.value).where(one_of(key.ref_id, ids))
         )
-        new = {
-            (rule, value)
-            for ref_id, rule, value in rows.tuples()
-            if self.seen[ref_id].tells(rule) and (self.by_domain or rule != "domain")
-        } - self._holders.keys()
-        self._holders |= {name: [] for name in new}
+        new = set()
+        for ref_id, rule, value in rows.tuples():
+            if self.seen[ref_id].tells(rule) and (self.by_domain or rule != "domain"):
+                if (rule, value) not in self._holders:
+                    new.add((rule, value))
+                # One that is known already takes no luck to be among the first below.
+                self._holders.setdefault((rule, value), set()).add(ref_id)
         listed = sorted(new)
         asked = (
             func.unnest(
@@ -164,7 +168,7 @@ class Judged:
                 select(asked.c.rule, asked.c.value, some.c.id).join(some, literal(True))
             )
             for rule, value, ref_id in found.tuples():
-                self._holders[rule, value].append(ref_id)
+                self._holders[rule, value].add(ref_id)
         return {ref_id for name in new for ref_id in self._holders[name]}
 
     async def _read_twice(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
