@@ -27,7 +27,7 @@ from oc8.data_rights.touched import (
     Mark,
     flow_mark,
     of_systems,
-    run_mark,
+    run_is_marked,
     runs_mark,
 )
 from oc8.db.lists import one_of
@@ -82,7 +82,7 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
     if of_task:
         rows = await db.execute(
             select(m.AgentRun.task_id, m.AgentRun.id).where(
-                one_of(m.AgentRun.task_id, of_task), run_mark().is_not(None)
+                one_of(m.AgentRun.task_id, of_task), run_is_marked()
             )
         )
         for task_id, run_id in rows:

@@ -54,10 +54,11 @@ class AgentRun(Base, PkMixin, TenantMixin, TimestampMixin):
     cursor: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     messages: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     context: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
-    #: The keys of `context` the rights checks read, for a run that read
-    #: anything; NULL for any other. Written by a trigger alone (migration
-    #: 0189), and read in queries alone (`data_rights.touched.run_mark`): the
-    #: context holds the transcript too, which every look at a key unpacks.
+    #: The keys of `context` the rights checks read, `{}` for a run that read
+    #: nothing. NULL says nothing about the run: migration 0189 has not come to
+    #: it yet. Written by a trigger alone (0189), and read in queries alone,
+    #: through `data_rights.touched.run_mark` and `run_is_marked`: the context
+    #: holds the transcript too, which every look at a key unpacks.
     data_mark: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB(none_as_null=True), deferred=True, deferred_raiseload=True
     )

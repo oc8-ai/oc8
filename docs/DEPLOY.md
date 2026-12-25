@@ -1157,15 +1157,15 @@ connections themselves.
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
 - **Upgrading to 0.86.1:** older faults. **Three migrations** (0187: one
   nullable column on `tool_invocation`, no rewrite; 0188: one new table,
-  `lost_system_name`; 0189: one nullable column on `agent_run`, filled for the
-  runs that read data of a system, and two indexes; each gives up after waiting
+  `lost_system_name`; 0189: one nullable column on `agent_run`, filled for
+  every run, and two indexes; each gives up after waiting
   five seconds for a lock, run it again then), no new environment variables, Helm chart 0.35.1.
   - **Lists of runs, reports, files and activity are fast again** in an
     organisation whose agents read a lot of data. 0189 fills its column a few
-    runs at a time and holds nobody up, some seconds for 10,000 such runs. It
-    waits up to ten minutes for a run that is being written and then stops;
-    start it again, it goes on where it was. Nobody sees more or less than
-    before.
+    runs at a time and holds nobody up, some seconds for 20,000 runs. Until it
+    is through, also when it broke off, these lists are as slow as before.
+    Start it again then, it goes on where it was. Nobody sees more or less than
+    before at any time.
   - **`GET /flow-runs` answers in pages:** the newest 100 runs, up to 200 with
     `limit`, the next ones with `before=<id of the last run>`, one flow's with
     `flowId`. A script that read every run from one answer has to follow the

@@ -15,7 +15,6 @@ from oc8.backup.archive import export_archive
 from oc8.backup.service import restore_from_archive
 from oc8.backup.tables import exported_tables
 from oc8.data_rights.lost_names import System, remember
-from oc8.data_rights.touched import run_mark
 from tests.backup.test_restore_service import _kek, acme_tenant, actor  # noqa: F401
 from tests.conftest import AppSessionFactory
 
@@ -112,9 +111,13 @@ async def test_a_restored_run_says_what_it_read(
             actor_id=actor,
         )
     async with app_session(acme_tenant) as db:
-        marks = dict((await db.execute(select(m.AgentRun.id, run_mark()))).tuples().all())
+        marks = dict(
+            (await db.execute(select(m.AgentRun.id, m.AgentRun.data_mark.expression)))
+            .tuples()
+            .all()
+        )
     assert marks.pop(run.id) == read
-    assert set(marks.values()) <= {None}
+    assert all(mark == {} for mark in marks.values())
 
 
 async def test_a_lost_name_stays_lost(

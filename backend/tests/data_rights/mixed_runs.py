@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+import psycopg
 import pytest
 
 from oc8 import models as m
@@ -170,3 +171,22 @@ async def filled(app_session: AppSessionFactory) -> Filled:
                 )
             )
     return Filled(w, people, agents, entries)
+
+
+@pytest.fixture(params=["filled", "half filled", "not filled"])
+def marks(request: pytest.FixtureRequest, shipped_capas: None, filled: Filled, pg_url: str) -> str:
+    """The same runs in every state of an upgrade: migration 0189 done with
+    them, half done while code of before writes, or its trigger only just made."""
+    if request.param == "filled":
+        return "filled"
+    trigger = "ALTER TABLE agent_run {} TRIGGER trg_agent_run_write_data_mark"
+    third = "WHERE get_byte(uuid_send(id), 15) % 3 = "
+    with psycopg.connect(pg_url.replace("+psycopg", ""), autocommit=True) as conn:
+        conn.execute(trigger.format("DISABLE"))
+        conn.execute("UPDATE agent_run SET data_mark = NULL")
+        conn.execute(trigger.format("ENABLE"))
+        if request.param == "half filled":
+            conn.execute(f"UPDATE agent_run SET data_mark = '{{}}' {third} 0")
+            # What code of before does: it knows the context alone.
+            conn.execute(f"UPDATE agent_run SET context = context || '{{\"old\": 1}}' {third} 1")
+    return str(request.param)

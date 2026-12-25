@@ -36,6 +36,7 @@ from oc8.data_rights.releases import agent_in_review, agents_in_review, in_revie
 from oc8.data_rights.touched import (
     AREAS_KEY,
     FLOW_AREAS_KEY,
+    NOTHING_READ,
     OUTSIDE_WORDS,
     READ_BY_KEY,
     UNASKED_KEY,
@@ -53,6 +54,7 @@ from oc8.data_rights.touched import (
     of_systems,
     readers_of,
     run_entries,
+    run_is_marked,
     run_mark,
     seen_entries,
     sight,
@@ -125,7 +127,7 @@ async def _marked(db: AsyncSession, *where: ColumnElement[bool]) -> list[m.Agent
             m.AgentRun.agent_id,
             m.AgentRun.task_id,
             *(run_mark()[key].label(key) for key in keys),
-        ).where(run_mark().is_not(None), *where)
+        ).where(run_is_marked(), *where)
     )
     return [
         m.AgentRun(
@@ -198,7 +200,7 @@ async def stages_hidden(
             for stage_id, state in states.items():
                 made_by.setdefault((flow_run.id, stage_id), set()).update(named_runs(state))
     of_these = one_of(m.AgentBatch.flow_run_id, [flow_run.id for flow_run in flow_runs])
-    marked = run_mark().is_not(None)
+    marked = run_is_marked()
     agents = select(m.AgentBatch.agent_id).where(of_these)
     # The items' runs only where an agent of theirs read anything at all.
     if await db.scalar(
@@ -275,14 +277,16 @@ async def readable_runs(
     """`hidden_runs` as a condition on `m.AgentRun`, for a query over the runs
     `among` admits, so that a limit is filled with visible ones. `stored`: the
     entries of rows joined to their run, instead of the run's."""
-    # Whose run it is says the mark too; a run without one may still be joined
-    # to rows that hold something.
-    cols = run_columns(run_mark())
     if stored is None:
         stored = run_mark()
+        # Whose run it is says the mark too.
+        cols = run_columns(stored)
+        entries = await distinct_entries(db, stored, run_is_marked(), *among)
     else:
-        cols = run_columns(func.coalesce(run_mark(), m.AgentRun.context))
-    entries = await distinct_entries(db, stored, *among)
+        # A run that read nothing may still be joined to rows that hold something.
+        mark = func.nullif(m.AgentRun.data_mark, NOTHING_READ)
+        cols = run_columns(func.coalesce(mark, m.AgentRun.context, type_=JSONB))
+        entries = await distinct_entries(db, stored, *among)
     if not entries:
         return true()
     looked = await sight(db, member_id=member_id, entries=entries)
@@ -423,7 +427,7 @@ async def _of_the_same_outsider(
         of_these = m.AgentRun.id.in_(owners)
         may: set[str] = set(known)
         if in_review:
-            may |= shared(await distinct_entries(db, run_mark(), of_these))
+            may |= shared(await distinct_entries(db, run_mark(), run_is_marked(), of_these))
             of_file = m.FileAttachment.data_rights.expression
             may |= shared(
                 await distinct_entries(db, of_file, files, m.FileAttachment.owner_id.in_(owners))
@@ -498,7 +502,7 @@ async def content_audience(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uui
                 m.AgentRun.agent_id,
                 m.AgentRun.source,
                 run_mark().label("mark"),
-            ).where(m.AgentRun.id == run_id, run_mark().is_not(None))
+            ).where(m.AgentRun.id == run_id, run_is_marked())
         )
     ).one_or_none()
     if row is None:

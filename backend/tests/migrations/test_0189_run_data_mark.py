@@ -87,7 +87,8 @@ def test_0189_goes_down_and_up_on_a_filled_database(pg_url: str) -> None:
             assert _one(conn, table, _NEW[1]) == "agent_run"
             alike = "SELECT count(*) FROM agent_run WHERE id = ANY(%s) AND data_mark = %s"
             assert _one(conn, alike, read, json.dumps(READ)) == len(read)
-            assert _one(conn, _MARK, nothing) is None
+            assert _one(conn, _MARK, nothing) == {}
+            assert _one(conn, "SELECT count(*) FROM agent_run WHERE data_mark IS NULL") == 0
             assert _one(conn, "SELECT context FROM agent_run WHERE id = %s", read[0]) == before
         # And again, as after an upgrade that broke off.
         command.stamp(cfg, "0188")
@@ -154,23 +155,31 @@ def test_0189_waits_for_a_run_somebody_holds_and_holds_nobody(
             assert _one(conn, _MARK, held) is None and filling.is_alive()
             conn.execute("SET lock_timeout = '1s'")
             conn.execute(touch, (other,))
+            # What code of before writes meanwhile has its mark at once.
             assert _one(conn, _MARK, _run(conn, READ)) == READ
+            assert _one(conn, _MARK, _run(conn, {"output": "o"})) == {}
             long.commit()
         filling.join(60)
         assert not failed and not filling.is_alive()
         assert _one(conn, _MARK, held) == READ
 
 
-def test_0189_fails_rather_than_leave_a_run_everybody_would_see(
+def test_0189_leaves_a_run_that_stays_held_unmarked(
     unmarked: tuple[ModuleType, str, list[uuid.UUID]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module, dsn, (held, _) = unmarked
+    """Without a mark it goes by its context, and its next write makes one."""
+    module, dsn, (held, other) = unmarked
     monkeypatch.setattr(module, "_PATIENCE", 0.0)
     with psycopg.connect(dsn) as long:
         long.execute("SELECT 1 FROM agent_run WHERE id = %s FOR UPDATE", (held,))
-        with pytest.raises(RuntimeError, match="run the upgrade again"):
-            module._mark_runs()
-    module._mark_runs()
+        module._mark_runs()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        assert _one(conn, _MARK, held) is None
+        assert _one(conn, _MARK, other) == READ
+        conn.execute(
+            "UPDATE agent_run SET context = context || '{\"a\": 1}' WHERE id = %s", (held,)
+        )
+        assert _one(conn, _MARK, held) == READ
 
 
 def test_0189_bounds_its_lock_wait() -> None:

@@ -48,6 +48,7 @@ from sqlalchemy import (
     cast,
     func,
     literal,
+    literal_column,
     not_,
     or_,
     select,
@@ -93,14 +94,27 @@ UNPLACED: Final = "?"
 OUTSIDE_WORDS: Final = "oc8/outside:words"
 #: In what `FLOW_AREAS_KEY` holds: the agents whose runs read it.
 _AGENTS_KEY: Final = "agents"
+#: The mark of a run that read nothing.
+NOTHING_READ: Final[ColumnElement[Any]] = literal_column("'{}'::jsonb")
 _MEMBERS_OWN = re.compile(r"(?s).*:member:([0-9a-f-]{36})")
 
 
 def run_mark() -> ColumnElement[Any]:
     """What the checks here read of `m.AgentRun.context`, for a query: the
     entries, who read them and for whom, and whose run it is (`runtime.person`).
-    NULL for a run that read nothing (migration 0189)."""
-    return m.AgentRun.data_mark.expression
+    Empty for a run that read nothing. One without a mark, as long as migration
+    0189 has not come to it, says it by its context."""
+    return func.coalesce(m.AgentRun.data_mark, m.AgentRun.context, type_=JSONB)
+
+
+def run_is_marked() -> ColumnElement[bool]:
+    """The queried run read something. The first condition is a partial index's
+    (migration 0189), which also holds the runs without a mark."""
+    mark, context = m.AgentRun.data_mark.expression, m.AgentRun.context.expression
+    return and_(
+        mark.is_distinct_from(NOTHING_READ),
+        or_(mark.is_not(None), context.has_key(AREAS_KEY)),
+    )
 
 
 def system_key(conn: m.McpConnection) -> str:
@@ -324,7 +338,7 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
     if not ids:
         return frozenset()
     these = one_of(m.AgentRun.id, ids)
-    entries = await distinct_entries(db, run_mark(), these)
+    entries = await distinct_entries(db, run_mark(), run_is_marked(), these)
     if OUTSIDE_WORDS not in entries and ids - set(await db.scalars(started_inside(these))):
         entries |= {OUTSIDE_WORDS}
     return entries
@@ -338,8 +352,7 @@ async def distinct_entries(
     return frozenset(
         await db.scalars(
             select(func.jsonb_array_elements_text(entries))
-            # The first condition is a run's partial index's (migration 0189).
-            .where(stored.is_not(None), *where, func.jsonb_typeof(entries) == "array")
+            .where(*where, func.jsonb_typeof(entries) == "array")
             .distinct()
         )
     )
@@ -436,7 +449,7 @@ async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Ma
     unasked = run_mark()[UNASKED_KEY].astext.is_not_distinct_from("true")
     rows = await db.execute(
         select(m.AgentRun.agent_id, func.bool_or(unasked))
-        .where(one_of(m.AgentRun.id, ids), run_mark().is_not(None))
+        .where(one_of(m.AgentRun.id, ids), run_is_marked())
         .group_by(m.AgentRun.agent_id)
     )
     by_agent = {agent_id: bool(some) for agent_id, some in rows}
@@ -457,7 +470,7 @@ async def run_readers(
     # still holds it with none.
     rows = await db.execute(
         select(*(run_mark()[key] for key in keys))
-        .where(one_of(m.AgentRun.id, ids), run_mark().is_not(None))
+        .where(one_of(m.AgentRun.id, ids), run_is_marked())
         .distinct()
     )
     return frozenset().union(*(readers_of(dict(zip(keys, row, strict=True))) for row in rows))
