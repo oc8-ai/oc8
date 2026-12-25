@@ -24,6 +24,7 @@ from oc8.authz.pdp import UsageLimit
 from oc8.credentials.access_list import MAX_ENTRY_LENGTH, parse_access_list
 from oc8.data_rights.areas import Area
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login, tool_origin
+from oc8.world.contract import WorldDecl
 
 logger = logging.getLogger(__name__)
 
@@ -899,6 +900,9 @@ class ToolPackConnection(BaseModel):
     #: Arguments that name no field and reach no other record. With
     #: `data_areas`, an argument in none of these lists cannot be placed.
     plain_arguments: list[str] = []
+    #: How this connection's records translate to the map (`oc8.world`). None:
+    #: they do not come into it.
+    world: WorldDecl | None = None
 
     @property
     def served_tools(self) -> set[str]:
@@ -935,6 +939,7 @@ class ToolPackConnection(BaseModel):
                 "sort_arguments",
                 "refused_arguments",
                 "plain_arguments",
+                "world",
             ),
         )
         return out
@@ -1236,6 +1241,13 @@ class ToolPackConnection(BaseModel):
                     f"connection '{self.key}' declares tool_labels for unknown tool(s): "
                     f"{', '.join(unknown)}"
                 )
+        return self
+
+    # Last: it relies on what the validators above have checked.
+    @model_validator(mode="after")
+    def _world_stays_within_the_data_rights(self) -> ToolPackConnection:
+        if self.world is not None:
+            self.world.check(self)
         return self
 
 
@@ -2131,6 +2143,13 @@ class Manifest(BaseModel):
                         f"trigger {decl.type!r}: conversation calls {', '.join(missing)}, "
                         "which no connection of the capa serves"
                     )
+        return self
+
+    @model_validator(mode="after")
+    def _world_says_where_a_login_leads(self) -> Manifest:
+        for connection in self.tool_pack.connections if self.tool_pack is not None else []:
+            if connection.world is not None:
+                connection.world.check_place(connection, self.credential_types)
         return self
 
     @model_validator(mode="after")

@@ -40,6 +40,7 @@ NEWER = {
     "sort_arguments",
     "refused_arguments",
     "plain_arguments",
+    "world",
     "person_message",
     "conversation",
 }
@@ -119,3 +120,15 @@ def test_an_attribute_in_use_is_stored(attribute: dict[str, Any]) -> None:
     assert attribute.items() <= field.items()
     assert NEWER & set(field) == set(attribute)
     assert parse_manifest(dumped) == parse_manifest(data)
+
+
+def test_a_stored_manifest_without_world_reads_as_before() -> None:
+    """The bytes a release before `world` stored: read, and given back as they
+    were, so a rollback can read them too."""
+    stored = parse_manifest(EXAMPLE).model_dump(mode="json")
+    assert "world" not in stored["tool_pack"]["connections"][0]
+    manifest = parse_manifest(stored)
+    assert manifest.tool_pack is not None
+    assert manifest.tool_pack.connections[0].world is None
+    assert manifest.model_dump(mode="json") == stored
+    assert _artifact_hash(manifest).hex() == EXAMPLE_HASH_0_84

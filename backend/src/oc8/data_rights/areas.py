@@ -79,6 +79,13 @@ def call_areas(
     declared = _manifest_connection(conn)
     if declared is None:
         return frozenset({"all"}) if _has_no_manifest(conn) else None
+    return declared_call_areas(declared, tool, arguments)
+
+
+def declared_call_areas(
+    declared: ToolPackConnection, tool: str, arguments: Mapping[str, Any]
+) -> frozenset[str] | None:
+    """`call_areas` by what a manifest declares, also before it is installed."""
     if tool in declared.metadata_tools:
         return frozenset()
     if not declared.data_areas:

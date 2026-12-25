@@ -1,0 +1,375 @@
+"""How a capa's records translate to the map: `[connections.world]` in its
+`tool_pack.toml`, and the checks it has to pass when the manifest is parsed.
+
+Core names no system and no kind of record of one. Everything declared here is
+fetched with the organisation's login and shown by the area of its entity, so a
+declaration may name only what a right on that area covers anyway
+(`ToolPackConnection.data_areas` and `data_fields`).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+if TYPE_CHECKING:
+    from oc8.capas.manifest import CredentialTypeSpec, ToolPackConnection
+
+#: What a record is to oc8. Any other word of the form below is a capa's own.
+CoreKind = Literal[
+    "company",
+    "person",
+    "deal",
+    "order",
+    "invoice",
+    "ticket",
+    "project",
+    "task",
+    "appointment",
+    "document",
+    "product",
+]
+Kind = CoreKind | Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,30}$")]
+#: `works_at` and `part_of` say what a thing is within its system, before records
+#: of several systems are compared; the others only connect two things.
+LinkKind = Literal["works_at", "part_of", "belongs_to", "concerns"]
+#: The rules of `ck_world_key_rule`.
+KeyRule = Literal["vat", "mail", "domain"]
+Role = Literal["customer", "supplier"]
+#: What an event says (`WorldEvent.what`).
+EventCode = Literal[
+    "created", "status_changed", "confirmed", "won", "paid", "done", "cancelled", "closed"
+]
+
+Name = Annotated[str, StringConstraints(min_length=1)]
+#: A text for people: English, translated by the capa's `i18n/*.po` like every
+#: other text of a manifest (see `ToolLabel`).
+LocalizedText = Name
+Scalar = bool | int | float | str
+#: `[field, operator, compared value]`, as in a filter of the source: core tests
+#: a fetched record with it and also asks the source for those it holds for.
+#: `false` stands for an empty field.
+Test = tuple[Name, Literal["=", "!=", "<", "<=", ">", ">=", "in", "not in"], Scalar | list[Scalar]]
+#: Holds when every test does.
+Condition = Annotated[list[Test], Field(min_length=1)]
+
+#: The one variable of a checked query, always a whole value.
+RECORD_ID: Final = "{record_id}"
+
+
+def _fields_of(*conditions: Condition | None) -> set[str]:
+    return {field for condition in conditions for field, _, _ in condition or []}
+
+
+class _Declared(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _lists_are_compared_as_lists(self) -> _Declared:
+        for name in type(self).model_fields:
+            if name in ("when", "open_when", "archived_when", "only_when_linked"):
+                for field, operator, value in getattr(self, name) or []:
+                    if isinstance(value, list) != (operator in ("in", "not in")):
+                        raise ValueError(
+                            f"{name}: '{field}' {operator!r} takes "
+                            + ("a single value" if isinstance(value, list) else "a list")
+                        )
+        return self
+
+
+class LinkDecl(_Declared):
+    """`field` names a record of `entity`. `when`: only on records it holds for."""
+
+    field: Name
+    kind: LinkKind
+    entity: Name
+    when: Condition | None = None
+
+
+class RoleDecl(_Declared):
+    """To this record, the one its link `field` names is a customer or supplier.
+    Kept with THIS record: an invoice makes somebody a customer, and only who may
+    see the invoice may learn it."""
+
+    role: Role
+    field: Name
+    when: Condition | None = None
+
+
+class PartDecl(_Declared):
+    """Records that are no thing of their own but part of the one `field` names,
+    as an address is of its company. Where `when` holds, the record is a `kind`
+    with a `part_of` link and nothing else: no other link, no role, no key."""
+
+    when: Condition
+    kind: Kind
+    field: Name
+    entity: Name
+    #: Its name, where that is another field than the entity's.
+    name: str = ""
+
+
+class EventDecl(_Declared):
+    """Without `field`: the record was created. Otherwise `field`, which the map
+    has to keep (the status or a fact), changed to one of `to`, or at all."""
+
+    what: EventCode
+    field: str = ""
+    to: list[Scalar] = []
+
+    @model_validator(mode="after")
+    def _created_or_a_change(self) -> EventDecl:
+        if (self.what == "created") == bool(self.field) or (self.to and not self.field):
+            raise ValueError("an event is either 'created' or names the field that changed")
+        return self
+
+
+class EntityDecl(_Declared):
+    """One kind of record of the system. All names are fields of the record."""
+
+    kind: Kind
+    #: Field -> value -> kind, the first that fits; the value as JSON writes it
+    #: ("true").
+    kind_when: dict[str, dict[str, Kind]] = {}
+    name: Name
+    changed: Name
+    created: Name
+    status: Name | None = None
+    #: None: this kind of record is neither open nor closed.
+    open_when: Condition | None = None
+    archived_when: Condition | None = None
+    due: Name | None = None
+    facts: list[Name] = []
+    keys: dict[KeyRule, Name] = {}
+    links: list[LinkDecl] = []
+    roles: list[RoleDecl] = []
+    part_of: PartDecl | None = None
+    #: Records it holds for come only when another record names them.
+    only_when_linked: Condition | None = None
+    #: Added to EVERY request for this entity, one by id included, in the
+    #: source's own form: what it does not let through stays out. Its fields need
+    #: not be released, as they are never fetched.
+    leave_out: list[Any] = []
+    events: list[EventDecl] = []
+
+    @property
+    def fields(self) -> list[str]:
+        """Every field the map reads, sorted: what to ask the source for."""
+        part = self.part_of
+        named = {self.name, self.changed, self.created, *self.kind_when, *self.facts}
+        named |= {name for name in (self.status, self.due) if name}
+        named |= set(self.keys.values())
+        named |= _fields_of(self.open_when, self.archived_when, self.only_when_linked)
+        pointing: list[LinkDecl | RoleDecl] = [*self.links, *self.roles]
+        for declared in pointing:
+            named |= {declared.field} | _fields_of(declared.when)
+        if part is not None:
+            named |= {part.field, part.name or self.name} | _fields_of(part.when)
+        return sorted(named)
+
+    @model_validator(mode="after")
+    def _refers_to_what_it_keeps(self) -> EntityDecl:
+        linked = {link.field for link in self.links}
+        if stray := sorted({role.field for role in self.roles} - linked):
+            raise ValueError(f"roles of fields that are no links: {stray}")
+        kept = {self.status, *self.facts}
+        if lost := sorted(e.field for e in self.events if e.field and e.field not in kept):
+            raise ValueError(f"events of fields that are neither the status nor a fact: {lost}")
+        return self
+
+
+class QueryDecl(_Declared):
+    """A question about one record that the system answers live."""
+
+    key: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
+    label: LocalizedText
+    #: What it finds; the call reaches this entity's area and no other.
+    entity: Name
+    #: The entity whose record is asked about: `{record_id}` is its id.
+    of: Name
+    tool: Name
+    arguments: dict[str, Any]
+
+    def call_arguments(self, record_id: int | str) -> dict[str, Any]:
+        """The arguments of the call for one record, its id as the source's
+        filters take it (a number stays a number)."""
+        filled: dict[str, Any] = _filled(self.arguments, record_id)
+        return filled
+
+
+class PageDecl(_Declared):
+    """How the list tool is asked for a page, and how its answer reads."""
+
+    #: Names of the tool's arguments.
+    entity: Name
+    filter: Name
+    fields: Name
+    order: Name
+    limit: Name
+    offset: Name
+    #: The most records one call gives.
+    size: Annotated[int, Field(ge=1)]
+    #: How a filter writes a time (`strftime`, in UTC).
+    time_format: Name
+    #: Where the answer holds the records and how many there are in all.
+    records: Name
+    total: Name
+    #: Fields of the answer that, unless empty, say that something is missing.
+    incomplete: list[Name] = []
+    #: Added by core to every page, never by an agent: the connection's
+    #: `refused_arguments` hold for agents as before.
+    fixed: dict[str, Any] = {}
+
+    def arguments(
+        self,
+        entity: str,
+        *,
+        fields: Sequence[str],
+        where: Sequence[Any],
+        order: str,
+        limit: int,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """The arguments of one page, without the `fixed` ones."""
+        return {
+            self.entity: entity,
+            self.fields: list(fields),
+            self.filter: list(where),
+            self.order: order,
+            self.limit: limit,
+            self.offset: offset,
+        }
+
+    @model_validator(mode="after")
+    def _each_argument_once(self) -> PageDecl:
+        named = [self.entity, self.filter, self.fields, self.order, self.limit, self.offset]
+        if len({*named, *self.fixed}) != len(named) + len(self.fixed):
+            raise ValueError("page: an argument is named twice, or fixed as well")
+        return self
+
+
+class WorldDecl(_Declared):
+    #: The login fields that say WHERE it leads. Records of two places are never
+    #: mixed, whatever their ids.
+    place: list[Name] = []
+    list_tool: Name
+    page: PageDecl
+    entities: Annotated[dict[str, EntityDecl], Field(min_length=1)]
+    queries: list[QueryDecl] = []
+
+    def check(self, connection: ToolPackConnection) -> None:
+        """Raise ValueError for anything the connection's data rights do not
+        cover, or that names what is not there."""
+        where = f"connection '{connection.key}' world"
+        scopes = connection.scopes if isinstance(connection.scopes, dict) else {}
+        read = scopes.get("read") or []
+        for tool in (self.list_tool, *(query.tool for query in self.queries)):
+            if tool not in read:
+                raise ValueError(f"{where}: '{tool}' is not one of the tools in scopes.read")
+        for name, entity in self.entities.items():
+            self._check_entity(f"{where} entity '{name}'", name, entity, connection)
+        keys = [query.key for query in self.queries]
+        if len(keys) != len(set(keys)):
+            raise ValueError(f"{where}: two queries have one key")
+        for query in self.queries:
+            self._check_query(f"{where} query '{query.key}'", query, connection)
+
+    def _check_entity(
+        self, where: str, name: str, entity: EntityDecl, connection: ToolPackConnection
+    ) -> None:
+        from oc8.data_rights.areas import declared_call_areas
+
+        area = connection.data_areas.get(name)
+        if area is None:
+            raise ValueError(f"{where} has no data area")
+        if unlisted := sorted(set(entity.fields) - set(connection.data_fields.get(name, ()))):
+            raise ValueError(f"{where} reads fields missing in data_fields: {unlisted}")
+        # A record has one area. What needs a further one would be shown without it.
+        further = connection.field_areas.get(name, {})
+        if others := sorted(f for f in entity.fields if further.get(f, area) != area):
+            raise ValueError(f"{where} reads fields of another data area: {others}")
+        targets = {link.entity for link in entity.links}
+        targets |= {entity.part_of.entity} if entity.part_of else set()
+        if unknown := sorted(targets - set(self.entities)):
+            raise ValueError(f"{where} links to undeclared entities: {unknown}")
+        # The pages core will ask for, judged like anybody's call. This finds a
+        # misspelt argument and a link compared with anything but ids.
+        for condition in (entity.open_when, entity.archived_when, entity.only_when_linked, []):
+            page = self.page.arguments(
+                name,
+                fields=["id", *entity.fields],
+                where=[[entity.changed, ">=", ""], *map(list, condition or [])],
+                order=f"{entity.changed},id",
+                limit=self.page.size,
+            )
+            if declared_call_areas(connection, self.list_tool, page) != frozenset({area}):
+                raise ValueError(
+                    f"{where}: a page of it cannot be placed in its data area; check the "
+                    "argument names under page, and that links are compared with ids only"
+                )
+
+    def _check_query(self, where: str, query: QueryDecl, connection: ToolPackConnection) -> None:
+        from oc8.data_rights.areas import declared_call_areas
+
+        if unknown := sorted({query.entity, query.of} - set(self.entities)):
+            raise ValueError(f"{where} names undeclared entities: {unknown}")
+        texts = list(_texts(query.arguments))
+        if stray := sorted({t for t in texts if re.search(r"[{}]", t) and t != RECORD_ID}):
+            raise ValueError(
+                f"{where}: {RECORD_ID} is the only variable, and always a whole value: {stray}"
+            )
+        if RECORD_ID not in texts:
+            raise ValueError(f"{where} does not ask about a record: {RECORD_ID} is missing")
+        area = connection.data_areas[query.entity]
+        areas = declared_call_areas(connection, query.tool, query.call_arguments(1))
+        if areas is None:
+            raise ValueError(f"{where}: its data areas cannot be told")
+        if areas != frozenset({area}):
+            raise ValueError(f"{where} touches {sorted(areas)}, not just '{area}'")
+
+    def check_place(
+        self, connection: ToolPackConnection, credential_types: Iterable[CredentialTypeSpec]
+    ) -> None:
+        """Raise ValueError unless it can be told where a login leads: `place`
+        names plain fields of the login type, and is empty only where the
+        connection has an address of its own or the login type has none."""
+        from oc8.capas.manifest import PLAIN_SETUP_FIELD_KINDS
+
+        where = f"connection '{connection.key}' world"
+        login = next((t for t in credential_types if t.name == connection.credential_type), None)
+        plain = (
+            {f.key for f in login.fields if f.kind in PLAIN_SETUP_FIELD_KINDS} if login else set()
+        )
+        if bad := sorted(set(self.place) - plain):
+            raise ValueError(f"{where} place names no plain field of the login type: {bad}")
+        # A login type this capa does not declare may have such fields.
+        may_lead = bool(plain) or (login is None and bool(connection.credential_type))
+        if not self.place and may_lead and not connection.server_url:
+            raise ValueError(f"{where} needs a place: the login fields that say where it leads")
+
+
+def _filled(value: Any, record_id: int | str) -> Any:
+    if value == RECORD_ID:
+        return record_id
+    if isinstance(value, Mapping):
+        return {key: _filled(item, record_id) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_filled(item, record_id) for item in value]
+    return value
+
+
+def _texts(value: Any) -> Iterable[str]:
+    """Every text in `value`. A key is given with a brace of its own where it is
+    the variable, which only a value may be."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield f"{key}:" if "{" in str(key) else str(key)
+            yield from _texts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _texts(item)

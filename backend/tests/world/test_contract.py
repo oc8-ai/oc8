@@ -1,0 +1,370 @@
+"""What a capa may declare for the map, and what is refused when its manifest
+is parsed. The example is of no real system."""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import CheckConstraint
+
+from oc8.capas.manifest import ManifestError, parse_manifest
+from oc8.data_rights.areas import declared_call_areas
+from oc8.models.world import WorldKey
+from oc8.world.contract import KeyRule, Kind, WorldDecl
+
+PARTY, BILL = "party", "bill"
+BASE: dict[str, Any] = {
+    "name": "example",
+    "version": "1.0.0",
+    "type": "tool_pack",
+    "credential_types": [
+        {
+            "name": "example_login",
+            "display_name": "Example",
+            "fields": [
+                {"key": "address", "label": "Address", "kind": "url"},
+                {"key": "token", "label": "Token", "kind": "password"},
+            ],
+        }
+    ],
+    "tool_pack": {
+        "connections": [
+            {
+                "key": "main",
+                "name": "example",
+                "server_url": "",
+                "credential_type": "example_login",
+                "scopes": {"read": ["find", "peek"], "modify": ["change"]},
+                "config": {"focus_spec": {"entity_field": "type"}},
+                "data_areas": {PARTY: "contacts", BILL: "accounting", "note": "support"},
+                "data_fields": {
+                    PARTY: ["title", "at", "born", "sort", "above", "tax", "gone"],
+                    BILL: ["title", "at", "born", "state", "payer", "sum", "payer_mail"],
+                    "note": ["title", "at"],
+                },
+                "relation_fields": {PARTY: ["above"], BILL: ["payer"]},
+                "field_areas": {BILL: {"payer_mail": "contacts"}},
+                "path_arguments": ["where", "columns", "sorting"],
+                "filter_arguments": ["where"],
+                "sort_arguments": ["sorting"],
+                "plain_arguments": ["type", "count", "skip"],
+                "refused_arguments": {"find": ["mode"]},
+                "world": {
+                    "place": ["address"],
+                    "list_tool": "find",
+                    "page": {
+                        "entity": "type",
+                        "filter": "where",
+                        "fields": "columns",
+                        "order": "sorting",
+                        "limit": "count",
+                        "offset": "skip",
+                        "size": 50,
+                        "time_format": "%Y-%m-%d",
+                        "records": "found",
+                        "total": "total",
+                        "incomplete": ["warning"],
+                        "fixed": {"mode": "all"},
+                    },
+                    "entities": {
+                        PARTY: {
+                            "kind": "company",
+                            "kind_when": {"sort": {"human": "person"}},
+                            "name": "title",
+                            "changed": "at",
+                            "created": "born",
+                            "archived_when": [["gone", "=", True]],
+                            "keys": {"vat": "tax"},
+                            "links": [
+                                {
+                                    "field": "above",
+                                    "kind": "works_at",
+                                    "entity": PARTY,
+                                    "when": [["sort", "=", "human"]],
+                                }
+                            ],
+                            "part_of": {
+                                "when": [["sort", "=", "address"], ["above", "!=", False]],
+                                "kind": "address",
+                                "field": "above",
+                                "entity": PARTY,
+                            },
+                            "only_when_linked": [["above", "=", False]],
+                            "leave_out": [["is_staff", "=", False]],
+                        },
+                        BILL: {
+                            "kind": "invoice",
+                            "name": "title",
+                            "changed": "at",
+                            "created": "born",
+                            "status": "state",
+                            "open_when": [["state", "in", ["sent", "late"]]],
+                            "facts": ["sum"],
+                            "links": [{"field": "payer", "kind": "belongs_to", "entity": PARTY}],
+                            "roles": [{"role": "customer", "field": "payer"}],
+                            "events": [
+                                {"what": "created"},
+                                {"what": "paid", "field": "state", "to": ["paid"]},
+                            ],
+                        },
+                    },
+                    "queries": [
+                        {
+                            "key": "open_bills",
+                            "label": "Open bills",
+                            "entity": BILL,
+                            "of": PARTY,
+                            "tool": "find",
+                            "arguments": {
+                                "type": BILL,
+                                "where": [["payer", "=", "{record_id}"]],
+                                "columns": ["title", "sum"],
+                            },
+                        }
+                    ],
+                },
+            }
+        ]
+    },
+}
+
+Change = Callable[[dict[str, Any], dict[str, Any]], object]
+
+
+def _parsed(change: Change = lambda connection, world: None) -> Any:
+    """The example's connection, after `change(connection, world)`."""
+    data = copy.deepcopy(BASE)
+    connection = data["tool_pack"]["connections"][0]
+    change(connection, connection["world"])
+    manifest = parse_manifest(data)
+    assert manifest.tool_pack is not None
+    return manifest.tool_pack.connections[0]
+
+
+def test_the_example_is_accepted_and_reads_the_same_when_stored() -> None:
+    parsed = _parsed()
+    stored = parsed.model_dump(mode="json")
+    assert WorldDecl.model_validate(stored["world"]) == parsed.world
+    bill = parsed.world.entities[BILL]
+    assert bill.fields == ["at", "born", "payer", "state", "sum", "title"]
+
+
+def _entity(name: str, /, **more: Any) -> Change:
+    return lambda _, world: world["entities"][name].update(more)
+
+
+def _query(**more: Any) -> Change:
+    return lambda _, world: world["queries"][0].update(more)
+
+
+def _arguments(**more: Any) -> Change:
+    return lambda _, world: world["queries"][0]["arguments"].update(more)
+
+
+def _page(**more: Any) -> Change:
+    return lambda _, world: world["page"].update(more)
+
+
+REFUSED: dict[str, tuple[Change, str]] = {
+    "an entity without a data area": (
+        lambda _, world: world["entities"].update(secret=world["entities"][PARTY]),
+        "'secret' has no data area",
+    ),
+    "a name that is not released": (_entity(BILL, name="margin"), r"data_fields: \['margin'\]"),
+    "a fact that is not released": (_entity(BILL, facts=["margin"]), r"\['margin'\]"),
+    "a key that is not released": (_entity(PARTY, keys={"mail": "mail"}), r"\['mail'\]"),
+    "a condition on a field that is not released": (
+        _entity(BILL, open_when=[["margin", ">", 0]]),
+        r"\['margin'\]",
+    ),
+    "a kind by a field that is not released": (
+        _entity(BILL, kind_when={"margin": {"0": "gift"}}),
+        r"\['margin'\]",
+    ),
+    "a link's condition on a field that is not released": (
+        _entity(
+            BILL,
+            roles=[],
+            links=[
+                {
+                    "field": "payer",
+                    "kind": "belongs_to",
+                    "entity": PARTY,
+                    "when": [["margin", ">", 0]],
+                }
+            ],
+        ),
+        r"\['margin'\]",
+    ),
+    "a part's condition on a field that is not released": (
+        _entity(
+            PARTY,
+            part_of={
+                "when": [["margin", ">", 0]],
+                "kind": "address",
+                "field": "above",
+                "entity": PARTY,
+            },
+        ),
+        r"\['margin'\]",
+    ),
+    "a field that needs a further area": (
+        _entity(BILL, facts=["payer_mail"]),
+        r"another data area: \['payer_mail'\]",
+    ),
+    "a list tool that changes something": (
+        lambda _, world: world.update(list_tool="change"),
+        "'change' is not one of the tools in scopes.read",
+    ),
+    "a query's tool that changes something": (
+        _query(tool="change"),
+        "'change' is not one of the tools in scopes.read",
+    ),
+    "tools nobody sorted into reads": (
+        lambda connection, _: connection.update(scopes=["find", "peek"]),
+        "'find' is not one of the tools in scopes.read",
+    ),
+    "a query whose area cannot be told": (_arguments(columns=["margin"]), "cannot be told"),
+    "a query with an argument agents are refused": (_arguments(mode="all"), "cannot be told"),
+    "a query that needs a further area": (
+        _arguments(columns=["title", "payer_mail"]),
+        r"touches \['accounting', 'contacts'\], not just 'accounting'",
+    ),
+    "a query of another area than its entity": (_query(entity=PARTY), "not just 'contacts'"),
+    "a query for an undeclared entity": (_query(entity="note"), r"undeclared entities: \['note'\]"),
+    "a query about an undeclared entity": (_query(of="note"), r"undeclared entities: \['note'\]"),
+    "another variable": (
+        _arguments(where=[["payer", "=", "{record_id}"], ["title", "=", "{user}"]]),
+        r"only variable.*\{user\}",
+    ),
+    "a variable inside a text": (
+        _arguments(where=[["title", "=", "x {record_id}"], ["payer", "=", "{record_id}"]]),
+        "only variable",
+    ),
+    "a variable as a key": (_arguments(**{"{record_id}": 1}), "only variable"),
+    "a query about no record": (_arguments(where=[]), r"\{record_id\} is missing"),
+    "two queries with one key": (
+        lambda _, world: world["queries"].append(world["queries"][0]),
+        "two queries have one key",
+    ),
+    "a link to an undeclared entity": (
+        _entity(BILL, roles=[], links=[{"field": "payer", "kind": "belongs_to", "entity": "note"}]),
+        r"links to undeclared entities: \['note'\]",
+    ),
+    "a part of an undeclared entity": (
+        _entity(
+            PARTY,
+            part_of={
+                "when": [["sort", "=", "address"]],
+                "kind": "address",
+                "field": "above",
+                "entity": "note",
+            },
+        ),
+        r"links to undeclared entities: \['note'\]",
+    ),
+    "a place the login does not have": (
+        lambda _, world: world.update(place=["address", "host"]),
+        r"no plain field of the login type: \['host'\]",
+    ),
+    "a place the login keeps as a secret": (
+        lambda _, world: world.update(place=["address", "token"]),
+        r"no plain field of the login type: \['token'\]",
+    ),
+    "no place although the login has plain fields": (
+        lambda _, world: world.update(place=[]),
+        "needs a place",
+    ),
+    "no place and a login type nobody declares": (
+        lambda connection, world: (world.update(place=[]), connection.update(credential_type="x")),
+        "needs a place",
+    ),
+    "a role of a field that is no link": (
+        _entity(BILL, roles=[{"role": "customer", "field": "title"}]),
+        "roles of fields that are no links",
+    ),
+    "an event of a field that is not kept": (
+        _entity(BILL, events=[{"what": "paid", "field": "title"}]),
+        "neither the status nor a fact",
+    ),
+    "a change without a field": (_entity(BILL, events=[{"what": "paid"}]), "names the field"),
+    "a link compared with a text": (
+        _entity(PARTY, only_when_linked=[["above", "=", "Acme"]]),
+        "cannot be placed",
+    ),
+    "a list compared with =": (_entity(BILL, open_when=[["state", "=", ["a"]]]), "a single value"),
+    "a single value compared with in": (_entity(BILL, open_when=[["state", "in", "a"]]), "a list"),
+    "a misspelt argument of the list tool": (_page(limit="maximum"), "cannot be placed"),
+    "an argument that is fixed as well": (_page(fixed={"where": []}), "named twice, or fixed"),
+    "a word that is no kind": (_entity(BILL, kind="Big Bill"), "should match pattern"),
+    "an unknown attribute": (_entity(BILL, nmae="title"), "Extra inputs"),
+}
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_is_refused(name: str) -> None:
+    change, said = REFUSED[name]
+    with pytest.raises(ManifestError, match=said):
+        _parsed(change)
+
+
+def test_leave_out_alone_may_name_what_is_not_released() -> None:
+    """It only narrows, and its field is not among those that are fetched."""
+    connection = _parsed()
+    party = connection.world.entities[PARTY]
+    assert party.leave_out == [["is_staff", "=", False]]
+    assert "is_staff" not in connection.data_fields[PARTY]
+    assert "is_staff" not in party.fields
+
+
+def test_a_connection_with_an_address_of_its_own_needs_no_place() -> None:
+    def change(connection: dict[str, Any], world: dict[str, Any]) -> None:
+        connection.update(server_url="https://example.test", transport="http")
+        world.update(place=[])
+
+    assert _parsed(change).world.place == []
+
+
+def test_a_login_of_secrets_only_needs_no_place() -> None:
+    data = copy.deepcopy(BASE)
+    data["credential_types"][0]["fields"].pop(0)
+    data["tool_pack"]["connections"][0]["world"]["place"] = []
+    parse_manifest(data)
+
+
+def test_a_page_is_refused_to_an_agent_only_for_what_core_adds() -> None:
+    connection = _parsed()
+    page = connection.world.page
+    asked = page.arguments(BILL, fields=["id", "title"], where=[], order="at,id", limit=50)
+    assert declared_call_areas(connection, "find", asked) == frozenset({"accounting"})
+    assert declared_call_areas(connection, "find", {**asked, **page.fixed}) is None
+
+
+def test_a_query_is_filled_with_the_id_as_it_is() -> None:
+    query = _parsed().world.queries[0]
+    assert query.call_arguments(7)["where"] == [["payer", "=", 7]]
+    assert query.call_arguments("a7")["where"] == [["payer", "=", "a7"]]
+    assert query.arguments["where"] == [["payer", "=", "{record_id}"]]
+
+
+@pytest.mark.parametrize("word", ["a", "Course", "1course", "course\n", "c" * 32, ""])
+def test_a_kind_of_its_own_is_one_plain_word(word: str) -> None:
+    kinds: TypeAdapter[Any] = TypeAdapter(Kind)
+    assert kinds.validate_python("course") == "course"
+    with pytest.raises(ValidationError):
+        kinds.validate_python(word)
+
+
+def test_the_key_rules_are_those_of_the_table() -> None:
+    checks = [
+        c
+        for c in WorldKey.metadata.tables["world_key"].constraints
+        if isinstance(c, CheckConstraint)
+    ]
+    (rule,) = [str(c.sqltext) for c in checks if c.name == "ck_world_key_rule"]
+    names = TypeAdapter(KeyRule).json_schema()["enum"]
+    assert rule == f"rule IN ({','.join(repr(name) for name in names)})"
