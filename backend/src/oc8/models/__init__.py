@@ -111,6 +111,17 @@ from oc8.models.run_input import RunInput
 from oc8.models.secrets import Secret, TenantDek
 from oc8.models.skills import ImportedSkillFile, Skill, SkillAssignment, SkillVersion
 from oc8.models.triggers import EventSourceCursor, Trigger
+from oc8.models.world import (
+    WorldCorrection,
+    WorldCursor,
+    WorldEvent,
+    WorldJoin,
+    WorldKey,
+    WorldLink,
+    WorldRef,
+    WorldSource,
+    WorldTouch,
+)
 
 __all__ = [
     "RULE_DECISIONS",
@@ -228,4 +239,13 @@ __all__ = [
     "ToolUsageCounter",
     "TotpCredential",
     "Trigger",
+    "WorldCorrection",
+    "WorldCursor",
+    "WorldEvent",
+    "WorldJoin",
+    "WorldKey",
+    "WorldLink",
+    "WorldRef",
+    "WorldSource",
+    "WorldTouch",
 ]

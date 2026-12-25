@@ -485,6 +485,7 @@ KEPT: Final[Mapping[str, str]] = {
     "contract_binding": _COMPANY,
     "data_area_release": _COMPANY,
     "lost_system_name": _COMPANY,
+    "world_correction": "which records a person said are the same thing: ids only, no text",
     "department": _COMPANY,
     "flow": _COMPANY,
     "flow_run": "a flow's own run; Oscar is no stage of one (`collab.flow_agent_stage`)",
