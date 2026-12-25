@@ -15,8 +15,10 @@ import uuid
 from typing import Any, Final
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -131,10 +133,21 @@ class WorldRef(Base, PkMixin, TenantMixin):
     )
     entity: Mapped[str] = mapped_column(Text, nullable=False)
     record_id: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The id as the number it is, to compare a range of them; NULL if it is none.
+    record_number: Mapped[int | None] = mapped_column(
+        BigInteger,
+        Computed(
+            "CASE WHEN record_id ~ '^[0-9]{1,18}$' THEN record_id::bigint END", persisted=True
+        ),
+    )
     #: What it is to oc8: company, person, order ...
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     #: `<system_key>:<area>`, as in `data_rights.touched`: who may see the row.
     entry: Mapped[str] = mapped_column(Text, nullable=False)
+    #: It is there only while another record names it (`only_when_linked`).
+    only_when_named: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     #: At most `NAME_CHARS`.
     name: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str | None] = mapped_column(Text)
@@ -164,6 +177,8 @@ class WorldRef(Base, PkMixin, TenantMixin):
         UniqueConstraint("source_id", "entity", "record_id", name="uq_world_ref_record"),
         CheckConstraint(f"char_length(name) <= {NAME_CHARS}", name="ck_world_ref_name"),
         Index("ix_world_ref_entry_kind_changed", "tenant_id", "entry", "kind", "changed_there"),
+        # A range of the nightly list.
+        Index("ix_world_ref_number", "source_id", "entity", "record_number"),
         # For `lower(name) LIKE 'abc%'`.
         Index("ix_world_ref_lower_name", "tenant_id", text("lower(name) text_pattern_ops")),
         Index(

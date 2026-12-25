@@ -125,16 +125,33 @@ class Erp:
         raise AssertionError("the map is not filled")
 
     async def busy(self) -> bool:
-        cursors = await self.cursors()
-        return any(
-            (c.token or {}).get(part, {}) and (c.token or {})[part].get("busy")
-            for c in cursors.values()
-            for part in ("open", "list")
-        )
+        """Whether the night's work of a kind is not begun, or not done."""
+        tokens = [c.token or {} for c in (await self.cursors()).values()]
+        parts = [t[part] for t in tokens if "live" in t for part in ("open", "list") if t.get(part)]
+        refused = any(t.get("refused") for t in tokens)
+        nights = {part.get("night") for part in parts}
+        return any(part.get("busy") for part in parts) or (len(nights) > 1 and not refused)
 
     async def night(self) -> PassResult:
         self.clock += dt.timedelta(days=1)
-        return await self.quiet()
+        done = await self.quiet()
+        if (await self.source()).state in sync.RUNNING:
+            # What waits for every kind to be listed.
+            done.removed += (await self.once()).removed
+        return done
+
+    def listing(self, call: Call | None = None) -> bool:
+        """Whether a call (the last) asks for a page of the nightly list."""
+        asked = (call or self.bridge.calls[-1]).arguments
+        by_id = any(c[:2] == ["id", "in"] for c in asked["domain"] if isinstance(c, list))
+        return set(asked["fields"]) <= {"id", "write_date"} and asked["limit"] > 1 and not by_id
+
+    def by_id(self) -> list[Call]:
+        return [
+            call
+            for call in self.bridge.calls
+            if any(c[:2] == ["id", "in"] for c in call.arguments["domain"] if isinstance(c, list))
+        ]
 
     async def cursors(self) -> dict[str, m.WorldCursor]:
         async with self.acme.app_session(self.acme.tenant) as db:
@@ -367,7 +384,7 @@ async def test_nothing_is_deleted_when_the_login_expires(erp: Erp) -> None:
     erp.clock += dt.timedelta(days=1)
 
     def expire(call: Call, page: list[dict[str, Any]]) -> None:
-        if call.arguments["fields"] == ["id"]:
+        if erp.listing(call):
             erp.bridge.login_problem = "auth"
 
     erp.bridge.race = expire
@@ -388,7 +405,7 @@ async def test_a_list_that_is_not_whole_deletes_nothing(erp: Erp, lie: str) -> N
 
     def lies(answer: dict[str, Any]) -> Any:
         rows = answer["records"]
-        if rows and set(rows[0]) == {"id"} and erp.bridge.calls[-1].arguments["limit"] > 1:
+        if rows and erp.listing():
             if lie == "half":
                 answer["records"] = rows[: len(rows) // 2]
                 answer["total"] = len(answer["records"])
@@ -433,21 +450,21 @@ async def test_a_problem_deletes_and_closes_nothing(erp: Erp, why: str) -> None:
 
 async def test_many_missing_records_are_asked_about(erp: Erp) -> None:
     await fill(erp)
-    erp.drop(PARTNER, *range(1, 6))
+    erp.drop(PARTNER, *range(1, 7))
     done = await erp.night()
     assert (done.problem, done.removed) == ("many_gone", 0)
     assert (await erp.source()).state == "failed"
     # Not from this moment on either.
     assert (await erp.once()).pages == 0
     # One of them is there again, and another is gone since.
-    erp.bridge.records[PARTNER].insert(0, partner(5))
+    erp.bridge.records[PARTNER].insert(0, partner(6))
     erp.drop(PARTNER, 9)
     answer = await erp.patch(confirmGone=True)
     assert answer.status_code == 200, answer.text
     assert answer.json()["problem"] is None
     assert (await erp.patch(confirmGone=True)).json()["detail"]["code"] == "already_answered"
-    assert (await erp.quiet()).removed == 4
-    assert set(await erp.refs()) == set(range(5, 21))
+    assert (await erp.quiet()).removed == 5
+    assert set(await erp.refs()) == set(range(6, 21))
     assert (await erp.source()).state == "live"
     # The next night takes the other.
     assert (await erp.night()).removed == 1
@@ -484,7 +501,7 @@ async def test_a_record_made_while_the_list_is_read_stays(erp: Erp) -> None:
 
     def race(call: Call, page: list[dict[str, Any]]) -> None:
         nonlocal made
-        if call.arguments["fields"] == ["id"] and len(page) > 1 and not made:
+        if erp.listing(call) and len(page) > 1 and not made:
             made = True
             erp.bridge.records[PARTNER].append(partner(999, write_date=erp.clock.isoformat()))
 
@@ -534,7 +551,7 @@ async def test_one_that_is_there_when_asked_for_stays(erp: Erp) -> None:
     async def hide() -> None:
         """Two lists that agree, and a record that is there all the same."""
         asked = erp.bridge.calls[-1].arguments
-        listing = asked["fields"] == ["id"] and asked["domain"][0][1] != "in"
+        listing = erp.listing() or (asked["order"], asked["limit"]) == ("id", 1)
         erp.drop(PARTNER, 4)
         if not listing:
             erp.bridge.records[PARTNER].append(away)
@@ -544,7 +561,253 @@ async def test_one_that_is_there_when_asked_for_stays(erp: Erp) -> None:
     assert len(await erp.refs()) == 20
 
 
+# ---------------------------------------------- the night: what the changes missed
+
+
+async def test_a_change_stored_minutes_late_is_found_at_night(erp: Erp) -> None:
+    """A long transaction writes the time it began."""
+    await fill(erp, 5)
+    erp.change(PARTNER, 5)
+    await erp.once()
+    late = erp.clock - STEP - dt.timedelta(minutes=4)
+    erp.there(PARTNER, 1).update(name="Solar22", write_date=late.isoformat())
+    await erp.once()
+    assert (await erp.refs())[1].name != "Solar22"
+    await erp.night()
+    assert (await erp.refs())[1].name == "Solar22"
+
+
+async def test_a_clock_set_back_there_hides_no_change(erp: Erp) -> None:
+    await fill(erp, 5)
+    erp.there(PARTNER, 1).update(name="Solar22", write_date=when(dt.timedelta(days=2)))
+    await erp.night()
+    ref = (await erp.refs())[1]
+    assert (ref.name, ref.changed_there) == ("Solar22", NOW - dt.timedelta(days=2))
+
+
+async def test_a_clock_set_back_here_hides_no_change(erp: Erp) -> None:
+    erp.clock += dt.timedelta(hours=1)
+    await fill(erp, 5)
+    erp.clock = NOW
+    await erp.patch(paused=True)
+    await erp.patch(paused=False)
+    erp.change(PARTNER, 1, name="Solar22")
+    await erp.once()
+    assert (await erp.refs())[1].name == "Solar22"
+
+
+async def test_a_restored_backup_is_followed_within_a_night(erp: Erp) -> None:
+    erp.bridge.records[ORDER] = [thing(1, state="sale"), thing(2, state="sale")]
+    await erp.quiet()
+    before = dict(erp.there(ORDER, 1))
+    erp.change(ORDER, 1, state="cancel")
+    await erp.once()
+    assert (await erp.refs(ORDER))[1].status == "cancel"
+    # Never open, neither here nor there: only the list compares it.
+    erp.there(ORDER, 1).update(before)
+    await erp.night()
+    ref = (await erp.refs(ORDER))[1]
+    assert ref.status == "sale"
+    assert ref.changed_there == dt.datetime.fromisoformat(before["write_date"])
+
+
+async def test_a_night_without_changes_fetches_nothing_by_id(erp: Erp) -> None:
+    erp.bridge.records[PARTNER] = [*(partner(n) for n in range(1, 131)), person(500)]
+    erp.bridge.records[INVOICE] = [invoice(1, 500, payment_state="paid")]
+    erp.bridge.records[ORDER] = [thing(1, state="sale", write_date=False)]
+    await erp.quiet()
+    # Finds the order, which has no change time.
+    await erp.night()
+    assert await erp.refs(ORDER)
+    erp.bridge.calls.clear()
+    await erp.night()
+    assert erp.bridge.calls and not erp.by_id()
+
+
+async def test_a_private_customer_away_for_a_night_comes_back(erp: Erp) -> None:
+    erp.bridge.records[PARTNER] = [
+        person(1),
+        *(partner(n) for n in range(2, 21)),
+        # Newer, so that the look back does not find them.
+        partner(30, dt.timedelta(hours=1)),
+    ]
+    erp.bridge.records[INVOICE] = [
+        invoice(1, 1, payment_state="paid"),
+        invoice(2, 3, write_date=when(dt.timedelta(hours=1))),
+    ]
+    await erp.quiet()
+    away = [erp.there(PARTNER, 1), erp.there(PARTNER, 2)]
+    erp.drop(PARTNER, 1, 2)
+    assert (await erp.night()).removed == 2
+    erp.bridge.records[PARTNER] += away
+    await erp.night()
+    refs = await erp.refs()
+    assert {1, 2} <= set(refs)
+    assert refs[1].id in {ref for _, _, ref in await link_rows(erp)}
+
+
+async def test_a_private_customer_named_while_contacts_were_closed_comes(erp: Erp) -> None:
+    old = dt.timedelta(days=30)
+    contacts = [person(1, write_date=when(old)), person(2, write_date=when(old)), partner(3)]
+    erp.bridge.records[PARTNER] = contacts
+    await erp.quiet()
+    assert set(await erp.refs()) == {3}
+    del erp.bridge.records[PARTNER]
+    erp.bridge.records[INVOICE] = [
+        invoice(1, 1, payment_state="paid", write_date=erp.clock.isoformat())
+    ]
+    await erp.once()
+    assert set(await erp.refs(INVOICE)) == {1}
+    erp.clock += dt.timedelta(hours=1)
+    erp.bridge.records[PARTNER] = contacts
+    erp.bridge.records[INVOICE].append(invoice(2, 3, write_date=erp.clock.isoformat()))
+    await erp.once()
+    await erp.night()
+    # The other is still nobody's.
+    assert set(await erp.refs()) == {1, 3}
+
+
+@pytest.mark.parametrize(
+    ("gone", "of", "asks"), [(1, 4, False), (5, 5, False), (6, 6, True), (6, 100, False)]
+)
+async def test_a_few_records_go_without_asking(erp: Erp, gone: int, of: int, asks: bool) -> None:
+    await fill(erp, of)
+    erp.drop(PARTNER, *range(1, gone + 1))
+    done = await erp.night()
+    assert (done.problem == "many_gone") == asks
+    assert len(await erp.refs()) == (of if asks else of - gone)
+    assert (await erp.source()).state == ("failed" if asks else "live")
+
+
+async def nobody_names(erp: Erp) -> None:
+    """Ten private customers whose invoices went to somebody else."""
+    erp.bridge.records[PARTNER] = [*(person(n) for n in range(1, 12)), partner(20)]
+    erp.bridge.records[INVOICE] = [invoice(n, n, payment_state="paid") for n in range(1, 12)]
+    erp.bridge.records[ORDER] = [thing(1, state="sale")]
+    await erp.quiet()
+    assert len(await erp.refs()) == 12
+    for n in range(1, 11):
+        erp.change(INVOICE, n, partner_id=[20, "x"])
+    await erp.once()
+    assert len(await erp.refs()) == 12
+
+
+async def test_a_private_customer_nobody_names_any_more_goes_at_night(erp: Erp) -> None:
+    await nobody_names(erp)
+    done = await erp.night()
+    # Far more than a fifth, and nobody is asked.
+    assert (done.problem, done.removed) == (None, 10)
+    assert set(await erp.refs()) == {11, 20}
+    erp.bridge.calls.clear()
+    assert (await erp.night()).removed == 0
+    # Named again, it comes again.
+    erp.change(INVOICE, 1, partner_id=[1, "x"])
+    await erp.once()
+    assert set(await erp.refs()) == {1, 11, 20}
+
+
+async def test_after_half_a_night_no_private_customer_goes(erp: Erp) -> None:
+    await nobody_names(erp)
+    orders = erp.bridge.records.pop(ORDER)
+    assert (await erp.night()).removed == 0
+    assert len(await erp.refs()) == 12
+    erp.bridge.records[ORDER] = orders
+    assert (await erp.night()).removed == 10
+
+
+async def test_a_long_list_comes_round_soon_and_changes_come_first(erp: Erp) -> None:
+    tenant = erp.acme.tenant
+    await fill(erp, 2500)
+    erp.clock += dt.timedelta(days=1)
+    erp.bridge.calls.clear()
+    began = erp.clock
+    await erp.once()
+    # Found by the next look, by all kinds.
+    soon = began + dt.timedelta(seconds=sync.TICK_S)
+    assert all(c.next_at and c.next_at < soon for c in (await erp.cursors()).values())
+    assert await sync.due_sources(tenant, soon) == [(erp.id, True)]
+    # One that had to wait for a place counts like any other.
+    assert await sync.due_sources(tenant, soon + STEP) == [(erp.id, False)]
+    erp.clock = soon
+    erp.change(PARTNER, 1, name="Solar22")
+    erp.bridge.calls.clear()
+    await erp.once()
+    first = next(call for call in erp.bridge.calls if erp.listing(call))
+    assert erp.bridge.calls.index(first) >= len(KINDS)
+    assert (await erp.refs())[1].name == "Solar22"
+    await erp.quiet()
+    began = erp.clock
+    await erp.once()
+    assert all(c.next_at == began + STEP for c in (await erp.cursors()).values())
+
+
+async def test_what_the_list_of_a_night_costs(erp: Erp) -> None:
+    await fill(erp, 2500)
+    erp.bridge.calls.clear()
+    await erp.night()
+    of_it = [
+        call.arguments
+        for call in erp.bridge.calls
+        if call.arguments["model"] == PARTNER and call.arguments["order"] == "id"
+    ]
+    # 25 pages, and a count for at most every ten; a pass may split them.
+    assert 28 <= len(of_it) <= 32
+
+
+async def test_a_complete_list_is_noted(erp: Erp) -> None:
+    await fill(erp)
+    assert (await erp.cursors())[PARTNER].listed_at is None
+    await erp.night()
+    at = (await erp.cursors())[PARTNER].listed_at
+    assert at is not None and erp.clock - at < dt.timedelta(hours=1)
+
+
+async def test_a_list_that_never_matches_is_shown(erp: Erp) -> None:
+    await fill(erp)
+    lying = True
+
+    def lies(answer: dict[str, Any]) -> Any:
+        asked = erp.bridge.calls[-1].arguments
+        if lying and asked["model"] == PARTNER and asked["order"] == "id" and asked["limit"] == 1:
+            answer["total"] += 1
+        return answer
+
+    erp.bridge.changes = lies
+    for night in range(1, 4):
+        await erp.night()
+        source = await erp.source()
+        assert (source.state, source.problem) == ("live", "incomplete" if night == 3 else None)
+    # It goes on reading, and goes on saying so.
+    erp.change(PARTNER, 1, name="Solar22")
+    await erp.once()
+    assert (await erp.refs())[1].name == "Solar22"
+    assert (await erp.source()).problem == "incomplete"
+    lying = False
+    await erp.night()
+    assert (await erp.source()).problem is None
+
+
 # ----------------------------------------------------------------- the problems
+
+
+@pytest.mark.parametrize("broken", [(PARTNER,), (PARTNER, LEAD)])
+async def test_a_kind_that_fails_holds_up_no_other(erp: Erp, broken: tuple[str, ...]) -> None:
+    erp.bridge.records[ORDER] = [thing(1)]
+    erp.bridge.records[TASK] = [task(1)]
+
+    def race(call: Call, _: list[dict[str, Any]]) -> None:
+        if call.arguments["model"] in broken:
+            raise ConnectionError(MARKER)
+
+    erp.bridge.race = race
+    # With two in a row it looks as if the system were away.
+    for _ in broken:
+        await erp.once()
+        assert (await erp.source()).problem == "unreachable"
+    assert set(await erp.refs(ORDER)) == set(await erp.refs(TASK)) == {1}
+    await erp.once()
+    # What was read well does not wait longer for it.
+    assert (await erp.cursors())[ORDER].failures == 0
 
 
 async def test_a_missing_app_ends_only_its_kind(erp: Erp) -> None:
@@ -757,6 +1020,7 @@ async def test_an_older_answer_does_not_undo_a_newer_one(erp: Erp) -> None:
                 entities=world.entities,
                 areas=declared.data_areas,
                 asked_at=asked_at,
+                now=NOW,
             )
     assert (await erp.refs())[1].name == "new"
 
@@ -808,6 +1072,18 @@ async def test_equal_ids_of_two_sources_are_two_records(erp: Erp) -> None:
             changed_there=NOW,
         )
         db.add(other)
+        await db.flush()
+        # It names a private customer there, whose id somebody has here too.
+        db.add(
+            m.WorldLink(
+                tenant_id=acme.tenant,
+                from_ref_id=other.id,
+                kind="belongs_to",
+                to_entity=PARTNER,
+                to_record_id="9",
+            )
+        )
+    erp.bridge.records[PARTNER].append(person(9, write_date=erp.clock.isoformat()))
     # Names a record that only the other system has.
     erp.bridge.records[INVOICE].append(invoice(2, 2, write_date=erp.clock.isoformat()))
     await erp.once()
@@ -815,6 +1091,7 @@ async def test_equal_ids_of_two_sources_are_two_records(erp: Erp) -> None:
     named = {to: ref for _, to, ref in await link_rows(erp)}
     assert named["1"] == refs[1].id
     assert named["2"] is None
+    assert set(refs) == {1}
 
 
 async def test_events_are_what_changed(erp: Erp) -> None:
@@ -907,8 +1184,8 @@ async def test_a_slow_source_does_not_hold_up_another(monkeypatch: pytest.Monkey
         asked.append(1)
         return [tenant]
 
-    async def due(*_: Any) -> list[uuid.UUID]:
-        return [slow, fast]
+    async def due(*_: Any) -> list[tuple[uuid.UUID, bool]]:
+        return [(slow, False), (fast, False)]
 
     async def one(source_id: uuid.UUID, **_: Any) -> PassResult:
         if source_id == slow and slow not in read:
@@ -928,12 +1205,39 @@ async def test_a_slow_source_does_not_hold_up_another(monkeypatch: pytest.Monkey
     assert read.count(fast) == 3 and read.count(slow) == 2
 
 
+async def test_long_lists_take_no_place_from_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    tenant, stop = uuid.uuid4(), asyncio.Event()
+    listing = [uuid.uuid4() for _ in range(20)]
+    others = [uuid.uuid4() for _ in range(sync.SOURCES_AT_ONCE)]
+    read: list[uuid.UUID] = []
+
+    async def tenants() -> list[uuid.UUID]:
+        return [tenant]
+
+    async def due(*_: Any) -> list[tuple[uuid.UUID, bool]]:
+        return [*((one, True) for one in listing), *((one, False) for one in others)]
+
+    async def one(source_id: uuid.UUID, **_: Any) -> PassResult:
+        read.append(source_id)
+        if set(others) <= set(read):
+            stop.set()
+        await stop.wait()
+        return PassResult()
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_runnable_tenant_ids", tenants)
+    monkeypatch.setattr(sync, "due_sources", due)
+    monkeypatch.setattr(sync, "sync_source", one)
+    monkeypatch.setattr(sync, "TICK_S", 0.01)
+    await asyncio.wait_for(sync.run_world_sync(stop), timeout=10)
+    assert len(read) == sync.SOURCES_AT_ONCE + sync.LISTS_AT_ONCE
+
+
 async def test_only_what_is_due_and_runs_is_read(erp: Erp) -> None:
     tenant = erp.acme.tenant
-    assert await sync.due_sources(tenant, erp.clock) == [erp.id]
+    assert await sync.due_sources(tenant, erp.clock) == [(erp.id, False)]
     await erp.once()
     assert await sync.due_sources(tenant, erp.clock - STEP) == []
-    assert await sync.due_sources(tenant, erp.clock + STEP) == [erp.id]
+    assert await sync.due_sources(tenant, erp.clock + STEP) == [(erp.id, False)]
     await erp.patch(paused=True)
     assert await sync.due_sources(tenant, erp.clock + STEP) == []
 
@@ -959,6 +1263,48 @@ async def test_what_is_older_than_24_months_is_forgotten(erp: Erp) -> None:
         await db.flush()
         assert await prune(db, tenant_id=erp.acme.tenant, now=NOW) == 1
         assert await db.scalar(count()) == 20
+
+
+async def test_a_range_is_compared_in_the_order_of_numbers(erp: Erp) -> None:
+    from oc8.world.write import compared
+
+    await fill(erp, 120)
+    at = NOW - dt.timedelta(days=1)
+    listed: dict[int, dt.datetime | None] = {n: at for n in range(9, 101) if n not in (10, 99)}
+    listed |= {12: at - STEP, 13: at + STEP, 14: None, 1000: at}
+    async with erp.acme.app_session(erp.acme.tenant) as db:
+        found = await compared(db, erp.id, PARTNER, listed, beyond=8, until=100)
+        rest = await compared(db, erp.id, PARTNER, {}, beyond=118, until=None)
+    assert (found.missing, found.unknown, found.differing) == ([10, 99], [1000], [12, 13])
+    assert rest.missing == [119, 120]
+
+
+async def test_who_names_a_record_is_one_question(erp: Erp) -> None:
+    from sqlalchemy import event
+
+    from oc8.world.write import named
+
+    erp.bridge.records[PARTNER] = [
+        person(1),
+        person(2, parent_id=[1, "x"], type="invoice"),
+        person(3, parent_id=[2, "x"], type="delivery"),
+        person(4),
+        partner(5),
+    ]
+    erp.bridge.records[INVOICE] = [invoice(n, 3) for n in range(1, 60)]
+    await erp.quiet()
+    asked: list[int] = []
+    async with erp.acme.app_session(erp.acme.tenant) as db:
+        connection = (await db.connection()).sync_connection
+
+        def count(*args: Any) -> None:
+            asked.append(args[1].rowcount)
+
+        event.listen(connection, "after_cursor_execute", count)
+        found = await named(db, erp.id, [(PARTNER, str(n)) for n in range(1, 6)])
+    assert found == {(PARTNER, "1"), (PARTNER, "2"), (PARTNER, "3")}
+    # A row for each that is named, however many name it.
+    assert asked == [3]
 
 
 def test_the_look_back_is_two_minutes() -> None:

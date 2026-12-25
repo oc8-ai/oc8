@@ -145,7 +145,7 @@ async def fetch_page(
     limit: int,
     check: LoginCheck | None = None,
     deadline: float | None = None,
-    ids_only: bool = False,
+    times_only: bool = False,
 ) -> Page:
     """`login`: the source's own (`sources.login_of`), or the own one of the
     person who asks, who then is who the session acts for. `where` is a complete
@@ -155,8 +155,8 @@ async def fetch_page(
 
     `check`: the one of the pass this page belongs to. `deadline`
     (`time.monotonic`): when the caller wants to be through; the page has at most
-    `PAGE_TIMEOUT_S` anyway, and `no_answer` is raised for either. `ids_only`: the
-    records have nothing but their id.
+    `PAGE_TIMEOUT_S` anyway, and `no_answer` is raised for either. `times_only`:
+    the records have nothing but their id and change time.
 
     What the login turns out not to know is noted on `source`, which the caller
     stores, also after `Incomplete`."""
@@ -167,8 +167,8 @@ async def fetch_page(
     if not 1 <= limit <= world.page.size or offset < 0:
         raise ValueError(f"limit has to be within 1 and {world.page.size}, offset not negative")
     tested = {condition[0] for condition, _ in complete_filter(where)}
-    # Nothing optional is asked for with the ids alone, and nothing learnt.
-    without = lacks_optional(source, entity) or ids_only
+    # Nothing optional is asked for with the times alone, and nothing learnt.
+    without = lacks_optional(source, entity) or times_only
     if lacks_optional(source, entity) and tested & set(decl.optional):
         raise ValueError(f"the source has no {sorted(tested & set(decl.optional))}")
     launch = await _launch(db, conn, integration, login)
@@ -198,7 +198,7 @@ async def fetch_page(
 
     try:
         fields = decl.required_fields if without else decl.fields
-        page = await ask([] if ids_only else fields, where, limit, offset)
+        page = await ask([decl.changed] if times_only else fields, where, limit, offset)
     except _Refused:
         pass
     else:

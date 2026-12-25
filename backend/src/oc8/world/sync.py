@@ -7,8 +7,11 @@ the last one. Per kind, in this order (`WorldCursor.token` holds how far each is
 - `fill`: once, first the open records and the last 90 days, then the older ones.
 - `open`: once a night all open records again. A system may compute a status anew
   without a new change time.
-- `list`: once a night the ids of all records. Only a record that the whole list
-  misses, and that is not there when asked for by its id, is removed.
+- `list`: once a night the ids and change times of all records. What has another
+  time than the map, newer or older, is read again. Only a record that the whole
+  list misses, and that is not there when asked for by its id, is removed.
+- `sweep`: after a night in which every kind that may name such records was listed,
+  those that are there only while another names them, and that none names.
 
 No lock is held while a system is asked. A pass claims its cursors by the time in
 `next_at`; a page and the token behind it are stored in one transaction that holds
@@ -31,7 +34,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, delete, exists, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,13 +61,14 @@ from oc8.world.sources import (
     follow,
     login_of,
     mapped,
+    never_read,
     refused,
     source_connection,
     source_of,
     stop,
 )
 from oc8.world.translate import Translated, Unreadable, as_id, changed_at, translate
-from oc8.world.write import MOST_STEPS, Named, Written, links_of, named, write
+from oc8.world.write import MOST_STEPS, Named, Written, compared, links_of, named, write
 
 logger = logging.getLogger(__name__)
 
@@ -85,17 +89,28 @@ NIGHT_HOUR: Final = 2
 LIST_PAGES: Final = 10
 #: How often a part of the list may not match its count before the night ends.
 LIST_TRIES: Final = 5
-#: At most one in so many records is removed without asking.
+#: A list that did not match for so many nights in a row is shown as a problem.
+LIST_NIGHTS: Final = 3
+#: Removed without asking: at most one in so many records, or this few.
 GONE_SHARE: Final = 5
+GONE_FEW: Final = 5
+#: The most records that are looked at together for whether one names them.
+SWEEP_ROWS: Final = 500
 #: Passes in a row in which the login opened no kind at all.
 CLOSED_PASSES: Final = 3
 #: How often is looked for sources that are due, and how many are read at once.
 TICK_S: Final = 30.0
 SOURCES_AT_ONCE: Final = 6
+#: A source with nightly work left is read again by the next look, in one of these
+#: places of its own: no other source waits for it.
+SOON: Final = dt.timedelta(seconds=TICK_S - 5)
+LISTS_AT_ONCE: Final = 4
 
 RUNNING: Final = ("filling", "live")
 #: Somebody has to look at the login: to go on asking would be of no use.
 _STOPS: Final = frozenset({"login_incomplete", "login_missing", "login_refused", "wrong_login"})
+#: May hit one kind of record alone, and be over at the next try.
+_PASSING: Final = frozenset({"busy", "no_answer", "unreachable"})
 
 
 @dataclass
@@ -129,6 +144,8 @@ class _Kind:
     tried: bool = False
     refused: bool = False
     problem: Problem | None = None
+    #: Its list did not match: not at once again.
+    unmatched: bool = False
 
 
 async def sync_once(
@@ -177,6 +194,8 @@ class _Pass:
         #: The login's last change when it was used last.
         self.login_as_of: dt.datetime | None = None
         self.night = ""
+        #: The kind that failed last: the next pass begins with the one after it.
+        self.failed: str | None = None
 
     def now(self) -> dt.datetime:
         return self.began + dt.timedelta(seconds=time.monotonic() - self._ticks)
@@ -274,8 +293,11 @@ class _Pass:
         found = [row for row in rows if self.only in (None, row.entity)]
         for row in found:
             row.next_at = self.claim
-        self.closed = {row.entity for row in await self._cursors(db) if refused(row)}
-        return sorted(found, key=lambda row: entities.index(row.entity)) if not self.only else found
+        cursors = await self._cursors(db)
+        self.closed = {row.entity for row in cursors if refused(row)}
+        first = next((entities.index(c.entity) + 1 for c in cursors if _part(c, "failed")), 0)
+        order = entities[first:] + entities[:first]
+        return sorted(found, key=lambda row: order.index(row.entity))
 
     async def _cursors(self, db: AsyncSession) -> list[m.WorldCursor]:
         await db.flush()
@@ -324,9 +346,19 @@ class _Pass:
                     cursors[kind.entity].next_at = None
                 return
             now = self.now()
+            soon = problem is None and any(self._night_is_left(kind) for kind in mine)
             for kind in mine:
-                self._release(kind, cursors[kind.entity], now, everything=problem is not None)
+                self._release(
+                    kind, cursors[kind.entity], now, everything=problem is not None, soon=soon
+                )
+            for entity, cursor in cursors.items():
+                if self.failed is not None or cursor in [cursors[k.entity] for k in mine]:
+                    _mark(cursor, "failed", entity == self.failed)
             self.result.problem = problem or next((k.problem for k in mine if k.problem), None)
+            if self.result.problem is None and any(
+                (_part(cursor, "unlisted") or 0) >= LIST_NIGHTS for cursor in cursors.values()
+            ):
+                self.result.problem = "incomplete"
             waiting = any(c.failures and not refused(c) for c in cursors.values())
             if self.result.problem is not None or not waiting:
                 source.problem = self.result.problem
@@ -336,23 +368,34 @@ class _Pass:
         return cursor is not None and cursor.next_at == self.claim
 
     def _release(
-        self, kind: _Kind, cursor: m.WorldCursor, now: dt.datetime, *, everything: bool
+        self,
+        kind: _Kind,
+        cursor: m.WorldCursor,
+        now: dt.datetime,
+        *,
+        everything: bool,
+        soon: bool,
     ) -> None:
-        token = dict(cursor.token or {})
+        off = everything or kind.refused or kind.problem is not None
         if kind.refused:
-            token["refused"] = True
-        elif kind.tried and kind.problem is None and not everything:
-            token.pop("refused", None)
-        cursor.token = token or None
-        if everything or kind.refused or kind.problem is not None:
+            _mark(cursor, "refused", True)
+        elif kind.tried and not off:
+            _mark(cursor, "refused", False)
+        _mark(cursor, "soon", soon and not off)
+        if off:
             _put_off(cursor, now)
             return
-        cursor.next_at = max(self.began + INTERVAL, now + REST)
+        cursor.next_at = self.began + SOON if soon else max(self.began + INTERVAL, now + REST)
         if kind.tried:
             cursor.failures = 0
         # Filled once, and filled again for a field that came back: no older for it.
         if kind.live_done and (kind.phase == "live" or cursor.last_ok_at is not None):
             cursor.last_ok_at = dt.datetime.fromisoformat(kind.token["began"])
+
+    def _night_is_left(self, kind: _Kind) -> bool:
+        if kind.phase != "live" or not kind.live_done or kind.unmatched or kind.refused:
+            return False
+        return kind.problem is None and (self._open_is_due(kind) or self._list_is_due(kind))
 
     async def _arrived(
         self, db: AsyncSession, source: m.WorldSource, cursors: list[m.WorldCursor]
@@ -378,13 +421,14 @@ class _Pass:
     async def _work(self) -> None:
         """A page of every kind in turn, so that a big one does not hold up the
         others."""
-        silent = 0
+        worked, away = False, 0
         while any(not kind.finished for kind in self.kinds):
             for kind in self.kinds:
                 if kind.finished:
                     continue
                 try:
                     await self._step(kind)
+                    worked = True
                 except _Spent:
                     return
                 except LoginRefused as exc:
@@ -395,13 +439,16 @@ class _Pass:
                     kind.refused = kind.finished = True
                     self.closed.add(kind.entity)
                 except SourceUnavailable as exc:
-                    silent += 1
-                    if exc.code != "no_answer" or silent > 1:
+                    kind.problem, kind.finished = exc.code, True
+                    self.failed = kind.entity
+                    away += 1
+                    # Two kinds and nothing that worked: it is the system.
+                    if exc.code not in _PASSING or (away > 1 and not worked):
                         self.result.problem = exc.code
                         return
-                    kind.problem, kind.finished = exc.code, True
                 except (Incomplete, OutOfOrder, Unreadable):
                     kind.problem, kind.finished = "incomplete", True
+                    self.failed = kind.entity
                 except (_Lost, WorldProblem):
                     raise
                 except Exception as exc:
@@ -413,6 +460,7 @@ class _Pass:
                         type(exc).__name__,
                     )
                     kind.problem, kind.finished = "incomplete", True
+                    self.failed = kind.entity
 
     async def _step(self, kind: _Kind) -> None:
         if "live" not in kind.token:
@@ -421,10 +469,12 @@ class _Pass:
             await self._live(kind)
         elif kind.phase != "live":
             await self._fill(kind)
-        elif kind.token["open"].get("busy") or kind.token["open"]["night"] != self.night:
+        elif self._open_is_due(kind):
             await self._open(kind)
         elif self._list_is_due(kind):
             await self._list(kind)
+        elif self._sweep_is_due(kind):
+            await self._sweep(kind)
         else:
             kind.finished = True
 
@@ -435,7 +485,7 @@ class _Pass:
         order: str,
         *,
         limit: int | None = None,
-        ids_only: bool = False,
+        times_only: bool = False,
     ) -> Page:
         late = time.monotonic() - self._ticks >= PASS_TIMEOUT_S
         if self.left <= 0 or late or (self.stopping is not None and self.stopping.is_set()):
@@ -460,7 +510,7 @@ class _Pass:
                     offset=0,
                     limit=limit or self.world.page.size,
                     check=self.check,
-                    ids_only=ids_only,
+                    times_only=times_only,
                 )
             except WorldProblem as exc:
                 # A sign-in that was renewed is stored all the same.
@@ -520,6 +570,7 @@ class _Pass:
                 entities=self.world.entities,
                 areas=self.areas,
                 asked_at=asked_at,
+                now=self.now(),
             )
             await self._written(db, source, written)
             if kind.phase != "live":
@@ -593,10 +644,10 @@ class _Pass:
         ids: Collection[str],
         *,
         and_: Sequence[Any] = (),
-        ids_only: bool = False,
+        times_only: bool = False,
     ) -> list[dict[str, Any]]:
         where = [["id", "in", [as_id(record_id) for record_id in ids]], *and_]
-        page = await self._ask(entity, where, "id", ids_only=ids_only)
+        page = await self._ask(entity, where, "id", times_only=times_only)
         if not {str(record["id"]) for record in page.records} <= set(ids):
             raise Incomplete("incomplete")
         if page.total > len(page.records):
@@ -704,6 +755,10 @@ class _Pass:
 
     # --------------------------------------------------------- the night: status
 
+    def _open_is_due(self, kind: _Kind) -> bool:
+        state = kind.token["open"]
+        return bool(state.get("busy")) or state["night"] != self.night
+
     async def _open(self, kind: _Kind) -> None:
         """First what is open there, then what is open here and was not among it."""
         state = dict(kind.token["open"])
@@ -751,7 +806,7 @@ class _Pass:
         # One that does not come is for the list to judge.
         await self._store(kind, records, asked_at, {**kind.token, "open": state})
 
-    # --------------------------------------------------- the night: what is gone
+    # --------------------------------------------------- the night: what was missed or is gone
 
     def _list_is_due(self, kind: _Kind) -> bool:
         state = kind.token.get("list")
@@ -761,12 +816,14 @@ class _Pass:
         state = dict(kind.token.get("list") or {})
         if not state.get("busy"):
             state = {"busy": True, "lo": None, "missing": [], "tries": 0}
-        if state.get("add"):
-            await self._add(kind, state)
+        if state.get("again"):
+            await self._again(kind, state)
+        elif state.get("new"):
+            await self._new(kind, state)
         elif state.get("remove"):
             await self._remove(kind, state)
         elif state.get("remove") is not None:
-            await self._keep(kind, {**kind.token, "list": {"night": self.night}})
+            await self._keep(kind, {**kind.token, "list": {"night": self.night, "whole": True}})
         else:
             await self._list_part(kind, state)
 
@@ -774,46 +831,43 @@ class _Pass:
         """A range of ids that was listed whole: every page follows the last id,
         and there are as many as the system counts in it. Counted range by range,
         as in the hours a long list takes some records always come and go."""
-        lo, listed = state["lo"], list[int]()
-        whole = False
+        lo, listed = state["lo"], dict[int, dt.datetime | None]()
+        read, last, whole = 0, lo, False
         if self.left < 2:
             raise _Spent
         for _ in range(min(LIST_PAGES, self.left - 1)):
-            last = listed[-1] if listed else lo
-            page = await self._ask(kind.entity, _beyond(last), "id", ids_only=True)
-            listed += _ascending(page, last)
-            whole = page.total <= len(page.records)
+            page = await self._ask(kind.entity, _beyond(last), "id", times_only=True)
+            ids = _ascending(page, last)
+            times = (changed_at(kind.decl, record) for record in page.records)
+            listed |= dict(zip(ids, times, strict=True))
+            read, last = read + len(ids), ids[-1] if ids else last
+            whole = page.total <= len(ids)
             if whole:
                 break
-        until = [] if whole else [["id", "<=", listed[-1]]]
-        count = await self._ask(kind.entity, [*_beyond(lo), *until], "id", limit=1, ids_only=True)
-        there = set(listed)
-        if count.total != len(there) or len(there) != len(listed):
-            state["tries"] += 1
-            if state["tries"] >= LIST_TRIES:
-                # What an administrator answered waits for the next night.
-                state = {"night": self.night}
-            await self._keep(kind, {**kind.token, "list": state})
-            kind.finished = True
+        until = [] if whole else [["id", "<=", last]]
+        count = await self._ask(kind.entity, [*_beyond(lo), *until], "id", limit=1, times_only=True)
+        if count.total != len(listed) or read != len(listed):
+            await self._not_matched(kind, state)
             return
         async with self._writing(kind) as (db, source, cursor):
-            rows = await db.scalars(
-                select(m.WorldRef.record_id).where(
-                    m.WorldRef.source_id == source.id, m.WorldRef.entity == kind.entity
-                )
+            found = await compared(
+                db, source.id, kind.entity, listed, beyond=lo, until=None if whole else last
             )
-            stored = {int(record_id) for record_id in rows}
-            within = {
-                id_ for id_ in stored if (lo is None or id_ > lo) and (whole or id_ <= listed[-1])
-            }
-            state["missing"] = [*state["missing"], *sorted(within - there)]
-            state["add"] = sorted(there - stored)
-            state["lo"] = listed[-1] if listed else lo
+            again, new = found.differing + found.unknown, list[int]()
+            if kind.decl.only_when_linked is not None:
+                asked = [(kind.entity, str(id_)) for id_ in found.unknown]
+                come = {int(id_) for _, id_ in await named(db, source.id, asked)}
+                new = [id_ for id_ in found.unknown if id_ not in come]
+                again = [*found.differing, *sorted(come)]
+            missing = [*state["missing"], *found.missing]
+            state |= {"missing": missing, "again": again, "new": new, "lo": last, "tries": 0}
             token = dict(kind.token)
             if whole:
-                gone = self._judge(token, state["missing"], len(stored))
+                cursor.listed_at = self.now()
+                token.pop("unlisted", None)
+                gone = self._judge(token, missing, await self._stored(db, kind))
                 if gone is None:
-                    token |= {"gone": {"ids": state["missing"]}, "list": {"night": self.night}}
+                    token |= {"gone": {"ids": missing}, "list": {"night": self.night}}
                     cursor.token = token
                     await self._stop(db, source, "many_gone")
                     # Whoever answers, it is read at once.
@@ -827,6 +881,28 @@ class _Pass:
             raise _Lost
         kind.token, kind.tried = token, True
 
+    async def _not_matched(self, kind: _Kind, state: dict[str, Any]) -> None:
+        token = {**kind.token, "list": {**state, "tries": state["tries"] + 1}}
+        if token["list"]["tries"] >= LIST_TRIES:
+            # What an administrator answered waits for the next night.
+            token |= {
+                "list": {"night": self.night},
+                "unlisted": token.get("unlisted", 0) + 1,
+            }
+        await self._keep(kind, token)
+        kind.finished = kind.unmatched = True
+
+    async def _stored(self, db: AsyncSession, kind: _Kind) -> int:
+        ref = m.WorldRef
+        return (
+            await db.scalar(
+                select(func.count()).where(
+                    ref.source_id == self.source_id, ref.entity == kind.entity
+                )
+            )
+            or 0
+        )
+
     def _judge(self, token: dict[str, Any], missing: list[int], stored: int) -> list[int] | None:
         """Which of the missing records go. None: too many to go unasked."""
         gone, keep = token.pop("gone", None), token.pop("keep", False)
@@ -834,24 +910,36 @@ class _Pass:
             return []
         if gone is not None and gone.get("sure"):
             return sorted(set(missing) & set(gone["ids"]))
-        return None if len(missing) * GONE_SHARE > stored else missing
+        many = len(missing) > GONE_FEW and len(missing) * GONE_SHARE > stored
+        return None if many else missing
 
-    async def _add(self, kind: _Kind, state: dict[str, Any]) -> None:
-        """Listed, but not in the map: it was stored late with an old time, or has
-        none. One that waits for another record to name it is left where it is."""
-        ids = state["add"][: self.world.page.size]
-        waits = kind.decl.only_when_linked
+    async def _again(self, kind: _Kind, state: dict[str, Any]) -> None:
+        """Changed without the changes showing it, or not in the map though it
+        belongs there."""
+        ids, state["again"] = _split(state["again"], self.world.page.size)
         asked_at = self.now()
-        records = await self._by_id(
-            kind.entity, [str(id_) for id_ in ids], and_=["!", *_all_of(waits)] if waits else []
-        )
-        state["add"] = state["add"][len(ids) :]
+        records = await self._by_id(kind.entity, [str(id_) for id_ in ids])
         await self._store(kind, records, asked_at, {**kind.token, "list": state})
 
+    async def _new(self, kind: _Kind, state: dict[str, Any]) -> None:
+        """Not in the map, and no record there names it: those that do not wait
+        for one. Asked for together, as most nights there are none."""
+        waits = kind.decl.only_when_linked
+        assert waits is not None
+        asked_at = self.now()
+        where = [["id", "in", state["new"]], "!", *_all_of(waits)]
+        page = await self._ask(kind.entity, where, "id")
+        ids = _ascending(page, None)
+        if not set(ids) <= set(state["new"]):
+            raise Incomplete("incomplete")
+        left = page.total > len(ids)
+        state["new"] = [id_ for id_ in state["new"] if left and id_ > ids[-1]]
+        await self._store(kind, page.records, asked_at, {**kind.token, "list": state})
+
     async def _remove(self, kind: _Kind, state: dict[str, Any]) -> None:
-        ids = [str(id_) for id_ in state["remove"][: self.world.page.size]]
-        there = {str(r["id"]) for r in await self._by_id(kind.entity, ids, ids_only=True)}
-        state["remove"] = state["remove"][len(ids) :]
+        some, state["remove"] = _split(state["remove"], self.world.page.size)
+        ids = [str(id_) for id_ in some]
+        there = {str(r["id"]) for r in await self._by_id(kind.entity, ids, times_only=True)}
         token = {**kind.token, "list": state}
         async with self._writing(kind) as (db, source, cursor):
             # Keys, links, joins and events go with the record.
@@ -865,9 +953,62 @@ class _Pass:
                 .returning(m.WorldRef.id)
                 .execution_options(synchronize_session=False)
             )
-            self.result.removed += len(gone.all())
+            removed = len(gone.all())
             cursor.token = token
         kind.token = token
+        self.result.removed += removed
+
+    # ------------------------------------------------- the night: named no more
+
+    def _sweep_is_due(self, kind: _Kind) -> bool:
+        listed = kind.token.get("list") or {}
+        waits = kind.decl.only_when_linked is not None
+        return waits and listed.get("whole", False) and kind.token.get("swept") != self.night
+
+    async def _sweep(self, kind: _Kind) -> None:
+        """Removes what is there only while another record names it, and that none
+        names. Only when nothing that may name it can be missing in the map."""
+        ref = m.WorldRef
+        async with self._writing(kind) as (db, source, cursor):
+            cursors = {one.entity: one for one in await self._cursors(db)}
+            if not all(self._is_listed(cursors.get(e)) for e in _naming(self.world, kind.entity)):
+                kind.finished = True
+                return
+            beyond = kind.token.get("sweep")
+            rows = (
+                await db.execute(
+                    select(ref.id, ref.record_id)
+                    .where(
+                        ref.source_id == source.id,
+                        ref.entity == kind.entity,
+                        ref.only_when_named,
+                        *([ref.id > uuid.UUID(beyond)] if beyond else []),
+                    )
+                    .order_by(ref.id)
+                    .limit(SWEEP_ROWS)
+                )
+            ).all()
+            kept = await named(db, source.id, [(kind.entity, id_) for _, id_ in rows])
+            gone = [ref_id for ref_id, id_ in rows if (kind.entity, id_) not in kept]
+            if gone:
+                await db.execute(
+                    delete(ref).where(ref.id.in_(gone)).execution_options(synchronize_session=False)
+                )
+            token = {**kind.token, "sweep": str(rows[-1][0]) if rows else None}
+            if len(rows) < SWEEP_ROWS:
+                del token["sweep"]
+                token["swept"] = self.night
+            cursor.token = token
+        kind.token = token
+        self.result.removed += len(gone)
+
+    def _is_listed(self, cursor: m.WorldCursor | None) -> bool:
+        """Listed whole this night, or never read: that names nothing."""
+        if cursor is None:
+            return False
+        listed = _part(cursor, "list") or {}
+        whole = listed.get("whole", False) and listed["night"] == self.night
+        return never_read(cursor) or (whole and not refused(cursor))
 
 
 # ----------------------------------------------------------------------- helpers
@@ -876,6 +1017,37 @@ class _Pass:
 def _put_off(cursor: m.WorldCursor, now: dt.datetime) -> None:
     cursor.failures += 1
     cursor.next_at = now + dt.timedelta(seconds=backoff_seconds(cursor.failures))
+
+
+def _part(cursor: m.WorldCursor, name: str) -> Any:
+    return (cursor.token or {}).get(name)
+
+
+def _mark(cursor: m.WorldCursor, name: str, on: bool) -> None:
+    token = {key: value for key, value in (cursor.token or {}).items() if key != name}
+    cursor.token = ({**token, name: True} if on else token) or None
+
+
+def _split(ids: list[int], size: int) -> tuple[list[int], list[int]]:
+    return ids[:size], ids[size:]
+
+
+def _naming(world: WorldDecl, entity: str) -> set[str]:
+    """The kinds that may name a record of `entity`, also through what belongs to
+    it, and itself."""
+    found, looked = {entity}, [entity]
+    while looked:
+        named_ = looked.pop()
+        for kind, decl in world.entities.items():
+            within = decl.part_of is not None and decl.part_of.entity == named_
+            for link in decl.links:
+                if link.entity == named_:
+                    within = within or not link.names_another
+                    found.add(kind)
+            if within and kind not in found:
+                found.add(kind)
+                looked.append(kind)
+    return found
 
 
 def _targets(t: Translated, *, names_another: bool) -> set[Named]:
@@ -916,69 +1088,80 @@ def _ascending(page: Page, last: int | None) -> list[int]:
 # --------------------------------------------------------------------- the runner
 
 
-def _is_due(now: dt.datetime) -> ColumnElement[bool]:
+async def due_sources(tenant_id: uuid.UUID, now: dt.datetime) -> list[tuple[uuid.UUID, bool]]:
+    """Each with whether only its nightly work brings it round before its time.
+    One that has waited since counts like any other."""
     cursor, source = m.WorldCursor, m.WorldSource
     of_it = cursor.source_id == source.id
     due = or_(cursor.next_at.is_(None), cursor.next_at <= now)
-    return or_(~exists().where(of_it), exists().where(of_it, due))
-
-
-async def due_sources(tenant_id: uuid.UUID, now: dt.datetime) -> list[uuid.UUID]:
-    source = m.WorldSource
+    in_time = or_(
+        cursor.next_at.is_(None),
+        cursor.next_at <= now - INTERVAL,
+        func.coalesce(cursor.token["soon"].as_boolean(), False).is_(False),
+    )
+    new = ~exists().where(of_it)
     async with tenant_session(tenant_id) as db:
-        rows = await db.scalars(
-            select(source.id)
-            .where(source.tenant_id == tenant_id, source.state.in_(RUNNING), _is_due(now))
+        rows = await db.execute(
+            select(source.id, ~or_(new, exists().where(of_it, due, in_time)))
+            .where(
+                source.tenant_id == tenant_id,
+                source.state.in_(RUNNING),
+                or_(new, exists().where(of_it, due)),
+            )
             .order_by(func.random())
         )
-        return list(rows)
+        return [(source_id, soon) for source_id, soon in rows.tuples()]
+
+
+type _Places = dict[uuid.UUID, asyncio.Task[None]]
 
 
 async def run_world_sync(stop: asyncio.Event) -> None:
     """Read the sources that are due until `stop` is set, each in a task of its
     own: a slow system holds up no other. What is being read then ends with its
     page."""
-    running: dict[uuid.UUID, asyncio.Task[None]] = {}
+    running: _Places = {}
+    listing: _Places = {}
     while not stop.is_set():
         try:
-            await _start_due(running, stop)
+            await _start_due(running, listing, stop)
         except Exception as exc:
             logger.error("map: looking for due sources failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=TICK_S)
         except TimeoutError:
             continue
-    if running:
-        await asyncio.gather(*running.values(), return_exceptions=True)
+    if left := [*running.values(), *listing.values()]:
+        await asyncio.gather(*left, return_exceptions=True)
 
 
-async def _start_due(running: dict[uuid.UUID, asyncio.Task[None]], stop: asyncio.Event) -> None:
+async def _start_due(running: _Places, listing: _Places, stop: asyncio.Event) -> None:
     from oc8.triggers.scheduler import list_runnable_tenant_ids
 
     tenants = await list_runnable_tenant_ids()
     # Of more than fit, not always the same ones wait.
     random.shuffle(tenants)
     for tenant_id in tenants:
-        if len(running) >= SOURCES_AT_ONCE or stop.is_set():
+        full = len(running) >= SOURCES_AT_ONCE and len(listing) >= LISTS_AT_ONCE
+        if full or stop.is_set():
             return
         try:
             due = await due_sources(tenant_id, dt.datetime.now(dt.UTC))
         except Exception as exc:
             logger.warning("map: no sources for tenant %s: %s", tenant_id, type(exc).__name__)
             continue
-        for source_id in due:
-            if source_id in running or len(running) >= SOURCES_AT_ONCE:
+        for source_id, soon in due:
+            places, most = (listing, LISTS_AT_ONCE) if soon else (running, SOURCES_AT_ONCE)
+            if source_id in running or source_id in listing or len(places) >= most:
                 continue
             task = asyncio.create_task(_guarded(tenant_id, source_id, stop))
-            running[source_id] = task
-            task.add_done_callback(_forget(running, source_id))
+            places[source_id] = task
+            task.add_done_callback(_forget(places, source_id))
 
 
-def _forget(
-    running: dict[uuid.UUID, asyncio.Task[None]], source_id: uuid.UUID
-) -> Callable[[asyncio.Task[None]], None]:
+def _forget(places: _Places, source_id: uuid.UUID) -> Callable[[asyncio.Task[None]], None]:
     def forget(_: asyncio.Task[None]) -> None:
-        running.pop(source_id, None)
+        places.pop(source_id, None)
 
     return forget
 

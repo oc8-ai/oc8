@@ -7,9 +7,10 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
-from sqlalchemy import Table, delete, func, insert, select, text
+from sqlalchemy import Row, Table, delete, func, insert, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +40,11 @@ _OF_THE_CONNECTION = (
     "world_touch",
 )
 _ALL = (*_OF_THE_CONNECTION, "world_correction")
+
+
+def _stored(table: Table, row: Row[Any]) -> dict[str, Any]:
+    """A row as it can be inserted again: without what the database computes."""
+    return {name: row._mapping[name] for name, c in table.c.items() if c.computed is None}
 
 
 @dataclass(frozen=True)
@@ -170,7 +176,7 @@ async def test_a_row_of_another_organisation_is_not_seen(
     async with app_session(here) as db:
         await _fill(db, here)
         assert await _count(db, table) == _FULL[name]
-        row = dict((await db.execute(select(table).limit(1))).one()._mapping)
+        row = _stored(table, (await db.execute(select(table).limit(1))).one())
     async with app_session(there) as db:
         assert await _count(db, table) == 0
         assert (await db.execute(delete(table).returning(table.c.id))).all() == []
@@ -329,7 +335,7 @@ async def test_what_a_table_refuses(
     tenant, target = uuid.uuid4(), table_by_name(table)
     async with app_session(tenant) as db:
         await _fill(db, tenant)
-        row = dict((await db.execute(select(target).limit(1))).one()._mapping)
+        row = _stored(target, (await db.execute(select(target).limit(1))).one())
         with pytest.raises(IntegrityError, match=constraint):
             async with db.begin_nested():
                 await db.execute(insert(target).values({**row, "id": uuid.uuid4(), **values}))
@@ -360,7 +366,7 @@ async def test_the_same_ids_at_another_target_are_another_correction(
     tenant, table = uuid.uuid4(), table_by_name("world_correction")
     async with app_session(tenant) as db:
         await _fill(db, tenant)
-        row = dict((await db.execute(select(table))).one()._mapping)
+        row = _stored(table, (await db.execute(select(table))).one())
         other = {**row, "id": uuid.uuid4(), side: "2" * 64, "verdict": "same"}
         await db.execute(insert(table).values(other))
         assert await _count(db, table) == 2
@@ -373,7 +379,7 @@ async def test_one_id_at_two_targets_can_be_corrected_in_one_order(
     tenant, table = uuid.uuid4(), table_by_name("world_correction")
     async with app_session(tenant) as db:
         await _fill(db, tenant)
-        row = dict((await db.execute(select(table))).one()._mapping)
+        row = _stored(table, (await db.execute(select(table))).one())
         row |= {"b_system_key": "x", "b_entity": "partner", "b_record_id": "7"}
         await db.execute(insert(table).values({**row, "id": uuid.uuid4()}))
         turned = {"id": uuid.uuid4(), "a_target": "1" * 64, "b_target": "0" * 64}
