@@ -53,6 +53,7 @@ from oc8.world.fetch import (
     lacks_optional,
     may_test,
 )
+from oc8.world.joins import rejoin, remove, sharing
 from oc8.world.position import OutOfOrder, Position, second
 from oc8.world.problems import Problem, WorldProblem
 from oc8.world.sources import (
@@ -591,6 +592,8 @@ class _Pass:
     async def _written(self, db: AsyncSession, source: m.WorldSource, written: Written) -> None:
         """Every reference that arrived (`written.new`) or changed is known here,
         before the page is committed. What hangs on them is done here."""
+        refs = {ref.id for ref in (*written.new, *written.changed)}
+        await rejoin(db, refs | await sharing(db, source.tenant_id, written.lost))
 
     # -------------------------------------------------------------------- links
 
@@ -948,18 +951,14 @@ class _Pass:
         there = {str(r["id"]) for r in await self._by_id(kind.entity, ids, times_only=True)}
         token = {**kind.token, "list": state}
         async with self._writing(kind) as (db, source, cursor):
-            # Keys, links, joins and events go with the record.
             gone = await db.scalars(
-                delete(m.WorldRef)
-                .where(
+                select(m.WorldRef.id).where(
                     m.WorldRef.source_id == source.id,
                     m.WorldRef.entity == kind.entity,
                     m.WorldRef.record_id.in_([id_ for id_ in ids if id_ not in there]),
                 )
-                .returning(m.WorldRef.id)
-                .execution_options(synchronize_session=False)
             )
-            removed = len(gone.all())
+            removed = await remove(db, source, gone.all())
             cursor.token = token
         kind.token = token
         self.result.removed += removed
@@ -997,9 +996,7 @@ class _Pass:
             kept = await named(db, source.id, [(kind.entity, id_) for _, id_ in rows])
             gone = [ref_id for ref_id, id_ in rows if (kind.entity, id_) not in kept]
             if gone:
-                await db.execute(
-                    delete(ref).where(ref.id.in_(gone)).execution_options(synchronize_session=False)
-                )
+                await remove(db, source, gone)
             token = {**kind.token, "sweep": str(rows[-1][0]) if rows else None}
             if len(rows) < SWEEP_ROWS:
                 del token["sweep"]

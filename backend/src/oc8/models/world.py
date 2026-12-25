@@ -300,6 +300,15 @@ class WorldCorrection(Base, PkMixin, TenantMixin):
             'b_entity COLLATE "C", b_record_id COLLATE "C")',
             name="ck_world_correction_order",
         ),
+        # The other side; the unique constraint begins with `a`.
+        Index(
+            "ix_world_correction_b",
+            "tenant_id",
+            "b_system_key",
+            "b_target",
+            "b_entity",
+            "b_record_id",
+        ),
     )
 
 

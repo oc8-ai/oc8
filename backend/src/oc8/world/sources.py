@@ -28,6 +28,7 @@ from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.data_rights.releases import lock_systems, system_of
 from oc8.data_rights.systems import is_shipped, member_of
 from oc8.data_rights.touched import system_key
+from oc8.world.joins import hold, remove
 from oc8.world.problems import Problem, WorldProblem
 
 if TYPE_CHECKING:
@@ -187,7 +188,8 @@ async def _login(
 
 
 async def source_of(db: AsyncSession, tenant_id: uuid.UUID, source_id: uuid.UUID) -> m.WorldSource:
-    """The source, locked: a pass that writes to it is through, or waits."""
+    """The source, locked, and the organisation's map with it (`joins.hold`): a pass
+    that writes to it is through, or waits."""
     found = await _held(db, m.WorldSource.id == source_id, tenant_id)
     if not found:
         raise SourceRefused("unknown_source")
@@ -213,6 +215,12 @@ async def _held(
     # The sessions do not flush by themselves, and a row read again would lose
     # what the caller has changed on it.
     await db.flush()
+    here = select(m.WorldSource.id).where(which, m.WorldSource.tenant_id == tenant_id)
+    if await db.scalar(here.limit(1)) is None:
+        return []
+    # What it holds in one source is joined to records of others. Always first,
+    # also where one source follows another.
+    await hold(db, tenant_id)
     rows = await db.scalars(
         select(m.WorldSource)
         .where(which, m.WorldSource.tenant_id == tenant_id)
@@ -354,6 +362,7 @@ async def change_login(
 
 async def switch_off(db: AsyncSession, source: m.WorldSource, *, principal: Principal) -> None:
     await _record(db, source, "world.source_off", principal)
+    await remove(db, source)
     await db.delete(source)
     await db.flush()
 
@@ -370,6 +379,7 @@ async def connection_removed(
     )
     for source in await _held(db, m.WorldSource.connection_id == conn.id, conn.tenant_id):
         await _record(db, source, "world.source_removed", principal)
+        await remove(db, source)
         await db.delete(source)
     await db.flush()
 
@@ -449,9 +459,8 @@ def _uses(login: Login) -> ColumnElement[bool]:
 
 
 async def _empty(db: AsyncSession, source: m.WorldSource) -> None:
-    """Keys, links, joins and events go with their record."""
-    for table in (m.WorldRef, m.WorldCursor):
-        await db.execute(delete(table).where(table.source_id == source.id))
+    await remove(db, source)
+    await db.execute(delete(m.WorldCursor).where(m.WorldCursor.source_id == source.id))
     source.without_optional = {}
     # What it was then, it was with the rows that are gone.
     source.stopped_from = None

@@ -11,13 +11,13 @@ from __future__ import annotations
 import datetime as dt
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
-from urllib.parse import urlsplit
 
 from oc8.models.world import NAME_CHARS
 from oc8.world.contract import WITHIN_A_THING, Condition, EntityDecl
+from oc8.world.joins import normalise
 
 _EPOCH: Final = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
@@ -103,10 +103,11 @@ def translate(decl: EntityDecl, record: Mapping[str, Any]) -> Translated:
         }
         if None not in roles.values():
             ref["roles"] = sorted({role for role, has in roles.items() if has})
+    links = _links(decl, record, is_part=is_part)
     return Translated(
         ref=ref,
-        keys=dict.fromkeys(decl.keys) if is_part else _keys(decl, record),
-        links=_links(decl, record, is_part=is_part),
+        keys=dict.fromkeys(decl.keys) if is_part else _keys(decl, record, links),
+        links=links,
         events=_events(decl, record),
         waits=_holds(decl.only_when_linked, record) is True if decl.only_when_linked else False,
     )
@@ -265,29 +266,18 @@ def _links(decl: EntityDecl, record: Mapping[str, Any], *, is_part: bool) -> fro
     )
 
 
-def _keys(decl: EntityDecl, record: Mapping[str, Any]) -> dict[str, str | None]:
-    return {
-        rule: _key(rule, _text(record[field]))
-        for rule, field in decl.keys.items()
-        if field in record
-    }
-
-
-def _key(rule: str, value: str | None) -> str | None:
-    """One spelling for the same value. What may join two records is decided
-    where they are joined."""
-    if value is None:
-        return None
-    if rule == "vat":
-        return re.sub(r"[\W_]", "", value).upper() or None
-    value = value.lower()
-    if rule == "domain":
-        try:
-            host = urlsplit(value if "://" in value else f"//{value}").hostname
-        except ValueError:
-            return None
-        return (host or "").removeprefix("www.").rstrip(".") or None
-    return value
+def _keys(
+    decl: EntityDecl, record: Mapping[str, Any], links: Collection[LinkTo]
+) -> dict[str, str | None]:
+    found: dict[str, str | None] = {}
+    for rule, field in decl.keys.items():
+        if field in record:
+            value = _text(record[field])
+            found[rule] = normalise(rule, value) if value is not None else None
+    if "vat" in found and any(link.kind == "works_at" for link in links):
+        # Its employer's, which the system writes on every employee.
+        found["vat"] = None
+    return found
 
 
 def _events(decl: EntityDecl, record: Mapping[str, Any]) -> tuple[Watched, ...]:

@@ -39,6 +39,8 @@ class Written:
     new: list[m.WorldRef] = field(default_factory=list)
     #: Also those whose keys or links changed.
     changed: list[m.WorldRef] = field(default_factory=list)
+    #: Keys (rule and value) that one of them has no longer.
+    lost: set[tuple[str, str]] = field(default_factory=set)
 
 
 async def write(
@@ -258,7 +260,7 @@ async def _store(
         ref.seen_at = asked_at
     await db.flush()
     of_them = {refs[record_id].id: t for record_id, t in records.items()}
-    other = await _store_keys(db, source.tenant_id, of_them, before)
+    other = await _store_keys(db, source.tenant_id, of_them, before, done.lost)
     other |= await _store_links(db, source.tenant_id, of_them, before)
     for ref in refs.values():
         if ref.id in other and ref.id in before:
@@ -286,6 +288,7 @@ async def _store_keys(
     tenant_id: uuid.UUID,
     records: dict[uuid.UUID, Translated],
     before: Collection[uuid.UUID],
+    lost: set[tuple[str, str]],
 ) -> set[uuid.UUID]:
     old: dict[tuple[uuid.UUID, str], list[m.WorldKey]] = {}
     known = [ref_id for ref_id in records if ref_id in before]
@@ -302,6 +305,7 @@ async def _store_keys(
                 continue
             changed.add(ref_id)
             gone += [row.id for row in rows]
+            lost |= {(rule, row.value) for row in rows if row.value != value}
             if value is not None:
                 made.append(m.WorldKey(tenant_id=tenant_id, ref_id=ref_id, rule=rule, value=value))
     if gone:

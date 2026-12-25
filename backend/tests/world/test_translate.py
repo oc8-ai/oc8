@@ -79,6 +79,17 @@ def test_a_person_waits_unless_it_belongs_to_a_company(decls: dict[str, EntityDe
     assert works.links == {LinkTo("works_at", "res.partner", "3")}
 
 
+def test_an_employee_has_no_vat_id_of_its_own(decls: dict[str, EntityDecl]) -> None:
+    decl = decls["res.partner"]
+    who = {"vat": "DE811234567", "email": "anna@solar21.de", "type": "contact"}
+    assert translate(decl, of(decl, **who)).keys["vat"] == "DE811234567"
+    works = translate(decl, of(decl, **who, parent_id=[3, "x"]))
+    assert works.keys == {"vat": None, "mail": "anna@solar21.de", "domain": None}
+    # A daughter company does.
+    daughter = translate(decl, of(decl, **who, is_company=True, parent_id=[3, "x"]))
+    assert daughter.keys["vat"] == "DE811234567"
+
+
 def test_what_was_not_asked_for_is_not_known(decls: dict[str, EntityDecl]) -> None:
     decl = decls["project.task"]
     record = of(decl, active=True, state="1_done")
