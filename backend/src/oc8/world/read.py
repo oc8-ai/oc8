@@ -24,7 +24,6 @@ from sqlalchemy import (
     ColumnElement,
     Integer,
     Select,
-    Subquery,
     and_,
     case,
     false,
@@ -36,6 +35,9 @@ from sqlalchemy import (
     true,
     tuple_,
     union_all,
+)
+from sqlalchemy import (
+    text as text_,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -70,8 +72,6 @@ MOST_SUGGESTED: Final = 50
 MOST_STEPS: Final = 3
 #: The most neighbours looked at from one step of a connection.
 _MOST_NEXT: Final = 5000
-#: Of what only a login can confirm, how many events are looked at for each record.
-_EVENTS_EACH: Final = 5
 #: The most of them that only a login can confirm.
 _MOST_NEXT_ASKED: Final = 1000
 #: How many times more than `MOST_ASKED` the systems are asked about after the first
@@ -561,24 +561,16 @@ async def changes(
 ) -> Changes:
     """What happened after `since`, the newest first. `kinds`: of records."""
     limit = max(1, min(limit, MOST_CHANGES))
-    ref, event = m.WorldRef, m.WorldEvent
+    ref = m.WorldRef
     of_kind = one_of(ref.kind, kinds) if kinds else true()
     about: dict[uuid.UUID, SeenRef] = {}
-    looked: set[uuid.UUID] = set()
+    to_ask = and_(askable(sight), not_(visible(sight)), of_kind)
+    end: _At | None = None
     # The second step goes further back, whatever the first one found.
-    for size in (MOST_ASKED, MOST_ASKED * _FURTHER) if sight.own else ():
-        recent = (
-            select(event.ref_id)
-            .join(ref, ref.id == event.ref_id)
-            .where(event.tenant_id == sight.tenant_id, event.happened_at > since, of_kind)
-            .where(_may_read(sight))
-            .where(askable(sight), not_(visible(sight)))
-            .order_by(event.happened_at.desc(), event.id.desc())
-            .limit(_EVENTS_EACH * size)
-        )
-        new = [id_ for id_ in dict.fromkeys(await db.scalars(recent)) if id_ not in looked][:size]
-        looked |= set(new)
-        rows = await db.scalars(select(ref).where(one_of(ref.id, new)))
+    for many in _BACK[1:] if sight.own else ():
+        recent, end = await _newest(db, sight, to_ask, since, end, many)
+        new = [id_ for id_ in dict.fromkeys(ref_id for _, ref_id in recent) if id_ not in about]
+        rows = await db.scalars(select(ref).where(one_of(ref.id, new[: MOST_ASKED * _FURTHER])))
         about |= {one.id: one for one in await confirmed(db, sight, list(rows))}
     ways = [and_(one_of(ref.id, about), _told_of(about.values()))] if about else []
     free = and_(visible(sight), of_kind)
@@ -591,11 +583,13 @@ async def changes(
     more = False
     if ways:
         lines, more = await _lines(
-            db, sight, or_(*ways), about, limit=limit, since=since, back=_BACK if many else ()
+            db, sight, or_(*ways), about, limit=limit, since=since, free=free if many else None
         )
     return Changes(lines, more, sorted(sight.silent), sight.by_own_login)
 
 
+#: Where an event is among all, by time.
+_At = tuple[dt.datetime, uuid.UUID]
 _Happened = tuple[m.WorldEvent, m.WorldRef]
 
 
@@ -607,14 +601,13 @@ async def _lines(
     *,
     limit: int,
     since: dt.datetime | None = None,
-    back: Sequence[int] = (),
+    free: ColumnElement[bool] | None = None,
 ) -> tuple[list[Line], bool]:
     """The newest events of the references `about` holds for, all of them visible,
     and whether there are more. `known`: some of these as they may be shown. Of an
     agent's work only what its run had read nothing beside. One change is one line
-    (`_told_twice`). `back`: first look at so many of the newest events of all, then at
-    so many before them, and at the rest only then. Left to itself the database sorts
-    all there are when it does not know the tables yet, as right after a fill."""
+    (`_told_twice`). `free`: many references that may be seen, `known` beside them; see
+    `_newest`."""
     event, ref = m.WorldEvent, m.WorldRef
     base = (
         select(event, ref)
@@ -626,15 +619,17 @@ async def _lines(
         base = base.where(event.happened_at > since)
     kept: list[_Happened] = []
     told: set[Any] = set()
-    beyond: tuple[dt.datetime, uuid.UUID] | None = None
-    size, left = 2 * limit + 1, list(back)
+    beyond: _At | None = None
+    size, left = 2 * limit + 1, list(_BACK) if free is not None else []
     while len(kept) <= limit:
-        page, newest = base, None
+        page, end = base, None
         if beyond is not None:
             page = page.where(tuple_(event.happened_at, event.id) < beyond)
-        if left:
-            newest = _newest(sight, since, beyond, left[0])
-            page = page.join(newest, newest.c.id == event.id)
+        if left and free is not None:
+            of_these = or_(free, one_of(ref.id, known))
+            some, end = await _newest(db, sight, of_these, since, beyond, left[0])
+            page = page.where(one_of(event.id, {id_ for id_, _ in some}))
+            page = page.where(one_of(ref.id, {ref_id for _, ref_id in some}))
         ordered = page.order_by(event.happened_at.desc(), event.id.desc()).limit(size)
         rows = list((await db.execute(ordered)).tuples())
         twice = await _told_twice(db, sight, base, rows)
@@ -647,35 +642,45 @@ async def _lines(
         if len(rows) == size:
             beyond = (rows[-1][0].happened_at, rows[-1][0].id)
             continue
-        if newest is None:
+        if not left or end is None:
             break
-        looked_at = left.pop(0)
-        last = select(newest).order_by(newest.c.happened_at, newest.c.id).limit(1)
-        count = select(func.count()).select_from(newest).scalar_subquery()
-        end = (await db.execute(last.add_columns(count))).tuples().one_or_none()
-        if end is None or end[2] < looked_at:
-            break
-        beyond = end[1], end[0]
+        left.pop(0)
+        beyond = end
     names = await _names(db, sight, [happened for happened, _ in kept[:limit]])
     seen = {**await released(db, sight, [one for _, one in kept[:limit]]), **known}
     lines = [_line(sight, names, happened, seen[one.id]) for happened, one in kept[:limit]]
     return lines, len(kept) > limit
 
 
-def _newest(
+async def _newest(
+    db: AsyncSession,
     sight: WorldSight,
+    of: ColumnElement[bool],
     since: dt.datetime | None,
-    beyond: tuple[dt.datetime, uuid.UUID] | None,
+    beyond: _At | None,
     many: int,
-) -> Subquery:
-    """The newest events of all, whoever may see them: by an index alone."""
-    event = m.WorldEvent
-    some = select(event.id, event.happened_at).where(event.tenant_id == sight.tenant_id)
+) -> tuple[list[tuple[uuid.UUID, uuid.UUID]], _At | None]:
+    """Of the newest `many` events of all those of references `of` holds for, each with
+    its reference, and where to go on (None: there are no more). Step by step, each by
+    an index: as one question the database sorts all there are, or joins them for
+    minutes, while it does not know the tables yet, as right after a fill."""
+    event, ref = m.WorldEvent, m.WorldRef
+    some = select(event.id, event.ref_id, event.happened_at).where(
+        event.tenant_id == sight.tenant_id
+    )
     if since is not None:
         some = some.where(event.happened_at > since)
     if beyond is not None:
         some = some.where(tuple_(event.happened_at, event.id) < beyond)
-    return some.order_by(event.happened_at.desc(), event.id.desc()).limit(many).subquery()
+    ordered = some.order_by(event.happened_at.desc(), event.id.desc()).limit(many)
+    # The index has them in this order already, whatever the database takes them for.
+    await db.execute(text_("SET LOCAL enable_sort = off"))
+    rows = list((await db.execute(ordered)).tuples())
+    await db.execute(text_("SET LOCAL enable_sort TO DEFAULT"))
+    those = {ref_id for _, ref_id, _ in rows}
+    seen = set(await db.scalars(select(ref.id).where(one_of(ref.id, those), of)))
+    end = (rows[-1][2], rows[-1][0]) if len(rows) == many else None
+    return [(id_, ref_id) for id_, ref_id, _ in rows if ref_id in seen], end
 
 
 def _may_read(sight: WorldSight) -> ColumnElement[bool]:

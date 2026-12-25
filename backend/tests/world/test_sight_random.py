@@ -245,7 +245,7 @@ async def _everything(
         said[f"search {text}"] = await search(db, await sight(), text)
     said["search 2"] = await search(db, await sight(), "a", limit=2)
     said["search people"] = await search(db, await sight(), "e", kinds=["person"])
-    for limit in (3, 200):
+    for limit in (1, 3, 200):
         since = NOW - dt.timedelta(days=9)
         said[f"changes {limit}"] = await changes(db, await sight(), since, limit=limit)
     said["suggestions"] = await suggestions(db, await sight())
@@ -293,6 +293,9 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
 ) -> None:
     for limit, low in (("MOST_LINKED", 2), ("MOST_CHANGES", 200)):
         monkeypatch.setattr(read, limit, low)
+    if seed % 2:
+        # As with thousands of records: back over the events step by step.
+        monkeypatch.setattr(read, "_FEW", 0)
     await chart.on("desk")
     world = World(chart, seed)
     askers, agents = await _askers(chart, world.dice)
@@ -301,6 +304,10 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     for eyes in (askers * 2)[(first := seed * EACH % len(askers)) : first + EACH]:
         chart.bridge.unknown_fields = set()
         await chart.opens()
+        if seed % 2:
+            # A login is asked of what is found in two steps, and what is left out the
+            # mark says: here they reach everything.
+            monkeypatch.setattr(read, "_BACK", (3, 7, 500 if eyes.has_login else 11))
         if eyes.has_login:
             eyes.shown = {id_ for id_ in ids if world.dice.random() < 0.6}
             eyes.closed = set(world.dice.sample(CLOSED_FIELDS, world.dice.randrange(3)))

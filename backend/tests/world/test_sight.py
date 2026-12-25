@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,7 +18,7 @@ from oc8.world.read import search, view
 from oc8.world.sight import confirmed, visible, world_sight
 from oc8.world.sources import place_of
 from tests.data_rights.rights import ALL_ODOO, custom, in_days, odoo
-from tests.world.chart import NOW, Chart
+from tests.world.chart import ENTITIES, NOW, Chart
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -611,6 +612,146 @@ async def test_silence_does_not_tell_that_there_is_something(chart: Chart) -> No
             answers.append((await search(db, sight, "secret"), await view(db, sight, hidden)))
             assert sight.silent == {"odoo"}
     assert answers[0] == answers[1]
+
+
+async def test_how_many_kinds_are_hidden_tells_nothing(chart: Chart) -> None:
+    """The same calls at the same time, and the same answer."""
+    firm = await chart.ref("Solar21")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm)
+    for kind in ENTITIES:
+        chart.bridge.records.setdefault(kind, [])
+    at_once = most = 0
+
+    async def slow() -> None:
+        nonlocal at_once, most
+        at_once += 1
+        most = max(most, at_once)
+        await asyncio.sleep(0.05)
+        at_once -= 1
+
+    chart.bridge.meanwhile = slow
+    told = []
+    for kind in (None, "sale.order", "account.move", "helpdesk.ticket"):
+        if kind is not None:
+            await chart.link(await chart.ref("Solar hidden", kind), firm)
+        await chart.forget()
+        chart.bridge.calls.clear()
+        most = 0
+        async with chart.asks(anna) as (db, sight):
+            found, thing = await search(db, sight, "solar"), await view(db, sight, firm)
+        told.append((found, thing, len(chart.bridge.calls), most))
+    assert told[0][3] > 1
+    assert all(one == told[0] for one in told)
+
+
+async def test_a_kind_that_fails_takes_no_other_with_it(chart: Chart) -> None:
+    """And it is silent for whoever asks it, whether it has something or not."""
+    firm, order = await chart.ref("Solar21"), await chart.ref("Solar S1", "sale.order")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, order)
+
+    def no_invoices(call: Any, _: Any) -> None:
+        if call.arguments["model"] == "account.move":
+            raise RuntimeError("away")
+
+    chart.bridge.race = no_invoices
+    answers = []
+    for there in (False, True):
+        if there:
+            await chart.ref("Solar INV1", "account.move")
+        await chart.forget()
+        async with chart.asks(anna) as (db, sight):
+            answers.append(await search(db, sight, "solar"))
+    assert [hit.record.name for hit in answers[0].hits] == ["Solar S1", "Solar21"]
+    # Nor in what the same question asks afterwards.
+    await chart.link(order, firm)
+    await chart.forget()
+    async with chart.asks(anna) as (db, sight):
+        thing = await view(db, sight, firm)
+    assert thing and [one.record.name for one in thing.links] == ["Solar S1"]
+    assert answers[0].silent == ["odoo"] and answers[0] == answers[1]
+
+
+async def test_a_cache_that_hangs_costs_every_question_the_same_little(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await chart.ref("Solar21")
+    hidden = await chart.ref("Secret", "account.move")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm)
+    waited: list[int] = []
+
+    class Hangs:
+        connection_pool = SimpleNamespace(disconnect=lambda **_: asyncio.sleep(0))
+
+        async def mget(self, _: Any) -> Any:
+            waited[-1] += 1
+            await asyncio.sleep(30)
+
+    monkeypatch.setattr(sight_module, "_redis", Hangs)
+    for ref_id, there in ((firm, True), (hidden, False), (uuid.uuid4(), False)):
+        waited.append(0)
+        async with chart.asks(anna) as (db, sight):
+            began = time.monotonic()
+            assert (await view(db, sight, ref_id) is not None) == there
+            assert time.monotonic() - began < 1.5
+    assert waited == [1, 1, 1]
+
+
+async def test_the_cache_is_asked_when_there_is_nothing_to_ask_about(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    hidden = await chart.ref("Secret")
+    await chart.opens()
+    real, used = sight_module._redis, 0
+
+    def counted() -> Any:
+        nonlocal used
+        used += 1
+        return real()
+
+    monkeypatch.setattr(sight_module, "_redis", counted)
+    told = []
+    for ref_id in (uuid.uuid4(), hidden):
+        used = 0
+        async with chart.asks(anna) as (db, sight):
+            assert await view(db, sight, ref_id) is None
+        told.append(used)
+    assert told[0] == told[1] == 2
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_a_private_person_is_named_by_nothing_hidden(chart: Chart, own_login: bool) -> None:
+    """The invoice of an address nobody showed them, or a private person as hidden."""
+    eva = await chart.ref("Eva", kind="person", only_when_named=True)
+    address = await chart.ref(
+        "Eva's address", kind="address", entry=f"{chart.keys['odoo']}:elsewhere"
+    )
+    invoice = await chart.ref("INV1", "account.move")
+    await chart.link(address, eva, "part_of")
+    await chart.link(invoice, address)
+    tom = await chart.ref("Tom", kind="person", only_when_named=True)
+    await chart.link(tom, eva, "concerns")
+    if own_login:
+        anna = await chart.person("anna")
+        await chart.acme.credential(owner=anna)
+        await chart.opens(eva, invoice, tom)
+    else:
+        anna = await chart.person("anna", "contacts", "accounting")
+    assert await _sees(chart, anna) == {"INV1"}
+    # With the address she sees whose it is, and with that who names him.
+    if own_login:
+        await chart.forget()
+        await chart.opens(eva, invoice, tom, address)
+    else:
+        await chart.acme.change(m.WorldRef, address, entry=chart.entry("contacts"))
+    assert await _sees(chart, anna) == {"INV1", "Eva", "Eva's address"}
 
 
 async def test_the_system_is_asked_as_often_for_what_is_hidden_as_for_nothing(

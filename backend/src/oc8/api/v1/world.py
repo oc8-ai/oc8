@@ -5,18 +5,24 @@ on it everybody sees by their own data rights (`world.read`), an administrator t
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import AwareDatetime
+from pydantic import AfterValidator, AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.api.deps import (
+    CurrentPrincipal,
+    DbSession,
+    require_permission,
+    require_permission_or_heading,
+)
 from oc8.authz.permissions import MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.data_rights.asker import subject_asker
 from oc8.schemas.dto import (
@@ -59,8 +65,26 @@ from oc8.world.sources import (
 router = APIRouter(prefix="/world")
 _MANAGE = [Depends(require_permission(perm(WORLD, MANAGE)))]
 _VIEW = [Depends(require_permission(perm(WORLD, VIEW)))]
-_CORRECT = [Depends(require_permission(WORLD_CORRECT))]
-Kinds = Annotated[list[str], Query(max_length=20)]
+#: The heads of departments too, whether by role or by seat.
+_CORRECT = [Depends(require_permission_or_heading(WORLD_CORRECT))]
+
+
+def _storable(text: str) -> str:
+    if "\0" in text:
+        raise ValueError("no NUL character is possible")
+    return text
+
+
+def _as_utc(time: dt.datetime) -> dt.datetime:
+    try:
+        return time.astimezone(dt.UTC)
+    except OverflowError:
+        raise ValueError("no such time in UTC") from None
+
+
+#: What the database cannot take is the asker's mistake.
+Text = Annotated[str, AfterValidator(_storable)]
+Kinds = Annotated[list[Text], Query(max_length=20)]
 
 _STATUS = {
     "unknown_connection": status.HTTP_404_NOT_FOUND,
@@ -239,7 +263,7 @@ def _nothing() -> HTTPException:
 async def search_things(
     db: DbSession,
     principal: CurrentPrincipal,
-    q: Annotated[str, Query(min_length=1, max_length=200)],
+    q: Annotated[Text, Query(min_length=1, max_length=200)],
     kinds: Kinds = [],  # noqa: B006
     limit: Annotated[int, Query(ge=1, le=read.MOST_FOUND)] = 20,
 ) -> WorldFoundDTO:
@@ -275,7 +299,7 @@ async def find_path(
 async def list_changes(
     db: DbSession,
     principal: CurrentPrincipal,
-    since: AwareDatetime,
+    since: Annotated[AwareDatetime, AfterValidator(_as_utc)],
     kinds: Kinds = [],  # noqa: B006
     limit: Annotated[int, Query(ge=1, le=read.MOST_CHANGES)] = 50,
 ) -> WorldChangesDTO:
