@@ -20,6 +20,7 @@ import {
   type FlowRunDTO,
   type FlowStageDTO,
   type FlowStageRoundDTO,
+  useFlowRuns,
 } from "@/lib/hooks";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -785,6 +786,43 @@ describe("Starting a run", () => {
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Lead check"));
     expect(screen.queryByRole("button", { name: "Start run" })).toBeNull();
+  });
+});
+
+describe("useFlowRuns", () => {
+  it("asks again for the first page and those with a running run alone", async () => {
+    const status = new Map([[60, "running"]]);
+    const all = () =>
+      Array.from({ length: 170 }, (_, n) => ({
+        id: `run-${n}`,
+        flowId: "f1",
+        status: status.get(n) ?? "completed",
+      }));
+    vi.mocked(api.get).mockImplementation(async (path: string) => flowRuns(path, all()));
+    const asked = () => {
+      const pages = vi
+        .mocked(api.get)
+        .mock.calls.map(([path]) => new URL(path, "http://t").searchParams.get("before"));
+      vi.mocked(api.get).mockClear();
+      return pages;
+    };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(() => useFlowRuns("f1"), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    });
+    for (const loaded of [50, 100, 150, 170]) {
+      await waitFor(() => expect(result.current.data).toHaveLength(loaded));
+      if (loaded < 170) await act(() => result.current.fetchNextPage());
+    }
+    expect(asked()).toEqual([null, "run-49", "run-99", "run-149"]);
+    status.set(60, "completed");
+    await act(() => result.current.refetch());
+    expect(asked()).toEqual([null, "run-49"]);
+    await waitFor(() => expect(result.current.data?.[60].status).toBe("completed"));
+    expect(result.current.data).toHaveLength(170);
+    // What the server says has changed is asked for in full.
+    await act(() => qc.invalidateQueries({ queryKey: ["flow-runs"] }));
+    expect(asked()).toEqual([null, "run-49", "run-99", "run-149"]);
   });
 });
 

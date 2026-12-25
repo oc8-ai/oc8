@@ -3146,11 +3146,17 @@ const FLOW_RUNS_PAGE = 50;
 const flowRunsKey = (flowId: string | null) => ["flow-runs", flowId ?? ""] as const;
 
 /** A flow's runs, the newest first, a page at a time. `data` is every loaded
- *  page together; a page that is not full is the last one. */
+ *  page together; a page that is not full is the last one. A refetch asks for
+ *  the first page, where new runs come in, and for those with a running run:
+ *  the others stay as they are unless something says the runs have changed. */
 export function useFlowRuns(flowId: string | null) {
+  const qc = useQueryClient();
   return useInfiniteQuery({
     queryKey: flowRunsKey(flowId),
     queryFn: ({ pageParam }) => {
+      const kept = qc.getQueryState<InfiniteData<FlowRunDTO[]>>(flowRunsKey(flowId));
+      const page = kept?.data?.pages[kept.data.pageParams.indexOf(pageParam)];
+      if (pageParam && page && !kept?.isInvalidated && !flowRunsRefetchInterval(page)) return page;
       const params = new URLSearchParams({ flowId: flowId ?? "", limit: String(FLOW_RUNS_PAGE) });
       if (pageParam) params.set("before", pageParam);
       return api.get<FlowRunDTO[]>(`/flow-runs?${params}`);
