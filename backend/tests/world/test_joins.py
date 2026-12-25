@@ -799,7 +799,8 @@ async def test_a_page_costs_the_same_however_big_its_group(map_: Map) -> None:
         cost.append(await _statements(map_, "a", page(count, vat=VAT, city=f"{count}")))
         cost.append(await _statements(map_, "a", page(count, vat=OTHER_VAT)))
         costs.append(cost)
-    assert costs[0] == costs[1] and max(costs[0]) <= 25
+    # At most 27 now, 7 of them to look for what agents did to the records.
+    assert costs[0] == costs[1] and max(costs[0]) <= 29
     # A hundred that a person joined are one thing.
     await map_.clear()
     await map_.put({("a", n): company(str(n)) for n in range(1, 101)})
