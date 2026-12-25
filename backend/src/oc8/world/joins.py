@@ -84,6 +84,8 @@ class _Ref:
     kind: str
     group: uuid.UUID | None
     title: str
+    #: The names of those it works at.
+    firms: str
     #: No daughter of another company.
     main: bool
     #: Nor has it one.
@@ -192,6 +194,10 @@ _REACH: Final = text(f"""
 _REFS: Final = text(f"""
     SELECT ref.id, source.system_key, source.target, ref.entity, ref.record_id, ref.kind,
         ref.group_id, ref.name,
+        coalesce((
+            SELECT string_agg((SELECT name FROM world_ref WHERE id = link.to_ref_id), ' ')
+            FROM world_link link WHERE link.from_ref_id = ref.id AND link.kind = 'works_at'
+        ), ''),
         ref.kind <> 'company' OR NOT EXISTS (
             SELECT 1 FROM world_link link LEFT JOIN world_ref parent ON parent.id = link.to_ref_id
             WHERE link.from_ref_id = ref.id AND link.kind = 'belongs_to'
@@ -269,10 +275,11 @@ async def hold(db: AsyncSession, tenant_id: uuid.UUID) -> None:
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 
 
-async def rejoin(db: AsyncSession, ref_ids: Collection[uuid.UUID]) -> None:
+async def rejoin(db: AsyncSession, ref_ids: Collection[uuid.UUID], *, came: int) -> None:
     """The joins and groups of these references, after they came or changed, and of
     all that hang together with them. For a key one lost, or a reference that is
-    gone, those that share it (`sharing`, `remove`)."""
+    gone, those that share it (`sharing`, `remove`). `came`: on how many records at
+    most a key is now that was not on them before."""
     await db.flush()
     ids = sorted(ref_ids)
     if not ids:
@@ -286,9 +293,9 @@ async def rejoin(db: AsyncSession, ref_ids: Collection[uuid.UUID]) -> None:
     # How far `_REACH` goes the planner guesses far too high: compiling the statement
     # would take longer than running it.
     await db.execute(select(func.set_config("jit", "off", True)))
-    # A value has pairs only if at most `MOST_HELD` had it before, and all who came by
-    # it are among these: on more, no pair is left to be taken back.
-    most = MOST_HELD + len(ids)
+    # A value had pairs only if at most `MOST_HELD` had it: on more than this now, no
+    # pair is left to be taken back.
+    most = MOST_HELD + came
     for start in range(0, len(ids), _AT_ONCE):
         await _rejoin(db, tenant_id, ids[start : start + _AT_ONCE], most)
 
@@ -297,8 +304,22 @@ async def _rejoin(db: AsyncSession, tenant_id: uuid.UUID, ids: list[uuid.UUID], 
     reached = await db.scalars(_REACH, {"ids": ids, "tenant": tenant_id, "most": most})
     rows = await db.execute(_REFS, {"ids": list(reached)})
     refs = {
-        id_: _Ref(id_, system, place, (entity, record_id), kind, group, title, main, main and top)
-        for id_, system, place, entity, record_id, kind, group, title, main, top in rows.tuples()
+        id_: _Ref(
+            id_, system, place, (entity, record), kind, group, title, firms, main, main and top
+        )
+        for (
+            id_,
+            system,
+            place,
+            entity,
+            record,
+            kind,
+            group,
+            title,
+            firms,
+            main,
+            top,
+        ) in rows.tuples()
     }
     if not refs:
         return
@@ -349,10 +370,11 @@ async def _corrected(
         # Several connections may read a record.
         found = product(called.get(tuple(sides[:4]), ()), called.get(tuple(sides[4:]), ()))
         for a, b in found:
-            if verdict == "same":
-                same.append(_pair(a, b))
-            else:
+            if verdict != "same":
                 apart.add(_pair(a, b))
+            elif refs[a].kind == refs[b].kind:
+                # Otherwise one became a person since: it rests until they are alike.
+                same.append(_pair(a, b))
     return same, apart
 
 
@@ -425,7 +447,7 @@ def _certainty(
         sure = a.kind == "company" and a.alone and b.alone
     elif rule == "mail":
         # A placeholder and a mailbox of several nobody can list to the last.
-        one_person = a.kind == "person" and share_a_word(a.title, b.title)
+        one_person = a.kind == "person" and share_a_word(a.title, b.title, f"{a.firms} {b.firms}")
         sure = one_person and not may_be_the_company(value)
     else:
         sure = False
@@ -520,6 +542,15 @@ async def sharing(
     return set(rows)
 
 
+async def working_at(db: AsyncSession, firms: Collection[uuid.UUID]) -> set[uuid.UUID]:
+    """For `rejoin`, after these came or have another name (`share_a_word`)."""
+    if not firms:
+        return set()
+    link = m.WorldLink
+    who = select(link.from_ref_id).where(link.kind == "works_at", link.to_ref_id.in_(firms))
+    return set(await db.scalars(who))
+
+
 async def remove(
     db: AsyncSession, source: m.WorldSource, ids: Collection[uuid.UUID] | None = None
 ) -> int:
@@ -531,7 +562,8 @@ async def remove(
     asked: dict[str, Any] = {"source": source.id, "tenant": source.tenant_id} | (
         {} if ids is None else {"ids": list(ids)}
     )
-    # Those that stay and shared a key or a join with one, or were its parent or daughter.
+    # Those that stay and shared a key or a join with one, were its parent or daughter, or
+    # worked there.
     left = await db.scalars(
         text(f"""
             WITH gone AS MATERIALIZED (
@@ -549,6 +581,8 @@ async def remove(
                 ) AS has
                 UNION SELECT family.id FROM gone
                 CROSS JOIN LATERAL ({_FAMILY.format(of="gone.id")}) AS family
+                UNION SELECT link.from_ref_id FROM gone JOIN world_link link
+                    ON link.to_ref_id = gone.id AND link.kind = 'works_at'
                 UNION SELECT j.ref_b_id FROM gone JOIN world_join j ON j.ref_a_id = gone.id
                 UNION SELECT j.ref_a_id FROM gone JOIN world_join j ON j.ref_b_id = gone.id
             )
@@ -560,7 +594,7 @@ async def remove(
     beside = set(left)
     removed = await db.scalars(text(f"DELETE FROM world_ref WHERE {of_it} RETURNING id"), asked)
     count = len(removed.all())
-    await rejoin(db, beside)
+    await rejoin(db, beside, came=0)
     return count
 
 
@@ -694,7 +728,7 @@ async def _decided(
     )
     # Several connections may read the same record.
     refs = await db.scalars(_refs_of(actor.tenant_id).where(tuple_(*_NAME).in_(names)))
-    await rejoin(db, set(refs))
+    await rejoin(db, set(refs), came=0)
 
 
-__all__ = ["MapBusy", "correct", "hold", "rejoin", "remove", "sharing", "withdraw"]
+__all__ = ["MapBusy", "correct", "hold", "rejoin", "remove", "sharing", "withdraw", "working_at"]

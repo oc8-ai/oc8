@@ -202,7 +202,7 @@ _SHARED: Final = frozenset(
 _SHARED_IN: Final = re.compile(
     "^(info|office|kontakt|service|sales|filiale|projekt|team)|account|buchhaltung|rechnung"
     "|bestellung|vertrieb|verkauf|einkauf|verwaltung|sekretariat|werkstatt|support|abteilung"
-    "|geschaeft|bewerbung|assistenz|empfang|invoice|payable"
+    "|geschae?ft|bewerbung|assistenz|empfang|invoice|payable"
 )
 
 
@@ -219,33 +219,49 @@ def may_be_the_company(address: str) -> bool:
 
 # ----------------------------------------------------------------------- names
 
-#: Words of a name that many people have.
-_NOT_OWN: Final = frozenset(
-    """
-    herr herrn frau fraulein familie fam firma mr mrs ms miss sir madam mme dr drs prof professor
-    dipl ing med dent jur rer nat phil mag magister bsc msc ba ma mba phd llm sen sr jun jr
-    von vom van zu zum zur der den de del della di da do dos du la le und and
-    gmbh mbh ag kg kgaa ohg gbr ug ek ev eg co se sa sarl srl bv nv ltd limited llc inc corp
-    """.split()
-)
 _LETTERS: Final = str.maketrans({"ß": "ss", "ø": "o", "æ": "ae", "œ": "oe", "ł": "l", "đ": "d"})
 #: `Müller`, `Mueller` and `Muller` are one.
 _UMLAUT: Final = re.compile("(?<=[aou])e")
 
 
-def _own_words(name: str) -> set[str]:
-    if "@" in name:
-        return set()
+def _words_of(name: str) -> set[str]:
+    """In one spelling, which is to compare and not to read."""
     # Accents come apart from their letters and are dropped.
     plain = unicodedata.normalize("NFKD", name.lower().translate(_LETTERS))
     plain = "".join(char for char in plain if not unicodedata.combining(char))
-    words = {word for word in re.split(r"[\W\d_]+", plain) if len(word) > 1}
-    return {_UMLAUT.sub("", word) for word in words if word not in _NOT_OWN and word not in _SHARED}
+    return {_UMLAUT.sub("", word) for word in re.split(r"[\W\d_]+", plain) if len(word) > 1}
 
 
-def share_a_word(name: str, other: str) -> bool:
-    """Whether two at one address may be one person by their names."""
-    return not _own_words(name).isdisjoint(_own_words(other))
+#: Words of a name that many people have, or that name no person.
+_NOT_OWN: Final = _words_of(
+    """
+    herr herrn frau fraulein familie fam firma mr mrs ms miss sir madam mme dr drs prof professor
+    dipl ing med dent jur rer nat phil mag magister bsc msc ba ma mba phd llm sen sr jun jr
+    von vom van zu zum zur der den de del della di da do dos du la le und and the an im in am
+    gmbh mbh ag kg kgaa ohg gbr ug ek ev eg co se sa sarl srl bv nv ltd limited llc inc corp
+
+    ansprechpartner ansprechpartnerin ansprechperson kontaktperson kunde kundin neu neuer neue
+    neukunde interessent interessentin lieferant privat privatkunde privatperson mitarbeiter
+    mitarbeiterin sachbearbeiter sachbearbeiterin einkäufer einkäuferin verkäufer verkäuferin
+    buchhalter buchhalterin assistentin sekretärin geschäftsführer geschäftsführerin inhaber
+    inhaberin leiter leiterin abteilung gruppe name vorname nachname adresse telefon hausmeister
+    person customer client new user employee owner director buyer seller accountant secretary
+    supplier vendor private department dept division group staff head assistant contacts central
+    headquarters hq first last phone main general
+    """
+) | _words_of(" ".join(_SHARED | _NO_MAILBOX))
+
+
+def _own_words(name: str) -> set[str]:
+    if "@" in name:
+        return set()
+    return {word for word in _words_of(name) - _NOT_OWN if not _SHARED_IN.search(word)}
+
+
+def share_a_word(name: str, other: str, firms: str = "") -> bool:
+    """Whether two at one address may be one person by their names. `firms`: the names
+    of those they work at, which others there are written with too."""
+    return not (_own_words(name) & _own_words(other)).issubset(_words_of(firms))
 
 
 __all__ = ["RULES", "is_shared", "may_be_the_company", "normalise", "share_a_word"]

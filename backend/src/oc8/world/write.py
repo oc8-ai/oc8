@@ -43,6 +43,8 @@ class Written:
     lost: set[tuple[str, str]] = field(default_factory=set)
     #: Those that one of them belongs to no longer.
     left: set[uuid.UUID] = field(default_factory=set)
+    #: Those that have another name now.
+    renamed: set[uuid.UUID] = field(default_factory=set)
 
 
 async def write(
@@ -257,6 +259,8 @@ async def _store(
             events += _created(source, ref, t, asked_at)
         else:
             events += _happened(source, ref, decl, t, asked_at)
+            if ref.name != t.ref["name"]:
+                done.renamed.add(ref.id)
             if _change(ref, decl, {**t.ref, "entry": entry, "only_when_named": t.waits}):
                 changed[ref.id] = ref
         ref.seen_at = asked_at

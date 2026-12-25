@@ -255,13 +255,16 @@ async def withdraw_if_new_target(
     whether or not the releases stay (`world.sources.place_of`)."""
     from oc8.world.sources import follow
 
-    # Before the map. Mostly held already; a row made by a call takes it here.
+    # Before the map. Mostly held already.
     await lock_systems(db, conn.tenant_id, {conn.name})
     await follow(db, conn, principal=principal)
+    if _is_new_target(conn, known):
+        await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=principal)
+
+
+def _is_new_target(conn: m.McpConnection, known: set[str]) -> bool:
     new = target_of(conn) - known
-    if not new or (is_shipped(conn) and new <= on_disk(conn)):
-        return
-    await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=principal)
+    return bool(new) and not (is_shipped(conn) and new <= on_disk(conn))
 
 
 async def add_made_by_a_call(db: AsyncSession, conn: m.McpConnection) -> None:
@@ -273,8 +276,11 @@ async def add_made_by_a_call(db: AsyncSession, conn: m.McpConnection) -> None:
     known = await known_targets(db, conn, conn.name)
     db.add(conn)
     await db.flush()
-    if known:
-        await withdraw_if_new_target(db, principal=None, conn=conn, known=known)
+    # Nothing of it is in the map yet. The name is held only for a withdrawal: a run may
+    # keep its transaction to its end.
+    if known and _is_new_target(conn, known):
+        await lock_systems(db, conn.tenant_id, {conn.name})
+        await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=None)
     await came_back(db, conn)
 
 

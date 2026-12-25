@@ -23,7 +23,12 @@ from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.credentials.service import delete_credential, update_credential
 from oc8.data_rights import systems
 from oc8.data_rights.releases import lock_systems
-from oc8.data_rights.systems import target_of, withdraw_if_new_target, withdraw_unless_kept
+from oc8.data_rights.systems import (
+    add_made_by_a_call,
+    target_of,
+    withdraw_if_new_target,
+    withdraw_unless_kept,
+)
 from oc8.world import sources
 from oc8.world.joins import hold
 from oc8.world.problems import Problem
@@ -559,6 +564,15 @@ async def test_the_name_is_held_before_the_map(
         await db.flush()
         await withdraw_if_new_target(db, principal=None, conn=conn, known=set())
     assert taken[0] == "lock_systems" and "hold" in taken
+
+
+async def test_a_row_made_by_a_run_leaves_the_name_free(acme: Company) -> None:
+    """A run may keep its transaction to its end, model calls included."""
+    async with acme.app_session(acme.tenant) as run:
+        await add_made_by_a_call(run, odoo(acme.tenant))
+        async with acme.app_session(acme.tenant) as db:
+            await db.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            await lock_systems(db, acme.tenant, {acme.conn.name})
 
 
 async def test_a_connection_that_goes_takes_the_map_along(acme: Company) -> None:

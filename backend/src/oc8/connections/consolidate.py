@@ -41,9 +41,10 @@ import logging
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -788,11 +789,22 @@ class _Tool:
     fresh: list[m.McpConnection]
 
 
-async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: ConsolidationReport) -> None:
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"consolidate:{tenant_id}"},
-    )
+#: How long a pass waits for each lock. What a run or a person holds longer is left
+#: for the next start.
+PATIENCE: Final = "5s"
+
+
+@dataclass
+class _ToDo:
+    #: Rows an earlier pass retired: removed once no unfinished run names them.
+    retired: list[m.McpConnection] = field(default_factory=list)
+    plan: list[_Tool] = field(default_factory=list)
+    skipped: int = 0
+    live_refs: set[str] = field(default_factory=set)
+
+
+async def _look(db: AsyncSession, tenant_id: uuid.UUID, *, lock: bool = False) -> _ToDo:
+    found = _ToDo(live_refs=await _live_run_references(db))
     done: set[str] = set()
     for ids in (
         await db.execute(
@@ -802,34 +814,16 @@ async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: Consolida
         )
     ).scalars():
         done.update(str(i) for i in ids or [])
-    live_refs = await _live_run_references(db)
-
-    await db.flush()
-    # All of them, in the order a deletion takes them (`connection_removed`): the names,
-    # the rows, and only then the map.
-    here = m.McpConnection.tenant_id == tenant_id
-    await lock_systems(
-        db, tenant_id, set(await db.scalars(select(m.McpConnection.name).where(here)))
-    )
-    locked = await db.scalars(
-        select(m.McpConnection)
-        .where(here)
-        .order_by(m.McpConnection.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    rows = sorted(locked, key=lambda row: (row.created_at, row.id))
-    # Rows an earlier pass retired: removed once no unfinished run names them.
+    here = select(m.McpConnection).where(m.McpConnection.tenant_id == tenant_id)
+    here = here.order_by(m.McpConnection.id).execution_options(populate_existing=True)
     by_name: dict[str, list[m.McpConnection]] = defaultdict(list)
-    for row in rows:
-        if RETIRED_KEY in _cfg(row):
-            if str(row.id) not in live_refs:
-                await db.delete(row)
-                report.purged += 1
-            continue
-        by_name[row.name].append(row)
+    stored = await db.scalars(here.with_for_update() if lock else here)
+    for row in sorted(stored, key=lambda row: (row.created_at, row.id)):
+        if RETIRED_KEY not in _cfg(row):
+            by_name[row.name].append(row)
+        elif str(row.id) not in found.live_refs:
+            found.retired.append(row)
 
-    plan: list[_Tool] = []
     for name in sorted(by_name):
         group = by_name[name]
         candidates = [
@@ -843,24 +837,46 @@ async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: Consolida
         if integration is None or integration.kind != "credential":
             # A sign-in tool keeps its department's app-only row; a custom
             # server its department.
-            report.skipped += len(candidates)
+            found.skipped += len(candidates)
             continue
         fresh: list[m.McpConnection] = []
         for row in candidates:
             if str(row.id) in done:
-                report.skipped += 1
+                found.skipped += 1
                 continue
             if row.credential_id is not None:
-                cred = await db.get(m.Credential, row.credential_id)
+                cred = await db.get(m.Credential, row.credential_id, populate_existing=True)
                 if cred is None or cred.credential_type != integration.credential_type:
                     # No usable login behind the pin: left as it is, so no
                     # agent pinning it loses that pin without a replacement.
-                    report.skipped += 1
+                    found.skipped += 1
                     continue
             fresh.append(row)
         if fresh:
-            plan.append(_Tool(name, integration, group, fresh))
+            found.plan.append(_Tool(name, integration, group, fresh))
+    return found
 
+
+async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: ConsolidationReport) -> None:
+    await db.flush()
+    found = await _look(db, tenant_id)
+    if found.plan or found.retired:
+        await db.execute(select(func.set_config("lock_timeout", PATIENCE, True)))
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+            {"key": f"consolidate:{tenant_id}"},
+        )
+        # All of them, in the order a deletion takes them (`connection_removed`): the
+        # names, the rows, and only then the map.
+        names = select(m.McpConnection.name).where(m.McpConnection.tenant_id == tenant_id)
+        await lock_systems(db, tenant_id, set(await db.scalars(names)))
+        # What was seen may have changed until they were given.
+        found = await _look(db, tenant_id, lock=True)
+    report.skipped += found.skipped
+    for row in found.retired:
+        await db.delete(row)
+        report.purged += 1
+    plan = found.plan
     if not plan:
         # Nothing folded: nothing the digests cover changed, so nothing is
         # stamped again.
@@ -876,7 +892,7 @@ async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: Consolida
     }
     stamps = _Stamps()
     await stamps.collect(db, agents.by_id, folded_departments)
-    work = _Pass(db, tenant_id, report, live_refs)
+    work = _Pass(db, tenant_id, report, found.live_refs)
 
     for tool in plan:
         report.tools.append(tool.name)
@@ -915,7 +931,8 @@ async def consolidate_tenant(
 ) -> ConsolidationReport:
     """Consolidate one tenant's tool setups (module docstring). `db` is bound
     to the tenant; flushes, never commits. `dry_run`: the same pass inside a
-    savepoint that is rolled back -- the report says what would change."""
+    savepoint that is rolled back -- the report says what would change. Raises
+    the database's error when a lock is not given within `PATIENCE`."""
     report = ConsolidationReport(tenant_id=tenant_id, dry_run=dry_run)
     if not dry_run:
         await _consolidate(db, tenant_id, report)
@@ -946,6 +963,13 @@ async def consolidate_all_tenants(*, dry_run: bool = False) -> list[Consolidatio
             async with tenant_session(tenant_id) as db:
                 report = await consolidate_tenant(db, tenant_id, dry_run=dry_run)
         except Exception as exc:
+            if isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) == "55P03":
+                # `PATIENCE`: a run or a person has one of its systems.
+                logger.warning(
+                    "connection consolidation: tenant %s is in use, left for the next start",
+                    tenant_id,
+                )
+                continue
             logger.error(
                 "connection consolidation failed for tenant %s (%s)",
                 tenant_id,

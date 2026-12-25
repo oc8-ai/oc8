@@ -53,7 +53,7 @@ from oc8.world.fetch import (
     lacks_optional,
     may_test,
 )
-from oc8.world.joins import rejoin, remove, sharing
+from oc8.world.joins import rejoin, remove, sharing, working_at
 from oc8.world.position import OutOfOrder, Position, second
 from oc8.world.problems import Problem, WorldProblem
 from oc8.world.sources import (
@@ -593,8 +593,10 @@ class _Pass:
         """Every reference that arrived (`written.new`) or changed is known here,
         before the page is committed. What hangs on them is done here."""
         refs = {ref.id for ref in (*written.new, *written.changed)}
+        came = len(refs)
         refs |= written.left | await sharing(db, source.tenant_id, written.lost)
-        await rejoin(db, refs)
+        refs |= await working_at(db, {ref.id for ref in written.new} | written.renamed)
+        await rejoin(db, refs, came=came)
 
     # -------------------------------------------------------------------- links
 

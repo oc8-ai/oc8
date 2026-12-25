@@ -346,6 +346,23 @@ async def test_another_name_at_the_address_decides_again(map_: Map) -> None:
     assert await map_.things() == {frozenset((A1, B1))}
 
 
+async def test_the_name_of_the_firm_decides_whenever_it_is_known(map_: Map) -> None:
+    mail = {"email": "am1@x.de"}
+    meier, schulz = person("Meier Solar", **mail, **under(1)), person("Schulz Solar", **mail)
+    await map_.put({A2: meier, B1: schulz})
+    alone = {frozenset((A2, B1))}
+    assert await map_.things() == alone
+    # It arrives after its employee, is renamed, and goes.
+    await map_.put({A1: company("Solar21")})
+    assert await map_.state() == ({frozenset((A2, B1)): ("mail", "likely")}, set())
+    await map_.put({A1: company("Windig AG")})
+    assert await map_.things() == alone
+    await map_.put({A1: company("Solar21")})
+    assert await map_.things() == set()
+    await map_.drop(A1)
+    assert await map_.things() == alone
+
+
 async def test_a_record_that_goes_leaves_its_thing(map_: Map) -> None:
     await map_.put({A1: company(vat=VAT), B1: company(vat=VAT), C1: company("Other")})
     await map_.says(A1, C1, "same")
@@ -485,6 +502,22 @@ async def test_undo_restores_what_was(map_: Map) -> None:
     assert await map_.things() == before[1]
     # The last word on each pair, once.
     assert len(await _corrections(map_)) == 2
+
+
+async def test_a_yes_rests_while_the_two_are_of_different_kinds(map_: Map) -> None:
+    await map_.put({A1: company("1"), B1: company("2"), C1: company("3")})
+    await map_.says(A1, B1, "same")
+    await map_.says(B1, C1, "same")
+    joined = await map_.state()
+    assert joined[1] == {frozenset((A1, B1, C1))}
+    await map_.put({A1: person("1")})
+    assert await map_.state() == (
+        {frozenset((B1, C1)): ("person", "confirmed")},
+        {frozenset((B1, C1))},
+    )
+    # What was said is still there.
+    await map_.put({A1: company("1")})
+    assert await map_.state() == joined
 
 
 async def test_a_correction_withdrawn_leaves_it_to_the_rules(map_: Map) -> None:
@@ -821,6 +854,36 @@ async def test_a_value_on_too_many_records_is_not_followed(
     async with map_.held("c") as (db, source):
         await remove(db, source)
     assert await map_.pairs() == full
+
+
+async def test_an_emptied_source_does_not_read_all_who_are_left(
+    map_: Map, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every round would follow the value again, with the map held."""
+    monkeypatch.setattr(joins, "MOST_HELD", 6)
+    monkeypatch.setattr(joins, "_AT_ONCE", 5)
+    site = {"website": "solar21.de"}
+    ids = range(1, 31)
+    await map_.put(
+        {
+            (system, n): company(vat=german(81000000 + n), **site)
+            for system in ("a", "b")
+            for n in ids
+        }
+    )
+    assert len(await map_.things()) == 30
+    read: list[int] = []
+    alike = joins._alike
+
+    async def counted(db: AsyncSession, tenant_id: uuid.UUID, refs: Any) -> Any:
+        read.append(len(refs))
+        return await alike(db, tenant_id, refs)
+
+    monkeypatch.setattr(joins, "_alike", counted)
+    async with map_.held("a") as (db, source):
+        await remove(db, source)
+    assert await map_.state() == ({}, set())
+    assert read == [5] * 6
 
 
 async def test_a_page_does_not_read_all_who_have_a_value(

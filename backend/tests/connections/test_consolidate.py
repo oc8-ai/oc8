@@ -985,6 +985,78 @@ async def test_a_failing_tenant_does_not_stop_the_others(
     assert "secret detail" not in caplog.text
 
 
+@pytest.mark.parametrize("has", ["name", "row"])
+async def test_a_run_that_holds_a_system_keeps_no_worker_from_starting(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    has: str,
+) -> None:
+    from oc8.connections import consolidate
+    from oc8.runtime import housekeeping
+    from oc8.triggers import scheduler
+
+    assert consolidate.PATIENCE == "5s"
+    monkeypatch.setattr(consolidate, "PATIENCE", "300ms")
+
+    async def nothing() -> None: ...
+
+    for sweep in ("_reap_orphans", "recover_stranded_runs"):
+        monkeypatch.setattr(housekeeping, sweep, nothing)
+    busy, other = await _tenant(app_session), await _tenant(app_session)
+
+    async def tenants() -> list[uuid.UUID]:
+        return [busy.tenant_id, other.tenant_id]
+
+    monkeypatch.setattr(scheduler, "list_active_tenant_ids", tenants)
+    rows = [
+        await _row(app_session, agent.tenant_id, department_id=agent.department_id)
+        for agent in (busy, other)
+    ]
+    async with app_session(busy.tenant_id) as run:
+        await run.get_one(m.McpConnection, rows[0], with_for_update=has == "row")
+        if has == "name":
+            await lock_systems(run, busy.tenant_id, {KEY})
+        await asyncio.wait_for(housekeeping.run_worker_startup(), 10)
+        # Left as it is, and the others are done.
+        assert await _creds(app_session, busy.tenant_id) == []
+        assert (await _rows(app_session, busy.tenant_id))[0].department_id is not None
+        assert len(await _creds(app_session, other.tenant_id)) == 1
+        assert str(busy.tenant_id) in caplog.text
+    # The next start does it.
+    await housekeeping.run_worker_startup()
+    assert len(await _creds(app_session, busy.tenant_id)) == 1
+
+
+async def test_a_pass_with_nothing_to_do_waits_for_nobody(app_session: AppSessionFactory) -> None:
+    agent = await _tenant(app_session)
+    row = await _row(app_session, agent.tenant_id, department_id=agent.department_id)
+    await _consolidate(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as run:
+        await lock_systems(run, agent.tenant_id, {KEY})
+        await run.get_one(m.McpConnection, row, with_for_update=True)
+        report = await asyncio.wait_for(_consolidate(app_session, agent.tenant_id), 3)
+    assert not report.changed
+
+
+async def test_what_changed_until_the_locks_were_given_counts(
+    app_session: AppSessionFactory,
+) -> None:
+    agent = await _tenant(app_session)
+    tenant = agent.tenant_id
+    row = await _row(app_session, tenant, department_id=agent.department_id)
+    async with app_session(tenant) as db:
+        await lock_systems(db, tenant, {KEY})
+        passing = asyncio.create_task(_consolidate(app_session, tenant))
+        await asyncio.sleep(1)
+        assert not passing.done()
+        stored = await db.get_one(m.McpConnection, row)
+        stored.config = _config("https://new.acme.test", TOKEN_REF)
+    await asyncio.wait_for(passing, 20)
+    (cred,) = await _creds(app_session, tenant)
+    assert cred.field_values == {"url": "https://new.acme.test"}
+
+
 # ------------------------------------------------------------------ review fixes
 
 
