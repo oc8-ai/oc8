@@ -85,3 +85,26 @@ async def test_the_next_call_passes_the_previous_offset_back() -> None:
 
     sent = client.post.call_args
     assert sent.kwargs["json"]["offset"] == 250
+
+
+async def test_update_ids_below_the_stored_offset_still_move_it() -> None:
+    """A new bot token, or a week without updates, restarts Telegram's
+    `update_id` sequence below the stored offset, and Telegram still returns
+    those updates. The offset must follow them down; staying at the old,
+    higher value requests the same batch again on every tick."""
+    channel = TelegramChannel(token="t")
+    body = {
+        "ok": True,
+        "result": [
+            {"update_id": 500, "message": {"text": "hi"}},
+            {"update_id": 501, "message": {"text": "hi"}},
+        ],
+    }
+    with patch("httpx.AsyncClient") as client_cls:
+        client = AsyncMock()
+        client.post.return_value = _mock_response(body)
+        client_cls.return_value.__aenter__.return_value = client
+        updates, next_offset = await channel.poll(offset=900_000)
+
+    assert len(updates) == 2
+    assert next_offset == 502, "one past this batch, even below the stored offset"
