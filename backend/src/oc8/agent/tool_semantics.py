@@ -15,7 +15,7 @@ knowledge of any particular software.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Final
 
 
 def _num(raw: Any) -> float | None:
@@ -331,6 +331,10 @@ def focus_ref_id(arguments: dict[str, Any], focus_spec: dict[str, Any] | None) -
     return ref[1:] if ref.startswith("#") else ""
 
 
+#: A longer value under a system's `id_field` is a text, not an id.
+_ID_LENGTH: Final = 200
+
+
 def record_ids(result: str, focus_spec: dict[str, Any] | None) -> tuple[str, ...]:
     """The ids of the records a result holds, each once: how a call that created
     some says which. Only under the declared `id_field`; empty for anything
@@ -345,4 +349,4 @@ def record_ids(result: str, focus_spec: dict[str, Any] | None) -> tuple[str, ...
         return ()
     ids = [value for record in found if (value := record.get(id_field)) not in (None, "", 0)]
     named = (str(v) for v in ids if isinstance(v, int | str) and not isinstance(v, bool))
-    return tuple(dict.fromkeys(named))
+    return tuple(dict.fromkeys(value for value in named if len(value) <= _ID_LENGTH))

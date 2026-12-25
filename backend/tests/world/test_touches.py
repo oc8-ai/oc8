@@ -7,19 +7,25 @@ import datetime as dt
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, event, select, text
+from sqlalchemy.engine import Engine
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.tool_idempotency import record_invocation
 from oc8.agent.tool_semantics import record_ids
+from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.collab.handoff import create_handoff, create_handoff_type
 from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, system_key
+from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
+from oc8.runtime.adapter import Oc8AgentRuntime
+from oc8.runtime.executor import execute_run
+from oc8.runtime.queue import RunMessage
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import RunState
 from oc8.world import touches
@@ -41,6 +47,7 @@ BULK = {
     "updates": [{"id": 7, "values": {"ref": "A"}}, {"id": 8, "values": {"ref": "B"}}],
 }
 CREATED = json.dumps({"success": True, "record": {"id": 91, "name": "INV-91"}, "url": "x"})
+MADE = {"model": INVOICE, "records": [{"ref": "A"}, {"ref": "B"}]}
 HALF_WAY = json.dumps(
     {
         "message": "Only 1 of 2 account.move records were updated.",
@@ -139,6 +146,67 @@ class Office(Gate):
         [found] = [e for e in await self.rows(m.WorldEvent) if e.what == what]
         return found
 
+    async def outcome(self) -> str | None:
+        said: str | None = (await self.event("approved")).params.get("outcome")
+        return said
+
+    async def nobody_waits(self) -> None:
+        """Somebody edits the connection and empties the source, right now."""
+        async with self.world.app_session(self.world.tenant) as db:
+            await db.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            for row in (m.McpConnection, m.WorldSource, m.WorldRef):
+                assert (await db.scalars(select(row.id).with_for_update())).all()
+
+    async def noted(self, db: Any, **call: Any) -> None:
+        """The run changed invoice 7, unless `call` says otherwise."""
+        await touches.note_touch(
+            db,
+            run=await db.get_one(m.AgentRun, self.run_id),
+            conn=await db.get_one(m.McpConnection, self.conn.id),
+            login=self.org_login,
+            **{"tool": "update_record", "arguments": UPDATE, "result": "{}", **call},
+        )
+
+    async def executed(self, *turns: Sequence[ToolCall] | Exception | asyncio.Event) -> str:
+        """A whole leg by the executor. An error is the model's; at an event it
+        is set and the model never answers."""
+        script = list(turns)
+
+        def stream(*_a: Any, **_kw: Any) -> Any:
+            async def _gen() -> Any:
+                turn = script.pop(0) if script else []
+                if isinstance(turn, Exception):
+                    raise turn
+                if isinstance(turn, asyncio.Event):
+                    turn.set()
+                    await asyncio.sleep(600)
+                yield chunk_from_result(
+                    CompletionResult(
+                        text="" if turn else "done",
+                        tool_calls=list(turn),  # type: ignore[arg-type]
+                        usage=Usage(tokens_in=1, tokens_out=1),
+                        stop_reason="tool_use" if turn else "stop",
+                        provider="fake",
+                        model="fake",
+                    )
+                )
+
+            return _gen()
+
+        self.monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
+        await self.world.change(m.AgentRun, self.run_id, state="queued")
+        await execute_run(
+            RunMessage(
+                run_id=str(self.run_id),
+                tenant_id=str(self.world.tenant),
+                entry_id="0-0",
+                redelivered=False,
+            ),
+            runtime=Oc8AgentRuntime(),
+        )
+        [run] = [r for r in await self.rows(m.AgentRun) if r.id == self.run_id]
+        return run.state
+
     def fails(self, error: str) -> None:
         async def call(name: str, arguments: dict[str, Any]) -> str:
             self.bridge.calls.append((name, dict(arguments)))
@@ -229,6 +297,24 @@ async def test_a_call_finished_after_a_question_is_told_too(nora: Office) -> Non
     assert await nora.told() == [("agent_changed", "7")]
 
 
+async def test_a_bulk_creation_that_stopped_tells_what_was_made(nora: Office) -> None:
+    await nora.open()
+    nora.fails(json.dumps({"success": False, "records": [{"id": 91}], "not_tried": [1]}))
+    await nora.call("create_records", MADE)
+    assert len(nora.bridge.calls) == 1
+    assert await nora.touched() == {(INVOICE, "91", "created")}
+
+
+async def test_an_id_too_long_to_be_one_is_not_kept(one: Office) -> None:
+    await one.open()
+    for length in (200, 201):
+        one.bridge.answer = json.dumps({"record": {"id": "x" * length}})
+        await one.call("create_record", {**CREATE, "values": {"ref": str(length)}})
+        await one.goes_on()
+    assert len(one.bridge.calls) == 2
+    assert await one.touched() == {(INVOICE, "x" * 200, "created")}
+
+
 async def test_a_failed_call_leaves_nothing(nora: Office) -> None:
     await nora.open()
     nora.fails(json.dumps({"success": False, "record": {"id": 7}, "records": [{"id": 7}]}))
@@ -275,7 +361,237 @@ async def test_a_yes_whose_call_failed_says_so_once_the_run_is_over(nora: Office
     assert "outcome" not in (await nora.event("approved")).params
     await nora.goes_on()
     await nora.ends(RunState.FAILED)
-    assert (await nora.event("approved")).params["outcome"] == "not_done"
+    # The gateway puts no call on the run's record: then nobody knows.
+    assert await nora.outcome() == (None if nora.kind == "gateway" else "not_done")
+
+
+async def test_a_yes_whose_call_nobody_noted_says_nothing_of_it(nora: Office) -> None:
+    """The change was made; only its note was lost."""
+    await nora.open(frame={"approval_actions": ["modify"]})
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(BEN, "approve")
+    async with nora.world.app_session(nora.world.tenant) as db:
+        await db.execute(select(m.McpConnection.id).with_for_update())
+        await nora.call("update_record", UPDATE)
+    assert len(nora.bridge.calls) == 1
+    assert await nora.touched() == set()
+    await nora.goes_on()
+    await nora.ends()
+    assert await nora.outcome() is None
+
+
+async def test_a_call_that_failed_before_the_yes_says_nothing_of_the_one_after(
+    one: Office,
+) -> None:
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_record", UPDATE)
+    await one.decided_by(BEN, "approve")
+    long_ago = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)).isoformat()
+    async with one.world.app_session(one.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, one.run_id)
+        call = {"tool": "update_record", "arguments": UPDATE, "startedAt": long_ago}
+        run.context = {**run.context, "toolCalls": [{**call, "state": "failed"}]}
+    await one.ends()
+    assert await one.outcome() is None
+
+
+async def test_a_bulk_yes_that_failed_unnoted_says_nothing(one: Office) -> None:
+    """It may have changed some of them first, and only the note is missing."""
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_records", BULK)
+    await one.decided_by(BEN, "approve")
+    one.fails(HALF_WAY)
+    async with one.world.app_session(one.world.tenant) as db:
+        await db.execute(select(m.McpConnection.id).with_for_update())
+        await one.call("update_records", BULK)
+    await one.goes_on()
+    await one.ends()
+    told = [e for e in await one.rows(m.WorldEvent) if e.what == "approved"]
+    assert len(told) == 2 and all("outcome" not in e.params for e in told)
+
+
+async def test_what_came_of_a_yes_is_not_taken_from_another_place(one: Office) -> None:
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_record", UPDATE)
+    await one.decided_by(BEN, "approve")
+    [login] = await one.rows(m.Credential)
+    values = {**(login.field_values or {}), "database": "other"}
+    await one.world.change(m.Credential, one.org_login, field_values=values)
+    await one.call("update_record", UPDATE)
+    assert len(one.bridge.calls) == 1
+    [touch] = await one.rows(m.WorldTouch)
+    [source] = await one.rows(m.WorldSource)
+    assert touch.target != source.target
+    await one.goes_on()
+    await one.ends()
+    assert await one.told() == [("approved", "7")]
+    assert await one.outcome() is None
+
+
+async def test_a_refusal_the_map_had_no_time_for_is_told_later(one: Office) -> None:
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_record", UPDATE)
+    async with one.world.app_session(one.world.tenant) as db:
+        await db.execute(select(m.WorldRef.id).with_for_update())
+        await one.decided_by(BEN, "reject", "too dear")
+    [card] = await one.cards()
+    assert (touches.PLACE_KEY in card.payload, await one.told()) == (True, [])
+    await one.again()
+    assert await one.told() == [("rejected", "7")]
+
+
+async def test_an_outcome_is_not_told_to_who_may_not_see_what_led_to_it(nora: Office) -> None:
+    await nora.open(frame={"approval_actions": ["modify"]})
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(BEN, "approve")
+    before = await nora.event("approved")
+    await nora.calls([("search_records", READ_CONTACTS), ("update_record", UPDATE)])
+    assert len(nora.bridge.calls) == 2
+    changed = await nora.event("agent_changed")
+    assert "contacts" in str(changed.data_rights)
+    await nora.goes_on()
+    await nora.ends()
+    after = await nora.event("approved")
+    # Nor does anything say that it is missing.
+    assert (after.params, after.data_rights) == (before.params, before.data_rights)
+    assert "contacts" not in str(after.data_rights) and "outcome" not in after.params
+    # Once the map is filled again it comes with all the run had read.
+    await nora.emptied()
+    await nora.delivered(nora.source, "7")
+    again = await nora.event("approved")
+    assert again.params["outcome"] == "done" and "contacts" in str(again.data_rights)
+
+
+async def test_what_is_read_after_the_call_does_not_count_against_it(nora: Office) -> None:
+    await nora.open(frame={"approval_actions": ["modify"]})
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(BEN, "approve")
+    await nora.calls([("update_record", UPDATE), ("search_records", READ_CONTACTS)])
+    assert len(nora.bridge.calls) == 2
+    assert await nora.outcome() == "done"
+    for what in ("approved", "agent_changed"):
+        assert "contacts" not in str((await nora.event(what)).data_rights)
+
+
+async def test_what_a_run_noted_holds_nobody_up_while_it_goes_on(nora: Office) -> None:
+    await nora.open()
+    answers = nora.bridge.call
+    free = []
+
+    async def call(name: str, arguments: dict[str, Any]) -> str:
+        if name == "search_records":
+            await nora.nobody_waits()
+            free.append(name)
+        return await answers(name, arguments)
+
+    nora.bridge.call = call  # type: ignore[method-assign]
+    read = {**READ, "record_id": 8}
+    await nora.calls(
+        [("get_record", read), ("update_record", UPDATE), ("search_records", READ_CONTACTS)]
+    )
+    assert free == ["search_records"]
+    assert await nora.touched() == {(INVOICE, "8", "read"), (INVOICE, "7", "changed")}
+    assert await nora.told() == [("agent_changed", "7")]
+
+
+async def test_nothing_noted_is_locked_before_the_commit(one: Office) -> None:
+    """After a finished question the model is asked, and an agent that decides a
+    card goes on, both in the same transaction."""
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_record", UPDATE)
+    [card] = await one.cards()
+    async with one.world.app_session(one.world.tenant) as db:
+        held = await db.get_one(m.ApprovalRequest, card.id)
+        held.status, held.decided_by, held.decided_at = "approved", one.ben, dt.datetime.now(dt.UTC)
+        await touches.note_decision(db, held)
+        await one.noted(db)
+        await one.nobody_waits()
+    assert await one.told() == [("agent_changed", "7"), ("approved", "7")]
+    assert await one.outcome() == "done"
+
+
+async def test_what_was_rolled_back_is_not_noted(one: Office) -> None:
+    await one.open()
+    async with one.world.app_session(one.world.tenant) as db:
+        await one.noted(db)
+        with pytest.raises(ZeroDivisionError):
+            async with db.begin_nested():
+                await one.noted(db, arguments={**UPDATE, "record_id": 8})
+                raise ZeroDivisionError
+    assert await one.touched() == {(INVOICE, "7", "changed")}
+
+
+@pytest.mark.parametrize("how", ["done", "pauses", "fails", "stopped"])
+async def test_a_leg_leaves_its_notes_however_it_ends(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    await mcp_pool.close_all()
+    nora = await _office("engine", app_session, monkeypatch)
+    await nora.open(**({"frame": {"approval_actions": ["modify"]}} if how == "pauses" else {}))
+    first = [ToolCall(id="a", name="update_record", arguments=UPDATE)]
+    if how == "pauses":
+        read = [ToolCall(id="b", name="get_record", arguments=READ)]
+        state = await nora.executed(read, first)
+    elif how == "fails":
+        state = await nora.executed(first, RuntimeError("model gone"))
+    elif how == "stopped":
+        asked = asyncio.Event()
+        leg = asyncio.create_task(nora.executed(first, asked))
+        async with asyncio.timeout(60):
+            await asked.wait()
+            async with app_session(nora.world.tenant) as db:
+                db.add(
+                    m.RunCancellation(
+                        tenant_id=nora.world.tenant,
+                        run_id=nora.run_id,
+                        requested_at=dt.datetime.now(dt.UTC),
+                        force=True,
+                    )
+                )
+            state = await leg
+    else:
+        state = await nora.executed(first)
+    ended = {"pauses": "waiting_for_approval", "fails": "failed", "stopped": "interrupted"}
+    [run] = await nora.rows(m.AgentRun)
+    assert state == ended.get(how, "done"), run.context.get("error")
+    done = "read" if how == "pauses" else "changed"
+    assert await nora.touched() == {(INVOICE, "7", done)}
+    assert (("agent_changed", "7") in await nora.told()) == (how != "pauses")
+    await mcp_pool.close_all()
+
+
+async def test_a_note_costs_the_same_however_many_cards_were_decided(one: Office) -> None:
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_record", UPDATE)
+    await one.decided_by(BEN, "approve")
+    [card] = await one.cards()
+    asked: list[str] = []
+
+    def count(*said: Any) -> None:
+        asked.append(said[2])
+
+    async def cost() -> int:
+        asked.clear()
+        event.listen(Engine, "before_cursor_execute", count)
+        try:
+            async with one.world.app_session(one.world.tenant) as db:
+                await one.noted(db)
+        finally:
+            event.remove(Engine, "before_cursor_execute", count)
+        return len(asked)
+
+    await cost()
+    few = await cost()
+    async with one.world.app_session(one.world.tenant) as db:
+        same = {
+            c.key: getattr(card, c.key)
+            for c in m.ApprovalRequest.__table__.columns
+            if c.key not in ("id", "created_at", "updated_at")
+        }
+        for _ in range(30):
+            db.add(m.ApprovalRequest(**same))
+    await cost()  # The new cards' events are made.
+    assert await cost() <= few
 
 
 async def test_a_yes_to_a_new_record_is_told_of_that_record(nora: Office) -> None:
@@ -340,6 +656,119 @@ async def test_nor_is_what_private_work_hands_on(one: Office, by: str, private: 
             result="{}",
         )
     assert await one.told() == ([] if private else [("agent_changed", "7")])
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_a_decision_on_private_work_leaves_no_trace(one: Office, decision: str) -> None:
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.call("update_record", UPDATE)
+    await one.world.change(m.Agent, one.agent.id, is_tenant_assistant=True)
+    await one.decided_by(BEN, decision, "SECRET-1")
+    await one.again()
+    [card] = await one.cards()
+    assert card.status != "pending" and touches.PLACE_KEY not in card.payload
+    assert (await one.touched(), await one.told()) == (set(), [])
+
+
+async def _handed_over(one: Office, by: uuid.UUID, task: uuid.UUID | None = None) -> m.AgentRun:
+    """The task of the run `by`, or `task`, is handed on to Nora."""
+    async with one.world.app_session(one.world.tenant) as db:
+        source = await db.get_one(m.AgentRun, by)
+        kind = await create_handoff_type(
+            db, tenant_id=one.world.tenant, name="check", payload_schema={"type": "object"}
+        )
+        handoff = await create_handoff(
+            db,
+            tenant_id=one.world.tenant,
+            handoff_type=kind,
+            source_department_id=one.team,
+            target_department_id=one.team,
+            payload={"note": "SECRET-1"},
+            created_by=source.agent_id,
+            source_task_id=task or source.task_id,
+        )
+        handoff_id = handoff.id
+    one.run_id = await one.new_run(source="handoff", context={})
+    async with one.world.app_session(one.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, one.run_id)
+        (await db.get_one(m.Handoff, handoff_id)).target_task_id = run.task_id
+        return run
+
+
+async def _flow_started_by(one: Office, key: str | None) -> uuid.UUID:
+    async with one.world.app_session(one.world.tenant) as db:
+        flow = m.FlowRun(
+            tenant_id=one.world.tenant,
+            flow_version_id=uuid.uuid4(),
+            status="running",
+            trigger_key=key,
+        )
+        db.add(flow)
+        await db.flush()
+        return flow.id
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize("by", ["handoff", "flow", "flow_of_flow", "delegate_of_handoff"])
+async def test_nor_what_it_hands_on_by_a_handoff_or_a_flow(
+    one: Office, by: str, private: bool
+) -> None:
+    await one.open()
+    nora, one.agent = one.agent, await one.new_agent(one.team, is_tenant_assistant=private)
+    asked = one.run_id = await one.scheduled()
+    one.agent = nora
+    if by in ("handoff", "delegate_of_handoff"):
+        handed = await _handed_over(one, asked)
+        if by == "delegate_of_handoff":
+            link = {"parent_run_id": str(handed.id)}
+            one.run_id = await one.new_run(source="delegation", context=link)
+    else:
+        flow = await _flow_started_by(one, f"agent_run:{asked}:{uuid.uuid4()}")
+        if by == "flow_of_flow":
+            flow = await _flow_started_by(one, f"flow_run:{flow}:{uuid.uuid4()}")
+        one.run_id = await one.new_run(source="flow", context={FLOW_ROOT_KEY: str(flow)})
+    async with one.world.app_session(one.world.tenant) as db:
+        await one.noted(db)
+    assert await one.told() == ([] if private else [("agent_changed", "7")])
+
+
+@pytest.mark.parametrize(
+    "why", ["run_gone", "no_id", "too_long", "flow_gone", "flows_run_gone", "handoffs_run_gone"]
+)
+async def test_work_nobody_can_trace_counts_as_private(one: Office, why: str) -> None:
+    await one.open()
+    if why in ("run_gone", "no_id"):
+        link = str(uuid.uuid4()) if why == "run_gone" else "?"
+        one.run_id = await one.new_run(source="delegation", context={"parent_run_id": link})
+    elif why == "too_long":
+        for _ in range(13):
+            link = str(one.run_id)
+            one.run_id = await one.new_run(source="delegation", context={"parent_run_id": link})
+    elif why == "handoffs_run_gone":
+        async with one.world.app_session(one.world.tenant) as db:
+            task = m.Task(
+                tenant_id=one.world.tenant, department_id=one.team, title="gone", state="done"
+            )
+            db.add(task)
+            await db.flush()
+            task_id = task.id
+        await _handed_over(one, one.run_id, task_id)
+    else:
+        key = f"agent_run:{uuid.uuid4()}:{uuid.uuid4()}"
+        flow = uuid.uuid4() if why == "flow_gone" else await _flow_started_by(one, key)
+        one.run_id = await one.new_run(source="flow", context={FLOW_ROOT_KEY: str(flow)})
+    async with one.world.app_session(one.world.tenant) as db:
+        await one.noted(db)
+    assert await one.touched() == set()
+
+
+async def test_a_flow_nobodys_run_started_is_everybodys(one: Office) -> None:
+    await one.open()
+    flow = await _flow_started_by(one, None)
+    one.run_id = await one.new_run(source="flow", context={FLOW_ROOT_KEY: str(flow)})
+    async with one.world.app_session(one.world.tenant) as db:
+        await one.noted(db)
+    assert await one.told() == [("agent_changed", "7")]
 
 
 async def test_a_test_run_is_not_noted(nora: Office) -> None:
@@ -550,6 +979,33 @@ async def test_a_handoff_is_told_of_the_records_its_run_touched(one: Office, tou
         assert "SECRET" not in repr(vars(event)) and event.data_rights is not None
 
 
+async def test_a_handoff_is_told_with_what_the_one_who_handed_over_had_read(one: Office) -> None:
+    await one.open()
+    await one.call("get_record", READ)
+    first = one.run_id
+    await one.next_run(None)
+    await one.call("search_records", READ_CONTACTS)
+    second = one.run_id
+    await _handed_over(one, second)
+    event = await one.event("handed_over")
+    assert (first != second, event.run_id) == (True, second)
+    assert event.data_rights is not None
+    read = {entry.rpartition(":")[2] for entry in event.data_rights[AREAS_KEY]}
+    assert read >= {"accounting", "contacts"}
+
+
+async def test_a_handoff_out_of_private_work_is_not_told(one: Office) -> None:
+    """Its task was everybody's before the assistant took it up."""
+    await one.open()
+    await one.call("get_record", READ)
+    await one.next_run(None)
+    who = await one.new_agent(one.team, is_tenant_assistant=True)
+    await one.world.change(m.AgentRun, one.run_id, agent_id=who.id)
+    await _handed_over(one, one.run_id)
+    await one.again()
+    assert await one.told() == []
+
+
 # -------------------------------------------------------- what was done before
 
 
@@ -618,6 +1074,93 @@ async def test_what_is_not_certain_is_not_added(one: Office, why: str) -> None:
     assert before == (1 if why == "noted" else 0)
     await touches.backfill_touches()
     assert len(await one.rows(m.WorldTouch)) == before
+
+
+async def _another(one: Office, *, record: Any = 7) -> uuid.UUID:
+    """One more run that changed a record before touches were kept."""
+    one.run_id = await one.scheduled()
+    arguments = {**UPDATE, "record_id": record}
+    async with one.world.app_session(one.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, one.run_id)
+        assert run.task_id is not None
+        await record_invocation(
+            db,
+            tenant_id=one.world.tenant,
+            task_id=run.task_id,
+            tool="update_record",
+            arguments=arguments,
+            result=json.dumps({"record": {"id": record}}),
+            account=one.org_login,
+            connection_id=one.conn.id,
+        )
+        call = {"tool": "update_record", "arguments": arguments, "state": "done"}
+        run.context = {**run.context, "toolCalls": [call]}
+        run.state = "done"
+    return one.run_id
+
+
+async def _backfilled(one: Office) -> bool:
+    [organisation] = await one.rows(m.Organization)
+    return touches.BACKFILLED_KEY in organisation.settings
+
+
+async def test_a_run_that_cannot_be_kept_does_not_stop_the_rest(
+    one: Office, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await one.open()
+    await one.organisation()
+    good = [await _another(one, record=7), await _another(one, record=8)]
+    bad = await _another(one, record=9)
+    keeps = touches._add_earlier
+
+    async def fails(db: Any, run: m.AgentRun, conns: Any) -> None:
+        await keeps(db, run, conns)
+        if run.id == bad:
+            await db.execute(text("SELECT 'SECRET-1' || chr(0)"))
+
+    monkeypatch.setattr(touches, "_add_earlier", fails)
+    await touches.backfill_touches()
+    assert {t.run_id for t in await one.rows(m.WorldTouch)} == set(good)
+    assert await _backfilled(one)
+    assert str(bad) in caplog.text and "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize("limit", ["runs", "time"])
+async def test_a_tick_adds_only_so_much_and_the_next_goes_on(
+    one: Office, limit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await one.open()
+    await one.organisation()
+    ids = [await _another(one, record=record) for record in (7, 8, 9)]
+    if limit == "runs":
+        monkeypatch.setattr(touches, "_RUNS_A_TICK", 2)
+    else:
+        monkeypatch.setattr(touches, "_SECONDS_A_TICK", 0.0)
+    before = 0
+    for _ in range(len(ids) + 1):
+        done = await _backfilled(one)
+        await touches.backfill_touches()
+        now = len(await one.rows(m.WorldTouch))
+        assert now - before <= (2 if limit == "runs" else 1) and (now > before or before == 3)
+        assert not done or before == 3
+        before = now
+    assert before == 3 and await _backfilled(one)
+    [organisation] = await one.rows(m.Organization)
+    assert organisation.settings.keys() == {"kept", touches.BACKFILLED_KEY}
+
+
+async def test_an_organisation_waits_for_its_first_mapped_system(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await one.open()
+    await one.organisation()
+    await _another(one)
+    with monkeypatch.context() as patch:
+        patch.setattr(touches, "mapped", lambda _conn: None)
+        await touches.backfill_touches()
+    assert (await _backfilled(one), await one.touched()) == (False, set())
+    await touches.backfill_touches()
+    assert (await _backfilled(one), await one.touched()) == (True, {(INVOICE, "7", "changed")})
 
 
 # ------------------------------------------------------------ ids in an answer

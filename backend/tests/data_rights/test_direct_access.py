@@ -233,6 +233,9 @@ ASKS_A_SERVER = {
     "agent/mcp_warm.py": None,
     "agent/tool_routing.py": None,
     "connections/read_only.py": None,
+    # Asks for the organisation: what it fetches reaches people only through
+    # `world/visible.py`, which has a test of its own.
+    "world/fetch.py": None,
 }
 
 

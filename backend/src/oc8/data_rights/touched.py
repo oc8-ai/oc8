@@ -308,6 +308,12 @@ def chain_up(*where: ColumnElement[bool]) -> CTE:
     )
 
 
+def goes_on_from_none() -> ColumnElement[bool]:
+    """The queried run is the top of its chain. One without a top (`chain_up`)
+    is broken, or longer than anybody looks."""
+    return _link().is_(None)
+
+
 def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
     """The ids of the runs `where` admits whose work surely was not started by
     somebody outside, as the run at the top of their chain shows. Not one whose
@@ -319,7 +325,7 @@ def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
         select(up.c.owner)
         .join(m.AgentRun, m.AgentRun.id == up.c.at)
         .where(
-            _link().is_(None),
+            goes_on_from_none(),
             or_(
                 m.AgentRun.source.in_(_INSIDE_SOURCES),
                 and_(

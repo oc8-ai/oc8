@@ -329,14 +329,17 @@ def created_in(
     config: Mapping[str, Any] | None,
     *,
     result: str,
+    stopped: bool = False,
 ) -> tuple[Identity, ...]:
     """The records a call that names none has created, by the ids in its result.
     None unless there are as many as the call stands for: then nobody can tell
-    which of them are new."""
+    which of them are new. `stopped`: a bulk call that failed half way, whose
+    result names those it had made."""
     name, calls = _calls(config, tool, arguments)
     entities = {call_entity(name, call, focus_spec) for call in calls}
     ids = record_ids(result, focus_spec)
-    if len(ids) != len(calls) or len(entities) != 1 or "" in entities:
+    as_many = len(ids) <= len(calls) if stopped else len(ids) == len(calls)
+    if not as_many or len(entities) != 1 or "" in entities:
         return ()
     return tuple((entity, ref) for entity in entities for ref in ids)
 
