@@ -593,6 +593,29 @@ async def test_a_shared_name_lets_nobody_see(acme: Company, bridge: Bridge) -> N
     assert [area["departments"] for area in body["areas"]] == [[]] * len(body["areas"])
 
 
+async def test_the_preview_says_when_another_login_empties_the_source(
+    acme: Company, bridge: Bridge
+) -> None:
+    async def elsewhere(login: uuid.UUID) -> bool:
+        r = await call(acme, "POST", "/preview", **chosen(acme, login))
+        assert r.status_code == 200, r.text
+        return bool(r.json()["elsewhere"])
+
+    bridge.records = {"res.partner": records(1)}
+    same, other = await acme.credential(username="b"), await acme.credential(database="other")
+    # Not switched on yet: nothing to lose.
+    assert await elsewhere(other) is False
+    source = await acme.on()
+    assert (await elsewhere(same), await elsewhere(other)) == (False, True)
+    # It is as announced.
+    r = await call(acme, "PATCH", f"/{source}", credentialId=str(same))
+    assert (r.status_code, await acme.rows()) == (200, 2)
+    r = await call(acme, "PATCH", f"/{source}", credentialId=str(other))
+    assert (r.status_code, await acme.rows()) == (200, 0)
+    # Nothing is stored any more.
+    assert await elsewhere(acme.login) is False
+
+
 async def test_the_preview_leaves_out_fields_the_version_lacks(
     acme: Company, bridge: Bridge
 ) -> None:

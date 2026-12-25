@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.authz.permissions import SEAT_VIEWER
+from oc8.capas.discovery import discover_plugins
 from oc8.capas.manifest import ManifestError, parse_manifest
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, credential_row, headers, install, member
@@ -105,6 +106,38 @@ async def test_odoo_fields_are_german(
     assert fields["password"]["label_translations"]["de"] == "Passwort oder API-Schlüssel"
     assert not fields["database"].get("default")
     assert not fields["username"].get("default")
+
+
+async def test_catalogue_says_which_systems_the_map_can_take_in(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    admin = headers(uuid.uuid4(), "admin@acme.test", "org_admin")
+    async with api() as c:
+        body = await _systems(c, admin)
+    assert _odoo(body)["world"] is True
+    declared = set()
+    for found in discover_plugins():
+        pack = (found.manifest or {}).get("tool_pack") or {}
+        if any("world" in conn for conn in (pack.get("connections") or [])[:1]):
+            declared.add(found.name)
+    assert {s["name"] for s in body if s["world"]} == declared
+    assert len(declared) < len(body)
+
+
+async def test_a_custom_capa_of_the_name_has_no_map(
+    app_session: AppSessionFactory, system_validator: list[dict[str, str]]
+) -> None:
+    """The map is read from a shipped capa's manifest only (`world.sources.mapped`)."""
+    tenant = uuid.uuid4()
+    admin = headers(tenant, "admin@acme.test", "org_admin")
+    async with api() as c:
+        await install(c, admin, "odoo_mcp")
+        assert _odoo(await _systems(c, admin))["world"] is True
+        async with app_session(tenant) as db:
+            capa = await db.scalar(select(m.Capa).where(m.Capa.name == "odoo_mcp"))
+            assert capa is not None
+            capa.origin = "custom"
+        assert _odoo(await _systems(c, admin))["world"] is False
 
 
 async def test_catalogue_lists_shipped_systems_before_install(

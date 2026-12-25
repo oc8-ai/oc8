@@ -2692,6 +2692,8 @@ class SystemDTO(CamelModel):
     #: The login the asked-for context would use, and at which scope.
     connected_scope: str | None = None
     connected_credential_id: str | None = None
+    #: Its records can be taken into the map (`[connections.world]`).
+    world: bool = False
 
 
 class ConnectionDTO(CamelModel):
@@ -3934,6 +3936,9 @@ class WorldPreviewDTO(CamelModel):
     areas: list[WorldAreaPreviewDTO]
     #: Several systems have the name, so no release under it applies.
     name_shared: bool
+    #: The map holds records of the system from another address or database than
+    #: this login leads to: with it they are removed and read anew.
+    elsewhere: bool
     #: The map only reads: a login that cannot do more is the better one.
     advice: Literal["read_only_login"] = "read_only_login"
 
