@@ -9,10 +9,12 @@ nothing the system said leaves this module but the records asked for.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -228,6 +230,111 @@ async def fetch_page(
     if not testable:
         raise Incomplete("incomplete")
     return page
+
+
+@dataclass(frozen=True)
+class Question:
+    """Which records of one kind a person's own login shows: those `where` holds for,
+    the first `most` in `order`."""
+
+    source: m.WorldSource
+    login: Login
+    entity: str
+    where: Sequence[Any]
+    order: str = "id"
+    most: int = 1000
+
+
+@dataclass(frozen=True)
+class Shown:
+    """The ids: `whole` with every field the map has of them, `bare` with their name
+    alone, as the login may not read some of the others."""
+
+    whole: frozenset[str] = frozenset()
+    bare: frozenset[str] = frozenset()
+    #: Nothing of this kind is open to the login.
+    closed: bool = False
+
+
+async def look(
+    db: AsyncSession, questions: Sequence[Question], *, deadline: float
+) -> list[Shown | None]:
+    """The answer to each, None where there is none by `deadline`. All are asked at
+    the same time, and one page each unless the login is shown more: how long it takes
+    tells nothing of the records it is not shown. Never raises for a system."""
+    answers: list[Shown | None] = [None] * len(questions)
+    logins = {question.source.id: question.login for question in questions}
+    by_source: dict[uuid.UUID, list[int]] = {}
+    for n, question in enumerate(questions):
+        by_source.setdefault(question.source.id, []).append(n)
+    ready: dict[uuid.UUID, tuple[m.McpConnection, WorldDecl, dict[str, Any]]] = {}
+    for source_id, asked in by_source.items():
+        login = logins[source_id]
+        try:
+            conn, world, integration = await _ready(db, questions[asked[0]].source, login)
+            ready[source_id] = conn, world, await _launch(db, conn, integration, login)
+        except WorldProblem as exc:
+            logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
+
+    async def ask(n: int, *, bare: bool) -> frozenset[str] | _Refused | WorldProblem:
+        question = questions[n]
+        conn, world, launch = ready[question.source.id]
+        decl, size = world.entities[question.entity], world.page.size
+        without = lacks_optional(question.source, question.entity)
+        fields = decl.required_fields if without else decl.fields
+        asked = ["id", *(decl.name_fields if bare else fields)]
+        shown: list[str] = []
+        try:
+            while True:
+                arguments = world.page.arguments(
+                    question.entity,
+                    fields=asked,
+                    where=[*question.where, *decl.leave_out],
+                    order=question.order,
+                    limit=size,
+                    offset=len(shown),
+                )
+                arguments |= world.page.fixed
+                text = await _call(conn, launch, world.list_tool, arguments, deadline=deadline)
+                page = _page(text, world.page, asked, limit=size, offset=len(shown))
+                shown += [str(record["id"]) for record in page.records]
+                if len(shown) >= min(page.total, question.most):
+                    return frozenset(shown)
+        except (_Refused, WorldProblem) as exc:
+            return exc
+
+    async def round_of(some: Sequence[int], *, bare: bool) -> list[tuple[int, Any]]:
+        found = await asyncio.gather(*(ask(n, bare=bare) for n in some))
+        return list(zip(some, found, strict=True))
+
+    first = await round_of([n for id_ in ready for n in by_source[id_]], bare=False)
+    # A login that shows one kind works.
+    works = {questions[n].source.id for n, found in first if isinstance(found, frozenset)}
+    again: list[int] = []
+    for n, found in first:
+        if isinstance(found, frozenset):
+            answers[n] = Shown(whole=found)
+        elif isinstance(found, _Refused | Incomplete):
+            again.append(n)
+    for source_id in {questions[n].source.id for n in again} - works:
+        try:
+            await LoginCheck().require(db, logins[source_id], deadline=deadline)
+        except WorldProblem as exc:
+            logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
+            again = [n for n in again if questions[n].source.id != source_id]
+    for n, found in await round_of(again, bare=True):
+        if isinstance(found, frozenset):
+            answers[n] = Shown(bare=found)
+        elif isinstance(found, _Refused):
+            answers[n] = Shown(closed=True)
+    for source_id in ready:
+        # The address may have changed while the system answered.
+        try:
+            await _ready(db, questions[by_source[source_id][0]].source, logins[source_id])
+        except WorldProblem:
+            for n in by_source[source_id]:
+                answers[n] = None
+    return answers
 
 
 def lacks_optional(source: m.WorldSource, entity: str) -> bool:

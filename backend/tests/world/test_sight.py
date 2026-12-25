@@ -8,32 +8,25 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
 from oc8.world import sight as sight_module
 from oc8.world.read import search, view
 from oc8.world.sight import confirmed, visible, world_sight
+from oc8.world.sources import place_of
 from tests.data_rights.rights import ALL_ODOO, custom, in_days
 from tests.world.chart import NOW, Chart
-from tests.world.source import Bridge, Company
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
-
-
-@pytest.fixture
-async def chart(acme: Company, bridge: Bridge) -> Chart:
-    drawn = Chart(acme, bridge)
-    await drawn.on()
-    return drawn
 
 
 async def _sees(chart: Chart, who: Asker | uuid.UUID, agent: m.Agent | None = None) -> set[str]:
     """The names of every record they may see, by the one function that says so."""
     async with chart.asks(who, agent) as (db, sight):
         every = list(await db.scalars(select(m.WorldRef)))
-        shown, _ = await confirmed(db, sight, every)
+        shown = await confirmed(db, sight, every)
         without_asking = set(await db.scalars(select(m.WorldRef.name).where(visible(sight))))
         names = {ref.name for ref in shown}
         assert without_asking <= names
@@ -54,6 +47,25 @@ async def _agent(chart: Chart, *areas: str, reach: bool = True, **fields: Any) -
     team = await chart.acme.team("Agents", **(REACH if reach else {}))
     await chart.acme.release(team, "odoo", areas)
     return await chart.acme.agent(team, **fields)
+
+
+async def _login_for(chart: Chart, team: uuid.UUID, **values: str) -> uuid.UUID:
+    """The organisation's login that this department uses."""
+    login = await chart.acme.credential(**values)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        db.add(
+            m.CredentialDepartment(
+                tenant_id=chart.acme.tenant, credential_id=login, department_id=team
+            )
+        )
+    return login
+
+
+async def _team_of(chart: Chart, who: uuid.UUID) -> uuid.UUID:
+    seat = m.OrgMemberDepartment
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        [team] = await db.scalars(select(seat.department_id).where(seat.member_id == who))
+        return team
 
 
 # ---------------------------------------------------------------------- a person
@@ -100,13 +112,92 @@ async def test_a_release_for_a_name_two_systems_have_counts_for_neither(chart: C
     assert await _sees(chart, anna) == set()
 
 
+async def test_a_disabled_capa_closes_its_records_at_once(chart: Chart) -> None:
+    await _records(chart)
+    anna = await chart.person("anna", *ALL_ODOO)
+    agent = await _agent(chart, *ALL_ODOO)
+    ben = await chart.person("ben")
+    await chart.acme.credential(owner=ben)
+    assert await _sees(chart, anna) == await _sees(chart, AUTOMATIC, agent) != set()
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(update(m.CapaInstallation).values(status="disabled"))
+    for who, through in ((anna, None), (anna, agent), (AUTOMATIC, agent), (ben, None)):
+        assert await _sees(chart, who, through) == set()
+    assert not chart.bridge.calls
+
+
+async def test_a_release_opens_the_place_its_department_works_in(chart: Chart) -> None:
+    """The name says which system is meant, the login which database of it."""
+    await _records(chart)
+    anna, ben = await chart.person("anna", *ALL_ODOO), await chart.person("ben", *ALL_ODOO)
+    daughter = await _team_of(chart, anna)
+    # Every department its own from now on: Ben's leads to where the records are from.
+    await _login_for(chart, await _team_of(chart, ben))
+    login = await _login_for(chart, daughter, database="daughter")
+    assert await _sees(chart, ben) == {"Solar21", "S1", "INV1"}
+    assert await _sees(chart, anna) == set()
+    # Each release by the login of its own department.
+    both = await chart.acme.person("both@acme.test", daughter, await _team_of(chart, ben))
+    assert await _sees(chart, both) == {"Solar21", "S1", "INV1"}
+    # The agent's work reaches the other database too.
+    agent = await chart.acme.agent(daughter, narrowing=REACH["frame"])
+    assert await _sees(chart, AUTOMATIC, agent) == set()
+    await chart.acme.change(m.Credential, login, field_values=await _values(chart))
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+    assert await _sees(chart, AUTOMATIC, agent) == {"Solar21", "S1", "INV1"}
+
+
+async def _values(chart: Chart) -> dict[str, Any]:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        return dict((await db.get_one(m.Credential, chart.acme.login)).field_values)
+
+
+async def test_a_department_without_a_login_sees_nothing(chart: Chart) -> None:
+    await _records(chart)
+    anna = await chart.person("anna", *ALL_ODOO)
+    # Two for the whole organisation: nobody can tell which one it works with.
+    second = await chart.acme.credential()
+    assert await _sees(chart, anna) == set()
+    # Somebody's own is no department's.
+    await chart.acme.change(m.Credential, second, owner_member_id=chart.acme.admin)
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+
+
+async def test_a_release_of_one_name_opens_no_other_place_of_the_system(chart: Chart) -> None:
+    """Two connections of one capa and key, renamed, with two databases."""
+    here = await chart.ref("Here")
+    await chart.on("second", of="odoo", target="another place")
+    there = await chart.ref("There", system="second")
+    anna = await chart.person("anna", "contacts")
+    ben = await chart.acme.person("ben@acme.test", team := await chart.acme.team("Second"))
+    await chart.acme.release(team, "second", {"contacts"})
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        entries = {(await db.get_one(m.WorldRef, ref)).entry for ref in (here, there)}
+    assert len(entries) == 1
+    # Both names lead to the first place, where the login of both leads.
+    assert await _sees(chart, anna) == await _sees(chart, ben) == {"Here"}
+    # Now the second connection has an address of its own.
+    second = chart.connections["second"]
+    await chart.acme.change(m.McpConnection, second, server_url="https://second.example")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        place = place_of(
+            await db.get_one(m.McpConnection, second),
+            await db.get_one(m.Credential, chart.acme.login),
+        )
+    await chart.acme.change(m.WorldSource, chart.sources["second"], target=place)
+    assert await _sees(chart, anna) == {"Here"}
+    assert await _sees(chart, ben) == {"There"}
+
+
 async def test_another_organisation_sees_nothing(chart: Chart, app_session: Any) -> None:
     await _records(chart)
     anna = await chart.person("anna", *ALL_ODOO)
     async with chart.asks(anna) as (_, sight):
         pass
     async with app_session(uuid.uuid4()) as db:
-        assert not (await world_sight(db, asker=Asker("person", anna), agent=None)).entries
+        assert not (
+            await world_sight(db, asker=Asker("person", anna), agent=None, own_login=True)
+        ).entries
         assert not (await search(db, sight, "Solar21")).hits
 
 
@@ -148,6 +239,57 @@ async def test_an_agent_tells_nothing_of_a_system_it_does_not_reach(chart: Chart
     assert await _sees(chart, anna, agent) == set()
 
 
+#: Each keeps an agent from reading the system, whatever is released to it.
+CLOSED: dict[str, dict[str, Any]] = {
+    "the department's frame": {"frame": {"tools": {"odoo": {"enabled": False}}}},
+    "its own frame": {"narrowing": {"tools": {"odoo": {"enabled": False}}}},
+    "no right to read": {"narrowing": {"tools": {"odoo": {"enabled": True, "read": False}}}},
+    "a rule": {
+        "guardrails": {
+            "schema_version": 1,
+            "rules": [{"id": "r1", "scope": {"connection": "odoo"}, "state": "never"}],
+        }
+    },
+    "no login": {"login": True},
+}
+
+
+@pytest.mark.parametrize("why", CLOSED)
+async def test_an_agent_sees_only_what_it_could_read(chart: Chart, why: str) -> None:
+    await _records(chart)
+    agent = await _agent(chart, *ALL_ODOO, narrowing=REACH["frame"])
+    anna = await chart.acme.person("anna@acme.test", agent.department_id)
+    await chart.acme.release_agent(agent, "odoo", {"all"}, agent.department_id)
+    await chart.acme.release_agent(agent, "odoo", {"all"}, None)
+    everybody: tuple[Asker | uuid.UUID, ...] = (AUTOMATIC, anna, OUTSIDE)
+    for who in everybody:
+        assert await _sees(chart, who, agent) == {"Solar21", "S1", "INV1"}
+    fields = dict(CLOSED[why])
+    if fields.pop("login", False):
+        # It acts with the login of whoever asks, and none of them has one.
+        await chart.acme.add_access(agent, mode="user")
+    if "frame" in fields:
+        await chart.acme.change(m.Department, agent.department_id, **fields)
+    elif fields:
+        await chart.acme.change(m.Agent, agent.id, **fields)
+    for who in everybody:
+        assert await _sees(chart, who, agent) == set()
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+
+
+async def test_an_agent_with_a_login_to_another_place_sees_nothing_of_this_one(
+    chart: Chart,
+) -> None:
+    await _records(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    anna = await chart.acme.person("anna@acme.test", agent.department_id)
+    await _login_for(chart, agent.department_id)
+    other = await chart.acme.credential(database="other")
+    assert await _sees(chart, AUTOMATIC, agent) == {"Solar21", "S1", "INV1"}
+    await chart.acme.add_access(agent, mode="fixed", credential_id=other)
+    assert await _sees(chart, AUTOMATIC, agent) == await _sees(chart, anna, agent) == set()
+
+
 async def test_the_review_of_an_agent_opens_no_map(chart: Chart) -> None:
     """It lets the agent's calls through until an administrator has decided."""
     await _records(chart)
@@ -187,7 +329,21 @@ async def test_a_personal_agent_gives_other_people_nothing(chart: Chart) -> None
     await chart.acme.release_agent(agent, "odoo", {"all"}, None)
     assert await _sees(chart, anna, agent) == set()
     assert await _sees(chart, AUTOMATIC, agent) == await _sees(chart, OUTSIDE, agent) == set()
-    # Its owner sees more without it: nothing can be released to such a department.
+
+
+async def test_ones_own_agent_shows_what_one_sees_oneself(chart: Chart) -> None:
+    """As far as it reaches the system itself."""
+    await _records(chart)
+    ticket = await chart.ref("T1", "helpdesk.ticket")
+    ben = await chart.person("ben", "contacts", "sales")
+    await chart.acme.credential(owner=ben)
+    await chart.opens(ticket)
+    mine = await chart.acme.team(
+        "Mine", kind="personal", owner_member_id=ben, frame={"closed": True, **REACH["frame"]}
+    )
+    agent = await chart.acme.agent(mine, narrowing=REACH["frame"])
+    assert await _sees(chart, ben, agent) == await _sees(chart, ben) == {"Solar21", "S1", "T1"}
+    await chart.acme.change(m.Department, mine, frame={"closed": True})
     assert await _sees(chart, ben, agent) == set()
 
 
@@ -220,8 +376,77 @@ async def test_an_own_login_sees_only_its_own_orders(chart: Chart) -> None:
     await chart.opens(mine)
     assert await _sees(chart, anna) == {"S1"}
     assert {call.env["ODOO_USER"] for call in chart.bridge.calls} == {"anna"}
-    # Of a record only its id and time are asked for, never what is in it.
-    assert all(set(call.arguments["fields"]) == {"id", "write_date"} for call in chart.bridge.calls)
+    # It has to show every field of a record that the map does.
+    asked = [c.arguments for c in chart.bridge.calls if c.arguments["model"] == "sale.order"]
+    assert asked and all({"amount_total", "state"} <= set(call["fields"]) for call in asked)
+
+
+async def test_nobodys_login_is_used_without_a_word_about_consent(chart: Chart) -> None:
+    order = await chart.ref("S1", "sale.order")
+    await chart.ref("Solar21")
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(order)
+    assert await _sees(chart, anna) == {"S1", "Solar21"}
+    chart.bridge.calls.clear()
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        asker = Asker("person", anna)
+        with pytest.raises(TypeError, match="own_login"):
+            await world_sight(db, asker=asker, agent=None)  # type: ignore[call-arg]
+        sight = await world_sight(db, asker=asker, agent=None, own_login=False)
+        seen = await confirmed(db, sight, list(await db.scalars(select(m.WorldRef))))
+        assert [ref.name for ref in seen] == ["Solar21"]
+        assert not chart.bridge.calls and not sight.silent
+        assert not any("member" in mark for mark in sight.marks)
+
+
+@pytest.mark.parametrize("closed", ["amount_total", "name"])
+async def test_a_field_the_login_may_not_read_is_not_shown(chart: Chart, closed: str) -> None:
+    """Of a record it shows without that field there is the name, and no word that
+    there is more."""
+    firm = await chart.ref("Solar21")
+    order = await chart.ref(
+        "S1",
+        "sale.order",
+        status="sale",
+        is_open=True,
+        archived=True,
+        due_on=NOW.date(),
+        created_there=NOW,
+        facts={"amount_total": 4711},
+        roles=["customer"],
+    )
+    await chart.link(order, firm)
+    params = {"field": "amount_total", "from": 1, "to": 4711}
+    await chart.event(order, "value_changed", params=params)
+    await chart.event(order, "cancelled", params={"field": "state", "to": "cancel"})
+    await chart.event(order, "created")
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(order)
+    async with chart.asks(anna) as (db, sight):
+        whole = await view(db, sight, order)
+        assert whole and whole.records[0].facts == {"amount_total": 4711}
+        assert len(whole.history) == 3 and [li.record.name for li in whole.links] == ["Solar21"]
+        assert (thing := await view(db, sight, firm)) and thing.roles == ["customer"]
+    chart.bridge.unknown_fields = {closed}
+    async with chart.asks(anna) as (db, sight):
+        client = sight_module._redis()
+        await client.flushdb()
+        await client.aclose()
+        bare = await view(db, sight, order)
+        thing = await view(db, sight, firm)
+        found = [hit.record.name for hit in (await search(db, sight, "s1")).hits]
+    assert thing and (thing.links, thing.roles) == ([], [])
+    if closed == "name":
+        assert bare is None and found == []
+        return
+    assert bare is not None and found == ["S1"] and not bare.silent
+    [record] = bare.records
+    told = (record.name, record.status, record.is_open, record.archived, record.due_on)
+    assert told == ("S1", None, None, False, None)
+    assert (record.facts, record.created_at, bare.links, bare.roles) == ({}, None, [], [])
+    assert bare.history == []
 
 
 async def test_an_own_login_to_another_database_confirms_nothing(chart: Chart) -> None:
@@ -231,7 +456,7 @@ async def test_an_own_login_to_another_database_confirms_nothing(chart: Chart) -
     await chart.acme.credential(owner=anna, username="anna", database="other")
     await chart.opens(ref)
     async with chart.asks(anna) as (db, sight):
-        assert not sight.own_logins
+        assert not sight.own
         # As if there were no login at all: nobody is asked and nobody is silent.
         assert await view(db, sight, ref) is None and not sight.silent
     assert await _sees(chart, anna) == set()
@@ -254,6 +479,7 @@ async def test_an_answer_is_of_one_login_and_kept_for_five_minutes(chart: Chart)
     async with chart.asks(anna) as (_, sight):
         client = sight_module._redis()
         keys = [key async for key in client.scan_iter(f"oc8:world:seen:{sight.tenant_id}:*")]
+        keys = [key for key in keys if ":sale.order:" in key]
         assert len(keys) == 2
         assert all([0 < await client.ttl(key) <= 300 for key in keys])
         await client.aclose()
@@ -346,7 +572,8 @@ async def test_the_system_is_asked_as_often_for_what_is_hidden_as_for_nothing(
         async with chart.asks(anna) as (db, sight):
             assert await view(db, sight, ref_id) is None
         asked.append(len(chart.bridge.calls))
-    assert asked == [1, 1, 1]
+    # Seven kinds, three of which are not open to the login and asked for by name too.
+    assert asked == [10, 10, 10]
 
 
 async def test_a_kind_the_login_does_not_open_is_an_answer(chart: Chart) -> None:
@@ -356,8 +583,8 @@ async def test_a_kind_the_login_does_not_open_is_an_answer(chart: Chart) -> None
     await chart.opens(order, invoice)
     del chart.bridge.records["account.move"]
     async with chart.asks(anna) as (db, sight):
-        shown, silent = await confirmed(db, sight, list(await db.scalars(select(m.WorldRef))))
-    assert ([ref.name for ref in shown], silent) == (["S1"], frozenset())
+        shown = await confirmed(db, sight, list(await db.scalars(select(m.WorldRef))))
+        assert ([ref.name for ref in shown], sight.silent) == (["S1"], frozenset())
 
 
 async def test_more_records_than_a_page_are_asked_for_in_pages(chart: Chart) -> None:
@@ -366,7 +593,8 @@ async def test_more_records_than_a_page_are_asked_for_in_pages(chart: Chart) -> 
     await chart.acme.credential(owner=anna)
     await chart.opens(*refs[:120])
     assert len(await _sees(chart, anna)) == 120
-    assert [len(call.arguments["domain"][0][2]) for call in chart.bridge.calls] == [100, 30]
+    # A second page only because more than one is shown.
+    assert [len(ids) for ids in chart.bridge.asked("sale.order")] == [130, 130]
 
 
 async def test_an_own_login_counts_through_an_agent_that_reaches_the_system(

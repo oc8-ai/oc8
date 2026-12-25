@@ -2,26 +2,43 @@
 
 One rule with the rest of the product (`data_rights`): an area released to a
 department of the asker, or their own login, with which the system itself is asked.
-Being an administrator shows nothing.
+Being an administrator shows nothing. A release opens the records of the place that
+the login it stands for leads to: the name of a system does not say which database.
 
 Whether something hidden exists is never said, nor to be told from what else is:
 `world.read` counts, orders and names only what passed here. A system a person has a
-login to is asked with every question, also when nothing is left to ask about, so
-that neither "no answer" nor the time tells that there was something.
+login to is asked about all its kinds with every step of a question, also when
+nothing is left to ask about, so that neither "no answer" nor the time tells that
+there was something. For the same reason such an answer always says that it rests on
+the login, never that something is missing.
 """
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import hashlib
 import logging
 import time
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
 
 import redis.asyncio as redis
-from sqlalchemy import ColumnElement, and_, exists, func, not_, or_, select, text
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    exists,
+    false,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    text,
+    union,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -30,24 +47,26 @@ from oc8.config import get_settings
 from oc8.data_rights.areas import declared_areas
 from oc8.data_rights.releases import (
     Released,
+    areas_by_department,
     areas_through_agents,
     live_member,
-    released_by_name,
     shared_names,
     team_departments,
 )
 from oc8.data_rights.touched import OUTSIDE_WORDS, UNPLACED, system_key, systems_in_use
 from oc8.db.lists import one_of
+from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 from oc8.world.contract import WITHIN_A_THING
-from oc8.world.fetch import LoginCheck, fetch_page
-from oc8.world.problems import WorldProblem
-from oc8.world.sources import Login, mapped, place_of
+from oc8.world.fetch import Question, Shown, lacks_optional, look
+from oc8.world.sources import Login, SourceRefused, mapped, organisation_login, place_of
 from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
     from oc8.authz.scope import DepartmentScope
+    from oc8.connections.integrations import Integration
     from oc8.data_rights.asker import Asker
+    from oc8.world.contract import WorldDecl
 
 logger = logging.getLogger(__name__)
 
@@ -57,13 +76,18 @@ WITHIN_S: Final = 3.0
 KEPT_S: Final = 300
 #: The most records one step of a question asks the systems about.
 MOST_ASKED: Final = 300
-#: A cache that hangs must not use up the time of the question.
-_REDIS_TIMEOUT_S: Final = 0.5
+#: What one step may take of the time that is left: a system that hangs must not use
+#: up the time of the steps after it.
+_STEP: Final = 2 / 3
+#: A cache that hangs is asked once in a question.
+_REDIS_WITHIN_S: Final = 0.2
 #: The id of no record, asked about where there is nothing to ask.
 _NO_RECORD: Final = "0"
 
 #: Of a source, its kind of record and the record's id.
 _Name = tuple[uuid.UUID, str, str]
+#: What a login is shown of a record: everything the map has, its name, or nothing.
+_Told = Literal["whole", "bare", "nothing"]
 
 
 @dataclass
@@ -71,9 +95,31 @@ class _Asking:
     """What the systems have said so far of one question."""
 
     ends: float | None = None
-    said: dict[_Name, bool] = field(default_factory=dict)
-    asked: set[uuid.UUID] = field(default_factory=set)
-    silent: set[uuid.UUID] = field(default_factory=set)
+    said: dict[_Name, _Told] = field(default_factory=dict)
+    #: Kinds that are not asked about again: nothing of them is open to the login, or
+    #: they did not answer.
+    closed: set[tuple[uuid.UUID, str]] = field(default_factory=set)
+    #: The systems that did not answer the first step. Every question has that one,
+    #: whatever there is to ask; a later one may depend on it.
+    silent: set[uuid.UUID] | None = None
+    no_cache: bool = False
+
+
+@dataclass(frozen=True)
+class Own:
+    """A source the asker has a login of their own to."""
+
+    source: m.WorldSource
+    login: Login
+    world: WorldDecl
+    #: The kinds of record that nothing released shows: the system says.
+    kinds: tuple[str, ...]
+
+    def fields_of(self, entity: str) -> str:
+        """What confirming asks for, as one word."""
+        decl = self.world.entities[entity]
+        fields = decl.required_fields if lacks_optional(self.source, entity) else decl.fields
+        return hashlib.sha256(" ".join([*fields, *decl.name_fields]).encode()).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -82,13 +128,11 @@ class WorldSight:
     or a login that was taken away counts at once."""
 
     tenant_id: uuid.UUID
-    #: May be seen without asking the system: `<system_key>:<area>`.
-    entries: frozenset[str] = frozenset()
-    #: By `system_key`, the person's own login, where it leads to the place the
-    #: records are from.
-    own_logins: Mapping[str, Login] = field(default_factory=dict)
-    #: The sources these logins are for.
-    own_sources: Mapping[uuid.UUID, m.WorldSource] = field(default_factory=dict)
+    #: By source, what may be seen of it without asking the system:
+    #: `<system_key>:<area>`.
+    entries: Mapping[uuid.UUID, frozenset[str]] = field(default_factory=dict)
+    #: By source, where the asker's own login leads to the place its records are from.
+    own: Mapping[uuid.UUID, Own] = field(default_factory=dict)
     #: What a run may have read whose work the asker may hear of.
     marks: frozenset[str] = frozenset()
     #: Of every source, the system and place an id is of, and the system's name.
@@ -107,27 +151,51 @@ class WorldSight:
             return self.scope.may_view(department_id)
         return department_id is not None and department_id == self.department_id
 
+    def opens(self, ref: m.WorldRef) -> bool:
+        """Whether a release shows the area the reference is of."""
+        return ref.entry in self.entries.get(ref.source_id, ())
+
     @property
     def silent(self) -> frozenset[str]:
         """The names of the systems that did not answer."""
-        return frozenset(self.systems[source_id] for source_id in self.asking.silent)
+        return frozenset(self.systems[source_id] for source_id in self.asking.silent or ())
 
 
 # ------------------------------------------------------------- what is released
 
 
 @dataclass(frozen=True)
+class _System:
+    """A source whose system could be asked live."""
+
+    source: m.WorldSource
+    conn: m.McpConnection
+    integration: Integration
+    world: WorldDecl
+    areas: Mapping[str, str]
+
+
+#: An entry of a source that may be seen; of None: that a run may have read.
+_Opened = tuple[uuid.UUID | None, str]
+
+
+@dataclass(frozen=True)
 class _Granted:
-    entries: frozenset[str] = frozenset()
+    opened: frozenset[_Opened] = frozenset()
     #: The names of the systems the asker's own login may be used for. None: all.
     own: frozenset[str] | None = frozenset()
     #: The person hears of what their own login read.
     themselves: bool = False
 
 
-async def world_sight(db: AsyncSession, *, asker: Asker, agent: m.Agent | None) -> WorldSight:
+async def world_sight(
+    db: AsyncSession, *, asker: Asker, agent: m.Agent | None, own_login: bool
+) -> WorldSight:
     """What `asker` sees, `agent` asking for them. Without a person it is what the
-    agent's department has, or outside people are told by it."""
+    agent's department has, or outside people are told by it.
+
+    `own_login`: whether this question may use the person's own login. Yes where they
+    ask themselves; for a run what `asker_with_own_login` says of it."""
     from oc8.authz.scope import scope_for_member
 
     tenant_id = await _tenant(db)
@@ -151,37 +219,47 @@ async def world_sight(db: AsyncSession, *, asker: Asker, agent: m.Agent | None) 
             return WorldSight(tenant_id)  # it answers its owner only
     elif member is None:
         return WorldSight(tenant_id)
-    systems = await systems_in_use(db, tenant_id)
-    granted = await _granted(db, systems, asker, member, agent, department)
-    sources = (
-        await db.execute(
-            select(m.WorldSource, m.McpConnection)
-            .join(m.McpConnection, m.McpConnection.id == m.WorldSource.connection_id)
-            .where(m.WorldSource.tenant_id == tenant_id)
-            .order_by(m.WorldSource.id)
-        )
-    ).tuples()
-    own_logins: dict[str, Login] = {}
-    own_sources: dict[uuid.UUID, m.WorldSource] = {}
+    rows = await db.execute(
+        select(m.WorldSource, m.McpConnection)
+        .join(m.McpConnection, m.McpConnection.id == m.WorldSource.connection_id)
+        .where(m.WorldSource.tenant_id == tenant_id)
+        .order_by(m.WorldSource.id)
+    )
     places: dict[uuid.UUID, tuple[str, str]] = {}
     names: dict[uuid.UUID, str] = {}
-    for source, conn in sources.all():
+    live: list[_System] = []
+    for source, conn in rows.tuples().all():
         places[source.id], names[source.id] = (source.system_key, source.target), conn.name
-        if member is None or (granted.own is not None and conn.name not in granted.own):
+        if (system := await _live(db, source, conn)) is not None:
+            live.append(system)
+    releases = _Releases(db, tenant_id, await systems_in_use(db, tenant_id), live)
+    granted = await _granted(releases, asker, member, agent, department)
+    entries: dict[uuid.UUID, frozenset[str]] = {}
+    own: dict[uuid.UUID, Own] = {}
+    for system in live:
+        key = system.source.id
+        entries[key] = frozenset(entry for of, entry in granted.opened if of == key)
+        if member is None or not own_login:
             continue
-        if (login := await _own_login(db, source, conn, member.id)) is not None:
-            own_logins[source.system_key], own_sources[source.id] = login, source
+        if granted.own is not None and system.conn.name not in granted.own:
+            continue
+        kinds = tuple(
+            entity
+            for entity in sorted(system.world.entities)
+            if f"{system.source.system_key}:{system.areas[entity]}" not in entries[key]
+        )
+        if kinds and (login := await _own_login(db, system, member.id)) is not None:
+            own[key] = Own(system.source, login, system.world, kinds)
     inside = member is not None or asker.kind == "automatic"
-    marks = set(granted.entries)
+    marks = {entry for of, entry in granted.opened if of is None}
     if inside:
         marks.add(OUTSIDE_WORDS)
-    if member is not None and granted.themselves:
-        marks |= {f"{key}:member:{member.id}" for key in systems}
+    if member is not None and granted.themselves and own_login:
+        marks |= {f"{key}:member:{member.id}" for key in releases.systems}
     return WorldSight(
         tenant_id,
-        entries=granted.entries,
-        own_logins=own_logins,
-        own_sources=own_sources,
+        entries=entries,
+        own=own,
         marks=frozenset(marks),
         places=places,
         systems=names,
@@ -189,6 +267,17 @@ async def world_sight(db: AsyncSession, *, asker: Asker, agent: m.Agent | None) 
         scope=await scope_for_member(db, member) if member is not None else None,
         department_id=department.id if inside and department is not None else None,
     )
+
+
+async def _live(db: AsyncSession, source: m.WorldSource, conn: m.McpConnection) -> _System | None:
+    """None: its capa is disabled or gone, and every call would fail."""
+    from oc8.connections.integrations import integration_enabled, integration_of_row
+
+    found, integration = mapped(conn), integration_of_row(conn)
+    if found is None or integration is None or not await integration_enabled(db, integration):
+        return None
+    declared, world = found
+    return _System(source, conn, integration, world, declared.data_areas)
 
 
 async def _tenant(db: AsyncSession) -> uuid.UUID:
@@ -211,8 +300,7 @@ async def _agent(db: AsyncSession, agent_id: uuid.UUID) -> tuple[m.Agent, m.Depa
 
 
 async def _granted(
-    db: AsyncSession,
-    systems: Mapping[str, list[m.McpConnection]],
+    releases: _Releases,
     asker: Asker,
     member: m.OrgMember | None,
     agent: m.Agent | None,
@@ -224,84 +312,226 @@ async def _granted(
 
     Through an agent it is the smaller of both: what the person's departments have
     and the agent's too, and beyond that only what an administrator released the
-    agent itself for. Oscar has exactly the rights of the person he works for."""
-    names = {conn.name for conns in systems.values() for conn in conns}
+    agent itself for; and never more than the agent could read by a call. Oscar and
+    one's own agent have exactly the rights of the person they work for."""
+    db = releases.db
     theirs = await team_departments(db, member) if member is not None else frozenset()
-
-    async def of(departments: frozenset[uuid.UUID]) -> frozenset[str]:
-        found = await released_by_name(
-            db,
-            tenant_id=(member or agent).tenant_id,  # type: ignore[union-attr]
-            names=names,
-            departments=departments,
-        )
-        return _covered(systems, found)
-
     if agent is None or department is None or (member is not None and agent.is_tenant_assistant):
-        return _Granted(await of(theirs), own=None, themselves=True)
-    own_team = department.kind == DEPARTMENT_KIND_STANDARD
-    of_agent = await of(frozenset({department.id})) if own_team else frozenset()
-    if asker.kind == "automatic":
-        return _Granted(of_agent)
-    if member is None and not asker.outside:
+        return _Granted(await releases.to(theirs), own=None, themselves=True)
+    reach = await releases.reach(agent, department)
+    if department.kind == DEPARTMENT_KIND_PERSONAL:
+        return _Granted(reach.narrow(await releases.to(theirs)), own=reach.systems, themselves=True)
+    if member is None and not (asker.outside or asker.kind == "automatic"):
         return _Granted()
-    # A release of the agent is of what it can reach, and so is a login through it.
-    from oc8.connections.usable import agent_connections
-
-    reached = frozenset(conn.name for conn in await agent_connections(db, agent, names=names))
-    shared = await shared_names(db, agent.tenant_id, reached)
-    through = await areas_through_agents(
-        db,
-        tenant_id=agent.tenant_id,
-        agent_ids=[agent.id],
-        department_ids=None if member is None else theirs,
-    )
-    told = _covered(
-        systems,
-        {
-            name: Released(through_agent=areas)
-            for (_, name), areas in through.items()
-            if name in reached - shared
-        },
-    )
+    own_team = department.kind == DEPARTMENT_KIND_STANDARD
+    of_agent = await releases.to(frozenset({department.id})) if own_team else frozenset()
+    if asker.kind == "automatic":
+        return _Granted(reach.narrow(of_agent))
+    told = await releases.through(agent, reach, None if member is None else theirs)
     if member is None:
         return _Granted(told)
-    return _Granted(told | (await of(theirs) & of_agent), own=reached)
+    both = reach.narrow(await releases.to(theirs) & of_agent)
+    return _Granted(told | both, own=reach.systems)
 
 
-def _covered(
-    systems: Mapping[str, list[m.McpConnection]], released: Mapping[str, Released]
-) -> frozenset[str]:
-    """The entries of the areas that are released, under any name of the system."""
-    entries: set[str] = set()
-    for key, conns in systems.items():
-        for conn in conns:
-            if (found := released.get(conn.name)) is None:
+@dataclass(frozen=True)
+class _Reach:
+    """What an agent could read by a call."""
+
+    #: The names of the systems it may read, with whatever login.
+    systems: frozenset[str] = frozenset()
+    #: Of these, where the organisation's login it would use leads.
+    places: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    #: The sources at such a place.
+    sources: frozenset[uuid.UUID] = frozenset()
+
+    def narrow(self, opened: frozenset[_Opened]) -> frozenset[_Opened]:
+        return frozenset((of, entry) for of, entry in opened if of is None or of in self.sources)
+
+
+class _Releases:
+    """What is released, by the places the logins behind the releases lead to."""
+
+    def __init__(
+        self,
+        db: AsyncSession,
+        tenant_id: uuid.UUID,
+        systems: Mapping[str, list[m.McpConnection]],
+        live: Sequence[_System],
+    ) -> None:
+        self.db, self.tenant_id, self.systems, self.live = db, tenant_id, systems, live
+        self.names = frozenset(conn.name for conns in systems.values() for conn in conns)
+        self._shared: frozenset[str] | None = None
+        self._places: dict[tuple[uuid.UUID, uuid.UUID], tuple[str, str] | None] = {}
+
+    async def shared(self) -> frozenset[str]:
+        """The names that several systems have: a release of one is of neither."""
+        if self._shared is None:
+            self._shared = await shared_names(self.db, self.tenant_id, self.names)
+        return self._shared
+
+    async def to(self, departments: frozenset[uuid.UUID]) -> frozenset[_Opened]:
+        """What the departments have. Each counts for the place its own login leads to."""
+        opened: set[_Opened] = set()
+        of_teams = await areas_by_department(
+            self.db, tenant_id=self.tenant_id, department_ids=departments
+        )
+        for (department_id, name), areas in of_teams.items():
+            for conn, entries in await self._entries(name, Released(to_departments=areas)):
+                opened |= {(None, entry) for entry in entries}
+                if any(system.source.system_key == system_key(conn) for system in self.live):
+                    place = await self._place_for(department_id, conn)
+                    opened |= self._at(place, entries)
+        return frozenset(opened)
+
+    async def through(
+        self, agent: m.Agent, reach: _Reach, departments: frozenset[uuid.UUID] | None
+    ) -> frozenset[_Opened]:
+        """What the agent is released to tell these departments, or (None) outside
+        people."""
+        opened: set[_Opened] = set()
+        released = await areas_through_agents(
+            self.db, tenant_id=self.tenant_id, agent_ids=[agent.id], department_ids=departments
+        )
+        for (_, name), areas in released.items():
+            if name not in reach.systems:
                 continue
-            areas = [area for area in declared_areas(conn) if found.covers(frozenset({area}))]
-            entries |= {f"{key}:{area}" for area in areas}
-            if found.covers(None):
-                entries.add(f"{key}:{UNPLACED}")
-    return frozenset(entries)
+            for _, entries in await self._entries(name, Released(through_agent=areas)):
+                opened |= {(None, entry) for entry in entries}
+                opened |= self._at(reach.places.get(name), entries)
+        return frozenset(opened)
+
+    async def _entries(
+        self, name: str, released: Released
+    ) -> list[tuple[m.McpConnection, frozenset[str]]]:
+        """The entries that are released under a name, by its connection."""
+        if name in await self.shared():
+            return []
+        found = []
+        for key, conns in self.systems.items():
+            for conn in conns:
+                if conn.name != name:
+                    continue
+                areas = [a for a in declared_areas(conn) if released.covers(frozenset({a}))]
+                areas += [UNPLACED] if released.covers(None) else []
+                found.append((conn, frozenset(f"{key}:{area}" for area in areas)))
+        return found
+
+    def _at(self, place: tuple[str, str] | None, entries: Collection[str]) -> set[_Opened]:
+        return {(id_, entry) for id_ in self._sources_at(place) for entry in entries}
+
+    def _sources_at(self, place: tuple[str, str] | None) -> set[uuid.UUID]:
+        sources = (system.source for system in self.live)
+        return {row.id for row in sources if (row.system_key, row.target) == place}
+
+    async def _place_for(
+        self, department_id: uuid.UUID, conn: m.McpConnection
+    ) -> tuple[str, str] | None:
+        """Where the organisation's login leads that the department would use. None: it
+        has none, or nobody can tell."""
+        from oc8.connections.access import ConnectionRequired
+        from oc8.connections.integrations import integration_of_row
+        from oc8.connections.login import resolve_login
+
+        asked = department_id, conn.id
+        if asked not in self._places:
+            self._places[asked] = None
+            if (integration := integration_of_row(conn)) is not None:
+                try:
+                    choice = await resolve_login(
+                        self.db,
+                        agent=None,
+                        integration=integration,
+                        conn=conn,
+                        live_member_id=None,
+                        department_ids=[department_id],
+                        right="read",
+                    )
+                except ConnectionRequired:
+                    return None
+                login = choice.oauth_connection or choice.credential
+                self._places[asked] = await self._leads(conn, login)
+        return self._places[asked]
+
+    async def _leads(self, conn: m.McpConnection, login: Login | None) -> tuple[str, str] | None:
+        """Where a login of the organisation leads, or (None) the one the connection is
+        bound to. Somebody's own is not one: it would show what they see."""
+        if login is None:
+            bound = conn.config if isinstance(conn.config, dict) else {}
+            try:
+                login = await organisation_login(
+                    self.db,
+                    conn,
+                    credential_id=conn.credential_id,
+                    oauth_connection_id=uuid_or_none(bound.get("oauth_connection_id")),
+                )
+            except SourceRefused:
+                return None
+        if login.owner_member_id is not None:
+            return None
+        return system_key(conn), place_of(conn, login)
+
+    async def reach(self, agent: m.Agent, department: m.Department) -> _Reach:
+        """By the steps of a run: what its department and its own settings switch on,
+        its rules and the login it would use without a person's own."""
+        from oc8.agents.versioning import resolve_version
+        from oc8.connections.access import (
+            ConnectionRequired,
+            declared_scopes,
+            live_chat,
+            resolve_tool_access,
+        )
+        from oc8.connections.usable import agent_connections
+        from oc8.data_rights.asker import UNIDENTIFIED
+        from oc8.guardrails.runtime import load_guardrail_context, offers_listed, threshold_of
+
+        conns = await agent_connections(self.db, agent, names=self.names)
+        if not conns:
+            return _Reach()
+        payload = await resolve_version(self.db, None, agent)
+        rules = await load_guardrail_context(
+            self.db,
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            payload=payload,
+            frame=department.frame or {},
+            agent_threshold_eur=threshold_of(payload.get("presentation")),
+        )
+        systems: set[str] = set()
+        places: dict[str, tuple[str, str]] = {}
+        for conn in conns:
+            if (found := mapped(conn)) is None or not offers_listed(
+                rules,
+                connection=conn.name,
+                tool=found[1].list_tool,
+                scopes=declared_scopes(conn),
+                config=conn.config,
+                annotations=None,
+            ):
+                continue
+            systems.add(conn.name)
+            run = live_chat(agent, None)
+            try:
+                access = await resolve_tool_access(
+                    self.db, run=run, agent=agent, conn=conn, asker=UNIDENTIFIED
+                )
+            except (ConnectionRequired, PermissionError):
+                continue
+            place = await self._leads(conn, access.oauth_connection or access.credential)
+            if place is not None:
+                places[conn.name] = place
+        at = {id_ for place in places.values() for id_ in self._sources_at(place)}
+        return _Reach(frozenset(systems), places, frozenset(at))
 
 
-async def _own_login(
-    db: AsyncSession, source: m.WorldSource, conn: m.McpConnection, member_id: uuid.UUID
-) -> Login | None:
+async def _own_login(db: AsyncSession, system: _System, member_id: uuid.UUID) -> Login | None:
     """The person's own login, if it leads to where the source's records are from:
     the same id means another record in another database."""
-    from oc8.connections.integrations import integration_enabled, integration_of_row
     from oc8.connections.login import own_login
 
-    integration = integration_of_row(conn)
-    if (
-        integration is None
-        or mapped(conn) is None
-        or not await integration_enabled(db, integration)
-    ):
-        return None
-    choice = await own_login(db, integration, member_id)
+    choice = await own_login(db, system.integration, member_id)
     login = choice and (choice.credential or choice.oauth_connection)
+    source, conn = system.source, system.conn
     if not login or (system_key(conn), place_of(conn, login)) != (source.system_key, source.target):
         return None
     return login
@@ -310,32 +540,39 @@ async def _own_login(
 # ------------------------------------------------------------ which records are
 
 
+def _opened(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
+    """A release shows the area of the queried reference."""
+    every = {entry for entries in sight.entries.values() for entry in entries}
+    of_it = [
+        and_(ref.source_id == source_id, one_of(ref.entry, sorted(entries)))
+        for source_id, entries in sight.entries.items()
+        if entries
+    ]
+    # The first says nothing more: an index begins with it.
+    return and_(
+        ref.tenant_id == sight.tenant_id, one_of(ref.entry, sorted(every)), or_(false(), *of_it)
+    )
+
+
 def visible(sight: WorldSight, ref: Any = m.WorldRef) -> ColumnElement[bool]:
     """The queried reference may be seen without asking its system. A private person
     is on the map only because another record names them, so only who sees such a
     record sees them: they would tell of it."""
-    return and_(
-        ref.tenant_id == sight.tenant_id,
-        one_of(ref.entry, sorted(sight.entries)),
-        or_(
-            not_(ref.only_when_named),
-            _named(ref, lambda namer: one_of(namer.entry, sorted(sight.entries))),
-        ),
-    )
+    return and_(_opened(sight, ref), or_(not_(ref.only_when_named), _named(sight, ref)))
 
 
 def askable(sight: WorldSight, ref: Any = m.WorldRef) -> ColumnElement[bool]:
     """The queried reference may be seen, or the person's login has to say
     (`confirmed`). Nothing of such a row may get out before."""
-    if not sight.own_sources:
+    if not sight.own:
         return visible(sight, ref)
-    own = and_(ref.tenant_id == sight.tenant_id, one_of(ref.source_id, sight.own_sources))
+    own = and_(ref.tenant_id == sight.tenant_id, one_of(ref.source_id, sight.own))
     return or_(visible(sight, ref), own)
 
 
-def _named(ref: Any, seen: Any) -> ColumnElement[bool]:
-    """Another record names the reference, or an address or employee of it, and
-    `seen` holds for that record."""
+def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
+    """A record that may be seen names the reference, or an address or employee of it
+    that may be seen too. As `_named_by`."""
 
     def by_another(named: Any) -> ColumnElement[bool]:
         link, namer = aliased(m.WorldLink), aliased(m.WorldRef)
@@ -343,206 +580,239 @@ def _named(ref: Any, seen: Any) -> ColumnElement[bool]:
             link.to_ref_id == named,
             link.kind.not_in(WITHIN_A_THING),
             namer.id == link.from_ref_id,
-            seen(namer),
+            not_(namer.only_when_named),
+            _opened(sight, namer),
         )
 
-    part = aliased(m.WorldLink)
+    part, middle = aliased(m.WorldLink), aliased(m.WorldRef)
     through = exists().where(
-        part.to_ref_id == ref.id, part.kind.in_(WITHIN_A_THING), by_another(part.from_ref_id)
+        part.to_ref_id == ref.id,
+        part.kind.in_(WITHIN_A_THING),
+        middle.id == part.from_ref_id,
+        _opened(sight, middle),
+        by_another(middle.id),
     )
     return or_(by_another(ref.id), through)
 
 
 async def confirmed(
     db: AsyncSession, sight: WorldSight, refs: Sequence[m.WorldRef]
-) -> tuple[list[m.WorldRef], frozenset[str]]:
-    """Those of `refs` the asker may see, in their order, and the names of the systems
-    that did not answer: what only those could confirm is left out."""
+) -> list[m.WorldRef]:
+    """Those of `refs` the asker may see, in their order; of one whose fields their
+    login may not all read a copy that has nothing but its name (`is_bare`). One step
+    of a question: every system the person has a login to is asked, also about
+    nothing."""
     ids = [ref.id for ref in refs]
     free = set(
         await db.scalars(select(m.WorldRef.id).where(one_of(m.WorldRef.id, ids), visible(sight)))
     )
-    rest = [ref for ref in refs if ref.id not in free and ref.source_id in sight.own_sources]
-    await _ask(db, sight, [ref for ref in rest if ref.entry not in sight.entries])
-    shown = {ref.id for ref in rest if ref.entry in sight.entries or _said(sight, ref)}
-    if waiting := [ref.id for ref in rest if ref.id in shown and ref.only_when_named]:
-        shown -= set(waiting) - await _named_visibly(db, sight, waiting)
-    # Also where nothing was left to ask.
-    await _ask_everywhere(db, sight)
-    return [ref for ref in refs if ref.id in free or ref.id in shown], sight.silent
+    if not sight.own:
+        return [ref for ref in refs if ref.id in free]
+    rest = [ref for ref in refs if ref.id not in free and ref.source_id in sight.own]
+    by = await _named_by(db, sight, [ref.id for ref in rest if ref.only_when_named])
+    behind = [one for _, *some in by for one in some if one is not None]
+    await _ask(db, sight, [ref for ref in [*rest, *behind] if not sight.opens(ref)])
+    named = {
+        id_
+        for id_, middle, namer in by
+        if _told(sight, namer) == "whole" and (middle is None or _told(sight, middle) == "whole")
+    }
+    shown = []
+    for ref in refs:
+        if ref.id in free:
+            shown.append(ref)
+        elif ref.source_id in sight.own and (not ref.only_when_named or ref.id in named):
+            told = _told(sight, ref)
+            if told != "nothing":
+                shown.append(ref if told == "whole" else _bare(ref))
+    return shown
 
 
-def _said(sight: WorldSight, ref: m.WorldRef) -> bool:
-    return sight.asking.said.get((ref.source_id, ref.entity, ref.record_id), False)
+def _told(sight: WorldSight, ref: m.WorldRef) -> _Told:
+    if sight.opens(ref):
+        return "whole"
+    return sight.asking.said.get((ref.source_id, ref.entity, ref.record_id), "nothing")
 
 
-async def _named_visibly(
+def is_bare(sight: WorldSight, ref: m.WorldRef) -> bool:
+    """The person may know the name of this visible record, and nothing that its other
+    fields tell: no link from it, no key, no event of its system."""
+    return _told(sight, ref) == "bare"
+
+
+def _bare(ref: m.WorldRef) -> m.WorldRef:
+    same = ("id", "tenant_id", "source_id", "entity", "record_id", "kind", "entry", "name")
+    kept = {name: getattr(ref, name) for name in (*same, "only_when_named", "changed_there")}
+    return m.WorldRef(**kept, status=None, facts={}, roles=[], is_open=None, archived=False)
+
+
+async def _named_by(
     db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
-) -> set[uuid.UUID]:
-    """Those of `ids` that a record names which the asker may see."""
-    link, part, namer = aliased(m.WorldLink), aliased(m.WorldLink), m.WorldRef
-    direct = select(link.to_ref_id.label("named"), link.from_ref_id.label("namer")).where(
-        one_of(link.to_ref_id, ids), link.kind.not_in(WITHIN_A_THING)
-    )
-    through = (
-        select(part.to_ref_id, link.from_ref_id)
+) -> list[tuple[uuid.UUID, m.WorldRef | None, m.WorldRef]]:
+    """For each of `ids` records that name it, those a release shows first, and the
+    address or employee of it they name (None: itself). Each has to be seen too."""
+    link, part = aliased(m.WorldLink), aliased(m.WorldLink)
+    namer, middle = aliased(m.WorldRef), aliased(m.WorldRef)
+    nobody = literal(None, m.WorldRef.id.type)
+    by = union(
+        select(link.to_ref_id.label("named"), nobody.label("middle"), link.from_ref_id).where(
+            one_of(link.to_ref_id, ids), link.kind.not_in(WITHIN_A_THING)
+        ),
+        select(part.to_ref_id, part.from_ref_id, link.from_ref_id)
         .join(link, link.to_ref_id == part.from_ref_id)
         .where(
             one_of(part.to_ref_id, ids),
             part.kind.in_(WITHIN_A_THING),
             link.kind.not_in(WITHIN_A_THING),
-        )
+        ),
+    ).subquery()
+    order = (_opened(sight, namer).desc(), namer.changed_there.desc(), namer.id, by.c.middle)
+    # One with many must not take the place of another's only one.
+    nth = func.row_number().over(partition_by=by.c.named, order_by=order).label("nth")
+    some = (
+        select(by.c.named, by.c.middle, by.c.from_ref_id, nth)
+        .join(namer, namer.id == by.c.from_ref_id)
+        .where(or_(_opened(sight, namer), one_of(namer.source_id, sight.own)))
+        .where(not_(namer.only_when_named))
+        .subquery()
     )
-    by = direct.union(through).subquery()
-    rows = (
-        await db.execute(
-            select(by.c.named, namer)
-            .join(namer, namer.id == by.c.namer)
-            .where(askable(sight), not_(namer.only_when_named))
-            .order_by(namer.changed_there.desc(), namer.id)
-            .limit(MOST_ASKED)
-        )
-    ).tuples()
-    pairs = rows.all()
-    await _ask(db, sight, [ref for _, ref in pairs if ref.entry not in sight.entries])
-    return {named for named, ref in pairs if ref.entry in sight.entries or _said(sight, ref)}
+    rows = await db.execute(
+        select(some.c.named, middle, namer)
+        .join(namer, namer.id == some.c.from_ref_id)
+        .outerjoin(middle, middle.id == some.c.middle)
+        .order_by(some.c.nth, some.c.named)
+        .limit(MOST_ASKED)
+    )
+    return list(rows.tuples())
 
 
 # --------------------------------------------------- asking with a person's login
 
 
 async def _ask(db: AsyncSession, sight: WorldSight, refs: Iterable[m.WorldRef]) -> None:
-    """Find out which of `refs` the system shows to the person's own login."""
+    """Find out which of `refs` the systems show to the person's own login. Asks about
+    every kind of record that is not released, about no record where there is nothing
+    to ask, and always the cache."""
     asking = sight.asking
     names = {(ref.source_id, ref.entity, ref.record_id) for ref in refs} - asking.said.keys()
-    names -= {name for name in names if name[0] in asking.silent}
-    if not names:
-        return
+    names = {name for name in names if name[1] in sight.own[name[0]].kinds}
     asking.said |= await _kept(sight, names)
-    by: dict[uuid.UUID, dict[str, list[str]]] = {}
+    waiting: dict[tuple[uuid.UUID, str], list[str]] = {
+        (source_id, entity): []
+        for source_id, own in sight.own.items()
+        for entity in own.kinds
+        if (source_id, entity) not in asking.closed
+    }
     for source_id, entity, record_id in sorted(names - asking.said.keys()):
-        by.setdefault(source_id, {}).setdefault(entity, []).append(record_id)
-    for n, (source_id, kinds) in enumerate(by.items()):
-        # One system must not use up the time of the next.
-        until = time.monotonic() + _left(asking) / (len(by) - n)
-        await _ask_source(db, sight, source_id, kinds, until)
-
-
-async def _ask_everywhere(db: AsyncSession, sight: WorldSight) -> None:
-    """Every system the person has a login to, also with nothing to ask about."""
-    asking = sight.asking
-    waiting = [id_ for id_ in sight.own_sources if id_ not in asking.asked | asking.silent]
-    for n, source_id in enumerate(waiting):
-        until = time.monotonic() + _left(asking) / (len(waiting) - n)
-        await _ask_source(db, sight, source_id, {}, until)
-
-
-def _left(asking: _Asking) -> float:
-    now = time.monotonic()
-    if asking.ends is None:
-        asking.ends = now + WITHIN_S
-    return max(asking.ends - now, 0)
-
-
-async def _ask_source(
-    db: AsyncSession,
-    sight: WorldSight,
-    source_id: uuid.UUID,
-    kinds: Mapping[str, list[str]],
-    until: float,
-) -> None:
-    source = sight.own_sources[source_id]
-    login = sight.own_logins[source.system_key]
-    conn = await db.get(m.McpConnection, source.connection_id)
-    found = mapped(conn) if conn is not None else None
-    said: dict[_Name, bool] = {}
-    sight.asking.asked.add(source_id)
-    try:
-        if found is None:
-            sight.asking.silent.add(source_id)
-            return
-        world, check = found[1], LoginCheck()
-        # A kind the capa no longer declares is one the login does not open.
-        asks = [(kind, ids) for kind, ids in kinds.items() if kind in world.entities]
-        for entity, ids in asks or [(next(iter(world.entities)), [_NO_RECORD])]:
-            for at in range(0, len(ids), world.page.size):
-                some = ids[at : at + world.page.size]
-                shown: set[str] = set()
-                try:
-                    page = await fetch_page(
-                        db,
-                        source,
-                        entity,
-                        login=login,
-                        where=[["id", "in", [as_id(id_) for id_ in some]]],
-                        order="id",
-                        offset=0,
-                        limit=world.page.size,
-                        check=check,
-                        deadline=until,
-                        times_only=True,
-                    )
-                    shown = {str(record["id"]) for record in page.records}
-                except WorldProblem as exc:
-                    # That is an answer: nothing of the kind is open to them.
-                    if exc.code != "kind_not_readable":
-                        raise
-                said |= {(source_id, entity, id_): id_ in shown for id_ in some}
-    except WorldProblem as exc:
-        logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
-        sight.asking.silent.add(source_id)
-    said = {name: yes for name, yes in said.items() if name[2] != _NO_RECORD}
-    sight.asking.said |= said
+        if (source_id, entity) in waiting:
+            waiting[source_id, entity].append(record_id)
+    questions = [
+        Question(
+            sight.own[source_id].source,
+            sight.own[source_id].login,
+            entity,
+            [["id", "in", [as_id(id_) for id_ in ids or [_NO_RECORD]]]],
+        )
+        for (source_id, entity), ids in waiting.items()
+    ]
+    said: dict[_Name, _Told] = {}
+    for kind, shown in zip(waiting, await _answers(db, sight, questions), strict=True):
+        if shown is not None:
+            said |= {(*kind, id_): _told_by(shown, id_) for id_ in waiting[kind]}
+    asking.said |= said
     await _keep(sight, said)
 
 
+def _told_by(shown: Shown, record_id: str) -> _Told:
+    if record_id in shown.whole:
+        return "whole"
+    return "bare" if record_id in shown.bare else "nothing"
+
+
+async def _answers(
+    db: AsyncSession, sight: WorldSight, questions: Sequence[Question]
+) -> list[Shown | None]:
+    asking = sight.asking
+    now = time.monotonic()
+    if asking.ends is None:
+        asking.ends = now + WITHIN_S
+    until = now + max(asking.ends - now, 0) * _STEP
+    answers = await look(db, questions, deadline=until)
+    for question, shown in zip(questions, answers, strict=True):
+        if shown is None or shown.closed:
+            asking.closed.add((question.source.id, question.entity))
+    if asking.silent is None:
+        pairs = zip(questions, answers, strict=True)
+        asking.silent = {question.source.id for question, shown in pairs if shown is None}
+    return answers
+
+
 def _key(sight: WorldSight, name: _Name) -> str:
-    """With everything that says whose answer it is: another login, an edited one or
-    another place is asked anew."""
+    """With everything that says whose answer it is and to what: another login, an
+    edited one, another place or other fields are asked anew."""
     source_id, entity, record_id = name
-    system, target = sight.places[source_id]
-    login = sight.own_logins[system]
-    edited = login.updated_at.astimezone(dt.UTC).isoformat()
-    asked_as = (login.id, edited, source_id, target, entity, record_id)
+    own = sight.own[source_id]
+    edited = own.login.updated_at.astimezone(dt.UTC).isoformat()
+    fields = own.fields_of(entity) if entity else ""
+    asked_as = (own.login.id, edited, source_id, own.source.target, entity, fields, record_id)
     return ":".join(map(str, ("oc8:world:seen", sight.tenant_id, *asked_as)))
 
 
+def _nothing(sight: WorldSight) -> _Name:
+    """Looked up and kept with every step, so that nobody can tell by the time of the
+    cache whether there was a record."""
+    return next(iter(sight.own)), "", _NO_RECORD
+
+
 def _redis() -> redis.Redis:
-    return redis.from_url(
-        get_settings().redis_url,
-        decode_responses=True,
-        socket_connect_timeout=_REDIS_TIMEOUT_S,
-        socket_timeout=_REDIS_TIMEOUT_S,
-    )
+    return redis.from_url(get_settings().redis_url, decode_responses=True)
 
 
-async def _kept(sight: WorldSight, names: Collection[_Name]) -> dict[_Name, bool]:
-    """What the login was told in the last minutes; nothing when the cache is away."""
-    listed = list(names)
+async def _cached[T](sight: WorldSight, work: Callable[[redis.Redis], Awaitable[T]]) -> T | None:
+    """None when the cache is away, or slow: it is not asked again in this question."""
+    if sight.asking.no_cache:
+        return None
     client = _redis()
     try:
-        values = await client.mget([_key(sight, name) for name in listed])
-    except (redis.RedisError, OSError) as exc:
+        async with asyncio.timeout(_REDIS_WITHIN_S):
+            return await work(client)
+    except (redis.RedisError, OSError, TimeoutError) as exc:
         logger.warning("map: no kept answers: %s", type(exc).__name__)
-        return {}
+        sight.asking.no_cache = True
+        return None
     finally:
-        await client.aclose()
-    return {n: v == "1" for n, v in zip(listed, values, strict=True) if v in ("0", "1")}
+        # Not politely: that would wait for one that hangs.
+        await client.connection_pool.disconnect(inuse_connections=True)
 
 
-async def _keep(sight: WorldSight, said: Mapping[_Name, bool]) -> None:
-    if not said:
-        return
-    client = _redis()
-    try:
+async def _kept(sight: WorldSight, names: Collection[_Name]) -> dict[_Name, _Told]:
+    """What the login was told in the last minutes."""
+    listed = [_nothing(sight), *names]
+
+    async def read(client: redis.Redis) -> list[str | None]:
+        return cast(list[str | None], await client.mget([_key(sight, n) for n in listed]))
+
+    values = await _cached(sight, read) or [None] * len(listed)
+    known = zip(listed[1:], values[1:], strict=True)
+    return {name: cast(_Told, value) for name, value in known if value in get_args(_Told)}
+
+
+async def _keep(sight: WorldSight, said: Mapping[_Name, _Told]) -> None:
+    async def write(client: redis.Redis) -> None:
         async with client.pipeline(transaction=False) as pipe:
-            for name, yes in said.items():
-                pipe.set(_key(sight, name), "1" if yes else "0", ex=KEPT_S)
+            for name, told in {_nothing(sight): "nothing", **said}.items():
+                pipe.set(_key(sight, name), told, ex=KEPT_S)
             await pipe.execute()
-    except (redis.RedisError, OSError) as exc:
-        logger.warning("map: an answer was not kept: %s", type(exc).__name__)
-    finally:
-        await client.aclose()
+
+    await _cached(sight, write)
 
 
-__all__ = ["MOST_ASKED", "WorldSight", "askable", "confirmed", "visible", "world_sight"]
+__all__ = [
+    "MOST_ASKED",
+    "WorldSight",
+    "askable",
+    "confirmed",
+    "is_bare",
+    "visible",
+    "world_sight",
+]

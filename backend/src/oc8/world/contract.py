@@ -270,6 +270,12 @@ class EntityDecl(_Declared):
         """`fields` without the optional ones."""
         return [name for name in self.fields if name not in self.optional]
 
+    @property
+    def name_fields(self) -> list[str]:
+        """What says which record it is, and nothing more of it."""
+        part = {self.part_of.name} - {""} if self.part_of is not None else set()
+        return sorted({self.name, self.changed} | part)
+
     @model_validator(mode="after")
     def _optional_fields_decide_nothing(self) -> EntityDecl:
         """Without one it must still be clear which record this is, what it is

@@ -226,7 +226,7 @@ def _label(login: m.Credential | m.OAuthConnection | None) -> str | None:
 
 async def _sight(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
-    return await world_sight(db, asker=asker, agent=None)
+    return await world_sight(db, asker=asker, agent=None, own_login=True)
 
 
 def _nothing() -> HTTPException:

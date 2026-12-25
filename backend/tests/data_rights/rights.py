@@ -173,6 +173,15 @@ class World:
                     )
                 )
 
+    async def add_access(self, agent: m.Agent, tool_key: str = "odoo", **fields: Any) -> None:
+        """Which login the agent uses."""
+        async with self.app_session(self.tenant) as db:
+            db.add(
+                m.AgentToolAccess(
+                    tenant_id=self.tenant, agent_id=agent.id, tool_key=tool_key, **fields
+                )
+            )
+
     async def change(self, model: type[Any], row_id: uuid.UUID, **fields: Any) -> None:
         async with self.app_session(self.tenant) as db:
             row = await db.get(model, row_id)

@@ -100,6 +100,11 @@ class Bridge:
         sent = self.changes(answer) if self.changes is not None else answer
         return sent if isinstance(sent, str) else json.dumps(sent)
 
+    def asked(self, entity: str) -> list[list[Any]]:
+        """The ids it was asked about, call by call."""
+        calls = [call.arguments for call in self.calls if call.arguments["model"] == entity]
+        return [call["domain"][0][2] for call in calls]
+
     async def _validate(self, _: Any) -> None:
         """The login type's own validator."""
         self.checks += 1

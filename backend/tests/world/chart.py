@@ -6,6 +6,7 @@ import datetime as dt
 import uuid
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +16,8 @@ from oc8.data_rights.asker import Asker
 from oc8.data_rights.touched import AREAS_KEY, system_key
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.sources import place_of
-from tests.data_rights.rights import custom
+from tests.connections.helpers import enable_plugin_row
+from tests.data_rights.rights import odoo
 from tests.world.source import Bridge, Company
 
 NOW = dt.datetime.now(dt.UTC).replace(microsecond=0)
@@ -32,6 +34,30 @@ def ago(**time: float) -> dt.datetime:
     return NOW - dt.timedelta(**time)
 
 
+def ship(root: Path, system: str) -> None:
+    """A capa on disk like the shipped one, for another system: with a login type of
+    its own and the single area `all`."""
+    shipped = Path(__file__).resolve().parents[3] / "capas" / "odoo_mcp"
+    made = root / f"{system}_mcp"
+    (made / "credential_types").mkdir(parents=True)
+    login = "credential_types/{}_login.toml"
+    # Without its connector, which is code.
+    for name, to in (
+        ("plugin.toml", "plugin.toml"),
+        ("tool_pack.toml", "tool_pack.toml"),
+        (login.format("odoo"), login.format(system)),
+        ("credential.py", "credential.py"),
+    ):
+        text = (shipped / name).read_text().partition("[plugin.entry_points]")[0]
+        text = text.replace("odoo_mcp", f"{system}_mcp").replace("odoo_login", f"{system}_login")
+        text = text.replace('name = "odoo"', f'name = "{system}"')
+        text = text.replace("integration:odoo", f"integration:{system}")
+        for _, area in ENTITIES.values():
+            text = text.replace(f'= "{area}"', '= "all"')
+        text = text.replace('= "projects"', '= "all"')
+        (made / to).write_text(text)
+
+
 class Chart:
     """The shipped system "odoo" and any other, with records put in directly."""
 
@@ -40,24 +66,41 @@ class Chart:
         self.sources: dict[str, uuid.UUID] = {}
         self.keys: dict[str, str] = {}
         self.names: dict[uuid.UUID, str] = {}
+        self.connections: dict[str, uuid.UUID] = {}
+        #: The organisation's login of each capa.
+        self.logins: dict[str, uuid.UUID] = {}
+        #: The one area of a system, where it has only one.
+        self.areas: dict[str, str] = {}
         self._last = 100
         bridge.searches = True
 
-    async def on(self, system: str = "odoo", **fields: Any) -> uuid.UUID:
-        """The system in the map. "odoo" is the shipped one; one added by hand has
-        the single area `all`."""
-        acme = self.acme
-        shipped = system == "odoo"
-        conn = acme.conn if shipped else await acme.system(custom(acme.tenant, system))
+    async def on(self, system: str = "odoo", of: str = "", **fields: Any) -> uuid.UUID:
+        """The system in the map, read with the organisation's login: "odoo" is the
+        shipped one, "desk" and "shop" are like it with the single area `all`. `of`:
+        another connection of that one's capa, under the name `system`."""
+        acme, capa = self.acme, of or system
+        conn = acme.conn
+        if system != "odoo":
+            await enable_plugin_row(acme.app_session, acme.tenant, f"{capa}_mcp")
+            conn = odoo(acme.tenant, f"{capa}_mcp")
+            conn.name, conn.connected = system, True
+            await acme.system(conn)
+        if (login := self.logins.get(capa)) is None:
+            login = acme.login
+            if capa != "odoo":
+                login = await acme.credential()
+                await acme.change(m.Credential, login, credential_type=f"{capa}_login")
+            self.logins[capa] = login
         async with acme.app_session(acme.tenant) as db:
             conn = await db.get_one(m.McpConnection, conn.id)
-            login = await db.get_one(m.Credential, acme.login)
-            place = place_of(conn, login) if shipped else f"place of {system}"
+            place = place_of(conn, await db.get_one(m.Credential, login))
             stored = {"system_key": system_key(conn), "target": place, "state": "live", **fields}
             source = m.WorldSource(tenant_id=acme.tenant, connection_id=conn.id, **stored)
             db.add(source)
             await db.flush()
             self.sources[system], self.keys[system] = source.id, source.system_key
+            self.connections[system] = conn.id
+            self.areas[system] = "" if capa == "odoo" else "all"
             return source.id
 
     async def add(self, *rows: Any) -> None:
@@ -77,7 +120,7 @@ class Chart:
                 "entity": entity,
                 "record_id": str(self._last),
                 "kind": kind,
-                "entry": f"{self.keys[system]}:{area if system == 'odoo' else 'all'}",
+                "entry": f"{self.keys[system]}:{self.areas[system] or area}",
                 "name": name,
                 "changed_there": ago(days=1),
                 **fields,
@@ -171,8 +214,8 @@ class Chart:
 
     @asynccontextmanager
     async def asks(
-        self, who: Asker | uuid.UUID, agent: m.Agent | None = None
+        self, who: Asker | uuid.UUID, agent: m.Agent | None = None, *, own_login: bool = True
     ) -> AsyncIterator[tuple[AsyncSession, WorldSight]]:
         asker = who if isinstance(who, Asker) else Asker("person", who)
         async with self.acme.app_session(self.acme.tenant) as db:
-            yield db, await world_sight(db, asker=asker, agent=agent)
+            yield db, await world_sight(db, asker=asker, agent=agent, own_login=own_login)

@@ -24,18 +24,11 @@ from tests.connections.helpers import api, headers
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import NOW, Chart, ago
 from tests.world.hard_cases import VAT
-from tests.world.source import ADMIN, Bridge, Company
+from tests.world.source import ADMIN
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
 URL = "/api/v1/world"
-
-
-@pytest.fixture
-async def chart(acme: Company, bridge: Bridge) -> Chart:
-    drawn = Chart(acme, bridge)
-    await drawn.on()
-    return drawn
 
 
 async def _thing(chart: Chart, who: uuid.UUID, ref: uuid.UUID) -> Thing:
@@ -158,7 +151,7 @@ async def test_a_record_two_connections_read_is_one_thing(chart: Chart) -> None:
     acme = chart.acme
     await chart.on("desk")
     # A second connection of the same system, which leads to the same place.
-    await chart.on("desk2", system_key=chart.keys["desk"], target="place of desk")
+    await chart.on("desk2", of="desk")
     one = await chart.ref("Solar21", system="desk", record_id="7")
     two = await chart.ref("Solar21", system="desk2", record_id="7")
     await chart.ref("Solar21 other", system="desk2", record_id="8")
@@ -318,7 +311,7 @@ async def test_a_search_with_an_own_login_counts_only_what_was_confirmed(
         found = await search(db, sight, "solar", limit=1)
     # Nine fit, four were asked about: neither number is told.
     assert ([hit.record.name for hit in found.hits], found.more) == (["Solar 3"], False)
-    [asked] = {tuple(call.arguments["domain"][0][2]) for call in chart.bridge.calls}
+    [asked, *_] = chart.bridge.asked("res.partner")
     assert len(asked) == 4
 
 
@@ -519,12 +512,12 @@ async def test_a_line_names_only_whom_the_asker_may_know(chart: Chart) -> None:
         (None, "ben@acme.test"),
     ]
     assert {(line.reason, line.outcome) for line in lines} == {("too dear", "done")}
-    # An agent on its own knows the agents of its department.
-    assert [line.agent for line in await _history(chart, AUTOMATIC, agent=near)] == ["Nora", None]
-    # Nobody outside is told who works here, or what they wrote.
     await chart.acme.change(
         m.Department, team, frame={"tools": {"odoo": {"enabled": True, "read": True}}}
     )
+    # An agent on its own knows the agents of its department.
+    assert [line.agent for line in await _history(chart, AUTOMATIC, agent=near)] == ["Nora", None]
+    # Nobody outside is told who works here, or what they wrote.
     await chart.acme.release_agent(near, "odoo", {"contacts"}, None)
     outside = await _history(chart, OUTSIDE, agent=near)
     assert [(line.agent, line.person, line.reason) for line in outside] == [(None, None, None)] * 2
