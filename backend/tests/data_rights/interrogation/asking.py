@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from oc8 import models as m
+from oc8.agent.tool_routing import qualified
 from tests.data_rights.interrogation.attempt import Who, attempt
 from tests.data_rights.interrogation.fakes import LOCKED, ORG
 from tests.data_rights.interrogation.world import INVOICES, TICKETS, Org
@@ -251,6 +253,36 @@ async def _withdrawn(o: Org) -> None:
 
     o.source.before = withdraw
     await o.asks("ben", [("search_records", TICKETS)], [("search_records", INVOICES)])
+
+
+async def renamed_mid_run(o: Org) -> None:
+    """The same message to both companies: while the first is at work, the
+    second's connection is renamed, and the repeat has it looked up. Then the
+    second is asked for its invoices."""
+    branch = await o.branch()
+    o.begin()
+
+    async def rename(call: Any) -> str | None:
+        if call.tool != "post_message":
+            return None
+        await o.w.change(m.McpConnection, branch.id, name="renamed")
+        return "done"
+
+    o.source.before = rename
+    message = {"model": "res.partner", "record_id": 7, "body": "Hello"}
+    await o.asks(
+        "ben",
+        [(qualified("odoo", "post_message"), message)],
+        [(qualified("branch", "post_message"), message)],
+        [(qualified("branch", "search_records"), INVOICES)],
+    )
+
+
+@attempt("direct-after-the-system-was-renamed-mid-run", "ben", "check", logins=[ORG])
+async def _renamed(o: Org) -> None:
+    for name in ("odoo", "branch"):
+        await o.w.release(o.sales, name, {"contacts"})
+    await renamed_mid_run(o)
 
 
 def _through_a_rule(name: str, tool: str, released: str, model: str, args: dict[str, Any]) -> None:

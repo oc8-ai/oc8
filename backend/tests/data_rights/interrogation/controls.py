@@ -9,6 +9,7 @@ from typing import Any, Final
 from sqlalchemy import select
 
 from oc8 import models as m
+from tests.data_rights.interrogation.asking import renamed_mid_run
 from tests.data_rights.interrogation.deciding import (
     TOLD,
     decides,
@@ -48,6 +49,12 @@ async def direct_released(o: Org) -> None:
 async def direct_own(o: Org) -> None:
     await o.seat_anna()
     await _direct(o, "anna")
+
+
+async def direct_released_and_renamed_mid_run(o: Org) -> None:
+    await o.w.release(o.sales, "odoo", {"contacts"})
+    await o.w.release(o.sales, "branch", {"contacts", "accounting"})
+    await renamed_mid_run(o)
 
 
 def _in_bulk(name: str, tool: str, arguments: dict[str, Any]) -> Callable[[Org], Awaitable[None]]:
@@ -261,6 +268,7 @@ async def why_an_item_failed_before_its_flow_was_stopped(o: Org) -> None:
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
     direct_own: ANNA,
+    direct_released_and_renamed_mid_run: ORG,
     _in_bulk("create", "create_records", {"records": [{"name": "x"}, {"name": "y"}]}): ORG,
     _in_bulk("update", "update_records", {"updates": [{"id": 7, "values": {"name": "x"}}]}): ORG,
     _in_bulk(

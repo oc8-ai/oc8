@@ -429,7 +429,7 @@ async def _call_tool(
         try:
             await apply_proposal(db, proposal_id, principal)
         except ProposalRejected as exc:
-            return _tool_result(str(exc), is_error=True)
+            return _tool_result(str(exc.name_refusal or exc), is_error=True)
         applied = await db.get(CopilotProposal, proposal_id)
         assert applied is not None
         return _tool_result(json.dumps(await _proposal_payload(db, applied)))

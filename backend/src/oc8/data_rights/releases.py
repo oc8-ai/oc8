@@ -109,22 +109,43 @@ def _system(conn_id: uuid.UUID, capa: Any, key: Any) -> tuple[str, str]:
 async def shares_name(db: AsyncSession, conn: m.McpConnection) -> bool:
     """Whether another system has the connection's name too. A release names
     nothing but the name, so it applies to neither."""
+    stored = await _systems_named(db, conn.tenant_id, {conn.name})
+    return bool(stored.get(conn.name, set()) - {system_of(conn)})
+
+
+async def shared_names(
+    db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]
+) -> frozenset[str]:
+    """Those of `names` that more than one system of the organisation has."""
+    if not names:
+        return frozenset()
+    stored = await _systems_named(db, tenant_id, names)
+    return frozenset(name for name, systems in stored.items() if len(systems) > 1)
+
+
+async def _systems_named(
+    db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]
+) -> dict[str, set[tuple[str, str]]]:
     from oc8.connections.tool_connection import not_retired
 
-    stored = (
+    rows = (
         await db.execute(
             select(
+                m.McpConnection.name,
                 m.McpConnection.id,
                 m.McpConnection.config["_plugin_name"].astext,
                 m.McpConnection.config["_connection_key"].astext,
             ).where(
-                m.McpConnection.tenant_id == conn.tenant_id,
-                m.McpConnection.name == conn.name,
+                m.McpConnection.tenant_id == tenant_id,
+                m.McpConnection.name.in_(names),
                 not_retired(),
             )
         )
     ).tuples()
-    return bool({_system(*row) for row in stored} - {system_of(conn)})
+    found: dict[str, set[tuple[str, str]]] = {}
+    for name, *system in rows:
+        found.setdefault(name, set()).add(_system(*system))
+    return found
 
 
 async def set_department_areas(
@@ -458,6 +479,35 @@ async def release_for(
         tool_key=conn.name,
     )
     return Released(through_agent=through).covers(areas)
+
+
+async def released_by_name(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    names: Collection[str],
+    departments: frozenset[uuid.UUID],
+    agent: m.Agent | None = None,
+) -> dict[str, Released]:
+    """What `release_for` finds for somebody of these (live) departments, for
+    many connections in use at once, by their name. No name without anything."""
+    if not departments or not names:
+        return {}
+    alone = set(names) - await shared_names(db, tenant_id, names)
+    of_teams = await areas_by_department(db, tenant_id=tenant_id, department_ids=departments)
+    through: dict[tuple[uuid.UUID, str], frozenset[str]] = {}
+    if agent is not None:
+        through = await areas_through_agents(
+            db, tenant_id=tenant_id, agent_ids=[agent.id], department_ids=departments
+        )
+    to_departments: dict[str, frozenset[str]] = {}
+    for (_, name), areas in of_teams.items():
+        to_departments[name] = to_departments.get(name, frozenset()) | areas
+    through_agent = {name: areas for (_, name), areas in through.items()}
+    return {
+        name: Released(to_departments.get(name, frozenset()), through_agent.get(name, frozenset()))
+        for name in alone & (to_departments.keys() | through_agent.keys())
+    }
 
 
 def in_review_sql(now: dt.datetime | None = None) -> ColumnElement[bool]:

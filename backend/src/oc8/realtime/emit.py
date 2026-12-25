@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.db.savepoints import rolled_back_by
 from oc8.db.session import tenant_session
 from oc8.ids import uuid_or_none
 from oc8.realtime import audience
@@ -553,11 +554,8 @@ def _drop_pending(session: Any, previous_transaction: Any) -> None:
     # transaction's rollback means none of the rows ever existed; a savepoint's
     # means only the ones written inside it did not, so only the events queued
     # inside it go. A savepoint rolled back inside a transaction that then
-    # commits keeps every event queued before it. A failed flush names its own
-    # transaction, having rolled back the savepoint (or root) around it, which
-    # may then end without another event.
-    while not previous_transaction.nested and previous_transaction.parent is not None:
-        previous_transaction = previous_transaction.parent
+    # commits keeps every event queued before it.
+    previous_transaction = rolled_back_by(previous_transaction)
     if previous_transaction.parent is None:
         session.info.pop(_AFTER_COMMIT_KEY, None)
         session.info.pop(_SAVEPOINT_MARKS_KEY, None)

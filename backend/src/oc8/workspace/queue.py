@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import Text, cast, func, not_, select
 
 from oc8.copilot.privacy import is_others_oscar_run, others_oscar_run
-from oc8.data_rights.asker import words_end_account
+from oc8.data_rights.asker import runs_that_lose_their_account
 from oc8.data_rights.results import hidden_among
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.chat import ChatSession
@@ -273,7 +273,7 @@ async def runs_whose_account_ends(
     if not run_ids:
         return set()
     runs = (await db.scalars(select(AgentRun).where(AgentRun.id.in_(run_ids)))).all()
-    return {run.id for run in runs if await words_end_account(db, run, member_id)}
+    return await runs_that_lose_their_account(db, runs, member_id)
 
 
 async def answer_clarification(

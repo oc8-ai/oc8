@@ -1402,6 +1402,7 @@ _JSON_COLUMNS: dict[str, dict[str, str]] = {
         "cursor": _WITH_ROW,
         "messages": _WITH_ROW,
         "context": f"{_WITH_ROW}, pinned text included; {_IDS}",
+        "data_mark": f"a few keys of `context` without its texts (migration 0189); {_IDS}",
     },
     "agent_test_suite_run": {"payload": _WITH_ROW},
     "agent_tool_access": {"binding_split": _SETTING},
@@ -1460,6 +1461,7 @@ _JSON_COLUMNS: dict[str, dict[str, str]] = {
     "mcp_connection": {"scopes": _SETTING, "config": _SETTING, "health": _FIGURE},
     "member_dashboard_layout": {"widgets": _SETTING},
     "memory_record": {"metadata": _WITH_ROW},
+    "lost_system_name": {"target": _SETTING, "declared": _SETTING},
     "model_config": {
         "params": _SETTING,
         "fallbacks": _SETTING,

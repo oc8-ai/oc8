@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
@@ -226,6 +227,7 @@ async def enable_plugin(
     granted_permissions: list[str],
     grant_deferred: str | None = None,
     principal: Principal | None = None,
+    confirmed: Collection[str] = (),
 ) -> CapaInstallation:
     """Enable the capa's current version with the caller's consent.
 
@@ -235,6 +237,7 @@ async def enable_plugin(
     the version still defers it, even when the caller leaves it out.
 
     ``principal``: who enables it, for the audit of what that withdraws.
+    ``confirmed``: as for ``install_plugin``.
     """
     plugin = await db.get(Capa, capa_id)
     if plugin is None:
@@ -255,7 +258,14 @@ async def enable_plugin(
             "breaker and cannot be silently re-enabled"
         )
     # Again after installing: a release may have been given since.
-    await claim_capa_names(db, tenant_id=tenant_id, capa=plugin.name, manifest=version.manifest)
+    await claim_capa_names(
+        db,
+        tenant_id=tenant_id,
+        capa=plugin.name,
+        manifest=version.manifest,
+        principal=principal,
+        confirmed=confirmed,
+    )
     if inst.status == "enabled":
         # Re-enable of an already-enabled installation (e.g. re-consent
         # after a permission change): tear down the prior registration

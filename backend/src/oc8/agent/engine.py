@@ -179,6 +179,7 @@ from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import RoutedToolset
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
+from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
 from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
@@ -214,6 +215,7 @@ from oc8.connections.runtime_env import (
     require_enabled,
     run_mcp_env,
 )
+from oc8.connections.tool_connection import disconnected_since, note_connected, replacement_of
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import direct_connection
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
@@ -230,6 +232,7 @@ from oc8.data_rights.decide import (
     login_key,
     lookups_allowed,
     no_access_text,
+    no_connection,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files
@@ -980,9 +983,23 @@ async def run_agent(
                     else []
                 )
 
+        #: The run's connections by the name its policies, sessions and routes
+        #: know them by: not by the row's, which may be read again, renamed.
+        conns_by_key: dict[str, m.McpConnection] = {}
+        for each in extra_conns:
+            conns_by_key.setdefault(each.name, each)
+        if run_row is not None:
+            # A shipped tool's row may not be connected, and is used all the
+            # same: only one the run had connected is not, once it is no more.
+            await note_connected(db, run_row, extra_conns)
+
         def _conn_named(key: str | None) -> m.McpConnection | None:
             """The run's connection under that key."""
-            return next((c for c in extra_conns if c.name == key), None)
+            return conns_by_key.get(key) if key is not None else None
+
+        def _conn_id(key: str | None) -> uuid.UUID | None:
+            conn = _conn_named(key)
+            return conn.id if conn is not None else None
 
         def _call_target(
             server: Toolset | None, owner: m.McpConnection | None, tool: str, *, core: bool
@@ -1862,11 +1879,18 @@ async def run_agent(
                 nobody can say who asked, so it may not.
                 `asked`: the call `runs_as_asked`; any other may not use a
                 session opened for that one on a login it would not get."""
-                conn = _conn_named(call_key)
-                if conn is None or toolset is not None:
+                if toolset is not None or call_key is None:
+                    # The caller's own tools, or a run with no system at all.
                     return DataCheck()
-                if run_row is None:
-                    return DataCheck(refusal=no_access_text(), unjudged=True)
+                conn = _conn_named(call_key)
+                if conn is None or run_row is None:
+                    return no_connection()
+                # As stored now. A row retired into another still has the
+                # rights of its name, and is checked for them.
+                stored = await replacement_of(db, conn.id)
+                if stored is None or disconnected_since(run_row.context, stored):
+                    # Deleted, or disconnected since the run had it.
+                    return no_connection()
                 session = session_logins.get(conn.id)
                 if ready_as_asked and not asked and session is not None:
                     try:
@@ -1888,11 +1912,12 @@ async def run_agent(
 
             async def _stored_reader(check: DataCheck, real: str, call_key: str | None) -> Reader:
                 """Who would read an earlier result of the checked call: nobody
-                known without a run, and anybody without a connection."""
+                known without a run or the call's connection, and anybody of
+                the caller's own tools, which have none."""
+                if toolset is not None:
+                    return Reader(None, automatic=True)
                 conn = _conn_named(call_key)
-                if conn is None or toolset is not None:
-                    return Reader(_ran_on(call_key), automatic=True)
-                if run_row is None:
+                if conn is None or run_row is None:
                     return Reader()
                 return await stored_reader(
                     db,
@@ -1916,9 +1941,7 @@ async def run_agent(
                 decision: Decision, check: DataCheck, call_key: str | None
             ) -> Decision:
                 conn = _conn_named(call_key)
-                if conn is None:
-                    return decision
-                if run_row is None:
+                if conn is None or run_row is None:
                     if check.refusal is None or decision.effect is Effect.DENY:
                         return decision
                     return Decision(Effect.DENY, check.refusal, reason_code=DATA_RIGHTS)
@@ -1928,9 +1951,11 @@ async def run_agent(
                 """Fail a call that had no login when it was checked, as the
                 other runtimes fail it at the launch: with the reason, asking
                 the person to connect. No session is open for it here."""
-                conn = _conn_named(call_key)
-                if check.may_answer or conn is None or run_row is None:
+                if check.may_answer or run_row is None:
                     return
+                conn = _conn_named(call_key)
+                if conn is None:
+                    raise PermissionError(no_access_text())
                 # A test run asks nobody.
                 await run_mcp_env(db, run=run_row, conn=conn, tool=real, record=not rehearsal)
                 raise PermissionError(no_access_text(conn, check.asker))  # connected since
@@ -1981,12 +2006,15 @@ async def run_agent(
                 if not plan:
                     return NO_RECORD_VALUES
                 owner = _conn_named(call_key)
-                if owner is not None and not await lookups_allowed(
-                    db,
-                    data_check,
-                    agent=agent,
-                    conn=owner,
-                    reads=guardrail_lookup.read_requests(plan),
+                if toolset is None and (
+                    owner is None
+                    or not await lookups_allowed(
+                        db,
+                        data_check,
+                        agent=agent,
+                        conn=owner,
+                        reads=guardrail_lookup.read_requests(plan),
+                    )
                 ):
                     return NO_RECORD_VALUES
                 key = call_key
@@ -2541,6 +2569,7 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 task_id=task.id,
                                 tc=held_tc,
+                                connection_id=_conn_id(held_route[0]),
                                 # Without a login nothing was judged: no
                                 # earlier answer either.
                                 writes=held_writes and held_check.may_answer,
@@ -2637,6 +2666,7 @@ async def run_agent(
                                     tenant_id=tenant_id,
                                     task_id=task.id,
                                     tc=held_tc,
+                                    connection_id=_conn_id(held_route[0]),
                                     writes=held_writes,
                                     output=finished,
                                     idempotent=held_idempotent,
@@ -3843,11 +3873,21 @@ async def run_agent(
                             *skill_metric_keys,
                         ]
                         call_value_spec = merged
+                    #: A tool this leg was not offered, by a name somebody
+                    #: decided about for a system the run had: since renamed or
+                    #: removed. It is not the first system's.
+                    nowhere = (
+                        decided is not None
+                        and tc.name not in {t.name for t in tools}
+                        and decided.of_a_changed_system(
+                            tc.name, {name: each.id for name, each in conns_by_key.items()}
+                        )
+                    )
                     # Where the call goes, as its card names it: a decision
                     # about the same call on another system is not about it.
                     target = _call_target(
                         server,
-                        owner,
+                        None if nowhere else owner,
                         auth_tc.name,
                         core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
                     )
@@ -4025,6 +4065,12 @@ async def run_agent(
                                 Effect.DENY, rejection_text(decided.entry(this_call))
                             )
                     decision = told_why(decision, decided, this_call)
+                    decision = await told_of_changed_system(
+                        db, run=run_row, decisions=decided, call=this_call, decision=decision
+                    )
+                    if nowhere and decision.effect is not Effect.DENY:
+                        # Held, its card could never work either.
+                        decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
                     # Reaching for a connection whose account is missing asks
                     # the person for it now (quiet until then, E2E N3).
                     await _ask_when_reached(db, run_row, startup_unavailable, tc)
@@ -4991,6 +5037,7 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 task_id=task.id,
                                 tc=auth_tc,
+                                connection_id=_conn_id(call_key),
                                 focus_spec=call_focus,
                                 outward_tools=call_outward,
                                 skip_spec=(
@@ -5038,6 +5085,7 @@ async def run_agent(
                                             tenant_id=tenant_id,
                                             task_id=task.id,
                                             tc=tc,
+                                            connection_id=_conn_id(call_key),
                                             writes=writes and may_answer,
                                             reader=reader,
                                             idempotent=idempotent,
@@ -5205,6 +5253,7 @@ async def run_agent(
                                     tenant_id=tenant_id,
                                     task_id=task.id,
                                     target=outward.target,
+                                    connection_id=_conn_id(call_key),
                                     output=output,
                                     account=_ran_on(call_key),
                                 )
@@ -5213,6 +5262,7 @@ async def run_agent(
                                     tenant_id=tenant_id,
                                     task_id=task.id,
                                     tc=tc,
+                                    connection_id=_conn_id(call_key),
                                     writes=writes,
                                     output=output,
                                     idempotent=idempotent,
@@ -5663,6 +5713,7 @@ async def run_agent(
                     except Exception as exc:
                         _note_unavailable(conn, exc)
                         continue
+                    conns_by_key[conn.name] = conn
                     sessions[conn.name] = opened.session
                     tools_by_connection[conn.name] = offered
                     auth_by_connection[conn.name] = _mcp_auth(conn)

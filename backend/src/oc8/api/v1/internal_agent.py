@@ -181,6 +181,7 @@ from oc8.agent.view_images import SOURCE as VIEWED_IMAGE_SOURCE
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.approvals import publish_created, raise_approval
+from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
 from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
@@ -196,11 +197,13 @@ from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
+from oc8.connections.tool_connection import CONNECTED_KEY, lost_a_connection, with_listed
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.data_rights.asker import with_text_author
 from oc8.data_rights.decide import (
+    DATA_RIGHTS,
     DataCheck,
     Reader,
     apply_check,
@@ -984,6 +987,16 @@ async def _answer_withheld_local_calls(
     return answered
 
 
+def _route_of(ctx: Mapping[str, Any], advertised: str) -> tuple[str, str] | None:
+    """The connection's and the tool's own name behind an advertised one, as
+    the run was offered it; None for a tool no route names."""
+    routes = ctx.get("tool_routes")
+    pair = routes.get(advertised) if isinstance(routes, dict) else None
+    if not isinstance(pair, list) or len(pair) != 2:
+        return None
+    return str(pair[0]), str(pair[1])
+
+
 def _routed_connection(
     conns: list[m.McpConnection],
     ctx: dict[str, Any],
@@ -994,16 +1007,11 @@ def _routed_connection(
     `tool_routes` is written on the first /step when the department has more
     than one system. A missing table keeps the single-connection path.
     """
-    routes = ctx.get("tool_routes")
-    if not isinstance(routes, dict):
+    route = _route_of(ctx, advertised)
+    if route is None:
         return None
-    pair = routes.get(advertised)
-    if not isinstance(pair, list) or len(pair) != 2:
-        return None
-    conn = next((c for c in conns if c.name == str(pair[0])), None)
-    if conn is None:
-        return None
-    return conn, str(pair[1])
+    conn = next((c for c in conns if c.name == route[0]), None)
+    return (conn, route[1]) if conn is not None else None
 
 
 @dataclass(frozen=True)
@@ -1823,6 +1831,15 @@ async def _finish_elicitation(
             effect = "park"
         else:
             why = ""
+    #: Set when the call was approved for a system renamed or removed since.
+    changed: str | None = None
+    if conn is None or effect == "refuse":
+        refused = Decision(Effect.DENY, why)
+        told = await told_of_changed_system(
+            db, run=run, decisions=decisions, call=held_call, decision=refused, ctx=ctx
+        )
+        if told is not refused:
+            why = changed = told.reason
     if conn is not None and tool:
         # Audited like any call: the held re-run is a new one.
         await append_event(
@@ -1860,7 +1877,9 @@ async def _finish_elicitation(
     held_started_at = dt.datetime.now(dt.UTC)
     #: The files the held call's result kept (oc8.agent.run_files).
     held_kept: list[KeptFile] = []
-    if conn is None or not tool:
+    if changed is not None:
+        output = f"ERROR: {changed}"
+    elif conn is None or not tool:
         output = "ERROR: the connection that asked for this answer is no longer available"
     elif refusal is not None:
         output = f"ERROR: {refusal}"
@@ -1888,6 +1907,7 @@ async def _finish_elicitation(
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             tc=held_tc,
+            connection_id=conn.id,
             # Without a login nothing was judged: no earlier answer either.
             writes=held_writes and held_check.may_answer,
             reader=(
@@ -1972,6 +1992,7 @@ async def _finish_elicitation(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=held_tc,
+                    connection_id=conn.id,
                     writes=held_writes,
                     output=output,
                     idempotent=held_idempotent,
@@ -2588,6 +2609,7 @@ async def _step(
             # before file references has none, and is listed again at /tools.
             ctx["tool_file_arguments"] = _file_arguments_of(tool_schemas_raw)
             ctx["tool_file_connections"] = listed_connections(ctx["tool_routes"])
+            ctx[CONNECTED_KEY] = with_listed(ctx, conns)
 
     # A resumed leg's first step: the images the run viewed before the pause
     # (`oc8.runtime.isolated`), as one user message after the resume
@@ -3636,7 +3658,7 @@ class _ToolsBatch:
         """Every system the run may reach (`mcp_gateway._connections`), by the
         department, its frame and the connections the run's context pins: the
         list a call is routed by. A routed row is read again for every call
-        (`still_reachable`)."""
+        (`taken_up`)."""
         from oc8.api.mcp_gateway import _connections
 
         key = (
@@ -3660,15 +3682,24 @@ class _ToolsBatch:
         `not_retired`). Listing it again would have left it out
         (`department_connections` lists connected rows only); a row listed
         unconnected (an integration's materialised row) keeps the listing's
-        verdict."""
+        verdict. Leaves `conn` as it is: a call checked on it may be waiting
+        to be sent."""
         from oc8.connections.tool_connection import RETIRED_KEY
 
-        fresh = await db.get(m.McpConnection, conn.id, populate_existing=True)
-        if fresh is None:
+        row = m.McpConnection
+        stored = (
+            await db.execute(select(row.config, row.connected).where(row.id == conn.id))
+        ).one_or_none()
+        if stored is None or (isinstance(stored.config, dict) and RETIRED_KEY in stored.config):
             return False
-        if isinstance(fresh.config, dict) and RETIRED_KEY in fresh.config:
+        return stored.connected or conn.id not in self._connected_when_listed
+
+    async def taken_up(self, db: DbSession, conn: m.McpConnection) -> bool:
+        """`still_reachable`, before anything is checked for a call on `conn`:
+        which is then the row as stored now, and stays so until it is sent."""
+        if not await self.still_reachable(db, conn):
             return False
-        return fresh.connected or conn.id not in self._connected_when_listed
+        return await db.get(m.McpConnection, conn.id, populate_existing=True) is not None
 
     async def relisted(
         self,
@@ -3811,11 +3842,11 @@ async def _precompute_leading_reads(
         # system is a shared row reached through `tool_routes`. The batch's
         # system is the first call's, resolved as its dispatch resolves it.
         routed = _routed_connection(routed_systems, ctx, calls[0].name)
-        if routed is None or not await batch.still_reachable(db, routed[0]):
+        if routed is None or not await batch.taken_up(db, routed[0]):
             return {}
         conn = routed[0]
         via_routes = True
-    if conn is None or len(calls) < 2:
+    if conn is None or len(calls) < 2 or await lost_a_connection(db, ctx):
         return {}
     if is_rehearsal(run):
         # A rehearsal runs a call only once the rehearsal module allowed it,
@@ -3861,8 +3892,9 @@ async def _precompute_leading_reads(
                 break
             resolved = _routed_connection(routed_systems, ctx, call.name)
             if resolved is None:
-                if via_routes:
-                    # No system at dispatch (no route, or a malformed one).
+                if via_routes or _route_of(ctx, call.name) is not None:
+                    # No system at dispatch: no route (or a malformed one), or
+                    # one to a system the run can no longer find.
                     break
             elif resolved[0].id != conn.id:
                 # Another row of that name: sequential dispatch routes it.
@@ -4525,34 +4557,53 @@ async def _dispatch_one_tool(
     #: the core tool's allowance, and it goes to the connection's server, never
     #: to the core implementation of the same name.
     renamed = False
-    #: Set when the routed connection was deleted or disconnected since the
-    #: batch listed it: the call is refused as having no tool server, never
-    #: sent to it.
+    #: Set when a connection offered the tool and that cannot be found any
+    #: more, or was deleted or disconnected since the batch listed it: the
+    #: call is refused, never sent to it nor to the run's own connection.
     unreachable: str | None = None
+    #: The tool as its own system names it, which is how a decision names it.
+    called = tc.name
     if routed is not None:
         conn, real_tool = routed
         if real_tool != tc.name:
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
-        if not await batch.still_reachable(db, conn):
-            unreachable = "no tool server available"
+        called = real_tool
+        if not await batch.taken_up(db, conn):
+            unreachable = no_access_text()
 
     assigned_skills = await batch.skills(db, agent, skills_mark)
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
+    if (
+        routed is None
+        and (lost := _route_of(run.context, tc.name)) is not None
+        and tc.name not in CONTROL_TOOL_NAMES
+        and tc.name not in skill_tool_names
+    ):
+        conn, unreachable, called = None, no_access_text(), lost[1]
     # Keyed per call on the run as it is now, exactly as the /step that
     # offered the tools computed it: a call is checked against what this leg
     # offered.
     edition = await batch.edition(run, assigned_skills)
     # Never an edition call through a connection's route, and never the core
     # tool (or a skill) of the same name when the route renamed the call.
-    is_edition_call = routed is None and edition.claims(tc.name)
+    is_edition_call = routed is None and unreachable is None and edition.claims(tc.name)
     is_control_call = is_edition_call or (
         not renamed and (tc.name in CONTROL_TOOL_NAMES or tc.name in skill_tool_names)
     )
     # A core-owned tool (remember/ask/delegate/invoke a skill) is executed by the
     # control plane itself and needs no MCP connection. Requiring one here made
     # every one of them unusable on a run without a connection.
-    if conn is None and not is_control_call:
+    if (
+        routed is None
+        and unreachable is None
+        and not is_control_call
+        and await lost_a_connection(db, run.context)
+    ):
+        # No route names it, and a system it may have been meant for is gone:
+        # it does not go to the run's own connection.
+        conn, unreachable = None, no_access_text()
+    if conn is None and not is_control_call and unreachable is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no tool connection bound to this run")
 
     frame = dept.frame if dept is not None else {}
@@ -4632,10 +4683,10 @@ async def _dispatch_one_tool(
         ctx,
         connection_id=conn.id if conn is not None else None,
         core=is_control_call,
-        tool=tc.name,
+        tool=called,
         systems=[c.name for c in await batch.connections(db, run, dept)],
         core_names=CONTROL_TOOL_NAMES,
-    ).call(_call_sig(ToolCall(id=tc.id, name=tc.name, arguments=sent)))
+    ).call(_call_sig(ToolCall(id=tc.id, name=called, arguments=sent)))
     asked = runs_as_asked(decisions, this_call)
     with as_asked(run, asked):
         data_check = (
@@ -4695,9 +4746,9 @@ async def _dispatch_one_tool(
         # Refused before it is held: an approval of a call that cannot run
         # would only ask a person for nothing.
         decision = Decision(Effect.DENY, file_refusal)
-    if unreachable is not None and decision.effect is not Effect.DENY:
+    if unreachable is not None and (conn is None or decision.effect is not Effect.DENY):
         # Neither run nor held: the system it routes to is gone.
-        decision = Decision(Effect.DENY, unreachable)
+        decision = Decision(Effect.DENY, unreachable, reason_code=DATA_RIGHTS)
     #: Set when where this tool takes a file is still unknown: then it is
     #: never held, and never run on an approval (here, and at the gate below).
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)
@@ -4745,6 +4796,9 @@ async def _dispatch_one_tool(
         elif decisions.get(this_call) == "reject":
             decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
     decision = told_why(decision, decisions, this_call)
+    decision = await told_of_changed_system(
+        db, run=run, decisions=decisions, call=this_call, decision=decision, ctx=ctx
+    )
 
     tool_schema = next(
         (
@@ -5457,6 +5511,7 @@ async def _dispatch_one_tool(
             tenant_id=run.tenant_id,
             task_id=run.task_id,
             tc=tc,
+            connection_id=conn.id,
             focus_spec=focus_spec,
             outward_tools=outward_tools,
             skip_spec=cfg.get("outward_skip_spec") if isinstance(cfg, dict) else None,
@@ -5495,6 +5550,7 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=tc,
+                    connection_id=conn.id,
                     writes=writes and may_answer,
                     reader=reader,
                     idempotent=idempotent,
@@ -5663,6 +5719,7 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     target=outward.target,
+                    connection_id=conn.id,
                     output=output,
                     account=ran_on,
                 )
@@ -5671,6 +5728,7 @@ async def _dispatch_one_tool(
                     tenant_id=run.tenant_id,
                     task_id=run.task_id,
                     tc=tc,
+                    connection_id=conn.id,
                     writes=writes,
                     output=output,
                     idempotent=idempotent,

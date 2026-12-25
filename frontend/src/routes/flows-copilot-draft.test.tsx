@@ -123,7 +123,7 @@ beforeEach(() => {
     if (path === "/governance") return { callerPermissions: ["flow:view", "flow:manage"] };
     if (path === "/me") return { tenantId: "t1", subject: "u1" };
     if (path === "/flows") return [flow];
-    if (path === "/flow-runs") return [];
+    if (path.startsWith("/flow-runs?")) return [];
     if (path.startsWith("/copilot/flow-drafts/")) {
       const answer = drafts[path.slice("/copilot/flow-drafts/".length)];
       if (answer instanceof Error) throw answer;

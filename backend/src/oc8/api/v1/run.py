@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
+from collections.abc import Collection
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -25,22 +26,25 @@ from oc8.agents.repo import (
 )
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental
+from oc8.approvals.changed_system import shown_on_run
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
-from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.connections.tool_connection import RETIRED_KEY, handed_on
 from oc8.connections.usable import agent_connections
 from oc8.copilot.privacy import is_others_oscar_run
-from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.asker import load_chats_and_triggers, resolve_asker
 from oc8.data_rights.decide import ACCESS_REFUSED
 from oc8.data_rights.results import hidden_runs, may_see_content, readable_runs
+from oc8.db.lists import one_of
+from oc8.db.once import each_query_once
 from oc8.departments.repo import is_private_to
 from oc8.runtime.cancellation import record_operator_cancel, stop_fields, stop_requests
 from oc8.runtime.clarification import AnswerRefused, resolve_clarification
 from oc8.runtime.intake import enqueue_run, publish_run
-from oc8.runtime.person import whose_run
+from oc8.runtime.person import Whose, whose_run, whose_runs
 from oc8.runtime.run_inputs import may_stop_run
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import step_timing_dto
@@ -101,7 +105,10 @@ async def _refuse_anothers_run(
 async def _takes_words_of(
     db: DbSession, actor: HumanActor, run_row: m.AgentRun, *, answer: bool
 ) -> bool:
-    whose = await whose_run(db, run_row)
+    return _takes_words(await whose_run(db, run_row), actor, answer=answer)
+
+
+def _takes_words(whose: Whose, actor: HumanActor, *, answer: bool) -> bool:
     writer = whose.answered_by if answer else whose.steered_by
     return whose.autonomous or (writer is not None and writer == actor.member.id)
 
@@ -119,53 +126,91 @@ async def _reaches(
     ).scalar_one_or_none()
 
 
+async def _reached(
+    db: DbSession, reach: RunReach, actor: HumanActor, run_ids: Collection[uuid.UUID]
+) -> frozenset[uuid.UUID]:
+    """Those of the runs `reach` admits (`_reaches`), without loading them."""
+    stmt = select(m.AgentRun.id).where(
+        one_of(m.AgentRun.id, run_ids), m.AgentRun.tenant_id == actor.principal.tenant_id
+    )
+    return frozenset(await db.scalars(restrict_runs_to_reach(stmt, reach)))
+
+
 async def reader_doors(
     request: Request, db: DbSession, actor: HumanActor, run_row: m.AgentRun
 ) -> dict[str, Any]:
-    """What `actor` may do with this run now, as `RunDTO` fields: each asked with
+    """`reader_doors_of` one run."""
+    return (await reader_doors_of(request, db, actor, [run_row]))[run_row.id]
+
+
+async def reader_doors_of(
+    request: Request, db: DbSession, actor: HumanActor, runs: Collection[m.AgentRun]
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """What `actor` may do with these runs now, as `RunDTO` fields: each asked with
     the rules of the route it opens (`answer_run`, `cancel_run`, `stop_run`), so
     the app never offers what that route refuses. Both routes that read one run
     fill them, since they fill one cache entry. `may_answer` is said before the
     run asks anything: the app hears of a question by an event."""
-    login = {"login_is_yours": (await resolve_asker(db, run_row)).member_id == actor.member.id}
-    if RunState(run_row.state) in TERMINAL:
-        return login
-    run_id = run_row.id
-    may_answer = (
-        await _reaches(db, await resolve_run_reach(request, db, actor, RUN_CONTROL), actor, run_id)
-        is not None
-        and not await _private_to_caller(db, actor, run_row)
-        and await _takes_words_of(db, actor, run_row, answer=True)
+    going = {run.id: run for run in runs if RunState(run.state) not in TERMINAL}
+    answerable: frozenset[uuid.UUID] = frozenset()
+    cancellable: frozenset[uuid.UUID] = frozenset()
+    whose: dict[uuid.UUID, Whose] = {}
+    private: frozenset[uuid.UUID] = frozenset()
+    if going:
+        control = await resolve_run_reach(request, db, actor, RUN_CONTROL)
+        answerable = await _reached(db, control, actor, going)
+        stops = await resolve_cancel_reach(request, db, actor)
+        cancellable = await _reached(db, stops, actor, going)
+        whose = await whose_runs(db, answerable)
+        private = await _agents_private_to(db, actor, {run.agent_id for run in going.values()})
+    authority = await authority_for_principal(request, db, actor.principal)
+    doors: dict[uuid.UUID, dict[str, Any]] = {}
+    with each_query_once(db):
+        await load_chats_and_triggers(db, runs)
+        for run in runs:
+            doors[run.id] = {
+                "login_is_yours": (await resolve_asker(db, run)).member_id == actor.member.id,
+                "system_changed": await shown_on_run(db, run, actor=actor),
+            }
+            if run.id not in going:
+                continue
+            stop_via: Literal["cancel", "stop"] | None = None
+            if run.id in cancellable:
+                stop_via = "cancel"
+            elif await may_stop_run(
+                db, run=run, member=actor.member, authority=authority, scope=actor.scope
+            ):
+                stop_via = "stop"
+            doors[run.id] |= {
+                "may_answer": run.id in whose
+                and run.agent_id not in private
+                and _takes_words(whose[run.id], actor, answer=True),
+                "stop_via": stop_via,
+            }
+    return doors
+
+
+async def _agents_private_to(
+    db: DbSession, actor: HumanActor, agent_ids: Collection[uuid.UUID]
+) -> frozenset[uuid.UUID]:
+    """Those of the agents in a department private to this caller
+    (`departments.repo.is_private_to`)."""
+    rows = await db.execute(
+        select(m.Agent.id, m.Agent.department_id, m.Department.kind)
+        .join(m.Department, m.Department.id == m.Agent.department_id)
+        .where(one_of(m.Agent.id, agent_ids))
     )
-    stop_via: Literal["cancel", "stop"] | None = None
-    if (
-        await _reaches(db, await resolve_cancel_reach(request, db, actor), actor, run_id)
-        is not None
-    ):
-        stop_via = "cancel"
-    else:
-        authority = await authority_for_principal(request, db, actor.principal)
-        if await may_stop_run(
-            db, run=run_row, member=actor.member, authority=authority, scope=actor.scope
-        ):
-            stop_via = "stop"
-    return {"may_answer": may_answer, "stop_via": stop_via, **login}
+    return frozenset(
+        agent_id
+        for agent_id, department_id, kind in rows.tuples()
+        if is_private_to(actor.scope, kind=kind, department_id=department_id)
+    )
 
 
 async def _private_to_caller(db: DbSession, actor: HumanActor, run_row: m.AgentRun) -> bool:
-    """Whether `run_row`'s agent lies in a department private to this caller
-    (`departments.repo.is_private_to`) -- the one question `cancel_run` asks
-    after a reach that deliberately does not."""
-    located = (
-        await db.execute(
-            select(m.Agent.department_id, m.Department.kind)
-            .join(m.Department, m.Department.id == m.Agent.department_id)
-            .where(m.Agent.id == run_row.agent_id)
-        )
-    ).one_or_none()
-    return located is not None and is_private_to(
-        actor.scope, kind=located.kind, department_id=located.department_id
-    )
+    """Whether `run_row`'s agent lies in a department private to this caller --
+    the one question `cancel_run` asks after a reach that deliberately does not."""
+    return bool(await _agents_private_to(db, actor, [run_row.agent_id]))
 
 
 class AnswerRequest(BaseModel):
@@ -512,11 +557,20 @@ async def run(
         # Every gate of the run takes the connection its context names. One
         # answer for all the others, so an id tells nobody that it exists.
         own = await agent_connections(db, agent)
-        if body.mcp_connection_id not in {c.id for c in own if RETIRED_KEY not in (c.config or {})}:
+        named = next(
+            (
+                c
+                for c in own
+                if c.id == body.mcp_connection_id and RETIRED_KEY not in (c.config or {})
+            ),
+            None,
+        )
+        if named is None:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "connection_not_available"}
             )
-        context["mcp_connection_id"] = str(body.mcp_connection_id)
+        # Disconnected while the run is queued is disconnected for it.
+        context.update(await handed_on(db, named, by=None))
 
     # enqueue_run commits `db` before publishing; run_to_dto(run_row) below only
     # reads already-loaded attributes (safe because the sessionmaker uses

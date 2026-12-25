@@ -453,6 +453,60 @@ async def test_a_stale_suggestion_is_refused_and_superseded(
     assert audit.reason == "rules_changed"
 
 
+async def test_a_suggestion_learned_on_another_system_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    """The system was renamed and another got its name: the rule would allow
+    on the new one what was approved on the old."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        old = await db.get(m.McpConnection, o.connection.id)
+        assert old is not None
+        old.name = "old mail"
+        db.add(
+            m.McpConnection(
+                tenant_id=o.tenant,
+                name="email",
+                server_url="",
+                transport="stdio",
+                config=dict(old.config),
+                scopes=dict(old.scopes),
+            )
+        )
+
+    assert await _refused(app_session, o, row) == "stale"
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+    assert await _stored(app_session, o) == rule_set()
+
+
+@pytest.mark.parametrize("cards", [None, [], ["no id"], [str(uuid.uuid4())]])
+async def test_a_suggestion_nobody_can_tell_the_system_of_is_stale(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, cards: list[str] | None
+) -> None:
+    """From before its decisions were kept with it (None), with an id that is
+    none, or of a card that is gone. The next decision brings it back."""
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 5, compared=NO_VALUE)
+    row = await _open_one(app_session, o)
+    async with app_session(o.tenant) as db:
+        stored = await db.get(m.RuleSuggestion, row.id)
+        assert stored is not None
+        evidence = {k: v for k, v in stored.evidence.items() if k != "approvals"}
+        stored.evidence = evidence if cards is None else {**evidence, "approvals": cards}
+
+    assert await _refused(app_session, o, row) == "stale"
+    assert [s.state for s in await _suggestions(app_session, o)] == ["superseded"]
+    assert await _stored(app_session, o) == rule_set()
+
+    await _approve(app_session, o, _jobs, compared=NO_VALUE)
+    again = await _open_one(app_session, o)
+    assert again.id != row.id and again.evidence["approved"] == 6
+    await _accept(app_session, o, again)
+    assert await _stored(app_session, o) != rule_set()
+
+
 async def test_a_tool_that_now_deletes_makes_the_suggestion_stale(
     app_session: AppSessionFactory,
     redis_url: str,

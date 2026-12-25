@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.harness.stages.b_risk_tier import RiskTier
@@ -1113,3 +1114,117 @@ def test_a_matched_domain_condition_names_recipients_on_the_card() -> None:
     assert d.context["actual"] == ["mail.partner.de"]
     assert d.context["guardrail"]["recipients"] == {"domains": ["mail.partner.de"]}
     assert "partner.de" not in d.reason
+
+
+# --- a name two systems have -------------------------------------------------
+
+
+async def _loaded(
+    db: AsyncSession, tenant_id: uuid.UUID, p: dict[str, Any], *systems: dict[str, Any]
+) -> GuardrailContext:
+    """The context of an agent whose rules `p` holds, all checked, beside one
+    connection per entry of `systems`."""
+    agent_id = uuid.uuid4()
+    for config in systems:
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant_id, name="mail", server_url="", transport="stdio", config=config
+            )
+        )
+    for rule_id, status in checked(p).items():
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                rule_id=rule_id,
+                rule_hash=status.rule_hash,
+                check=status.check,
+                detail={},
+            )
+        )
+    await db.flush()
+    return await load_guardrail_context(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        payload=p,
+        frame={},
+        agent_threshold_eur=None,
+    )
+
+
+_OVER_500 = {
+    "field": {"source": "capa", "key": "value_eur"},
+    "type": "number",
+    "op": "gt",
+    "value": 500,
+    "then": "approval",
+}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        rule("r1", {"connection": "mail"}, "auto"),
+        rule("r1", {"connection": "mail", "tool": "mail_send"}, "auto"),
+        rule("r1", {"connection": "mail"}, "auto", conditions=[_OVER_500]),
+    ],
+)
+async def test_a_rule_on_a_name_two_systems_have_never_allows(
+    app_session: AppSessionFactory, said: dict[str, Any]
+) -> None:
+    """Nobody can tell which of the two the person meant."""
+    tenant_id = uuid.uuid4()
+    wider = rule("r2", {"kind": "outward"}, "auto")
+    async with app_session(tenant_id) as db:
+        ctx = await _loaded(db, tenant_id, payload(said, wider, basic="vorsichtig"), {}, {})
+    held = decide(ctx, facts(value=10.0))
+    assert held.effect is Effect.REQUIRE_APPROVAL
+    assert held.context["guardrail"]["rule_id"] == "r1"
+    assert "another system" in held.reason
+
+
+async def test_a_never_on_a_name_two_systems_have_stays_a_never(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant_id = uuid.uuid4()
+    said = rule("r1", {"connection": "mail"}, "never")
+    async with app_session(tenant_id) as db:
+        ctx = await _loaded(db, tenant_id, payload(said), {}, {})
+    assert decide(ctx).effect is Effect.DENY
+
+
+async def test_a_shared_name_changes_nothing_no_rule_names(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant_id = uuid.uuid4()
+    said = rule("r1", {"kind": "outward"}, "auto")
+    async with app_session(tenant_id) as db:
+        ctx = await _loaded(db, tenant_id, payload(said, basic="vorsichtig"), {}, {})
+    assert decide(ctx).effect is Effect.ALLOW
+
+
+async def test_one_system_may_have_several_rows(app_session: AppSessionFactory) -> None:
+    """A capa's row per department or login is one system still; so is a row
+    consolidation took out of use."""
+    tenant_id = uuid.uuid4()
+    said = rule("r1", {"connection": "mail"}, "auto")
+    capa = {"_plugin_name": "post"}
+    retired = {"_retired_into": str(uuid.uuid4())}
+    async with app_session(tenant_id) as db:
+        ctx = await _loaded(
+            db, tenant_id, payload(said, basic="vorsichtig"), capa, capa, dict(retired)
+        )
+    assert decide(ctx).effect is Effect.ALLOW
+
+
+async def test_another_organisations_system_does_not_count(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant_id, other = uuid.uuid4(), uuid.uuid4()
+    async with app_session(other) as db:
+        db.add(m.McpConnection(tenant_id=other, name="mail", server_url="", transport="stdio"))
+    async with app_session(tenant_id) as db:
+        said = rule("r1", {"connection": "mail"}, "auto")
+        ctx = await _loaded(db, tenant_id, payload(said, basic="vorsichtig"), {})
+    assert decide(ctx).effect is Effect.ALLOW

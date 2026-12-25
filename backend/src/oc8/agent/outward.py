@@ -35,6 +35,10 @@ reply cannot express "one reply, plus notes" -- it either declares the tool
 outward (one call per record) or it does not. Splitting that needs a channel
 discriminator in the spec, and there is no case for one yet.
 
+A record is one of its system: the same number on another connection (by its id)
+is another record. A person is the same one whichever mailbox writes to them, so
+a call keyed by its people stays at one per task across all systems.
+
 Task-scoped, not run-scoped: a task suspended for an approval and resumed later
 is the same piece of work, and the customer does not care that the second half
 ran in a different container.
@@ -241,13 +245,28 @@ def _marker(target: str) -> str:
     return f"outward:{target}"
 
 
+def _system(target: str, connection_id: uuid.UUID | None) -> uuid.UUID | None:
+    """The connection a target is one of; none for people."""
+    return None if target.startswith(RECIPIENTS) else connection_id
+
+
 async def _deliveries(
-    db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID, target: str
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    task_id: uuid.UUID,
+    target: str,
+    connection_id: uuid.UUID | None = None,
 ) -> list[m.ToolInvocation]:
     """The markers of the target's people who were reached in the task."""
     found = [
         await earlier_invocation(
-            db, tenant_id=tenant_id, task_id=task_id, tool=_marker(one), arguments={}
+            db,
+            tenant_id=tenant_id,
+            task_id=task_id,
+            tool=_marker(one),
+            arguments={},
+            connection_id=_system(target, connection_id),
         )
         for one in _people(target)
     ]
@@ -261,6 +280,7 @@ async def delivery_refusal(
     task_id: uuid.UUID | None,
     target: str,
     reader: Reader,
+    connection_id: uuid.UUID | None = None,
 ) -> str | None:
     """The refusal when this target was reached before in the task (as
     `already_delivered`), else None. Whoever a call on another login is
@@ -269,7 +289,9 @@ async def delivery_refusal(
         return refusal_for(target)
     if task_id is None:
         return None
-    reached = await _deliveries(db, tenant_id=tenant_id, task_id=task_id, target=target)
+    reached = await _deliveries(
+        db, tenant_id=tenant_id, task_id=task_id, target=target, connection_id=connection_id
+    )
     if not reached:
         return None
     if all(reader.may_read(row.account_id) for row in reached):
@@ -295,8 +317,9 @@ async def remember_delivery(
     task_id: uuid.UUID,
     target: str,
     account: uuid.UUID | None = None,
+    connection_id: uuid.UUID | None = None,
 ) -> None:
-    """Record that a person has been reached, and on which login. Only ever
+    """Record that a person has been reached, on which login and system. Only ever
     after a call SUCCEEDED -- remembering a failed send would silence the retry
     that should happen."""
     for one in _people(target):
@@ -308,6 +331,7 @@ async def remember_delivery(
             arguments={},
             result=target,
             account=account,
+            connection_id=_system(target, connection_id),
         )
 
 

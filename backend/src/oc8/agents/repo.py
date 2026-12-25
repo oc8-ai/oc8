@@ -35,6 +35,7 @@ from oc8.authz.permissions import (
     perm,
 )
 from oc8.copilot.privacy import oscar_agent_ids, others_oscar_run
+from oc8.db.lists import one_of
 from oc8.departments.repo import personal_reachable, private_department_ids
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Agent, Department
 from oc8.models.run import AgentRun
@@ -249,7 +250,7 @@ async def agents_whose_work_is_visible(
     rows = await db.execute(
         select(Agent.id, Agent.department_id, Department.kind, Department.owner_member_id)
         .join(Department, Department.id == Agent.department_id, isouter=True)
-        .where(Agent.id.in_(set(agent_ids)))
+        .where(one_of(Agent.id, agent_ids))
     )
     seen: set[uuid.UUID] = set()
     for agent_id, department_id, kind, owner_member_id in rows:
@@ -679,7 +680,7 @@ async def run_reachable_agent_ids(
     if not agent_ids:
         return set()
     stmt = _in_run_reach(
-        select(Agent.id).where(Agent.id.in_(agent_ids), Agent.tenant_id == tenant_id), reach
+        select(Agent.id).where(one_of(Agent.id, agent_ids), Agent.tenant_id == tenant_id), reach
     )
     return set((await db.execute(stmt)).scalars())
 

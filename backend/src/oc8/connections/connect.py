@@ -188,7 +188,11 @@ async def prepare_system(
             # version), which answers 409 instead of failing the request.
             async with db.begin_nested():
                 installed = await install_with_dependencies(
-                    db, tenant_id=tenant_id, found=plugin, origin="local"
+                    db,
+                    tenant_id=tenant_id,
+                    found=plugin,
+                    origin="local",
+                    principal=actor.principal,
                 )
         except (IntegrityError, DuplicateVersionError) as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, {"code": "connect_in_progress"}) from exc

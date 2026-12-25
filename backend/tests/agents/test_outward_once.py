@@ -329,13 +329,13 @@ async def test_an_unattended_send_to_an_unreadable_recipient_is_refused(
             check = await check_outward(
                 db, tenant_id=tenant, task_id=task_id, tc=tc,
                 focus_spec=SEND_SPEC, outward_tools=SENDS,
-                reader=ANYONE,
+                reader=ANYONE, connection_id=None,
             )
             assert check.refusal is not None and "could not be read" in check.refusal
         approved = await check_outward(
             db, tenant_id=tenant, task_id=task.id, tc=tc,
             focus_spec=SEND_SPEC, outward_tools=SENDS, approved=True,
-            reader=ANYONE,
+            reader=ANYONE, connection_id=None,
         )
         assert approved.refusal is None
 
@@ -366,3 +366,39 @@ async def test_a_refusal_names_people_only_to_the_login_that_wrote_to_them(
         # Automatic work is no exception: only for its own login.
         assert "@example.com" not in await refusal(both, ANYONE)
         assert "ann@example.com" in await refusal(ann, Reader(mine, automatic=True))
+
+
+@pytest.mark.parametrize(
+    ("target", "refused"),
+    [("helpdesk.ticket#73", False), ("send#", False), ("recipients#ann@x.com", True)],
+)
+async def test_a_person_is_the_same_on_two_systems_and_a_record_is_not(
+    app_session: AppSessionFactory, target: str, refused: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        task = await _task(db, tenant)
+        rows = [
+            m.McpConnection(tenant_id=tenant, name="mail", server_url=f"https://{host}.test")
+            for host in ("a", "b")
+        ]
+        db.add_all(rows)
+        await db.flush()
+        a, b = (row.id for row in rows)
+        where: dict[str, Any] = {"tenant_id": tenant, "task_id": task.id, "target": target}
+        await remember_delivery(db, **where, connection_id=a)
+        assert await delivery_refusal(db, **where, reader=ANYONE, connection_id=a) is not None
+        again = await delivery_refusal(db, **where, reader=ANYONE, connection_id=b)
+        assert (again is not None) is refused
+
+
+async def test_a_delivery_of_no_known_system_counts_on_every_one(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        task = await _task(db, tenant)
+        where: dict[str, Any] = {"tenant_id": tenant, "task_id": task.id, "target": "ticket#7"}
+        await remember_delivery(db, **where)
+        told = await delivery_refusal(db, **where, reader=ANYONE, connection_id=uuid.uuid4())
+        assert told is not None

@@ -13,6 +13,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent import mcp_pool, mcp_warm
@@ -22,6 +23,7 @@ from oc8.agent.harness.calls import call_sig
 from oc8.agent.tool_idempotency import record_invocation
 from oc8.agent.tool_routing import build_routes, qualified
 from oc8.auth import get_identity_provider
+from oc8.connections.tool_connection import note_connected
 from oc8.data_rights.decide import SessionLogin
 from oc8.main import create_app
 from oc8.modelrouter import (
@@ -93,6 +95,10 @@ class Gate:
         self.tools = TOOLS
         #: Systems the engine opens next to the one under test.
         self.also: list[m.McpConnection] = []
+        #: The run has no system: neither those nor the one under test.
+        self.without_systems = False
+        #: The session of the engine's leg.
+        self.leg: AsyncSession | None = None
         #: The messages the engine's model was sent last.
         self.sent: list[str] = []
         #: The login of each session the engine's leg opened, in order.
@@ -218,6 +224,7 @@ class Gate:
             )
             db.add(run)
             await db.flush()
+            await note_connected(db, run)
             return run.id
 
     def _bound(self) -> dict[str, Any]:
@@ -341,6 +348,8 @@ class Gate:
                 "tool_file_arguments": {},
                 "tool_file_connections": [c.name for c in systems],
             }
+            await db.flush()
+            await note_connected(db, run)
 
     def named(self, conn: m.McpConnection, tool: str) -> str:
         """What the model calls `tool` of `conn`."""
@@ -352,6 +361,12 @@ class Gate:
             run = await db.get_one(m.AgentRun, self.run_id)
             run.context = {k: v for k, v in run.context.items() if k != "isolated_result"}
             run.state = "running"
+
+    async def next_leg(self) -> None:
+        """The executor takes the run up again."""
+        await self.goes_on()
+        async with self.world.app_session(self.world.tenant) as db:
+            await note_connected(db, await db.get_one(m.AgentRun, self.run_id))
 
     async def decided_before_the_upgrade(self) -> None:
         """The run's decisions as they were stored without their connection."""
@@ -445,6 +460,15 @@ class Gate:
             other.connected, other.department_id = True, self.team
             self.also = [await self.world.system(other)]
 
+    async def no_systems(self) -> None:
+        """The run has the core's own tools and no others."""
+        self.without_systems = True
+        async with self.world.app_session(self.world.tenant) as db:
+            dept = await db.get_one(m.Department, self.team)
+            dept.frame = {**dept.frame, "tools": {}}
+            run = await db.get_one(m.AgentRun, self.run_id)
+            run.context = {k: v for k, v in run.context.items() if k != "mcp_connection_id"}
+
     async def withdraw(self) -> None:
         async with self.world.app_session(self.world.tenant) as db:
             for model in (m.DataAreaRelease, m.AgentDataRelease):
@@ -500,19 +524,20 @@ class Gate:
 
         self.monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
         async with self.world.app_session(self.world.tenant) as db:
+            self.leg = db
             run = await db.get(m.AgentRun, self.run_id)
             assert run is not None
             agent = await db.get(m.Agent, run.agent_id)
             conn = await db.get(m.McpConnection, self.conn.id)
-            assert agent is not None and conn is not None
+            assert agent is not None and (conn is not None or self.without_systems)
             also = [await db.get_one(m.McpConnection, c.id) for c in self.also]
             result = await run_agent(
                 db,
                 agent=agent,
                 task_text="look it up",
                 tenant_id=self.world.tenant,
-                mcp_conn=conn,
-                mcp_conns=[conn, *also] if also else None,
+                mcp_conn=None if self.without_systems else conn,
+                mcp_conns=[conn, *also] if conn is not None and also else None,
                 run_id=run.id if with_run else None,
                 pre_decided=Decisions(run.context),
             )

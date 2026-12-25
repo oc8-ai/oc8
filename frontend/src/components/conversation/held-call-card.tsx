@@ -8,6 +8,7 @@ import { Check, Pencil, Send, ShieldQuestion, X } from "lucide-react";
 import { useState } from "react";
 
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { SystemChangedNotice } from "@/components/connections/system-changed-notice";
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion";
 import { Button } from "@/components/ui/button";
@@ -326,7 +327,8 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
             {t("Waiting for an approver.", "Wartet auf eine Freigabe.")}
           </p>
         )}
-        {status === "approved" && (
+        {status === "approved" && (decidedRow ?? approval).systemChanged && <SystemChangedNotice />}
+        {status === "approved" && !(decidedRow ?? approval).systemChanged && (
           <p role="status" className="text-xs text-status-running">
             {message && editedArgs
               ? t(

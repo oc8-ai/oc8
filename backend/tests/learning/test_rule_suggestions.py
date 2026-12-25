@@ -418,6 +418,30 @@ async def test_write_and_outward_are_counted_apart(
     assert row.tier == "write" and row.evidence["approved"] == 5
 
 
+async def test_decisions_on_a_renamed_system_do_not_count_for_the_next_one(
+    app_session: AppSessionFactory, redis_url: str, _jobs: Jobs
+) -> None:
+    o = await _office(app_session)
+    await _approve(app_session, o, _jobs, 4, compared=NO_VALUE)
+    async with app_session(o.tenant) as db:
+        old = await db.get(m.McpConnection, o.connection.id)
+        assert old is not None
+        old.name = "old mail"
+        new = m.McpConnection(
+            tenant_id=o.tenant,
+            name="email",
+            server_url="",
+            transport="stdio",
+            config=dict(old.config),
+            scopes=dict(old.scopes),
+        )
+        db.add(new)
+        await db.flush()
+        new_id = str(new.id)
+    await _approve(app_session, o, _jobs, 1, compared=NO_VALUE, connection_id=new_id)
+    assert await _suggestions(app_session, o) == []
+
+
 async def test_no_suggestion_on_a_tool_that_deletes(
     app_session: AppSessionFactory, redis_url: str, _jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

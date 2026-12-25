@@ -44,7 +44,7 @@ import json
 import uuid
 import zoneinfo
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -56,6 +56,7 @@ from oc8.agent.bulk_calls import counted_limits, stands_for
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.authz import pdp
 from oc8.authz.pdp import Decision, Effect, ToolPolicy, UsageLimit
+from oc8.data_rights.releases import shared_names
 from oc8.guardrails.card_rule import LEARNABLE_SOURCES
 from oc8.guardrails.compare import condition_outcome
 from oc8.guardrails.evaluate import (
@@ -147,6 +148,9 @@ class GuardrailContext:
     assigned: Mapping[str, ToolPolicy]
     #: The tenant's timezone, for date conditions.
     tz: dt.tzinfo = field(default=DEFAULT_TZ)
+    #: The connection names in the rules that more than one system has. A
+    #: rule names its connection by nothing else, so it allows nothing there.
+    shared_names: frozenset[str] = frozenset()
 
 
 def _tools(raw: Mapping[str, Any] | None) -> Mapping[str, Any]:
@@ -258,7 +262,11 @@ async def load_guardrail_context(
         agent_threshold_eur=agent_threshold_eur,
         tz=await _tenant_tz(db, tenant_id),
     )
-    if not _stored(payload) or not ctx.rules.rules:
+    if not ctx.rules.rules:
+        return ctx
+    named = {rule.scope.connection for rule in ctx.rules.rules if rule.scope.connection}
+    ctx = replace(ctx, shared_names=await shared_names(db, tenant_id, named))
+    if not _stored(payload):
         return ctx
     ids = [rule.id for rule in ctx.rules.rules]
     rows = (
@@ -283,13 +291,7 @@ async def load_guardrail_context(
             for row in rows
         ),
     )
-    return GuardrailContext(
-        rules=ctx.rules,
-        statuses=statuses,
-        admin_frame=ctx.admin_frame,
-        assigned=ctx.assigned,
-        tz=ctx.tz,
-    )
+    return replace(ctx, statuses=statuses)
 
 
 def threshold_of(presentation: Mapping[str, Any] | None) -> float | None:
@@ -509,6 +511,7 @@ _BECAUSE: dict[str, str] = {
     "strict": "a guardrail that is not in effect yet",
     "doubt": "a guardrail that could not be checked for this call",
     "broken": "the agent's guardrails could not be read",
+    "shared_name": "the agent's guardrails name a system whose name another system has too",
     "risk_floor": "a delete or irreversible action always needs approval",
     "admin": "the administrator's limits",
 }
@@ -554,7 +557,14 @@ def decide_connection_call(
         return denied
     today = dt.datetime.now(ctx.tz).date()
     verdict = combine(
-        evaluate_rules(ctx.rules, ctx.statuses, facts, today=today, tz=ctx.tz),
+        evaluate_rules(
+            ctx.rules,
+            ctx.statuses,
+            facts,
+            today=today,
+            tz=ctx.tz,
+            name_shared=facts.connection in ctx.shared_names,
+        ),
         floor_verdict(
             admin_frame=ctx.admin_frame,
             skill_thresholds=skill_thresholds,

@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
-from oc8.copilot.builder import _texts
+from oc8.copilot.builder import operation_texts
 from oc8.copilot.builder_ops import BuilderInvalid, flat_operations
 from oc8.copilot.capabilities import TriggerCreate, apply_operation, parse_operations
 from oc8.events import sources
@@ -273,7 +273,7 @@ async def test_the_precondition_is_read_by_the_secret_gate_and_the_flat_builder(
             "precondition": "it mentions sk-live-123",
         }
     )
-    assert "it mentions sk-live-123" in _texts(operation)
+    assert "it mentions sk-live-123" in operation_texts(operation)
 
     ops = flat_operations(
         {

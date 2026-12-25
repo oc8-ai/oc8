@@ -42,6 +42,7 @@ from oc8.copilot.guardrail_rules import (
     with_selbststaendig_rules,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
+from oc8.data_rights.systems import SystemNameTaken
 from oc8.guardrails.catalog import internal_domains
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, OwnAction, parse_guardrails
 from oc8.guardrails.status import agent_catalog
@@ -51,6 +52,9 @@ from oc8.guardrails.validate import RuleRefused
 class ProposalRejected(ValueError):
     """`reason`: why, when an operation said (`InvalidOperation.reason`: a
     fixed code or a publish hook's refusal -- never submitted text)."""
+
+    #: The refusal about a system's name behind it, which says what to do.
+    name_refusal: SystemNameTaken | None = None
 
     def __init__(self, reason: str | None = None) -> None:
         message = "proposal from Oscar cannot be applied"
@@ -363,6 +367,7 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
                     tenant_id=actor.tenant_id,
                     data=operation.configuration,
                     actor_member_id=actor_member_id,
+                    principal=actor,
                 )
                 if operation.operation_type == "agent.create" and created is not None:
                     agent = await db.get(m.Agent, created)
@@ -376,7 +381,10 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
         db.info.pop(AWAITING_PUBLISH_KEY, None)
         proposal.status = "rejected"
         await db.flush()
-        raise ProposalRejected(exc.reason) from exc
+        rejected = ProposalRejected(exc.reason)
+        if isinstance(exc.__cause__, SystemNameTaken):
+            rejected.name_refusal = exc.__cause__
+        raise rejected from exc
     awaiting = tuple(db.info.pop(AWAITING_PUBLISH_KEY, None) or ())
     proposal.status = "applied"
     proposal.applied_by = actor.subject

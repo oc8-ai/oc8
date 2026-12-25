@@ -103,7 +103,7 @@ from oc8 import models as m
 from oc8.approvals import repo
 from oc8.approvals.allow_rules import VIA as ALWAYS_ALLOW
 from oc8.db.session import tenant_session
-from oc8.guardrails.card_rule import LEARNABLE_SOURCES, held_as_another
+from oc8.guardrails.card_rule import LEARNABLE_SOURCES, cards_of_another, held_as_another
 from oc8.guardrails.catalog import (
     admin_frame_of,
     admin_rule_ids,
@@ -333,6 +333,8 @@ async def _record(
     if card is None or found is None or card.tenant_id != tenant_id:
         return False
     key, root_id, signal = found
+    if await cards_of_another(db, {card.id}, name=key.connection):
+        return False
     run = await run_of_decided_approval(db, approval_id)
     if run is None or run.tenant_id != tenant_id or not await teaches(db, run):
         return False

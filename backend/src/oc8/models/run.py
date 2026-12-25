@@ -54,6 +54,14 @@ class AgentRun(Base, PkMixin, TenantMixin, TimestampMixin):
     cursor: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     messages: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     context: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    #: The keys of `context` the rights checks read, `{}` for a run that read
+    #: nothing. NULL says nothing about the run: migration 0189 has not come to
+    #: it yet. Written by a trigger alone (0189), and read in queries alone,
+    #: through `data_rights.touched.run_mark` and `run_is_marked`: the context
+    #: holds the transcript too, which every look at a key unpacks.
+    data_mark: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), deferred=True, deferred_raiseload=True
+    )
     source: Mapped[str] = mapped_column(Text, nullable=False, server_default="manual")
     idempotency_key: Mapped[str | None] = mapped_column(Text)
     coalesce_key: Mapped[str | None] = mapped_column(Text)
@@ -181,6 +189,10 @@ class ToolInvocation(Base, PkMixin, TenantMixin, TimestampMixin):
     #: The login the call ran on (`data_rights.decide.login_key`): only for it
     #: is the result given back. None: not known, or not a call.
     account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    #: The connection the call ran on. None: from before it was kept, or not a
+    #: call on one. No foreign key: one that is gone still says that the call
+    #: ran (`agent.tool_idempotency`).
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(

@@ -34,6 +34,7 @@ from oc8.agents.pause import (
     starts_automatically,
 )
 from oc8.agents.versioning import resolve_version, resolved_payload
+from oc8.approvals.changed_system import note_unmade_calls
 from oc8.approvals.repo import DIRECT_ACCESS_ACTION
 from oc8.authz.pdp import frame_allows_key
 from oc8.batches.context import BATCH_SOURCE
@@ -51,6 +52,8 @@ from oc8.connections.acting import (
 from oc8.connections.login import login_chosen
 from oc8.connections.tool_connection import (
     connection_for_context,
+    handed_on,
+    note_connected,
     tool_connections,
     unconsolidated_connection,
 )
@@ -1527,7 +1530,7 @@ async def _maybe_wake_parent(
         and parent_agent is not None
         and not await agent_has_own_login_binding(db, parent_agent)
     ):
-        context["mcp_connection_id"] = str(mcp_conn.id)
+        context.update(await handed_on(db, mcp_conn, by=finished_run_id))
     # A wake-up whose delegation chain traces back to a chat turn is treated
     # as a chat turn itself: source="chat" is what the terminal-state path
     # below reads (record_assistant_reply, and _tell_channel) to decide
@@ -2187,6 +2190,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 # mcp_connection_id has always done.
                 error = mcp_error
                 await merge_context(db, run, {"error": error})
+                await note_unmade_calls(db, run)
                 await settle_agent_status(db, agent, "idle")
                 # No input arrives until this commits; asked before the
                 # transition, as at every other end.
@@ -2236,6 +2240,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         "mcp_connection_ids": [str(c.id) for c in pinned_rows],
                     }
                     await merge_context(db, run, stamp)
+            await note_connected(db, run)
 
             # Raw {bucket_key, content_type} pointers only (Task 6) -- the actual
             # bytes are fetched one layer down, at run-preamble time, so this

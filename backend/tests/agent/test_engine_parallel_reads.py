@@ -231,6 +231,8 @@ async def test_destructive_gate_parks_with_preview_and_stripped_justification(
         # An always-allow rule is keyed on these and refuses a destructive tier.
         "risk_tier": "destructive",
         "connection_id": str(conn.id),
+        # What it is called now, to tell a rename before the call is made.
+        "connection_name": "things",
         "run_id": str(run_id),
         # Why it is held (`guardrails.card_rule`): the basic setting's plain
         # hold -- which still offers no always-allow on a destructive tier.

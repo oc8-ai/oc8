@@ -10,7 +10,7 @@ function renderList(
 ) {
   const onSetRow = vi.fn();
   const onDescribe = vi.fn();
-  render(
+  const { unmount } = render(
     <LanguageProvider>
       <ActionList
         set={props.set ?? { basic: "ausgewogen", rules: [] }}
@@ -22,7 +22,7 @@ function renderList(
       />
     </LanguageProvider>,
   );
-  return { onSetRow, onDescribe };
+  return { onSetRow, onDescribe, unmount };
 }
 
 describe("ActionList", () => {
@@ -152,6 +152,44 @@ describe("ActionList", () => {
     const send = await screen.findByTestId("action-row-email-mail_send");
     expect(within(send).getByText("Vom Admin festgelegt")).toBeInTheDocument();
     expect(within(send).queryAllByRole("radio")).toHaveLength(0);
+  });
+
+  it("says why an allowed action still asks when another system has the name too", async () => {
+    const shared: ConnectionActions = {
+      ...MAIL,
+      actions: MAIL.actions.map((a) =>
+        a.tool === "mail_send" ? { ...a, state: "approval", stateSource: "shared_name" } : a,
+      ),
+    };
+    const allowed = (state: "auto" | "never"): GuardrailSet => ({
+      basic: "ausgewogen",
+      rules: [rule({ scope: { connection: "email", tool: "mail_send" }, state })],
+    });
+    const why = /Ein anderes System heißt ebenfalls „email“/;
+    const { unmount } = renderList({ catalog: [shared], set: allowed("auto") });
+    const send = await screen.findByTestId("action-row-email-mail_send");
+    expect(within(send).getByText(why)).toBeInTheDocument();
+    expect(screen.getAllByText(why)).toHaveLength(1);
+    unmount();
+
+    renderList({ catalog: [shared], set: allowed("auto"), readonly: true });
+    const read = await screen.findByTestId("action-row-email-mail_send");
+    // What happens, not what the rule says.
+    expect(within(read).getByText("Mit Freigabe")).toBeInTheDocument();
+    expect(within(read).getByText(why)).toBeInTheDocument();
+  });
+
+  it("says nothing of the shared name once the row is set to never", async () => {
+    const shared: ConnectionActions = {
+      ...MAIL,
+      actions: MAIL.actions.map((a) => ({ ...a, state: "approval", stateSource: "shared_name" })),
+    };
+    const rules = MAIL.actions.map((a) =>
+      rule({ id: a.tool, scope: { connection: "email", tool: a.tool }, state: "never" }),
+    );
+    renderList({ catalog: [shared], set: { basic: "ausgewogen", rules } });
+    await screen.findByTestId("action-row-email-mail_send");
+    expect(screen.queryByText(/heißt ebenfalls/)).toBeNull();
   });
 
   it("readonly shows states without controls", async () => {

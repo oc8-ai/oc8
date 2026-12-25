@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
+import * as governance from "@/lib/governance-hooks";
+import * as hooks from "@/lib/hooks";
 import type { Approval } from "@/lib/hooks";
 
 const m = vi.hoisted(() => ({
@@ -65,6 +67,15 @@ describe("direct access in the chat", () => {
     m.grants = [];
     m.decide.mockReset();
     m.revoke.mockReset();
+  });
+
+  it("says that an approved write was not made, as its system changed since", () => {
+    vi.spyOn(governance, "useMay").mockReturnValue(() => true);
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [{ ...write, status: "approved", systemChanged: true }],
+    } as never);
+    render(<DirectAccessCard approval={{ ...write, status: "approved" }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/renamed or removed since/);
   });
 
   it("is registered as a turn approval card", () => {

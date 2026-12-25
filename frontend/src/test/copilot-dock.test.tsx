@@ -162,6 +162,7 @@ vi.mock("@/components/conversation", () => ({
   ),
 }));
 
+import { ApiError } from "@/lib/api";
 import { CopilotDock } from "@/components/copilot-dock";
 
 function renderDock() {
@@ -452,6 +453,30 @@ describe("CopilotDock", () => {
     expect(screen.getByText("agent.mission.set")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^apply$/i })).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/could not be answered/i);
+  });
+
+  it("an Apply refused for a name that rules still use says what to do and where", () => {
+    proposalsMock.mockReturnValue({ data: [draft] });
+    applyProposalMock.mockImplementation(
+      (_id: string, options: { onError: (error: unknown) => void }) => {
+        options.onError(
+          new ApiError("in use", 409, {
+            code: "system_name_in_use",
+            name: "billing",
+            departments: ["Sales"],
+            agents: [],
+            others: false,
+          }),
+        );
+      },
+    );
+    renderDock();
+    openDock();
+    fireEvent.click(screen.getByRole("button", { name: /^apply$/i }));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/still use the name .billing.*Departments: Sales/);
+    expect(alert).toHaveTextContent(/under Capas and confirm/);
+    expect(alert).not.toHaveTextContent(/could not be answered/i);
   });
 
   it("an Apply held in an agent's draft says to publish it", () => {

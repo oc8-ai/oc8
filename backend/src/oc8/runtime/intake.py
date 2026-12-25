@@ -7,21 +7,26 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
-from oc8.data_rights.asker import ASKER_KEY, STAMPED_SOURCES, TEXT_AUTHORS_KEY
+from oc8.data_rights.asker import (
+    ASKER_KEY,
+    STAMPED_SOURCES,
+    TEXT_AUTHORS_KEY,
+    from_nobody_known,
+)
 from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
 from oc8.data_rights.touched import OUTSIDE_WORDS, Mark, take_over
 from oc8.models.run import AgentRun
 from oc8.runtime.busy import has_started, is_conversation_key
 from oc8.runtime.queue import get_run_queue
 from oc8.runtime.repository import RunRepository
-from oc8.runtime.run_context import append_event_messages
+from oc8.runtime.run_context import append_event_messages, append_task_text
 from oc8.runtime.states import RunState
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
@@ -36,6 +41,7 @@ async def enqueue_run(
     idempotency_key: str | None = None,
     coalesce_key: str | None = None,
     fold_running: bool = False,
+    fold_text: str | None = None,
     task_id: uuid.UUID | None = None,
     agent_version_id: uuid.UUID | None = None,
 ) -> tuple[AgentRun, bool]:
@@ -73,6 +79,19 @@ async def enqueue_run(
     key, so a later redelivery of the same delivery would find no unique-index
     conflict and create a duplicate run. With a key present, the create-with-key
     path is the sole dedup and the key is always stored.
+
+    ``fold_text`` is what this fire alone brings, already part of the task in
+    ``context``: folded, it is added to the waiting run's task. It folds only
+    where the run will still read it and answers to the same asker, whose mark
+    (``data_rights.touched``) the run then has; anywhere else the fire gets a
+    run of its own. So it does once the task would be longer than one tool
+    result may be before a model gets only a preview of it
+    (``SPILL_THRESHOLD_CHARS``): a run that fails on its length would take
+    every call folded into it along.
+
+    A fire from somebody nobody can name never folds: the run that answers one
+    person would tell them what another wrote. Only a conversation says who it
+    is with, by its key (``conversations.log.ConversationRef``).
 
     Raises ``TenantInactive`` for an organisation that may not run
     (``oc8.tenants.activity``), before any query: nothing is created, reused
@@ -126,8 +145,13 @@ async def enqueue_run(
     #    that would leave the key unpersisted and let a redelivery create a
     #    duplicate run. So skip coalescing entirely and let the savepoint +
     #    partial unique index be the sole dedup, guaranteeing the key is stored.
-    if coalesce_key is not None and idempotency_key is None:
-        conversation = is_conversation_key(coalesce_key)
+    conversation = is_conversation_key(coalesce_key)
+    alone = idempotency_key is not None or (from_nobody_known(context) and not conversation)
+    if coalesce_key is not None and not alone:
+        # Imported here for the same reason as above.
+        from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
+
+        brings_words = conversation or fold_text is not None
         fold = (
             select(AgentRun)
             .where(
@@ -148,24 +172,33 @@ async def enqueue_run(
                     if fold_running
                     else [RunState.QUEUED.value]
                 ),
-                # A conversation's message folds only into a run that has
-                # not started yet: one queued again after an approval or
-                # an answer only finishes the call it was held on, so the
-                # message gets a run of its own, held behind it
-                # (`runtime.busy.holds_run`).
-                *([~has_started(AgentRun.id)] if conversation else []),
+                # A conversation's message, or a call's text, folds only into
+                # a run that has not started yet: one queued again after an
+                # approval or an answer only finishes the call it was held on,
+                # so it gets a run of its own (a message's held behind it,
+                # `runtime.busy.holds_run`).
+                *([~has_started(AgentRun.id)] if brings_words else []),
+                *(
+                    [
+                        AgentRun.context[ASKER_KEY] == context.get(ASKER_KEY),
+                        func.length(AgentRun.context["task"].astext) + len(f"\n\n{fold_text}")
+                        <= SPILL_THRESHOLD_CHARS,
+                    ]
+                    if fold_text is not None
+                    else []
+                ),
             )
             .order_by(AgentRun.created_at.desc())
             .limit(1)
         )
-        if conversation:
+        if brings_words:
             # A run an executor has claimed is locked for as long as its
             # claim lasts -- on the in-process runtime the whole run, with its
             # RUNNING state not yet committed, so it still reads as queued
-            # and unstarted. Folded into, the message would be read by
-            # nobody (the run's history was read at its start) and this
-            # request would wait on the lock until the run ends. Skipped, the
-            # message gets a run of its own, held behind it (`holds_run`).
+            # and unstarted. Folded into, the words would be read by nobody
+            # (the run's task and history were read at its start) and this
+            # request would wait on the lock until the run ends. Skipped, they
+            # get a run of their own (a message's held behind it, `holds_run`).
             fold = fold.with_for_update(of=AgentRun, skip_locked=True)
         existing = (await db.execute(fold)).scalar_one_or_none()
         if existing is not None:
@@ -198,6 +231,8 @@ async def enqueue_run(
                 await take_over(
                     db, existing, mark.entries, readers=mark.readers, unasked=mark.unasked
                 )
+            if fold_text is not None:
+                await append_task_text(db, existing, fold_text)
             await db.commit()
             return existing, False
 

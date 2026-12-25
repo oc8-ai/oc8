@@ -292,6 +292,15 @@ describe("a refusal without a login to connect", () => {
     expect(screen.queryByText(YOURS)).toBeNull();
   });
 
+  it("says that an approved action was not carried out, and why", async () => {
+    const CHANGED = /inzwischen umbenannt oder entfernt.*neu gestartet werden/;
+    inTheChat({ accessRefused: false, systemChanged: true });
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+    expect(screen.queryByText(NO_ANSWER)).toBeNull();
+    await onTheRunPage({ accessRefused: false, systemChanged: true });
+    expect(screen.getAllByText(CHANGED)).toHaveLength(2);
+  });
+
   it("does not repeat what the line with the login says", async () => {
     inTheChat({ connectionRequired: odoo });
     await onTheRunPage({ connectionRequired: odoo });

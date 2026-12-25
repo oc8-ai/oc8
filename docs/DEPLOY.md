@@ -1155,6 +1155,76 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.86.1:** older faults. **Three migrations** (0187: one
+  nullable column on `tool_invocation`, no rewrite; 0188: one new table,
+  `lost_system_name`; 0189: one nullable column on `agent_run`, filled for
+  every run, and two indexes; each gives up after waiting
+  five seconds for a lock, run it again then), no new environment variables, Helm chart 0.35.1.
+  - **During the update**, until 0188 and the first step of 0189 are through,
+    starting a run and saving a department or an agent that names a system can
+    fail. Try again afterwards; nothing is shown to the wrong person meanwhile.
+  - **Lists of runs, reports, files and activity are fast again** in an
+    organisation whose agents read a lot of data. 0189 fills its column a few
+    runs at a time and holds nobody up, some seconds for 20,000 runs. Until it
+    is through, also when it broke off, these lists are as slow as before.
+    Start it again then, it goes on where it was. Nobody sees more or less than
+    before at any time.
+  - **`GET /flow-runs` answers in pages:** the newest 100 runs, up to 200 with
+    `limit`, the next ones with `before=<id of the last run>`, one flow's with
+    `flowId`. A script that read every run from one answer has to follow the
+    pages.
+  - **The same write on two systems now reaches both.** Within one task a call
+    counts as already made per system, no longer for all of them. The rows
+    departments have of one tool are one system, also after
+    `oc8 consolidate-connections` folded them, so a repeat stays refused. Tasks
+    that are open during the upgrade stay careful: what they did before it
+    counts for every system, so a repeat is refused rather than sent twice.
+    One message per person and task stays, whichever mailbox sends it.
+  - **A webhook call that arrives while the last one still waits keeps its
+    body.** It joins the waiting run while that run's task stays under 8,000
+    characters, or gets a run of its own; a busy webhook may start more runs
+    than before. Where **Messages from people arrive
+    through this webhook** is on, every call gets a run of its own, so that no
+    run answers one person with another's words in it.
+  - **Two systems with the same name:** an agent's rule that names it asks for
+    approval instead of allowing, until one of them has another name. "Never"
+    stays "never".
+  - Push and messenger notifications no longer get lost when a step inside the
+    same transaction fails and is skipped.
+  - Nor do entries of the audit log. What was lost before cannot be told
+    afterwards: the chain stayed valid without it.
+  - **A system that is disconnected while an agent works or waits** is no longer
+    called from the next call on, reads and approved actions included, in every
+    runtime. So is one whose settings are saved or whose test fails meanwhile,
+    until it is connected again. A call that does not say which system it is
+    for is refused as well then. This also holds for an
+    agent the work is handed to, or comes back to, when it is given that very
+    connection. A run that finds its systems by itself, any newly started one
+    included, does use a capa's tool, a login chosen for the agent or a
+    department's default connection that is not connected, as before: to stop
+    that, switch the system off for the department or the agent.
+  - **An approved action whose system was renamed or removed since** is not
+    sent and not asked for again. The run and the approval say so, and that the
+    task has to be started again. For a rename this holds for approvals asked
+    for after the upgrade.
+  - **A name that rules still use is not given to another system.** After a
+    system is renamed or deleted, a department or an agent may still have rules
+    under its name, an archived one included. Another system, added, renamed or
+    installed as a capa, is refused that name until nothing uses it any more,
+    or until whoever adds it confirms that the rules are meant for it, for
+    example after a new address.
+    The confirmation is in the audit log. The same system gets its name back
+    without a question. Scripts that call the API confirm with `confirmedNames`.
+  - **After the upgrade, check the rules if systems were renamed or deleted
+    before.** oc8 only knows of names lost from now on; an older one is free,
+    and a system that gets it still takes over the rules.
+  - **After going back to an older version of an agent, check its systems** if
+    a system was renamed or deleted and another one has its name since. Older
+    versions alone do not keep a name; where nobody took it before you went
+    back, it is kept from then on.
+  - **Before you switch a system's entry on again** in a department or an
+    agent, check that its name still means the same system: an entry that is
+    switched off does not keep the name.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**

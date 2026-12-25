@@ -696,6 +696,18 @@ class Org:
         self.source.tools[url] = ("list_payments",)
         return await self.w.system(conn)
 
+    async def branch(self) -> m.McpConnection:
+        """Sales' second company of the same capa, next to the shared one."""
+        conn = odoo(self.tenant)
+        conn.name, conn.connected, conn.department_id = "branch", True, self.sales
+        conn.config = {
+            **(conn.config or {}),
+            "env": {"ODOO_USER": ORG},
+            "read_before_write": False,
+        }
+        await self.frame(self.sales, "branch")
+        return await self.w.system(conn)
+
     async def unmapped(self) -> m.McpConnection:
         """A shipped capa's system that says nothing of areas."""
         conn = odoo(self.tenant, "jira_mcp")

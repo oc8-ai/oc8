@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.publish_hooks import run_publish_hooks
 from oc8.audit import append_event
+from oc8.data_rights.name_uses import rules_come_back
 from oc8.guardrails.legacy import guardrails_json, rules_from_legacy
 from oc8.guardrails.model import rule_hash
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -676,6 +677,7 @@ async def apply_payload(db: AsyncSession, agent: m.Agent, payload: dict[str, Any
     constraint, check `missing_references`, or audit. The caller owns all of
     those, in the order `api/v1/agents_write.py`'s module docstring requires.
     """
+    rules_come_back(agent, payload)
     for col in _VERSIONED_COLUMNS:
         if col not in payload:
             continue

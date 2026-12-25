@@ -282,6 +282,12 @@ class DataCheck:
         return self.may_answer and (not self.own_account or login == self.login)
 
 
+def no_connection() -> DataCheck:
+    """The check of a call on a connected system when its connection cannot be
+    found: nobody can say what the call would reach, so it may not."""
+    return DataCheck(refusal=no_access_text(), unjudged=True)
+
+
 async def check_data(
     db: AsyncSession,
     *,
@@ -556,7 +562,14 @@ async def lookups_allowed(
         return True
     try:
         async with _contained(db):
+            # Of a call only the areas it touches are judged: once for all the
+            # reads that touch the same ones.
+            judged: set[frozenset[str] | None] = set()
             for tool, arguments in reads:
+                placed = _placed(conn, tool, arguments)
+                if placed in judged:
+                    continue
+                judged.add(placed)
                 verdict = await decide_data(
                     db,
                     asker=check.asker,

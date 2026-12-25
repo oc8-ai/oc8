@@ -15,12 +15,13 @@ from typing import Any, Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from oc8.approvals.repo import department_after_person
+from oc8.approvals.repo import HELD_ON_NAME, department_after_person
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.asker import end_persons_part, record_text_author
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.identity import OrgMember
+from oc8.models.knowledge import McpConnection
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
 from oc8.runtime.fencing import one_line
@@ -147,6 +148,32 @@ def call_target(
         str(connection_id) if connection_id is not None else UNRESOLVED,
         alone=alone and tool not in core_names,
     )
+
+
+async def _system_told(
+    db: AsyncSession, run: AgentRun, approval: ApprovalRequest, tool: str
+) -> dict[str, str]:
+    """The name of the system the call was held for, when the run was offered
+    the tool on more than one: its bare name would then point at either. A
+    runtime that keeps no routes names the call as the model knows it."""
+    routes = (run.context or {}).get("tool_routes")
+    offered = [
+        pair
+        for pair in (routes.values() if isinstance(routes, Mapping) else ())
+        if isinstance(pair, list) and len(pair) == 2 and pair[1] == tool
+    ]
+    held_on = uuid_or_none(approval.payload.get("connection_id"))
+    if len(offered) < 2 or held_on is None:
+        return {}
+    conn = await db.get(McpConnection, held_on)
+    return {"system": conn.name} if conn is not None else {}
+
+
+def _called(entry: Mapping[str, Any]) -> str:
+    """The tool of a decided call as the model is told it."""
+    system = one_line(str(entry.get("system") or ""), 120)
+    tool = str(entry.get("tool"))
+    return f"{tool} on the system {json.dumps(system, ensure_ascii=False)}" if system else tool
 
 
 async def _decider_name(db: AsyncSession, approval: ApprovalRequest) -> str:
@@ -299,11 +326,11 @@ async def resolve_tool_approval(
     arguments = approval.payload.get("arguments") or {}
     # The system the call was held for (`HeldCall`): None for a tool of no
     # connection, and nothing when the card does not say.
-    held_on = (
-        {"connection_id": approval.payload["connection_id"]}
-        if "connection_id" in approval.payload
-        else {}
-    )
+    held_on = {
+        key: approval.payload[key]
+        for key in ("connection_id", HELD_ON_NAME)
+        if key in approval.payload
+    } | await _system_told(db, run, approval, tool)
     decider = await _decider_name(db, approval)
     if decision == "approve" and edited_arguments is not None:
         await append_resolved_approval(
@@ -395,7 +422,7 @@ def rejection_text(entry: Mapping[str, Any]) -> str:
         return (
             f"{name} edited this before approving it -- do NOT run this version. "
             "Run exactly this call instead, it is approved: "
-            f"{entry.get('tool')} with {json.dumps(edited, ensure_ascii=False)}"
+            f"{_called(entry)} with {json.dumps(edited, ensure_ascii=False)}"
         )
     reason = one_line(str(entry.get("reason") or ""), REASON_LIMIT)
     if not reason:
@@ -420,19 +447,19 @@ def resume_instruction(entries: list[dict[str, Any]]) -> str:
     for e in approved:
         lines.append(
             "APPROVED — carry out exactly this action now: "
-            f"{e['tool']} with {json.dumps(e['arguments'], ensure_ascii=False)}"
+            f"{_called(e)} with {json.dumps(e['arguments'], ensure_ascii=False)}"
         )
     for e in rejected:
         if isinstance(e.get("edited_to"), dict):
             lines.append(
                 "REPLACED — the person edited this action before approving it; do NOT "
-                f"carry out this version: {e['tool']} with "
+                f"carry out this version: {_called(e)} with "
                 f"{json.dumps(e['arguments'], ensure_ascii=False)}"
             )
             continue
         line = (
             "REJECTED — do NOT carry out this action: "
-            f"{e['tool']} with {json.dumps(e['arguments'], ensure_ascii=False)}"
+            f"{_called(e)} with {json.dumps(e['arguments'], ensure_ascii=False)}"
         )
         why = rejection_text(e)
         lines.append(line if why == REJECTED else f"{line} — {why}")
@@ -533,6 +560,30 @@ class Decisions:
         same = [e for e in self.resolved if e["sig"] == call.sig]
         one = len({str(e.get("connection_id")) for e in same}) == 1
         return same[-1] if one else {}
+
+    def of_a_changed_system(self, tool: str, systems: Mapping[str, uuid.UUID]) -> bool:
+        """Whether `tool`, which none of the run's `systems` offers by that
+        name, was decided about for one that is not among them any more, or
+        not under the name it had."""
+        return any(
+            str(systems.get(e[HELD_ON_NAME])) != e["connection_id"]
+            if e.get(HELD_ON_NAME)
+            else e["connection_id"] not in {str(each) for each in systems.values()}
+            for e in self.resolved
+            if e.get("tool") == tool and e.get("connection_id")
+        )
+
+    def open_on_its_system(self, call: HeldCall) -> list[dict[str, Any]]:
+        """The approvals of this call not yet used up that were given for the
+        system it goes to, or, once the run cannot tell that, for any. They
+        decide nothing: `approvals.changed_system` says what became of them."""
+        return [
+            entry
+            for entry in (self.entries[key] for key in self.open)
+            if entry["sig"] == call.sig
+            and entry.get("connection_id")
+            and call.connection_id in (UNRESOLVED, entry["connection_id"])
+        ]
 
     def open_for(self, call: HeldCall) -> list[str]:
         """The keys of this call's approvals not yet used up, in order."""

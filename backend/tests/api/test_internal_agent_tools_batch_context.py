@@ -837,7 +837,7 @@ async def test_a_system_gone_mid_batch_is_not_reached_by_the_next_call(
     )
     assert body["results"][0]["status"] == "ok", body
     assert body["results"][1]["status"] == "denied", body
-    assert "no tool server available" in body["results"][1]["output"]
+    assert "You don't have access to this." in body["results"][1]["output"]
     assert [tool for _conn, tool in reached] == ["search_records"]
     assert all(conn != crm_id for conn, _tool in reached)
 

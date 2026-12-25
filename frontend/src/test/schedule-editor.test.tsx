@@ -180,7 +180,7 @@ describe("ScheduleEditor with a schedule that loads after mount", () => {
     await waitFor(() =>
       expect(m.toastError).toHaveBeenCalledWith(
         "Couldn't update schedule",
-        expect.objectContaining({ description: "Bad Gateway" }),
+        expect.objectContaining({ description: "Ada · Bad Gateway" }),
       ),
     );
   });

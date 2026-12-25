@@ -22,7 +22,14 @@ from oc8 import models as m
 from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_owned
 from oc8.authz.scope import DecisionActor
 from oc8.data_rights.results import flows_hidden, hidden_among
-from oc8.data_rights.touched import AREAS_KEY, NO_MARK, Mark, flow_mark, of_systems, runs_mark
+from oc8.data_rights.touched import (
+    NO_MARK,
+    Mark,
+    flow_mark,
+    of_systems,
+    run_is_marked,
+    runs_mark,
+)
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
@@ -75,7 +82,7 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
     if of_task:
         rows = await db.execute(
             select(m.AgentRun.task_id, m.AgentRun.id).where(
-                one_of(m.AgentRun.task_id, of_task), m.AgentRun.context.has_key(AREAS_KEY)
+                one_of(m.AgentRun.task_id, of_task), run_is_marked()
             )
         )
         for task_id, run_id in rows:

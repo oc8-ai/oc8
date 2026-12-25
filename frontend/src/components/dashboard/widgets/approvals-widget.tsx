@@ -46,6 +46,7 @@ import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api"
 import { alwaysAllowChoice } from "@/lib/always-allow";
 import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { haptic } from "@/lib/haptics";
+import { ApprovedSystemChanged } from "@/components/connections/system-changed-notice";
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
@@ -575,7 +576,7 @@ export function ApprovalsWidgetBody({
               {t("Decided by you", "Von dir entschieden")}
             </div>
             {decided.map((d) => (
-              <div key={d.id} className="flex items-center gap-2 px-3 py-2 text-xs">
+              <div key={d.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
                 <span
                   className={cn(
                     "grid h-4 w-4 shrink-0 place-items-center rounded-full text-[9px]",
@@ -586,7 +587,10 @@ export function ApprovalsWidgetBody({
                 >
                   {d.outcome === "rejected" ? "✕" : "✓"}
                 </span>
-                <span className="truncate text-muted-foreground">{d.title}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{d.title}</span>
+                {d.kind === "approval" && d.outcome === "approved" && (
+                  <ApprovedSystemChanged approvalId={d.id} />
+                )}
               </div>
             ))}
           </div>

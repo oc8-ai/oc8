@@ -268,11 +268,13 @@ async def test_the_engine_links_a_held_call_re_run_with_the_operator_s_answer(
         ) == {created}
 
 
+@pytest.mark.parametrize("known", [True, False], ids=["known-system", "unknown-system"])
 async def test_a_gateway_replay_is_linked_without_touching_the_connection(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, known: bool
 ) -> None:
     """A replayed write never reached the connection: linking it must not
-    audit a `connection.used` nor leave a connect prompt on the run."""
+    audit a `connection.used` nor leave a connect prompt on the run. One
+    stored without its system gets no link: it may lead to another one."""
     from sqlalchemy import select
 
     from oc8.agent.tool_idempotency import REPLAY_NOTE, record_invocation
@@ -291,6 +293,9 @@ async def test_a_gateway_replay_is_linked_without_touching_the_connection(
         agent_id, run_id, task_id = await _seed(
             db, tenant, config_extra=ODOO_CONFIG, frame=NO_THRESHOLD
         )
+        conn_id = await db.scalar(
+            select(m.McpConnection.id).where(m.McpConnection.tenant_id == tenant)
+        )
         await record_invocation(
             db,
             tenant_id=tenant,
@@ -298,6 +303,7 @@ async def test_a_gateway_replay_is_linked_without_touching_the_connection(
             tool="create_record",
             arguments=args,
             result='{"id": 43, "name": "S00043"}',
+            connection_id=conn_id if known else None,
         )
 
     code, body = await _rpc(
@@ -309,7 +315,8 @@ async def test_a_gateway_replay_is_linked_without_touching_the_connection(
     text = body["result"]["content"][0]["text"]
     assert ran == []
     assert REPLAY_NOTE in text
-    assert '"oc8_url": "https://odoo.example.com/odoo/sale.order/43"' in text
+    link = '"oc8_url": "https://odoo.example.com/odoo/sale.order/43"'
+    assert (link in text, "oc8_url" in text) == (known, known)
     async with app_session(tenant) as db:
         used = (
             (

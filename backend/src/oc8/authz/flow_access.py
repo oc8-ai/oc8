@@ -36,6 +36,7 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.authz.authority import tenant_wide_read
 from oc8.authz.permissions import AGENT, FLOW, MANAGE, TRIGGER, VIEW, perm
+from oc8.db.lists import one_of
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -185,7 +186,7 @@ async def flow_departments(
     if version_ids:
         rows = await db.execute(
             select(m.FlowVersion.id, m.FlowVersion.department_id).where(
-                m.FlowVersion.id.in_(version_ids),
+                one_of(m.FlowVersion.id, version_ids),
                 m.FlowVersion.tenant_id.in_({f.tenant_id for f in flows}),
             )
         )

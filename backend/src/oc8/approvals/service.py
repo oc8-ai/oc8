@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.approvals.repo import (
+    HELD_ON_NAME,
     OWNER_DECIDES_TOO,
     card_department,
     department_after_person,
@@ -42,6 +43,7 @@ from oc8.authz.authority import granted_for_member
 from oc8.authz.permissions import AGENT, APPROVAL_DECIDE_ANY, BUDGET, MANAGE, perm
 from oc8.authz.scope import AgentActor, DecisionActor, HumanActor
 from oc8.db.session import tenant_session
+from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.notifications.events import on_approval_decided
 from oc8.realtime.emit import _bound_to, publish_after_commit, record_activity
@@ -419,6 +421,13 @@ async def raise_approval(
         # hundred "Send mail" cards from one batch are otherwise
         # indistinguishable.
         title = f"{label}: {title}"
+    if payload and (held_on := uuid_or_none(payload.get("connection_id"))) is not None:
+        # The name the call was held under, to tell once it is approved
+        # whether that is still its name (`approvals.changed_system`). A
+        # department's card keeps the name the person's had.
+        conn = await db.get(m.McpConnection, held_on)
+        if conn is not None:
+            payload = {HELD_ON_NAME: conn.name, **payload}
     approval = m.ApprovalRequest(
         tenant_id=tenant_id,
         agent_id=agent_id,

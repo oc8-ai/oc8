@@ -1,6 +1,7 @@
 """What administrators released to people without a login of their own in a
-system (`oc8.data_rights`). Every row widens what somebody sees; none exists
-until an administrator writes it (`oc8.data_rights.releases`)."""
+system (`oc8.data_rights`): every such row widens what somebody sees, and none
+exists until an administrator writes it (`oc8.data_rights.releases`). And the
+names systems lost while rules still use them."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import datetime as dt
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -16,6 +18,7 @@ from sqlalchemy import (
     Uuid,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oc8.db.base import Base
@@ -84,4 +87,28 @@ class AgentDataRelease(Base, PkMixin, TenantMixin):
             name="uq_agent_data_release",
             postgresql_nulls_not_distinct=True,
         ),
+    )
+
+
+class LostSystemName(Base, PkMixin, TenantMixin):
+    """A name a system lost while rules still used it, with what tells that
+    system from another one (`oc8.data_rights.lost_names`)."""
+
+    __tablename__ = "lost_system_name"
+
+    #: `mcp_connection.name` as it was.
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The capa that made the connection and its key there; empty for a server
+    #: added by hand.
+    capa: Mapped[str] = mapped_column(Text, nullable=False)
+    connection_key: Mapped[str] = mapped_column(Text, nullable=False)
+    shipped: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    #: SHA-256 of where it led, part by part, and of what its capa declared.
+    target: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    declared: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    #: The capa somebody said the rules are meant for, before it has its
+    #: connection: it gets the name, nobody else.
+    confirmed_for: Mapped[str | None] = mapped_column(Text)
+    lost_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

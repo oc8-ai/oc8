@@ -12,10 +12,11 @@ run may use, and a schedule may use its creator's -- its creator did not ask.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -28,6 +29,8 @@ from oc8.collab.flow_context import (
 )
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, _active
 from oc8.connections.causal import causal_ancestors, causal_root, has_causal_link
+from oc8.db.lists import one_of
+from oc8.db.once import each_query_once
 from oc8.ids import uuid_or_none
 from oc8.runtime.busy import is_conversation_key
 from oc8.runtime.person import (
@@ -95,6 +98,13 @@ def asker_stamp(asker: Asker) -> dict[str, Any]:
     return {ASKER_KEY: {"kind": asker.kind, "member_id": member_id, "outside": asker.outside}}
 
 
+def from_nobody_known(context: Mapping[str, Any]) -> bool:
+    """Whether the run `context` is for was caused by somebody nobody can name,
+    a person outside among them. Two such stamps are equal and still two people."""
+    stamp = context.get(ASKER_KEY)
+    return isinstance(stamp, Mapping) and stamp.get("kind") == UNIDENTIFIED.kind
+
+
 async def resolve_asker(db: AsyncSession, run: m.AgentRun) -> Asker:
     """The person `run` answers to, `automatic`, or `unidentified`.
 
@@ -143,6 +153,24 @@ async def words_end_account(db: AsyncSession, run: m.AgentRun, author: uuid.UUID
     if await lent_account(db, run) is None:
         return False
     return bool(await end_persons_part(db, run, author))
+
+
+async def runs_that_lose_their_account(
+    db: AsyncSession, runs: Collection[m.AgentRun], author: uuid.UUID | None
+) -> set[uuid.UUID]:
+    """`words_end_account` for a page of runs."""
+    with each_query_once(db):
+        await load_chats_and_triggers(db, runs)
+        return {run.id for run in runs if await words_end_account(db, run, author)}
+
+
+async def load_chats_and_triggers(db: AsyncSession, runs: Iterable[m.AgentRun]) -> None:
+    """Read together what tells whose work the runs are: within
+    `each_query_once` each run then finds its own in the session."""
+    contexts = [_context(run) for run in runs]
+    for model, key in ((m.ChatSession, "chat_session_id"), (m.Trigger, TRIGGER_ID_KEY)):
+        if ids := {uuid_or_none(ctx.get(key)) for ctx in contexts} - {None}:
+            await db.execute(select(model).where(one_of(model.id, ids)))
 
 
 async def _possible_persons(db: AsyncSession, run: m.AgentRun) -> set[uuid.UUID | None]:

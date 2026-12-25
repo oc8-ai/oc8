@@ -277,6 +277,8 @@ export interface RunActivityDTO {
   toolDenied?: ToolDeniedInfo | null;
   // See RunDTO.accessRefused (lib/hooks.ts).
   accessRefused?: boolean;
+  // See RunDTO.systemChanged (lib/hooks.ts).
+  systemChanged?: boolean;
   // See RunDTO.contentHidden and RunDTO.loginIsYours (lib/hooks.ts).
   contentHidden?: boolean;
   loginIsYours?: boolean;

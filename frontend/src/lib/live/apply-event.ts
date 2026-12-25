@@ -13,6 +13,7 @@ export const liveQueryKeys: readonly unknown[][] = [
   ["clarifications"],
   ["handoffs"],
   ["flow-runs"],
+  ["flow-run"],
   ["runs"],
   ["supervision-interventions"],
   ["departments"],
@@ -374,7 +375,10 @@ const patchers: Record<string, Patcher> = {
   // A pending card's content changed (its file preview arrived). Ids only.
   "approval.updated": (qc) => qc.invalidateQueries({ queryKey: ["approvals"] }),
   "handoff.status": (qc) => qc.invalidateQueries({ queryKey: ["handoffs"] }),
-  "flow_run.status": (qc) => qc.invalidateQueries({ queryKey: ["flow-runs"] }),
+  "flow_run.status": (qc) => {
+    qc.invalidateQueries({ queryKey: ["flow-runs"] });
+    qc.invalidateQueries({ queryKey: ["flow-run"] });
+  },
   "supervision.intervention": (qc) =>
     qc.invalidateQueries({ queryKey: ["supervision-interventions"] }),
   // One step of a "Test connection" run (spawn/handshake/list_tools/result)

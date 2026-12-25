@@ -104,6 +104,7 @@ from oc8.agent.tool_semantics import (
 from oc8.agents.versioning import resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession
 from oc8.approvals import publish_created, raise_approval
+from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
 from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
@@ -125,12 +126,19 @@ from oc8.connections.runtime_env import (
     pool_launch,
     run_mcp_env,
 )
-from oc8.connections.tool_connection import connection_for_context
+from oc8.connections.tool_connection import (
+    CONNECTED_KEY,
+    connections_of_context,
+    disconnected_since,
+    lost_a_connection,
+    with_listed,
+)
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
+    DATA_RIGHTS,
     DataCheck,
     Reader,
     apply_check,
@@ -138,6 +146,7 @@ from oc8.data_rights.decide import (
     login_key,
     lookups_allowed,
     no_access_text,
+    no_connection,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files, store_notes
@@ -250,6 +259,15 @@ async def _caller(
 async def _connections(
     db: DbSession, run: m.AgentRun, dept: m.Department | None
 ) -> list[m.McpConnection]:
+    """Every system this run may reach now: without one disconnected since the
+    run had it, which its id finds all the same (`note_connected`)."""
+    found = await _reachable(db, run, dept)
+    return [conn for conn in found if not disconnected_since(run.context, conn)]
+
+
+async def _reachable(
+    db: DbSession, run: m.AgentRun, dept: m.Department | None
+) -> list[m.McpConnection]:
     """Every system this run may reach, not merely the first one.
 
     A list of pinned `mcp_connection_ids` wins: two (or more) logins the
@@ -262,19 +280,10 @@ async def _connections(
     """
     raw_ids = run.context.get("mcp_connection_ids")
     if isinstance(raw_ids, list) and raw_ids:
-        pinned_found: list[m.McpConnection] = []
-        pinned_seen: set[uuid.UUID] = set()
-        for raw in raw_ids:
-            pinned = await connection_for_context(db, raw)
-            if pinned is None or pinned.id in pinned_seen:
-                continue
-            pinned_found.append(pinned)
-            pinned_seen.add(pinned.id)
-        return await _with_integrations(db, run, dept, pinned_found)
-    mcp_id = run.context.get("mcp_connection_id")
-    if mcp_id:
-        pinned = await connection_for_context(db, mcp_id)
-        return [pinned] if pinned is not None else []
+        bound = await connections_of_context(db, run.context)
+        return await _with_integrations(db, run, dept, bound)
+    if run.context.get("mcp_connection_id"):
+        return await connections_of_context(db, run.context)
     if dept is None:
         return []
     # The same query `connections.usable` reports a system usable from: what
@@ -336,6 +345,7 @@ async def _remember_routes(
     routes: dict[str, Route],
     file_arguments: dict[str, list[Any]] | None = None,
     gate_specs: dict[str, dict[str, Any]] | None = None,
+    conns: Sequence[m.McpConnection] = (),
 ) -> None:
     """Keep the routing table on the run, so a CALL need not rediscover it.
 
@@ -360,6 +370,7 @@ async def _remember_routes(
             # Which systems that record covers: a system down while listing
             # took no part in it, and its tools' files are not "none".
             "tool_file_connections": listed_connections(routes),
+            CONNECTED_KEY: with_listed(run.context, conns),
         },
     )
 
@@ -457,9 +468,15 @@ async def _routes(
     if (
         isinstance(cached, dict)
         and cached
-        and isinstance(run.context.get("tool_file_arguments"), dict)
-        and isinstance(run.context.get("tool_file_connections"), list)
-        and isinstance(run.context.get("tool_gate_specs"), dict)
+        and (
+            # Nothing left to list: what the run was offered stays known.
+            not conns
+            or (
+                isinstance(run.context.get("tool_file_arguments"), dict)
+                and isinstance(run.context.get("tool_file_connections"), list)
+                and isinstance(run.context.get("tool_gate_specs"), dict)
+            )
+        )
     ):
         return {
             str(name): Route(str(pair[0]), str(pair[1]))
@@ -717,6 +734,7 @@ async def _list_tools(
             for conn_name, tools in allowed.items()
             for tool in tools
         },
+        conns=conns,
     )
 
     out: list[dict[str, Any]] = []
@@ -1148,7 +1166,10 @@ async def _call_tool(
             needs_approval=needs_approval,
         )
 
-    if conns:
+    #: No route names the tool, and a system it may have been meant for is gone:
+    #: it does not go to the one that is left.
+    lost = False
+    if conns or run.context.get("tool_routes"):
         routes = await _routes(db, run, agent, dept, conns)
         route = resolve(name, routes)
         if route is not None:
@@ -1156,7 +1177,13 @@ async def _call_tool(
             routed = route.tool != name
             name = route.tool
         else:
-            conn = None if len(conns) > 1 else conns[0]
+            conn = conns[0] if len(conns) == 1 else None
+    if (
+        route is None
+        and name not in CONTROL_TOOL_NAMES
+        and await lost_a_connection(db, run.context)
+    ):
+        conn, lost = None, True
     cfg = _cfg(conn)
     value_spec = cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
@@ -1552,6 +1579,9 @@ async def _call_tool(
                 db, run=run, agent=agent, conn=conn, tool=tc.name, arguments=tc.arguments
             )
             if conn is not None and not is_core_call(tc.name, routed=routed)
+            # Offered by a system the run can no longer find.
+            else no_connection()
+            if not is_core_call(tc.name, routed=routed) and (route is not None or lost)
             else DataCheck()
         )
     # The record the rules compare is read first, on the arguments decided
@@ -1614,6 +1644,8 @@ async def _call_tool(
     if conn is not None:
         decision = await apply_check(db, run=run, conn=conn, decision=decision, check=data_check)
         await store_notes(db, run)
+    elif data_check.refusal is not None:
+        decision = Decision(Effect.DENY, data_check.refusal, reason_code=DATA_RIGHTS)
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     approved_call = False
@@ -1634,6 +1666,9 @@ async def _call_tool(
         approved_call = True
         held_decision = Decision(Effect.REQUIRE_APPROVAL, "the approval was used up")
     decision = told_why(decision, decisions, this_call)
+    decision = await told_of_changed_system(
+        db, run=run, decisions=decisions, call=this_call, decision=decision
+    )
     if (
         decision.effect is Effect.REQUIRE_APPROVAL
         and conn is not None
@@ -1888,6 +1923,7 @@ async def _call_tool(
             tool=tc.name,
             arguments=tc.arguments,
             reader=reader,
+            connection_id=conn.id,
         )
         if replay is not None:
             # Enriched like the first result, so a resumed harness sees the
@@ -1931,7 +1967,12 @@ async def _call_tool(
     # guard stops unattended repeats, never a human's "yes" (E2E N1).
     if target is not None and may_answer and not approved_call:
         sent_before = await delivery_refusal(
-            db, tenant_id=run.tenant_id, task_id=run.task_id, target=target, reader=reader
+            db,
+            tenant_id=run.tenant_id,
+            task_id=run.task_id,
+            target=target,
+            reader=reader,
+            connection_id=conn.id,
         )
         if sent_before is not None:
             await _created_nothing()
@@ -2106,6 +2147,7 @@ async def _call_tool(
             task_id=run.task_id,
             target=target,
             account=login_key(conn, launch.identity.login),
+            connection_id=conn.id,
         )
     if writes and run.task_id is not None:
         # Only a SUCCESSFUL side effect is worth replaying; recording a failure
@@ -2118,6 +2160,7 @@ async def _call_tool(
             arguments=tc.arguments,
             result=output,
             account=login_key(conn, launch.identity.login),
+            connection_id=conn.id,
         )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.

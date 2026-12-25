@@ -41,6 +41,7 @@ async def check_outward(
     focus_spec: dict[str, Any] | None,
     outward_tools: list[str] | None,
     reader: Reader,
+    connection_id: uuid.UUID | None,
     skip_spec: dict[str, Any] | None = None,
     approved: bool = False,
 ) -> OutwardCheck:
@@ -53,7 +54,12 @@ async def check_outward(
     # Unattended, to recipients nobody could read: refused even without a
     # task, and on the first send (security scan, fail closed).
     refusal = await delivery_refusal(
-        db, tenant_id=tenant_id, task_id=task_id, target=target, reader=reader
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        target=target,
+        reader=reader,
+        connection_id=connection_id,
     )
     return OutwardCheck(target=target, refusal=refusal)
 
@@ -65,6 +71,7 @@ async def remember_outward(
     task_id: uuid.UUID | None,
     target: str | None,
     output: str,
+    connection_id: uuid.UUID | None,
     account: uuid.UUID | None = None,
 ) -> None:
     """Record a delivery -- only a successful one; a failed send did not reach
@@ -72,5 +79,10 @@ async def remember_outward(
     if target is None or task_id is None or output.startswith("ERROR:"):
         return
     await remember_delivery(
-        db, tenant_id=tenant_id, task_id=task_id, target=target, account=account
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        target=target,
+        account=account,
+        connection_id=connection_id,
     )

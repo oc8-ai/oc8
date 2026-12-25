@@ -179,6 +179,9 @@ msgstr ""
 msgid "{name} ({n} of {all})"
 msgstr ""
 
+msgid "{name} (archived)"
+msgstr ""
+
 msgid "{name} configured."
 msgstr ""
 
@@ -887,6 +890,9 @@ msgstr ""
 msgid "Agents that want to learn something"
 msgstr ""
 
+msgid "Agents: {names}."
+msgstr ""
+
 msgid "Alerts"
 msgstr ""
 
@@ -1079,6 +1085,9 @@ msgstr ""
 msgid "another condition"
 msgstr ""
 
+msgid "Another connection has got the name “{name}” meanwhile. Load the page again."
+msgstr ""
+
 msgid "another department"
 msgstr ""
 
@@ -1092,6 +1101,9 @@ msgid "Another rule now covers this action."
 msgstr ""
 
 msgid "Another stage already has this id."
+msgstr ""
+
+msgid "Another system has the same name as the one the agent's guardrails allow this for, so it needs approval. Once one of them has another name, the rule applies again."
 msgstr ""
 
 msgid "Another tool already has this name."
@@ -1295,6 +1307,9 @@ msgstr ""
 msgid "Archived"
 msgstr ""
 
+msgid "Are the rules for “{name}” meant for this system?"
+msgstr ""
+
 msgid "Arguments (JSON)"
 msgstr ""
 
@@ -1347,6 +1362,9 @@ msgid "Asking for a decision"
 msgstr ""
 
 msgid "Asks before every change."
+msgstr ""
+
+msgid "Asks for approval: another system is called “{name}” too. The rule applies once one of them has another name."
 msgstr ""
 
 msgid "Assign"
@@ -1992,6 +2010,9 @@ msgid "Choose a starting layout"
 msgstr ""
 
 msgid "Choose an agent…"
+msgstr ""
+
+msgid "Choose another name, or switch the system off there and remove its rules first; restore an archived department or agent for that. If the rules are meant for the new system, add or install it under Capas and confirm that there."
 msgstr ""
 
 msgid "Choose at least one area."
@@ -3023,6 +3044,9 @@ msgstr ""
 msgid "Created, switched off"
 msgstr ""
 
+msgid "Creating the webhook…"
+msgstr ""
+
 msgid "Creating…"
 msgstr ""
 
@@ -3387,6 +3411,9 @@ msgid "Departments for {name}"
 msgstr ""
 
 msgid "Departments saved."
+msgstr ""
+
+msgid "Departments: {names}."
 msgstr ""
 
 msgid "Describe it in your own words"
@@ -4608,6 +4635,9 @@ msgid "If you change this switch, the webhook is yours afterwards."
 msgstr ""
 
 msgid "If you reject, the work goes on without the account of the person it is for."
+msgstr ""
+
+msgid "If you say yes, they apply to this system: agents may then do there what they were allowed on the old one. Only say yes if it is the same system, for example with a new address."
 msgstr ""
 
 msgid "If you write something here, the work goes on without the account of the person it is for."
@@ -6111,6 +6141,9 @@ msgid "No values in this period"
 msgstr ""
 
 msgid "no version"
+msgstr ""
+
+msgid "No, cancel"
 msgstr ""
 
 msgid "No, don't suggest"
@@ -7649,6 +7682,12 @@ msgstr ""
 msgid "Removing a grant is not yet supported"
 msgstr ""
 
+msgid "Removing the schedule…"
+msgstr ""
+
+msgid "Removing the webhook…"
+msgstr ""
+
 msgid "Rename"
 msgstr ""
 
@@ -7859,6 +7898,9 @@ msgstr ""
 msgid "Rules in your own words"
 msgstr ""
 
+msgid "Rules made for another system still use the name “{name}”."
+msgstr ""
+
 msgid "Rules saved"
 msgstr ""
 
@@ -8034,6 +8076,9 @@ msgid "Saving starts a permission check right away."
 msgstr ""
 
 msgid "Saving the schedule…"
+msgstr ""
+
+msgid "Saving the webhook…"
 msgstr ""
 
 msgid "Saving…"
@@ -8648,6 +8693,9 @@ msgstr ""
 msgid "Skipped: you were mid-conversation"
 msgstr ""
 
+msgid "So do others that you may not see."
+msgstr ""
+
 msgid "So you see approvals and questions right away."
 msgstr ""
 
@@ -8984,7 +9032,19 @@ msgstr ""
 msgid "Switched off now: {names}."
 msgstr ""
 
+msgid "Switching the schedule off, then the webhook starts…"
+msgstr ""
+
+msgid "Switching the schedule off…"
+msgstr ""
+
 msgid "Switching the webhook off, then the schedule starts…"
+msgstr ""
+
+msgid "Switching the webhook off…"
+msgstr ""
+
+msgid "Switching the webhook on…"
 msgstr ""
 
 msgid "Switching the webhooks off, then the schedule starts…"
@@ -9746,6 +9806,9 @@ msgstr ""
 msgid "The schedule has ended"
 msgstr ""
 
+msgid "The schedule is switched off now. Reason: {reason}"
+msgstr ""
+
 msgid "The schedule or event is not valid."
 msgstr ""
 
@@ -9756,6 +9819,12 @@ msgid "The selection was empty at the last sync – its content is hidden and ca
 msgstr ""
 
 msgid "The server cannot be reached. Please check the address."
+msgstr ""
+
+msgid "The server did not answer."
+msgstr ""
+
+msgid "The server has not answered the last attempt yet"
 msgstr ""
 
 msgid "the server refused it. Check the rule and try again."
@@ -9792,6 +9861,9 @@ msgid "The stored choice could not be read, so no access is shown. Choose again 
 msgstr ""
 
 msgid "The stored values could not be loaded. Please try again later."
+msgstr ""
+
+msgid "The system this action was approved for has been renamed or removed since. Nothing was sent. The task has to be started again."
 msgstr ""
 
 msgid "The task board could not be loaded"
@@ -9882,6 +9954,9 @@ msgid "These releases are lost with it. They do not come back when you connect t
 msgstr ""
 
 msgid "These stages are already connected that way."
+msgstr ""
+
+msgid "They belong to departments or agents that you may not see."
 msgstr ""
 
 msgid "They take effect once you publish this version."
@@ -11249,6 +11324,9 @@ msgstr ""
 msgid "What is waiting on me?"
 msgstr ""
 
+msgid "What it created appears here by itself. If nothing comes, reload the page."
+msgstr ""
+
 msgid "What it may do there is set under \"What may it do?\"."
 msgstr ""
 
@@ -11547,6 +11625,9 @@ msgid "Yes, remove them"
 msgstr ""
 
 msgid "Yes, use as template"
+msgstr ""
+
+msgid "Yes, use the rules"
 msgstr ""
 
 msgid "Yes, without approval"

@@ -44,6 +44,7 @@ from oc8.connections.integrations import (
 )
 from oc8.connections.login import offer_problem
 from oc8.connections.tool_connection import not_retired, tool_connection, tool_connections
+from oc8.data_rights.lost_names import may_be_made
 from oc8.data_rights.systems import add_made_by_a_call
 from oc8.departments.repo import member_departments
 
@@ -469,6 +470,8 @@ async def direct_connection(
         return shared
     manifest, pack_conn, _integration = template
     created = await tool_pack_row(db, tenant_id=tenant_id, manifest=manifest, conn=pack_conn)
+    if not await may_be_made(db, created, manifest.model_dump(mode="json")):
+        return None
     if store:
         await add_made_by_a_call(db, created)
     return created

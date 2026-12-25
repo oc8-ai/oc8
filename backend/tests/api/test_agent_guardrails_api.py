@@ -26,6 +26,7 @@ from oc8.departments.personal import (
     FRAME_KEY,
     get_or_create_personal_department,
 )
+from oc8.guardrails.model import GuardrailRule, rule_hash
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 
@@ -591,6 +592,39 @@ async def test_catalog_and_get_carry_the_email_selbststaendig_suggestion(
         assert (
             suggestion["reasonEn"] == "So it never tells strangers about appointments or contacts"
         )
+
+
+async def test_a_rule_on_a_name_two_systems_have_shows_as_approval(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    """The page shows what a run would do."""
+    rule = _rule("r1", {"connection": "email", "tool": "mail_send"}, "auto")
+    tenant, _dept, agent_id = await _seed(
+        app_session, guardrails={"schema_version": 1, "basic": "vorsichtig", "rules": [rule]}
+    )
+    async with app_session(tenant) as db:
+        db.add(
+            m.AgentGuardrailRuleStatus(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                rule_id="r1",
+                rule_hash=rule_hash(GuardrailRule.model_validate(rule)),
+                check="checkable",
+                detail={},
+            )
+        )
+
+    async def shown() -> tuple[str, str]:
+        async with _http() as c:
+            got = await c.get(f"/api/v1/agents/{agent_id}/guardrails", headers=_h(tenant))
+        [email] = got.json()["actions"]
+        [send] = [a for a in email["actions"] if a["tool"] == "mail_send"]
+        return send["state"], send["stateSource"]
+
+    assert await shown() == ("auto", "row")
+    async with app_session(tenant) as db:
+        db.add(m.McpConnection(tenant_id=tenant, name="email", server_url="", transport="stdio"))
+    assert await shown() == ("approval", "shared_name")
 
 
 async def test_check_is_stateless(app_session: AppSessionFactory, _capas: None) -> None:

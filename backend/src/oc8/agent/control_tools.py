@@ -3628,7 +3628,10 @@ async def _create_delegation(
         and mcp_conn.credential_id is None
         and not await agent_has_own_login_binding(db, target)
     ):
-        context["mcp_connection_id"] = str(mcp_conn.id)
+        from oc8.connections.tool_connection import handed_on
+
+        by = executing_run.id if executing_run is not None else None
+        context.update(await handed_on(db, mcp_conn, by=by))
     return await RunRepository(db).create(
         tenant_id=tenant_id, agent_id=target.id, context=context, source="delegation"
     )
@@ -3851,6 +3854,7 @@ async def _execute_read_resource(
     from oc8.agent import mcp_pool
     from oc8.connections.access import ConnectionRequired
     from oc8.connections.runtime_env import pool_launch, run_mcp_env
+    from oc8.connections.tool_connection import disconnected_since, replacement_of
     from oc8.data_rights.decide import apply_check, check_data, no_access_text
 
     connection = str(tc.arguments.get("connection", "")).strip()
@@ -3886,6 +3890,10 @@ async def _execute_read_resource(
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     if run is None:
         # Nobody can say who asked, so it may not (`oc8.data_rights`).
+        return ControlOutcome(output=f"ERROR: {no_access_text()}")
+    # As stored now: `direct_row` was opened when the leg began.
+    stored = await replacement_of(db, row.id)
+    if stored is None or disconnected_since(run.context, stored):
         return ControlOutcome(output=f"ERROR: {no_access_text()}")
     check = await check_data(
         db,

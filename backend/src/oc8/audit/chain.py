@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session, SessionTransaction
 from oc8.audit.attribution import resolve_responsible
 from oc8.auth import Principal
 from oc8.config import get_settings
+from oc8.db.savepoints import rolled_back_by, staged_inside
 from oc8.models.ops import AuditEvent
 from oc8.secrets.keyprovider import audit_mac_key
 
@@ -356,23 +357,13 @@ def _forget_on_rollback(conn: Connection) -> None:
 
 @event.listens_for(Session, "after_soft_rollback")
 def _drop_rolled_back(session: Session, previous_transaction: SessionTransaction) -> None:
-    if not previous_transaction.nested:
+    rolled_back = rolled_back_by(previous_transaction)
+    if not rolled_back.nested:
         session.info.pop(_POISONED_KEY, None)
     pending = session.info.get(_PENDING_KEY)
-    if not pending:
-        return
-    if not previous_transaction.nested:
-        pending.clear()
-        return
-
-    def _inside(scope: SessionTransaction | None) -> bool:
-        while scope is not None:
-            if scope is previous_transaction:
-                return True
-            scope = scope.parent
-        return False
-
-    pending[:] = [p for p in pending if not _inside(p.scope)]
+    if pending:
+        # In place, see _write_staged.
+        pending[:] = [p for p in pending if not staged_inside(p.scope, rolled_back)]
 
 
 @event.listens_for(Session, "after_transaction_end")

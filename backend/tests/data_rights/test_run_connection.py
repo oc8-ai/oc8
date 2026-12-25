@@ -11,7 +11,7 @@ from httpx import Response
 from sqlalchemy import func, select
 
 from oc8 import models as m
-from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.connections.tool_connection import CONNECTED_KEY, RETIRED_KEY
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, credential_row, enable_plugin_row, headers
 from tests.data_rights.rights import World, custom, odoo
@@ -114,3 +114,20 @@ async def test_a_login_the_agent_was_given_can_be_named_and_another_cannot(world
     assert (await _run(world, agent, mine)).status_code == 200
     r = await _run(world, agent, not_mine)
     assert (r.status_code, r.json()["detail"]) == (422, {"code": "connection_not_available"})
+
+
+async def test_the_run_knows_whether_the_named_system_was_connected(world: World) -> None:
+    """Disconnected while the run is queued is disconnected for it; a shipped
+    tool that was not connected when it was named is not."""
+    sales = await world.team("Sales", frame={"tools": {"billing": OPEN, "odoo": OPEN}})
+    agent = await world.agent(sales, status="running")
+    billing = await _server(world, "billing", sales)
+    shipped = (await world.system(odoo(world.tenant))).id
+    noted = {}
+    for conn in (billing, shipped):
+        r = await _run(world, agent, conn)
+        assert r.status_code == 200, r.text
+        async with world.app_session(world.tenant) as db:
+            run = await db.get_one(m.AgentRun, uuid.UUID(r.json()["id"]))
+            noted[conn] = run.context.get(CONNECTED_KEY)
+    assert noted == {billing: [str(billing)], shipped: None}

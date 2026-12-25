@@ -40,6 +40,7 @@ from oc8.authz.scope import HumanActor
 from oc8.chat.service import get_session
 from oc8.connections.direct_access import active_grants, revoke_grant
 from oc8.connections.usable import tool_key_label
+from oc8.db.lists import one_of
 from oc8.runtime.intake import publish_run
 from oc8.schemas.dto import ApprovalDTO, DirectAccessGrantDTO
 from oc8.schemas.requests import ApprovalDecisionRequest
@@ -72,7 +73,7 @@ async def my_direct_access_approvals(
         for g in (
             await db.execute(
                 select(m.DirectAccessGrant).where(
-                    m.DirectAccessGrant.approval_id.in_([r.id for r in rows]),
+                    one_of(m.DirectAccessGrant.approval_id, [r.id for r in rows]),
                     m.DirectAccessGrant.revoked_at.is_(None),
                 )
             )

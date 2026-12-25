@@ -22,6 +22,14 @@ Two deliberate limits:
 - **A result belongs to the login it was made with.** A call on another login,
   automatic work included, is told only that it was already done
   (`ALREADY_DONE`): what that login saw is not theirs to read.
+- **A result belongs to the tool it was made with**: the same call on another
+  system is another call. A connection retired since counts as the one that
+  replaced it, and another department's row of the same tool as the same
+  (`data_rights.systems.same_tool`): a task moves between them. A row that names
+  no connection (from before it was kept) or one that is gone (perhaps connected
+  anew since) stands for every connection of its task: a refused write can be
+  asked for again, a second one cannot be taken back. Unless it is the very
+  connection, the agent is told that the system is not known (`SYSTEM_UNKNOWN`).
 
 The trade-off this accepts: two *intentionally* identical writes inside one task
 collapse into one. That is rare and usually a bug, and the announcement makes it
@@ -37,12 +45,14 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.tool_connection import replacement_of
 from oc8.data_rights.decide import Reader
+from oc8.data_rights.systems import same_tool
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +65,12 @@ REPLAY_NOTE = (
 ALREADY_DONE = (
     "[already carried out in this task: an identical call ran before and NO second "
     "action was taken. It ran on another login, so its result is not shown]"
+)
+
+#: Added when nobody can tell which system the earlier call ran on.
+SYSTEM_UNKNOWN = (
+    "[which system that call ran on is not known. If this one was meant for another "
+    "system, it has NOT been carried out there: say so instead of reporting it as done]"
 )
 
 #: Connections already complained about, so the warning below is one line per
@@ -105,6 +121,12 @@ def args_fingerprint(arguments: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _own_fingerprint(arguments: Mapping[str, Any], connection_id: uuid.UUID) -> str:
+    """What a call is kept under when the same one on another connection holds
+    `args_fingerprint` already."""
+    return f"{args_fingerprint(arguments)}:{connection_id}"
+
+
 async def replayed_result(
     db: AsyncSession,
     *,
@@ -113,17 +135,23 @@ async def replayed_result(
     tool: str,
     arguments: Mapping[str, Any],
     reader: Reader,
+    connection_id: uuid.UUID | None = None,
 ) -> str | None:
-    """The earlier result for this exact call, or None if it has not run yet;
-    `ALREADY_DONE` when `reader` may not see it."""
-    row = await earlier_invocation(
-        db, tenant_id=tenant_id, task_id=task_id, tool=tool, arguments=arguments
+    """The earlier result for this exact call on this connection, or None if it
+    has not run yet; `ALREADY_DONE` when `reader` may not see it."""
+    found = await _earlier(
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        arguments=arguments,
+        connection_id=connection_id,
     )
-    if row is None:
+    if found is None:
         return None
-    if not reader.may_read(row.account_id):
-        return ALREADY_DONE
-    return f"{row.result}\n\n{REPLAY_NOTE}"
+    row, here = found
+    told = f"{row.result}\n\n{REPLAY_NOTE}" if reader.may_read(row.account_id) else ALREADY_DONE
+    return told if here else f"{told}\n{SYSTEM_UNKNOWN}"
 
 
 async def earlier_invocation(
@@ -133,19 +161,62 @@ async def earlier_invocation(
     task_id: uuid.UUID,
     tool: str,
     arguments: Mapping[str, Any],
+    connection_id: uuid.UUID | None = None,
 ) -> m.ToolInvocation | None:
-    """What is stored for this exact call, whoever asks."""
-    row: m.ToolInvocation | None = (
-        await db.execute(
-            select(m.ToolInvocation).where(
-                m.ToolInvocation.tenant_id == tenant_id,
-                m.ToolInvocation.task_id == task_id,
-                m.ToolInvocation.tool == tool,
-                m.ToolInvocation.args_hash == args_fingerprint(arguments),
+    """What is stored for this exact call on this connection, whoever asks; a
+    row whose connection is not known or gone counts for each. Without a
+    connection: what is stored for the call on any."""
+    found = await _earlier(
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        arguments=arguments,
+        connection_id=connection_id,
+    )
+    return found[0] if found is not None else None
+
+
+async def _earlier(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    task_id: uuid.UUID,
+    tool: str,
+    arguments: Mapping[str, Any],
+    connection_id: uuid.UUID | None,
+) -> tuple[m.ToolInvocation, bool] | None:
+    """`earlier_invocation`, and whether it ran on this very connection, or one
+    this replaced."""
+    row = m.ToolInvocation
+    plain = args_fingerprint(arguments)
+    stored = list(
+        await db.scalars(
+            select(row)
+            .where(
+                row.tenant_id == tenant_id,
+                row.task_id == task_id,
+                row.tool == tool,
+                # Whichever connection it is kept under (`_own_fingerprint`).
+                or_(row.args_hash == plain, row.args_hash.startswith(f"{plain}:")),
             )
+            .order_by(row.created_at, row.id)
         )
-    ).scalar_one_or_none()
-    return row
+    )
+    for one in stored:
+        if one.connection_id == connection_id:
+            return one, True
+    if connection_id is None:
+        return (stored[0], False) if stored else None
+    asked = await replacement_of(db, connection_id) if stored else None
+    elsewhere: m.ToolInvocation | None = None
+    for one in stored:
+        ran = await replacement_of(db, one.connection_id) if one.connection_id else None
+        if ran is not None and asked is not None and ran.id == asked.id:
+            return one, True
+        if ran is None or (asked is not None and same_tool(ran, asked)):
+            elsewhere = elsewhere or one
+    return (elsewhere, False) if elsewhere is not None else None
 
 
 async def record_invocation(
@@ -157,10 +228,18 @@ async def record_invocation(
     arguments: Mapping[str, Any],
     result: str,
     account: uuid.UUID | None = None,
+    connection_id: uuid.UUID | None = None,
 ) -> None:
     """Remember that this call ran, so a repeat can be answered from it.
     `account`: the login it ran on (`data_rights.decide.login_key`); without
-    one, only automatic work gets the result back.
+    one, only automatic work gets the result back. `connection_id`: the system
+    it ran on.
+
+    The first connection a call runs on takes its plain fingerprint, a further
+    one a fingerprint of its own. So the unique key keeps its four columns: a
+    process of the version before, still at work during an update or after going
+    back, names exactly those when it records a write, and still finds that the
+    call ran.
 
     A losing race is swallowed: two containers can attempt the same call after a
     restart, and the second writer must not fail the run with a unique violation.
@@ -171,19 +250,31 @@ async def record_invocation(
     # dies with PendingRollbackError -- turning a harmless race into a failed run,
     # the exact opposite of the point. Letting the database decide keeps
     # "first writer wins" without any exception crossing the session at all.
-    await db.execute(
-        pg_insert(m.ToolInvocation)
-        .values(
-            id=uuid.uuid4(),
-            tenant_id=tenant_id,
-            task_id=task_id,
-            tool=tool,
-            args_hash=args_fingerprint(arguments),
-            result=result,
-            account_id=account,
-        )
-        .on_conflict_do_nothing(index_elements=["tenant_id", "task_id", "tool", "args_hash"])
+    call = {"tenant_id": tenant_id, "task_id": task_id, "tool": tool}
+    kept = {**call, "result": result, "account_id": account, "connection_id": connection_id}
+    if await _insert(db, args_hash=args_fingerprint(arguments), **kept) or connection_id is None:
+        return
+    ran = await earlier_invocation(
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        arguments=arguments,
+        connection_id=connection_id,
     )
+    if ran is None or ran.connection_id != connection_id:
+        await _insert(db, args_hash=_own_fingerprint(arguments, connection_id), **kept)
+
+
+async def _insert(db: AsyncSession, **values: Any) -> bool:
+    """Whether THIS request wrote the row."""
+    won = await db.scalar(
+        pg_insert(m.ToolInvocation)
+        .values(id=uuid.uuid4(), **values)
+        .on_conflict_do_nothing(index_elements=["tenant_id", "task_id", "tool", "args_hash"])
+        .returning(m.ToolInvocation.id)
+    )
+    return won is not None
 
 
 async def claim_invocation(
@@ -199,19 +290,11 @@ async def claim_invocation(
     `INSERT ... ON CONFLICT DO NOTHING RETURNING`. A concurrent insert of the
     same key blocks on the unique index until the first transaction ends,
     then returns nothing -- so exactly one claimant wins."""
-    won = (
-        await db.execute(
-            pg_insert(m.ToolInvocation)
-            .values(
-                id=uuid.uuid4(),
-                tenant_id=tenant_id,
-                task_id=task_id,
-                tool=tool,
-                args_hash=args_fingerprint(arguments),
-                result=result,
-            )
-            .on_conflict_do_nothing(index_elements=["tenant_id", "task_id", "tool", "args_hash"])
-            .returning(m.ToolInvocation.id)
-        )
-    ).scalar_one_or_none()
-    return won is not None
+    return await _insert(
+        db,
+        tenant_id=tenant_id,
+        task_id=task_id,
+        tool=tool,
+        args_hash=args_fingerprint(arguments),
+        result=result,
+    )

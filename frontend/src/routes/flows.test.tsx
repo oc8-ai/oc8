@@ -1,5 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +20,7 @@ import {
   type FlowRunDTO,
   type FlowStageDTO,
   type FlowStageRoundDTO,
+  useFlowRuns,
 } from "@/lib/hooks";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -68,6 +77,22 @@ const agents = [
   { id: "a-ready", name: "Researcher" },
   { id: "a-plugin", name: "Plugin bot" },
 ];
+
+/** `GET /flow-runs/{id}`, or a page of a flow's runs as the server cuts it. */
+function flowRuns<T extends { id: string; flowId: string }>(path: string, runs: T[]): T | T[] {
+  const url = new URL(path, "http://t");
+  const one = url.pathname.split("/")[2];
+  if (one) {
+    const found = runs.find((r) => r.id === one);
+    if (!found) throw new ApiError("flow run not found", 404);
+    return found;
+  }
+  const flowId = url.searchParams.get("flowId");
+  const before = url.searchParams.get("before");
+  const own = runs.filter((r) => r.flowId === flowId);
+  const from = before ? own.findIndex((r) => r.id === before) + 1 : 0;
+  return own.slice(from, from + Number(url.searchParams.get("limit")));
+}
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -336,7 +361,7 @@ describe("FlowsPage", () => {
             runCount: 1,
           },
         ];
-      if (path === "/flow-runs") return [run];
+      if (path.startsWith("/flow-runs")) return flowRuns(path, [run]);
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
@@ -388,7 +413,7 @@ describe("FlowsPage", () => {
             runCount: 3,
           },
         ];
-      if (path === "/flow-runs") return runs;
+      if (path.startsWith("/flow-runs")) return flowRuns(path, runs);
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
@@ -405,6 +430,94 @@ describe("FlowsPage", () => {
     render(<FlowsPage initialRunId="run-3" />, { wrapper });
     await screen.findAllByText("Lead check");
     expect(screen.queryByTestId("run-origin")).not.toBeInTheDocument();
+  });
+
+  it("loads a flow's runs a page at a time and opens a linked one beyond the first", async () => {
+    const run = (n: number, flowId = "f1") => ({
+      id: `run-${n}`,
+      flowVersionId: "v1",
+      flowId,
+      status: "completed",
+      currentStages: [],
+      context: { customer: `Customer ${n}` },
+      stages: [],
+    });
+    const runs = [run(999, "f2"), ...Array.from({ length: 120 }, (_, n) => run(n))];
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return ["f1", "f2"].map((id) => ({
+          id,
+          name: `Flow ${id}`,
+          semver: "1.0.0",
+          versionId: "v1",
+          spec: { trigger: { from_department_id: "d-sales" }, stages: [] },
+          runCount: 120,
+        }));
+      if (path.startsWith("/flow-runs")) return flowRuns(path, runs);
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows.index");
+    render(<FlowsPage initialRunId="run-110" />, { wrapper });
+    const rows = () => screen.queryAllByRole("button", { name: /^Customer \d+/ }).length;
+    await waitFor(() => expect(rows()).toBe(50));
+    expect(screen.getAllByText("Customer 110")).toHaveLength(1); // its detail, not its row
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(rows()).toBe(100));
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(rows()).toBe(120));
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    fireEvent.click(screen.getByText("Flow f2"));
+    await waitFor(() => expect(rows()).toBe(1));
+    expect(screen.queryByText("Customer 110")).toBeNull();
+  });
+
+  it("keeps the open run when newer ones push it off the first page", async () => {
+    const run = (n: number) => ({
+      id: `run-${n}`,
+      flowVersionId: "v1",
+      flowId: "f1",
+      status: "completed",
+      currentStages: [],
+      context: { customer: `Customer ${n}` },
+      stages: [],
+    });
+    let runs = Array.from({ length: 60 }, (_, n) => run(n + 100));
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/flows")
+        return [
+          {
+            id: "f1",
+            name: "Lead check",
+            semver: "1.0.0",
+            versionId: "v1",
+            spec: { trigger: { from_department_id: "d-sales" }, stages: [] },
+            runCount: 60,
+          },
+        ];
+      if (path.startsWith("/flow-runs")) return flowRuns(path, runs);
+      if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
+      if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
+      return {};
+    });
+    const { FlowsPage } = await import("./flows.index");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <FlowsPage />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByText("Lead check"));
+    const row = (n: number) => screen.queryByRole("button", { name: new RegExp(`^Customer ${n}`) });
+    await waitFor(() => expect(row(149)).not.toBeNull());
+    fireEvent.click(row(149)!);
+    await waitFor(() => expect(screen.getAllByText("Customer 149")).toHaveLength(2));
+    runs = [run(99), ...runs];
+    await act(() => qc.invalidateQueries({ queryKey: ["flow-runs"] }));
+    await waitFor(() => expect(row(99)).not.toBeNull());
+    expect(row(149)).toBeNull();
+    expect(screen.getAllByText("Customer 149")).toHaveLength(1); // still open
   });
 
   it("offers Cancel run by the run's own mayCancel, not the flow's mayManage", async () => {
@@ -433,7 +546,8 @@ describe("FlowsPage", () => {
             mayManage: true,
           },
         ];
-      if (path === "/flow-runs") return [run("run-old", false), run("run-new", true)];
+      if (path.startsWith("/flow-runs"))
+        return flowRuns(path, [run("run-old", false), run("run-new", true)]);
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
@@ -472,7 +586,7 @@ describe("FlowsPage", () => {
             runCount: 0,
           },
         ];
-      if (path === "/flow-runs") return [];
+      if (path.startsWith("/flow-runs")) return flowRuns(path, []);
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
@@ -539,7 +653,7 @@ describe("FlowsPage", () => {
             layout: null,
           },
         ];
-      if (path === "/flow-runs") return [run];
+      if (path.startsWith("/flow-runs")) return flowRuns(path, [run]);
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
       return {};
@@ -596,7 +710,7 @@ describe("Starting a run", () => {
     runs = [];
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/flows") return [flow];
-      if (path === "/flow-runs") return runs;
+      if (path.startsWith("/flow-runs")) return flowRuns(path, runs);
       if (path === "/governance") return { callerPermissions: permissions };
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
@@ -672,6 +786,43 @@ describe("Starting a run", () => {
     render(<FlowsPage />, { wrapper });
     fireEvent.click(await screen.findByText("Lead check"));
     expect(screen.queryByRole("button", { name: "Start run" })).toBeNull();
+  });
+});
+
+describe("useFlowRuns", () => {
+  it("asks again for the first page and those with a running run alone", async () => {
+    const status = new Map([[60, "running"]]);
+    const all = () =>
+      Array.from({ length: 170 }, (_, n) => ({
+        id: `run-${n}`,
+        flowId: "f1",
+        status: status.get(n) ?? "completed",
+      }));
+    vi.mocked(api.get).mockImplementation(async (path: string) => flowRuns(path, all()));
+    const asked = () => {
+      const pages = vi
+        .mocked(api.get)
+        .mock.calls.map(([path]) => new URL(path, "http://t").searchParams.get("before"));
+      vi.mocked(api.get).mockClear();
+      return pages;
+    };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(() => useFlowRuns("f1"), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    });
+    for (const loaded of [50, 100, 150, 170]) {
+      await waitFor(() => expect(result.current.data).toHaveLength(loaded));
+      if (loaded < 170) await act(() => result.current.fetchNextPage());
+    }
+    expect(asked()).toEqual([null, "run-49", "run-99", "run-149"]);
+    status.set(60, "completed");
+    await act(() => result.current.refetch());
+    expect(asked()).toEqual([null, "run-49"]);
+    await waitFor(() => expect(result.current.data?.[60].status).toBe("completed"));
+    expect(result.current.data).toHaveLength(170);
+    // What the server says has changed is asked for in full.
+    await act(() => qc.invalidateQueries({ queryKey: ["flow-runs"] }));
+    expect(asked()).toEqual([null, "run-49", "run-99", "run-149"]);
   });
 });
 
@@ -928,7 +1079,7 @@ describe("Starting a run: lists", () => {
   async function openStart() {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/flows") return [flow];
-      if (path === "/flow-runs") return [];
+      if (path.startsWith("/flow-runs")) return flowRuns(path, []);
       if (path === "/governance") return { callerPermissions: ["flow:view", "run:start"] };
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
@@ -954,7 +1105,7 @@ describe("Starting a run: lists", () => {
             },
           },
         ];
-      if (path === "/flow-runs") return [];
+      if (path.startsWith("/flow-runs")) return flowRuns(path, []);
       if (path === "/governance") return { callerPermissions: ["flow:view", "run:start"] };
       if (path.startsWith("/departments?")) return { items: departments, totalCount: 2 };
       if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };

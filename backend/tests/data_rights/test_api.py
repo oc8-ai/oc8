@@ -2030,4 +2030,4 @@ async def test_the_reach_of_a_member_with_fifty_agents_stays_small(
     assert all(len(systems[key]["agents"]) == 50 for key in keys)
     with capsys.disabled():
         print(f"\nD12: {count} statements, {took:.2f} s")
-    assert count < 2500
+    assert count < 500

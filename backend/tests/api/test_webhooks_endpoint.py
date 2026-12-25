@@ -97,6 +97,52 @@ async def test_posting_to_the_webhook_url_enqueues_a_run_with_the_payload(
         assert runs[0].source == "webhook"
 
 
+async def test_a_second_call_while_the_first_run_waits_is_not_lost(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    agent_id, token, _ = await _webhook_trigger(app_session, tenant, task_text="Work the ticket")
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            for name in ("Printer is on fire", "Printer is wet"):
+                r = await c.post(f"/api/v1/webhooks/{token}", json={"name": name})
+                assert (r.status_code, r.json()) == (202, {"status": "accepted"})
+
+    async with app_session(tenant) as s:
+        [run] = await s.scalars(select(m.AgentRun).where(m.AgentRun.agent_id == agent_id))
+        task = run.context["task"]
+    assert task.count("Work the ticket") == 1
+    assert task.index("Printer is on fire") < task.index("Printer is wet")
+
+
+async def test_two_people_from_outside_never_share_a_run(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """A contact form: what Ann wrote is not in the run that answers Bob."""
+    tenant = uuid.uuid4()
+    agent_id, token, _ = await _webhook_trigger(app_session, tenant, task_text="Answer them")
+    async with app_session(tenant) as s:
+        trigger = (await s.scalars(select(m.Trigger).where(m.Trigger.agent_id == agent_id))).one()
+        trigger.carries_messages = True
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            for body in ({"from": "ann", "text": "my IBAN is 7"}, {"from": "bob", "text": "hi"}):
+                r = await c.post(f"/api/v1/webhooks/{token}", json=body)
+                assert (r.status_code, r.json()) == (202, {"status": "accepted"})
+
+    async with app_session(tenant) as s:
+        runs = await s.scalars(select(m.AgentRun).where(m.AgentRun.agent_id == agent_id))
+        tasks = [run.context["task"] for run in runs]
+    assert sorted(("ann" in task, "bob" in task) for task in tasks) == [
+        (False, True),
+        (True, False),
+    ]
+
+
 async def test_unknown_token_is_404(app_session: AppSessionFactory) -> None:
     app = create_app()
     async with LifespanManager(app):

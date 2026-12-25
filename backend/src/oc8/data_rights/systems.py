@@ -49,6 +49,10 @@ class SystemNameTaken(Exception):
         )
         self.name = name
 
+    def body(self) -> dict[str, Any]:
+        """The answer of every route that names a connection."""
+        return {"detail": str(self), "code": self.code, "name": self.name}
+
 
 async def claim_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> None:
     """Before a person gives a connection `name`: refused (`SystemNameTaken`)
@@ -59,16 +63,27 @@ async def claim_name(db: AsyncSession, *, tenant_id: uuid.UUID, name: str) -> No
 
 
 async def claim_capa_names(
-    db: AsyncSession, *, tenant_id: uuid.UUID, capa: str, manifest: Mapping[str, Any]
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    capa: str,
+    manifest: Mapping[str, Any],
+    principal: Principal | None = None,
+    confirmed: Collection[str] = (),
 ) -> None:
     """Before the capa is installed, enabled or set up with `manifest`, which
     names its connections: refused (`SystemNameTaken`) for a released name
     that is not the capa's already. It is the capa's when a connection it made
     has it; without one, when an installed version of it declares the name and
-    no other connection or capa lays claim to it."""
+    no other connection or capa lays claim to it. Refused as well for a name
+    another system lost and rules still use (`lost_names.claim_for_capa`), as
+    far as `principal` may be told, unless it is `confirmed`."""
+    from oc8.data_rights.lost_names import claim_for_capa, lost_now
+
     names = _declared(manifest)
     if not names:
         return
+    before = await lost_now(db, tenant_id, names)
     # In one go with the names its connections have: a setup may take one of
     # them back, and two that took theirs one by one could deadlock.
     held = await db.scalars(
@@ -84,6 +99,15 @@ async def claim_capa_names(
             continue
         if makers or await _declaring(db, tenant_id, name) != {capa}:
             raise SystemNameTaken(name)
+    await claim_for_capa(
+        db,
+        tenant_id=tenant_id,
+        capa=capa,
+        manifest=manifest,
+        principal=principal,
+        confirmed=confirmed,
+        before=before,
+    )
 
 
 async def withdraw_unless_kept(
@@ -136,6 +160,16 @@ def target_of(conn: m.McpConnection) -> frozenset[str]:
     return _target(conn.config or {}, conn.server_url, conn.transport, whole=not is_shipped(conn))
 
 
+def same_tool(a: m.McpConnection, b: m.McpConnection) -> bool:
+    """Whether the rows are one tool of the organisation, as each department
+    may have its own of it: one name, and one system. That is the shipped capa
+    and its key, whose settings are only a login, or else where it points. The
+    name counts because one capa may be connected twice, side by side."""
+    if a.name != b.name or is_shipped(a) != is_shipped(b):
+        return False
+    return system_of(a) == system_of(b) if is_shipped(a) else target_of(a) == target_of(b)
+
+
 def _target(
     config: Mapping[str, Any], server_url: Any = None, transport: Any = None, *, whole: bool = True
 ) -> frozenset[str]:
@@ -173,7 +207,7 @@ def _other_servers(config: Mapping[str, Any], server_url: Any) -> list[str]:
     return sorted(found)
 
 
-def _on_disk(conn: m.McpConnection) -> frozenset[str]:
+def on_disk(conn: m.McpConnection) -> frozenset[str]:
     """What the shipped capa on disk declares for its connection."""
     from oc8.capas.discovery import find_plugin
 
@@ -214,7 +248,7 @@ async def withdraw_if_new_target(
     shipped capa the one on disk: a version that only used its name could be
     installed once."""
     new = target_of(conn) - known
-    if not new or (is_shipped(conn) and new <= _on_disk(conn)):
+    if not new or (is_shipped(conn) and new <= on_disk(conn)):
         return
     # Mostly held already. A row made by a call takes it here.
     await lock_systems(db, conn.tenant_id, {conn.name})
@@ -223,12 +257,16 @@ async def withdraw_if_new_target(
 
 async def add_made_by_a_call(db: AsyncSession, conn: m.McpConnection) -> None:
     """Store a row a call or run made from its capa's manifest. Without
-    another row, what is released was released for that manifest."""
+    another row, what is released was released for that manifest. Whoever makes
+    it asks `lost_names.may_be_made` first."""
+    from oc8.data_rights.lost_names import came_back
+
     known = await known_targets(db, conn, conn.name)
     db.add(conn)
     await db.flush()
     if known:
         await withdraw_if_new_target(db, principal=None, conn=conn, known=known)
+    await came_back(db, conn)
 
 
 async def withdraw_for_new_version(
@@ -242,7 +280,7 @@ async def withdraw_for_new_version(
     """When a capa that is not shipped gets another version: withdraw what is
     released under the names whose target it changes, before any connection has
     the new one. The caller holds the names (`claim_capa_names`)."""
-    old, new = _declared_targets(before), _declared_targets(after)
+    old, new = declared_targets(before), declared_targets(after)
     for name in sorted(new):
         if old.get(name) != new[name]:
             await withdraw(db, tenant_id=tenant_id, name=name, principal=principal)
@@ -279,7 +317,7 @@ async def withdraw(
         agents.setdefault(agent_id, set()).add((area, audience))
     if not departments and not agents:
         return
-    member_id = await _member_id(db, principal) if principal is not None else None
+    member_id = await member_of(db, principal) if principal is not None else None
     for department_id, areas in departments.items():
         await audit_change(
             db,
@@ -334,7 +372,7 @@ def _declared(manifest: Mapping[str, Any]) -> set[str]:
     return {name for name in found if name}
 
 
-def _declared_targets(manifest: Mapping[str, Any]) -> dict[str, set[str]]:
+def declared_targets(manifest: Mapping[str, Any]) -> dict[str, set[str]]:
     """Per name (`_declared`), the targets the manifest gives it."""
     pack = manifest.get("tool_pack") or {}
     setup = (manifest.get("setup") or {}).get("mcp") or {}
@@ -380,13 +418,13 @@ async def _made_again(db: AsyncSession, tenant_id: uuid.UUID, conn: m.McpConnect
     whole = not is_shipped(conn)
     if _target(made.config, made.server_url, made.transport, whole=whole) != target_of(conn):
         # An update leaves a shipped capa's own row behind what is on disk.
-        if whole or not _target(made.config, made.server_url, whole=False) <= _on_disk(conn):
+        if whole or not _target(made.config, made.server_url, whole=False) <= on_disk(conn):
             return False
     # Two enabled capas with the name: either could make it.
     return await _declaring(db, tenant_id, conn.name, enabled=True) == {template[0].name}
 
 
-async def _member_id(db: AsyncSession, principal: Principal) -> uuid.UUID | None:
+async def member_of(db: AsyncSession, principal: Principal) -> uuid.UUID | None:
     """Attribution only: a token that is nobody's still withdraws."""
     from oc8.authz.scope import scope_for_principal
 

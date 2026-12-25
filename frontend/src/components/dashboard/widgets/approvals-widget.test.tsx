@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalsWidget, ApprovalsWidgetBody } from "./approvals-widget";
+import * as governance from "@/lib/governance-hooks";
 import * as hooks from "@/lib/hooks";
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -548,6 +549,49 @@ describe("ApprovalsWidget", () => {
 });
 
 describe("ApprovalsWidget decision feedback", () => {
+  it("says of what the person approved that its system changed, and nothing was sent", async () => {
+    const held = {
+      id: "a-held",
+      title: "Post the entry",
+      agentId: "agent-1",
+      agentName: "Agent One",
+      departmentId: "dept-1",
+      departmentName: "Sales",
+      amount: null,
+      createdAt: new Date().toISOString(),
+      toolArguments: {},
+      options: [],
+      recommendation: null,
+      actionType: "note",
+      detail: null,
+    };
+    vi.spyOn(governance, "useMay").mockReturnValue(() => true);
+    vi.spyOn(hooks, "useApprovals").mockImplementation(
+      (status) =>
+        ({
+          data: [status === "approved" ? { ...held, status, systemChanged: true } : held],
+          isPending: false,
+        }) as never,
+    );
+    vi.spyOn(hooks, "useClarifications").mockReturnValue({ data: [], isPending: false } as never);
+    vi.spyOn(hooks, "useStanding").mockReturnValue({
+      seats: [],
+      decidesEverywhere: true,
+      unrestricted: true,
+      unassigned: false,
+      pending: false,
+    } as never);
+    vi.spyOn(hooks, "useDecideApproval").mockReturnValue({
+      isPending: false,
+      mutateAsync: vi.fn().mockResolvedValue({ resumed: true }),
+    } as never);
+    vi.spyOn(hooks, "useAnswerClarification").mockReturnValue({ isPending: false } as never);
+    render(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />, { wrapper });
+    fireEvent.click(screen.getByText("Post the entry"));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(/renamed or removed since. Nothing was sent/)).toBeVisible();
+  });
+
   it("draws a check on the decided row and buzzes, once the decision is recorded", async () => {
     const vibrate = vi.fn(() => true);
     vi.stubGlobal("navigator", { ...navigator, vibrate });

@@ -251,12 +251,13 @@ class RunColumns:
     tenant_id: ColumnElement[uuid.UUID]
 
 
-def run_columns() -> RunColumns:
+def run_columns(context: ColumnElement[Any] | None = None) -> RunColumns:
+    """`context`: where to read `_WHOSE_KEYS` instead of the run's context."""
     from oc8 import models as m
 
     return RunColumns(
         m.AgentRun.source.expression,
-        m.AgentRun.context.expression,
+        m.AgentRun.context.expression if context is None else context,
         m.AgentRun.tenant_id.expression,
     )
 
@@ -530,9 +531,23 @@ async def whose_runs(db: AsyncSession, run_ids: Iterable[uuid.UUID]) -> dict[uui
     ids = list(set(run_ids))
     if not ids:
         return {}
-    rows = await db.execute(
-        select(m.AgentRun.id, *_whose_columns(run_columns())).where(one_of(m.AgentRun.id, ids))
+    # The rule names each key many times over, and every look at one unpacks the
+    # whole context: the keys are taken out of it once, first.
+    run = m.AgentRun
+    keys = [part for key in _WHOSE_KEYS for part in (literal(key, Text), run.context[key])]
+    few = (
+        select(
+            run.id,
+            run.source,
+            run.tenant_id,
+            func.jsonb_build_object(*keys, type_=JSONB).label("keys"),
+        )
+        .where(one_of(run.id, ids))
+        .cte("few")
+        .prefix_with("MATERIALIZED")
     )
+    cols = RunColumns(few.c.source, few.c["keys"], few.c.tenant_id)
+    rows = await db.execute(select(few.c.id, *_whose_columns(cols)))
     return {
         rid: Whose(member_id=member, autonomous=bool(own), steered_by=steerer, answered_by=answerer)
         for rid, member, own, steerer, answerer in rows

@@ -303,7 +303,8 @@ def test_0186_goes_up_down_and_up_on_a_filled_database(pg_url: str) -> None:
     `IF NOT EXISTS` alone would keep, never used."""
     dsn, cfg = _dsn(pg_url), _cfg()
     tenant, agent = uuid.uuid4(), uuid.uuid4()
-    command.upgrade(cfg, "0186")
+    # 0189 puts another index in this one's place.
+    command.downgrade(cfg, "0186")
     with psycopg.connect(dsn, autocommit=True) as conn:
         runs = [_run(conn, tenant, agent) for _ in range(2)]
         assert _one(conn, _VALID) is True

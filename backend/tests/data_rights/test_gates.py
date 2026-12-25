@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent import engine as engine_module
 from oc8.agent import mcp_pool
 from oc8.agent.control_tools import READ_RESOURCE, _execute_read_resource
 from oc8.agent.harness.calls import call_sig
 from oc8.agent.outward import outward_target, remember_delivery
+from oc8.api import mcp_gateway
+from oc8.api.v1 import internal_agent
+from oc8.connections.consolidate import consolidate_tenant
+from oc8.connections.tool_connection import FOLDED_KEY, RETIRED_KEY
+from oc8.data_rights import decide
 from oc8.data_rights.asker import OUTSIDE, asker_stamp
 from oc8.data_rights.decide import DataCheck, Reader, stored_reader
 from oc8.guardrails.model import GuardrailRule, rule_hash
@@ -414,6 +423,368 @@ async def test_the_same_call_on_the_other_system_is_asked_of_its_own(gate: Gate)
     await gate.decided_by(_BEN, "approve")
     await gate.call(gate.named(off, "create_record"), WRITE_INVOICE)
     assert gate.bridge.systems == [off.name]
+
+
+async def _approved_on(gate: Gate, conn: m.McpConnection, tool: str, args: dict[str, Any]) -> str:
+    """Held on `conn`, approved by Ben, and made; what the run was told."""
+    await gate.call(gate.named(conn, tool), args)
+    await gate.decided_by(_BEN, "approve")
+    told = (await gate.call(gate.named(conn, tool), args)).text
+    await gate.goes_on()
+    return told
+
+
+async def test_the_same_write_approved_for_two_systems_reaches_both_once(gate: Gate) -> None:
+    """F5. What ran on one system says nothing of the other."""
+    await _anna_with_a_login(gate)
+    second = await _attach(gate)
+    for conn in (gate.conn, second):
+        assert "NO second action" not in await _approved_on(
+            gate, conn, "create_record", WRITE_INVOICE
+        )
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+    # A repeat of either is still answered from the first.
+    for conn in (gate.conn, second):
+        await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
+        if (await gate.cards())[-1].status == "pending":
+            await gate.decided_by(_BEN, "approve")
+            again = await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
+            assert "NO second action" in again.text
+        await gate.goes_on()
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+
+
+async def test_the_same_record_on_another_system_is_another_recipient(gate: Gate) -> None:
+    """The once-per-task message guard, unattended: record 5 of one company is
+    not record 5 of the other."""
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.writes_unread()
+    await gate.world.release(gate.team, "odoo", {"accounting", "sales"})
+    second = await _attach(gate)
+    await gate.world.release(gate.team, "odoo_b", {"sales"})
+    message = {"model": "sale.order", "record_id": 5, "body": "Hello"}
+    for conn in (gate.conn, second):
+        await gate.call(gate.named(conn, "post_message"), message)
+        await gate.goes_on()
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+    reworded = {**message, "body": "Hello again"}
+    for conn in (gate.conn, second):
+        told = await gate.call(gate.named(conn, "post_message"), reworded)
+        assert "a message was already sent" in told.text
+        await gate.goes_on()
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+
+
+async def _on_a_row_of_its_department(gate: Gate) -> m.McpConnection:
+    """The tool set up per department, as before the one-row model: the run
+    works on its own team's row, and Support has an older one, which is given
+    back. Unattended, and released."""
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.writes_unread()
+    await gate.world.release(gate.team, "odoo", {"accounting", "sales"})
+    await gate.world.change(m.McpConnection, gate.conn.id, department_id=gate.team)
+    other = odoo(gate.world.tenant)
+    other.connected, other.department_id = True, await gate.world.team("Support")
+    other.created_at = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
+    other.config = {**other.config, "read_before_write": False}
+    return await gate.world.system(other)
+
+
+_MESSAGE = {"model": "sale.order", "record_id": 5, "body": "Hi"}
+#: A write is known by its arguments, a message by whom it reaches: reworded.
+_ONCE = pytest.mark.parametrize(
+    ("tool", "args", "repeat", "told"),
+    [
+        ("create_record", WRITE_INVOICE, WRITE_INVOICE, "NO second action"),
+        ("post_message", _MESSAGE, {**_MESSAGE, "body": "Hi again"}, "already sent"),
+    ],
+    ids=["write", "message"],
+)
+
+
+_SALARIES = {"model": "hr.employee", "fields": ["name", "private_email"]}
+
+
+async def _two_companies(gate: Gate) -> m.McpConnection:
+    """Two systems of one capa, whose sales and nothing of whose staff Anna's
+    team may see. Unattended. Returns the second."""
+    await gate.office(definition={"clarify_before_irreversible": False})
+    await gate.writes_unread()
+    await gate.world.release(gate.team, "odoo", {"accounting", "sales"})
+    second = await _attach(gate)
+    await gate.world.release(gate.team, "odoo_b", {"sales"})
+    return second
+
+
+def _during(gate: Gate, call: int, change: Callable[[], Awaitable[None]]) -> None:
+    """`change` happens while the far system works on its `call`-th call."""
+    answer = gate.bridge.call
+
+    async def and_then(name: str, arguments: dict[str, Any]) -> str:
+        result = await answer(name, arguments)
+        if len(gate.bridge.calls) == call:
+            await change()
+        return result
+
+    gate.bridge.call = and_then  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("record", [5, 6], ids=["repeat", "other_record"])
+async def test_a_system_renamed_mid_leg_is_still_checked(gate: Gate, record: int) -> None:
+    """The same message to the same number makes the once-guard look the
+    systems up; the next call is checked all the same."""
+    second = await _two_companies(gate)
+    _during(gate, 1, lambda: gate.world.change(m.McpConnection, second.id, name="renamed"))
+    results = await gate.calls(
+        [
+            (gate.named(gate.conn, "post_message"), _MESSAGE),
+            (gate.named(second, "post_message"), {**_MESSAGE, "record_id": record}),
+            (gate.named(second, "search_records"), _SALARIES),
+        ]
+    )
+    assert "search_records" not in [name for name, _ in gate.bridge.calls]
+    assert results[-1].text.startswith("ERROR")
+
+
+async def test_a_call_goes_to_the_system_it_was_checked_for(
+    gate: Gate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody points the connection elsewhere just after the check, and the
+    once-guard looks it up before the call."""
+    second = await _two_companies(gate)
+    await gate.call(gate.named(gate.conn, "post_message"), _MESSAGE)
+    await gate.goes_on()
+    module = {"engine": engine_module, "gateway": mcp_gateway, "internal_agent": internal_agent}
+    check = decide.check_data
+
+    async def and_then_moved(*args: Any, **kw: Any) -> DataCheck:
+        found = await check(*args, **kw)
+        config = {**second.config, "args": ["elsewhere"]}
+        await gate.world.change(m.McpConnection, second.id, config=config)
+        return found
+
+    monkeypatch.setattr(module[gate.kind], "check_data", and_then_moved)
+    await gate.call(gate.named(second, "post_message"), _MESSAGE)
+    assert gate.bridge.systems == ["odoo", "odoo_b"]
+
+
+async def test_reads_sent_together_go_to_the_system_they_were_checked_for(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each is checked, then all are sent. The system is pointed elsewhere
+    after the first check."""
+    gate = Gate("internal_agent", World(app_session), monkeypatch)
+    second = await _two_companies(gate)
+    check, checked = decide.check_data, []
+
+    async def and_then_moved(*args: Any, **kw: Any) -> DataCheck:
+        found = await check(*args, **kw)
+        checked.append(len(gate.bridge.calls))
+        if len(checked) == 1:
+            config = {**second.config, "args": ["elsewhere"]}
+            await gate.world.change(m.McpConnection, second.id, config=config)
+        return found
+
+    monkeypatch.setattr(internal_agent, "check_data", and_then_moved)
+    read = gate.named(second, "search_records")
+    await gate.calls([(read, READ_INVOICES), (read, {**READ_INVOICES, "limit": 5})])
+    assert checked[:2] == [0, 0]
+    assert gate.bridge.systems == ["odoo_b", "odoo_b"]
+
+
+_REMEMBER = ("memory_write", {"tier": "agent", "content": "Anna likes short answers"})
+
+
+async def test_a_connection_the_leg_cannot_find_is_not_one_that_needs_no_check(
+    engine: Gate,
+) -> None:
+    """Whatever reads the renamed row into the leg's session again."""
+    second = await _two_companies(engine)
+
+    async def renamed() -> None:
+        await engine.world.change(m.McpConnection, second.id, name="renamed")
+        assert engine.leg is not None
+        await engine.leg.get(m.McpConnection, second.id, populate_existing=True)
+
+    _during(engine, 1, renamed)
+    results = await engine.calls(
+        [
+            (engine.named(second, "search_records"), READ_INVOICES),
+            (engine.named(second, "search_records"), _SALARIES),
+        ]
+    )
+    assert len(engine.bridge.calls) == 1
+    assert "You don't have access to this." in results[1].text
+
+
+async def test_a_system_deleted_mid_leg_is_not_called_any_more(gate: Gate) -> None:
+    """Also for what was released. The core's own tools work on."""
+    second = await _two_companies(gate)
+
+    async def deleted() -> None:
+        async with gate.world.app_session(gate.world.tenant) as db:
+            await db.delete(await db.get_one(m.McpConnection, second.id))
+
+    _during(gate, 1, deleted)
+    read = gate.named(second, "search_records")
+    _, change, again, core, other = await gate.calls(
+        [
+            (read, READ_INVOICES),
+            (gate.named(second, "create_record"), WRITE_INVOICE),
+            (read, {**READ_INVOICES, "limit": 5}),
+            _REMEMBER,
+            (gate.named(gate.conn, "search_records"), READ_INVOICES),
+        ]
+    )
+    assert gate.bridge.systems == ["odoo_b", "odoo"]
+    assert "You don't have access to this." in again.text
+    assert "You don't have access to this." in change.text
+    assert not core.text.startswith("ERROR")
+    assert not other.text.startswith("ERROR")
+    assert await gate.cards() == []
+
+
+async def test_a_system_disconnected_mid_leg_is_not_called_any_more(gate: Gate) -> None:
+    """Withdrawn rights take effect at once, for whoever asks: the schedule
+    here, which may see all. The core and the other system work on."""
+    second = await _two_companies(gate)
+    gate.run_id = await gate.scheduled()
+    await gate.offers()
+    _during(gate, 1, lambda: gate.world.change(m.McpConnection, second.id, connected=False))
+    read = gate.named(second, "search_records")
+    _, change, again, core, other = await gate.calls(
+        [
+            (read, READ_INVOICES),
+            (gate.named(second, "create_record"), WRITE_INVOICE),
+            (read, {**READ_INVOICES, "limit": 5}),
+            _REMEMBER,
+            (gate.named(gate.conn, "search_records"), READ_INVOICES),
+        ]
+    )
+    assert gate.bridge.systems == ["odoo_b", "odoo"]
+    assert "You don't have access to this." in again.text
+    assert "You don't have access to this." in change.text
+    assert not core.text.startswith("ERROR")
+    assert not other.text.startswith("ERROR")
+    assert await gate.cards() == []
+
+
+async def test_a_system_the_run_began_with_unconnected_is_still_called(gate: Gate) -> None:
+    """A shipped tool's row starts unconnected, and is used all the same."""
+    await gate.office()
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    gate.run_id = await gate.scheduled()
+    result = await gate.call("search_records", READ_INVOICES)
+    assert "INV-1" in result.text
+
+
+@pytest.mark.parametrize("routed", [True, False], ids=["listed", "not_listed"])
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [("search_records", READ_INVOICES), ("create_record", WRITE_INVOICE)],
+    ids=["read", "write"],
+)
+async def test_a_system_disconnected_between_two_requests_is_not_called(
+    gate: Gate, routed: bool, tool: str, args: dict[str, Any]
+) -> None:
+    """The run names its connections by id, which finds a disconnected one too."""
+    if gate.kind == "engine":
+        pytest.skip("a leg of the engine makes no requests")
+    await gate.office()
+    gate.run_id = await gate.scheduled()
+    if routed:
+        await gate.offers()
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    result = await gate.call(tool, args)
+    assert gate.bridge.calls == []
+    assert "You don't have access to this." in result.text
+    assert await gate.cards() == []
+    core = await gate.call(*_REMEMBER)
+    assert not core.text.startswith("ERROR")
+    # Connected again, it is called again.
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=True)
+    again = await gate.call("search_records", READ_INVOICES)
+    assert "INV-1" in again.text
+
+
+async def test_a_system_retired_mid_leg_is_still_checked(gate: Gate) -> None:
+    second = await _two_companies(gate)
+    config = {**second.config, RETIRED_KEY: str(gate.conn.id)}
+    _during(gate, 1, lambda: gate.world.change(m.McpConnection, second.id, config=config))
+    read = gate.named(second, "search_records")
+    results = await gate.calls([(read, READ_INVOICES), (read, _SALARIES)])
+    assert len(gate.bridge.calls) == 1
+    assert "You don't have access to this." in results[1].text
+
+
+@pytest.mark.parametrize("left", [0, 1], ids=["none_left", "another_left"])
+async def test_a_call_on_a_system_that_is_gone_does_not_go_to_another(
+    gate: Gate, left: int
+) -> None:
+    """In a later request of the same leg. The schedule asks, who may see all."""
+    if gate.kind == "engine":
+        pytest.skip("a leg of the engine keeps the systems it began with")
+    second = await _two_companies(gate)
+    gate.run_id = await gate.scheduled()
+    await gate.offers()
+    # The one the isolated runtime falls back to for a tool no route names.
+    await gate.world.change(m.McpConnection, gate.conn.id, department_id=gate.team)
+    gone = [second.id, gate.conn.id][: 2 - left]
+    async with gate.world.app_session(gate.world.tenant) as db:
+        for row_id in gone:
+            await db.delete(await db.get_one(m.McpConnection, row_id))
+    result = await gate.call(gate.named(second, "search_records"), READ_INVOICES)
+    assert gate.bridge.calls == []
+    assert "You don't have access to this." in result.text
+
+
+async def test_the_cores_own_tools_need_no_connection(gate: Gate) -> None:
+    await gate.office()
+    await gate.no_systems()
+    result = await gate.call(*_REMEMBER)
+    assert not result.text.startswith("ERROR")
+    async with gate.world.app_session(gate.world.tenant) as db:
+        assert len(list(await db.scalars(select(m.MemoryRecord)))) == 1
+
+
+@_ONCE
+async def test_a_write_is_not_repeated_after_the_rows_were_consolidated(
+    gate: Gate, tool: str, args: dict[str, Any], repeat: dict[str, Any], told: str
+) -> None:
+    """The run still names its row, so that one is kept and points at the one
+    that took its place. The next leg works on that."""
+    kept = await _on_a_row_of_its_department(gate)
+    await gate.call(tool, args)
+    assert len(gate.bridge.calls) == 1
+    await gate.goes_on()
+    async with gate.world.app_session(gate.world.tenant) as db:
+        report = await consolidate_tenant(db, gate.world.tenant)
+        # The rows held no login to copy; this is not what is tested.
+        whole = await db.get_one(m.Credential, gate.org_login)
+        for login in await db.scalars(select(m.Credential)):
+            login.field_values, login.secret_refs = whole.field_values, whole.secret_refs
+    assert (report.retired, report.collapsed) == (1, 0)
+    if gate.kind == "engine":
+        gate.conn = kept  # what the executor resolves the run's id to
+    again = await gate.call(tool, repeat)
+    assert told in again.text
+    assert len(gate.bridge.calls) == 1
+
+
+@_ONCE
+async def test_a_write_is_not_repeated_on_another_departments_row_of_the_system(
+    gate: Gate, tool: str, args: dict[str, Any], repeat: dict[str, Any], told: str
+) -> None:
+    """Two live rows of one tool: the task's next run is on the other one, as
+    when its agent moved to that department."""
+    other = await _on_a_row_of_its_department(gate)
+    await gate.call(tool, args)
+    assert len(gate.bridge.calls) == 1
+    gate.conn = other
+    await gate.next_run(gate.anna)
+    again = await gate.call(tool, repeat)
+    assert told in again.text
+    assert len(gate.bridge.calls) == 1
 
 
 @pytest.mark.parametrize("held_on", [0, 1])
@@ -1274,3 +1645,127 @@ async def test_a_check_holds_only_for_the_login_it_was_made_for() -> None:
     assert not DataCheck(no_login=True).covers(other)
     # Released: whichever login reads it.
     assert DataCheck(reads_data=True, login=mine).covers(other)
+
+
+async def _bound_to_two(gate: Gate) -> m.McpConnection:
+    second = await _two_companies(gate)
+    gate.run_id = await gate.scheduled()
+    await gate.offers()
+    return second
+
+
+@pytest.mark.parametrize("how", ["disconnected", "deleted"])
+@pytest.mark.parametrize("gone", [0, 1])
+async def test_a_call_no_route_names_does_not_go_to_the_system_left(
+    gate: Gate, gone: int, how: str
+) -> None:
+    """Of two systems with the same tools one is gone: which of them a tool
+    without a route was meant for, nobody can say."""
+    second = await _bound_to_two(gate)
+    lost = [gate.conn, second][gone]
+    if how == "disconnected":
+        await gate.world.change(m.McpConnection, lost.id, connected=False)
+    elif gate.kind == "engine":
+        pytest.skip("the executor hands a leg no system that is gone")
+    else:
+        async with gate.world.app_session(gate.world.tenant) as db:
+            await db.delete(await db.get_one(m.McpConnection, lost.id))
+    result = await gate.call("search_records", READ_INVOICES)
+    assert gate.bridge.calls == []
+    if gate.kind != "engine":  # there it is a tool nobody offers
+        assert "You don't have access to this." in result.text
+    core = await gate.call(*_REMEMBER)
+    assert not core.text.startswith("ERROR")
+
+
+async def test_a_system_disconnected_while_the_run_waits_is_not_called(gate: Gate) -> None:
+    """The next leg begins with it unconnected, but the run had it connected."""
+    await gate.office()
+    gate.run_id = await gate.scheduled()
+    await gate.offers()
+    assert "INV-1" in (await gate.call("search_records", READ_INVOICES)).text
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    await gate.next_leg()
+    refused = await gate.call("search_records", {**READ_INVOICES, "limit": 5})
+    assert "You don't have access to this." in refused.text
+    assert len(gate.bridge.calls) == 1
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=True)
+    await gate.next_leg()
+    again = await gate.call("search_records", {**READ_INVOICES, "limit": 5})
+    assert "INV-1" in again.text
+
+
+async def test_an_approved_call_is_not_made_on_a_system_disconnected_meanwhile(
+    gate: Gate,
+) -> None:
+    await _anna_with_a_login(gate)
+    await gate.offers()
+    held = await gate.call("create_record", WRITE_INVOICE)
+    assert (held.approvals, gate.bridge.calls) == (1, [])
+    await gate.decided_by(_BEN, "approve")
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    await gate.next_leg()
+    refused = await gate.call("create_record", WRITE_INVOICE)
+    assert gate.bridge.calls == []
+    assert "You don't have access to this." in refused.text
+    # Not used up: once connected again, it is made.
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=True)
+    await gate.next_leg()
+    await gate.call("create_record", WRITE_INVOICE)
+    assert len(gate.bridge.calls) == 1
+
+
+@pytest.mark.parametrize("retired", [True, False], ids=["retired", "removed"])
+async def test_a_system_folded_into_another_row_and_disconnected_is_not_called(
+    gate: Gate, retired: bool
+) -> None:
+    """The run's id leads to the row that took its place, which the run never
+    saw connected under its own."""
+    kept = await _on_a_row_of_its_department(gate)
+    gate.run_id = await gate.scheduled()
+    await gate.offers()
+    async with gate.world.app_session(gate.world.tenant) as db:
+        keep = await db.get_one(m.McpConnection, kept.id)
+        mine = await db.get_one(m.McpConnection, gate.conn.id)
+        keep.department_id, keep.connected = None, False
+        keep.config = {**keep.config, FOLDED_KEY: [str(mine.id)]}
+        if retired:
+            mine.connected, mine.department_id = False, None
+            mine.config = {**mine.config, RETIRED_KEY: str(keep.id)}
+        else:
+            await db.delete(mine)
+    if gate.kind == "engine":
+        gate.conn = kept  # what the executor resolves the run's id to
+    await gate.next_leg()
+    result = await gate.call("search_records", READ_INVOICES)
+    assert gate.bridge.calls == []
+    assert "You don't have access to this." in result.text
+
+
+async def test_an_agent_reads_no_resource_of_a_system_disconnected_since(gate: Gate) -> None:
+    await gate.office()
+    await credential_row(gate.world.app_session, gate.world.tenant, owner=gate.anna)
+    await gate.offers()
+    assert "INV-1" in (await gate.call("search_records", READ_INVOICES)).text
+    await gate.world.change(m.McpConnection, gate.conn.id, connected=False)
+    result = await gate.call("read_resource", RESOURCE)
+    assert "ERROR" in result.text
+    assert len(gate.bridge.calls) == 1
+
+
+@pytest.mark.parametrize("how", ["disconnected", "deleted"])
+async def test_a_run_goes_on_with_the_system_that_is_left(gate: Gate, how: str) -> None:
+    """Once its tools are offered anew, also without the system's name."""
+    second = await _bound_to_two(gate)
+    if how == "disconnected":
+        await gate.world.change(m.McpConnection, second.id, connected=False)
+    else:
+        async with gate.world.app_session(gate.world.tenant) as db:
+            await db.delete(await db.get_one(m.McpConnection, second.id))
+    if gate.kind != "engine":  # which is handed what is left at the next leg
+        by_name = await gate.call(gate.named(gate.conn, "search_records"), READ_INVOICES)
+        assert "INV-1" in by_name.text
+    gate.also = []
+    await gate.offers()
+    again = await gate.call("search_records", {**READ_INVOICES, "limit": 3})
+    assert "INV-1" in again.text

@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
@@ -508,3 +508,31 @@ async def test_an_agent_on_a_held_write_card_is_a_bad_request(
             assert refused.status_code == 400, refused.text
             mine = (await c.get("/api/v1/chat/direct-access/approvals", headers=anna)).json()
             assert [a["status"] for a in mine if a["id"] == str(held_id)] == ["pending"]
+
+
+async def test_a_list_longer_than_one_statement_takes_parameters(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant, count = uuid.uuid4(), 33_000
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            anna = _h(tenant, "anna")
+            copilot_id, sid = await _anna_chat(c, anna)
+            offer_id, _run_id = await _seed(app_session, tenant, sid, copilot_id)
+            async with app_session(tenant) as db:
+                # Each of its own run, task and decider, as far as a card says.
+                await db.execute(
+                    text(
+                        "INSERT INTO approval_request (id, tenant_id, agent_id, task_id,"
+                        " decided_by, action_type, title, detail, status, payload)"
+                        " SELECT gen_random_uuid(), tenant_id, agent_id, gen_random_uuid(),"
+                        " gen_random_uuid(), action_type, title, detail, status, payload"
+                        " || jsonb_build_object('run_id', gen_random_uuid())"
+                        " FROM approval_request, generate_series(1, :count) WHERE id = :offer"
+                    ),
+                    {"count": count, "offer": offer_id},
+                )
+            r = await c.get("/api/v1/chat/direct-access/approvals", headers=anna)
+            assert r.status_code == 200, r.text[:300]
+            assert len(r.json()) == count + 1

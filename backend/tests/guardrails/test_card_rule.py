@@ -343,6 +343,38 @@ async def test_a_broken_set_is_never_rewritten(app_session: AppSessionFactory) -
             )
 
 
+@pytest.mark.parametrize("what", ["renamed", "another_with_the_name", "gone"])
+async def test_no_rule_when_the_name_is_not_the_cards_connection_alone(
+    app_session: AppSessionFactory, what: str
+) -> None:
+    """The rule would name the system by its name: whichever has it now."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await _office(db, tenant, _set())
+        approval = await _card(db, office, decided_by=office.editor)
+        if what == "renamed":
+            office.connection.name = "old mail"
+        elif what == "gone":
+            await db.delete(office.connection)
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="email",
+                server_url="",
+                transport="stdio",
+                config={},
+                scopes={"read": ["mail_read"], "modify": ["mail_draft"]},
+            )
+        )
+        await db.flush()
+        with pytest.raises(NotEligible):
+            await rule_from_approval(
+                db, approval=approval, member_id=office.editor, token_role="org_admin"
+            )
+        await db.refresh(office.agent)
+        assert parse_guardrails(office.agent.guardrails, strict=False).rules == []
+
+
 async def test_only_the_person_who_approved_it(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
