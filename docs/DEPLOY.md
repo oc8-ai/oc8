@@ -1160,6 +1160,9 @@ connections themselves.
   `lost_system_name`; 0189: one nullable column on `agent_run`, filled for
   every run, and two indexes; each gives up after waiting
   five seconds for a lock, run it again then), no new environment variables, Helm chart 0.35.1.
+  - **During the update**, until 0188 and the first step of 0189 are through,
+    starting a run and saving a department or an agent that names a system can
+    fail. Try again afterwards; nothing is shown to the wrong person meanwhile.
   - **Lists of runs, reports, files and activity are fast again** in an
     organisation whose agents read a lot of data. 0189 fills its column a few
     runs at a time and holds nobody up, some seconds for 20,000 runs. Until it
@@ -1194,7 +1197,11 @@ connections themselves.
     called from the next call on, reads and approved actions included, in every
     runtime. So is one whose settings are saved or whose test fails meanwhile,
     until it is connected again. A call that does not say which system it is
-    for is refused as well then.
+    for is refused as well then. This holds for the work the agent hands on
+    with the system too, and for the agent it comes back to. A run that starts
+    anew does use a capa's tool or a login chosen for the agent whose system is
+    not connected, as before: to stop that, switch the system off for the
+    department or the agent.
   - **An approved action whose system was renamed or removed since** is not
     sent and not asked for again. The run and the approval say so, and that the
     task has to be started again. For a rename this holds for approvals asked
