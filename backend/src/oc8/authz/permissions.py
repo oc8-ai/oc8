@@ -414,6 +414,12 @@ DELEGATABLE_PERMISSIONS: Final[frozenset[str]] = frozenset(
         # a READ of configuration that is already visible on the agent's own
         # detail page -- the history of it, not a new surface.
         perm(AGENT_VERSION, VIEW),
+        # Neither shows its holder a record: `world.sight` holds every one on the
+        # map to the data rights of the person, and who corrects a pair has to
+        # see both sides. A correction holds for everybody, so it is a right of
+        # its own, not one of whoever may look.
+        perm(WORLD, VIEW),
+        WORLD_CORRECT,
     }
 )
 
@@ -444,10 +450,6 @@ NOT_YET_DELEGATABLE: Final[dict[str, str]] = {
     # stored grant goes inert at resolve time (`authz.authority`), no backfill.
     perm(FLOW, VIEW): (
         "a flow's sight comes from a seat in its department; a tenant-defined role cannot narrow it"
-    ),
-    perm(WORLD, VIEW): (
-        "no route reads the map yet; graduates with the first one, which holds "
-        "every record to the data rights of the person who looks"
     ),
 }
 
@@ -571,10 +573,6 @@ NEVER_DELEGATABLE: Final[dict[str, str]] = {
     perm(WORLD, MANAGE): (
         "takes a whole connected system into the map with a login of the "
         "organisation, for every department at once"
-    ),
-    WORLD_CORRECT: (
-        "joins or separates two records for everybody in the organisation, "
-        "whichever department they are of"
     ),
     # ---- the agent's vocabulary, which is not a human right at all
     TOOL_READ: (

@@ -47,6 +47,7 @@ from oc8.authz.permissions import (
     RUN_START,
     SECRET,
     VIEW,
+    WORLD_CORRECT,
     delegation_refusal,
     perm,
     permissions_for,
@@ -123,8 +124,8 @@ def test_a_delegatable_permission_changes_no_configuration() -> None:
     """The escalation ceiling, stated as set arithmetic rather than as a promise.
 
     Look, start work, answer, decide, verify -- and nothing else. A permission
-    that is neither a `:view` nor one of these six verbs has appeared in the
-    delegatable set, and whatever it is, it is not one of the six things the
+    that is neither a `:view` nor one of these verbs has appeared in the
+    delegatable set, and whatever it is, it is not one of the things the
     design says a tenant role may ever be.
     """
     verbs = {
@@ -136,12 +137,14 @@ def test_a_delegatable_permission_changes_no_configuration() -> None:
         COPILOT_USE,
         CONNECTION_OWN,
         DEPARTMENT_OWN,
+        # Decides about two records its holder sees both of, and can be taken back.
+        WORLD_CORRECT,
     }
     strange = sorted(
         p for p in DELEGATABLE_PERMISSIONS if not p.endswith(f":{VIEW}") and p not in verbs
     )
     assert not strange, (
-        f"these are offerable but are neither a read nor one of the six verbs: {strange}"
+        f"these are offerable but are neither a read nor one of the known verbs: {strange}"
     )
 
 

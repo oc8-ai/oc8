@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -3909,7 +3909,7 @@ class SystemReleasesDTO(DataSystemDTO):
     target_may_change: bool
 
 
-# The map of connected systems (`oc8.world`), for administrators. No answer
+# The map of connected systems (`oc8.world`), for administrators. None of these
 # carries a record or a text of the system.
 
 
@@ -3959,3 +3959,107 @@ class WorldSourceDTO(CamelModel):
     total: int | None
     #: Everything is at least as new as this. None: not all was read yet.
     updated_at: datetime | None
+
+
+# What a person sees of it (`oc8.world.read`): their own answer, never to be kept for
+# another one.
+
+
+class WorldCardDTO(CamelModel):
+    """A record of a system. `ref_id` is the address of the thing it is of."""
+
+    ref_id: uuid.UUID
+    system: str
+    kind: str
+    name: str
+    status: str | None
+    is_open: bool | None
+    archived: bool
+    due_on: date | None
+    changed_at: datetime
+
+
+class WorldRecordDTO(WorldCardDTO):
+    facts: dict[str, Any]
+    created_at: datetime | None
+
+
+class WorldLinkDTO(CamelModel):
+    kind: Literal["works_at", "part_of", "belongs_to", "concerns"]
+    #: The thing names the record; else the record names the thing.
+    outward: bool
+    record: WorldCardDTO
+
+
+class WorldLineDTO(CamelModel):
+    """Something that happened. The names are None where there is none, or none the
+    person may know."""
+
+    record: WorldCardDTO
+    what: str
+    at: datetime
+    by_agent: bool
+    agent: str | None
+    person: str | None
+    reason: str | None
+    #: Of a decision. None: what came of it is not known, and is to be left out.
+    outcome: str | None
+    field: str | None
+    old: Any
+    new: Any
+
+
+class WorldCorrectionDTO(CamelModel):
+    """Can be taken back: `DELETE /world/corrections` with `ref_id` and the other."""
+
+    ref_id: uuid.UUID
+    other: WorldCardDTO
+    verdict: Literal["same", "different"]
+
+
+class WorldThingDTO(CamelModel):
+    ref_id: uuid.UUID
+    kind: str
+    name: str
+    roles: list[str]
+    records: list[WorldRecordDTO]
+    links: list[WorldLinkDTO]
+    #: The kinds of which there are more records than `links` has.
+    more_of: list[str]
+    history: list[WorldLineDTO]
+    more_history: bool
+    corrections: list[WorldCorrectionDTO]
+    #: Systems the person has a login to that did not answer: something may be
+    #: missing. It says so whether anything is.
+    silent: list[str]
+
+
+class WorldHitDTO(CamelModel):
+    record: WorldCardDTO
+    systems: list[str]
+
+
+class WorldFoundDTO(CamelModel):
+    hits: list[WorldHitDTO]
+    more: bool
+    silent: list[str]
+
+
+class WorldChangesDTO(CamelModel):
+    lines: list[WorldLineDTO]
+    more: bool
+    silent: list[str]
+
+
+class WorldStepDTO(CamelModel):
+    record: WorldCardDTO
+    #: How the step before leads to it; None for the first.
+    link: Literal["works_at", "part_of", "belongs_to", "concerns"] | None
+    outward: bool | None
+
+
+class WorldSuggestionDTO(CamelModel):
+    a: WorldCardDTO
+    b: WorldCardDTO
+    #: What they have in common, not its value.
+    reason: Literal["vat", "mail", "domain"]

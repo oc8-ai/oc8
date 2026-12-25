@@ -1,0 +1,810 @@
+"""What the map answers, and what it never tells of the rest."""
+
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import re
+import uuid
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import delete, select
+
+import oc8
+from oc8 import models as m
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
+from oc8.data_rights.touched import OUTSIDE_WORDS
+from oc8.world import joins, read
+from oc8.world.read import Line, Thing, changes, path, search, suggestions, view
+from oc8.world.sync import INTERVAL
+from tests.connections.helpers import api, headers
+from tests.data_rights.rights import ALL_ODOO
+from tests.world.chart import NOW, Chart, ago
+from tests.world.hard_cases import VAT
+from tests.world.source import ADMIN, Bridge, Company
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+URL = "/api/v1/world"
+
+
+@pytest.fixture
+async def chart(acme: Company, bridge: Bridge) -> Chart:
+    drawn = Chart(acme, bridge)
+    await drawn.on()
+    return drawn
+
+
+async def _thing(chart: Chart, who: uuid.UUID, ref: uuid.UUID) -> Thing:
+    async with chart.asks(who) as (db, sight):
+        thing = await view(db, sight, ref)
+    assert thing is not None
+    return thing
+
+
+async def _found(chart: Chart, who: Any, text: str, **asked: Any) -> list[str]:
+    async with chart.asks(who) as (db, sight):
+        return [hit.record.name for hit in (await search(db, sight, text, **asked)).hits]
+
+
+async def _way(chart: Chart, who: uuid.UUID, a: uuid.UUID, b: uuid.UUID) -> list[str] | None:
+    async with chart.asks(who) as (db, sight):
+        found = await path(db, sight, a, b)
+    return None if found is None else [step.record.name for step in found]
+
+
+async def _history(chart: Chart, who: Any, **asked: Any) -> list[Line]:
+    async with chart.asks(who, asked.pop("agent", None)) as (db, sight):
+        return (await changes(db, sight, ago(days=30), **asked)).lines
+
+
+def _links(thing: Thing) -> set[str]:
+    return {link.record.name for link in thing.links}
+
+
+# ------------------------------------------------------------------------- a thing
+
+
+async def test_two_people_see_two_things_of_one_customer(chart: Chart) -> None:
+    await chart.on("desk")
+    here = await chart.ref("Solar21")
+    there = await chart.ref("Solar 21 GmbH", system="desk", facts={"city": "Bonn"})
+    await chart.join(here, there)
+    invoice = await chart.ref("INV1", "account.move", roles=["customer"])
+    await chart.link(invoice, here)
+    anna = await chart.person("anna", "contacts", "accounting")
+    ben = await chart.person("ben", "contacts", desk=True)
+    hers, his = await _thing(chart, anna, here), await _thing(chart, ben, here)
+    assert ([r.name for r in hers.records], _links(hers), hers.roles) == (
+        ["Solar21"],
+        {"INV1"},
+        ["customer"],
+    )
+    assert ([r.name for r in his.records], _links(his), his.roles) == (
+        ["Solar21", "Solar 21 GmbH"],
+        set(),
+        [],
+    )
+    assert his.records[1].facts == {"city": "Bonn"}
+    # Seen from the other record it is the same thing under another address.
+    other = await _thing(chart, ben, there)
+    assert (other.ref_id, other.name) == (there, "Solar 21 GmbH")
+    assert {r.ref_id for r in other.records} == {here, there}
+    async with chart.asks(anna) as (db, sight):
+        assert await view(db, sight, there) is None
+
+
+async def test_what_only_a_hidden_record_connects_is_not_connected(chart: Chart) -> None:
+    """Two visible records, each the same as a third one that is hidden."""
+    await chart.on("desk")
+    await chart.on("shop")
+    a = await chart.ref("Solar21")
+    b = await chart.ref("Solar21 Shop", system="shop")
+    hidden = await chart.ref("Secret", system="desk")
+    await chart.join(a, hidden)
+    await chart.join(hidden, b)
+    group = min(a, b, hidden)
+    for ref in (a, b, hidden):
+        await chart.acme.change(m.WorldRef, ref, group_id=group)
+    team = await chart.acme.team("Sales")
+    await chart.acme.release(team, "odoo", {"contacts"})
+    await chart.acme.release(team, "shop", {"all"})
+    anna = await chart.acme.person("anna@acme.test", team)
+    before = await _thing(chart, anna, a)
+    assert [r.name for r in before.records] == ["Solar21"]
+    assert str(hidden) not in repr(before)
+    assert await _found(chart, anna, "solar21") == ["Solar21", "Solar21 Shop"]
+    assert await _way(chart, anna, a, b) is None
+    # With the third one visible it is one thing.
+    await chart.acme.release(team, "desk", {"all"})
+    assert len((await _thing(chart, anna, a)).records) == 3
+    assert await _found(chart, anna, "solar21") == ["Solar21"]
+
+
+async def test_what_the_login_does_not_show_is_in_no_part_of_a_thing(chart: Chart) -> None:
+    await chart.on("desk")
+    firm = await chart.ref("Solar21", system="desk")
+    same = await chart.ref("Solar21 there")
+    order = await chart.ref("S1", "sale.order", roles=["customer"])
+    apart = await chart.ref("Solar Nord")
+    await chart.join(firm, same)
+    await chart.link(order, firm)
+    await chart.event(order, "confirmed")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        actor = (await chart.acme.actor(chart.acme.admin)).principal
+        await joins.correct(db, actor=actor, a=firm, b=apart, verdict="different")
+        # What the correction worked out anew is not what is asked here.
+        await db.execute(delete(m.WorldJoin))
+    await chart.join(firm, same)
+    anna = await chart.person("anna", desk=True)
+    login = await chart.acme.credential(owner=anna)
+    await chart.opens()
+    nothing = await _thing(chart, anna, firm)
+    assert [r.name for r in nothing.records] == ["Solar21"]
+    assert nothing.links == nothing.roles == nothing.history == nothing.corrections == []
+    await chart.opens(same, order, apart)
+    await chart.acme.change(m.Credential, login, name="Again")
+    thing = await _thing(chart, anna, firm)
+    assert [r.name for r in thing.records] == ["Solar21", "Solar21 there"]
+    assert (_links(thing), thing.roles) == ({"S1"}, ["customer"])
+    assert [line.what for line in thing.history] == ["confirmed"]
+    assert [one.other.name for one in thing.corrections] == ["Solar Nord"]
+
+
+async def test_a_record_two_connections_read_is_one_thing(chart: Chart) -> None:
+    acme = chart.acme
+    await chart.on("desk")
+    # A second connection of the same system, which leads to the same place.
+    await chart.on("desk2", system_key=chart.keys["desk"], target="place of desk")
+    one = await chart.ref("Solar21", system="desk", record_id="7")
+    two = await chart.ref("Solar21", system="desk2", record_id="7")
+    await chart.ref("Solar21 other", system="desk2", record_id="8")
+    for ref in (one, two):
+        await chart.event(ref, "created", ago(days=2), origin="res.partner:7:created")
+    order = await chart.ref("S1", system="desk")
+    await chart.link(order, one)
+    await chart.link(order, two, "concerns")
+    anna = await chart.person("anna", desk=True)
+    assert await _found(chart, anna, "solar21") == ["Solar21", "Solar21 other"]
+    thing = await _thing(chart, anna, one)
+    assert len(thing.records) == 2 and _links(thing) == {"S1"}
+    assert [line.what for line in thing.history] == ["created"]
+    assert await _linked_to(chart, anna, order) == ["Solar21"]
+    # Each is judged on its own: here the second is of an area she does not have.
+    await acme.change(m.WorldRef, two, entry=f"{chart.keys['desk']}:other")
+    assert [r.ref_id for r in (await _thing(chart, anna, one)).records] == [one]
+
+
+async def _linked_to(chart: Chart, who: uuid.UUID, ref: uuid.UUID) -> list[str]:
+    return [link.record.name for link in (await _thing(chart, who, ref)).links]
+
+
+async def test_a_hidden_record_changes_nothing_at_all(chart: Chart) -> None:
+    """Counts, order, "more", links, history, ways: the answers before and after are
+    equal, whatever the hidden record is called and joined to."""
+    firm = await chart.ref("Solar21")
+    other = await chart.ref("Solar Nord")
+    for n in range(read.MOST_LINKED):
+        order = await chart.ref(f"S{n:02}", "sale.order", is_open=n % 2 == 0)
+        await chart.link(order, firm)
+        await chart.event(order, "created", ago(days=n + 1))
+    anna = await chart.person("anna", "contacts", "sales")
+
+    async def everything() -> Any:
+        async with chart.asks(anna) as (db, sight):
+            return (
+                await search(db, sight, "solar", limit=2),
+                await search(db, sight, "s", limit=5),
+                await view(db, sight, firm),
+                await path(db, sight, firm, other),
+                await changes(db, sight, ago(days=60), limit=read.MOST_LINKED),
+                await suggestions(db, sight),
+            )
+
+    before = await everything()
+    assert before[3] is None and not before[2].more_of and not before[4].more
+    await chart.on("desk")
+    for system, entity in (("desk", "res.partner"), ("odoo", "account.move")):
+        hidden = await chart.ref("Solar", entity, system=system, roles=["supplier"], is_open=True)
+        await chart.link(hidden, firm)
+        await chart.link(hidden, other)
+        await chart.link(firm, hidden)
+        await chart.join(hidden, firm, "likely" if system == "odoo" else "sure")
+        await chart.event(hidden, "paid", ago(minutes=1))
+    assert await everything() == before
+
+
+async def test_a_thing_says_when_there_is_more_of_what_is_visible(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    for n in range(read.MOST_LINKED + 1):
+        await chart.link(await chart.ref(f"S{n:02}", "sale.order", is_open=n == 0), firm)
+    for n in range(3):
+        await chart.link(await chart.ref(f"INV{n}", "account.move"), firm)
+    anna = await chart.person("anna", *ALL_ODOO)
+    thing = await _thing(chart, anna, firm)
+    assert thing.more_of == ["order"]
+    assert len(thing.links) == read.MOST_LINKED + 3
+    assert "S00" in _links(thing)  # the open one is not among those left out
+
+
+async def test_a_link_to_something_hidden_leaves_no_trace(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    invoice = await chart.ref("INV1", "account.move")
+    await chart.link(invoice, firm)
+    anna = await chart.person("anna", "accounting")
+    alone = await _thing(chart, anna, invoice)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.WorldLink))
+    assert await _thing(chart, anna, invoice) == alone
+
+
+async def test_a_thing_carries_no_id_of_the_inside(chart: Chart) -> None:
+    firm = await chart.ref("Solar21", group_id=uuid.uuid4())
+    anna = await chart.person("anna", "contacts")
+    agent, task = str(uuid.uuid4()), str(uuid.uuid4())
+    await chart.event(firm, "task_done", params={"agent_id": agent, "task_id": task})
+    thing = repr(await _thing(chart, anna, firm))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        ref = await db.get_one(m.WorldRef, firm)
+    for inside in (str(ref.group_id), agent, task, ref.entry, str(ref.source_id)):
+        assert inside not in thing
+
+
+# ------------------------------------------------------------------------ searching
+
+
+async def test_it_finds_by_name_part_and_key(chart: Chart) -> None:
+    firm = await chart.ref("Solar21 GmbH")
+    anna_m = await chart.ref("Anna Meier", kind="person")
+    await chart.ref("100% Öko_Strom")
+    await chart.key(firm, "vat", VAT)
+    await chart.key(firm, "domain", "solar21.de")
+    await chart.key(anna_m, "mail", "a.meier@solar21.de")
+    who = await chart.person("anna", "contacts")
+    for text in ("solar21", "SOLAR", "lar21", "gmbh solar", VAT.lower(), "www.solar21.de"):
+        assert await _found(chart, who, text) == ["Solar21 GmbH"], text
+    assert await _found(chart, who, " A.Meier@Solar21.de ") == ["Anna Meier"]
+    assert await _found(chart, who, "öko") == ["100% Öko_Strom"]
+    # What a pattern means elsewhere is only a character here.
+    assert await _found(chart, who, "%") == await _found(chart, who, "_") == ["100% Öko_Strom"]
+    assert await _found(chart, who, "  ") == await _found(chart, who, "nobody") == []
+    assert await _found(chart, who, "e", kinds=["person"]) == ["Anna Meier"]
+
+
+async def test_a_key_finds_nothing_of_a_hidden_record(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await chart.key(firm, "vat", VAT)
+    assert await _found(chart, await chart.person("ben", "sales"), VAT) == []
+
+
+async def test_the_best_comes_first_and_more_is_said(chart: Chart) -> None:
+    for name in ("Big Solar", "Solar Nord", "Ultrasolar", "Solar"):
+        await chart.ref(name)
+    anna = await chart.person("anna", "contacts")
+    order = ["Solar", "Solar Nord", "Big Solar", "Ultrasolar"]
+    assert await _found(chart, anna, "solar") == order
+    async with chart.asks(anna) as (db, sight):
+        found = await search(db, sight, "solar", limit=3)
+        assert ([hit.record.name for hit in found.hits], found.more) == (order[:3], True)
+        assert not (await search(db, sight, "solar", limit=4)).more
+
+
+async def test_hidden_records_take_no_place_from_visible_ones(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(read, "MOST_ASKED", 3)
+    for n in range(5):
+        await chart.ref("Solar", "account.move", record_id=str(n + 1))
+    await chart.ref("The Solar21")
+    assert await _found(chart, await chart.person("anna", "contacts"), "solar") == ["The Solar21"]
+
+
+async def test_a_search_with_an_own_login_counts_only_what_was_confirmed(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(read, "MOST_ASKED", 4)
+    mine = await chart.ref("Solar 3")
+    for n in range(3):
+        await chart.ref(f"Solar {n}")
+    for n in range(4, 9):
+        await chart.ref(f"Solar {n}")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(mine)
+    async with chart.asks(anna) as (db, sight):
+        found = await search(db, sight, "solar", limit=1)
+    # Nine fit, four were asked about: neither number is told.
+    assert ([hit.record.name for hit in found.hits], found.more) == (["Solar 3"], False)
+    [asked] = {tuple(call.arguments["domain"][0][2]) for call in chart.bridge.calls}
+    assert len(asked) == 4
+
+
+# ------------------------------------------------------------------ how two connect
+
+
+async def test_a_path_leads_over_links_and_joins(chart: Chart) -> None:
+    await chart.on("desk")
+    order = await chart.ref("S1", "sale.order")
+    firm, same = await chart.ref("Solar21"), await chart.ref("Solar21", system="desk")
+    ticket = await chart.ref("T1", "helpdesk.ticket", system="desk")
+    await chart.link(order, firm)
+    await chart.join(firm, same)
+    await chart.link(ticket, same)
+    anna = await chart.person("anna", "contacts", "sales", desk=True)
+    async with chart.asks(anna) as (db, sight):
+        found = await path(db, sight, order, ticket)
+        assert found is not None
+        assert [(s.record.name, s.link, s.outward) for s in found] == [
+            ("S1", None, None),
+            ("Solar21", "belongs_to", True),
+            ("T1", "belongs_to", False),
+        ]
+        assert await path(db, sight, order, ticket, steps=1) is None
+        assert len(await path(db, sight, firm, same) or []) == 1
+        back = await path(db, sight, ticket, order)
+        assert [s.record.name for s in back or []] == ["T1", "Solar21", "S1"]
+
+
+async def test_a_path_has_at_most_three_steps(chart: Chart) -> None:
+    refs = [await chart.ref(f"R{n}") for n in range(5)]
+    for a, b in pairwise(refs):
+        await chart.link(a, b)
+    anna = await chart.person("anna", "contacts")
+    assert await _way(chart, anna, refs[0], refs[3]) == ["R0", "R1", "R2", "R3"]
+    assert await _way(chart, anna, refs[3], refs[0]) == ["R3", "R2", "R1", "R0"]
+    assert await _way(chart, anna, refs[0], refs[4]) is None
+
+
+async def test_a_path_through_a_hidden_record_is_no_path(chart: Chart) -> None:
+    a, b = await chart.ref("A"), await chart.ref("B")
+    hidden = await chart.ref("INV1", "account.move")
+    await chart.link(hidden, a)
+    await chart.link(hidden, b)
+    anna = await chart.person("anna", "contacts")
+    assert await _way(chart, anna, a, b) is None
+    # Another way, over what she sees, is found.
+    m1, m2 = await chart.ref("M1"), await chart.ref("M2")
+    for one, other in ((m1, a), (m2, b), (m2, m1)):
+        await chart.link(one, other)
+    assert await _way(chart, anna, a, b) == ["A", "M1", "M2", "B"]
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_many_hidden_ways_do_not_cover_a_visible_one(chart: Chart, own_login: bool) -> None:
+    a, b = await chart.ref("A"), await chart.ref("B")
+    ways = [await chart.ref(f"INV{n}", "account.move") for n in range(read._MOST_TRIES + 2)]
+    m1, m2 = await chart.ref("M1"), await chart.ref("M2")
+    for way in ways:
+        await chart.link(way, a)
+        await chart.link(way, b)
+    for one, other in ((m1, a), (m2, b), (m2, m1)):
+        await chart.link(one, other)
+    anna = await chart.person("anna", "contacts")
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await chart.opens()
+    assert await _way(chart, anna, a, b) == ["A", "M1", "M2", "B"]
+
+
+async def test_a_path_goes_around_what_the_login_does_not_show(chart: Chart) -> None:
+    a, b = await chart.ref("A"), await chart.ref("B")
+    hidden, shown = await chart.ref("S1", "sale.order"), await chart.ref("S2", "sale.order")
+    for order in (hidden, shown):
+        await chart.link(order, a)
+        await chart.link(order, b)
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    for opened, way in (((shown,), ["A", "S2", "B"]), ((hidden,), ["A", "S1", "B"]), ((), None)):
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            [login] = await db.scalars(
+                select(m.Credential).where(m.Credential.owner_member_id == anna)
+            )
+            login.name = f"Mine {len(opened)} {opened}"  # nothing kept from before
+        await chart.opens(*opened)
+        assert await _way(chart, anna, a, b) == way
+
+
+# ---------------------------------------------------------------------- what happened
+
+
+async def test_an_event_needs_every_area_its_run_had_read(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    contacts, accounting = chart.entry("contacts"), chart.entry("accounting")
+    await chart.event(firm, "agent_changed", ago(hours=1), read={contacts})
+    await chart.event(firm, "approved", ago(hours=2), read={contacts, accounting})
+    await chart.event(firm, "rejected", ago(hours=3), read={chart.entry("?")})
+    await chart.event(firm, "task_done", ago(hours=4), read={OUTSIDE_WORDS})
+    anna = await chart.person("anna", "contacts")
+    ben = await chart.person("ben", "contacts", "accounting")
+    await chart.event(
+        firm, "task_failed", ago(hours=5), read={f"{chart.keys['odoo']}:member:{ben}"}
+    )
+    hers = ["agent_changed", "task_done"]
+    assert [line.what for line in await _history(chart, anna)] == hers
+    assert [line.what for line in (await _thing(chart, anna, firm)).history] == hers
+    his = ["agent_changed", "approved", "task_done", "task_failed"]
+    assert [line.what for line in await _history(chart, ben)] == his
+
+
+async def test_what_happened_to_a_hidden_record_is_not_told(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    invoice = await chart.ref("INV1", "account.move")
+    await chart.link(invoice, firm)
+    await chart.event(invoice, "paid")
+    await chart.event(firm, "created", ago(days=2))
+    anna = await chart.person("anna", "contacts")
+    assert [line.what for line in await _history(chart, anna)] == ["created"]
+    assert [line.what for line in (await _thing(chart, anna, firm)).history] == ["created"]
+    # Who sees the invoice finds it with the customer too.
+    ben = await chart.person("ben", *ALL_ODOO)
+    assert [line.what for line in (await _thing(chart, ben, firm)).history] == ["paid", "created"]
+    assert [line.what for line in await _history(chart, ben, kinds=["company"])] == ["created"]
+
+
+async def test_changes_are_the_newest_since_a_time(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    for n in range(5):
+        await chart.event(firm, "status_changed", ago(days=n), params={"to": n})
+    anna = await chart.person("anna", "contacts")
+    async with chart.asks(anna) as (db, sight):
+        found = await changes(db, sight, ago(days=3), limit=2)
+        assert ([line.new for line in found.lines], found.more) == ([0, 1], True)
+        found = await changes(db, sight, ago(days=3), limit=3)
+        assert ([line.new for line in found.lines], found.more) == ([0, 1, 2], False)
+
+
+async def test_one_change_is_one_line(chart: Chart) -> None:
+    """The agent's own event, if the asker may see it, else the source's."""
+    order = await chart.ref("S1", "sale.order")
+    at = ago(hours=5)
+    status = {"field": "state", "from": "draft", "to": "sale"}
+    await chart.event(order, "status_changed", at, params=status)
+    await chart.event(order, "confirmed", at, params=status)
+    accounting = chart.entry("accounting")
+    await chart.event(order, "agent_changed", at + dt.timedelta(minutes=1), read={accounting})
+    # Another change, by somebody else, soon after: it is not the agent's.
+    await chart.event(order, "cancelled", at + dt.timedelta(minutes=3), params=status)
+    # And one of an agent long before.
+    await chart.event(order, "agent_changed", at - 3 * INTERVAL)
+    anna = await chart.person("anna", "sales")
+    ben = await chart.person("ben", "sales", "accounting")
+    his = [line.what for line in await _history(chart, ben)]
+    assert his == ["cancelled", "agent_changed", "agent_changed"]
+    hers = [line.what for line in await _history(chart, anna)]
+    assert sorted(hers) == ["agent_changed", "cancelled", "confirmed", "status_changed"]
+    assert [line.what for line in (await _thing(chart, ben, order)).history] == his
+
+
+async def test_an_agents_line_beyond_the_time_asked_for_hides_no_change(chart: Chart) -> None:
+    order = await chart.ref("S1", "sale.order")
+    await chart.event(order, "agent_changed", ago(hours=1, minutes=1))
+    await chart.event(order, "confirmed", ago(hours=1))
+    anna = await chart.person("anna", "sales")
+    async with chart.asks(anna) as (db, sight):
+        found = await changes(db, sight, ago(hours=1, seconds=30))
+    assert [line.what for line in found.lines] == ["confirmed"]
+
+
+async def test_pages_of_doubled_lines_are_filled_up(chart: Chart) -> None:
+    order = await chart.ref("S1", "sale.order")
+    for n in range(8):
+        for what in ("status_changed", "confirmed", "cancelled"):
+            await chart.event(order, what, ago(hours=n + 1))
+        await chart.event(order, "agent_changed", ago(hours=n + 1))
+    anna = await chart.person("anna", "sales")
+    async with chart.asks(anna) as (db, sight):
+        found = await changes(db, sight, ago(days=1), limit=7)
+        assert ([line.what for line in found.lines], found.more) == (["agent_changed"] * 7, True)
+        assert not (await changes(db, sight, ago(days=1), limit=8)).more
+
+
+async def test_a_line_names_only_whom_the_asker_may_know(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    ben = await chart.person("ben", "contacts")
+    anna = await chart.person("anna", "contacts")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        seats = m.OrgMemberDepartment
+        [team] = await db.scalars(select(seats.department_id).where(seats.member_id == anna))
+    near, far = await chart.acme.agent(team), await chart.acme.agent(await chart.acme.team("Far"))
+    said = {"reason": "too dear", "outcome": "done"}
+    for n, agent in enumerate((near, far)):
+        params = {"agent_id": str(agent.id), "handoff_id": str(uuid.uuid4()), **said}
+        await chart.event(firm, "approved", ago(hours=n + 1), params=params, member_id=ben)
+    lines = await _history(chart, anna)
+    assert [(line.agent, line.person) for line in lines] == [
+        ("Nora", "ben@acme.test"),
+        (None, "ben@acme.test"),
+    ]
+    assert {(line.reason, line.outcome) for line in lines} == {("too dear", "done")}
+    # An agent on its own knows the agents of its department.
+    assert [line.agent for line in await _history(chart, AUTOMATIC, agent=near)] == ["Nora", None]
+    # Nobody outside is told who works here, or what they wrote.
+    await chart.acme.change(
+        m.Department, team, frame={"tools": {"odoo": {"enabled": True, "read": True}}}
+    )
+    await chart.acme.release_agent(near, "odoo", {"contacts"}, None)
+    outside = await _history(chart, OUTSIDE, agent=near)
+    assert [(line.agent, line.person, line.reason) for line in outside] == [(None, None, None)] * 2
+    # Somebody who has left is not named any more.
+    await chart.acme.change(m.OrgMember, ben, deleted_at=NOW)
+    assert {line.person for line in await _history(chart, anna)} == {None}
+
+
+async def test_nobody_outside_hears_of_what_others_outside_wrote(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await chart.event(firm, "task_done", ago(hours=1), read={OUTSIDE_WORDS})
+    await chart.event(firm, "created", ago(hours=2))
+    frame = {"tools": {"odoo": {"enabled": True, "read": True}}}
+    agent = await chart.acme.agent(await chart.acme.team(frame=frame))
+    await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
+    assert [line.what for line in await _history(chart, OUTSIDE, agent=agent)] == ["created"]
+
+
+async def test_a_decision_without_an_outcome_says_nothing_of_one(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await chart.event(firm, "approved", params={"agent_id": str(uuid.uuid4())})
+    [line] = await _history(chart, await chart.person("anna", "contacts"))
+    assert line.outcome is None and line.reason is None
+
+
+async def test_changes_with_an_own_login_are_of_confirmed_records(chart: Chart) -> None:
+    mine, other = await chart.ref("S1", "sale.order"), await chart.ref("S2", "sale.order")
+    for order in (mine, other):
+        await chart.event(order, "confirmed")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(mine)
+    assert [line.record.name for line in await _history(chart, anna)] == ["S1"]
+
+
+# ------------------------------------------------------- suggestions and corrections
+
+
+async def test_a_suggestion_needs_both_sides_visible(chart: Chart) -> None:
+    await chart.on("desk")
+    a, b = await chart.ref("Solar21"), await chart.ref("Solar 21", system="desk")
+    await chart.key(a, "mail", "secret@solar21.de")
+    await chart.join(a, b, "likely", "mail")
+    anna = await chart.person("anna", "contacts")
+    ben = await chart.person("ben", "contacts", desk=True)
+    async with chart.asks(anna) as (db, sight):
+        assert await suggestions(db, sight) == []
+    async with chart.asks(ben) as (db, sight):
+        [found] = await suggestions(db, sight)
+    assert ({found.a.ref_id, found.b.ref_id}, found.reason) == ({a, b}, "mail")
+    # By what they are alike, never the address itself.
+    assert "secret" not in repr(found)
+    # A suggestion joins nothing.
+    assert len((await _thing(chart, ben, a)).records) == 1
+
+
+async def test_a_suggestion_with_an_own_login_needs_both_confirmed(chart: Chart) -> None:
+    await chart.on("desk")
+    a, b = await chart.ref("Solar21"), await chart.ref("Solar 21", system="desk")
+    await chart.join(a, b, "likely")
+    anna = await chart.person("anna", desk=True)
+    login = await chart.acme.credential(owner=anna)
+    await chart.opens()
+    async with chart.asks(anna) as (db, sight):
+        assert await suggestions(db, sight) == []
+    await chart.opens(a)
+    await chart.acme.change(m.Credential, login, name="Again")
+    async with chart.asks(anna) as (db, sight):
+        assert len(await suggestions(db, sight)) == 1
+
+
+async def _call(chart: Chart, method: str, path: str, who: str = ADMIN, **asked: Any) -> Any:
+    async with api() as client:
+        return await client.request(
+            method, f"{URL}{path}", headers=headers(chart.acme.tenant, who, "org_admin"), **asked
+        )
+
+
+async def _pair(chart: Chart) -> tuple[uuid.UUID, uuid.UUID]:
+    await chart.on("desk")
+    a, b = await chart.ref("Solar21"), await chart.ref("Solar 21", system="desk")
+    return a, b
+
+
+async def test_a_correction_needs_both_sides_visible(chart: Chart) -> None:
+    a, b = await _pair(chart)
+    await chart.person("anna", "contacts")
+    pair = {"a": str(a), "b": str(b)}
+    said = {**pair, "verdict": "same"}
+    unknown = {**said, "b": str(uuid.uuid4())}
+    # As administrator by role, and with one side only.
+    for who in (ADMIN, "anna@acme.test"):
+        answers = [await _call(chart, "POST", "/corrections", who, json=j) for j in (said, unknown)]
+        answers += [await _call(chart, "DELETE", "/corrections", who, params=pair)]
+        assert {r.status_code for r in answers} == {404}
+        assert len({r.text for r in answers}) == 1
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        assert not (await db.scalars(select(m.WorldCorrection))).all()
+
+
+async def test_a_correction_is_shown_with_the_thing_and_taken_back(chart: Chart) -> None:
+    a, b = await _pair(chart)
+    ben = await chart.person("ben", "contacts", desk=True)
+    anna = await chart.person("anna", "contacts")
+    pair = {"a": str(a), "b": str(b)}
+    who = "ben@acme.test"
+    r = await _call(chart, "POST", "/corrections", who, json={**pair, "verdict": "same"})
+    assert r.status_code == 204, r.text
+    thing = await _thing(chart, ben, a)
+    assert len(thing.records) == 2
+    [said] = thing.corrections
+    assert (said.verdict, {said.ref_id, said.other.ref_id}) == ("same", {a, b})
+    # Nothing of it for who sees one side only.
+    hers = await _thing(chart, anna, a)
+    assert hers.corrections == [] and len(hers.records) == 1
+    r = await _call(chart, "POST", "/corrections", who, json={**pair, "verdict": "different"})
+    assert r.status_code == 204
+    [said] = (await _thing(chart, ben, b)).corrections
+    assert (said.ref_id, said.other.ref_id, said.verdict) == (b, a, "different")
+    # Without its other side on the map it cannot be taken back, and is not offered.
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        gone = await db.get_one(m.WorldRef, a)
+        record_id = gone.record_id
+        await db.delete(gone)
+    assert (await _thing(chart, ben, b)).corrections == []
+    again = await chart.ref("Solar21", record_id=record_id)
+    pair["a"] = str(again)
+    assert len((await _thing(chart, ben, b)).corrections) == 1
+    assert (await _call(chart, "DELETE", "/corrections", who, params=pair)).status_code == 204
+    assert (await _thing(chart, ben, b)).corrections == []
+    assert (await _call(chart, "DELETE", "/corrections", who, params=pair)).status_code == 404
+
+
+async def test_what_cannot_be_one_thing_and_a_busy_map(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = await _pair(chart)
+    person = await chart.ref("Eva", kind="person", system="desk")
+    await chart.person("ben", "contacts", desk=True)
+    said = {"a": str(a), "verdict": "same"}
+    for other in (a, person):
+        r = await _call(
+            chart, "POST", "/corrections", "ben@acme.test", json={**said, "b": str(other)}
+        )
+        assert (r.status_code, r.json()["detail"]) == (422, {"code": "not_comparable"}), r.text
+
+    async def busy(*_: Any, **__: Any) -> None:
+        raise joins.MapBusy
+
+    monkeypatch.setattr("oc8.api.v1.world.correct", busy)
+    r = await _call(chart, "POST", "/corrections", "ben@acme.test", json={**said, "b": str(b)})
+    assert (r.status_code, r.json()["detail"]) == (409, {"code": "try_again"})
+
+
+# --------------------------------------------------------------------------- the routes
+
+
+async def test_hidden_and_unknown_are_one_answer(chart: Chart) -> None:
+    seen = await chart.ref("Solar21")
+    hidden = await chart.ref("INV1", "account.move")
+    await chart.person("anna", "contacts")
+    unknown = uuid.uuid4()
+    who = "anna@acme.test"
+    answers = [
+        *[await _call(chart, "GET", f"/things/{ref}", who) for ref in (hidden, unknown)],
+        *[
+            await _call(chart, "GET", "/path", who, params={"a": str(seen), "b": str(ref)})
+            for ref in (hidden, unknown)
+        ],
+    ]
+    assert {(r.status_code, r.text) for r in answers} == {(404, answers[0].text)}
+    assert "INV1" not in answers[0].text
+
+
+async def test_hidden_and_unknown_take_the_same_queries(chart: Chart) -> None:
+    from sqlalchemy import event
+
+    hidden = await chart.ref("INV1", "account.move")
+    anna = await chart.person("anna", "contacts")
+    ran: list[list[str]] = []
+    for ref_id in (hidden, uuid.uuid4()):
+        async with chart.asks(anna) as (db, sight):
+            said: list[str] = []
+            engine = (await db.connection()).sync_engine
+            event.listen(engine, "before_cursor_execute", lambda *a, said=said: said.append(a[2]))
+            assert await view(db, sight, ref_id) is None
+        ran.append(said)
+    assert ran[0] == ran[1] and ran[0]
+
+
+async def test_the_routes_answer_by_the_persons_own_rights(chart: Chart) -> None:
+    firm = await chart.ref("Solar21", facts={"city": "Bonn"})
+    order = await chart.ref("S1", "sale.order")
+    await chart.link(order, firm)
+    await chart.event(firm, "created")
+    await chart.person("anna", "contacts", "sales")
+    asked = {
+        "/search": {"q": "solar"},
+        f"/things/{firm}": {},
+        "/path": {"a": str(firm), "b": str(order)},
+        "/changes": {"since": ago(days=1).isoformat()},
+        "/suggestions": {},
+    }
+    answers = {}
+    for path_, params in asked.items():
+        r = await _call(chart, "GET", path_, "anna@acme.test", params=params)
+        assert r.status_code == 200, r.text
+        answers[path_] = r.json()
+        # An administrator without a release.
+        r = await _call(chart, "GET", path_, params=params)
+        assert "Solar21" not in r.text and "S1" not in r.text
+    assert answers["/search"]["hits"][0]["record"]["name"] == "Solar21"
+    thing = answers[f"/things/{firm}"]
+    assert thing["records"][0]["facts"] == {"city": "Bonn"}
+    assert thing["links"][0]["record"]["name"] == "S1"
+    assert [step["record"]["name"] for step in answers["/path"]] == ["Solar21", "S1"]
+    assert answers["/changes"]["lines"][0]["what"] == "created"
+
+
+# ------------------------------------------------------------------------ the only door
+
+#: What may name the map's tables, and why. Whatever else reads them passes over the
+#: asker's rights: what it wants to know it asks `world.read`.
+NAMES_THE_TABLES = {
+    # The door, and who is behind it.
+    "world/sight.py",
+    "world/read.py",
+    # Fill the map, and answer nobody.
+    "world/fetch.py",
+    "world/joins.py",
+    "world/retention.py",
+    "world/sources.py",
+    "world/sync.py",
+    "world/touches.py",
+    "world/write.py",
+    # Whether a source holds anything, and its state, for whoever set it up.
+    "world/preview.py",
+    "api/v1/world.py",
+    # Told of a source that stopped.
+    "notifications/events.py",
+    # The tables themselves, and what of them goes into a backup.
+    "models/__init__.py",
+    "models/world.py",
+    "backup/oscar.py",
+    "backup/tables.py",
+}
+OF_SOURCES_ONLY = {"api/v1/world.py", "notifications/events.py"}
+
+
+_OF_RECORDS = ("Ref", "Key", "Link", "Join", "Correction", "Event", "Touch")
+_TABLES = (*_OF_RECORDS, "Source", "Cursor")
+
+
+def _names(source: str, tables: tuple[str, ...]) -> bool:
+    """Whether the code names one of the tables: a model, or in a query as text."""
+    models = {f"World{table}" for table in tables}
+    spelled = re.compile(rf"\bworld_(?:{'|'.join(tables).lower()})\b")
+    tree = ast.parse(source)
+    comments = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return any(
+        (isinstance(node, ast.Attribute) and node.attr in models)
+        or (isinstance(node, ast.Name) and node.id in models)
+        or (isinstance(node, ast.alias) and node.name in models)
+        or (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in comments
+            and spelled.search(node.value) is not None
+        )
+        for node in ast.walk(tree)
+    )
+
+
+async def test_only_these_read_the_tables_of_the_map() -> None:
+    root = Path(oc8.__file__).parent
+    sources = {str(p.relative_to(root)): p.read_text() for p in root.rglob("*.py")}
+    assert {name for name, source in sources.items() if _names(source, _TABLES)} == (
+        NAMES_THE_TABLES
+    )
+    assert not [name for name in OF_SOURCES_ONLY if _names(sources[name], _OF_RECORDS)]
+    # Not blind to either way of naming one.
+    for reads in ("m.WorldRef.name", "text('SELECT * FROM world_event')", "from x import WorldKey"):
+        assert _names(reads, _OF_RECORDS)

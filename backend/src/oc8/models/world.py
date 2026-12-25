@@ -346,6 +346,8 @@ class WorldEvent(Base, PkMixin, TenantMixin):
     __table_args__ = (
         UniqueConstraint("tenant_id", "origin", name="uq_world_event_origin"),
         Index("ix_world_event_ref_happened", "tenant_id", "ref_id", "happened_at"),
+        # What is new, of all records.
+        Index("ix_world_event_happened", "tenant_id", "happened_at", "id"),
         # Read when a run, an approval or a member is deleted.
         Index("ix_world_event_run_id", "run_id", postgresql_where=text("run_id IS NOT NULL")),
         Index(

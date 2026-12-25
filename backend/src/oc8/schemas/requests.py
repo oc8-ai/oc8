@@ -1665,3 +1665,11 @@ class ChangeWorldSourceRequest(WorldLoginChoice):
         if sum(value is not None for value in asked) != 1:
             raise ValueError("name one login, or whether it is paused, or confirm what is gone")
         return self
+
+
+class CorrectWorldRequest(CamelModel):
+    """Two records of the map are the same thing, or are not."""
+
+    a: uuid.UUID
+    b: uuid.UUID
+    verdict: Literal["same", "different"]

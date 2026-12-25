@@ -779,7 +779,7 @@ async def _look(
             continue
         if departments is None:
             departments = await team_departments(db, member)
-            systems = await _systems(db, member.tenant_id)
+            systems = await systems_in_use(db, member.tenant_id)
             released = await released_by_name(
                 db,
                 tenant_id=member.tenant_id,
@@ -898,7 +898,9 @@ async def sight(
     return Sight(look.seen, {agent_id: frozenset(added) for agent_id, added in through.items()})
 
 
-async def _systems(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, list[m.McpConnection]]:
+async def systems_in_use(
+    db: AsyncSession, tenant_id: uuid.UUID
+) -> dict[str, list[m.McpConnection]]:
     """The connections in use by system, one for each name a system has."""
     from oc8.connections.tool_connection import not_retired
 

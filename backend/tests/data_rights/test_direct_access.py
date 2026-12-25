@@ -234,7 +234,8 @@ ASKS_A_SERVER = {
     "agent/tool_routing.py": None,
     "connections/read_only.py": None,
     # Asks for the organisation: what it fetches reaches people only through
-    # `world/visible.py`, which has a test of its own.
+    # `world/sight.py` and `world/read.py`; `test_only_these_read_the_tables_of_the_map`
+    # holds everything else to that. With a person's own login it asks for them alone.
     "world/fetch.py": None,
 }
 
