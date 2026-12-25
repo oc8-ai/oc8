@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -181,6 +181,24 @@ async def chosen_credentials(
         ):
             (direct if cred.id in enabled_here else everywhere).setdefault(cred.id, cred)
     return list((direct or everywhere).values())
+
+
+async def credentials_in_use(db: AsyncSession, credential_type: str) -> list[m.Credential]:
+    """The organisation logins of the type that are enabled for any department (a row
+    in `credential_department`, or `all_departments`) in this tenant, oldest first."""
+    enabled = select(m.CredentialDepartment.id).where(
+        m.CredentialDepartment.credential_id == m.Credential.id
+    )
+    stmt = (
+        select(m.Credential)
+        .where(
+            m.Credential.credential_type == credential_type,
+            m.Credential.owner_member_id.is_(None),
+            or_(m.Credential.all_departments.is_(True), exists(enabled)),
+        )
+        .order_by(m.Credential.created_at, m.Credential.name, m.Credential.id)
+    )
+    return list(await db.scalars(stmt))
 
 
 async def enabled_credentials(

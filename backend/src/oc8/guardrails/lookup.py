@@ -96,7 +96,7 @@ from oc8.agent.harness.stages.b_usage_limit import UsageHold, reserve_usage
 from oc8.agent.mcp_auth import declared_recipient_fields
 from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.authz import pdp
-from oc8.authz.pdp import Effect
+from oc8.authz.pdp import Decision, Effect
 from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.evaluate import (
     in_effect,
@@ -452,6 +452,32 @@ def lookup_permitted(
     )
     if static.state != "auto":
         return False
+    decision = read_decision(
+        ctx,
+        connection=connection,
+        read_tool=read_tool,
+        config=cfg,
+        arguments=arguments,
+        input_schema=None,
+        value_spec=value_spec,
+        attribute_specs=attribute_specs,
+    )
+    return decision.effect is Effect.ALLOW
+
+
+def read_decision(
+    ctx: GuardrailContext,
+    *,
+    connection: str,
+    read_tool: str,
+    config: Mapping[str, Any],
+    arguments: Mapping[str, Any],
+    input_schema: Mapping[str, Any] | None,
+    value_spec: Mapping[str, Any] | None,
+    attribute_specs: Sequence[Mapping[str, Any]],
+) -> Decision:
+    """The gate's verdict on this very read, made by the core and not by the
+    model. `input_schema`: None where nobody knows what else the tool takes."""
     args = dict(arguments)
     specs = [dict(spec) for spec in attribute_specs]
     applicable = [spec for spec in specs if not spec.get("tools") or read_tool in spec["tools"]]
@@ -461,17 +487,17 @@ def lookup_permitted(
         tier="read",
         right="read",
         arguments=args,
-        input_schema=None,
+        input_schema=input_schema,
         value_spec=value_spec,
         attribute_specs=specs,
         # A record condition on the read tool itself is doubt here (no
         # lookup for a lookup), so a tightening one refuses it.
-        refs=[cond.field for rule in gs.rules for cond in rule.conditions],
-        own_actions=gs.own_actions,
+        refs=[cond.field for rule in ctx.rules.rules for cond in rule.conditions],
+        own_actions=ctx.rules.own_actions,
         # The capa's declared recipient paths, as the gate reads the call.
-        recipient_fields=(declared_recipient_fields(cfg) or {}).get(read_tool),
+        recipient_fields=(declared_recipient_fields(dict(config)) or {}).get(read_tool),
     )
-    decision = decide_connection_call(
+    return decide_connection_call(
         ctx,
         facts=facts,
         # A skill threshold is a floor on a call's value; a read moves no
@@ -481,7 +507,6 @@ def lookup_permitted(
         value_eur=extract_value(args, dict(value_spec) if value_spec is not None else None),
         attributes=extract_attributes(args, applicable),
     )
-    return decision.effect is Effect.ALLOW
 
 
 @dataclass
