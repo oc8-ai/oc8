@@ -24,6 +24,11 @@ function whatToDo(problem: WorldProblem | string | null, t: T): string {
         "This system is no longer in the company overview. Add it again if it should be there.",
         "Dieses System ist nicht mehr in der Firmenübersicht. Nimm es neu auf, wenn es dort stehen soll.",
       );
+    case "already_answered":
+      return t(
+        "Somebody has already answered this. Look at the system again.",
+        "Das hat schon jemand beantwortet. Sieh dir das System noch einmal an.",
+      );
     case "already_on":
       return t(
         "This system is already in the company overview. You find it under Connections, Organisation.",

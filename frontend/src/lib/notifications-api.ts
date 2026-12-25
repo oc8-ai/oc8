@@ -16,7 +16,8 @@ export type NotificationKind =
   | "agent_lesson_proposed"
   | "agent_rule_suggested"
   | "trigger.paused"
-  | "data_rights.review";
+  | "data_rights.review"
+  | "world.source_stopped";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   "approval.created",
@@ -32,6 +33,7 @@ export const NOTIFICATION_KINDS: NotificationKind[] = [
   "agent_rule_suggested",
   "trigger.paused",
   "data_rights.review",
+  "world.source_stopped",
 ];
 
 interface LocalizedText {

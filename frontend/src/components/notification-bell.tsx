@@ -10,6 +10,7 @@ import {
   Lightbulb,
   ShieldQuestionMark,
   Table2,
+  Unplug,
   Workflow,
   ZapOff,
 } from "lucide-react";
@@ -48,6 +49,7 @@ const KIND_ICON = {
   "trigger.paused": ZapOff,
   // Links to `/governance`, or to the owner's own agent.
   "data_rights.review": DatabaseZap,
+  "world.source_stopped": Unplug,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

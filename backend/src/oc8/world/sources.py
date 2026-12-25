@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import ColumnElement, delete, select
+from sqlalchemy import ColumnElement, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -223,6 +223,16 @@ async def _held(
     return list(rows)
 
 
+def never_read(cursor: m.WorldCursor) -> bool:
+    """A kind the login does not open, as when its app is not installed: it ends
+    nothing but itself."""
+    return cursor.last_ok_at is None and refused(cursor)
+
+
+def refused(cursor: m.WorldCursor) -> bool:
+    return bool((cursor.token or {}).get("refused"))
+
+
 # ------------------------------------------------------------------- switching
 
 
@@ -259,8 +269,54 @@ async def go_on(db: AsyncSession, source: m.WorldSource, *, principal: Principal
     """Also after a problem: an administrator says it is solved."""
     if await login_of(db, source) is None:
         raise SourceRefused("login_missing")
+    if source.problem == "many_gone":
+        await _list_again(db, source, may_remove=False)
     source.state, source.problem = "filling", None
+    await _due_now(db, source)
     await _record(db, source, "world.source_resumed", principal)
+
+
+async def confirm_gone(db: AsyncSession, source: m.WorldSource, *, principal: Principal) -> None:
+    """An administrator says that the many missing records were deleted. Of
+    those, what the next listing misses as well is removed. `source`: held."""
+    if source.problem != "many_gone":
+        raise SourceRefused("already_answered")
+    await _list_again(db, source, may_remove=True)
+    source.problem = None
+    if source.state != "paused":
+        source.state = "filling"
+    await _due_now(db, source)
+    await _record(db, source, "world.source_gone_confirmed", principal)
+
+
+async def _list_again(db: AsyncSession, source: m.WorldSource, *, may_remove: bool) -> None:
+    """The kinds with missing records are listed again at once (`world.sync`):
+    to remove them if they still are, or to remove nothing."""
+    cursors = await db.scalars(
+        select(m.WorldCursor)
+        .where(m.WorldCursor.source_id == source.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    for cursor in cursors:
+        token = dict(cursor.token or {})
+        gone = token.pop("gone", None)
+        if gone is None:
+            continue
+        token |= {"gone": {**gone, "sure": True}} if may_remove else {"keep": True}
+        cursor.token = {**token, "list": None}
+    await db.flush()
+
+
+async def _due_now(db: AsyncSession, source: m.WorldSource) -> None:
+    """Whatever the last pass put off. A pass that runs now ends: its claim is
+    this time (`world.sync`)."""
+    await db.execute(
+        update(m.WorldCursor)
+        .where(m.WorldCursor.source_id == source.id)
+        .values(next_at=None, failures=0)
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 async def stop(db: AsyncSession, source: m.WorldSource, problem: Problem) -> None:
@@ -292,6 +348,7 @@ async def change_login(
     source.problem = None
     if source.state != "paused":
         source.state = "filling"
+    await _due_now(db, source)
     await _record(db, source, "world.source_login_changed", principal)
 
 
@@ -364,6 +421,8 @@ async def login_edited(db: AsyncSession, login: Login) -> None:
         source.without_optional = {}
         if await follow(db, await db.get_one(m.McpConnection, source.connection_id)):
             continue
+        # It may open a kind that was closed, or the way to the system.
+        await _due_now(db, source)
         if source.state == "failed" and source.problem in _LOGIN_PROBLEMS:
             source.state, source.problem = source.stopped_from or "filling", None
             await _record(db, source, "world.source_resumed", None)

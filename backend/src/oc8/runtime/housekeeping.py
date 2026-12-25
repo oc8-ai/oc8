@@ -45,6 +45,7 @@ from oc8.runtime.reconcile import (
     wake_cancelled_parked_runs,
 )
 from oc8.sandbox import get_sandbox_driver
+from oc8.world.retention import prune_world_history
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,9 @@ async def run_worker_housekeeping() -> None:
         messages past `conversation_log_retention_days` (`conversations.log`),
         likewise once a day;
     18. tell the administrators, or remind them, that agents wait for a
-        decision on who may ask them (`data_rights.review`) -- once a day.
+        decision on who may ask them (`data_rights.review`) -- once a day;
+    19. delete what the map remembers of more than 24 months ago, events and
+        what agents touched (`world.retention`) -- once a day.
 
     Only the run queue gets these -- an ingestion job has no containers, no
     agent to free and no evidence on disk. A sandbox runtime syncs its own
@@ -156,6 +159,7 @@ async def run_worker_housekeeping() -> None:
     await _run("archive_unused_lessons", archive_all_unused_lessons)
     await _run("prune_conversation_log", prune_all_conversation_logs)
     await _run("tell_all_administrators", tell_all_administrators)
+    await _run("prune_world_history", prune_world_history)
 
 
 __all__ = ["run_worker_housekeeping", "run_worker_startup"]

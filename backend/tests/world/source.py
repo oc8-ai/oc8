@@ -58,6 +58,11 @@ class Bridge:
     calls: list[Call] = field(default_factory=list)
     checks: int = 0
     check_takes_s: float = 0
+    #: Whether it filters, orders and finds only what the login may see, as a real
+    #: one does. Off: every record in the order it is listed here.
+    searches: bool = False
+    #: Runs between finding a page and reading it: a system answers no page at once.
+    race: Callable[[Call, list[dict[str, Any]]], None] | None = None
 
     async def call(self, connection_id: uuid.UUID, **asked: Any) -> str:
         arguments = asked["arguments"]
@@ -77,7 +82,12 @@ class Bridge:
         if missing := sorted(named & self.unknown_fields):
             raise McpToolError(f"{MARKER}: invalid field {missing}")
         found = self.records[kind]
+        if self.searches:
+            found = [row for row in found if _found(row, arguments["domain"])]
+            _sort(found, arguments["order"])
         page = found[arguments["offset"] :][: arguments["limit"]]
+        if self.race is not None:
+            self.race(self.calls[-1], page)
         answer: dict[str, Any] = {
             "records": [
                 {"id": row["id"], **{f: row.get(f, False) for f in arguments["fields"]}}
@@ -112,6 +122,44 @@ class Bridge:
         monkeypatch.setattr(credentials, "store_secret", secret)
         monkeypatch.setattr("oc8.agent.mcp_env.resolve_secret", secret)
         return self
+
+
+def _found(row: dict[str, Any], domain: list[Any]) -> bool:
+    """Whether a filter of the system holds: joined by "and" where nothing else
+    stands, operators before what they join. It compares times as it stores them,
+    without a zone."""
+    items = iter(domain)
+
+    def holds(item: Any) -> bool:
+        if item == "!":
+            return not holds(next(items))
+        if item in ("&", "|"):
+            both = [holds(next(items)), holds(next(items))]
+            return all(both) if item == "&" else any(both)
+        field_, operator, to = item
+        value = row.get(field_, False)
+        if isinstance(value, list):
+            value = value[0]
+        if operator in ("in", "not in"):
+            return (value in to) == (operator == "in")
+        if operator in ("=", "!="):
+            return ((value or False) == to) == (operator == "=")
+        if value is False:
+            return False
+        if isinstance(value, str) and "T" in value:
+            value = dt.datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M:%S")
+        return {"<": value < to, "<=": value <= to, ">": value > to, ">=": value >= to}[operator]
+
+    met = True
+    for item in items:
+        met = holds(item) and met
+    return met
+
+
+def _sort(rows: list[dict[str, Any]], order: str) -> None:
+    for part in reversed(order.split(",")):
+        name, _, way = part.strip().partition(" ")
+        rows.sort(key=lambda row: row[name], reverse=way == "desc")
 
 
 def records(count: int, **fields: Any) -> list[dict[str, Any]]:

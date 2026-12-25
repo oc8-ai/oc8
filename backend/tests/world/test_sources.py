@@ -790,13 +790,12 @@ async def test_the_problem_codes_are_one_list() -> None:
 
     codes = set(get_args(Problem))
     root = Path(oc8.world.__file__).parent
+    raised = r'(?:SourceUnavailable|LoginRefused|Incomplete|SourceRefused)\(\s*"(\w+)"'
+    # What a pass finds out is not raised but noted on the source.
+    noted = r'_stop\(db, source, "(\w+)"\)'
     used: set[str] = set()
-    for path in (root / "fetch.py", root / "sources.py", root / "preview.py"):
-        used |= set(
-            re.findall(
-                r'(?:SourceUnavailable|LoginRefused|Incomplete|SourceRefused)\(\s*"(\w+)"',
-                path.read_text(),
-            )
-        )
+    for name in ("fetch.py", "sources.py", "preview.py", "sync.py"):
+        for pattern in (raised, noted):
+            used |= set(re.findall(pattern, (root / name).read_text()))
     # None is left over either: the app would have a text nobody sees.
     assert used == codes

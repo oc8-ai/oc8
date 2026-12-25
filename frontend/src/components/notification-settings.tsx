@@ -32,6 +32,10 @@ export function NotificationSettings() {
     agent_rule_suggested: t("A rule suggestion from approvals", "Ein Regelvorschlag aus Freigaben"),
     "trigger.paused": t("Paused flow triggers", "Pausierte Flow-Auslöser"),
     "data_rights.review": t("Data access of agents", "Datenzugriff von Agents"),
+    "world.source_stopped": t(
+      "Systems that are no longer read",
+      "Systeme, die nicht mehr gelesen werden",
+    ),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>

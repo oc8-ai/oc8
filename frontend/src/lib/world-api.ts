@@ -14,6 +14,7 @@ export const WORLD_PROBLEMS = [
   "unknown_connection",
   "unknown_login",
   "unknown_source",
+  "already_answered",
   "already_on",
   "no_map",
   "personal_login",

@@ -1653,13 +1653,15 @@ class SwitchOnWorldSourceRequest(WorldLoginChoice):
 
 class ChangeWorldSourceRequest(WorldLoginChoice):
     """Another login, or `paused`: true stops the fetching, false goes on with
-    it, also after a problem."""
+    it, also after a problem. Or `confirm_gone`: the many records missing there
+    (`many_gone`) may go here too."""
 
     paused: bool | None = None
+    confirm_gone: Literal[True] | None = None
 
     @model_validator(mode="after")
     def _one_change(self) -> ChangeWorldSourceRequest:
-        asked = [self.credential_id, self.oauth_connection_id, self.paused]
+        asked = [self.credential_id, self.oauth_connection_id, self.paused, self.confirm_gone]
         if sum(value is not None for value in asked) != 1:
-            raise ValueError("name one login, or whether it is paused")
+            raise ValueError("name one login, or whether it is paused, or confirm what is gone")
         return self

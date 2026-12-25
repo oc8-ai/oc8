@@ -45,6 +45,7 @@ def _patch_sweeps(monkeypatch: pytest.MonkeyPatch, calls: list[str], *, failing:
         "sweep_all_suites",
         "sweep_all_finished_triggers",
         "run_source_schedules",
+        "prune_world_history",
     ):
         monkeypatch.setattr(housekeeping, name, fake(name))
     monkeypatch.setattr(housekeeping, "get_sandbox_driver", lambda: _Driver(calls))
@@ -72,6 +73,7 @@ async def test_tick_runs_every_sweep_in_order(monkeypatch: pytest.MonkeyPatch) -
         "sweep_all_suites",
         "sweep_all_finished_triggers",
         "run_source_schedules",
+        "prune_world_history",
     ]
 
 
@@ -81,7 +83,7 @@ async def test_one_failing_sweep_does_not_skip_the_rest(monkeypatch: pytest.Monk
 
     await housekeeping.run_worker_housekeeping()
 
-    assert calls[-9:] == [
+    assert calls[-10:] == [
         "sweep_knowledge_deletions",
         "prune_expired_links",
         "prune_read_notifications",
@@ -91,6 +93,7 @@ async def test_one_failing_sweep_does_not_skip_the_rest(monkeypatch: pytest.Monk
         "sweep_all_suites",
         "sweep_all_finished_triggers",
         "run_source_schedules",
+        "prune_world_history",
     ]
 
 

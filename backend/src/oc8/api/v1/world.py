@@ -27,9 +27,11 @@ from oc8.world.preview import preview
 from oc8.world.problems import WorldProblem
 from oc8.world.sources import (
     change_login,
+    confirm_gone,
     connection_of,
     go_on,
     login_of,
+    never_read,
     organisation_login,
     pause,
     source_connection,
@@ -139,7 +141,7 @@ async def change_source(
     with _problems():
         conn = await source_connection(db, principal.tenant_id, source_id)
         login = None
-        if body.paused is None:
+        if body.paused is None and body.confirm_gone is None:
             login = await organisation_login(
                 db,
                 conn,
@@ -151,6 +153,8 @@ async def change_source(
         source = await source_of(db, principal.tenant_id, source_id)
         if login is not None:
             await change_login(db, source, principal=principal, login=login)
+        elif body.confirm_gone:
+            await confirm_gone(db, source, principal=principal)
         elif body.paused:
             await pause(db, source, principal=principal)
         else:
@@ -169,9 +173,9 @@ async def switch_source_off(
 
 async def _source(db: AsyncSession, source: m.WorldSource, conn: m.McpConnection) -> WorldSourceDTO:
     login = await login_of(db, source)
-    cursors = (
-        await db.scalars(select(m.WorldCursor).where(m.WorldCursor.source_id == source.id))
-    ).all()
+    rows = await db.scalars(select(m.WorldCursor).where(m.WorldCursor.source_id == source.id))
+    # Without a kind this login never could read: there is nothing to wait for.
+    cursors = [cursor for cursor in rows if not never_read(cursor)]
     totals = [cursor.total for cursor in cursors if cursor.total is not None]
     times = [cursor.last_ok_at for cursor in cursors if cursor.last_ok_at is not None]
     every = bool(cursors)
