@@ -1197,11 +1197,12 @@ connections themselves.
     called from the next call on, reads and approved actions included, in every
     runtime. So is one whose settings are saved or whose test fails meanwhile,
     until it is connected again. A call that does not say which system it is
-    for is refused as well then. This holds for the work the agent hands on
-    with the system too, and for the agent it comes back to. A run that starts
-    anew does use a capa's tool or a login chosen for the agent whose system is
-    not connected, as before: to stop that, switch the system off for the
-    department or the agent.
+    for is refused as well then. This also holds for an
+    agent the work is handed to, or comes back to, when it is given that very
+    connection. A run that finds its systems by itself, any newly started one
+    included, does use a capa's tool, a login chosen for the agent or a
+    department's default connection that is not connected, as before: to stop
+    that, switch the system off for the department or the agent.
   - **An approved action whose system was renamed or removed since** is not
     sent and not asked for again. The run and the approval say so, and that the
     task has to be started again. For a rename this holds for approvals asked
