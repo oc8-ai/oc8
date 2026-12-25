@@ -1,5 +1,12 @@
 """What is hidden changes nothing: an answer over the whole map is the answer over a map
-that never had it. Random maps, and who sees what worked out here a second time."""
+that never had it. Random maps, and who sees what worked out here a second time.
+
+Among the random records are some that are put together (`World.hard`), as chance alone
+rarely makes them. It finds only what an answer says: not how long it took or how many
+calls it needed (`test_read`, `test_sight`), nor what comes of rules and logins of agents,
+as every agent here reaches the system and all logins lead to one place (`test_sight`).
+Two people of one mailbox, more holders of a key than may be alike and a limit that cuts
+off what is hidden are too rare here to rely on: `test_read` has a test for each."""
 
 from __future__ import annotations
 
@@ -16,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, Asker
+from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS
 from oc8.world import joins, read
 from oc8.world.contract import WITHIN_A_THING
 from oc8.world.read import changes, path, search, suggestions, view, visible_refs
@@ -27,7 +35,7 @@ from tests.world.test_sight import REACH
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
 SEEDS = range(4)
-#: Of the nine askers so many play on each map, another part of them every time.
+#: Of the ten askers so many play on each map, another part of them every time.
 EACH = 4
 NAMES = ("Solar21", "Solar21 GmbH", "Solar Nord", "Eva Klein", "Klein Bau", "Nord Bau AG")
 KEYS = (
@@ -38,9 +46,17 @@ KEYS = (
     ("domain", "nord-bau.de"),
 )
 WHAT = ("created", "status_changed", "confirmed", "paid", "cancelled", "agent_changed")
+SECRET = "An agent nobody here may know"
+#: An area no release and no login opens.
+NOBODYS = "nobody's"
 #: Kinds whose records the login shows by their name alone when it may not read the
 #: field, and `state`, which a task shows itself without.
-CLOSED_FIELDS = ("vat", "website", "state", "amount_total", "priority")
+CLOSED_FIELDS: tuple[set[str], ...] = (
+    {"state"},
+    set(),
+    {"vat", "priority"},
+    {"amount_total"},
+)
 
 
 @dataclass
@@ -55,6 +71,8 @@ class Eyes:
     #: What their own login shows: which records, but not these fields.
     shown: set[uuid.UUID] = field(default_factory=set)
     has_login: bool = False
+    #: What a run may have read whose work they hear of.
+    marks: set[str] = field(default_factory=set)
     closed: set[str] = field(default_factory=set)
 
 
@@ -64,15 +82,19 @@ class Row:
     system: str
     entity: str
     private: bool
+    area: str
+    #: The same record, whichever connection read it.
+    record: tuple[str, str, str]
 
 
 def _level(eyes: Eyes, row: Row) -> str | None:
     """How much the asker sees of a record, whoever names it: all, all but the
     optional fields, or its name."""
-    area = "all" if row.system == "desk" else ENTITIES[row.entity][1]
-    if area in eyes.areas.get(row.system, ()):
+    if row.area in eyes.areas.get(row.record[0], ()):
         return "whole"
-    if not eyes.has_login or row.system != "odoo" or row.id not in eyes.shown:
+    # An agent has only one of the two connections.
+    reached = ("odoo",) if eyes.agent else ("odoo", "odoo2")
+    if not eyes.has_login or row.system not in reached or row.id not in eyes.shown:
         return None
     needs = {
         "res.partner": {"vat", "website"},
@@ -108,34 +130,91 @@ class World:
         self.chart, self.dice = chart, random.Random(seed)
         self.rows: dict[uuid.UUID, Row] = {}
         self.links: list[tuple[uuid.UUID, uuid.UUID, str]] = []
+        #: One whose events tell of a field a login may lack.
+        self.task = uuid.uuid4()
+        #: What runs may have read.
+        self.marks: list[str] = []
+
+    async def _ref(self, system: str, entity: str = "res.partner", **fields: Any) -> uuid.UUID:
+        """A record. Its `area` is one nobody has, where one is named."""
+        chart, kind = self.chart, fields.setdefault("kind", ENTITIES[entity][0])
+        name = fields.pop("name", f"{kind} Solar {len(self.rows)}")
+        area = chart.areas[system] or ENTITIES[entity][1]
+        if other := fields.pop("area", None):
+            area = other
+            fields["entry"] = chart.entry(area, system)
+        fields.setdefault("changed_there", NOW - dt.timedelta(hours=len(self.rows)))
+        fields.setdefault("record_id", str(1000 + len(self.rows)))
+        id_ = await chart.ref(name, entity, system=system, **fields)
+        place = "odoo" if system == "odoo2" else system
+        record = place, entity, fields["record_id"]
+        private = fields.get("only_when_named", False)
+        self.rows[id_] = Row(id_, system, entity, private, area, record)
+        return id_
 
     async def fill(self, agents: list[m.Agent]) -> None:
         chart, dice = self.chart, self.dice
-        for n in range(34):
+        for n in range(26):
             entity = dice.choice(["res.partner"] * 5 + [*ENTITIES][1:])
             system = dice.choice(("odoo", "odoo", "desk"))
             kind = ENTITIES[entity][0]
             if entity == "res.partner":
                 kind = dice.choice(("company", "company", "person", "address"))
-            private = kind == "person" and dice.random() < 0.6
-            id_ = await chart.ref(
-                dice.choice(NAMES) if entity == "res.partner" else f"{kind} Solar {n}",
-                entity,
-                system=system,
-                kind=kind,
-                only_when_named=private,
-                archived=dice.random() < 0.1,
-                is_open=dice.choice((True, False, None)),
-                status=dice.choice(("New", None)),
-                facts={"priority": str(n), "state": "done"} if entity == "project.task" else {},
-                roles=[dice.choice(("customer", "supplier"))] if entity != "res.partner" else [],
-                changed_there=NOW - dt.timedelta(hours=n),
-            )
-            self.rows[id_] = Row(id_, system, entity, private)
+            fields: dict[str, Any] = {
+                "kind": kind,
+                "only_when_named": kind == "person" and dice.random() < 0.6,
+                "archived": dice.random() < 0.1,
+                "is_open": dice.choice((True, False, None)),
+                "status": dice.choice(("New", None)),
+                "facts": {"priority": str(n), "state": "done"} if entity == "project.task" else {},
+                "roles": (
+                    [dice.choice(("customer", "supplier"))] if entity != "res.partner" else []
+                ),
+            }
+            if entity == "res.partner":
+                fields["name"] = dice.choice(NAMES)
+            id_ = await self._ref(system, entity, **fields)
+            if system == "odoo" and dice.random() < 0.2:
+                same: dict[str, Any] = {"changed_there": NOW - dt.timedelta(hours=n)}
+                same |= {"record_id": self.rows[id_].record[2]}
+                name = chart.names[id_]
+                await self._ref("odoo2", entity, **{**fields, "name": name, **same})
         await self._connect()
-        for id_ in self.rows:
+        await self.hard()
+        await chart.rejoin()
+        for id_ in list(self.rows):
             for _ in range(dice.randrange(3)):
                 await self._event(id_, agents)
+
+    async def hard(self) -> None:
+        """What chance alone rarely puts together."""
+        chart = self.chart
+        for n in range(3):
+            # A private person named by the order of an address of theirs.
+            who = await self._ref("odoo", kind="person", only_when_named=True)
+            address = await self._ref("odoo", kind="address")
+            await self._link(address, who, "part_of")
+            await self._link(await self._ref("odoo", "sale.order"), address, "belongs_to")
+            # A key only these have, and one a second record has too.
+            here, there = await self._ref("odoo"), await self._ref("desk")
+            for id_ in (here, there):
+                await chart.key(id_, "vat", f"rare {n}")
+            if n:
+                # The last one nobody sees.
+                second = await self._ref("odoo", area=None if n == 1 else NOBODYS)
+                await chart.key(second, "vat", f"rare {n}")
+        # What came of a field a login may lack.
+        self.task = await self._ref(
+            "odoo", "project.task", facts={"priority": "1", "state": "done"}
+        )
+        await chart.event(self.task, "done", params={"field": "state", "to": "done"})
+        # One of two is sure to be the other, but for a third that nobody sees.
+        a, a2 = await self._ref("odoo"), await self._ref("odoo")
+        b, hidden = await self._ref("desk"), await self._ref("desk", area=NOBODYS)
+        for id_ in (a, b):
+            await chart.key(id_, "vat", "held")
+        for pair in ((b, a2), (a, hidden), (a2, hidden)):
+            await chart.said(*pair)
 
     async def _connect(self) -> None:
         chart, dice = self.chart, self.dice
@@ -155,31 +234,42 @@ class World:
                 for rule, value in dice.sample(KEYS, dice.randrange(3)):
                     if rule != "vat" or dice.random() < 0.7:
                         await chart.key(row.id, rule, value)
-        partners = [row.id for row in self.rows.values() if row.entity == "res.partner"]
+        # Of a record read twice only one is named: a second time it would be the same.
+        partners = [
+            row.id
+            for row in self.rows.values()
+            if row.entity == "res.partner" and row.system != "odoo2"
+        ]
         said = set()
         for _ in range(5):
             a, b = sorted(dice.sample(partners, 2))
             if (a, b) not in said:
                 said.add((a, b))
                 await chart.said(a, b, dice.choice(("same", "same", "different")))
-        await chart.rejoin()
 
     async def _link(self, a: uuid.UUID, b: uuid.UUID, kind: str) -> None:
         await self.chart.link(a, b, kind)
         self.links.append((a, b, kind))
 
     async def _event(self, id_: uuid.UUID, agents: list[m.Agent]) -> None:
-        dice = self.dice
-        what = dice.choice(WHAT)
-        params: dict[str, Any] = {"field": dice.choice(("state", "stage_id")), "to": "x"}
-        read: set[str] = set()
-        if what.startswith("agent_"):
-            params = {"agent_id": str(dice.choice(agents).id), "reason": "asked to"}
-            params["outcome"] = "done"
-            if dice.random() < 0.5:
-                read = {self.chart.entry(dice.choice(sorted(ALL_ODOO)))}
+        chart, dice = self.chart, self.dice
+        what = dice.choice((*WHAT, "agent_changed"))
         at = NOW - dt.timedelta(minutes=dice.randrange(60 * 24))
-        await self.chart.event(id_, what, at, params=params, read=read)
+        if not what.startswith("agent_"):
+            params = {"field": dice.choice(("state", "stage_id")), "to": "x"}
+            await chart.event(id_, what, at, params=params)
+            return
+        read: set[str] = set()
+        if dice.random() < 0.6:
+            read = {dice.choice(self.marks)}
+        # It says in words what must be known to hear of it.
+        params = {"reason": f"needs <{'>, <'.join(sorted(read))}>", "outcome": "done"}
+        params["agent_id"] = str(dice.choice(agents).id)
+        await chart.event(id_, what, at, params=params, read=read)
+        if dice.random() < 0.7:
+            # The source tells of the same change.
+            params = {"field": "stage_id", "to": "y"}
+            await chart.event(id_, "status_changed", at + dt.timedelta(minutes=1), params=params)
 
     async def delete_hidden(self, db: AsyncSession, eyes: Eyes, seen: dict[uuid.UUID, str]) -> None:
         """What the asker does not see is not there and never was."""
@@ -200,6 +290,10 @@ class World:
         bare = [id_ for id_, level in seen.items() if level == "bare"]
         partly = [id_ for id_, level in seen.items() if level == "required"]
         event, key, link = m.WorldEvent, m.WorldKey, m.WorldLink
+        for one in await db.scalars(select(event).where(event.data_rights.is_not(None))):
+            if not set(one.data_rights[AREAS_KEY]) <= eyes.marks:
+                await db.delete(one)
+        await db.flush()
         by_system = event.origin.startswith("source:")
         await db.execute(delete(event).where(event.ref_id.in_(bare), by_system))
         lost = event.params["field"].astext.in_(eyes.closed)
@@ -260,10 +354,10 @@ async def _askers(chart: Chart, dice: random.Random) -> tuple[list[Eyes], list[m
     def some(least: int = 0) -> list[str]:
         return dice.sample(sorted(ALL_ODOO), dice.randint(least, len(ALL_ODOO)))
 
-    team_areas, own_areas, outside = some(1), some(), some(1)
+    team_areas, own_areas, outside = some(1), some(1), some(1)
     team = await chart.acme.team("Agents", **REACH)
     await chart.acme.release(team, "odoo", team_areas)
-    agent = await chart.acme.agent(team)
+    agent = await chart.acme.agent(team, narrowing=REACH["frame"])
     await chart.acme.release_agent(agent, "odoo", outside, None)
     eyes = [
         Eyes("an agent nobody asked", AUTOMATIC, agent, {"odoo": set(team_areas)}),
@@ -283,8 +377,25 @@ async def _askers(chart: Chart, dice: random.Random) -> tuple[list[Eyes], list[m
         asker = Asker("person", who)
         eyes.append(Eyes(called, asker, None, theirs, has_login=login))
         both = {"odoo": set(areas) & set(team_areas)}
-        eyes.append(Eyes(f"{called}, by an agent", asker, agent, both, has_login=False))
-    return eyes, [agent, await chart.acme.agent(team)]
+        eyes.append(Eyes(f"{called}, by an agent", asker, agent, both))
+        if login and areas:
+            eyes.append(Eyes(f"{called}, all by an agent", asker, agent, both, has_login=True))
+    for one in eyes:
+        one.marks = {chart.entry(area, of) for of, some in one.areas.items() for area in some}
+        if one.asker is not OUTSIDE:
+            one.marks.add(OUTSIDE_WORDS)
+        if one.has_login and one.agent is None:
+            one.marks |= {f"{key}:member:{one.asker.member_id}" for key in chart.keys.values()}
+    far = await chart.acme.agent(await chart.acme.team("Far"))
+    await chart.acme.change(m.Agent, far.id, name=SECRET)
+    return eyes, [agent, far]
+
+
+def _made_from(eyes: Eyes, world: World) -> set[str]:
+    """What an answer to them may be made from."""
+    if not eyes.has_login:
+        return eyes.marks
+    return eyes.marks | {f"{world.chart.keys['odoo']}:member:{eyes.asker.member_id}"}
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -297,11 +408,17 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
         # As with thousands of records: back over the events step by step.
         monkeypatch.setattr(read, "_FEW", 0)
     await chart.on("desk")
+    # A second connection to the same place.
+    await chart.on("odoo2", of="odoo")
     world = World(chart, seed)
     askers, agents = await _askers(chart, world.dice)
+    entries = [chart.entry(area) for area in sorted(ALL_ODOO)]
+    persons = [f"{chart.keys['odoo']}:member:{eyes.asker.member_id}" for eyes in askers[2:]]
+    world.marks = [*entries, chart.entry("all", "desk"), OUTSIDE_WORDS, *sorted({*persons})]
     await world.fill(agents)
     ids, told = list(world.rows), 0
-    for eyes in (askers * 2)[(first := seed * EACH % len(askers)) : first + EACH]:
+    start = seed * EACH % len(askers)
+    for eyes in (askers * 2)[start : start + EACH]:
         chart.bridge.unknown_fields = set()
         await chart.opens()
         if seed % 2:
@@ -309,9 +426,15 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
             # mark says: here they reach everything.
             monkeypatch.setattr(read, "_BACK", (3, 7, 500 if eyes.has_login else 11))
         if eyes.has_login:
-            eyes.shown = {id_ for id_ in ids if world.dice.random() < 0.6}
-            eyes.closed = set(world.dice.sample(CLOSED_FIELDS, world.dice.randrange(3)))
-            await chart.opens(*(id_ for id_ in eyes.shown if world.rows[id_].system == "odoo"))
+            records = sorted({row.record for row in world.rows.values()})
+            open_ = {record for record in records if world.dice.random() < 0.6}
+            open_ |= {world.rows[world.task].record}
+            open_ -= {row.record for row in world.rows.values() if row.area == NOBODYS}
+            eyes.shown = {id_ for id_ in ids if world.rows[id_].record in open_}
+            nth = [one.called for one in askers if one.has_login].index(eyes.called)
+            eyes.closed = CLOSED_FIELDS[nth % len(CLOSED_FIELDS)]
+            first = {world.rows[id_].record: id_ for id_ in ids if id_ in eyes.shown}
+            await chart.opens(*(id_ for record, id_ in first.items() if record[0] == "odoo"))
             chart.bridge.unknown_fields = eyes.closed
         seen = _visible(eyes, world.rows, world.links)
         hidden = {str(id_) for id_ in ids if id_ not in seen}
@@ -326,7 +449,13 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
             await chart.forget()
             before = await _everything(db, eyes, asked_for, pairs)
             for asked, answer in before.items():
-                assert not [id_ for id_ in hidden if id_ in repr(answer)], (eyes.called, asked)
+                said = repr(answer)
+                assert not [id_ for id_ in hidden if id_ in said], (eyes.called, asked)
+                others = {*world.marks} - eyes.marks
+                assert not [mark for mark in others if f"<{mark}>" in said], (eyes.called, asked)
+                assert SECRET not in said
+                if answer is not None:
+                    assert answer.made_from <= _made_from(eyes, world), (eyes.called, asked)
             await chart.forget()
             await world.delete_hidden(db, eyes, seen)
             after = await _everything(db, eyes, asked_for, pairs)
