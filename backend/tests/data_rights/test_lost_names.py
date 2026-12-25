@@ -316,6 +316,34 @@ async def test_an_archived_department_is_not_named_to_others(
     assert "Anna" not in refused.text
 
 
+@pytest.mark.parametrize("left", ["removed", "gone", "still here"])
+async def test_what_can_never_be_restored_uses_no_name(
+    world: World, client: AsyncClient, left: str
+) -> None:
+    """The archived department of its own of somebody who left, with its agents:
+    restoring it is refused."""
+    anna = await world.person("anna")
+    team = await world.team(
+        "Anna", frame={**_frame(), "closed": True}, kind="personal", owner_member_id=anna
+    )
+    await world.agent(team, narrowing={"tools": {BILLING: ON}})
+    await _delete(client, world, await _by_hand(client, world))
+    await _archived(world, m.Department, team)
+    if left == "still here":
+        _refused(await _create(client, world, url=OTHER), others=True)
+        return
+    if left == "removed":
+        await world.change(m.OrgMember, anna, deleted_at=dt.datetime.now(dt.UTC))
+    else:
+        await world.change(m.Department, team, owner_member_id=uuid.uuid4())
+    path = f"/api/v1/departments/{team}/restore"
+    refused = await client.post(path, headers=_admin(world))
+    assert (refused.status_code, "owner_left" in refused.text) == (409, True), refused.text
+    r = await _create(client, world, url=OTHER)
+    assert r.status_code == 201, r.text
+    assert await _kept(world) == []
+
+
 async def _switched_on(world: World, how: str) -> None:
     """`billing` gets a use it did not have, one way or another."""
     if how == "department":
@@ -803,3 +831,24 @@ async def test_somebody_else_may_be_confirmed_instead(world: World, client: Asyn
     r = await _create(client, world, url=OTHER, confirmedNames=[BILLING])
     assert r.status_code == 201, r.text
     assert await _kept(world) == []
+
+
+async def test_a_name_confirmed_in_a_setup_is_the_capas(world: World, client: AsyncClient) -> None:
+    """Its row was renamed, another server had the name and lost it. The rules
+    went to the capa then, so that server is asked about once the capa has
+    lost the name too."""
+    await world.team(frame=_frame())
+    capa_id = await _added(client, world, _asks_for_address())
+    assert (await _patch(client, world, await _row(world, BILLING), name="mine")).status_code == 200
+    r = await _create(client, world, url=OTHER, confirmedNames=[BILLING])
+    assert r.status_code == 201, r.text
+    await _delete(client, world, uuid.UUID(r.json()["id"]))
+    _refused(await _set_up(client, world, capa_id, SAME))
+    given = await _set_up(client, world, capa_id, SAME, confirmedNames=[BILLING])
+    assert given.status_code == 200, given.text
+    assert await _connections(world) == [BILLING]
+    async with world.app_session(world.tenant) as db:
+        # The name the setup took from its row is lost, this one is not.
+        assert list(await db.scalars(select(m.LostSystemName.name))) == ["mine"]
+    await _delete(client, world, (await _row(world, BILLING)).id)
+    _refused(await _create(client, world, url=OTHER), departments=["Sales"])

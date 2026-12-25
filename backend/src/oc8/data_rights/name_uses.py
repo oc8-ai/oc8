@@ -1,8 +1,10 @@
 """What still uses a system's name: the departments and agents with rules
 under it (`oc8.data_rights.lost_names`).
 
-An archived one counts, since restoring it brings its rules back; an agent's
-older versions do not, or a name would never be free again.
+An archived one counts, since restoring it brings its rules back. Not a
+department whose owner has left, nor its agents: it cannot be restored
+(`departments.personal.ensure_owner_present`). An agent's older versions do not
+count, or a name would never be free again.
 
 Before a flush stores a new use, the record of a name nothing used until then
 goes: whoever names a system from then on does not mean the lost one. Old rules
@@ -20,7 +22,7 @@ from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, event, inspect, select
+from sqlalchemy import and_, delete, event, inspect, not_, select
 from sqlalchemy.orm import Session
 
 from oc8 import models as m
@@ -41,6 +43,17 @@ def users_of(session: Session, tenant_id: uuid.UUID, name: str) -> list[NameUser
     """The departments whose frame switches the name on, and the agents that
     have it switched on, a rule for it or a login chosen for it, as edited or
     as published. Switched off, it lets nobody do anything."""
+    owner = select(m.OrgMember.id).where(
+        m.OrgMember.id == m.Department.owner_member_id,
+        m.OrgMember.tenant_id == m.Department.tenant_id,
+        m.OrgMember.deleted_at.is_(None),
+    )
+    # Never NULL, for an agent whose department is gone too.
+    gone_for_good = and_(
+        m.Department.deleted_at.is_not(None),
+        m.Department.owner_member_id.is_not(None),
+        not_(owner.exists()),
+    )
     departments = session.execute(
         select(
             m.Department.id,
@@ -50,7 +63,7 @@ def users_of(session: Session, tenant_id: uuid.UUID, name: str) -> list[NameUser
             m.Department.frame["tools"],
             m.Department.pending_frame_tools,
         )
-        .where(m.Department.tenant_id == tenant_id)
+        .where(m.Department.tenant_id == tenant_id, not_(gone_for_good))
         .order_by(m.Department.name)
     )
     found = [
@@ -81,7 +94,7 @@ def users_of(session: Session, tenant_id: uuid.UUID, name: str) -> list[NameUser
         )
         .outerjoin(m.Department, m.Department.id == m.Agent.department_id)
         .outerjoin(m.AgentVersion, m.AgentVersion.id == m.Agent.current_version_id)
-        .where(m.Agent.tenant_id == tenant_id)
+        .where(m.Agent.tenant_id == tenant_id, not_(gone_for_good))
         .order_by(m.Agent.name)
     )
     for agent_id, title, dept_id, kind, gone, dept_gone, *said in agents.tuples():

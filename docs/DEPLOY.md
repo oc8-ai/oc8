@@ -1203,6 +1203,9 @@ connections themselves.
     a system was renamed or deleted and another one has its name since. Older
     versions alone do not keep a name; where nobody took it before you went
     back, it is kept from then on.
+  - **Before you switch a system's entry on again** in a department or an
+    agent, check that its name still means the same system: an entry that is
+    switched off does not keep the name.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**

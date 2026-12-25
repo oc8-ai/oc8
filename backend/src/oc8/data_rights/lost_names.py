@@ -314,13 +314,12 @@ async def claim_set_up(
     confirmed: Collection[str] = (),
 ) -> None:
     """After a connection's settings were stored under a name it has: the
-    record goes when they lead to the system that lost it. A capa that is not
-    shipped, let in as the one that did (`claim_for_capa`), is refused when
-    they lead elsewhere."""
-    records = await _records(db, conn.tenant_id, conn.name)
-    if any(_is(system, conn) for system in records):
-        await _forget(db, conn.tenant_id, conn.name)
+    record goes when they lead to the system that lost it, or when the rules
+    were said to be meant for its capa. A capa that is not shipped, let in as
+    the one that did (`claim_for_capa`), is refused when they lead elsewhere."""
+    if await came_back(db, conn):
         return
+    records = await _records(db, conn.tenant_id, conn.name)
     capa = system_of(conn)[0]
     if capa and any(system.capa == capa and not system.shipped for system in records):
         await _refuse_or_confirm(
@@ -328,15 +327,17 @@ async def claim_set_up(
         )
 
 
-async def came_back(db: AsyncSession, conn: m.McpConnection) -> None:
+async def came_back(db: AsyncSession, conn: m.McpConnection) -> bool:
     """After a capa made `conn`: the record goes when it is the system's, or
-    when the rules were said to be meant for this capa."""
+    when the rules were said to be meant for this capa. Whether it went."""
     records = await _records(db, conn.tenant_id, conn.name)
     meant = f"{system_of(conn)[0]}:"
     if any(_is(system, conn) for system in records) or (
         records and all((system.confirmed_for or "").startswith(meant) for system in records)
     ):
         await _forget(db, conn.tenant_id, conn.name)
+        return True
+    return False
 
 
 async def may_be_made(db: AsyncSession, conn: m.McpConnection, manifest: Mapping[str, Any]) -> bool:
