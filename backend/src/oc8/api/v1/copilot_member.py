@@ -17,7 +17,7 @@ from oc8.agent.assistant import OSCAR_NAME, get_or_create_assistant
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental, require_permission
 from oc8.api.v1.agent_memory import domain_errors
-from oc8.api.v1.run import reader_doors, run_to_dto
+from oc8.api.v1.run import reader_doors_of, run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.copilot import followups as fu
@@ -26,6 +26,7 @@ from oc8.copilot import notes as nt
 from oc8.copilot import profile as pr
 from oc8.copilot import responsibilities as rs
 from oc8.data_rights.results import hidden_runs
+from oc8.db.once import each_query_once
 from oc8.learning import proposals as lp
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
@@ -256,12 +257,14 @@ async def list_delegations(
         .all()
     )
     hidden = await hidden_runs(db, rows, member_id=actor.member.id)
-    return [
-        run_to_dto(
-            run, agent_version_no=await pinned_version_no(db, run), hidden=run.id in hidden
-        ).model_copy(update=await reader_doors(request, db, actor, run))
-        for run in rows
-    ]
+    doors = await reader_doors_of(request, db, actor, rows)
+    with each_query_once(db):
+        return [
+            run_to_dto(
+                run, agent_version_no=await pinned_version_no(db, run), hidden=run.id in hidden
+            ).model_copy(update=doors[run.id])
+            for run in rows
+        ]
 
 
 @router.get("/copilot/notes", response_model=list[CopilotNoteDTO])

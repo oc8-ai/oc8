@@ -35,6 +35,7 @@ from oc8.data_rights.review import (
     require_administered,
 )
 from oc8.data_rights.systems import is_shipped, lost_on_delete
+from oc8.db.once import each_query_once
 from oc8.departments.repo import live_department
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 from oc8.schemas.dto import (
@@ -150,7 +151,8 @@ async def member_data_rights(
     member = await live_member(db, member_id)
     if member is None or member.tenant_id != actor.principal.tenant_id:
         raise _refusal("unknown_member")
-    reach = await member_reach(db, member, for_themselves=member.id == actor.member.id)
+    with each_query_once(db):
+        reach = await member_reach(db, member, for_themselves=member.id == actor.member.id)
     return MemberDataRightsDTO(
         id=member.id,
         name=member.display_name or member.subject,

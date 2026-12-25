@@ -562,7 +562,14 @@ async def lookups_allowed(
         return True
     try:
         async with _contained(db):
+            # Of a call only the areas it touches are judged: once for all the
+            # reads that touch the same ones.
+            judged: set[frozenset[str] | None] = set()
             for tool, arguments in reads:
+                placed = _placed(conn, tool, arguments)
+                if placed in judged:
+                    continue
+                judged.add(placed)
                 verdict = await decide_data(
                     db,
                     asker=check.asker,

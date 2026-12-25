@@ -14,7 +14,9 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from oc8.data_rights.asker import words_end_account
+from oc8.data_rights.asker import load_chats_and_triggers, words_end_account
+from oc8.db.lists import one_of
+from oc8.db.once import each_query_once
 from oc8.ids import uuid_or_none
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
@@ -51,13 +53,14 @@ async def comments_that_end_accounts(
     """`comment_ends_account` for a page of cards; only open ones take a comment."""
     pending = [a for a in approvals if a.status == "pending"]
     named = {uuid_or_none((a.payload or {}).get("run_id")) for a in pending} - {None}
-    # Read once and held while the page is built: each card then finds its run
-    # in the session instead of asking for it.
-    held = list(await db.scalars(select(AgentRun).where(AgentRun.id.in_(named)))) if named else []
     found = {}
-    for approval in pending:
-        effect = await comment_ends_account(db, approval, member_id)
-        if effect is not None:
-            found[approval.id] = effect
-    del held
+    with each_query_once(db):
+        # Read together first: each card then finds its run in the session.
+        if named:
+            runs = await db.scalars(select(AgentRun).where(one_of(AgentRun.id, named)))
+            await load_chats_and_triggers(db, runs)
+        for approval in pending:
+            effect = await comment_ends_account(db, approval, member_id)
+            if effect is not None:
+                found[approval.id] = effect
     return found
