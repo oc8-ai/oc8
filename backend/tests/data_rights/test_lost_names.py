@@ -14,6 +14,7 @@ from httpx import AsyncClient, Response
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agents.versioning import publish_version
 from oc8.authz.pdp import ToolPolicy
 from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.connections.usable import direct_connection
@@ -380,6 +381,62 @@ async def test_a_new_use_beside_an_old_one_changes_nothing(
     _refused(await _create(client, world, url=OTHER))
     # And saving the old one again is none.
     await world.change(m.Department, team, frame=_frame(modify=False))
+    _refused(await _create(client, world, url=OTHER))
+
+
+@pytest.mark.parametrize("what", ["assigned", "rule"])
+async def test_going_back_to_an_older_version_brings_the_old_rules_back(
+    world: World, client: AsyncClient, what: str
+) -> None:
+    """Nothing used the name by then, but the rules are the lost system's."""
+    before = {"narrowing": _frame(), "guardrails": {"rules": []}}
+    if what == "rule":
+        before = {"narrowing": {"tools": {}}, "guardrails": _NEVER}
+    agent = await world.agent(await world.team(), **before)
+    async with world.app_session(world.tenant) as db:
+        row = await db.get_one(m.Agent, agent.id)
+        old = await publish_version(db, row, note=None, published_by=None, origin="publish")
+        row.narrowing, row.guardrails = {"tools": {}}, {"rules": []}
+        await publish_version(db, row, note=None, published_by=None, origin="publish")
+        version = old.version_no
+    await _delete(client, world, await _by_hand(client, world))
+    assert await _kept(world) == []
+    r = await client.post(
+        f"/api/v1/agents/{agent.id}/versions/{version}/rollback", json={}, headers=_admin(world)
+    )
+    assert r.status_code == 201, r.text
+    _refused(await _create(client, world, url=OTHER), agents=["Nora"])
+    r = await _create(client, world, url=OTHER, confirmedNames=[BILLING])
+    assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+@pytest.mark.parametrize("who", ["department", "agent", "held-frame"])
+async def test_what_was_switched_off_is_no_new_use_when_switched_on(
+    world: World, client: AsyncClient, who: str, loaded: bool
+) -> None:
+    """Its entry, and what it allows, were made for the lost system."""
+    off, model, field = _frame(enabled=False), m.Department, "frame"
+    value: Any = _frame()
+    if who == "agent":
+        row_id = (await world.agent(await world.team(), narrowing=off)).id
+        model, field = m.Agent, "narrowing"
+    elif who == "department":
+        row_id = await world.team(frame=off)
+    else:
+        anna = await world.person("anna")
+        row_id = await world.team(
+            frame={**off, "closed": True}, kind="personal", owner_member_id=anna
+        )
+        field, value = "pending_frame_tools", _frame()["tools"]
+    await _delete(client, world, await _by_hand(client, world))
+    async with world.app_session(world.tenant) as db:
+        row = await db.get_one(model, row_id)
+        if not loaded:
+            db.expire(row)
+        # Named for the first time beside it, in the same save.
+        db.add(m.Department(tenant_id=world.tenant, name="New", frame=_frame()))
+        setattr(row, field, value)
     _refused(await _create(client, world, url=OTHER))
 
 

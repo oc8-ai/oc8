@@ -5,8 +5,10 @@ An archived one counts, since restoring it brings its rules back; an agent's
 older versions do not, or a name would never be free again.
 
 Before a flush stores a new use, the record of a name nothing used until then
-goes: whoever names a system from then on does not mean the lost one. Every way
-to save a frame, an agent, a version or a login passes here. No name is waited
+goes: whoever names a system from then on does not mean the lost one. Old rules
+that come back are no new use: an entry that was only switched off, or an agent
+set back to an older version (`rules_come_back`). Every way to save a frame, an
+agent, a version or a login passes here. No name is waited
 for (`releases.lock_systems` comes before the rows, which are held by now), and
 no record either.
 """
@@ -132,10 +134,10 @@ def forget(session: Session, tenant_id: uuid.UUID, names: Collection[str]) -> No
 
 @event.listens_for(Session, "before_flush")
 def _before_a_new_use(session: Session, _context: Any, _instances: Any) -> None:
-    named: dict[uuid.UUID, set[str]] = {}
+    named: dict[uuid.UUID, dict[str, list[Any]]] = {}
     for row in (*session.new, *session.dirty):
         for name in _named_by(row):
-            named.setdefault(row.tenant_id, set()).add(name)
+            named.setdefault(row.tenant_id, {}).setdefault(name, []).append(row)
     for tenant_id, names in named.items():
         kept = session.scalars(
             select(m.LostSystemName.name)
@@ -143,9 +145,48 @@ def _before_a_new_use(session: Session, _context: Any, _instances: Any) -> None:
             .distinct()
         )
         # As stored: what this flush saves is no use yet.
-        unused = [name for name in kept.all() if not users_of(session, tenant_id, name)]
+        unused = [
+            name
+            for name in kept.all()
+            if not any(_said_before(session, row, name) for row in names[name])
+            and not users_of(session, tenant_id, name)
+        ]
         if unused:
             forget(session, tenant_id, unused)
+
+
+def rules_come_back(agent: m.Agent, payload: Mapping[str, Any]) -> None:
+    """Before `agent` is set back to an older version: the names in it are no
+    new use, whatever they were lost by. Holds for this loaded agent."""
+    inspect(agent).info[_CAME_BACK] = _in_version(payload)
+
+
+_CAME_BACK = "names_of_an_older_version"
+
+
+def _in_version(payload: Any) -> set[str]:
+    if not isinstance(payload, Mapping):
+        return set()
+    return _switched_on(_tools(payload.get("narrowing"))) | _ruled(payload.get("guardrails"))
+
+
+def _said_before(session: Session, row: Any, name: str) -> bool:
+    """Whether the row as stored names the system already, switched off
+    included, or gets its older rules back: then they are the lost system's."""
+    if name in inspect(row).info.get(_CAME_BACK, ()):
+        return True
+    if row in session.new:
+        return False
+    if isinstance(row, m.Department):
+        frame, pending = m.Department.frame, m.Department.pending_frame_tools
+        found = session.execute(select(frame, pending).where(m.Department.id == row.id)).one()
+        return any(name in (tools or {}) for tools in (_tools(found[0]), found[1]))
+    if isinstance(row, m.Agent):
+        found = session.execute(
+            select(m.Agent.narrowing, m.Agent.guardrails).where(m.Agent.id == row.id)
+        ).one()
+        return name in (_tools(found[0]) or {}) or name in _ruled(found[1])
+    return False
 
 
 def _named_by(row: Any) -> Iterator[str]:
@@ -157,10 +198,7 @@ def _named_by(row: Any) -> Iterator[str]:
         yield from _switched_on(_tools(_changed(row, "narrowing")))
         yield from _ruled(_changed(row, "guardrails"))
     elif isinstance(row, m.AgentVersion):
-        payload = _changed(row, "payload")
-        if isinstance(payload, Mapping):
-            yield from _switched_on(_tools(payload.get("narrowing")))
-            yield from _ruled(payload.get("guardrails"))
+        yield from _in_version(_changed(row, "payload"))
     elif isinstance(row, m.AgentToolAccess) and _changed(row, "tool_key"):
         yield row.tool_key
 

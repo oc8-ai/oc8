@@ -1199,8 +1199,10 @@ connections themselves.
   - **After the upgrade, check the rules if systems were renamed or deleted
     before.** oc8 only knows of names lost from now on; an older one is free,
     and a system that gets it still takes over the rules.
-  - **After going back to an older version of an agent, check its systems.**
-    Older versions do not keep a name: another system may have it by now.
+  - **After going back to an older version of an agent, check its systems** if
+    a system was renamed or deleted and another one has its name since. Older
+    versions alone do not keep a name; where nobody took it before you went
+    back, it is kept from then on.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**
