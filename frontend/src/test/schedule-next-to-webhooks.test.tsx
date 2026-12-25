@@ -110,6 +110,7 @@ async function open(rows: Row[]) {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   view = render(page());
   await screen.findByText(rows.some((row) => row.enabled) ? /^Aktiv/ : /^Kein/);
+  await waitFor(() => expect(qc.isFetching()).toBe(0));
 }
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -458,4 +459,60 @@ it("unlocks when the server never answers, and says so", async () => {
   // It came through after all: the page shows what is stored.
   await answerNext();
   expect(await screen.findByText("Webhook ist aus")).toBeInTheDocument();
+});
+
+it.each(["Webhook", "Zeitplan"] as const)(
+  "makes no second one while the first is unanswered: %s",
+  async (what) => {
+    server.hold = true;
+    await open([]);
+    tab(what);
+    if (what === "Zeitplan") fireEvent.click(button("Nach Zeitplan"));
+    const name = what === "Webhook" ? "Webhook-URL erstellen" : "Speichern";
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(button(name));
+      await written("create");
+      await waitFor(() => expect(button(name)).toBeDisabled());
+      await act(() => vi.advanceTimersByTimeAsync(30_500));
+      await waitFor(() => expect(button(name)).toBeEnabled());
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.click(button(name));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenLastCalledWith(
+        "Der Server hat auf den letzten Versuch noch nicht geantwortet",
+        {
+          description:
+            "Ada · Was er angelegt hat, erscheint hier von selbst. Kommt nichts, lade die Seite neu.",
+        },
+      ),
+    );
+    // It came through after all, and once.
+    await answerNext();
+    expect(await screen.findByText(`Aktiv: ${what}`)).toBeInTheDocument();
+    expect(server.writes).toEqual(["create"]);
+  },
+);
+
+it("makes one after a late refusal", async () => {
+  server.hold = true;
+  server.refuse.add("create");
+  await open([]);
+  tab("Webhook");
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    fireEvent.click(button("Webhook-URL erstellen"));
+    await written("create");
+    await act(() => vi.advanceTimersByTimeAsync(30_500));
+    await waitFor(() => expect(button("Webhook-URL erstellen")).toBeEnabled());
+  } finally {
+    vi.useRealTimers();
+  }
+  await answerNext();
+  Object.assign(server, { hold: false, refuse: new Set() });
+  fireEvent.click(button("Webhook-URL erstellen"));
+  expect(await screen.findByText("Aktiv: Webhook")).toBeInTheDocument();
+  expect(server.writes).toEqual(["create", "create"]);
 });

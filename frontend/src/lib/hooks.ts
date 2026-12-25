@@ -58,6 +58,7 @@ import type {
   Task,
 } from "@/lib/mock-data";
 import type { RuleSuggestion } from "@/lib/guardrails-api";
+import { CREATE_TRIGGER } from "@/lib/schedule-work";
 import type { Skill } from "@/lib/skills";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
 import { useLang } from "@/lib/i18n";
@@ -3731,6 +3732,7 @@ export function useAgentTriggers(agentId: string) {
 export function useCreateAgentTrigger() {
   const qc = useQueryClient();
   return useMutation({
+    mutationKey: CREATE_TRIGGER,
     mutationFn: ({
       agentId,
       taskText,

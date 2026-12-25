@@ -1,9 +1,12 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import type { TriggerDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
 const KEY = "schedule-work";
+/** Of the requests that make a trigger: one still unanswered is found by it. */
+export const CREATE_TRIGGER = ["create-agent-trigger"];
 /** How long a step waits for the server. A request that never answers would
  *  otherwise keep everything locked until the page is loaded again. */
 const ANSWER_WITHIN_MS = 30_000;
@@ -68,14 +71,40 @@ export function useScheduleWork(agentId: string, agentName: string) {
       return { agentId, sign };
     },
   });
-  const run = (sign: string, steps: Work["steps"]) => {
+  /** `creates`: what the work makes. A request given up on may still make it,
+   *  so nothing is sent for a second one until it is answered. */
+  const run = (sign: string, creates: TriggerDTO["kind"] | undefined, steps: Work["steps"]) => {
     // Asked of the cache: a second click may come before the page is locked.
     const busy = qc.getMutationCache().findAll({
       mutationKey: [KEY],
       status: "pending",
       predicate: ({ state }) => (state.variables as unknown as Work).agentId === agentId,
     });
-    if (busy.length === 0) mutate({ agentId, sign, steps });
+    if (busy.length > 0) return;
+    const unanswered = qc.getMutationCache().find({
+      mutationKey: CREATE_TRIGGER,
+      status: "pending",
+      predicate: ({ state }) => {
+        const made = state.variables as { agentId: string; kind?: TriggerDTO["kind"] };
+        return made.agentId === agentId && (made.kind ?? "cron") === creates;
+      },
+    });
+    if (unanswered) {
+      toast.error(
+        t(
+          "The server has not answered the last attempt yet",
+          "Der Server hat auf den letzten Versuch noch nicht geantwortet",
+        ),
+        {
+          description: `${agentName} · ${t(
+            "What it created appears here by itself. If nothing comes, reload the page.",
+            "Was er angelegt hat, erscheint hier von selbst. Kommt nichts, lade die Seite neu.",
+          )}`,
+        },
+      );
+      return;
+    }
+    mutate({ agentId, sign, steps });
   };
   return {
     /** The running work's sign, or undefined while none runs. */
@@ -83,7 +112,7 @@ export function useScheduleWork(agentId: string, agentName: string) {
     run,
     /** A work of one request. */
     change: (sign: string, request: () => Promise<unknown>, couldNot: string, done?: () => void) =>
-      run(sign, async ({ answered, failed }) => {
+      run(sign, undefined, async ({ answered, failed }) => {
         try {
           await answered(request());
         } catch (error) {

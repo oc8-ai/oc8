@@ -198,7 +198,7 @@ export function ScheduleEditor({
               "Webhook wird abgeschaltet, danach startet der Zeitplan …",
             )
           : t("Starting the schedule…", "Zeitplan wird gestartet …");
-    run(doing, async ({ answered, failed }) => {
+    run(doing, what === "create" ? "cron" : undefined, async ({ answered, failed }) => {
       for (const one of toSwitchOff) {
         try {
           await answered(

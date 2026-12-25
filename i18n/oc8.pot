@@ -9824,6 +9824,9 @@ msgstr ""
 msgid "The server did not answer."
 msgstr ""
 
+msgid "The server has not answered the last attempt yet"
+msgstr ""
+
 msgid "the server refused it. Check the rule and try again."
 msgstr ""
 
@@ -11319,6 +11322,9 @@ msgid "What is waiting for my approval?"
 msgstr ""
 
 msgid "What is waiting on me?"
+msgstr ""
+
+msgid "What it created appears here by itself. If nothing comes, reload the page."
 msgstr ""
 
 msgid "What it may do there is set under \"What may it do?\"."

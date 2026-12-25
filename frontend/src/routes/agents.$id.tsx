@@ -2723,7 +2723,7 @@ function WebhookTriggerPanel({
       : what === "create"
         ? t("Creating the webhook…", "Webhook wird erstellt …")
         : t("Switching the webhook on…", "Webhook wird eingeschaltet …");
-    run(doing, async ({ answered, failed }) => {
+    run(doing, what === "create" ? "webhook" : undefined, async ({ answered, failed }) => {
       if (schedule) {
         try {
           await answered(
