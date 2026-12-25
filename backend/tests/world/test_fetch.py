@@ -11,9 +11,11 @@ import pytest
 from oc8 import models as m
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.mcp_pool import McpThrottled
+from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.credentials import service as credentials
 from oc8.world.fetch import (
     Incomplete,
+    LoginCheck,
     LoginRefused,
     Page,
     SourceUnavailable,
@@ -25,7 +27,6 @@ from tests.world.source import MARKER, PASSWORD, Bridge, Company, records
 
 pytestmark = pytest.mark.asyncio
 
-REAL_CHECK = credentials._run_validate
 INVOICES = "account.move"
 TASKS = "project.task"
 #: What the shipped manifest holds back of invoices.
@@ -41,6 +42,7 @@ async def ask(
     where: list[Any] | None = None,
     offset: int = 0,
     limit: int = 100,
+    check: LoginCheck | None = None,
 ) -> Page:
     async with acme.app_session(acme.tenant) as db:
         source = await db.get_one(m.WorldSource, source_id)
@@ -53,6 +55,7 @@ async def ask(
             order="write_date,id",
             offset=offset,
             limit=limit,
+            check=check,
         )
 
 
@@ -237,7 +240,7 @@ async def test_a_refusal_is_told_apart_by_checking_the_login(
     ("failure", "code"),
     [
         (McpThrottled(MARKER, None), "busy"),
-        (TimeoutError(MARKER), "unreachable"),
+        (TimeoutError(MARKER), "no_answer"),
         (RuntimeError(MARKER), "unreachable"),
     ],
     ids=["busy", "slow", "broken"],
@@ -282,8 +285,6 @@ async def test_nor_does_what_the_check_of_the_login_ran_into(
     async def load(*_: Any, **__: Any) -> Any:
         return broken
 
-    monkeypatch.setattr(credentials, "_run_validate", REAL_CHECK)
-    monkeypatch.setattr(credentials, "_guard_url_fields", lambda *_: None)
     monkeypatch.setattr(credentials, "_load_validator", load)
     caplog.set_level(logging.DEBUG)
     with pytest.raises(LoginRefused) as refused:
@@ -292,16 +293,38 @@ async def test_nor_does_what_the_check_of_the_login_ran_into(
     assert MARKER not in f"{refused.value!r}{caplog.text}"
 
 
-@pytest.mark.parametrize("change", [{"connected": False}, {"name": "x", "connected": False}])
-async def test_what_is_not_connected_is_not_asked(
-    acme: Company, bridge: Bridge, change: dict[str, Any]
-) -> None:
+async def test_a_tool_nobody_tested_is_asked(acme: Company, bridge: Bridge) -> None:
+    """For a shipped tool the mark also means that: the system's answer decides."""
+    bridge.records[INVOICES] = records(1)
     source = await acme.on()
-    await acme.change(m.McpConnection, acme.conn.id, **change)
+    await acme.change(m.McpConnection, acme.conn.id, connected=False)
+    assert (await ask(acme, source)).total == 1
+
+
+async def test_a_row_out_of_use_is_not_asked(acme: Company, bridge: Bridge) -> None:
+    source = await acme.on()
+    config = {**acme.conn.config, RETIRED_KEY: str(uuid.uuid4())}
+    await acme.change(m.McpConnection, acme.conn.id, config=config)
     with pytest.raises(SourceUnavailable) as refused:
         await ask(acme, source)
-    assert (refused.value.code, bridge.calls) == ("not_connected", [])
+    assert (refused.value.code, bridge.calls) == ("unknown_connection", [])
     assert await acme.rows() == 2
+
+
+@pytest.mark.parametrize("reason", [None, "auth"])
+async def test_one_check_of_the_login_serves_a_whole_pass(
+    acme: Company, bridge: Bridge, reason: str | None
+) -> None:
+    bridge.login_problem = reason
+    source = await acme.on()
+    check = LoginCheck()
+    codes = []
+    for entity in (TASKS, INVOICES, "crm.lead"):
+        with pytest.raises(LoginRefused) as refused:
+            await ask(acme, source, entity, check=check)
+        codes.append(refused.value.code)
+    assert codes == ["login_refused" if reason else "kind_not_readable"] * 3
+    assert bridge.checks == 1
 
 
 async def test_a_capa_that_is_switched_off_is_not_asked(acme: Company, bridge: Bridge) -> None:

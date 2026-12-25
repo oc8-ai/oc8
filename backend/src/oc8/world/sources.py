@@ -24,8 +24,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit import append_event
 from oc8.capas.discovery import resolve_tool_pack_connection
-from oc8.data_rights.releases import lock_systems
-from oc8.data_rights.systems import is_shipped, member_of, target_of
+from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.data_rights.releases import lock_systems, system_of
+from oc8.data_rights.systems import is_shipped, member_of
 from oc8.data_rights.touched import system_key
 from oc8.world.problems import WorldProblem
 
@@ -59,9 +60,11 @@ def mapped(conn: m.McpConnection) -> tuple[ToolPackConnection, WorldDecl] | None
 
 
 def place_of(conn: m.McpConnection, login: Login) -> str:
-    """Which records an id means: a hash of where the connection leads and of
-    where the login does. Any login has one. Another spelling of an address may
-    count as another place, which only costs a new fill."""
+    """Which records an id means: a hash of the system, the address the
+    connection has of its own and where the login leads. Any login has one. Not
+    how the bridge is started: an update of the capa changes that, and the records
+    stay where they are. Another spelling of an address may count as another
+    place, which costs a new fill and what people decided about the records."""
     if isinstance(login, m.OAuthConnection):
         # Two accounts at one provider need not see the same records.
         directory = (login.azure_tenant_id or "").strip().lower()
@@ -72,7 +75,7 @@ def place_of(conn: m.McpConnection, login: Login) -> str:
         # Without a declaration nobody can say which fields are the address.
         names = found[1].place if found is not None else sorted(values)
         leads = ["credential", [[name, _address(values.get(name))] for name in names]]
-    text = json.dumps([sorted(target_of(conn)), leads], sort_keys=True, default=str)
+    text = json.dumps([system_of(conn), _address(conn.server_url), leads], default=str)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -104,7 +107,8 @@ async def connection_of(
         .where(m.McpConnection.id == connection_id, m.McpConnection.tenant_id == tenant_id)
         .execution_options(populate_existing=True)
     )
-    if conn is None:
+    # A retired row only waits for the last run that names it.
+    if conn is None or RETIRED_KEY in (conn.config or {}):
         raise SourceRefused("unknown_connection")
     return conn
 
@@ -323,25 +327,12 @@ async def follow(
     return emptied
 
 
-async def follow_name(
-    db: AsyncSession, *, tenant_id: uuid.UUID, name: str, principal: Principal | None
-) -> None:
-    """`follow` for every connection of that name."""
-    connections = await db.scalars(
-        select(m.McpConnection)
-        .join(m.WorldSource, m.WorldSource.connection_id == m.McpConnection.id)
-        .where(m.McpConnection.tenant_id == tenant_id, m.McpConnection.name == name)
-    )
-    for conn in connections.all():
-        await follow(db, conn, principal=principal)
-
-
 async def login_edited(db: AsyncSession, login: Login) -> None:
     """After a login's values changed: its address may be among them, and it may
     see other fields now."""
     for source in await _held(db, _uses(login), login.tenant_id):
         source.without_optional = []
-        await follow(db, await connection_of(db, source.tenant_id, source.connection_id))
+        await follow(db, await db.get_one(m.McpConnection, source.connection_id))
 
 
 async def login_removed(db: AsyncSession, login: Login) -> None:

@@ -18,7 +18,7 @@ Problem = Literal[
     "wrong_login",
     # The system cannot be read.
     "busy",
-    "not_connected",
+    "no_answer",
     "not_enabled",
     "place_changed",
     "unreachable",

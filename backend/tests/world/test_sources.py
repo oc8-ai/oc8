@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import json
 import logging
+import time
 import uuid
 from typing import Any, get_args
 
@@ -12,7 +15,10 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import Principal
+from oc8.capas.discovery import find_plugin
+from oc8.capas.materialise import materialise_plugin_data
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
+from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.credentials.service import delete_credential, update_credential
 from oc8.data_rights.systems import target_of, withdraw_if_new_target, withdraw_unless_kept
 from oc8.world.problems import Problem
@@ -144,7 +150,8 @@ async def test_another_organisations_rows_are_unknown(acme: Company, bridge: Bri
         for path in ("", "/preview"):
             r = await call(acme, "POST", path, **body)
             assert (r.status_code, r.json()["detail"]["code"]) == (404, code)
-    for method, change in (("PATCH", {"paused": True}), ("DELETE", {})):
+    changes: list[tuple[str, dict[str, Any]]] = [("PATCH", {"paused": True}), ("DELETE", {})]
+    for method, change in changes:
         r = await call(acme, method, f"/{theirs}", **change)
         assert (r.status_code, r.json()["detail"]["code"]) == (404, "unknown_source")
     assert (await call(acme, "GET")).json() == []
@@ -345,26 +352,65 @@ def principal(acme: Company) -> Principal:
     return Principal(subject=ADMIN, tenant_id=acme.tenant, role="org_admin", kind="operator")
 
 
-@pytest.mark.parametrize("by", ["hand", "capa"])
-async def test_another_server_empties_the_map(acme: Company, by: str) -> None:
+async def test_a_capa_update_keeps_the_map_and_what_people_decided(acme: Company) -> None:
+    """The bridge is another version; the records are where they were."""
     source = await acme.on()
     before = await acme.source(source)
-    if by == "hand":
-        async with api() as client:
-            r = await client.patch(
-                f"/api/v1/mcp/connections/{acme.conn.id}",
-                json={"command": "other"},
-                headers=headers(acme.tenant, ADMIN, "org_admin"),
+    found = find_plugin("odoo_mcp")
+    assert before is not None and found is not None and found.manifest is not None
+    async with acme.app_session(acme.tenant) as db:
+        capa = (await db.scalars(select(m.Capa))).one()
+        updated = copy.deepcopy(dict(found.manifest))
+        updated["tool_pack"]["connections"][0]["config"]["args"] = ["-m", "bridge", "2"]
+        first, second = (
+            m.CapaVersion(
+                tenant_id=acme.tenant,
+                capa_id=capa.id,
+                semver=semver,
+                manifest=manifest,
+                artifact_hash=semver.encode(),
             )
-        assert r.status_code == 200, r.text
-    else:
-        async with acme.app_session(acme.tenant) as db:
-            conn = await db.get_one(m.McpConnection, acme.conn.id)
-            conn.config = {**conn.config, "command": "other"}
-            await db.flush()
-            # A sibling had the target already: the releases stay, the records
-            # are from somewhere else all the same.
-            await withdraw_if_new_target(db, principal=None, conn=conn, known=set(target_of(conn)))
+            for semver, manifest in (("98.0.0", dict(found.manifest)), ("99.0.0", updated))
+        )
+        db.add_all([first, second])
+        await db.flush()
+        await materialise_plugin_data(db, tenant_id=acme.tenant, version=second)
+    async with acme.app_session(acme.tenant) as db:
+        conn = await db.get_one(m.McpConnection, acme.conn.id)
+        assert conn.config["args"] == ["-m", "bridge", "2"]
+        # These reach a row with its setup.
+        conn.config = {**conn.config, "requirements": ["bridge==2"]}
+        await db.flush()
+        await withdraw_if_new_target(db, principal=None, conn=conn, known=set())
+        # What a correction is held against (`WorldCorrection.a_target`).
+        assert place_of(conn, await db.get_one(m.Credential, acme.login)) == before.target
+    after = await acme.source(source)
+    assert after is not None
+    assert (await acme.rows(), after.state, after.target) == (2, "live", before.target)
+
+
+async def test_another_command_is_no_other_place(acme: Company) -> None:
+    await acme.on()
+    async with api() as client:
+        r = await client.patch(
+            f"/api/v1/mcp/connections/{acme.conn.id}",
+            json={"command": "other"},
+            headers=headers(acme.tenant, ADMIN, "org_admin"),
+        )
+    assert r.status_code == 200, r.text
+    assert await acme.rows() == 2
+
+
+async def test_another_address_of_the_connection_empties_the_map(acme: Company) -> None:
+    source = await acme.on()
+    before = await acme.source(source)
+    async with acme.app_session(acme.tenant) as db:
+        conn = await db.get_one(m.McpConnection, acme.conn.id)
+        conn.server_url = "https://mcp.acme.test"
+        await db.flush()
+        # A sibling had the target already: the releases stay, the records are
+        # from somewhere else all the same.
+        await withdraw_if_new_target(db, principal=None, conn=conn, known=set(target_of(conn)))
     after = await acme.source(source)
     assert before is not None and after is not None
     assert (await acme.rows(), after.target != before.target) == (0, True)
@@ -492,6 +538,79 @@ async def test_the_preview_stops_at_a_login_that_does_not_work(
     assert (len(bridge.calls), MARKER in r.text) == (1, False)
 
 
+async def test_the_login_is_checked_once_for_all_kinds(acme: Company, bridge: Bridge) -> None:
+    """Nothing is open to it, so every kind is refused."""
+    r = await call(acme, "POST", "/preview", **chosen(acme))
+    kinds = [kind for area in r.json()["areas"] for kind in area["kinds"]]
+    assert {kind["problem"] for kind in kinds} == {"kind_not_readable"}
+    assert (len(kinds), bridge.checks) == (7, 1)
+
+
+async def test_a_kind_that_is_slow_does_not_fail_the_preview(
+    acme: Company, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.world.fetch.PAGE_TIMEOUT_S", 0.5)
+    bridge.records = {"res.partner": records(2), "crm.lead": records(3), "sale.order": records(4)}
+
+    async def slow() -> None:
+        if bridge.calls[-1].arguments["model"] == "crm.lead":
+            await asyncio.sleep(60)
+
+    bridge.meanwhile = slow
+    r = await call(acme, "POST", "/preview", **chosen(acme))
+    assert r.status_code == 200, r.text
+    kinds = {kind["entity"]: kind for area in r.json()["areas"] for kind in area["kinds"]}
+    assert (kinds["crm.lead"]["count"], kinds["crm.lead"]["problem"]) == (None, "no_answer")
+    assert (kinds["res.partner"]["count"], kinds["sale.order"]["count"]) == (2, 4)
+
+
+@pytest.mark.parametrize("where", ["call", "check"])
+async def test_the_preview_ends_in_time(
+    acme: Company, bridge: Bridge, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    monkeypatch.setattr("oc8.world.preview.PREVIEW_TIMEOUT_S", 2.0)
+    bridge.records = {"res.partner": records(2)}
+
+    async def slow() -> None:
+        if where == "call" and bridge.calls[-1].arguments["model"] != "res.partner":
+            await asyncio.sleep(60)
+
+    bridge.meanwhile = slow
+    bridge.check_takes_s = 60 if where == "check" else 0
+    began = time.monotonic()
+    r = await call(acme, "POST", "/preview", **chosen(acme))
+    assert time.monotonic() - began < 15
+    assert r.status_code == 200, r.text
+    kinds = {kind["entity"]: kind for area in r.json()["areas"] for kind in area["kinds"]}
+    assert kinds.pop("res.partner")["count"] == 2
+    assert {kind["problem"] for kind in kinds.values()} == {"no_answer"}
+    # What is left is not even begun.
+    assert (len(bridge.calls), len(kinds)) == (2, 6)
+    # That it took too long here says nothing about the login.
+    async with acme.app_session(acme.tenant) as db:
+        assert (await db.get_one(m.Credential, acme.login)).last_test_ok is None
+
+
+async def test_a_tool_nobody_tested_can_be_switched_on(acme: Company, bridge: Bridge) -> None:
+    """A shipped tool's row is not connected until somebody tests it."""
+    bridge.records = {"res.partner": records(2)}
+    await acme.change(m.McpConnection, acme.conn.id, connected=False)
+    r = await call(acme, "POST", "/preview", **chosen(acme))
+    assert r.status_code == 200, r.text
+    kinds = {kind["entity"]: kind for area in r.json()["areas"] for kind in area["kinds"]}
+    assert kinds["res.partner"]["count"] == 2
+    await switched_on(acme)
+
+
+async def test_a_row_out_of_use_cannot_be_switched_on(acme: Company, bridge: Bridge) -> None:
+    config = {**acme.conn.config, RETIRED_KEY: str(uuid.uuid4())}
+    await acme.change(m.McpConnection, acme.conn.id, config=config)
+    for path in ("", "/preview"):
+        r = await call(acme, "POST", path, **chosen(acme))
+        assert (r.status_code, r.json()["detail"]["code"]) == (404, "unknown_connection")
+    assert bridge.calls == []
+
+
 async def test_a_kind_that_does_not_answer_whole_is_named(acme: Company, bridge: Bridge) -> None:
     bridge.records = {"crm.lead": records(1)}
     bridge.changes = lambda answer: {**answer, "note": MARKER}
@@ -528,4 +647,5 @@ async def test_the_problem_codes_are_one_list() -> None:
                 path.read_text(),
             )
         )
-    assert used and used <= codes
+    # None is left over either: the app would have a text nobody sees.
+    assert used == codes

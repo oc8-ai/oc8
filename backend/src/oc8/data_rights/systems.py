@@ -251,8 +251,8 @@ async def withdraw_if_new_target(
     """After a capa's connection was made or changed: withdraw what is released
     under its name unless its target is one the system had (`known`), or for a
     shipped capa the one on disk: a version that only used its name could be
-    installed once. The map is emptied for any other target, also one that keeps
-    the releases (`world.sources`)."""
+    installed once. The map is emptied when the records are at another place now,
+    whether or not the releases stay (`world.sources.place_of`)."""
     from oc8.world.sources import follow
 
     await follow(db, conn, principal=principal)
@@ -300,9 +300,6 @@ async def withdraw(
 ) -> None:
     """Withdraw everything released under the name, with the events a
     withdrawal by hand leaves. `principal` None: the system's own upkeep."""
-    from oc8.world.sources import follow_name
-
-    await follow_name(db, tenant_id=tenant_id, name=name, principal=principal)
     released = (
         await db.execute(
             delete(m.DataAreaRelease)

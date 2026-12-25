@@ -3,6 +3,7 @@ held here, in the shape the shipped capa's bridge answers."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import uuid
@@ -56,6 +57,7 @@ class Bridge:
     login_problem: str | None = None
     calls: list[Call] = field(default_factory=list)
     checks: int = 0
+    check_takes_s: float = 0
 
     async def call(self, connection_id: uuid.UUID, **asked: Any) -> str:
         arguments = asked["arguments"]
@@ -88,8 +90,10 @@ class Bridge:
         sent = self.changes(answer) if self.changes is not None else answer
         return sent if isinstance(sent, str) else json.dumps(sent)
 
-    async def check(self, *_: Any, **__: Any) -> None:
+    async def _validate(self, _: Any) -> None:
+        """The login type's own validator."""
         self.checks += 1
+        await asyncio.sleep(self.check_takes_s)
         if self.login_problem is not None:
             raise CredentialCheckFailed(MARKER, reason=self.login_problem)
 
@@ -98,7 +102,12 @@ class Bridge:
             return PASSWORD
 
         monkeypatch.setattr(mcp_pool, "call", self.call)
-        monkeypatch.setattr(credentials, "_run_validate", self.check)
+
+        async def validator(*_: Any, **__: Any) -> Any:
+            return self._validate
+
+        monkeypatch.setattr(credentials, "_load_validator", validator)
+        monkeypatch.setattr(credentials, "_guard_url_fields", lambda *_: None)
         monkeypatch.setattr(credentials, "resolve_secret", secret)
         monkeypatch.setattr(credentials, "store_secret", secret)
         monkeypatch.setattr("oc8.agent.mcp_env.resolve_secret", secret)

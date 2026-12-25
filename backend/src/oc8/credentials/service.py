@@ -775,6 +775,7 @@ async def _run_validate(
     values: dict[str, str],
     owner: DiscoveredPlugin | None = None,
     log_text: bool = True,
+    within_s: float | None = None,
 ) -> str | None:
     """Run the type's validator (`owner`: the plugin on disk that declares the
     type, when it is not installed). Raises CredentialCheckFailed only. A
@@ -783,9 +784,13 @@ async def _run_validate(
     validator that declares a `tenant_id` keyword is told whose login it
     checks, so it can compare it with the organisation's other logins. One
     that declares `address_refused` words that refusal (`_refusal_of`).
-    `log_text` False: an unexpected error is logged by its type alone."""
+    `log_text` False: an unexpected error is logged by its type alone.
+    `within_s`: the most the far side may take; then TimeoutError, which says
+    nothing about the login."""
     if not cred_type.validate_entry_point:
         return None
+
+    until = None if within_s is None else asyncio.get_running_loop().time() + within_s
 
     async def load() -> Any:
         if owner is not None:
@@ -795,20 +800,28 @@ async def _run_validate(
         )
 
     try:
-        await asyncio.to_thread(_guard_url_fields, cred_type, values)
+        async with asyncio.timeout_at(until):
+            await asyncio.to_thread(_guard_url_fields, cred_type, values)
     except CredentialCheckFailed as refused:
         worded = await _refusal_of(load, values, refused)
         if worded is refused:
             raise
         raise worded from refused
+    limit = asyncio.timeout_at(until)
     try:
         validate = await load()
-        if "tenant_id" in inspect.signature(validate).parameters:
-            return check_label(await validate(values, tenant_id=tenant_id))
-        return check_label(await validate(values))
+        whose = (
+            {"tenant_id": tenant_id}
+            if "tenant_id" in inspect.signature(validate).parameters
+            else {}
+        )
+        async with limit:
+            return check_label(await validate(values, **whose))
     except CredentialCheckFailed:
         raise
     except Exception as exc:
+        if limit.expired():
+            raise
         # Anything the validator did not word itself (a plain ValueError
         # included) can carry upstream text or an internal address: log it,
         # show nothing but the class of failure.
@@ -966,10 +979,12 @@ async def test_credential(
     credential_id: uuid.UUID,
     owner: OwnerFilter = "any",
     log_text: bool = True,
+    within_s: float | None = None,
 ) -> str | None:
     """Raises on failure; on success, records last_tested_at/last_test_ok
     and returns the validator's label for the login, when it gave one.
-    `log_text`: see `_run_validate`."""
+    `log_text`, `within_s`: see `_run_validate`; a check that took too long is
+    not recorded."""
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id, owner=owner)
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=cred.credential_type)
     if not cred_type.validate_entry_point:
@@ -1013,6 +1028,7 @@ async def test_credential(
             cred_type=cred_type,
             values=values,
             log_text=log_text,
+            within_s=within_s,
         )
     except CredentialCheckFailed:
         cred.last_tested_at = dt.datetime.now(tz=dt.UTC)

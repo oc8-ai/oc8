@@ -3918,7 +3918,8 @@ class WorldKindPreviewDTO(CamelModel):
     #: At most so many. None: see `problem`.
     count: int | None
     #: `kind_not_readable`: the login does not open this kind. An administrator
-    #: can add it to the login; the others are read all the same.
+    #: can add it to the login; the others are read all the same. `no_answer`:
+    #: not in time, which says nothing about the kind.
     problem: Problem | None
 
 

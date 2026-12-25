@@ -26,7 +26,6 @@ from oc8.connections.access import ConnectionRequired
 from oc8.connections.checks import classify_check_error
 from oc8.connections.integrations import Integration, integration_enabled, integration_of_row
 from oc8.connections.runtime_env import launch_with_login, pool_launch
-from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.credentials.errors import CredentialCheckFailed
 from oc8.credentials.service import CredentialFieldNotSet, test_credential
 from oc8.data_rights.touched import system_key
@@ -50,7 +49,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The most one page may take, the start of the bridge included.
+#: The most one page may take, the start of the bridge, a second try and a check
+#: of the login included.
 PAGE_TIMEOUT_S: Final = 30.0
 
 
@@ -78,6 +78,55 @@ class Page:
     total: int
 
 
+class LoginCheck:
+    """Whether the login works, found out once and only when a call was refused:
+    one for a whole pass, or preview, over the kinds of a source."""
+
+    def __init__(self) -> None:
+        self._done = False
+        self._problem: SourceUnavailable | LoginRefused | None = None
+
+    async def require(self, db: AsyncSession, login: Login, *, deadline: float) -> None:
+        """Raise if the login is why the call was refused."""
+        if not self._done:
+            # Not finished in time is no result: the next one asks again.
+            self._problem = await _problem_of(db, login, deadline)
+            self._done = True
+        if self._problem is not None:
+            raise type(self._problem)(self._problem.code)
+
+
+async def _problem_of(
+    db: AsyncSession, login: Login, deadline: float
+) -> SourceUnavailable | LoginRefused | None:
+    if not isinstance(login, m.Credential):
+        # A sign-in has just been renewed for the launch: that is all there is.
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise SourceUnavailable("no_answer")
+    try:
+        await test_credential(
+            db,
+            tenant_id=login.tenant_id,
+            credential_id=login.id,
+            log_text=False,
+            within_s=left,
+        )
+    except TimeoutError:
+        raise SourceUnavailable("no_answer") from None
+    except CredentialFieldNotSet:
+        return LoginRefused("login_incomplete")
+    except CredentialCheckFailed as exc:
+        reason = exc.reason or classify_check_error(exc.internal)
+        if reason in ("unreachable", "address_refused"):
+            return SourceUnavailable("unreachable")
+        # It works, but nothing is open to it.
+        if reason != "nothing_allowed":
+            return LoginRefused("login_refused")
+    return None
+
+
 async def fetch_page(
     db: AsyncSession,
     source: m.WorldSource,
@@ -88,6 +137,8 @@ async def fetch_page(
     order: str,
     offset: int,
     limit: int,
+    check: LoginCheck | None = None,
+    deadline: float | None = None,
 ) -> Page:
     """`login`: the source's own (`sources.login_of`), or the own one of the
     person who asks, who then is who the session acts for. `where` is a complete
@@ -95,8 +146,14 @@ async def fetch_page(
     while `may_test` says so. Raises `SourceUnavailable`, `LoginRefused` or
     `Incomplete`, each with a code of `world.problems`.
 
+    `check`: the one of the pass this page belongs to. `deadline`
+    (`time.monotonic`): when the caller wants to be through; the page has at most
+    `PAGE_TIMEOUT_S` anyway, and `no_answer` is raised for either.
+
     What the login turns out not to know is noted on `source`, which the caller
     stores, also after `Incomplete`."""
+    ends = time.monotonic() + PAGE_TIMEOUT_S
+    ends = ends if deadline is None else min(ends, deadline)
     conn, world, integration = await _ready(db, source, login)
     decl = world.entities[entity]
     if not 1 <= limit <= world.page.size or offset < 0:
@@ -117,7 +174,8 @@ async def fetch_page(
             limit=limit,
             offset=offset,
         )
-        text = await _call(conn, launch, world.list_tool, {**arguments, **world.page.fixed})
+        arguments |= world.page.fixed
+        text = await _call(conn, launch, world.list_tool, arguments, deadline=ends)
         # The address may have changed while the system answered.
         await _ready(db, source, login)
         return _page(text, world.page, asked, limit=limit, offset=offset)
@@ -128,7 +186,7 @@ async def fetch_page(
     except _Refused:
         pass
     # The system being away, or the login refused, comes as such a refusal too.
-    await _check_login(db, login)
+    await (check or LoginCheck()).require(db, login, deadline=ends)
     if without or not decl.optional:
         raise LoginRefused("kind_not_readable")
     testable = not tested & set(decl.optional)
@@ -164,9 +222,9 @@ async def _ready(
     try:
         conn = await connection_of(db, source.tenant_id, source.connection_id)
     except SourceRefused:
-        raise SourceUnavailable("not_connected") from None
-    if not conn.connected or RETIRED_KEY in (conn.config or {}):
-        raise SourceUnavailable("not_connected")
+        raise SourceUnavailable("unknown_connection") from None
+    # Not asked: whether it is marked connected. A shipped tool's row is not
+    # until somebody tests it, and the page is the test.
     declared, integration = mapped(conn), integration_of_row(conn)
     if declared is None or integration is None:
         raise SourceUnavailable("no_map")
@@ -204,8 +262,15 @@ async def _launch(
 
 
 async def _call(
-    conn: m.McpConnection, launch: dict[str, Any], tool: str, arguments: dict[str, Any]
+    conn: m.McpConnection,
+    launch: dict[str, Any],
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    deadline: float,
 ) -> str:
+    if time.monotonic() >= deadline:
+        raise SourceUnavailable("no_answer")
     try:
         return await within_deadline(
             mcp_pool.call(
@@ -217,36 +282,18 @@ async def _call(
                 system=conn.name,
                 **launch,
             ),
-            time.monotonic() + PAGE_TIMEOUT_S,
+            deadline,
         )
     except mcp_pool.McpThrottled:
         raise SourceUnavailable("busy") from None
     except McpToolError:
         raise _Refused from None
-    except DeadlinePassed:
+    except (DeadlinePassed, TimeoutError):
         logger.warning("map: %s did not answer in time", conn.id)
-        raise SourceUnavailable("unreachable") from None
+        raise SourceUnavailable("no_answer") from None
     except Exception as exc:
         logger.warning("map: %s was not reached: %s", conn.id, type(exc).__name__)
         raise SourceUnavailable("unreachable") from None
-
-
-async def _check_login(db: AsyncSession, login: Login) -> None:
-    """Raise if the login is why a call was refused. A sign-in has just been
-    renewed for the launch, which is all that can be checked of it."""
-    if not isinstance(login, m.Credential):
-        return
-    try:
-        await test_credential(db, tenant_id=login.tenant_id, credential_id=login.id, log_text=False)
-    except CredentialFieldNotSet:
-        raise LoginRefused("login_incomplete") from None
-    except CredentialCheckFailed as exc:
-        reason = exc.reason or classify_check_error(exc.internal)
-        if reason in ("unreachable", "address_refused"):
-            raise SourceUnavailable("unreachable") from None
-        # It works, but nothing is open to it.
-        if reason != "nothing_allowed":
-            raise LoginRefused("login_refused") from None
 
 
 def _page(text: Any, decl: PageDecl, asked: Sequence[str], *, limit: int, offset: int) -> Page:

@@ -3,7 +3,9 @@ names and departments, never a record. Stores nothing."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+from typing import Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,9 +14,12 @@ from oc8 import models as m
 from oc8.data_rights.releases import areas_by_department, shares_name
 from oc8.data_rights.touched import system_key
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
-from oc8.world.fetch import Incomplete, LoginRefused, fetch_page
+from oc8.world.fetch import Incomplete, LoginCheck, LoginRefused, SourceUnavailable, fetch_page
 from oc8.world.problems import Problem
 from oc8.world.sources import Login, SourceRefused, mapped, place_of
+
+#: The most a preview may take for all kinds together: somebody waits for it.
+PREVIEW_TIMEOUT_S: Final = 60.0
 
 
 @dataclass(frozen=True)
@@ -43,7 +48,8 @@ class Preview:
 
 
 async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> Preview:
-    """Raises `SourceUnavailable` or `LoginRefused` for what stops every kind."""
+    """Raises `SourceUnavailable` or `LoginRefused` for what stops every kind. A
+    kind without an answer in time is named so, and the others are shown."""
     found = mapped(conn)
     if found is None:
         raise SourceRefused("no_map")
@@ -56,6 +62,7 @@ async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> P
         target=place_of(conn, login),
         without_optional=[],
     )
+    check, deadline = LoginCheck(), time.monotonic() + PREVIEW_TIMEOUT_S
     kinds: dict[str, list[KindPreview]] = {}
     for entity, decl in world.entities.items():
         count: int | None = None
@@ -70,12 +77,14 @@ async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> P
                 order=f"{decl.changed},id",
                 offset=0,
                 limit=1,
+                check=check,
+                deadline=deadline,
             )
             count = page.total
         except Incomplete as exc:
             problem = exc.code
-        except LoginRefused as exc:
-            if exc.code != "kind_not_readable":
+        except (LoginRefused, SourceUnavailable) as exc:
+            if exc.code not in ("kind_not_readable", "no_answer"):
                 raise
             problem = exc.code
         fields = decl.required_fields if entity in source.without_optional else decl.fields
