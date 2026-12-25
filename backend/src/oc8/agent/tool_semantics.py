@@ -329,3 +329,20 @@ def focus_ref_id(arguments: dict[str, Any], focus_spec: dict[str, Any] | None) -
         return ""
     ref = _record_ref(arguments, focus_spec)
     return ref[1:] if ref.startswith("#") else ""
+
+
+def record_ids(result: str, focus_spec: dict[str, Any] | None) -> tuple[str, ...]:
+    """The ids of the records a result holds, each once: how a call that created
+    some says which. Only under the declared `id_field`; empty for anything
+    else."""
+    # Lazy: the approvals package, which `oc8.agent` imports, imports links.
+    from oc8.records.links import records_in
+
+    id_field = str((focus_spec or {}).get("id_field") or "")
+    try:
+        found = list(records_in(json.loads(result), focus_spec)) if id_field else []
+    except (ValueError, TypeError, RecursionError):
+        return ()
+    ids = [value for record in found if (value := record.get(id_field)) not in (None, "", 0)]
+    named = (str(v) for v in ids if isinstance(v, int | str) and not isinstance(v, bool))
+    return tuple(dict.fromkeys(named))

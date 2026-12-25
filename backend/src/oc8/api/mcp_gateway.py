@@ -189,6 +189,7 @@ from oc8.skills.runtime import (
     load_assigned_skills,
     skill_tool_schemas,
 )
+from oc8.world import touches
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -2115,6 +2116,16 @@ async def _call_tool(
         await usage_hold.settle(succeeded=not never_reached_the_tool(exc))
         if changed_nothing(exc):
             await _created_nothing()
+        # A bulk call may have changed some of its records first.
+        await touches.note_touch(
+            db,
+            run=run,
+            conn=conn,
+            login=login_key(conn, launch.identity.login),
+            tool=tc.name,
+            arguments=tc.arguments,
+            result=f"ERROR: {exc}",
+        )
         return _tool_result(f"ERROR: {exc}", is_error=True)
     clock.split_pool(timing)
     # Reached the tool: counts, even if the tool reported an error.
@@ -2162,6 +2173,15 @@ async def _call_tool(
             account=login_key(conn, launch.identity.login),
             connection_id=conn.id,
         )
+    await touches.note_touch(
+        db,
+        run=run,
+        conn=conn,
+        login=login_key(conn, launch.identity.login),
+        tool=tc.name,
+        arguments=tc.arguments,
+        result=output,
+    )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.
     output, issued = await enrich_and_remember(

@@ -826,3 +826,46 @@ async def decided_tool_card(db: AsyncSession, *, approval_id: uuid.UUID) -> Appr
             )
         )
     ).scalar_one_or_none()
+
+
+async def decided_tool_cards(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    run_ids: Collection[uuid.UUID],
+    task_id: uuid.UUID | None = None,
+    connection_id: uuid.UUID | None = None,
+    naming: tuple[Collection[str], Collection[str]] = ((), ()),
+    tools: Collection[str] = (),
+    since: dt.datetime | None = None,
+) -> list[ApprovalRequest]:
+    """The held-call cards a person decided that one of the runs raised, that
+    name one of the records (`naming`: the arguments that hold an id, and the
+    ids), or that hold a call of one of the `tools`.
+
+    No actor: the map of records (`world.touches`) notes who decided what about
+    a record. Who sees that is decided there, by the record and by what the run
+    had read."""
+    payload = ApprovalRequest.payload
+    fields, ids = naming
+    any_of = [
+        one_of(payload["run_id"].astext, [str(run_id) for run_id in run_ids]),
+        one_of(payload["tool"].astext, tools),
+        *(one_of(payload["arguments"][name].astext, ids) for name in fields),
+    ]
+    stmt = select(ApprovalRequest).where(
+        ApprovalRequest.tenant_id == tenant_id,
+        ApprovalRequest.action_type == "tool_send",
+        ApprovalRequest.status.in_(DECIDED_STATUSES),
+        ApprovalRequest.decided_by.is_not(None),
+        or_(*any_of),
+    )
+    if task_id is not None:
+        stmt = stmt.where(ApprovalRequest.task_id == task_id)
+    if connection_id is not None:
+        stmt = stmt.where(payload["connection_id"].astext == str(connection_id))
+    if since is not None:
+        stmt = stmt.where(ApprovalRequest.decided_at > since)
+    # Read again: the session of a run may hold the card as it raised it.
+    stmt = stmt.execution_options(populate_existing=True)
+    return list((await db.execute(stmt)).scalars().all())

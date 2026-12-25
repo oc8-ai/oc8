@@ -126,6 +126,9 @@ async def create_handoff(
     )
     db.add(handoff)
     await db.flush()
+    from oc8.world.touches import note_handoff
+
+    await note_handoff(db, handoff)
     return handoff
 
 

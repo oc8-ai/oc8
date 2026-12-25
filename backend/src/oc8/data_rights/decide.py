@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -35,6 +34,7 @@ from oc8.data_rights.releases import (
     team_departments,
 )
 from oc8.data_rights.touched import note_areas, system_key
+from oc8.db.savepoints import contained
 
 if TYPE_CHECKING:
     from oc8.connections.access import ToolAccess
@@ -225,7 +225,7 @@ async def stored_reader(
         return Reader()
     automatic = False
     try:
-        async with _contained(db):
+        async with contained(db):
             asker = await resolve_asker(db, run)
             automatic = asker.kind == "automatic"
             if session is not None:
@@ -304,7 +304,7 @@ async def check_data(
     the call would use; without one the login is the one it would get. A
     failure blocks the call and leaves the transaction usable."""
     try:
-        async with _contained(db):
+        async with contained(db):
             return await _check(
                 db,
                 run=run,
@@ -319,16 +319,6 @@ async def check_data(
         # The type only: a message may quote what the call asked for.
         logger.warning("data rights check on %s failed: %s", conn.name, type(exc).__name__)
         return DataCheck(refusal=no_access_text(), unjudged=True)
-
-
-@asynccontextmanager
-async def _contained(db: AsyncSession) -> AsyncIterator[None]:
-    """A savepoint, so that a failing statement leaves the run's transaction
-    usable. On the connection: rolling back one of the session's would expire
-    every object the caller holds."""
-    await db.flush()
-    async with (await db.connection()).begin_nested():
-        yield
 
 
 async def _check(
@@ -482,7 +472,7 @@ async def apply_check(
         return decision
     try:
         if check.refusal is not None and not check.unjudged:
-            async with _contained(db):
+            async with contained(db):
                 await _show_refusal(db, run, conn, check.asker, ctx)
         # An answer tells the run nothing of the system it goes through.
         if check.refusal is None and check.reads_data and check.conversation != "reply":
@@ -561,7 +551,7 @@ async def lookups_allowed(
     if not check.reads_data or check.asker.kind == "automatic" or check.own_account:
         return True
     try:
-        async with _contained(db):
+        async with contained(db):
             # Of a call only the areas it touches are judged: once for all the
             # reads that touch the same ones.
             judged: set[frozenset[str] | None] = set()

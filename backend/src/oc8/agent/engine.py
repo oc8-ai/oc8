@@ -327,6 +327,7 @@ from oc8.skills.runtime import (
     instruction_block,
 )
 from oc8.storage import s3
+from oc8.world import touches
 
 # mypy's no_implicit_reexport (strict mode) otherwise treats these three
 # renamed re-exports as private to this module; mcp_gateway.py and
@@ -2719,6 +2720,15 @@ async def run_agent(
                             if held_hold is not None:
                                 # Reached the tool: counts, even if it failed.
                                 await held_hold.settle(succeeded=held_reached)
+                            await touches.note_touch(
+                                db,
+                                run=run_row,
+                                conn=_conn_named(held_route[0]),
+                                login=_ran_on(held_route[0]),
+                                tool=held_route[6],
+                                arguments=arguments,
+                                result=finished,
+                            )
                             if held_direct and run_row is not None:
                                 # Ran through the grant: audited and counted
                                 # like the step loop's direct calls.
@@ -5268,6 +5278,16 @@ async def run_agent(
                                     idempotent=idempotent,
                                     account=_ran_on(call_key),
                                 )
+                                if _tool_call_dispatched:
+                                    await touches.note_touch(
+                                        db,
+                                        run=run_row,
+                                        conn=_conn_named(call_key),
+                                        login=_ran_on(call_key),
+                                        tool=auth_tc.name,
+                                        arguments=tc.arguments,
+                                        result=output,
+                                    )
                             # After the replay record (it stays raw) and before
                             # shaping (the fence wraps the links too); a replay
                             # passes here as well, so a resume sees the same links.

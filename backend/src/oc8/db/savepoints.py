@@ -1,9 +1,24 @@
-"""What a rollback took back, for whoever stages work on a session until its
+"""Savepoints: work a fault of which must not cost the caller's (`contained`),
+and what a rollback took back, for whoever stages work on a session until its
 root transaction commits (`after_soft_rollback` listeners)."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import SessionTransaction
+
+
+@asynccontextmanager
+async def contained(db: AsyncSession) -> AsyncIterator[None]:
+    """A savepoint, so that a failing statement leaves the caller's transaction
+    usable. On the connection: rolling back one of the session's would expire
+    every object the caller holds."""
+    await db.flush()
+    async with (await db.connection()).begin_nested():
+        yield
 
 
 def rolled_back_by(previous_transaction: SessionTransaction) -> SessionTransaction:

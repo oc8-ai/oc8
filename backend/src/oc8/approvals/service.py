@@ -1133,6 +1133,9 @@ async def decide_approval(
         actor_member_id=actor.member.id,
         via=actor.via,
     )
+    from oc8.world.touches import note_decision
+
+    await note_decision(db, approval)
 
     from oc8.realtime.bus import get_event_bus
 

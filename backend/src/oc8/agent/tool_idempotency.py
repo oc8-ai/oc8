@@ -127,6 +127,11 @@ def _own_fingerprint(arguments: Mapping[str, Any], connection_id: uuid.UUID) -> 
     return f"{args_fingerprint(arguments)}:{connection_id}"
 
 
+def kept_under(arguments: Mapping[str, Any], connection_id: uuid.UUID) -> frozenset[str]:
+    """Every `ToolInvocation.args_hash` a call on the connection may have."""
+    return frozenset({args_fingerprint(arguments), _own_fingerprint(arguments, connection_id)})
+
+
 async def replayed_result(
     db: AsyncSession,
     *,

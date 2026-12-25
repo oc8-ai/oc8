@@ -256,7 +256,8 @@ def _item_ref(item: Mapping[str, Any], focus_spec: dict[str, Any] | None) -> str
     return ""
 
 
-def _candidates(parsed: Any, focus_spec: dict[str, Any] | None) -> Iterator[dict[str, Any]]:
+def records_in(parsed: Any, focus_spec: dict[str, Any] | None) -> Iterator[dict[str, Any]]:
+    """The records a tool's parsed answer holds."""
     if isinstance(parsed, list):
         yield from (x for x in parsed if isinstance(x, dict))
         return
@@ -299,7 +300,7 @@ def enrich(
 
         entity = call_entity(tool_name, dict(arguments), ctx.focus_spec)
         issued: list[str] = []
-        for item in _candidates(parsed, ctx.focus_spec):
+        for item in records_in(parsed, ctx.focus_spec):
             if len(issued) >= MAX_LINKS_PER_RESULT:
                 break
             url = link_for(
