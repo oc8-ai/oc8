@@ -1020,6 +1020,8 @@ async def test_a_waiting_run_survives_consolidation(app_session: AppSessionFacto
     sales = await _department(app_session, tenant, "Sales")
     keep = await _row(app_session, tenant, department_id=agent.department_id, age=10)
     named = await _row(app_session, tenant, department_id=sales, age=5)
+    # No run names this one: removed at once.
+    gone = await _row(app_session, tenant, department_id=sales, age=3)
     async with app_session(tenant) as db:
         run = m.AgentRun(
             tenant_id=tenant,
@@ -1029,14 +1031,19 @@ async def test_a_waiting_run_survives_consolidation(app_session: AppSessionFacto
             context={"mcp_connection_id": str(named)},
         )
         db.add(run)
-        db.add(m.WorldSource(tenant_id=tenant, connection_id=named, system_key="x", target="y"))
+        for row in (named, gone):
+            db.add(m.WorldSource(tenant_id=tenant, connection_id=row, system_key="x", target="y"))
         await db.flush()
         run_id = run.id
 
     report = await _consolidate(app_session, tenant)
 
-    assert (report.collapsed, report.retired) == (0, 1)
+    assert (report.collapsed, report.retired) == (1, 1)
     async with app_session(tenant) as db:
+        events = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "world.source_removed")
+        )
+        assert {event.resource["connection_id"] for event in events} == {str(named), str(gone)}
         # Nothing is fetched through it any more, so its map would only age.
         assert await db.scalar(select(m.WorldSource.id)) is None
         retired = await db.get(m.McpConnection, named)

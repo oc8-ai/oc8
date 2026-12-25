@@ -197,7 +197,8 @@ async def validate_odoo_login(values: dict[str, str], *, address_refused: bool =
         detail = error.get("data", {}).get("message") if isinstance(error, dict) else None
         if isinstance(detail, str) and "access denied" in detail.lower():
             raise CredentialCheckFailed("Odoo rejected this login: Access Denied", reason="auth")
-        raise CredentialCheckFailed("Odoo rejected this login", reason="auth")
+        # Its database being away comes as such an answer too.
+        raise _unclear()
     # common.authenticate returns the uid (truthy int) on success, or the
     # bare literal `false` on bad credentials -- never an error envelope.
     if not data.get("result"):

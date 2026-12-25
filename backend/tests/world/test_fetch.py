@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import uuid
 from typing import Any
@@ -107,6 +108,12 @@ async def test_more_than_a_page_is_not_asked_for(acme: Company, bridge: Bridge) 
         lambda a: {**a, "records": [*a["records"], *a["records"]]},
         lambda a: {**a, "records": [{"id": 1}, *a["records"][1:]]},
         lambda a: {**a, "records": [{**a["records"][0], "id": None}, *a["records"][1:]]},
+        lambda a: {**a, "records": [{**r, "id": 1} for r in a["records"]]},
+        lambda a: {**a, "records": [*a["records"][:2], {**a["records"][2], "id": "1"}]},
+        lambda a: {
+            **a,
+            "records": [{k: v for k, v in r.items() if k != "id"} for r in a["records"]],
+        },
         lambda a: {**a, "records": [MARKER, *a["records"][1:]]},
         lambda a: {**a, "records": None},
         lambda a: {**a, "total": None},
@@ -136,6 +143,19 @@ async def test_the_last_page_is_shorter(acme: Company, bridge: Bridge) -> None:
     assert (await ask(acme, source, offset=6, limit=2)).records == []
 
 
+async def test_more_records_than_asked_for_are_no_page(acme: Company, bridge: Bridge) -> None:
+    bridge.records[INVOICES] = records(5)
+    source = await acme.on()
+
+    def surplus(answer: dict[str, Any]) -> dict[str, Any]:
+        [first, second] = answer["records"]
+        return {**answer, "records": [first, second, {**second, "id": 3}]}
+
+    bridge.changes = surplus
+    with pytest.raises(Incomplete):
+        await ask(acme, source, limit=2)
+
+
 async def test_only_what_was_asked_for_is_handed_on(acme: Company, bridge: Bridge) -> None:
     bridge.records[INVOICES] = records(1)
     bridge.changes = lambda a: {**a, "records": [{**a["records"][0], "narration": MARKER}]}
@@ -149,12 +169,13 @@ async def test_a_version_without_a_field_is_asked_without_it(acme: Company, brid
     source = await acme.on()
     [row] = (await ask(acme, source, TASKS)).records
     assert "state" not in row
-    assert ["state" in call.arguments["fields"] for call in bridge.calls] == [True, False]
+    # Asked with it once more: the first refusal may have been a passing fault.
+    assert ["state" in call.arguments["fields"] for call in bridge.calls] == [True, False, True]
     # Remembered for the source, and for this kind only.
     await ask(acme, source, TASKS)
-    assert len(bridge.calls) == 3
+    assert len(bridge.calls) == 4
     stored = await acme.source(source)
-    assert stored is not None and stored.without_optional == [TASKS]
+    assert stored is not None and list(stored.without_optional) == [TASKS]
     assert not may_test(stored, TASKS, _tasks(), [("state", "=", "1_done")])
     assert may_test(stored, TASKS, _tasks(), [("active", "=", True)])
 
@@ -171,9 +192,56 @@ async def test_a_filter_on_a_field_that_is_missing_is_found_out(
     with pytest.raises(Incomplete):
         await ask_and_keep(acme, source, TASKS, where)
     stored = await acme.source(source)
-    assert stored is not None and stored.without_optional == [TASKS]
+    assert stored is not None and list(stored.without_optional) == [TASKS]
     with pytest.raises(ValueError, match="state"):
         await ask(acme, source, TASKS, where=where)
+
+
+@pytest.mark.parametrize("where", [[], [["state", "not in", ["1_done"]]]], ids=["all", "open"])
+async def test_one_refusal_that_passes_takes_no_field_away(
+    acme: Company, bridge: Bridge, where: list[Any]
+) -> None:
+    """A worker of the system restarts: the login works, the next call too."""
+    bridge.records[TASKS] = records(1, state="1_done")
+
+    async def once() -> None:
+        if len(bridge.calls) == 1:
+            raise McpToolError(MARKER)
+
+    bridge.meanwhile = once
+    source = await acme.on()
+    [row] = (await ask(acme, source, TASKS, where=where)).records
+    assert row["state"] == "1_done"
+    assert bridge.calls[-1].arguments["domain"][: len(where)] == where
+    stored = await acme.source(source)
+    assert stored is not None and stored.without_optional == {}
+
+
+async def test_a_field_that_was_missing_is_tried_again_after_a_week(
+    acme: Company, bridge: Bridge
+) -> None:
+    """The system may have been updated since."""
+    bridge.records[TASKS] = records(1, state="1_done")
+    now = dt.datetime.now(dt.UTC)
+    source = await acme.on(without_optional={TASKS: (now - dt.timedelta(days=6)).isoformat()})
+    condition = [("state", "=", "1_done")]
+    [row] = (await ask(acme, source, TASKS)).records
+    assert "state" not in row
+    week_old = {TASKS: (now - dt.timedelta(days=7, minutes=1)).isoformat()}
+    await acme.change(m.WorldSource, source, without_optional=week_old)
+    stored = await acme.source(source)
+    assert stored is not None and may_test(stored, TASKS, _tasks(), condition)
+    # Still missing: remembered for another week.
+    bridge.unknown_fields = {"state"}
+    await ask(acme, source, TASKS)
+    stored = await acme.source(source)
+    assert stored is not None and not may_test(stored, TASKS, _tasks(), condition)
+    # There now: nothing is left to remember.
+    bridge.unknown_fields = set()
+    await acme.change(m.WorldSource, source, without_optional=week_old)
+    [row] = (await ask(acme, source, TASKS)).records
+    stored = await acme.source(source)
+    assert stored is not None and (row["state"], stored.without_optional) == ("1_done", {})
 
 
 async def ask_and_keep(acme: Company, source_id: uuid.UUID, entity: str, where: list[Any]) -> None:
@@ -209,7 +277,7 @@ async def test_a_persons_login_teaches_the_source_nothing(acme: Company, bridge:
     assert (await ask(acme, source, TASKS, login=own)).total == 1
     assert bridge.calls[-1].identity.on_behalf_of == anna
     stored = await acme.source(source)
-    assert stored is not None and stored.without_optional == []
+    assert stored is not None and stored.without_optional == {}
 
 
 async def test_a_kind_that_is_closed_is_not_a_refused_login(acme: Company, bridge: Bridge) -> None:
@@ -220,7 +288,13 @@ async def test_a_kind_that_is_closed_is_not_a_refused_login(acme: Company, bridg
 
 @pytest.mark.parametrize(
     ("reason", "error", "code"),
-    [("auth", LoginRefused, "login_refused"), ("unreachable", SourceUnavailable, "unreachable")],
+    [
+        ("auth", LoginRefused, "login_refused"),
+        ("unreachable", SourceUnavailable, "unreachable"),
+        # A proxy's 502 while the system restarts.
+        ("invalid", SourceUnavailable, "unreachable"),
+        ("", SourceUnavailable, "unreachable"),
+    ],
 )
 async def test_a_refusal_is_told_apart_by_checking_the_login(
     acme: Company, bridge: Bridge, reason: str, error: type[Any], code: str
@@ -233,7 +307,7 @@ async def test_a_refusal_is_told_apart_by_checking_the_login(
     assert refused.value.code == code
     # A short failure must not pass for a version without the field.
     stored = await acme.source(source)
-    assert stored is not None and stored.without_optional == []
+    assert stored is not None and stored.without_optional == {}
 
 
 @pytest.mark.parametrize(
@@ -287,8 +361,9 @@ async def test_nor_does_what_the_check_of_the_login_ran_into(
 
     monkeypatch.setattr(credentials, "_load_validator", load)
     caplog.set_level(logging.DEBUG)
-    with pytest.raises(LoginRefused) as refused:
+    with pytest.raises(SourceUnavailable) as refused:
         await ask(acme, await acme.on(), TASKS)
+    assert refused.value.code == "unreachable"
     assert "credential check" in caplog.text
     assert MARKER not in f"{refused.value!r}{caplog.text}"
 

@@ -400,6 +400,55 @@ async def test_the_same_account_reconnecting_updates_its_row(
         assert (row.owner_member_id, row.account_label) == (anna, "anna.new@contoso.com")
 
 
+async def test_a_new_sign_in_reaches_the_map_that_reads_with_it(
+    app_session: AppSessionFactory, redis_url: str, provider: _Provider
+) -> None:
+    """The label is part of the place the records come from."""
+    from oc8.world.sources import place_of
+    from tests.connections.helpers import enable_plugin_row
+    from tests.data_rights.rights import odoo
+
+    tenant = uuid.uuid4()
+    await member(app_session, tenant, "admin@acme.test")
+    await enable_plugin_row(app_session, tenant, "odoo_mcp")
+    provider.accounts = iter([("oid-1", "erp@contoso.com"), ("oid-1", "new@contoso.com")])
+    ids = []
+    async with api() as c:
+        for _ in range(2):
+            r = await c.post(
+                "/api/v1/oauth/microsoft/start",
+                json={"scopeSet": "tools", "owner": "organisation"},
+                headers=headers(tenant, "admin@acme.test", "org_admin"),
+            )
+            assert r.status_code == 200, r.text
+            state = _params(r.json()["authorizationUrl"])["state"]
+            r = await _connect(c, tenant, "admin@acme.test", state, "org_admin")
+            ids.append(uuid.UUID(r.json()["connection"]["id"]))
+            if len(ids) == 1:
+                async with app_session(tenant) as db:
+                    conn = odoo(tenant)
+                    db.add(conn)
+                    await db.flush()
+                    login = await db.get_one(m.OAuthConnection, ids[0])
+                    db.add(
+                        m.WorldSource(
+                            tenant_id=tenant,
+                            connection_id=conn.id,
+                            system_key="odoo_mcp/default",
+                            target=place_of(conn, login),
+                            oauth_connection_id=login.id,
+                            state="live",
+                        )
+                    )
+    assert ids[0] == ids[1]
+    async with app_session(tenant) as db:
+        source = (await db.scalars(select(m.WorldSource))).one()
+        login = await db.get_one(m.OAuthConnection, ids[0])
+        conn = await db.get_one(m.McpConnection, source.connection_id)
+        assert login.account_label == "new@contoso.com"
+        assert (source.target, source.state) == (place_of(conn, login), "filling")
+
+
 async def test_another_account_with_the_same_label_never_overwrites(
     app_session: AppSessionFactory, redis_url: str, provider: _Provider
 ) -> None:

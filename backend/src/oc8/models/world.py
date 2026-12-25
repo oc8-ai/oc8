@@ -66,11 +66,13 @@ class WorldSource(Base, PkMixin, TenantMixin):
     )
     #: One of `world.problems`, never a text of the system: it may quote a record.
     problem: Mapped[str | None] = mapped_column(Text)
-    #: The kinds of record whose `optional` fields this login was refused: they
-    #: are asked for without them.
-    without_optional: Mapped[list[str]] = mapped_column(
-        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    #: The kinds of record whose `optional` fields this login was refused, and
+    #: when: for a while they are asked for without them (`world.fetch`).
+    without_optional: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
     )
+    #: The state before it stopped, to go on from (`world.sources.stop`).
+    stopped_from: Mapped[str | None] = mapped_column(Text)
     switched_on_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("org_member.id", ondelete="SET NULL")
     )
@@ -80,6 +82,7 @@ class WorldSource(Base, PkMixin, TenantMixin):
         CheckConstraint(
             "state IN ('filling','live','paused','failed')", name="ck_world_source_state"
         ),
+        CheckConstraint("stopped_from IN ('filling','live')", name="ck_world_source_stopped_from"),
         CheckConstraint(
             "credential_id IS NULL OR oauth_connection_id IS NULL",
             name="ck_world_source_one_login",

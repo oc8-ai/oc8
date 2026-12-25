@@ -15,7 +15,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import ColumnElement, delete, select
@@ -28,7 +28,7 @@ from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.data_rights.releases import lock_systems, system_of
 from oc8.data_rights.systems import is_shipped, member_of
 from oc8.data_rights.touched import system_key
-from oc8.world.problems import WorldProblem
+from oc8.world.problems import Problem, WorldProblem
 
 if TYPE_CHECKING:
     from oc8.auth import Principal
@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     from oc8.world.contract import WorldDecl
 
 Login = m.Credential | m.OAuthConnection
+
+#: What editing the login can solve.
+_LOGIN_PROBLEMS: Final = frozenset({"kind_not_readable", "login_incomplete", "login_refused"})
 
 
 class SourceRefused(WorldProblem):
@@ -237,7 +240,7 @@ async def switch_on(
         system_key=system_key(conn),
         target=place_of(conn, login),
         state="filling",
-        without_optional=[],
+        without_optional={},
         switched_on_by=await member_of(db, principal),
     )
     _use(source, login)
@@ -260,22 +263,32 @@ async def go_on(db: AsyncSession, source: m.WorldSource, *, principal: Principal
     await _record(db, source, "world.source_resumed", principal)
 
 
+async def stop(db: AsyncSession, source: m.WorldSource, problem: Problem) -> None:
+    """A pass found out that it is of no use to go on. The rows stay. `source`:
+    held. One that somebody paused stays that."""
+    if source.state in ("filling", "live"):
+        source.stopped_from, source.state = source.state, "failed"
+    source.problem = problem
+    await _record(db, source, "world.source_stopped", None)
+
+
 async def change_login(
     db: AsyncSession,
     source: m.WorldSource,
     *,
     principal: Principal,
-    conn: m.McpConnection,
     login: Login,
 ) -> None:
-    """The rows stay when the login leads to the same place."""
+    """The rows stay when the login leads to the same place. `source`: held."""
+    # Read now: until the source was held, the connection could still move.
+    conn = await connection_of(db, source.tenant_id, source.connection_id)
     place = place_of(conn, login)
     if place != source.target:
         await _empty(db, source)
     _use(source, login)
     source.target = place
     # Another login may see the fields the last one did not.
-    source.without_optional = []
+    source.without_optional = {}
     source.problem = None
     if source.state != "paused":
         source.state = "filling"
@@ -285,6 +298,17 @@ async def change_login(
 async def switch_off(db: AsyncSession, source: m.WorldSource, *, principal: Principal) -> None:
     await _record(db, source, "world.source_off", principal)
     await db.delete(source)
+    await db.flush()
+
+
+async def connection_removed(
+    db: AsyncSession, conn: m.McpConnection, *, principal: Principal | None = None
+) -> None:
+    """Before a connection is deleted or retired: its source goes too, and the
+    audit says so."""
+    for source in await _held(db, m.WorldSource.connection_id == conn.id, conn.tenant_id):
+        await _record(db, source, "world.source_removed", principal)
+        await db.delete(source)
     await db.flush()
 
 
@@ -329,10 +353,15 @@ async def follow(
 
 async def login_edited(db: AsyncSession, login: Login) -> None:
     """After a login's values changed: its address may be among them, and it may
-    see other fields now."""
+    see other fields now. A source that stopped because of it goes on where it
+    was; what is still wrong, the next page says."""
     for source in await _held(db, _uses(login), login.tenant_id):
-        source.without_optional = []
-        await follow(db, await db.get_one(m.McpConnection, source.connection_id))
+        source.without_optional = {}
+        if await follow(db, await db.get_one(m.McpConnection, source.connection_id)):
+            continue
+        if source.state == "failed" and source.problem in _LOGIN_PROBLEMS:
+            source.state, source.problem = source.stopped_from or "filling", None
+            await _record(db, source, "world.source_resumed", None)
 
 
 async def login_removed(db: AsyncSession, login: Login) -> None:
@@ -359,7 +388,7 @@ async def _empty(db: AsyncSession, source: m.WorldSource) -> None:
     """Keys, links, joins and events go with their record."""
     for table in (m.WorldRef, m.WorldCursor):
         await db.execute(delete(table).where(table.source_id == source.id))
-    source.without_optional = []
+    source.without_optional = {}
 
 
 async def _record(

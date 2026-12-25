@@ -43,7 +43,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -74,6 +74,7 @@ from oc8.data_rights.releases import system_of
 from oc8.data_rights.systems import withdraw
 from oc8.runtime.states import TERMINAL
 from oc8.secrets.service import SecretNotFound, resolve_secret, store_secret
+from oc8.world.sources import connection_removed
 
 logger = logging.getLogger(__name__)
 
@@ -717,6 +718,8 @@ class _Pass:
         for row in rows:
             if row.id == keep.id:
                 continue
+            # Nothing is fetched through it any more.
+            await connection_removed(self.db, row)
             if str(row.id) in self.live_refs:
                 row.department_id = None
                 row.credential_id = None
@@ -725,10 +728,6 @@ class _Pass:
                     **_stripped_config(row, cred_type, integration),
                     RETIRED_KEY: str(keep.id),
                 }
-                # Nothing is fetched through it any more.
-                await self.db.execute(
-                    delete(m.WorldSource).where(m.WorldSource.connection_id == row.id)
-                )
                 self.report.retired += 1
             else:
                 await self.db.delete(row)

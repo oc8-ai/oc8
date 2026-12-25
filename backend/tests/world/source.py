@@ -95,7 +95,7 @@ class Bridge:
         self.checks += 1
         await asyncio.sleep(self.check_takes_s)
         if self.login_problem is not None:
-            raise CredentialCheckFailed(MARKER, reason=self.login_problem)
+            raise CredentialCheckFailed(MARKER, reason=self.login_problem or None)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Bridge:
         async def secret(*_: Any, **__: Any) -> str:

@@ -1,4 +1,4 @@
-"""Migration 0191: `world_source.without_optional`. Downgrading drops it."""
+"""Migration 0191: what a source learnt of its login. Downgrading drops it."""
 
 from __future__ import annotations
 
@@ -23,26 +23,28 @@ def _module() -> Any:
     return module
 
 
-def _column(conn: sa.Connection) -> tuple[str, str] | None:
+def _column(conn: sa.Connection, name: str) -> tuple[str, str] | None:
     row = conn.execute(
         sa.text(
             "SELECT udt_name, is_nullable FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'world_source' "
-            "AND column_name = 'without_optional'"
-        )
+            "AND column_name = :name"
+        ),
+        {"name": name},
     ).first()
     return (row[0], row[1]) if row else None
 
 
-def test_the_column_comes_and_goes(pg_url: str) -> None:
+def test_the_columns_come_and_go(pg_url: str) -> None:
     engine = sa.create_engine(pg_url)
     module = _module()
     with engine.connect() as conn:
         with Operations.context(MigrationContext.configure(conn)):
             module.downgrade()
-            assert _column(conn) is None
+            assert _column(conn, "without_optional") is _column(conn, "stopped_from") is None
             module.upgrade()
             module.upgrade()  # may run twice
-            assert _column(conn) == ("_text", "NO")
+            assert _column(conn, "without_optional") == ("jsonb", "NO")
+            assert _column(conn, "stopped_from") == ("text", "YES")
         conn.rollback()
     engine.dispose()

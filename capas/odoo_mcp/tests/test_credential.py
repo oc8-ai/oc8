@@ -235,6 +235,39 @@ async def test_http_and_parse_errors_are_neutral(monkeypatch: pytest.MonkeyPatch
     assert "sk-live-1" not in str(err2.value) and "10.0.0.9" not in str(err2.value)
 
 
+@pytest.mark.parametrize("access", ["", "direct"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(502, text="<html>Bad Gateway</html>"),
+        httpx.Response(503, text="<html>Service Unavailable</html>"),
+        httpx.Response(200, text="<html>Maintenance</html>"),
+        httpx.Response(302, headers={"location": "https://odoo.acme.test/web"}),
+        httpx.Response(
+            200,
+            json={
+                "error": {
+                    "message": "Odoo Server Error",
+                    "data": {"name": "psycopg2.OperationalError", "message": "is starting up"},
+                }
+            },
+        ),
+    ],
+    ids=["502", "503", "page", "redirect", "database"],
+)
+async def test_an_odoo_that_is_down_is_no_refused_login(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response, access: str
+) -> None:
+    async def down(self: httpx.AsyncClient, url: str, **kw: object) -> httpx.Response:
+        answer.request = httpx.Request("POST", url)
+        return answer
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", down)
+    with pytest.raises(CredentialCheckFailed) as failed:
+        await validate_odoo_login({**_VALUES, "access": access})
+    assert failed.value.reason == "invalid"
+
+
 async def test_an_upstream_error_message_is_not_echoed(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_post(
         monkeypatch,

@@ -9,6 +9,7 @@ nothing the system said leaves this module but the records asked for.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import time
@@ -23,7 +24,6 @@ from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.connections.access import ConnectionRequired
-from oc8.connections.checks import classify_check_error
 from oc8.connections.integrations import Integration, integration_enabled, integration_of_row
 from oc8.connections.runtime_env import launch_with_login, pool_launch
 from oc8.credentials.errors import CredentialCheckFailed
@@ -52,6 +52,9 @@ logger = logging.getLogger(__name__)
 #: The most one page may take, the start of the bridge, a second try and a check
 #: of the login included.
 PAGE_TIMEOUT_S: Final = 30.0
+#: How long a kind is asked for without its optional fields: the system may be
+#: updated, and then has them.
+WITHOUT_OPTIONAL_FOR: Final = dt.timedelta(days=7)
 
 
 class SourceUnavailable(WorldProblem):
@@ -111,6 +114,8 @@ async def _problem_of(
             tenant_id=login.tenant_id,
             credential_id=login.id,
             log_text=False,
+            # It would hold the login's row until the caller is through.
+            record=False,
             within_s=left,
         )
     except TimeoutError:
@@ -118,12 +123,13 @@ async def _problem_of(
     except CredentialFieldNotSet:
         return LoginRefused("login_incomplete")
     except CredentialCheckFailed as exc:
-        reason = exc.reason or classify_check_error(exc.internal)
-        if reason in ("unreachable", "address_refused"):
-            return SourceUnavailable("unreachable")
         # It works, but nothing is open to it.
-        if reason != "nothing_allowed":
+        if exc.reason == "nothing_allowed":
+            return None
+        if exc.reason == "auth":
             return LoginRefused("login_refused")
+        # Nobody refused it: a proxy's error page reads as `invalid`.
+        return SourceUnavailable("unreachable")
     return None
 
 
@@ -159,7 +165,8 @@ async def fetch_page(
     if not 1 <= limit <= world.page.size or offset < 0:
         raise ValueError(f"limit has to be within 1 and {world.page.size}, offset not negative")
     tested = {condition[0] for condition, _ in complete_filter(where)}
-    if entity in source.without_optional and tested & set(decl.optional):
+    without = lacks_optional(source, entity)
+    if without and tested & set(decl.optional):
         raise ValueError(f"the source has no {sorted(tested & set(decl.optional))}")
     launch = await _launch(db, conn, integration, login)
 
@@ -180,11 +187,20 @@ async def fetch_page(
         await _ready(db, source, login)
         return _page(text, world.page, asked, limit=limit, offset=offset)
 
-    without = entity in source.without_optional
+    def learn(refused_at: dict[str, str]) -> None:
+        # What one person may not see says nothing of the organisation's login.
+        if login.owner_member_id is None:
+            others = {kind: at for kind, at in source.without_optional.items() if kind != entity}
+            source.without_optional = {**others, **refused_at}
+
     try:
-        return await ask(decl.required_fields if without else decl.fields, where, limit, offset)
+        page = await ask(decl.required_fields if without else decl.fields, where, limit, offset)
     except _Refused:
         pass
+    else:
+        if not without and entity in source.without_optional:
+            learn({})
+        return page
     # The system being away, or the login refused, comes as such a refusal too.
     await (check or LoginCheck()).require(db, login, deadline=ends)
     if without or not decl.optional:
@@ -197,20 +213,33 @@ async def fetch_page(
             await ask(decl.required_fields, [], 1, 0)
     except _Refused:
         raise LoginRefused("kind_not_readable") from None
-    if login.owner_member_id is None:
-        source.without_optional = sorted({*source.without_optional, entity})
+    # The first refusal may have been a fault that has passed.
+    try:
+        whole = await ask(decl.fields, where, limit, offset)
+    except _Refused:
+        learn({entity: dt.datetime.now(dt.UTC).isoformat()})
+    else:
+        learn({})
+        return whole
     if not testable:
         raise Incomplete("incomplete")
     return page
+
+
+def lacks_optional(source: m.WorldSource, entity: str) -> bool:
+    """Whether the kind is asked for without its optional fields for now."""
+    refused_at = source.without_optional.get(entity)
+    if refused_at is None:
+        return False
+    return dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(refused_at) < WITHOUT_OPTIONAL_FOR
 
 
 def may_test(
     source: m.WorldSource, entity: str, decl: EntityDecl, condition: Sequence[Sequence[Any]]
 ) -> bool:
     """Whether the source can be asked for the records `condition` holds for."""
-    return entity not in source.without_optional or not {test[0] for test in condition} & set(
-        decl.optional
-    )
+    tested = {test[0] for test in condition}
+    return not (tested & set(decl.optional) and lacks_optional(source, entity))
 
 
 async def _ready(
@@ -309,6 +338,9 @@ def _page(text: Any, decl: PageDecl, asked: Sequence[str], *, limit: int, offset
     if len(records) != min(limit, max(0, total - offset)):
         raise Incomplete("incomplete")
     whole = [_record(record, asked) for record in records]
+    # As they are stored. One twice hides another that is missing.
+    if len({str(record["id"]) for record in whole}) != len(whole):
+        raise Incomplete("incomplete")
     return Page(whole, total)
 
 

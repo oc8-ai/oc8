@@ -149,7 +149,7 @@ async def change_source(
         # After the login, as an edit of one locks them.
         source = await source_of(db, principal.tenant_id, source_id)
         if login is not None:
-            await change_login(db, source, principal=principal, conn=conn, login=login)
+            await change_login(db, source, principal=principal, login=login)
         elif body.paused:
             await pause(db, source, principal=principal)
         else:

@@ -14,7 +14,14 @@ from oc8 import models as m
 from oc8.data_rights.releases import areas_by_department, shares_name
 from oc8.data_rights.touched import system_key
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
-from oc8.world.fetch import Incomplete, LoginCheck, LoginRefused, SourceUnavailable, fetch_page
+from oc8.world.fetch import (
+    Incomplete,
+    LoginCheck,
+    LoginRefused,
+    SourceUnavailable,
+    fetch_page,
+    lacks_optional,
+)
 from oc8.world.problems import Problem
 from oc8.world.sources import Login, SourceRefused, mapped, place_of
 
@@ -60,7 +67,7 @@ async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> P
         connection_id=conn.id,
         system_key=system_key(conn),
         target=place_of(conn, login),
-        without_optional=[],
+        without_optional={},
     )
     check, deadline = LoginCheck(), time.monotonic() + PREVIEW_TIMEOUT_S
     kinds: dict[str, list[KindPreview]] = {}
@@ -87,7 +94,7 @@ async def preview(db: AsyncSession, *, conn: m.McpConnection, login: Login) -> P
             if exc.code not in ("kind_not_readable", "no_answer"):
                 raise
             problem = exc.code
-        fields = decl.required_fields if entity in source.without_optional else decl.fields
+        fields = decl.required_fields if lacks_optional(source, entity) else decl.fields
         kinds.setdefault(declared.data_areas[entity], []).append(
             KindPreview(entity, decl.kind, fields, count, problem)
         )
