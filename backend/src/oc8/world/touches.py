@@ -266,10 +266,17 @@ async def attach_history(db: AsyncSession, refs: Collection[m.WorldRef]) -> None
 
 async def _attach(db: AsyncSession, refs: Sequence[uuid.UUID]) -> None:
     of_refs = one_of(m.WorldRef.id, refs)
-    events = await _changes(db, of_refs)
-    events += await _tasks(db, of_refs)
-    events += await _handoffs(db, of_refs)
-    cards = await _cards_naming(db, refs)
+    events: list[Event] = []
+    creators: list[uuid.UUID] = []
+    # Most pages have none.
+    query = _of_touches().with_only_columns(m.WorldTouch.id).where(of_refs).limit(1)
+    if await db.scalar(query) is not None:
+        events += await _changes(db, of_refs)
+        events += await _tasks(db, of_refs)
+        events += await _handoffs(db, of_refs)
+        created = _of_touches().where(m.WorldTouch.action == "created", of_refs)
+        creators += await db.scalars(created.with_only_columns(m.AgentRun.id).distinct())
+    cards = await _cards_naming(db, refs, creators)
     events += await _decisions(db, cards, only=frozenset(refs))
     await _store(db, events)
 
@@ -904,9 +911,11 @@ async def _is_mapped(db: AsyncSession, connection_ids: Collection[uuid.UUID] | N
     return await db.scalar(query) is not None
 
 
-async def _cards_naming(db: AsyncSession, refs: Collection[uuid.UUID]) -> list[m.ApprovalRequest]:
-    """Decided cards that may be about one of the records; `_decisions` looks
-    closer."""
+async def _cards_naming(
+    db: AsyncSession, refs: Collection[uuid.UUID], creators: Collection[uuid.UUID]
+) -> list[m.ApprovalRequest]:
+    """Decided cards that may be about one of the records, or were raised by one
+    of the runs that created them; `_decisions` looks closer."""
     rows = await db.execute(
         select(m.McpConnection, m.WorldRef.record_id)
         .join(m.WorldSource, m.WorldSource.connection_id == m.McpConnection.id)
@@ -916,13 +925,6 @@ async def _cards_naming(db: AsyncSession, refs: Collection[uuid.UUID]) -> list[m
     records: dict[m.McpConnection, set[str]] = {}
     for conn, record_id in rows.tuples():
         records.setdefault(conn, set()).add(record_id)
-    creators = await db.scalars(
-        _of_touches()
-        .with_only_columns(m.AgentRun.id)
-        .where(m.WorldTouch.action == "created", one_of(m.WorldRef.id, refs))
-        .distinct()
-    )
-    runs = list(creators)
     found: dict[uuid.UUID, m.ApprovalRequest] = {}
     for conn, ids in records.items():
         system = _System.of(conn)
@@ -932,7 +934,7 @@ async def _cards_naming(db: AsyncSession, refs: Collection[uuid.UUID]) -> list[m
             db,
             tenant_id=conn.tenant_id,
             connection_id=conn.id,
-            run_ids=runs,
+            run_ids=creators,
             naming=(system.id_fields, ids),
             tools=system.bulk_names,
             since=dt.datetime.now(dt.UTC) - KEPT_FOR,

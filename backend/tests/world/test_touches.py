@@ -738,24 +738,30 @@ async def test_a_decision_on_private_work_leaves_no_trace(one: Office, decision:
     assert (await one.touched(), await one.told()) == (set(), [])
 
 
+async def _hand_over(
+    db: Any, one: Office, by: uuid.UUID, task: uuid.UUID | None = None
+) -> uuid.UUID:
+    source = await db.get_one(m.AgentRun, by)
+    kind = await create_handoff_type(
+        db, tenant_id=one.world.tenant, name="check", payload_schema={"type": "object"}
+    )
+    handoff = await create_handoff(
+        db,
+        tenant_id=one.world.tenant,
+        handoff_type=kind,
+        source_department_id=one.team,
+        target_department_id=one.team,
+        payload={"note": "SECRET-1"},
+        created_by=source.agent_id,
+        source_task_id=task or source.task_id,
+    )
+    return handoff.id
+
+
 async def _handed_over(one: Office, by: uuid.UUID, task: uuid.UUID | None = None) -> m.AgentRun:
     """The task of the run `by`, or `task`, is handed on to Nora."""
     async with one.world.app_session(one.world.tenant) as db:
-        source = await db.get_one(m.AgentRun, by)
-        kind = await create_handoff_type(
-            db, tenant_id=one.world.tenant, name="check", payload_schema={"type": "object"}
-        )
-        handoff = await create_handoff(
-            db,
-            tenant_id=one.world.tenant,
-            handoff_type=kind,
-            source_department_id=one.team,
-            target_department_id=one.team,
-            payload={"note": "SECRET-1"},
-            created_by=source.agent_id,
-            source_task_id=task or source.task_id,
-        )
-        handoff_id = handoff.id
+        handoff_id = await _hand_over(db, one, by, task)
     one.run_id = await one.new_run(source="handoff", context={})
     async with one.world.app_session(one.world.tenant) as db:
         run = await db.get_one(m.AgentRun, one.run_id)
@@ -1056,7 +1062,6 @@ async def test_a_login_changed_since_the_work_began_has_no_known_place(one: Offi
     await one.open()
     async with one.world.app_session(one.world.tenant) as db:
         await db.execute(select(m.AgentRun.id))  # The work begins.
-        await asyncio.sleep(0.05)
         values = {"url": "https://odoo.acme.test", "database": "other"}
         await one.world.change(m.Credential, one.org_login, field_values=values)
         await touches.note_touch(
@@ -1138,7 +1143,6 @@ async def test_the_end_of_the_run_tells_its_handoffs_too(one: Office) -> None:
     await one.emptied()
     await one.call("update_record", UPDATE)
     worked = one.run_id
-    await asyncio.sleep(0.05)  # The database's clock may be behind.
     await _handed_over(one, worked)
     one.run_id = worked
     async with one.world.app_session(one.world.tenant) as leg:
@@ -1479,7 +1483,6 @@ async def test_a_handoff_is_told_of_the_records_its_run_touched(one: Office, tou
     if touched:
         await one.call("get_record", READ)
     finance = await one.world.team("Finance")
-    await asyncio.sleep(0.05)
     async with one.world.app_session(one.world.tenant) as db:
         run = await db.get_one(m.AgentRun, one.run_id)
         kind = await create_handoff_type(
@@ -1499,6 +1502,22 @@ async def test_a_handoff_is_told_of_the_records_its_run_touched(one: Office, tou
     if touched:
         event = await one.event("handed_over")
         assert "SECRET" not in repr(vars(event)) and event.data_rights is not None
+
+
+@pytest.mark.parametrize("changed_first", [True, False])
+async def test_a_handoff_in_the_same_leg_is_told_if_it_came_after(
+    one: Office, changed_first: bool
+) -> None:
+    """A leg is one transaction, and the database's time stands still in it."""
+    await one.open()
+    async with one.world.app_session(one.world.tenant) as leg:
+        if not changed_first:
+            await _hand_over(leg, one, one.run_id)
+        await one.noted(leg)
+        if changed_first:
+            await _hand_over(leg, one, one.run_id)
+    handed_over = [("handed_over", "7")] if changed_first else []
+    assert await one.told() == [("agent_changed", "7"), *handed_over]
 
 
 async def test_a_handoff_is_told_with_what_the_one_who_handed_over_had_read(one: Office) -> None:
@@ -1585,7 +1604,6 @@ async def test_what_is_not_certain_is_not_added(one: Office, why: str) -> None:
     else:
         await _did_before(one, **({"state": "running"} if why == "running" else {}))
     if why == "login_changed":
-        await asyncio.sleep(0.05)
         await one.world.change(m.Credential, one.org_login, field_values={"database": "other"})
     elif why == "login_gone":
         async with one.world.app_session(one.world.tenant) as db:
