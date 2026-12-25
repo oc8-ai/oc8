@@ -16,7 +16,7 @@ from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
 from oc8.guardrails.model import GuardrailSet, own_action_id, rule_hash
 from oc8.world import sight as sight_module
 from oc8.world.preview import preview
-from oc8.world.read import search, view
+from oc8.world.read import search, view, visible_refs
 from oc8.world.sight import confirmed, visible, world_sight
 from oc8.world.sources import place_of
 from tests.data_rights.rights import ALL_ODOO, custom, in_days, odoo
@@ -923,6 +923,25 @@ async def test_the_cache_is_asked_when_there_is_nothing_to_ask_about(
             assert await view(db, sight, ref_id) is None
         told.append(used)
     assert told[0] == told[1] == 2
+
+
+async def test_a_released_private_person_is_seen_once_the_own_login_shows_who_names_them(
+    chart: Chart,
+) -> None:
+    """Their area is released and the ticket's is not: neither the release alone nor the
+    login alone shows them."""
+    person = await chart.ref("Erika", kind="person", only_when_named=True)
+    ticket = await chart.ref("T1", "helpdesk.ticket")
+    await chart.link(ticket, person)
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    async with chart.asks(anna) as (db, sight):
+        assert (await visible_refs(db, sight, [person, ticket])).keys() == set()
+    await chart.opens(ticket)
+    await chart.forget()
+    async with chart.asks(anna) as (db, sight):
+        assert (await visible_refs(db, sight, [person, ticket])).keys() == {person, ticket}
+        assert [hit.record.ref_id for hit in (await search(db, sight, "erika")).hits] == [person]
 
 
 @pytest.mark.parametrize("own_login", [False, True])

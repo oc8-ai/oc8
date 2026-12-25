@@ -754,6 +754,8 @@ def askable(sight: WorldSight, ref: Any = m.WorldRef) -> ColumnElement[bool]:
         and_(ref.source_id == source_id, one_of(ref.entity, own.kinds))
         for source_id, own in sight.own.items()
     ]
+    # Of these the login may show who names them.
+    of_it.append(and_(ref.only_when_named, one_of(ref.source_id, sight.own), _opened(sight, ref)))
     return or_(visible(sight, ref), and_(ref.tenant_id == sight.tenant_id, or_(*of_it)))
 
 
