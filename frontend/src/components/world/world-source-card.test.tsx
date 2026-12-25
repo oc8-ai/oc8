@@ -123,6 +123,7 @@ describe("problem texts", () => {
       const text = problemText(code, t);
       expect(text).not.toBe(problemText("something new", t));
       expect(text).not.toContain(code);
+      expect(text).not.toMatch(/[,.\s][.,]/);
     }
     expect(problemText(code, en)).not.toBe(problemText(code, de));
   });
@@ -278,9 +279,26 @@ describe("the systems of the company overview", () => {
     expect(patch).not.toHaveBeenCalled();
   });
 
+  it("says when another login can read nothing", async () => {
+    sources = [source({ state: "failed", problem: "login_refused" })];
+    logins = [login("cred-1", "ERP reader"), login("cred-2", "New reader")];
+    const { areas, ...rest } = preview(false);
+    const kinds = [{ ...areas[0].kinds[0], count: null, problem: "kind_not_readable" }];
+    post.mockResolvedValue({ ...rest, areas: [{ ...areas[0], kinds }] });
+    await show();
+    fireEvent.change(await screen.findByRole("combobox", { name: "Login for Acme ERP" }), {
+      target: { value: "cred-2" },
+    });
+    fireEvent.click(button("Use this login"));
+    const step = await screen.findByRole("dialog");
+    expect(await within(step).findByText("This login can read nothing here.")).toBeInTheDocument();
+    expect(step).not.toHaveTextContent("nothing to add yet");
+    expect(within(step).getByRole("button", { name: "Use this login" })).toBeDisabled();
+  });
+
   it.each([
-    ["Yes, remove them here too", { confirmGone: true }],
-    ["Read again", { paused: false }],
+    ["Yes, remove them here too: Acme ERP", { confirmGone: true }],
+    ["Read again, remove nothing: Acme ERP", { paused: false }],
   ])("asks about many missing records: %s", async (answer, body) => {
     sources = [source({ state: "failed", problem: "many_gone" })];
     const card = await show();
@@ -345,13 +363,31 @@ describe("the systems of the company overview", () => {
     );
   });
 
-  it("shows that it is loading", async () => {
+  it("does not appear before it is known whether there is something to show", async () => {
     const usual = get.getMockImplementation()!;
+    let answer: () => void = () => {};
     get.mockImplementation((path: string) =>
-      path === "/world/sources" ? new Promise(() => {}) : usual(path),
+      path === "/world/sources"
+        ? new Promise((resolve) => (answer = () => resolve(sources)))
+        : usual(path),
     );
+    const shown = show();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText("Company overview")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    answer();
+    await shown;
+    expect(screen.getByText("Company overview")).toBeInTheDocument();
+  });
+
+  it("stays while a failed list is read again", async () => {
+    get.mockRejectedValue(new ApiError("x", 403, {}));
     void show().catch(() => {});
-    expect(await screen.findByRole("status")).toHaveTextContent("Loading");
+    await screen.findByText(/could not be loaded/);
+    get.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(button("Try again"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText("Company overview")).toBeInTheDocument();
   });
 
   it.each(["/world/sources", "/systems", "/mcp/connections", "/connections/organisation"])(

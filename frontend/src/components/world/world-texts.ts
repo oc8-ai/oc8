@@ -64,7 +64,7 @@ function whatToDo(problem: WorldProblem | string | null, t: T): string {
     case "unreachable":
       return t(
         "The system cannot be reached. Check that it is running and that the address is right.",
-        "Das System ist nicht erreichbar. Prüf, ob es läuft und ob die Adresse stimmt,.",
+        "Das System ist nicht erreichbar. Prüf, ob es läuft und ob die Adresse stimmt.",
       );
     case "update_required":
       return t(

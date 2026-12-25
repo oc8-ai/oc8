@@ -7508,7 +7508,7 @@ msgstr ""
 msgid "Read a web page"
 msgstr ""
 
-msgid "Read again"
+msgid "Read again, remove nothing"
 msgstr ""
 
 msgid "Read aloud"
@@ -10473,6 +10473,9 @@ msgid "This login belongs to another agent alone. Connect a new one for this age
 msgstr ""
 
 msgid "This login belongs to one person. Choose a login of the organisation."
+msgstr ""
+
+msgid "This login can read nothing here."
 msgstr ""
 
 msgid "This login does not belong to this system. Choose another one."

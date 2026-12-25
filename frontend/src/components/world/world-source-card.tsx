@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import { Panel } from "@/components/app-shell";
 import { fill } from "@/components/connections/texts";
-import { LoadFailed, LoadingLine, Warning } from "@/components/data-rights/states";
+import { LoadFailed, Warning } from "@/components/data-rights/states";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -237,6 +237,7 @@ export function WorldSourceCard({
                 size="sm"
                 variant="outline"
                 disabled={busy}
+                aria-label={`${t("Yes, remove them here too", "Ja, hier auch entfernen")}: ${label}`}
                 onClick={() => set({ confirmGone: true })}
               >
                 {t("Yes, remove them here too", "Ja, hier auch entfernen")}
@@ -245,9 +246,10 @@ export function WorldSourceCard({
                 size="sm"
                 variant="outline"
                 disabled={busy}
+                aria-label={`${t("Read again, remove nothing", "Neu einlesen, nichts entfernen")}: ${label}`}
                 onClick={() => set({ paused: false })}
               >
-                {t("Read again", "Neu einlesen")}
+                {t("Read again, remove nothing", "Neu einlesen, nichts entfernen")}
               </Button>
             </div>
           )}
@@ -360,10 +362,16 @@ function Sources({ title }: { title: string }) {
       })
     : [];
 
-  const failed = [sources, catalogue, connected, organisation].filter((one) => one.isError);
-  const loading = [sources, catalogue, connected, organisation].some((one) => one.isLoading);
+  const lists = [sources, catalogue, connected, organisation];
+  // One that is read again after a failure still counts as failed: the panel
+  // must not go away under the button.
+  const failed = lists.filter(
+    (one) => one.isError || (one.data === undefined && one.errorUpdateCount > 0),
+  );
+  const loading = lists.some((one) => one.isLoading && !failed.includes(one));
   const nothing = rows.length === 0 && missing.length === 0;
-  if (nothing && failed.length === 0 && !loading && !step) return null;
+  // Most organisations have nothing here: no panel until it is known.
+  if (nothing && !step && (loading || failed.length === 0)) return null;
   return (
     <Panel className="px-4 py-3">
       <section aria-label={title}>
@@ -374,7 +382,6 @@ function Sources({ title }: { title: string }) {
             onRetry={() => failed.forEach((one) => void one.refetch())}
           />
         )}
-        {nothing && loading && <LoadingLine />}
         {step && <WorldSwitchOnDialog {...step} onDone={() => setStep(null)} />}
         <ul className="divide-y divide-border/60">
           {rows.map((source) => {

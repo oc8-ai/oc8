@@ -106,7 +106,7 @@ function unread(preview: WorldPreview, label: (kind: string) => string) {
   return [...found].map(([problem, kinds]) => ({ problem, kinds: [...kinds].join(", ") }));
 }
 
-function WhatIsRead({ preview }: { preview: WorldPreview }) {
+function WhatIsRead({ preview, another }: { preview: WorldPreview; another: boolean }) {
   const t = useT();
   const { lang } = useLang();
   const areas = preview.areas.filter((area) => area.kinds.some((one) => one.count !== null));
@@ -137,10 +137,12 @@ function WhatIsRead({ preview }: { preview: WorldPreview }) {
       ))}
       {nothingReadable(preview) && (
         <p className="text-sm">
-          {t(
-            "No records can be read, so there is nothing to add yet.",
-            "Es lassen sich keine Datensätze lesen, also gibt es noch nichts aufzunehmen.",
-          )}
+          {another
+            ? t("This login can read nothing here.", "Dieser Zugang kann hier nichts lesen.")
+            : t(
+                "No records can be read, so there is nothing to add yet.",
+                "Es lassen sich keine Datensätze lesen, also gibt es noch nichts aufzunehmen.",
+              )}
         </p>
       )}
       <p className="text-xs text-muted-foreground">
@@ -216,7 +218,7 @@ export function WorldSwitchOn({
       ) : preview.data ? (
         <>
           <WhoSees preview={preview.data} />
-          <WhatIsRead preview={preview.data} />
+          <WhatIsRead preview={preview.data} another={!!sourceId} />
           <section aria-label={t("Login", "Zugang")} className="space-y-1">
             <h3 className="text-sm font-medium">{t("Login", "Zugang")}</h3>
             <p className="text-sm">{loginName}</p>
