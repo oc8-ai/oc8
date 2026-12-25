@@ -275,7 +275,7 @@ async def claim_for_capa(
 
     shipped = find_plugin(capa) is not None
     for name, target in sorted(declared_targets(manifest).items()):
-        makers = {system_of(row)[0] for row in await live_connections(db, tenant_id, name)}
+        makers = await _makers(db, tenant_id, name)
         records = await _records(db, tenant_id, name)
         if capa in makers:
             continue
@@ -292,6 +292,11 @@ async def claim_for_capa(
         await _refuse_or_confirm(
             db, tenant_id, name, principal, confirmed, {"capa": capa}, confirmed_for=meant
         )
+
+
+async def _makers(db: AsyncSession, tenant_id: uuid.UUID, name: str) -> set[str]:
+    """The capas a connection of the name is from; "" for one added by hand."""
+    return {system_of(row)[0] for row in await live_connections(db, tenant_id, name)}
 
 
 def _confirmation(capa: str, declared: Collection[str]) -> str:
@@ -342,15 +347,18 @@ async def came_back(db: AsyncSession, conn: m.McpConnection) -> bool:
 
 async def may_be_made(db: AsyncSession, conn: m.McpConnection, manifest: Mapping[str, Any]) -> bool:
     """Whether a call may make `conn` from its capa's manifest: nobody is
-    there to be asked, so not when the name was another system's."""
+    there to be asked, so not when the name was another system's. Its own
+    as long as one of its connections has it, another department's say."""
     if not await _records(db, conn.tenant_id, conn.name):
         return True
     await lock_systems(db, conn.tenant_id, {conn.name})
     records = await _records(db, conn.tenant_id, conn.name)
     if not records or not await _users(db, conn.tenant_id, conn.name):
         return True
-    declared = _digests(declared_targets(manifest).get(conn.name, ()))
     capa, shipped = system_of(conn)[0], is_shipped(conn)
+    if capa in await _makers(db, conn.tenant_id, conn.name):
+        return True
+    declared = _digests(declared_targets(manifest).get(conn.name, ()))
     if all(each.confirmed_for == _confirmation(capa, declared) for each in records):
         return True
     return any(_is(each, conn) or _made_by(each, capa, shipped, declared) for each in records)

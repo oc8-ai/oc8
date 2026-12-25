@@ -562,6 +562,52 @@ async def test_a_call_makes_the_capas_own_row_again(world: World, client: AsyncC
         assert await _connections(world) == [BILLING]
 
 
+@pytest.mark.parametrize("door", ["run", "direct_access"])
+@pytest.mark.parametrize("beside", [True, False], ids=["has_a_row", "has_none"])
+async def test_a_call_makes_another_departments_row_of_a_system_that_has_the_name(
+    world: World, client: AsyncClient, beside: bool, door: str
+) -> None:
+    """Support's is made on use. The only one is Sales's, and a server added by
+    hand lost the name beside it: that took nothing from the capa."""
+    # Imported here: the module cannot be the first of its import cycle.
+    from oc8.connections.runtime_env import integration_connections
+
+    sales, support = await world.team(frame=_frame(ODOO)), await world.team(frame=_frame(ODOO))
+    await install(client, _admin(world), "odoo_mcp")
+    capas = await _row(world, ODOO)
+    await world.change(m.McpConnection, capas.id, department_id=sales)
+    by_hand = await world.system(custom(world.tenant, ODOO))
+    if not beside:
+        async with world.app_session(world.tenant) as db:
+            await db.delete(await db.get_one(m.McpConnection, capas.id))
+    await _delete(client, world, by_hand.id)
+    assert await _kept(world) == [ODOO]
+    agent_id = (await world.agent(support)).id
+    policy = ToolPolicy.from_json(ON)
+    async with world.app_session(world.tenant) as db:
+        db.add(
+            m.AgentToolAccess(tenant_id=world.tenant, agent_id=agent_id, tool_key=ODOO, mode="user")
+        )
+        await db.flush()
+        if door == "run":
+            made = await integration_connections(
+                db,
+                agent=await db.get_one(m.Agent, agent_id),
+                policies={ODOO: policy},
+                have=set(),
+            )
+        else:
+            row = await direct_connection(
+                db,
+                tenant_id=world.tenant,
+                tool_key=ODOO,
+                departments=[(support, policy)],
+                right="read",
+            )
+            made = [row] if row is not None else []
+    assert [row.name for row in made] == ([ODOO] if beside else [])
+
+
 @pytest.mark.parametrize("version", ["1.0.0", "1.1.0"])
 async def test_an_own_capa_comes_back(world: World, client: AsyncClient, version: str) -> None:
     await world.team(frame=_frame())
