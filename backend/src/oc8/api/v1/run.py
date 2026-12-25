@@ -32,7 +32,7 @@ from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
-from oc8.connections.tool_connection import RETIRED_KEY
+from oc8.connections.tool_connection import RETIRED_KEY, handed_on
 from oc8.connections.usable import agent_connections
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.data_rights.asker import load_chats_and_triggers, resolve_asker
@@ -557,11 +557,20 @@ async def run(
         # Every gate of the run takes the connection its context names. One
         # answer for all the others, so an id tells nobody that it exists.
         own = await agent_connections(db, agent)
-        if body.mcp_connection_id not in {c.id for c in own if RETIRED_KEY not in (c.config or {})}:
+        named = next(
+            (
+                c
+                for c in own
+                if c.id == body.mcp_connection_id and RETIRED_KEY not in (c.config or {})
+            ),
+            None,
+        )
+        if named is None:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "connection_not_available"}
             )
-        context["mcp_connection_id"] = str(body.mcp_connection_id)
+        # Disconnected while the run is queued is disconnected for it.
+        context.update(await handed_on(db, named, by=None))
 
     # enqueue_run commits `db` before publishing; run_to_dto(run_row) below only
     # reads already-loaded attributes (safe because the sessionmaker uses

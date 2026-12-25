@@ -3628,7 +3628,10 @@ async def _create_delegation(
         and mcp_conn.credential_id is None
         and not await agent_has_own_login_binding(db, target)
     ):
-        context["mcp_connection_id"] = str(mcp_conn.id)
+        from oc8.connections.tool_connection import handed_on
+
+        by = executing_run.id if executing_run is not None else None
+        context.update(await handed_on(db, mcp_conn, by=by))
     return await RunRepository(db).create(
         tenant_id=tenant_id, agent_id=target.id, context=context, source="delegation"
     )

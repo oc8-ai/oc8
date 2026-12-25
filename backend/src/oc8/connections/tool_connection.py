@@ -341,6 +341,21 @@ def disconnected_since(context: Mapping[str, Any], conn: m.McpConnection) -> boo
     return not ids.isdisjoint(_noted(context))
 
 
+async def handed_on(
+    db: AsyncSession, conn: m.McpConnection, *, by: uuid.UUID | None
+) -> dict[str, Any]:
+    """What binds a new run to `conn`: its id and, when it is connected or run
+    `by`, which hands it on, had it so, that it was. The id finds a disconnected
+    system too, and the new run never saw it connected itself. Of `conn` only:
+    another one `by` lost is not the new run's to miss (`lost_a_connection`)."""
+    bound: dict[str, Any] = {"mcp_connection_id": str(conn.id)}
+    # As stored now: a request of another process may have noted it.
+    stored = await db.scalar(select(m.AgentRun.context).where(m.AgentRun.id == by)) if by else None
+    if conn.connected or disconnected_since(stored or {}, conn):
+        bound[CONNECTED_KEY] = [str(conn.id)]
+    return bound
+
+
 async def lost_a_connection(db: AsyncSession, context: Mapping[str, Any]) -> bool:
     """Whether a connection the run had connected was disconnected or deleted
     since. Then nobody can say which system a tool that no route names was

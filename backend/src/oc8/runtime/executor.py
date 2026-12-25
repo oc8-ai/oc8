@@ -52,6 +52,7 @@ from oc8.connections.acting import (
 from oc8.connections.login import login_chosen
 from oc8.connections.tool_connection import (
     connection_for_context,
+    handed_on,
     note_connected,
     tool_connections,
     unconsolidated_connection,
@@ -1529,7 +1530,7 @@ async def _maybe_wake_parent(
         and parent_agent is not None
         and not await agent_has_own_login_binding(db, parent_agent)
     ):
-        context["mcp_connection_id"] = str(mcp_conn.id)
+        context.update(await handed_on(db, mcp_conn, by=finished_run_id))
     # A wake-up whose delegation chain traces back to a chat turn is treated
     # as a chat turn itself: source="chat" is what the terminal-state path
     # below reads (record_assistant_reply, and _tell_channel) to decide
