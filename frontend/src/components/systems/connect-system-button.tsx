@@ -20,7 +20,9 @@ export function ConnectSystemButton() {
         entry.connectVia === "window" &&
         (entry.scopes.org === null || entry.scopes.department === null),
     );
-  if (!offered) return null;
+  // Connecting the last system leaves nothing to offer, but the open window
+  // still has its last step.
+  if (!offered && !open) return null;
   return (
     <>
       <Button size="sm" onClick={() => setOpen(true)}>

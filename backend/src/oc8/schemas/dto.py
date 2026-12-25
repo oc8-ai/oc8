@@ -2692,6 +2692,8 @@ class SystemDTO(CamelModel):
     #: The login the asked-for context would use, and at which scope.
     connected_scope: str | None = None
     connected_credential_id: str | None = None
+    #: Its records can be taken into the map (`[connections.world]`).
+    world: bool = False
 
 
 class ConnectionDTO(CamelModel):

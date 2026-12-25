@@ -119,6 +119,12 @@ msgstr ""
 msgid "{d} is taken out of the rule and won't be suggested again."
 msgstr ""
 
+msgid "{done} of about {total}"
+msgstr ""
+
+msgid "{done} so far"
+msgstr ""
+
 msgid "{field} is required."
 msgstr ""
 
@@ -132,6 +138,9 @@ msgid "{field}: this choice is not available. Please choose another one."
 msgstr ""
 
 msgid "{from}–{to} of {total}"
+msgstr ""
+
+msgid "{kind}: up to {count}"
 msgstr ""
 
 msgid "{knowledge} knowledge sources not carried over — no access"
@@ -213,6 +222,9 @@ msgid "{rules} rules not carried over — they do not fit this department."
 msgstr ""
 
 msgid "{skills} skills not carried over — no access"
+msgstr ""
+
+msgid "{system} is being added to the company overview. See how far it is under Connections, Organisation."
 msgstr ""
 
 msgid "{system} is connected."
@@ -629,6 +641,9 @@ msgstr ""
 msgid "Add"
 msgstr ""
 
+msgid "Add {system}"
+msgstr ""
+
 msgid "Add a fixed value"
 msgstr ""
 
@@ -711,6 +726,9 @@ msgid "Add to {name}"
 msgstr ""
 
 msgid "Add to My work"
+msgstr ""
+
+msgid "Add to the company overview"
 msgstr ""
 
 msgid "Add tool"
@@ -1181,6 +1199,9 @@ msgstr ""
 msgid "Anybody who writes to {agent} can get all of these data, not only what concerns them."
 msgstr ""
 
+msgid "Anyone with their own login to the system sees what the system allows them. Administrators see nothing extra."
+msgstr ""
+
 msgid "API key"
 msgstr ""
 
@@ -1197,6 +1218,9 @@ msgid "Applies to"
 msgstr ""
 
 msgid "Apply this change"
+msgstr ""
+
+msgid "Appointments"
 msgstr ""
 
 msgid "approval"
@@ -1616,6 +1640,9 @@ msgstr ""
 msgid "being checked …"
 msgstr ""
 
+msgid "Being read"
+msgstr ""
+
 msgid "being read …"
 msgstr ""
 
@@ -1626,6 +1653,9 @@ msgid "Being tested …"
 msgstr ""
 
 msgid "Being tested … on a real record; until then it needs approval"
+msgstr ""
+
+msgid "Best is a login that can only read."
 msgstr ""
 
 msgid "between"
@@ -1976,6 +2006,9 @@ msgstr ""
 msgid "Checking what needs a decision"
 msgstr ""
 
+msgid "Checking what would be read. This can take a minute …"
+msgstr ""
+
 msgid "Checking your approvals …"
 msgstr ""
 
@@ -1998,6 +2031,9 @@ msgid "Choose a department to connect it for."
 msgstr ""
 
 msgid "Choose a department."
+msgstr ""
+
+msgid "Choose a login"
 msgstr ""
 
 msgid "Choose a login …"
@@ -2129,6 +2165,9 @@ msgstr ""
 msgid "Communication"
 msgstr ""
 
+msgid "Companies"
+msgstr ""
+
 msgid "Company"
 msgstr ""
 
@@ -2136,6 +2175,9 @@ msgid "Company / workspace name"
 msgstr ""
 
 msgid "Company name"
+msgstr ""
+
+msgid "Company overview"
 msgstr ""
 
 msgid "Company-wide"
@@ -2361,6 +2403,9 @@ msgid "context"
 msgstr ""
 
 msgid "Continue"
+msgstr ""
+
+msgid "Continue {system}"
 msgstr ""
 
 msgid "Continue setup"
@@ -3956,6 +4001,9 @@ msgstr ""
 msgid "Everyone in {department} will then see all records from {area} in {system}, also through Oscar and agents."
 msgstr ""
 
+msgid "everyone in {departments}"
+msgstr ""
+
 msgid "Everyone who may ask these agents still gets everything the agent reaches in these systems. Block an agent or release on purpose who gets what. Without a decision it is blocked on the date shown."
 msgstr ""
 
@@ -4418,6 +4466,9 @@ msgstr ""
 msgid "Go to sign-in"
 msgstr ""
 
+msgid "Go to the departments"
+msgstr ""
+
 msgid "Goal"
 msgstr ""
 
@@ -4796,6 +4847,9 @@ msgstr ""
 msgid "Invite"
 msgstr ""
 
+msgid "Invoices"
+msgstr ""
+
 msgid "is"
 msgstr ""
 
@@ -4860,6 +4914,9 @@ msgid "its model configuration"
 msgstr ""
 
 msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent and for-each stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgstr ""
+
+msgid "Its records disappear from the overview, and so does what people corrected about them. Nothing changes in the system itself, and it stays connected."
 msgstr ""
 
 msgid "Its runs then use the creator's personal accounts. Anyone who can reach this trigger can start them."
@@ -4971,6 +5028,9 @@ msgid "Last skipped: "
 msgstr ""
 
 msgid "Last success {time}."
+msgstr ""
+
+msgid "Last update: {when}"
 msgstr ""
 
 msgid "Latency"
@@ -5223,6 +5283,9 @@ msgid "Login usable in {count} department(s)"
 msgstr ""
 
 msgid "Login usable in all departments"
+msgstr ""
+
+msgid "Login: {name}"
 msgstr ""
 
 msgid "Logins"
@@ -5870,6 +5933,9 @@ msgstr ""
 msgid "No default login"
 msgstr ""
 
+msgid "no department"
+msgstr ""
+
 msgid "No department"
 msgstr ""
 
@@ -5880,6 +5946,9 @@ msgid "No department can get a login for this system."
 msgstr ""
 
 msgid "No department matches."
+msgstr ""
+
+msgid "No department may see this data yet. Open a department and release it there under Connections."
 msgstr ""
 
 msgid "No department seats yet."
@@ -6248,6 +6317,12 @@ msgstr ""
 msgid "Not helpful"
 msgstr ""
 
+msgid "Not in the company overview"
+msgstr ""
+
+msgid "Not now"
+msgstr ""
+
 msgid "Not part of any backup:"
 msgstr ""
 
@@ -6306,6 +6381,9 @@ msgid "Nothing chosen: here only people's own logins and their departments' rele
 msgstr ""
 
 msgid "Nothing found"
+msgstr ""
+
+msgid "Nothing has been read yet."
 msgstr ""
 
 msgid "Nothing has changed since the running version."
@@ -6426,6 +6504,9 @@ msgid "oc8 did not understand this. Please describe it differently, e.g. with th
 msgstr ""
 
 msgid "oc8 does not connect to this address: it cannot be found, or it is internal. The operator of oc8 can allow an internal address with OC8_OUTBOUND_ALLOWED_PRIVATE."
+msgstr ""
+
+msgid "oc8 keeps names, status, dates and a few details such as an email address or an amount. It does not keep notes, attachments or full texts, and it changes nothing in the system."
 msgstr ""
 
 msgid "oc8 object"
@@ -6716,6 +6797,9 @@ msgstr ""
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr ""
 
+msgid "Orders"
+msgstr ""
+
 msgid "Organisation"
 msgstr ""
 
@@ -6783,6 +6867,9 @@ msgid "Other answer"
 msgstr ""
 
 msgid "Other model"
+msgstr ""
+
+msgid "Other records"
 msgstr ""
 
 msgid "others"
@@ -6914,6 +7001,9 @@ msgstr ""
 msgid "Pause"
 msgstr ""
 
+msgid "Pause {system}"
+msgstr ""
+
 msgid "paused"
 msgstr ""
 
@@ -6963,6 +7053,9 @@ msgid "Pending"
 msgstr ""
 
 msgid "People"
+msgstr ""
+
+msgid "People and companies"
 msgstr ""
 
 msgid "people from outside"
@@ -7211,7 +7304,13 @@ msgstr ""
 msgid "Problems"
 msgstr ""
 
+msgid "Products"
+msgstr ""
+
 msgid "Profile"
+msgstr ""
+
+msgid "Progress of {system}"
 msgstr ""
 
 msgid "Projects"
@@ -7994,6 +8093,9 @@ msgstr ""
 msgid "Sales"
 msgstr ""
 
+msgid "Sales opportunities"
+msgstr ""
+
 msgid "Sampling overrides"
 msgstr ""
 
@@ -8747,6 +8849,9 @@ msgstr ""
 msgid "Something changed meanwhile. Please review again."
 msgstr ""
 
+msgid "Something is missing in the login. Complete it under Connections, then try again."
+msgstr ""
+
 msgid "Something went wrong"
 msgstr ""
 
@@ -8924,6 +9029,9 @@ msgstr ""
 msgid "Stop this run"
 msgstr ""
 
+msgid "Stopped"
+msgstr ""
+
 msgid "Stopped."
 msgstr ""
 
@@ -8981,6 +9089,9 @@ msgstr ""
 msgid "Support"
 msgstr ""
 
+msgid "Support tickets"
+msgstr ""
+
 msgid "suppressed"
 msgstr ""
 
@@ -9009,6 +9120,12 @@ msgid "Switch layout"
 msgstr ""
 
 msgid "Switch layout?"
+msgstr ""
+
+msgid "Switch off"
+msgstr ""
+
+msgid "Switch off {system}"
 msgstr ""
 
 msgid "Switch schedule off"
@@ -9077,6 +9194,9 @@ msgstr ""
 msgid "Tabs"
 msgstr ""
 
+msgid "Take {system} out of the company overview?"
+msgstr ""
+
 msgid "Take care of what just arrived."
 msgstr ""
 
@@ -9123,6 +9243,9 @@ msgid "Task for each run"
 msgstr ""
 
 msgid "tasks"
+msgstr ""
+
+msgid "Tasks"
 msgstr ""
 
 msgid "Team lead"
@@ -9467,6 +9590,9 @@ msgstr ""
 msgid "The code expired before it was confirmed. Start again to get a new one."
 msgstr ""
 
+msgid "The company overview shows which records {system} has and what belongs together. Everyone sees only what they may see."
+msgstr ""
+
 msgid "The configuration version this run is pinned to"
 msgstr ""
 
@@ -9636,6 +9762,15 @@ msgid "The login chosen for this agent is not confirmed — runs refuse it"
 msgstr ""
 
 msgid "The login is incomplete: fill in every field and the secret."
+msgstr ""
+
+msgid "The login may not read these records. To include them, allow it for this login."
+msgstr ""
+
+msgid "The login now leads to another address or database. Check it under Connections, then try again."
+msgstr ""
+
+msgid "The login was removed. Choose another one, or first add a login of the organisation under Connections."
 msgstr ""
 
 msgid "The login works, but no area is chosen yet that agents can use. Choose at least one area."
@@ -9863,7 +9998,22 @@ msgstr ""
 msgid "The stored values could not be loaded. Please try again later."
 msgstr ""
 
+msgid "The system cannot be reached. Check that it is running and that the address is right, then try again."
+msgstr ""
+
+msgid "The system did not answer in time. Try again later."
+msgstr ""
+
+msgid "The system does not accept the login. Check the username and password under Connections, then try again."
+msgstr ""
+
+msgid "The system has too much to do right now. Try again in a few minutes."
+msgstr ""
+
 msgid "The system this action was approved for has been renamed or removed since. Nothing was sent. The task has to be started again."
+msgstr ""
+
+msgid "The system's answer was not complete. Try again later."
 msgstr ""
 
 msgid "The task board could not be loaded"
@@ -10157,6 +10307,9 @@ msgstr ""
 msgid "This connection is not set up yet. Please contact your administrator."
 msgstr ""
 
+msgid "This connection no longer exists. Connect the system again."
+msgstr ""
+
 msgid "This connection stops working until the certificate is verified."
 msgstr ""
 
@@ -10295,6 +10448,18 @@ msgstr ""
 msgid "This login belongs to another agent alone. Connect a new one for this agent."
 msgstr ""
 
+msgid "This login belongs to one person. Choose a login of the organisation."
+msgstr ""
+
+msgid "This login does not belong to this system. Choose another one."
+msgstr ""
+
+msgid "This login needs the new version of the capa. Update it under Capas, then try again."
+msgstr ""
+
+msgid "This login no longer exists. Choose another one."
+msgstr ""
+
 msgid "This member"
 msgstr ""
 
@@ -10424,10 +10589,22 @@ msgstr ""
 msgid "This suggestion is no longer current."
 msgstr ""
 
+msgid "This system cannot be shown in the company overview. You can still use it with your agents."
+msgstr ""
+
+msgid "This system is already in the company overview. You find it under Connections, Organisation."
+msgstr ""
+
 msgid "This system is listed twice. Connect it only once."
 msgstr ""
 
+msgid "This system is no longer in the company overview. Reload the page."
+msgstr ""
+
 msgid "This system is not available here. Ask an administrator."
+msgstr ""
+
+msgid "This system is switched off in oc8. Switch it on under Capas, then try again."
 msgstr ""
 
 msgid "This system lists no fields. Name an example record: oc8 shows its field names and types, and only the value of the field you choose."
@@ -10706,6 +10883,9 @@ msgstr ""
 msgid "Triggers"
 msgstr ""
 
+msgid "Try {system} again"
+msgstr ""
+
 msgid "Try again"
 msgstr ""
 
@@ -10959,6 +11139,9 @@ msgid "use the department's"
 msgstr ""
 
 msgid "Use the suggested selection"
+msgstr ""
+
+msgid "Use this login"
 msgstr ""
 
 msgid "Use this model for decisions"
@@ -11318,6 +11501,9 @@ msgstr ""
 msgid "What happens if you agree"
 msgstr ""
 
+msgid "What is read"
+msgstr ""
+
 msgid "What is waiting for my approval?"
 msgstr ""
 
@@ -11463,6 +11649,12 @@ msgid "Who may use it?"
 msgstr ""
 
 msgid "Who must confirm their sign-in with a second factor, and how."
+msgstr ""
+
+msgid "Who sees it now"
+msgstr ""
+
+msgid "Who sees it: {departments}"
 msgstr ""
 
 msgid "Who watches the thinking of"

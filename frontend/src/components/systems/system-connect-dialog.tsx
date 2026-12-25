@@ -27,6 +27,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  WorldSwitchOn,
+  WorldSwitchOnHeader,
+  type WorldSwitchOnProps,
+} from "@/components/world/world-switch-on";
 import type { CredentialCheck } from "@/lib/connections";
 import { useDepartments } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
@@ -46,6 +51,7 @@ import {
   useSystems,
   useSystemsByDepartment,
 } from "@/lib/systems";
+import { loginChoice, useMayManageWorld, useWorldSources } from "@/lib/world-api";
 import { type GallerySystem, SystemGallery } from "./system-gallery";
 import { connectErrorText, refusalText, scopeLabel } from "./system-texts";
 
@@ -69,6 +75,9 @@ export interface SystemConnectDialogProps {
   /** Hire mode: nothing is saved; checked values go to onPending. */
   pending?: boolean;
   onConnected?: (result: SystemConnectResult) => void;
+  /** Part of hiring an agent, as `pending` is: the window closes once the
+   *  system is connected, without offering the company overview. */
+  hiring?: boolean;
   onPending?: (item: PendingSystemConnect) => void;
   /** Gallery only: a system this context already uses or has a login for is
    *  handed here (and the window closes) instead of being connected again. */
@@ -87,12 +96,28 @@ export function SystemConnectDialog(props: SystemConnectDialogProps) {
   const t = useT();
   const { lang } = useLang();
   const [picked, setPicked] = useState<SystemEntry | null>(null);
+  // Connected for the organisation: the overview is offered as one more step.
+  const [overview, setOverview] = useState<Omit<WorldSwitchOnProps, "onDone"> | null>(null);
   // A closed window starts over with the gallery.
   useEffect(() => {
-    if (!props.open) setPicked(null);
+    if (!props.open) {
+      setPicked(null);
+      setOverview(null);
+    }
   }, [props.open]);
   const system = props.system ?? picked;
   const icon = useSystemIcon(props.open && system ? system.name : null);
+
+  if (overview) {
+    return (
+      <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+          <WorldSwitchOnHeader system={overview.system} />
+          <WorldSwitchOn {...overview} onDone={() => props.onOpenChange(false)} />
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   if (!system) {
     return (
@@ -146,6 +171,7 @@ export function SystemConnectDialog(props: SystemConnectDialogProps) {
           {...props}
           system={system}
           onBack={props.system ? undefined : () => setPicked(null)}
+          onOverview={setOverview}
         />
       </DialogContent>
     </Dialog>
@@ -294,10 +320,16 @@ function ConnectForm({
   context,
   defaultScope,
   pending = false,
+  hiring = false,
   onConnected,
   onPending,
   onBack,
-}: SystemConnectDialogProps & { system: SystemEntry; onBack?: () => void }) {
+  onOverview,
+}: SystemConnectDialogProps & {
+  system: SystemEntry;
+  onBack?: () => void;
+  onOverview: (step: Omit<WorldSwitchOnProps, "onDone">) => void;
+}) {
   const t = useT();
   const { lang } = useLang();
   const fields = system.credentialFields;
@@ -315,6 +347,8 @@ function ConnectForm({
   const [departmentId, setDepartmentId] = useState("");
   const check = useCheckSystem();
   const connect = useConnectSystem();
+  const mayAddToOverview = useMayManageWorld() && !!system.world && !pending && !hiring;
+  const sources = useWorldSources(mayAddToOverview);
 
   const labelOf = loginFieldLabelOf(fields, lang);
   const current = valuesKey(values);
@@ -396,7 +430,20 @@ function ConnectForm({
         ),
       );
       onConnected?.(outcome);
-      onOpenChange(false);
+      const { connectionId, credential } = outcome;
+      const added =
+        Array.isArray(sources.data) &&
+        sources.data.some((source) => source.connectionId === connectionId);
+      if (mayAddToOverview && outcome.scope === "org" && connectionId && !added) {
+        onOverview({
+          connectionId,
+          system: system.label,
+          login: loginChoice(credential),
+          loginName: credential.accountLabel,
+        });
+      } else {
+        onOpenChange(false);
+      }
     } catch (err) {
       const failed = connectTestFailure(err);
       // The server's own test failed: these values no longer count as tested.

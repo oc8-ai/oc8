@@ -55,6 +55,8 @@ export interface SystemEntry {
   /** The login the asked-for context already uses, and at which scope. */
   connectedScope: SystemScope | null;
   connectedCredentialId: string | null;
+  /** Its records can be shown in the company overview. */
+  world?: boolean;
 }
 
 /** Whose view the catalogue is for: an agent (its department), a
