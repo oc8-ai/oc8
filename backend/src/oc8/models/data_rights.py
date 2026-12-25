@@ -106,6 +106,9 @@ class LostSystemName(Base, PkMixin, TenantMixin):
     #: SHA-256 of where it led, part by part, and of what its capa declared.
     target: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     declared: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    #: The capa somebody said the rules are meant for, before it has its
+    #: connection: it gets the name, nobody else.
+    confirmed_for: Mapped[str | None] = mapped_column(Text)
     lost_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

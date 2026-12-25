@@ -179,6 +179,9 @@ msgstr ""
 msgid "{name} ({n} of {all})"
 msgstr ""
 
+msgid "{name} (archived)"
+msgstr ""
+
 msgid "{name} configured."
 msgstr ""
 
@@ -2009,7 +2012,7 @@ msgstr ""
 msgid "Choose an agent…"
 msgstr ""
 
-msgid "Choose another name, or switch the system off there and remove its rules first. If the rules are meant for the new system, add or install it under Capas and confirm that there."
+msgid "Choose another name, or switch the system off there and remove its rules first; restore an archived department or agent for that. If the rules are meant for the new system, add or install it under Capas and confirm that there."
 msgstr ""
 
 msgid "Choose at least one area."

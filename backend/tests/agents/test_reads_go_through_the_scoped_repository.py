@@ -112,9 +112,9 @@ ALLOWED: dict[str, str] = {
         "decides about, never those of a personal department (`_administered`); those "
         "only for the notice to their owner (`waiting_personal_agents`)"
     ),
-    "data_rights/lost_names.py": (
+    "data_rights/name_uses.py": (
         "which departments and agents still have rules for a system's name: that there "
-        "are some is all anybody is told, and names only of those `_may_see` admits"
+        "are some is all anybody is told, and names only of those `lost_names._may_see` admits"
     ),
     "connections/usable.py": (
         "the department of an agent its caller already reached, whose frame says which "

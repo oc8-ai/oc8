@@ -15,14 +15,16 @@ export function nameUsersText(use: NameInUse, t: T): string {
       { name: use.name },
     ),
   ];
-  if (use.departments.length)
-    said.push(
-      fill(t("Departments: {names}.", "Abteilungen: {names}."), {
-        names: use.departments.join(", "),
-      }),
-    );
-  if (use.agents.length)
-    said.push(fill(t("Agents: {names}.", "Agenten: {names}."), { names: use.agents.join(", ") }));
+  const named = (live: string[], archived: string[]) =>
+    [
+      ...live,
+      ...archived.map((name) => fill(t("{name} (archived)", "{name} (archiviert)"), { name })),
+    ].join(", ");
+  const departments = named(use.departments, use.archivedDepartments);
+  if (departments)
+    said.push(fill(t("Departments: {names}.", "Abteilungen: {names}."), { names: departments }));
+  const agents = named(use.agents, use.archivedAgents);
+  if (agents) said.push(fill(t("Agents: {names}.", "Agenten: {names}."), { names: agents }));
   if (use.others)
     said.push(
       said.length > 1
@@ -64,8 +66,8 @@ export function nameRefusalText(error: unknown, t: T): string | null {
   const use = nameInUse(error);
   if (use)
     return `${nameUsersText(use, t)} ${t(
-      "Choose another name, or switch the system off there and remove its rules first. If the rules are meant for the new system, add or install it under Capas and confirm that there.",
-      "Wähl einen anderen Namen, oder schalte das System dort zuerst aus und entferne seine Regeln. Sind die Regeln für das neue System gedacht, leg oder installier es unter Capas an und bestätige das dort.",
+      "Choose another name, or switch the system off there and remove its rules first; restore an archived department or agent for that. If the rules are meant for the new system, add or install it under Capas and confirm that there.",
+      "Wähl einen anderen Namen, oder schalte das System dort zuerst aus und entferne seine Regeln; Archiviertes musst du dafür wiederherstellen. Sind die Regeln für das neue System gedacht, leg oder installier es unter Capas an und bestätige das dort.",
     )}`;
   return null;
 }

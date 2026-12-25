@@ -4,8 +4,12 @@ What a department or an agent may do on a system is written under the system's
 name (`McpConnection.name`). Once its last connection is renamed or deleted,
 another system given that name would take over those rules, the allowing ones
 too. So the name is kept with what tells the system it belonged to: another one
-is refused it for as long as something uses it, unless somebody says that the
-rules are meant for the new one. The system itself is let in again.
+is refused it for as long as something uses it (`name_uses`), unless somebody
+says that the rules are meant for the new one. The system itself is let in again.
+
+Every loss is kept, also of a name nothing uses: a frame saved at that moment is
+not seen here. Without a use the record stops nobody, and it goes when somebody
+asks for the name or, before that, uses it anew (`name_uses`).
 
 A name no system lost is nobody's: a template or a capa may name a system
 before there is one. So is one lost before there were these records.
@@ -19,13 +23,14 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.data_rights.name_uses import NameUser, forget, users_of
 from oc8.data_rights.releases import audit_change, live_connections, lock_systems, system_of
 from oc8.data_rights.systems import (
     SystemNameTaken,
@@ -46,19 +51,21 @@ class SystemNameInUse(SystemNameTaken):
 
     code = "system_name_in_use"
 
-    def __init__(
-        self, name: str, *, departments: list[str], agents: list[str], others: bool
-    ) -> None:
-        Exception.__init__(self, _told(name, departments, agents, others))
-        self.name = name
-        #: The names of those the person may see, and whether there are more.
-        self.departments, self.agents, self.others = departments, agents, others
+    def __init__(self, name: str, *, seen: Collection[NameUser], others: bool) -> None:
+        """`seen`: the users the person may see; `others`: there are more."""
+        Exception.__init__(self, _told(name, seen, others))
+        self.name, self.seen, self.others = name, seen, others
 
     def body(self) -> dict[str, Any]:
+        def names(*, agents: bool, archived: bool) -> list[str]:
+            return [u.name for u in self.seen if (u.is_agent, u.archived) == (agents, archived)]
+
         return {
             **super().body(),
-            "departments": self.departments,
-            "agents": self.agents,
+            "departments": names(agents=False, archived=False),
+            "agents": names(agents=True, archived=False),
+            "archivedDepartments": names(agents=False, archived=True),
+            "archivedAgents": names(agents=True, archived=True),
             "others": self.others,
         }
 
@@ -75,16 +82,17 @@ class SystemNameGiven(SystemNameTaken):
         self.name = name
 
 
-def _told(name: str, departments: list[str], agents: list[str], others: bool) -> str:
+def _told(name: str, seen: Collection[NameUser], others: bool) -> str:
     users = [
-        *(f"department {each!r}" for each in departments),
-        *(f"agent {each!r}" for each in agents),
+        f"{'archived ' * user.archived}{'agent' if user.is_agent else 'department'} {user.name!r}"
+        for user in seen
     ]
     if others:
         users.append("others you may not see" if users else "departments or agents you may not see")
     return (
         f"rules made for another system still use the name {name!r}: {', '.join(users)}. "
-        "Choose another name, or switch the system off there and remove its rules first. "
+        "Choose another name, or switch the system off there and remove its rules first "
+        "(an archived one has to be restored for that). "
         f"If the rules are meant for this system, send {name!r} in confirmedNames"
     )
 
@@ -103,6 +111,9 @@ class System:
     target: frozenset[str]
     #: What the capa's manifest said of the name, for one that is not shipped.
     declared: frozenset[str] = frozenset()
+    #: The capa somebody said the rules are meant for (`_confirmation`), until
+    #: it has made its connection.
+    confirmed_for: str | None = field(default=None, compare=False)
 
 
 def _digests(parts: Collection[str]) -> frozenset[str]:
@@ -151,6 +162,7 @@ def _of(row: m.LostSystemName) -> System:
         shipped=row.shipped,
         target=frozenset(row.target),
         declared=frozenset(row.declared),
+        confirmed_for=row.confirmed_for,
     )
 
 
@@ -164,40 +176,33 @@ async def _records(db: AsyncSession, tenant_id: uuid.UUID, name: str) -> list[Sy
 
 
 async def _forget(db: AsyncSession, tenant_id: uuid.UUID, name: str) -> None:
-    await db.execute(
-        delete(m.LostSystemName).where(
-            m.LostSystemName.tenant_id == tenant_id, m.LostSystemName.name == name
-        )
-    )
+    await db.run_sync(forget, tenant_id, [name])
 
 
 async def lost_now(
     db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]
 ) -> frozenset[str]:
-    """Which of the names are kept, to be asked before waiting for them: one
-    that is not any more afterwards went to somebody else meanwhile."""
-    return frozenset(
-        await db.scalars(
-            select(m.LostSystemName.name).where(
-                m.LostSystemName.tenant_id == tenant_id, m.LostSystemName.name.in_(names)
-            )
-        )
+    """Which of the names are kept and used, to be asked before waiting for
+    them: one that is not any more afterwards went to somebody else meanwhile."""
+    kept = await db.scalars(
+        select(m.LostSystemName.name)
+        .where(m.LostSystemName.tenant_id == tenant_id, m.LostSystemName.name.in_(names))
+        .distinct()
     )
+    return frozenset([name for name in kept.all() if await _users(db, tenant_id, name)])
 
 
 async def remember(
     db: AsyncSession, *, tenant_id: uuid.UUID, conn_id: uuid.UUID, name: str, system: System
 ) -> None:
     """After the connection `conn_id` of `system` (`system_named`) lost `name`:
-    keep it while something uses it, unless the system has another connection
-    of that name. Also when its enabled capa would make the connection again:
-    until then another one could take the name."""
+    keep it, unless the system has another connection of that name. Also when
+    its enabled capa would make the connection again: until then another one
+    could take the name."""
     for row in await live_connections(db, tenant_id, name):
         same_capa = system.capa and system_of(row) == (system.capa, system.connection_key)
         if row.id != conn_id and (same_capa or _is(system, row)):
             return
-    if not await _users(db, tenant_id, name):
-        return
     if system in await _records(db, tenant_id, name):
         return
     db.add(
@@ -278,9 +283,21 @@ async def claim_for_capa(
             if makers and name in {*confirmed, *before}:
                 raise SystemNameGiven(name)
             continue
-        if any(_made_by(system, capa, shipped, _digests(target)) for system in records):
+        declared = _digests(target)
+        if any(_made_by(system, capa, shipped, declared) for system in records):
             continue
-        await _refuse_or_confirm(db, tenant_id, name, principal, confirmed, {"capa": capa})
+        meant = _confirmation(capa, declared)
+        if all(system.confirmed_for == meant for system in records):
+            continue
+        await _refuse_or_confirm(
+            db, tenant_id, name, principal, confirmed, {"capa": capa}, confirmed_for=meant
+        )
+
+
+def _confirmation(capa: str, declared: Collection[str]) -> str:
+    """The capa with what its manifest says of the name: another version that
+    leads elsewhere is asked about again."""
+    return f"{capa}:{hashlib.sha256(','.join(sorted(declared)).encode()).hexdigest()}"
 
 
 def _made_by(system: System, capa: str, shipped: bool, declared: frozenset[str]) -> bool:
@@ -312,8 +329,13 @@ async def claim_set_up(
 
 
 async def came_back(db: AsyncSession, conn: m.McpConnection) -> None:
-    """After a capa made `conn`: the record goes when it is the system's."""
-    if any(_is(system, conn) for system in await _records(db, conn.tenant_id, conn.name)):
+    """After a capa made `conn`: the record goes when it is the system's, or
+    when the rules were said to be meant for this capa."""
+    records = await _records(db, conn.tenant_id, conn.name)
+    meant = f"{system_of(conn)[0]}:"
+    if any(_is(system, conn) for system in records) or (
+        records and all((system.confirmed_for or "").startswith(meant) for system in records)
+    ):
         await _forget(db, conn.tenant_id, conn.name)
 
 
@@ -328,6 +350,8 @@ async def may_be_made(db: AsyncSession, conn: m.McpConnection, manifest: Mapping
         return True
     declared = _digests(declared_targets(manifest).get(conn.name, ()))
     capa, shipped = system_of(conn)[0], is_shipped(conn)
+    if all(each.confirmed_for == _confirmation(capa, declared) for each in records):
+        return True
     return any(_is(each, conn) or _made_by(each, capa, shipped, declared) for each in records)
 
 
@@ -338,11 +362,22 @@ async def _refuse_or_confirm(
     principal: Principal | None,
     confirmed: Collection[str],
     given_to: dict[str, str],
+    *,
+    confirmed_for: str | None = None,
 ) -> None:
+    """`confirmed_for`: who gets the name only later. Until then the record
+    stays, and refuses it to everybody else."""
     users = await _users(db, tenant_id, name)
     if users and name not in confirmed:
         raise await _refusal(db, name, users, principal)
-    await _forget(db, tenant_id, name)
+    if users and confirmed_for is not None:
+        await db.execute(
+            update(m.LostSystemName)
+            .where(m.LostSystemName.tenant_id == tenant_id, m.LostSystemName.name == name)
+            .values(confirmed_for=confirmed_for)
+        )
+    else:
+        await _forget(db, tenant_id, name)
     if users:
         member_id = await member_of(db, principal) if principal is not None else None
         await audit_change(
@@ -355,87 +390,12 @@ async def _refuse_or_confirm(
         )
 
 
-# ------------------------------------------------------------- what uses the name
-
-
-@dataclass(frozen=True)
-class _User:
-    """A department, or an agent of one, with rules for the name."""
-
-    name: str
-    department_id: uuid.UUID | None
-    kind: str | None
-    is_agent: bool
-
-
-async def _users(db: AsyncSession, tenant_id: uuid.UUID, name: str) -> list[_User]:
-    """The live departments whose frame switches the name on, and the live
-    agents that have it switched on, a rule for it or a login chosen for it,
-    as edited or as published. Switched off, it lets nobody do anything."""
-    departments = await db.execute(
-        select(
-            m.Department.id,
-            m.Department.name,
-            m.Department.kind,
-            m.Department.frame["tools"],
-            m.Department.pending_frame_tools,
-        )
-        .where(m.Department.tenant_id == tenant_id, m.Department.deleted_at.is_(None))
-        .order_by(m.Department.name)
-    )
-    found = [
-        _User(title, dept_id, kind, is_agent=False)
-        for dept_id, title, kind, tools, pending in departments.tuples()
-        if _switched_on(tools, name) or _switched_on(pending, name)
-    ]
-    logins = set(
-        await db.scalars(
-            select(m.AgentToolAccess.agent_id).where(
-                m.AgentToolAccess.tenant_id == tenant_id, m.AgentToolAccess.tool_key == name
-            )
-        )
-    )
-    published = m.AgentVersion.payload
-    agents = await db.execute(
-        select(
-            m.Agent.id,
-            m.Agent.name,
-            m.Agent.department_id,
-            m.Department.kind,
-            m.Agent.narrowing["tools"],
-            m.Agent.guardrails,
-            published["narrowing"]["tools"],
-            published["guardrails"],
-        )
-        .outerjoin(m.Department, m.Department.id == m.Agent.department_id)
-        .outerjoin(m.AgentVersion, m.AgentVersion.id == m.Agent.current_version_id)
-        .where(m.Agent.tenant_id == tenant_id, m.Agent.deleted_at.is_(None))
-        .order_by(m.Agent.name)
-    )
-    for agent_id, title, dept_id, kind, tools, rules, live_tools, live_rules in agents.tuples():
-        if (
-            agent_id in logins
-            or any(_switched_on(each, name) for each in (tools, live_tools))
-            or any(_ruled(each, name) for each in (rules, live_rules))
-        ):
-            found.append(_User(title, dept_id, kind, is_agent=True))
-    return found
-
-
-def _switched_on(tools: Any, name: str) -> bool:
-    entry = tools.get(name) if isinstance(tools, dict) else None
-    return bool(entry.get("enabled")) if isinstance(entry, dict) else entry is not None
-
-
-def _ruled(rules: Any, name: str) -> bool:
-    """Whether a rule set (`guardrails.model`) names the connection anywhere."""
-    if isinstance(rules, dict):
-        return rules.get("connection") == name or any(_ruled(v, name) for v in rules.values())
-    return isinstance(rules, list) and any(_ruled(each, name) for each in rules)
+async def _users(db: AsyncSession, tenant_id: uuid.UUID, name: str) -> list[NameUser]:
+    return await db.run_sync(users_of, tenant_id, name)
 
 
 async def _refusal(
-    db: AsyncSession, name: str, users: list[_User], principal: Principal | None
+    db: AsyncSession, name: str, users: list[NameUser], principal: Principal | None
 ) -> SystemNameInUse:
     from oc8.authz.scope import scope_for_principal
 
@@ -446,15 +406,10 @@ async def _refusal(
         except PermissionError:
             pass
     seen = [user for user in users if scope is not None and _may_see(scope, user)]
-    return SystemNameInUse(
-        name,
-        departments=[user.name for user in seen if not user.is_agent],
-        agents=[user.name for user in seen if user.is_agent],
-        others=len(seen) < len(users),
-    )
+    return SystemNameInUse(name, seen=seen, others=len(seen) < len(users))
 
 
-def _may_see(scope: DepartmentScope, user: _User) -> bool:
+def _may_see(scope: DepartmentScope, user: NameUser) -> bool:
     """As the lists do (`departments.repo`): neither Oscar's department nor
     another person's own."""
     from oc8.departments.repo import is_private_to

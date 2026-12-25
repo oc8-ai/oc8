@@ -8,6 +8,9 @@ export interface NameInUse {
   /** Those the person may see. */
   departments: string[];
   agents: string[];
+  /** Those of them that are archived: restored, they have their rules again. */
+  archivedDepartments: string[];
+  archivedAgents: string[];
   /** There are some they may not see. */
   others: boolean;
 }
@@ -22,6 +25,8 @@ export function nameInUse(error: unknown): NameInUse | null {
     name: String(body.name),
     departments: texts(body.departments),
     agents: texts(body.agents),
+    archivedDepartments: texts(body.archivedDepartments),
+    archivedAgents: texts(body.archivedAgents),
     others: body.others === true,
   };
 }

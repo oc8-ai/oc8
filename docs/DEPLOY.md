@@ -1190,14 +1190,17 @@ connections themselves.
     for after the upgrade.
   - **A name that rules still use is not given to another system.** After a
     system is renamed or deleted, a department or an agent may still have rules
-    under its name. Another system, added, renamed or installed as a capa, is
-    refused that name until nothing uses it any more, or until whoever adds it
-    confirms that the rules are meant for it, for example after a new address.
+    under its name, an archived one included. Another system, added, renamed or
+    installed as a capa, is refused that name until nothing uses it any more,
+    or until whoever adds it confirms that the rules are meant for it, for
+    example after a new address.
     The confirmation is in the audit log. The same system gets its name back
     without a question. Scripts that call the API confirm with `confirmedNames`.
   - **After the upgrade, check the rules if systems were renamed or deleted
     before.** oc8 only knows of names lost from now on; an older one is free,
     and a system that gets it still takes over the rules.
+  - **After going back to an older version of an agent, check its systems.**
+    Older versions do not keep a name: another system may have it by now.
 - **Upgrading to 0.86.0:** data rights. Nobody learns through an agent what
   they may not see in the connected system. The guide for the people who run
   the organisation is [Data rights](user/data-rights.md). **One migration**

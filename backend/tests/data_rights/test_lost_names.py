@@ -18,6 +18,7 @@ from oc8.authz.pdp import ToolPolicy
 from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.connections.usable import direct_connection
 from oc8.copilot.capabilities import InvalidOperation, apply_operation
+from oc8.data_rights.name_uses import users_of
 from oc8.data_rights.releases import lock_systems
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers, install
@@ -85,8 +86,10 @@ async def _rename(c: AsyncClient, world: World, conn_id: uuid.UUID, name: str) -
 
 
 async def _kept(world: World) -> list[str]:
+    """The names another system is refused: lost, and used by something."""
     async with world.app_session(world.tenant) as db:
-        return sorted(await db.scalars(select(m.LostSystemName.name)))
+        names = sorted(await db.scalars(select(m.LostSystemName.name)))
+        return [name for name in names if await db.run_sync(users_of, world.tenant, name)]
 
 
 def _refused(r: Response, name: str = BILLING, **told: Any) -> None:
@@ -255,13 +258,134 @@ async def test_a_name_nothing_uses_any_more_is_free(world: World, client: AsyncC
     assert await _kept(world) == []
 
 
-async def test_what_is_deleted_uses_nothing(world: World, client: AsyncClient) -> None:
-    gone = dt.datetime.now(dt.UTC)
-    await world.team(frame=_frame(), deleted_at=gone)
-    await world.agent(await world.team("Ops"), narrowing={"tools": {BILLING: ON}}, deleted_at=gone)
+async def _archived(world: World, model: type[Any], row_id: uuid.UUID, yes: bool = True) -> None:
+    await world.change(model, row_id, deleted_at=dt.datetime.now(dt.UTC) if yes else None)
+
+
+@pytest.mark.parametrize("first", ["archived", "lost"])
+@pytest.mark.parametrize("who", ["department", "agent"])
+async def test_what_is_archived_still_uses_the_name(
+    world: World, client: AsyncClient, who: str, first: str
+) -> None:
+    """Restoring it brings its rules back."""
+    if who == "department":
+        model, row_id = m.Department, await world.team(frame=_frame())
+        told = {"archivedDepartments": ["Sales"], "archivedAgents": []}
+    else:
+        agent = await world.agent(await world.team(), narrowing={"tools": {BILLING: ON}})
+        model, row_id = m.Agent, agent.id
+        told = {"archivedDepartments": [], "archivedAgents": ["Nora"]}
+    conn_id = await _by_hand(client, world)
+    if first == "archived":
+        await _archived(world, model, row_id)
+    await _delete(client, world, conn_id)
+    if first == "lost":
+        await _archived(world, model, row_id)
+    refused = await _create(client, world, url=OTHER)
+    _refused(refused, departments=[], agents=[], others=False, **told)
+    assert f"archived {who} " in refused.json()["detail"]
+    await _archived(world, model, row_id, False)
+    _refused(await _create(client, world, url=OTHER), archivedDepartments=[], archivedAgents=[])
+    await _archived(world, model, row_id)
+    r = await _create(client, world, url=OTHER, confirmedNames=[BILLING])
+    assert r.status_code == 201, r.text
+    assert await _kept(world) == []
+
+
+async def test_an_archived_department_is_not_named_to_others(
+    world: World, client: AsyncClient
+) -> None:
+    anna = await world.person("anna")
+    await world.team(
+        "Anna", frame={**_frame(), "closed": True}, kind="personal", owner_member_id=anna
+    )
     await _delete(client, world, await _by_hand(client, world))
+    async with world.app_session(world.tenant) as db:
+        for dept in await db.scalars(select(m.Department)):
+            dept.deleted_at = dt.datetime.now(dt.UTC)
+    refused = await _create(client, world, url=OTHER)
+    _refused(refused, archivedDepartments=[], others=True)
+    assert "Anna" not in refused.text
+
+
+async def _switched_on(world: World, how: str) -> None:
+    """`billing` gets a use it did not have, one way or another."""
+    if how == "department":
+        await world.team("New", frame=_frame())
+    elif how == "frame":
+        await world.change(m.Department, await world.team("New"), frame=_frame())
+    elif how == "held-frame":
+        await world.team(
+            "New",
+            frame={"tools": {}, "closed": True},
+            pending_frame_tools=_frame()["tools"],
+            kind="personal",
+            owner_member_id=await world.person("anna"),
+        )
+    elif how in ("assigned", "rule"):
+        agent = await world.agent(await world.team("New"))
+        fields = {"narrowing": _frame()} if how == "assigned" else {"guardrails": _NEVER}
+        await world.change(m.Agent, agent.id, **fields)
+    else:
+        agent = await world.agent(await world.team("New"))
+        async with world.app_session(world.tenant) as db:
+            if how == "login":
+                db.add(
+                    m.AgentToolAccess(
+                        tenant_id=world.tenant, agent_id=agent.id, tool_key=BILLING, mode="user"
+                    )
+                )
+            else:
+                version = m.AgentVersion(
+                    tenant_id=world.tenant,
+                    agent_id=agent.id,
+                    version_no=1,
+                    payload={"narrowing": _frame()},
+                    payload_hash=b"x",
+                )
+                db.add(version)
+                await db.flush()
+                (await db.get_one(m.Agent, agent.id)).current_version_id = version.id
+
+
+_USES = ["department", "frame", "held-frame", "assigned", "rule", "login", "version"]
+
+
+@pytest.mark.parametrize("how", _USES)
+async def test_a_new_use_after_the_last_one_is_not_the_lost_systems(
+    world: World, client: AsyncClient, how: str
+) -> None:
+    """The old rules are gone; what names the system since then is for the
+    next one."""
+    team = await _used_and_lost(client, world)
+    await world.change(m.Department, team, frame=_frame(enabled=False))
+    await _switched_on(world, how)
     assert await _kept(world) == []
     assert (await _create(client, world, url=OTHER)).status_code == 201
+
+
+@pytest.mark.parametrize("how", _USES)
+async def test_a_new_use_beside_an_old_one_changes_nothing(
+    world: World, client: AsyncClient, how: str
+) -> None:
+    team = await _used_and_lost(client, world)
+    await _switched_on(world, how)
+    _refused(await _create(client, world, url=OTHER))
+    # And saving the old one again is none.
+    await world.change(m.Department, team, frame=_frame(modify=False))
+    _refused(await _create(client, world, url=OTHER))
+
+
+async def test_a_use_saved_while_the_system_is_deleted_counts(
+    world: World, client: AsyncClient
+) -> None:
+    """Neither waits for the other, and neither sees it."""
+    team, conn_id = await world.team(), await _by_hand(client, world)
+    async with world.app_session(world.tenant) as db:
+        (await db.get_one(m.Department, team)).frame = _frame()
+        await db.flush()
+        await _delete(client, world, conn_id)
+    _refused(await _create(client, world, url=OTHER), departments=["Sales"])
 
 
 async def test_nobody_is_told_of_what_they_may_not_see(world: World, client: AsyncClient) -> None:
@@ -483,7 +607,8 @@ async def test_somebody_may_say_that_the_rules_are_meant_for_it(
         r = await client.post("/api/v1/capas", json=body, headers=_admin(world))
         to = {"capa": "ledger"}
     assert r.status_code in (200, 201), r.text
-    assert await _kept(world) == []
+    # A capa has the name only once it is enabled.
+    assert await _kept(world) == ([BILLING] if door == "installed" else [])
     (event,) = await _audit(world)
     assert event.action == "data_rights.system_name_confirmed"
     assert event.resource == {"tool_key": BILLING, **to}
@@ -576,3 +701,41 @@ async def test_no_address_is_kept(world: World, client: AsyncClient) -> None:
         row = (await db.scalars(select(m.LostSystemName))).one()
         stored = str([row.target, row.declared, row.capa, row.connection_key])
     assert "example" not in stored
+
+
+async def test_a_confirmation_is_for_one_capa(world: World, client: AsyncClient) -> None:
+    """Until it has its connection, everybody else is still refused, and it is
+    not asked twice."""
+    await _used_and_lost(client, world)
+    given = {"confirmedNames": [BILLING]}
+
+    async def installed(
+        name: str, version: str = "1.0.0", url: str = SAME, **more: Any
+    ) -> Response:
+        manifest = _manifest(name, version=version)
+        manifest["tool_pack"]["connections"][0]["server_url"] = url
+        body = {"manifest": manifest, "origin": "custom", **more}
+        return await client.post("/api/v1/capas", json=body, headers=_admin(world))
+
+    first = await installed("ledger", **given)
+    assert first.status_code == 201, first.text
+    assert await _kept(world) == [BILLING]
+    _refused(await _create(client, world, url=OTHER))
+    _refused(await installed("other"))
+    # Another version that leads elsewhere is another system.
+    _refused(await installed("ledger", "1.1.0", OTHER))
+    capa_id = first.json()["pluginId"]
+    assert (await _post(client, world, capa_id, "enable")).status_code == 200
+    assert await _connections(world) == [BILLING]
+    assert await _kept(world) == []
+    assert [e.action for e in await _audit(world)] == ["data_rights.system_name_confirmed"]
+
+
+async def test_somebody_else_may_be_confirmed_instead(world: World, client: AsyncClient) -> None:
+    await _used_and_lost(client, world)
+    body = {"manifest": _manifest("ledger"), "origin": "custom", "confirmedNames": [BILLING]}
+    r = await client.post("/api/v1/capas", json=body, headers=_admin(world))
+    assert r.status_code == 201, r.text
+    r = await _create(client, world, url=OTHER, confirmedNames=[BILLING])
+    assert r.status_code == 201, r.text
+    assert await _kept(world) == []

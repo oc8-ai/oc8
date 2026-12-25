@@ -95,6 +95,7 @@ EXEMPT: dict[str, str] = {
     "lost_system_name.connection_key": "the connection's key in its capa's manifest -- structural/identifier column, design spec §6c",
     "lost_system_name.target": "SHA-256 digests of where the connection led, compared for equality only -- not content, design spec §6c",
     "lost_system_name.declared": "SHA-256 digests of what the capa's manifest declared, same rationale as lost_system_name.target, design spec §6c",
+    "lost_system_name.confirmed_for": "a capa's name and a SHA-256 digest of what its manifest declared -- structural/identifier column, design spec §6c",
     "tool_allow_rule.tool_key": "the tool name an always-allow rule matches (the tool_send payload's tool key) -- structural/identifier column, not customer free text, design spec §6c",
     "approval_request.record_url": "a deep link to the record an approval is about (the customer system's own URL plus a record id) -- classified like the other URL-shaped column, mcp_connection.server_url: content column to encrypt as-is, not yet migrated, design spec §6a",
     "audit_chain_checkpoint.status": "audit ledger structural field; must stay diffable and independently verifiable, design spec §6c",

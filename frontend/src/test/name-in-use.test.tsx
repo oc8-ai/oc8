@@ -69,6 +69,14 @@ describe("a name that rules still use", () => {
     );
     const hidden = refusal({ departments: [], agents: [], others: true });
     expect(connectFailureText(hidden, de, "x")).toContain("die du nicht sehen darfst");
+    const archived = refusal({
+      archivedDepartments: ["Lager"],
+      agents: [],
+      archivedAgents: ["Ada"],
+    });
+    expect(connectFailureText(archived, de, "x")).toContain(
+      "Abteilungen: Vertrieb, Lager (archiviert). Agenten: Ada (archiviert).",
+    );
     // The assistant that connects a system does not ask; it says so too.
     expect(saveErrorText(refusal(), de)).toContain("bestätige das dort");
     expect(connectFailureText(refusal({ code: "system_name_given" }), de, "x")).toMatch(

@@ -1,7 +1,7 @@
 """The names systems lost while rules still use them.
 
-`lost_system_name`: a connection was renamed or deleted, and a department or an
-agent still has rules under its name. No other system gets that name meanwhile
+`lost_system_name`: a connection was renamed or deleted. While a department or
+an agent still has rules under its name, no other system gets it
 (`oc8.data_rights.lost_names`). What was lost before has no row, and those names
 stay free. A downgrade drops the table: nothing older reads it.
 
@@ -33,6 +33,7 @@ def upgrade() -> None:
             shipped boolean NOT NULL,
             target jsonb NOT NULL,
             declared jsonb NOT NULL,
+            confirmed_for text,
             lost_at timestamptz NOT NULL DEFAULT now()
         )
     """)
