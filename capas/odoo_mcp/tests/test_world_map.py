@@ -102,6 +102,20 @@ def test_a_private_to_do_stays_out() -> None:
     assert WORLD.entities["project.task"].leave_out == [["project_id", "!=", False]]
 
 
+def test_a_task_can_be_read_without_the_state_odoo_16_lacks() -> None:
+    task = WORLD.entities["project.task"]
+    assert "state" in task.fields
+    assert set(task.fields) - set(task.required_fields) == {"state"}
+
+
+def test_an_address_or_a_colleague_brings_no_private_customer_in() -> None:
+    partner = WORLD.entities[PARTNER]
+    brings = {link.kind for link in partner.links if link.names_another}
+    assert brings == {"belongs_to"}  # a daughter company
+    order = WORLD.entities["sale.order"]
+    assert [(link.entity, link.names_another) for link in order.links] == [(PARTNER, True)]
+
+
 def test_the_queries_are_those_of_a_customer() -> None:
     found = {query.key: (query.of, query.entity) for query in WORLD.queries}
     assert found == {

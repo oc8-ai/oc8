@@ -46,6 +46,8 @@ Kind = CoreKind | Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,3
 LinkKind = Literal["works_at", "part_of", "belongs_to", "concerns"]
 #: The rules of `ck_world_key_rule`.
 KeyRule = Literal["vat", "mail", "domain"]
+#: The kinds of link inside one thing: a company with its people and addresses.
+WITHIN_A_THING: Final = frozenset({"works_at", "part_of"})
 Role = Literal["customer", "supplier"]
 #: What an event says (`WorldEvent.what`).
 EventCode = Literal[
@@ -155,6 +157,12 @@ class LinkDecl(_Declared):
     entity: Name
     when: Condition | None = None
 
+    @property
+    def names_another(self) -> bool:
+        """Whether this link brings in a record that waits for one
+        (`EntityDecl.only_when_linked`)."""
+        return self.kind not in WITHIN_A_THING
+
 
 class RoleDecl(_Declared):
     """To this record, the one its link `field` names is a customer or supplier.
@@ -218,7 +226,16 @@ class EntityDecl(_Declared):
     links: list[LinkDecl] = []
     roles: list[RoleDecl] = []
     part_of: PartDecl | None = None
-    #: Records it holds for come only when another record names them.
+    #: Fields that not every version of the source has. It may be asked without
+    #: them (`required_fields`). A condition that tests a missing one is not
+    #: known, whatever its other tests say, and is no filter to ask with: neither
+    #: open nor closed, not archived, no role. An event of a missing field does
+    #: not happen.
+    optional: list[Name] = []
+    #: Records it holds for come only when another record names them by a link that
+    #: `names_another`. Being the company somebody works at, or the one an address
+    #: is part of (`part_of` too), does not count: such a person or part comes
+    #: only together with the record it belongs to, and never brings it in.
     only_when_linked: Condition | None = None
     #: Added to EVERY request for this entity, one by id included, in the
     #: source's own form: what it does not let through stays out. Core adds it
@@ -241,6 +258,27 @@ class EntityDecl(_Declared):
         if part is not None:
             named |= {part.field, part.name or self.name} | _fields_of(part.when)
         return sorted(named)
+
+    @property
+    def required_fields(self) -> list[str]:
+        """`fields` without the optional ones."""
+        return [name for name in self.fields if name not in self.optional]
+
+    @model_validator(mode="after")
+    def _optional_fields_decide_nothing(self) -> EntityDecl:
+        """Without one it must still be clear which record this is, what it is
+        and whether it may come in."""
+        needed = {self.name, self.changed, self.created, *self.kind_when}
+        needed |= _fields_of(self.only_when_linked)
+        for link in self.links:
+            needed |= {link.field} | _fields_of(link.when)
+        if self.part_of is not None:
+            needed |= {self.part_of.field, self.part_of.name} | _fields_of(self.part_of.when)
+        if bad := sorted(name for name in self.optional if name in needed):
+            raise ValueError(f"fields that cannot be optional: {bad}")
+        if bad := sorted(set(self.optional) - set(self.fields)):
+            raise ValueError(f"fields nobody reads cannot be optional: {bad}")
+        return self
 
     @model_validator(mode="after")
     def _leave_out_only_narrows(self) -> EntityDecl:

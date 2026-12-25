@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -14,7 +14,7 @@ from sqlalchemy import CheckConstraint
 from oc8.capas.manifest import ManifestError, parse_manifest
 from oc8.data_rights.areas import declared_call_areas
 from oc8.models.world import WorldKey
-from oc8.world.contract import KeyRule, Kind, LinkDecl, WorldDecl
+from oc8.world.contract import KeyRule, Kind, LinkDecl, LinkKind, WorldDecl
 
 PARTY, BILL = "party", "bill"
 BASE: dict[str, Any] = {
@@ -412,6 +412,23 @@ REFUSED: dict[str, tuple[Change, str]] = {
         lambda connection, _: connection["scopes"]["modify"].append("find"),
         "'find' is not one of the tools in scopes.read",
     ),
+    "an optional field that is not released": (
+        _entity(BILL, facts=["margin"], optional=["margin"]),
+        r"data_fields: \['margin'\]",
+    ),
+    "an optional field nobody reads": (
+        _entity(BILL, optional=["payer_mail"]),
+        r"cannot be optional: \['payer_mail'\]",
+    ),
+    **{
+        f"an optional {what}": (_entity(BILL, optional=[field]), "cannot be optional")
+        for what, field in {"name": "title", "change time": "at", "creation": "born"}.items()
+    },
+    "an optional link": (_entity(BILL, optional=["payer"]), r"cannot be optional: \['payer'\]"),
+    "an optional field that says what a record is": (
+        _entity(PARTY, optional=["sort"]),
+        r"cannot be optional: \['sort'\]",
+    ),
     "a word that is no kind": (_entity(BILL, kind="Big Bill"), "should match pattern"),
     "an unknown attribute": (_entity(BILL, nmae="title"), "Extra inputs"),
 }
@@ -456,6 +473,27 @@ def test_a_fixed_setting_is_accepted(fixed: dict[str, Any]) -> None:
         world["page"].update(fixed=fixed)
 
     assert _parsed(change).world.page.fixed == fixed
+
+
+def test_the_source_can_be_asked_without_optional_fields() -> None:
+    bill = _parsed(_entity(BILL, optional=["state", "sum"])).world.entities[BILL]
+    assert bill.fields == ["at", "born", "payer", "state", "sum", "title"]
+    assert bill.required_fields == ["at", "born", "payer", "title"]
+
+
+def test_a_link_within_one_thing_does_not_bring_the_other_record_in() -> None:
+    """A private person with an address below would come in through that one."""
+
+    def names(kind: str) -> bool:
+        link = {"field": "above", "kind": kind, "entity": PARTY}
+        return LinkDecl.model_validate(link).names_another
+
+    assert {kind: names(kind) for kind in get_args(LinkKind)} == {
+        "works_at": False,
+        "part_of": False,
+        "belongs_to": True,
+        "concerns": True,
+    }
 
 
 def test_leave_out_alone_may_name_what_is_not_released() -> None:

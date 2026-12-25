@@ -936,8 +936,9 @@ base_url_path = ["env", "ODOO_URL"]
 # (oc8/world/contract.py has the meaning of every key). Read with the login of
 # the organisation and shown by the area of the model, so only fields of
 # `data_fields` that belong to no further area. A field that not every Odoo has
-# would end its whole model: `opportunity_id` of an order needs the CRM,
-# `stage_id` of a project a setting. Both are left out for that.
+# would end its whole model unless it is `optional`, which a link cannot be:
+# `opportunity_id` of an order needs the CRM and is left out for that, as is
+# `stage_id` of a project, which needs a setting.
 [connections.world]
 place = ["url", "database"]
 list_tool = "search_records"
@@ -1097,6 +1098,8 @@ open_when = [["active", "=", true], ["state", "not in", ["1_done", "1_canceled"]
 archived_when = [["active", "=", false]]
 due = "date_deadline"
 facts = ["priority", "state"]
+# Odoo 16 has no such field: a task there is neither open nor closed.
+optional = ["state"]
 shows = { stage_id = "project.task.type" }
 links = [
     { field = "project_id", kind = "belongs_to", entity = "project.project" },
