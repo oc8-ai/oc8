@@ -320,7 +320,7 @@ from oc8.runtime.run_context import (
     merge_context,
     write_back_context,
 )
-from oc8.runtime.step_record import call_state_for, step_timing_dto
+from oc8.runtime.step_record import CHANGED_NOTHING_KEY, call_state_for, step_timing_dto
 from oc8.runtime.supervision_hook import maybe_checkpoint, maybe_create_anchor
 from oc8.skills.runtime import (
     LoadedSkill,
@@ -2793,6 +2793,8 @@ async def run_agent(
                         }
                         if (held_id := message_id_of(str(finished))) is not None:
                             held_entry[MESSAGE_ID_KEY] = held_id
+                        if held_dispatched and held_created_nothing:
+                            held_entry[CHANGED_NOTHING_KEY] = True
                         if held_sim is not None:
                             held_entry = mark_simulated({**held_entry, "state": "done"}, held_sim)
                         tool_trace.append(held_entry)
@@ -5476,6 +5478,8 @@ async def run_agent(
                         if (sent_id := message_id_of(_tool_call_output_for_state)) is not None:
                             # From the whole output: `result` is cut.
                             _tool_call_entry[MESSAGE_ID_KEY] = sent_id
+                        if _tool_call_dispatched and created_nothing:
+                            _tool_call_entry[CHANGED_NOTHING_KEY] = True
                         if _tool_call_dispatched:
                             _tool_call_entry["startedAt"] = _tool_call_started_at.isoformat()
                             _tool_call_entry["durationMs"] = (

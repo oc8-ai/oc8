@@ -288,7 +288,7 @@ from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_on_plugin, r
 from oc8.runtime.run_context import append_tool_call, append_workspace_file, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.states import TERMINAL, RunState
-from oc8.runtime.step_record import call_state_for, step_timing_dto
+from oc8.runtime.step_record import CHANGED_NOTHING_KEY, call_state_for, step_timing_dto
 from oc8.skills.files import SKILL_FILES_KEY
 from oc8.skills.runtime import LoadedSkill, instruction_block, load_assigned_skills
 from oc8.storage import s3
@@ -2100,6 +2100,8 @@ async def _finish_elicitation(
         "connection": connection_name or None,
         "state": call_state_for(output, dispatched=dispatched),
     }
+    if dispatched and created_nothing:
+        held_entry[CHANGED_NOTHING_KEY] = True
     if held_sim is not None:
         held_entry = mark_simulated({**held_entry, "state": "done"}, held_sim)
     ctx["toolCalls"] = [*(ctx.get("toolCalls") or []), held_entry]
@@ -5952,6 +5954,8 @@ async def _dispatch_one_tool(
     if (sent_id := message_id_of(_tool_call_output_for_state)) is not None:
         # From the whole output: `result` is cut.
         live_call[MESSAGE_ID_KEY] = sent_id
+    if dispatched and created_nothing:
+        live_call[CHANGED_NOTHING_KEY] = True
     if dispatched:
         live_call["startedAt"] = started_at.isoformat()
         live_call["durationMs"] = duration_ms

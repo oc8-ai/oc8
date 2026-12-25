@@ -5,6 +5,10 @@ made from what is stored (touches, decided approvals, tasks, handoffs), always
 by the same functions: at once for a record the map knows, else when its source
 delivers it (`attach_history`). Making them again changes nothing.
 
+A delivery waits for no run. Events it leaves out because a run is at work, or
+a card in use, come with that run's next notes or its end, else with the
+housekeeping (`make_up_events`).
+
 Of a call only which record it named is kept, never what was sent or answered.
 Nothing is kept of work that is one person's own (`_shared`). An event carries
 everything its run had read; a run that is gone can tell no more, and its
@@ -42,6 +46,7 @@ from sqlalchemy import (
     Select,
     and_,
     bindparam,
+    cast,
     event,
     func,
     literal,
@@ -50,7 +55,7 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction, defer
 from sqlalchemy.util import await_only
@@ -74,9 +79,11 @@ from oc8.data_rights.touched import (
     Mark,
     chain_up,
     entries_of,
+    flow_agent_runs,
     goes_on_from_none,
     handed_to,
     is_unasked,
+    named_runs,
     readers_of,
     run_mark,
     stored_mark,
@@ -86,6 +93,7 @@ from oc8.db.savepoints import contained, rolled_back_by, staged_inside
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 from oc8.runtime.states import TERMINAL
+from oc8.runtime.step_record import CHANGED_NOTHING_KEY
 from oc8.world.sources import mapped, place_of
 
 logger = logging.getLogger(__name__)
@@ -118,12 +126,15 @@ PLACE_KEY: Final = "world_place"
 BACKFILLED_KEY: Final = "world_touches_backfilled_at"
 #: There, too, until then: the last run looked at.
 _BACKFILL_AFTER_KEY: Final = "world_touches_backfill_after"
+#: There, too: the records with events that were left out.
+_DUE_KEY: Final = "world_events_due"
 
 _LOCK_WAIT: Final = "500ms"
 _CHUNK: Final = 500
 _RUNS_AT_ONCE: Final = 50
 #: What one tick of the housekeeping adds at most; other sweeps wait for it.
 _RUNS_A_TICK: Final = 200
+_REFS_A_TICK: Final = 200
 _SECONDS_A_TICK: Final = 5.0
 #: How often work may have been handed on before nobody follows it any more.
 _HANDED_ON: Final = 12
@@ -167,7 +178,15 @@ class _HandedOver:
     handoff_id: uuid.UUID
 
 
-_Note = _Called | _Decided | _Ended | _HandedOver
+@dataclass(frozen=True)
+class _LeftOut:
+    """Records some events of which could not be told."""
+
+    tenant_id: uuid.UUID
+    refs: frozenset[uuid.UUID]
+
+
+_Note = _Called | _Decided | _Ended | _HandedOver | _LeftOut
 
 
 async def note_touch(
@@ -236,8 +255,13 @@ async def attach_history(db: AsyncSession, refs: Collection[m.WorldRef]) -> None
     """The events of `refs`, as far as they are missing: for every record a
     source delivers, new or not. A run that was not through when the record came
     could not see it, nor could the record's delivery see that run's touches."""
-    await db.flush()
-    ids = [ref.id for ref in refs]
+    if refs:
+        await db.flush()
+        await _attach(db, next(iter(refs)).tenant_id, [ref.id for ref in refs])
+
+
+async def _attach(db: AsyncSession, tenant_id: uuid.UUID, ids: Sequence[uuid.UUID]) -> None:
+    left_out: set[uuid.UUID] = set()
     for start in range(0, len(ids), _CHUNK):
         chunk = ids[start : start + _CHUNK]
         of_refs = one_of(m.WorldRef.id, chunk)
@@ -246,7 +270,9 @@ async def attach_history(db: AsyncSession, refs: Collection[m.WorldRef]) -> None
         events += await _handoffs(db, of_refs)
         cards = await _cards_naming(db, chunk)
         events += await _decisions(db, cards, only=frozenset(chunk))
-        await _store(db, events)
+        left_out |= await _store(db, events, waits=False)
+    if left_out:
+        _stage(db, _LeftOut(tenant_id, frozenset(left_out)))
 
 
 @asynccontextmanager
@@ -302,7 +328,9 @@ def _drop_at_the_end(session: Session, transaction: SessionTransaction) -> None:
 
 async def _write(db: AsyncSession, notes: Sequence[_Note]) -> None:
     """Never raises. Each step by itself: what cannot be told now is told with
-    the record's next delivery, as long as the touch is kept."""
+    the record's next delivery, as long as the touch is kept. Everything its
+    runs did so far is told, not this leg only: a record delivered during a leg
+    could not be told of the earlier ones."""
     kept: list[_Called] = []
     called = [note for note in notes if isinstance(note, _Called)]
     for connection_id in dict.fromkeys(note.connection_id for note in called):
@@ -311,15 +339,15 @@ async def _write(db: AsyncSession, notes: Sequence[_Note]) -> None:
         if await _tried("a touch", db, partial(db.execute, insert(m.WorldTouch), rows)):
             kept += there
     marks = {touch["id"]: note.mark for note in kept for touch in note.touches}
-    changed = [note for note in kept if any(t["action"] != "read" for t in note.touches)]
-    if changed:
+    if called:
+        runs = list(dict.fromkeys(note.run_id for note in called))
 
         async def changes() -> None:
-            await _store(db, await _changes(db, one_of(m.WorldTouch.id, marks), marks=marks))
+            await _store(db, await _changes(db, one_of(m.AgentRun.id, runs), marks=marks))
 
         async def outcomes() -> None:
-            if await _is_mapped(db, {note.connection_id for note in changed}):
-                for run_id in dict.fromkeys(note.run_id for note in changed):
+            if await _is_mapped(db):
+                for run_id in runs:
                     cards = await _cards_of(db, run_id)
                     await _store(db, await _decisions(db, cards, marks=marks))
 
@@ -330,15 +358,25 @@ async def _write(db: AsyncSession, notes: Sequence[_Note]) -> None:
             await _tried("an event", db, partial(_tell, db, note))
 
 
-async def _tell(db: AsyncSession, note: _Decided | _Ended | _HandedOver) -> None:
+async def _tell(db: AsyncSession, note: _Decided | _Ended | _HandedOver | _LeftOut) -> None:
     if isinstance(note, _Decided):
         card = await db.get_one(m.ApprovalRequest, note.card_id)
         await _store(db, await _decisions(db, [card]))
     elif isinstance(note, _HandedOver):
         await _store(db, await _handoffs(db, m.Handoff.id == note.handoff_id))
+    elif isinstance(note, _LeftOut):
+        settings = m.Organization.settings
+        due = func.coalesce(settings[_DUE_KEY], literal([], JSONB), type_=JSONB)
+        more = due.op("||")(literal([str(ref_id) for ref_id in note.refs], JSONB))
+        await db.execute(
+            update(m.Organization)
+            .where(m.Organization.id == note.tenant_id)
+            .values(settings=settings.op("||")(func.jsonb_build_object(_DUE_KEY, more)))
+        )
     elif await _is_mapped(db):
         of_task = m.AgentRun.task_id == note.task_id
         events = [*await _changes(db, of_task), *await _tasks(db, of_task)]
+        events += await _handoffs(db, of_task)
         await _store(db, events + await _decisions(db, await _cards_of(db, note.run_id)))
 
 
@@ -470,7 +508,8 @@ async def _shared(db: AsyncSession, run: m.AgentRun) -> bool:
                 goes_on_from_none().label("top"),
                 context["chat_session_id"].astext.label("chat"),
                 context[TEMPORARY_CHAT_KEY].astext.label("temporary"),
-                or_(m.AgentRun.source == "handoff", context.has_key(FLOW_ROOT_KEY)).label("handed"),
+                context[FLOW_ROOT_KEY].astext.label("flow"),
+                (m.AgentRun.source == "handoff").label("handed"),
             ).join(m.AgentRun, m.AgentRun.id == chain.c.at)
         )
         links = rows.all()
@@ -478,10 +517,11 @@ async def _shared(db: AsyncSession, run: m.AgentRun) -> bool:
             return False
         agents |= {link.agent_id for link in links}
         chats |= {(link.chat, link.temporary == "true") for link in links}
-        started = await _started_by(db, flows)
-        if started is None:
+        behind = await _behind_flows(db, flows)
+        if behind is None:
             return False
-        runs, flows = started
+        runs, flows = behind
+        flows |= {flow for link in links if (flow := uuid_or_none(link.flow)) is not None}
         for run_id in {link.id for link in links if link.handed}:
             behind = await _handed_by(db, run_id)
             if behind is None:
@@ -529,22 +569,27 @@ async def _handed_by(db: AsyncSession, run_id: uuid.UUID) -> _Behind | None:
     return set(runs), set(flows)
 
 
-async def _started_by(db: AsyncSession, flows: Collection[uuid.UUID]) -> _Behind | None:
-    """The runs and flow runs whose ending started these flow runs. None: one
-    of them is gone."""
+async def _behind_flows(db: AsyncSession, flows: Collection[uuid.UUID]) -> _Behind | None:
+    """The runs and flow runs whose ending started these flow runs, and the runs
+    of their stages and items: a member's own agent may be one, and the later
+    ones are told what it found. A named run that is gone is among them. None:
+    a flow run is gone."""
     from oc8.collab.flow_finished import AGENT_RUN_FINISHED, run_behind
 
     if not flows:
         return set(), set()
     of_flows = one_of(m.FlowRun.id, flows)
-    keys = list(await db.scalars(select(m.FlowRun.trigger_key).where(of_flows)))
-    if len(keys) != len(flows):
+    flow_runs = list(await db.scalars(select(m.FlowRun).where(of_flows)))
+    if len(flow_runs) != len(flows):
         return None
-    found = [behind for key in keys if (behind := run_behind(key)) is not None]
-    return (
-        {run_id for kind, run_id in found if kind == AGENT_RUN_FINISHED},
-        {run_id for kind, run_id in found if kind != AGENT_RUN_FINISHED},
-    )
+    runs: set[uuid.UUID] = set()
+    started_by: set[uuid.UUID] = set()
+    for flow_run in flow_runs:
+        its_own = await flow_agent_runs(db, flow_run) | named_runs(flow_run.context or {})
+        runs |= {run_id for run_id in its_own if run_id is not None}
+        if (behind := run_behind(flow_run.trigger_key)) is not None:
+            (runs if behind[0] == AGENT_RUN_FINISHED else started_by).add(behind[1])
+    return runs, started_by
 
 
 async def _place(
@@ -768,10 +813,14 @@ def _event(
     }
 
 
-async def _store(db: AsyncSession, events: Sequence[Event]) -> None:
+async def _store(
+    db: AsyncSession, events: Sequence[Event], *, waits: bool = True
+) -> set[uuid.UUID]:
     """Those that are missing, and the outcome where it was not known yet. Not
     an outcome whose run had read more than the event says: who may see the event
-    is not to learn it, nor may the event disappear for them."""
+    is not to learn it, nor may the event disappear for them. Unless it `waits`,
+    those whose rows somebody holds are left out: the records they are of."""
+    left_out: set[uuid.UUID] = set()
     ordered = sorted(events, key=lambda event: str(event["origin"]))
     table = m.WorldEvent.__table__
     add_outcome = (
@@ -796,7 +845,12 @@ async def _store(db: AsyncSession, events: Sequence[Event]) -> None:
             )
         )
         settled = dict(known.tuples().all())
-        if new := [event for event in chunk if event["origin"] not in settled]:
+        new = [event for event in chunk if event["origin"] not in settled]
+        if not waits:
+            free = await _free(db, new)
+            left_out |= {event["ref_id"] for event in new if event not in free}
+            new = free
+        if new:
             await db.execute(
                 insert(m.WorldEvent)
                 .values(new)
@@ -811,6 +865,24 @@ async def _store(db: AsyncSession, events: Sequence[Event]) -> None:
                     "with_outcome": told["params"],
                 }
                 await (await db.connection()).execute(add_outcome, late)
+    return left_out
+
+
+async def _free(db: AsyncSession, events: list[Event]) -> list[Event]:
+    """Those whose rows are not held: a new event locks each it refers to, and
+    an engine holds its run for the whole leg."""
+    for kind, key in (
+        (m.WorldRef, "ref_id"),
+        (m.AgentRun, "run_id"),
+        (m.ApprovalRequest, "approval_id"),
+        (m.OrgMember, "member_id"),
+    ):
+        if ids := {event[key] for event in events} - {None}:
+            query = select(kind.id).where(one_of(kind.id, ids)).order_by(kind.id)
+            locked = query.with_for_update(read=True, key_share=True, skip_locked=True)
+            free = {None, *await db.scalars(locked)}
+            events = [event for event in events if event[key] in free]
+    return events
 
 
 # ------------------------------------------------------------ what people said
@@ -1042,12 +1114,9 @@ def _about(
         return _About(place, {(t.entity, t.record_id): _Came("done", t.id) for t in first})
     reads = held.system.reads(held.tool)
     done = {(t.entity, t.record_id): t.id for t in after if (t.action == "read") == reads}
-    # A missing touch says nothing, as the note may be what is missing: only a
-    # call on the run's record that was refused or failed does. A bulk call that
-    # failed may still have changed some, which only its touches tell.
-    state = _last_state(held, run.calls, decided_at) if run.state in _ENDED else None
-    bulk = stands_for(held.system.config, held.tool) is not None
-    not_done = state == "denied" or (state == "failed" and (bool(done) or not bulk))
+    # A missing touch says nothing, as the note may be what is missing. Nor does
+    # a call that failed: it may have timed out, or stopped half way.
+    not_done = run.state in _ENDED and _had_no_effect(held, run.calls, decided_at)
     otherwise = _Came("not_done") if not_done else None
     return _About(
         place,
@@ -1055,8 +1124,9 @@ def _about(
     )
 
 
-def _last_state(held: _Held, calls: object, since: dt.datetime) -> str | None:
-    """What the run's record says of the held call, the last time it lists it."""
+def _had_no_effect(held: _Held, calls: object, since: dt.datetime) -> bool:
+    """Whether the run's record says so of the held call, the last time it lists
+    it: it was refused, or failed and provably changed nothing."""
     last: Mapping[str, Any] = {}
     for call in calls if isinstance(calls, list) else ():
         if (
@@ -1069,11 +1139,11 @@ def _last_state(held: _Held, calls: object, since: dt.datetime) -> str | None:
     started = last.get("startedAt")
     try:
         if started is not None and dt.datetime.fromisoformat(str(started)) < since:
-            return None
+            return False
     except (ValueError, TypeError):
-        return None
+        return False
     state = last.get("state")
-    return state if isinstance(state, str) else None
+    return state == "denied" or (state == "failed" and last.get(CHANGED_NOTHING_KEY) is True)
 
 
 async def _refs_of(
@@ -1144,24 +1214,61 @@ async def backfill_touches() -> None:
     once for every organisation, some runs at a time. Only of runs that are over,
     and only calls whose connection and login were stored with their result
     (`ToolInvocation`): reads were not."""
+    due = not_(m.Organization.settings.has_key(BACKFILLED_KEY))
+    await _for_tenants("earlier work", due, _backfill, _RUNS_A_TICK)
+
+
+async def _for_tenants(
+    what: str,
+    due: ColumnElement[bool],
+    step: Callable[[uuid.UUID, int, float], Awaitable[int]],
+    left: int,
+) -> None:
+    """One tick: `step` for each organisation, until `left` or the time is used up."""
     from oc8.db.session import tenant_session
 
     async with tenant_session(None) as db:
-        due = select(m.Organization.id).where(not_(m.Organization.settings.has_key(BACKFILLED_KEY)))
         # By chance: many wait for a system, and those behind them are to have a turn.
-        tenants = list(await db.scalars(due.order_by(func.random())))
-    left, until = _RUNS_A_TICK, time.monotonic() + _SECONDS_A_TICK
+        found = select(m.Organization.id).where(due).order_by(func.random())
+        tenants = list(await db.scalars(found))
+    until = time.monotonic() + _SECONDS_A_TICK
     for tenant_id in tenants:
         try:
-            left = await _backfill(tenant_id, left, until)
+            left = await step(tenant_id, left, until)
         except Exception as exc:
             logger.error(
-                "earlier work of tenant %s was not added to the map: %s",
-                tenant_id,
-                type(exc).__name__,
+                "%s of tenant %s was not added to the map: %s", what, tenant_id, type(exc).__name__
             )
         if left <= 0 or time.monotonic() >= until:
             return
+
+
+async def make_up_events() -> None:
+    """The events `attach_history` left out, some records at a time."""
+    due = func.jsonb_array_length(m.Organization.settings[_DUE_KEY]) > 0
+    await _for_tenants("what was left out", due, _make_up, _REFS_A_TICK)
+
+
+async def _make_up(tenant_id: uuid.UUID, left: int, _until: float) -> int:
+    from oc8.db.session import tenant_session
+
+    settings = m.Organization.settings
+    of_tenant = m.Organization.id == tenant_id
+    async with tenant_session(tenant_id) as db:
+        # One worker at a time: each takes away the first ones of the list.
+        slot = func.hashtextextended(f"world-events-due:{tenant_id}", 0)
+        if not await db.scalar(select(func.pg_try_advisory_xact_lock(slot))):
+            return left
+        due = (await db.scalar(select(settings[_DUE_KEY]).where(of_tenant)) or [])[:left]
+        ids = {ref_id for one in due if (ref_id := uuid_or_none(one)) is not None}
+        await _attach(db, tenant_id, list(ids))
+        # What is still held is added again behind the rest, as this commits.
+        rest = func.jsonb_path_query_array(
+            settings, cast(f"$.{_DUE_KEY}[{len(due)} to last]", JSONPATH)
+        )
+        merged = settings.op("||")(func.jsonb_build_object(_DUE_KEY, rest))
+        await db.execute(update(m.Organization).where(of_tenant).values(settings=merged))
+        return left - len(due)
 
 
 async def _backfill(tenant_id: uuid.UUID, left: int, until: float) -> int:
@@ -1288,6 +1395,7 @@ async def _add_earlier(
 __all__ = [
     "attach_history",
     "backfill_touches",
+    "make_up_events",
     "note_decision",
     "note_handoff",
     "note_run_ended",

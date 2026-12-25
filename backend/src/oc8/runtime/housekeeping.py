@@ -45,7 +45,7 @@ from oc8.runtime.reconcile import (
     wake_cancelled_parked_runs,
 )
 from oc8.sandbox import get_sandbox_driver
-from oc8.world.touches import backfill_touches
+from oc8.world.touches import backfill_touches, make_up_events
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +160,7 @@ async def run_worker_housekeeping() -> None:
     await _run("prune_conversation_log", prune_all_conversation_logs)
     await _run("tell_all_administrators", tell_all_administrators)
     await _run("backfill_touches", backfill_touches)
+    await _run("make_up_events", make_up_events)
 
 
 __all__ = ["run_worker_housekeeping", "run_worker_startup"]

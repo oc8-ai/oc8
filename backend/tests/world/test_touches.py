@@ -8,10 +8,11 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, event, select, text
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.engine import Engine
 
 from oc8 import models as m
@@ -19,9 +20,11 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.tool_idempotency import record_invocation
 from oc8.agent.tool_semantics import record_ids
+from oc8.collab.flow_agent_stage import check_start_reach
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.collab.handoff import create_handoff, create_handoff_type
 from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, system_key
+from oc8.db.session import tenant_session
 from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
 from oc8.runtime.adapter import Oc8AgentRuntime
 from oc8.runtime.executor import execute_run
@@ -207,10 +210,10 @@ class Office(Gate):
         [run] = [r for r in await self.rows(m.AgentRun) if r.id == self.run_id]
         return run.state
 
-    def fails(self, error: str) -> None:
+    def fails(self, error: str | Exception) -> None:
         async def call(name: str, arguments: dict[str, Any]) -> str:
             self.bridge.calls.append((name, dict(arguments)))
-            raise McpToolError(error)
+            raise McpToolError(error) if isinstance(error, str) else error
 
         self.bridge.call = call  # type: ignore[method-assign]
 
@@ -297,6 +300,19 @@ async def test_a_call_finished_after_a_question_is_told_too(nora: Office) -> Non
     assert await nora.told() == [("agent_changed", "7")]
 
 
+@pytest.mark.parametrize("sure", [True, False])
+async def test_the_record_says_when_such_a_call_changed_nothing(nora: Office, sure: bool) -> None:
+    if nora.kind == "gateway":
+        pytest.skip("the gateway repeats the call itself")
+    await nora.open()
+    await _answer_held(nora, tool="update_record", arguments=UPDATE)
+    nora.fails(McpToolError("no", nothing_changed=sure))
+    await (nora.executed() if nora.kind == "engine" else _finish_held(nora))
+    [run] = await nora.rows(m.AgentRun)
+    [call] = run.context["toolCalls"]
+    assert (call["state"], call.get("changedNothing", False)) == ("failed", sure)
+
+
 async def test_a_bulk_creation_that_stopped_tells_what_was_made(nora: Office) -> None:
     await nora.open()
     nora.fails(json.dumps({"success": False, "records": [{"id": 91}], "not_tried": [1]}))
@@ -356,13 +372,27 @@ async def test_a_yes_whose_call_failed_says_so_once_the_run_is_over(nora: Office
     await nora.open(frame={"approval_actions": ["modify"]})
     await nora.call("update_record", UPDATE)
     await nora.decided_by(BEN, "approve")
-    nora.fails("no")
+    nora.fails(McpToolError("no", nothing_changed=True))
     await nora.call("update_record", UPDATE)
     assert "outcome" not in (await nora.event("approved")).params
     await nora.goes_on()
     await nora.ends(RunState.FAILED)
     # The gateway puts no call on the run's record: then nobody knows.
     assert await nora.outcome() == (None if nora.kind == "gateway" else "not_done")
+
+
+@pytest.mark.parametrize("lost", ["too_late", "behind_the_bridge"])
+async def test_a_yes_whose_call_got_no_answer_says_nothing_of_it(nora: Office, lost: str) -> None:
+    """The system may have made the change all the same."""
+    await nora.open(frame={"approval_actions": ["modify"]})
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(BEN, "approve")
+    nora.fails(TimeoutError() if lost == "too_late" else "It is not known whether it was made.")
+    await nora.call("update_record", UPDATE)
+    assert len(nora.bridge.calls) == 1
+    await nora.goes_on()
+    await nora.ends(RunState.FAILED)
+    assert await nora.outcome() is None
 
 
 async def test_a_yes_whose_call_nobody_noted_says_nothing_of_it(nora: Office) -> None:
@@ -732,8 +762,105 @@ async def test_nor_what_it_hands_on_by_a_handoff_or_a_flow(
     assert await one.told() == ([] if private else [("agent_changed", "7")])
 
 
+async def _batch_item(db: Any, one: Office, flow: uuid.UUID, run_id: uuid.UUID) -> None:
+    batch = m.AgentBatch(
+        tenant_id=one.world.tenant,
+        agent_id=one.agent.id,
+        flow_run_id=flow,
+        flow_stage_id="items",
+        created_by=one.anna,
+        name="b",
+        columns=[],
+        token_cap=0,
+    )
+    db.add(batch)
+    await db.flush()
+    item = {"batch_id": batch.id, "row_index": 0, "input": {}, "agent_run_id": run_id}
+    db.add(m.AgentBatchRow(tenant_id=one.world.tenant, **item))
+
+
+async def _flow_with(one: Office, *stages: uuid.UUID, key: str | None = None) -> uuid.UUID:
+    """A flow run whose stored stages name these runs."""
+    flow = await _flow_started_by(one, key)
+    named = {f"s{at}": {"run_id": str(run_id)} for at, run_id in enumerate(stages)}
+    await one.world.change(m.FlowRun, flow, context={"stages": named})
+    return flow
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize("before", ["stage", "item", "stage_of_flow_before"])
+async def test_nor_what_an_earlier_stage_of_the_flow_hands_on(
+    one: Office, before: str, private: bool
+) -> None:
+    """Anna may make her own agent a stage of a flow, before one that is
+    everybody's."""
+    await one.open()
+    nora, theirs = one.agent, one.team
+    if private:
+        async with one.world.app_session(one.world.tenant) as db:
+            own = m.Department(
+                tenant_id=one.world.tenant,
+                name="Anna",
+                kind="personal",
+                owner_member_id=one.anna,
+                frame={"tools": {}, "closed": True},
+            )
+            db.add(own)
+            await db.flush()
+            theirs = own.id
+    one.agent = await one.new_agent(theirs)
+    earlier = await one.scheduled()
+    one.agent = nora
+    if before == "item":
+        flow = await _flow_with(one)
+        async with one.world.app_session(one.world.tenant) as db:
+            await _batch_item(db, one, flow, earlier)
+    else:
+        flow = await _flow_with(one, earlier)
+        if before == "stage_of_flow_before":
+            flow = await _flow_with(one, key=f"flow_run:{flow}:{uuid.uuid4()}")
+    one.run_id = await one.new_run(source="flow", context={FLOW_ROOT_KEY: str(flow)})
+    async with one.world.app_session(one.world.tenant) as db:
+        await one.noted(db)
+    assert await one.told() == ([] if private else [("agent_changed", "7")])
+
+
+async def test_two_flows_that_started_each_other_are_followed_once(one: Office) -> None:
+    await one.open()
+    first = await _flow_with(one, one.run_id)
+    second = await _flow_with(one, one.run_id, key=f"flow_run:{first}:{uuid.uuid4()}")
+    await one.world.change(m.FlowRun, first, trigger_key=f"flow_run:{second}:{uuid.uuid4()}")
+    one.run_id = await one.new_run(source="flow", context={FLOW_ROOT_KEY: str(first)})
+    async with one.world.app_session(one.world.tenant) as db:
+        await one.noted(db)
+    assert await one.told() == [("agent_changed", "7")]
+
+
+async def test_a_member_may_make_their_own_agent_a_stage(one: Office) -> None:
+    """Why the stages before are looked at."""
+    await one.open()
+    frame = {"tools": {}, "closed": True}
+    await one.world.change(
+        m.Department, one.team, kind="personal", owner_member_id=one.anna, frame=frame
+    )
+    await one.world.change(m.Agent, one.agent.id, current_version_id=uuid.uuid4())
+    async with one.world.app_session(one.world.tenant) as db:
+        asked = {"agent_ids": [one.agent.id], "token_role": "org_admin"}
+        assert await check_start_reach(db, member_id=one.anna, **asked) == []
+        assert await check_start_reach(db, member_id=one.ben, **asked) != []
+
+
 @pytest.mark.parametrize(
-    "why", ["run_gone", "no_id", "too_long", "flow_gone", "flows_run_gone", "handoffs_run_gone"]
+    "why",
+    [
+        "stage_gone",
+        "run_gone",
+        "no_id",
+        "too_long",
+        "flow_gone",
+        "flows_run_gone",
+        "handoffs_run_gone",
+    ],
 )
 async def test_work_nobody_can_trace_counts_as_private(one: Office, why: str) -> None:
     await one.open()
@@ -753,6 +880,9 @@ async def test_work_nobody_can_trace_counts_as_private(one: Office, why: str) ->
             await db.flush()
             task_id = task.id
         await _handed_over(one, one.run_id, task_id)
+    elif why == "stage_gone":
+        flow = await _flow_with(one, one.run_id, uuid.uuid4())
+        one.run_id = await one.new_run(source="flow", context={FLOW_ROOT_KEY: str(flow)})
     else:
         key = f"agent_run:{uuid.uuid4()}:{uuid.uuid4()}"
         flow = uuid.uuid4() if why == "flow_gone" else await _flow_started_by(one, key)
@@ -922,6 +1052,107 @@ async def test_what_is_too_old_does_not_come_back(one: Office) -> None:
     await one.world.change(m.WorldTouch, touch.id, at=long_ago)
     await one.delivered(one.source, "7")
     assert await one.told() == []
+
+
+# ------------------------------------------------ a run at work, a record comes
+
+
+@asynccontextmanager
+async def _delivered_during_a_leg(one: Office) -> AsyncIterator[Any]:
+    """An earlier leg changed invoice 7. The map hears of it while the next leg
+    holds the run."""
+    await one.open()
+    await one.organisation()
+    await one.emptied()
+    await one.call("update_record", UPDATE)
+    async with one.world.app_session(one.world.tenant) as leg:
+        await leg.execute(
+            select(m.AgentRun.id).where(m.AgentRun.id == one.run_id).with_for_update()
+        )
+        async with asyncio.timeout(5):
+            await one.delivered(one.source, "7")
+        assert await one.told() == []
+        yield leg
+
+
+async def test_the_next_leg_makes_up_for_a_record_that_came_meanwhile(one: Office) -> None:
+    async with _delivered_during_a_leg(one) as leg:
+        await one.noted(leg, tool="get_record", arguments={**READ, "record_id": 8})
+    assert await one.told() == [("agent_changed", "7")]
+    await one.again()
+    await touches.make_up_events()
+    assert await one.told() == [("agent_changed", "7")]
+
+
+async def test_so_does_the_end_of_the_run(one: Office) -> None:
+    async with _delivered_during_a_leg(one) as leg:
+        await RunRepository(leg).transition(
+            await leg.get_one(m.AgentRun, one.run_id), RunState.DONE
+        )
+    assert await one.told() == [("agent_changed", "7"), ("task_done", "7")]
+    await one.again()
+    await touches.make_up_events()
+    assert await one.told() == [("agent_changed", "7"), ("task_done", "7")]
+
+
+async def test_the_end_of_the_run_tells_its_handoffs_too(one: Office) -> None:
+    await one.open()
+    await one.emptied()
+    await one.call("update_record", UPDATE)
+    worked = one.run_id
+    await _handed_over(one, worked)
+    one.run_id = worked
+    async with one.world.app_session(one.world.tenant) as leg:
+        run = await leg.get_one(m.AgentRun, worked, with_for_update=True)
+        async with asyncio.timeout(5):
+            await one.delivered(one.source, "7")
+        assert await one.told() == []
+        await RunRepository(leg).transition(run, RunState.DONE)
+    assert await one.told() == [("agent_changed", "7"), ("handed_over", "7"), ("task_done", "7")]
+
+
+async def test_a_card_in_use_is_not_waited_for(one: Office) -> None:
+    await one.open(frame={"approval_actions": ["modify"]})
+    await one.organisation()
+    await one.call("update_record", UPDATE)
+    await one.decided_by(BEN, "reject")
+    await one.emptied()
+    async with one.world.app_session(one.world.tenant) as db:
+        await db.execute(select(m.ApprovalRequest.id).with_for_update())
+        async with asyncio.timeout(5):
+            await one.delivered(one.source, "7")
+    assert await one.told() == []
+    await touches.make_up_events()
+    assert await one.told() == [("rejected", "7")]
+
+
+async def test_what_no_run_makes_up_for_comes_with_the_next_tick(one: Office) -> None:
+    async with _delivered_during_a_leg(one):
+        await touches.make_up_events()  # The run is still at work.
+        assert await one.told() == []
+    assert await one.told() == []
+    await touches.make_up_events()
+    assert await one.told() == [("agent_changed", "7")]
+    [organisation] = await one.rows(m.Organization)
+    assert organisation.settings == {"kept": 1, "world_events_due": []}
+
+
+async def test_a_tick_makes_up_for_only_so_many(
+    one: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await one.open()
+    await one.organisation()
+    await one.emptied()
+    await one.call("update_records", BULK)
+    async with one.world.app_session(one.world.tenant) as db:
+        await db.execute(select(m.AgentRun.id).with_for_update())
+        async with asyncio.timeout(10):
+            await one.delivered(one.source, "7")
+            await one.delivered(one.source, "8")
+    monkeypatch.setattr(touches, "_REFS_A_TICK", 1)
+    for told in (1, 2):
+        await touches.make_up_events()
+        assert len(await one.told()) == told
 
 
 # ------------------------------------------------------------ tasks, handoffs
@@ -1136,6 +1367,15 @@ async def test_a_tick_adds_only_so_much_and_the_next_goes_on(
         monkeypatch.setattr(touches, "_RUNS_A_TICK", 2)
     else:
         monkeypatch.setattr(touches, "_SECONDS_A_TICK", 0.0)
+    # A tick may begin with any organisation, also one another test left.
+    async with tenant_session(None) as db:
+        others = set(await db.scalars(select(m.Organization.id))) - {one.world.tenant}
+    for other in others:
+        async with tenant_session(other) as db:
+            settings = {touches.BACKFILLED_KEY: "x"}
+            await db.execute(
+                update(m.Organization).where(m.Organization.id == other).values(settings=settings)
+            )
     before = 0
     for _ in range(len(ids) + 1):
         done = await _backfilled(one)

@@ -45,6 +45,11 @@ CALL_STATES: frozenset[str] = frozenset(
 #: only for a call that was actually dispatched.
 REQUIRED_CALL_KEYS: frozenset[str] = frozenset({"tool", "arguments", "step", "connection", "state"})
 
+#: True on a `failed` call that provably had no effect
+#: (`mcp_pool.changed_nothing`). Missing when nobody can tell: the call may
+#: have timed out after the system had done it.
+CHANGED_NOTHING_KEY = "changedNothing"
+
 
 def call_state_for(output: str, *, dispatched: bool) -> str:
     """The state of a call that reached a runtime's shared append site.
