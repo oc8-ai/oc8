@@ -3163,6 +3163,8 @@ class LiveRunDTO(CamelModel):
     id: str
     state: str
     source: str
+    #: As on `RunDTO`.
+    thing: Literal["given", "nothing", "not_read"] | None = None
     created_at: str
     trigger: LiveTriggerDTO
     output: str | None = None

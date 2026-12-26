@@ -272,7 +272,7 @@ def run_to_dto(
         id=str(run.id),
         agent_id=str(run.agent_id),
         state=run.state,
-        thing=ctx.get(GIVEN_KEY) if run.source == "manual" else None,
+        thing=thing_of(run, hidden=hidden),
         phase=run.phase,
         output=ctx.get("output"),
         failure_reason=failure_reason(run),
@@ -294,6 +294,13 @@ def run_to_dto(
         if isinstance(ctx.get("tool_notices"), list)
         else [],
     )
+
+
+def thing_of(run: m.AgentRun, *, hidden: bool) -> Literal["given", "nothing", "not_read"] | None:
+    """`RunDTO.thing`, also for the Live timeline. Another run may carry the key, too."""
+    if hidden or run.source != "manual":
+        return None
+    return (run.context or {}).get(GIVEN_KEY)
 
 
 def _withheld_dto(run: m.AgentRun, *, agent_version_no: int | None) -> RunDTO:

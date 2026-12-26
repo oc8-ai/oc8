@@ -16,7 +16,7 @@ from oc8 import models as m
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.preamble import build_run_preamble, run_context
 from oc8.authz.permissions import COPILOT_USE
-from oc8.data_rights.touched import entries_of, readers_of
+from oc8.data_rights.touched import AREAS_KEY, entries_of, readers_of
 from oc8.runtime.intake import enqueue_run
 from oc8.world import given
 from oc8.world.asking import QUESTIONS_AT_ONCE, Asked
@@ -24,6 +24,7 @@ from tests.api.test_internal_agent import _agent_token
 from tests.data_rights.interrogation.fakes import DORA, MARKER, sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.world import Org
+from tests.data_rights.rights import ALL_ODOO
 from tests.data_rights.test_interrogation import world  # noqa: F401
 from tests.world.source import Bridge, Pace
 
@@ -161,6 +162,38 @@ async def test_a_thing_the_agent_may_not_see_reads_like_one_that_is_gone(o: Org)
         run = (await o.get("anna", f"/runs/{started.json()['id']}")).json()
         assert run["state"] == "done" and run["thing"] == "nothing"
     assert told[0] == told[1]
+
+
+async def test_the_timeline_says_it_as_the_page_of_the_run_does(o: Org) -> None:
+    """To the same readers: of a run they may not read the content of, neither tells."""
+    _, firm = await _customer(o, *ALL_ODOO)
+
+    async def told(who: str, run_id: uuid.UUID) -> tuple[Any, Any, Any]:
+        path = f"/agents/{o.nora.id}/live?allRuns={str(who == 'mara').lower()}"
+        items = (await o.get(who, path)).json()["items"]
+        [run] = [one["run"] for one in items if one["run"] and one["run"]["id"] == str(run_id)]
+        page = (await o.get(who, f"/runs/{run_id}")).json()
+        assert run["contentHidden"] == page["contentHidden"]
+        return run["thing"], page["thing"], run["contentHidden"]
+
+    given_ = await _worked(o, "ben", firm)
+    assert await told("ben", given_.id) == ("given", "given", False)
+    # Mara may not read what it found: nor what became of the thing.
+    async with o.db() as db:
+        row = await db.get_one(m.AgentRun, given_.id)
+        row.context = {**row.context, AREAS_KEY: ["odoo_mcp/primary:nobodys"]}
+    assert await told("mara", given_.id) == (None, None, True)
+    started = await _start(o, "ben", firm)
+    await o.withdraw()
+    await o.work()
+    nothing = uuid.UUID(started.json()["id"])
+    assert await told("ben", nothing) == ("nothing", "nothing", False)
+    # A colleague who manages the agent, as on the page.
+    assert await told("mara", nothing) == ("nothing", "nothing", False)
+    # Another run says nothing of it, whatever it carries.
+    async with o.db() as db:
+        (await db.get_one(m.AgentRun, nothing)).source = "cron"
+    assert await told("ben", nothing) == (None, None, False)
 
 
 async def test_what_the_person_may_not_see_starts_nothing(o: Org) -> None:
