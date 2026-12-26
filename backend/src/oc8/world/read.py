@@ -78,6 +78,8 @@ MOST_CHANGES: Final = 100
 MOST_SUGGESTED: Final = 50
 #: The longest connection looked for, in links.
 MOST_STEPS: Final = 3
+#: How long the systems may take over one: it has twice the steps of any other question.
+PATH_WITHIN_S: Final = 20.0
 #: The most neighbours looked at from one step of a connection.
 _MOST_NEXT: Final = 5000
 #: The most of each kind that an own login adds to them.
@@ -400,7 +402,8 @@ async def visible_refs(
 
 
 async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing | None:
-    """The thing the reference is of. None: it is not there, or hidden."""
+    """The thing the reference is of. None: it is not there, or hidden, or a system that
+    would show it is silent (`WorldSight.silent`)."""
     sight.asking.steps = 3 + STEPS
     ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
     if ref is None:
@@ -921,10 +924,12 @@ async def path(
 ) -> Way | None:
     """The shortest connection of two things over visible ones. None: there is none,
     or one of them is hidden or not there: which of these is not said, as a hidden
-    record on the way is none. From both ends, the one with less to look at first."""
+    record on the way is none. Or a system that would show it is silent
+    (`WorldSight.silent`). From both ends, the one with less to look at first."""
     steps = max(0, min(steps, MOST_STEPS))
     # The last link is no step: it only leads to what is known.
     sight.asking.steps = 2 + STEPS + max(steps - 1, 0) * (1 + STEPS)
+    sight.asking.within_s = PATH_WITHIN_S
     ends = await visible_refs(db, sight, {a, b})
     if ends.keys() != {a, b}:
         return None

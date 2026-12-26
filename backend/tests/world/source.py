@@ -49,6 +49,9 @@ class Pace:
     opens_s: float = 2.0
     call_s: float = 0.2
     at_once: int = 4
+    #: Which call, from 0, takes how long instead.
+    outliers: dict[int, float] = field(default_factory=dict)
+    taken: int = 0
     is_open: bool = False
     _opening: asyncio.Lock = field(default_factory=asyncio.Lock)
     _calls: asyncio.Semaphore | None = None
@@ -63,10 +66,17 @@ class Pace:
             return True
 
     async def take(self) -> None:
+        """One that is cut off takes the session with it, as in the pool."""
+        takes_s = self.outliers.get(self.taken, self.call_s)
+        self.taken += 1
         await self.open()
         self._calls = self._calls or asyncio.Semaphore(self.at_once)
         async with self._calls:
-            await asyncio.sleep(self.call_s)
+            try:
+                await asyncio.sleep(takes_s)
+            except asyncio.CancelledError:
+                self.is_open = False
+                raise
 
 
 @dataclass

@@ -85,9 +85,10 @@ KEPT_S: Final = 300
 #: The most visible records one step of a question looks at.
 MOST_ASKED: Final = 300
 #: A step may take its share of the time that is left, so that a system that hangs does
-#: not use up that of the steps after it, and never less than this: one slow call among
-#: many is usual, and a kind that did not answer is not asked again.
-_STEP_S: Final = 2.0
+#: not use up that of the steps after it, and never less than this. Now and then one call
+#: of many takes 2 to 3 s, and to cut it off costs more than itself: its session is closed,
+#: and the next step waits for another to open.
+_STEP_S: Final = 5.0
 #: A cache that hangs is asked once in a question.
 _REDIS_WITHIN_S: Final = 0.2
 #: The most records of a kind that a step may be told of: those it asks about, and those
@@ -112,6 +113,8 @@ _TOLD: Final = ("whole", "required", "bare", "nothing")
 class _Asking:
     """What the systems have said so far of one question."""
 
+    #: None: `WITHIN_S`.
+    within_s: float | None = None
     ends: float | None = None
     #: How many more steps it has at most, unless what it finds leads further.
     steps: int = 1
@@ -1332,7 +1335,7 @@ async def _answers(
     asking = sight.asking
     if asking.ends is None:
         await _open(db, sight)
-        asking.ends = time.monotonic() + WITHIN_S
+        asking.ends = time.monotonic() + (asking.within_s or WITHIN_S)
     now = time.monotonic()
     left = max(asking.ends - now, 0)
     # One more than planned: what is found may lead further.

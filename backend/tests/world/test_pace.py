@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
+from oc8.world import read
 from oc8.world import sight as sight_module
 from oc8.world.read import changes, path, search, suggestions, view
 from oc8.world.sight import confirmed
@@ -103,6 +104,32 @@ async def test_a_slow_system_answers_in_time(chart: Chart, name: str) -> None:
             answer = await ask(db, sight)
             assert (sight.silent, answer and count(answer)) == (set(), THERE[name])
         assert time.monotonic() - began < within_s + (0 if opened else 2.5)
+
+
+@pytest.mark.parametrize(("nth", "takes_s"), [(0, 2.5), (10, 3.5)])
+async def test_one_slow_call_cuts_nothing_off(chart: Chart, nth: int, takes_s: float) -> None:
+    """In the first step, or in a later one."""
+    anna, _ = await _map(chart)
+    chart.bridge.pace = Pace(is_open=True, outliers={nth: takes_s})
+    async with chart.asks(anna) as (db, sight):
+        found = await search(db, sight, "klein")
+    assert (len(found.hits), found.silent) == (THERE["search"], [])
+    assert chart.bridge.pace.is_open
+
+
+async def test_only_a_path_has_more_time(chart: Chart, monkeypatch: pytest.MonkeyPatch) -> None:
+    anna, there = await _map(chart)
+    assert read.PATH_WITHIN_S == 2 * sight_module.WITHIN_S
+    monkeypatch.setattr(sight_module, "WITHIN_S", 0.3)
+    monkeypatch.setattr(read, "PATH_WITHIN_S", 10)
+    silent = {}
+    for name in ("view", "path"):
+        chart.bridge.pace = Pace(is_open=True)
+        await chart.forget()
+        async with chart.asks(anna) as (db, sight):
+            answer = await QUESTIONS[name][0](there)(db, sight)
+        silent[name] = (answer is not None, sight.silent)
+    assert silent == {"view": (False, {"odoo"}), "path": (True, set())}
 
 
 @pytest.mark.parametrize("released", [(), ("contacts",)])
