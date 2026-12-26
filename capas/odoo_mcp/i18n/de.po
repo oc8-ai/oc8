@@ -884,6 +884,9 @@ msgstr "Geschlossen am"
 msgid "Country"
 msgstr "Land"
 
+msgid "Created on"
+msgstr "Erstellt am"
+
 msgid "Currency"
 msgstr "Währung"
 
@@ -896,11 +899,17 @@ msgstr "Kundenrechnung"
 msgid "Customer reference"
 msgstr "Kundenreferenz"
 
+msgid "Delivery date"
+msgstr "Lieferdatum"
+
 msgid "Done"
 msgstr "Erledigt"
 
 msgid "Draft"
 msgstr "Entwurf"
+
+msgid "Due date"
+msgstr "Fällig am"
 
 msgid "From the old accounting"
 msgstr "Aus der alten Buchhaltung"
@@ -934,6 +943,9 @@ msgstr "Normal"
 
 msgid "Not paid"
 msgstr "Nicht bezahlt"
+
+msgid "Number"
+msgstr "Nummer"
 
 msgid "Order date"
 msgstr "Auftragsdatum"
@@ -979,6 +991,9 @@ msgstr "Startdatum"
 
 msgid "Status"
 msgstr "Status"
+
+msgid "Subject"
+msgstr "Betreff"
 
 msgid "Ticket number"
 msgstr "Ticketnummer"

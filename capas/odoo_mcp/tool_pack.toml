@@ -1050,6 +1050,9 @@ events = [
     { what = "cancelled", field = "state", to = ["cancel"] },
 ]
 
+[connections.world.entities."sale.order".shown_as.name]
+label = "Number"
+
 [connections.world.entities."sale.order".shown_as.state]
 label = "Status"
 [connections.world.entities."sale.order".shown_as.state.values]
@@ -1074,6 +1077,10 @@ label = "Currency"
 
 [connections.world.entities."sale.order".shown_as.date_order]
 label = "Order date"
+type = "date"
+
+[connections.world.entities."sale.order".shown_as.commitment_date]
+label = "Delivery date"
 type = "date"
 
 [connections.world.entities."sale.order".shown_as.client_order_ref]
@@ -1112,6 +1119,9 @@ events = [
     { what = "cancelled", field = "state", to = ["cancel"] },
     { what = "paid", field = "payment_state", to = ["paid"] },
 ]
+
+[connections.world.entities."account.move".shown_as.display_name]
+label = "Number"
 
 [connections.world.entities."account.move".shown_as.state]
 label = "Status"
@@ -1161,6 +1171,10 @@ label = "Currency"
 label = "Invoice date"
 type = "date"
 
+[connections.world.entities."account.move".shown_as.invoice_date_due]
+label = "Due date"
+type = "date"
+
 [connections.world.entities."account.move".shown_as.ref]
 label = "Reference"
 
@@ -1177,6 +1191,9 @@ shows = { stage_id = "helpdesk.stage" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 events = [{ what = "created" }, { what = "status_changed", field = "stage_id" }]
 
+[connections.world.entities."helpdesk.ticket".shown_as.name]
+label = "Subject"
+
 [connections.world.entities."helpdesk.ticket".shown_as.stage_id]
 label = "Stage"
 
@@ -1190,6 +1207,10 @@ label = "Priority"
 1 = "Medium"
 2 = "High"
 3 = "Urgent"
+
+[connections.world.entities."helpdesk.ticket".shown_as.create_date]
+label = "Created on"
+type = "date"
 
 [connections.world.entities."helpdesk.ticket".shown_as.close_date]
 label = "Closed on"

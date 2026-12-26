@@ -197,7 +197,8 @@ async def test_each_tool_answers_in_each_runtime(chart: Chart, through: Through)
     assert (await says("world_connect", a=str(firm), b=str(order)))["way"][-1]["ref"] == str(order)
 
     found = await says("world_ask", ref=str(firm), query="quotes_and_orders")
-    assert [one["name"] for one in found["records"]] == ["S1"] and found["asked_at"]
+    assert [one["Number"] for one in found["records"]] == ["S1"] and found["asked_at"]
+    assert found["records"][0]["Status"] == "Sales order"
     assert set((await _context(chart, run_id))[AREAS_KEY]) >= {chart.entry("sales")}
 
 
