@@ -9,13 +9,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights.asker import Asker
 from oc8.data_rights.touched import AREAS_KEY, system_key
-from oc8.world import joins
+from oc8.world import fetch, joins
 from oc8.world import sight as sight_module
 from oc8.world.contract import WITHIN_A_THING
 from oc8.world.sight import WorldSight, world_sight
@@ -271,3 +272,18 @@ class Chart:
         asker = who if isinstance(who, Asker) else Asker("person", who)
         async with self.acme.app_session(self.acme.tenant) as db:
             yield db, await world_sight(db, asker=asker, agent=agent, own_login=own_login)
+
+
+def in_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Questions asked within a transaction that is taken back in the end. The connection
+    is not given back then; `test_lent` is about that."""
+
+    async def bound(_: AsyncSession) -> str:
+        return ""
+
+    @asynccontextmanager
+    async def kept(_: AsyncSession, __: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(fetch, "lendable", bound)
+    monkeypatch.setattr(fetch, "lent", kept)

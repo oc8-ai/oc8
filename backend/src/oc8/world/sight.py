@@ -295,9 +295,7 @@ async def world_sight(
     from oc8.authz.scope import scope_for_member
 
     tenant_id = await _tenant(db)
-    # The conditions here look dear to the planner and are not: compiling them takes
-    # longer than most of these queries. Not `jit = off`: see `backup.archive`.
-    await db.execute(select(func.set_config("jit_above_cost", "-1", True)))
+    await _plain_plans(db)
     member = None
     if asker.kind == "person" and asker.member_id is not None:
         member = await live_member(db, asker.member_id)
@@ -364,6 +362,13 @@ async def world_sight(
         scope=await scope_for_member(db, member) if member is not None else None,
         department_id=department.id if inside and department is not None else None,
     )
+
+
+async def _plain_plans(db: AsyncSession) -> None:
+    """For this transaction. The conditions here look dear to the planner and are not:
+    compiling them takes longer than most of these queries. Not `jit = off`: see
+    `backup.archive`."""
+    await db.execute(select(func.set_config("jit_above_cost", "-1", True)))
 
 
 async def _live(db: AsyncSession, source: m.WorldSource, conn: m.McpConnection) -> _System | None:
@@ -1357,6 +1362,8 @@ async def _answers(
     there = [n for n, q in enumerate(questions) if (q.source.id, q.entity) not in asking.closed]
     answers: list[Shown | None] = [None] * len(questions)
     found = await look(db, [questions[n] for n in there], deadline=until)
+    # It ended the transaction.
+    await _plain_plans(db)
     for n, shown in zip(there, found, strict=True):
         answers[n] = shown
         kind = questions[n].source.id, questions[n].entity

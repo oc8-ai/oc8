@@ -44,6 +44,46 @@ async def tenant_session(tenant_id: uuid.UUID | None) -> AsyncIterator[AsyncSess
             raise
 
 
+class NotLendable(RuntimeError):
+    """The session cannot give its connection back now: something would be lost."""
+
+
+async def lendable(session: AsyncSession) -> str:
+    """The organisation `session` is bound to, for `lent`. Raises unless its transaction
+    only ever read: ending it would store half of a caller's work. Not noticed: what else
+    hangs on the transaction, an advisory lock or a setting."""
+    if not session.in_transaction() or session.in_nested_transaction():
+        raise NotLendable("not in a transaction of its own")
+    if session.sync_session.expire_on_commit:
+        raise NotLendable("every loaded object would be read again")
+    if session.new or session.dirty or session.deleted:
+        raise NotLendable("unsaved changes")
+    row = await session.execute(
+        text(
+            "SELECT current_setting('app.tenant_id', true), pg_current_xact_id_if_assigned()::text"
+        )
+    )
+    bound, writes = row.one()
+    if writes is not None:
+        raise NotLendable("the transaction has written, or locked a row")
+    if not bound:
+        raise NotLendable("bound to no organisation")
+    return str(bound)
+
+
+@asynccontextmanager
+async def lent(session: AsyncSession, bound: str) -> AsyncIterator[None]:
+    """Give the connection of `session` back to the pool while something slow is asked.
+    `bound`: from `lendable`, asked before anything of one's own was written, which is
+    stored here. Loaded objects stay as they are.
+
+    Afterwards the session is bound to the same organisation again; after an error it is
+    not, and sees nothing."""
+    await session.commit()
+    yield
+    await session.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": bound})
+
+
 @asynccontextmanager
 async def owner_session() -> AsyncIterator[AsyncSession]:
     """Schema-owner session: bypasst RLS, für Cross-Tenant-Operationen wie

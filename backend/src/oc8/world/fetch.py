@@ -31,6 +31,7 @@ from oc8.connections.runtime_env import launch_with_login, pool_launch
 from oc8.credentials.errors import CredentialCheckFailed
 from oc8.credentials.service import CredentialFieldNotSet, test_credential
 from oc8.data_rights.touched import system_key
+from oc8.db.session import lendable, lent, tenant_session
 from oc8.guardrails.lookup import DeadlinePassed, within_deadline
 from oc8.oauth.errors import OAuthReauthRequired
 from oc8.secrets.service import SecretNotFound
@@ -144,6 +145,12 @@ async def _problem_of(
         # Nobody refused it: a proxy's error page reads as `invalid`.
         return SourceUnavailable("unreachable")
     return None
+
+
+async def _own_check(login: Login, deadline: float) -> None:
+    """`LoginCheck` once, in a session of its own that holds nothing meanwhile."""
+    async with tenant_session(login.tenant_id) as db:
+        await LoginCheck().require(db, login, deadline=deadline, ends_session=True)
 
 
 async def fetch_page(
@@ -298,7 +305,9 @@ async def open_sessions(
     """Open a session for each of these logins that has none, all at the same time, so
     that no question pays for it. Returns the sources that did not come to one by
     `deadline`. The kind of record named with a login is one it is asked about: a system
-    signs somebody in with their first call."""
+    signs somebody in with their first call. As `look`, it asks without a connection to
+    the database."""
+    bound = await lendable(db)
     failed: set[uuid.UUID] = set()
     ready: dict[uuid.UUID, tuple[m.McpConnection, WorldDecl, dict[str, Any]]] = {}
     for source_id, (source, login, _) in logins.items():
@@ -328,7 +337,8 @@ async def open_sessions(
             logger.warning("map: no session for %s: %s", source_id, type(exc).__name__)
             failed.add(source_id)
 
-    await asyncio.gather(*(one(source_id) for source_id in ready))
+    async with lent(db, bound):
+        await asyncio.gather(*(one(source_id) for source_id in ready))
     return failed
 
 
@@ -340,7 +350,11 @@ async def look(
     tells nothing of the records it is not shown. Never raises for a system.
 
     What the organisation's login turned out not to know (`without_optional`) says
-    nothing of this one: every field is asked for."""
+    nothing of this one: every field is asked for.
+
+    `db` gives its connection back while the systems are asked, so its transaction ends:
+    `NotLendable` for one that has written anything."""
+    bound = await lendable(db)
     logins = {question.source.id: question.login for question in questions}
     by_source: dict[uuid.UUID, list[int]] = {}
     for n, question in enumerate(questions):
@@ -395,34 +409,36 @@ async def look(
     answers: list[Shown | None] = [None] * len(questions)
     left = [n for source_id in ready for n in by_source[source_id]]
     levels: tuple[Level, ...] = ("whole", "required", "bare")
-    for level in levels:
-        # Without optional fields that would be the first question again.
-        same = {n for n in left if level == "required" and not entity_of(n).optional}
-        now = [n for n in left if n not in same]
-        found = await asyncio.gather(*(ask(n, level) for n in now))
-        refused = sorted(same)
-        for n, answer in zip(now, found, strict=True):
-            if isinstance(answer, Shown):
-                answers[n] = answer
-                continue
-            # Also where it was refused before with more fields: that this kind is not
-            # open is known only when the last try was refused.
-            is_refusal = isinstance(answer, _Refused) and answer.clearly
-            answers[n] = Shown(None) if is_refusal else None
-            if is_refusal or isinstance(answer, Incomplete):
-                refused.append(n)
-        if level == "whole":
-            # A login that shows one kind works.
-            works = {questions[n].source.id for n, a in enumerate(answers) if a and a.level}
-            for source_id in {questions[n].source.id for n in refused} - works:
-                try:
-                    await LoginCheck().require(db, logins[source_id], deadline=deadline)
-                except WorldProblem as exc:
-                    logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
-                    refused = [n for n in refused if questions[n].source.id != source_id]
-                    for n in by_source[source_id]:
-                        answers[n] = None
-        left = refused
+    async with lent(db, bound):
+        for level in levels:
+            # Without optional fields that would be the first question again.
+            same = {n for n in left if level == "required" and not entity_of(n).optional}
+            now = [n for n in left if n not in same]
+            found = await asyncio.gather(*(ask(n, level) for n in now))
+            refused = sorted(same)
+            for n, answer in zip(now, found, strict=True):
+                if isinstance(answer, Shown):
+                    answers[n] = answer
+                    continue
+                # Also where it was refused before with more fields: that this kind is not
+                # open is known only when the last try was refused.
+                is_refusal = isinstance(answer, _Refused) and answer.clearly
+                answers[n] = Shown(None) if is_refusal else None
+                if is_refusal or isinstance(answer, Incomplete):
+                    refused.append(n)
+            if level == "whole":
+                # A login that shows one kind works.
+                works = {questions[n].source.id for n, a in enumerate(answers) if a and a.level}
+                for source_id in {questions[n].source.id for n in refused} - works:
+                    try:
+                        await _own_check(logins[source_id], deadline)
+                    except WorldProblem as exc:
+                        code = exc.code
+                        logger.info("map: %s does not say what a login sees: %s", source_id, code)
+                        refused = [n for n in refused if questions[n].source.id != source_id]
+                        for n in by_source[source_id]:
+                            answers[n] = None
+            left = refused
     for source_id in ready:
         # The address may have changed while the system answered.
         try:
@@ -490,14 +506,11 @@ async def answer_to(call: DeclaredCall) -> Page:
     """What the system answers, without a database session meanwhile. Raises as
     `fetch_page`, marked where the call never went out (`mcp_pool`); nothing is
     stored."""
-    from oc8.db.session import tenant_session
-
     source, login, page, asked = call.source, call.login, call.page, call.arguments
     try:
         text = await _call(call.conn, call.launch, call.tool, asked, deadline=call.ends)
     except _Refused as exc:
-        async with tenant_session(source.tenant_id) as db:
-            await LoginCheck().require(db, login, deadline=call.ends, ends_session=True)
+        await _own_check(login, call.ends)
         if not exc.clearly:
             raise SourceUnavailable("unreachable") from None
         raise LoginRefused("kind_not_readable") from None

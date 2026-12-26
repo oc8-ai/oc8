@@ -24,6 +24,7 @@ and the principal (or, for the Copilot, the person behind the turn as
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -152,6 +153,47 @@ async def take_within(
     if wait_ms <= 0:
         return None
     return max(1, math.ceil(wait_ms / 1000))
+
+
+@asynccontextmanager
+async def at_once(key: str, *, name: str, most: int, lasts_s: float) -> AsyncIterator[bool]:
+    """Take one of the `most` places of `key` for as long as this is entered; False: all
+    are taken. Shared by every process. A place that nobody gives back, as after a crash,
+    is free again after `lasts_s`. Without Redis there is no limit."""
+    place = uuid.uuid4().hex
+    try:
+        client = _budget_client()
+        try:
+            take = client.register_script(_TAKE_SCRIPT)
+            window_ms = max(1, math.ceil(lasts_s * 1000))
+            taken = int(await take(keys=[key], args=[window_ms, most, place])) <= 0
+        finally:
+            await client.aclose()
+    except Exception as exc:
+        logger.warning("%s: Redis unavailable, no limit: %s", name, type(exc).__name__)
+        yield True
+        return
+    try:
+        yield taken
+    finally:
+        if taken:
+            # Also when the request was given up.
+            await asyncio.shield(asyncio.ensure_future(_give_back_quietly(key, place, name)))
+
+
+async def _give_back_quietly(key: str, place: str, name: str) -> None:
+    try:
+        await _give_back(key, place)
+    except Exception as exc:
+        logger.warning("%s: a place was not given back: %s", name, type(exc).__name__)
+
+
+async def _give_back(key: str, place: str) -> None:
+    client = _budget_client()
+    try:
+        await client.zrem(key, place)
+    finally:
+        await client.aclose()
 
 
 def _take_locally(

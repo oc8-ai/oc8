@@ -37,7 +37,7 @@ from oc8.world.sight import world_sight
 from oc8.world.sources import mapped
 from oc8.world.things import maybe_alike
 from tests.data_rights.rights import ALL_ODOO
-from tests.world.chart import ENTITIES, NOW, Chart
+from tests.world.chart import ENTITIES, NOW, Chart, in_one_transaction
 from tests.world.test_sight import REACH
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
@@ -550,6 +550,7 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
         ):
             monkeypatch.setattr(of, limit, low)
         await world.crowd(25)
+    in_one_transaction(monkeypatch)
     ids, told = list(world.rows), 0
     start = seed * EACH % len(askers)
     playing = (askers * 2)[start : start + EACH]

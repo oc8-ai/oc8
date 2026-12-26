@@ -8,8 +8,8 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections import deque
-from collections.abc import Collection, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Collection, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -26,7 +26,7 @@ from oc8.api.deps import (
 )
 from oc8.authz.permissions import MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.data_rights.asker import Asker, subject_asker
-from oc8.guardrails.setup_audit import take_within
+from oc8.guardrails.setup_audit import at_once, take_within
 from oc8.schemas.dto import (
     NamedDTO,
     WorldAnswerDTO,
@@ -72,6 +72,13 @@ from oc8.world.ways import Nothing, offered, run_query, system_map
 QUERIES_PER_WINDOW: Final = 20
 QUERY_WINDOW_S: Final = 60.0
 _queries: dict[uuid.UUID, deque[float]] = {}
+#: How many questions that ask a system with a person's own login they may have open at
+#: the same time.
+QUESTIONS_AT_ONCE: Final = 3
+#: Longer than any takes. After that the place of one whose process died is free.
+QUESTION_LASTS_S: Final = 60.0
+#: What a refused one is told to wait: most are answered by then.
+_SOON_S: Final = 2
 
 router = APIRouter(prefix="/world")
 _MANAGE = [Depends(require_permission(perm(WORLD, MANAGE)))]
@@ -264,6 +271,30 @@ async def _sight(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
     return await world_sight(db, asker=asker, agent=None, own_login=True)
 
 
+@asynccontextmanager
+async def _question(db: AsyncSession, principal: CurrentPrincipal) -> AsyncIterator[WorldSight]:
+    """What the person sees, for one question. If it may ask a system with their own
+    login it takes one of their places; there being none tells nothing of the map."""
+    sight = await _sight(db, principal)
+    if not sight.own:
+        yield sight
+        return
+    key = f"oc8:world_questions:{sight.member_id}"
+    places = at_once(key, name="map-question", most=QUESTIONS_AT_ONCE, lasts_s=QUESTION_LASTS_S)
+    async with places as taken:
+        if not taken:
+            raise _too_many(_SOON_S)
+        yield sight
+
+
+def _too_many(wait_s: int) -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        {"code": "too_many_queries"},
+        headers={"Retry-After": str(wait_s)},
+    )
+
+
 def _nothing(silent: Collection[str] = ()) -> HTTPException:
     """For what is hidden, what is not there and what does not hang together: which
     of them it is, is not said. `silent`: the systems that did not answer, so that there
@@ -282,16 +313,17 @@ async def search_things(
     kinds: Kinds = [],  # noqa: B006
     limit: Annotated[int, Query(ge=1, le=read.MOST_FOUND)] = 20,
 ) -> WorldFoundDTO:
-    sight = await _sight(db, principal)
-    return WorldFoundDTO.model_validate(await read.search(db, sight, q, kinds=kinds, limit=limit))
+    async with _question(db, principal) as sight:
+        found = await read.search(db, sight, q, kinds=kinds, limit=limit)
+    return WorldFoundDTO.model_validate(found)
 
 
 @router.get("/things/{ref_id}", response_model=WorldThingDTO, dependencies=_VIEW)
 async def view_thing(
     ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
 ) -> WorldThingDTO:
-    sight = await _sight(db, principal)
-    thing = await read.view(db, sight, ref_id)
+    async with _question(db, principal) as sight:
+        thing = await read.view(db, sight, ref_id)
     if thing is None:
         raise _nothing(sight.silent)
     return WorldThingDTO.model_validate(thing)
@@ -305,8 +337,8 @@ async def find_path(
     b: uuid.UUID,
     steps: Annotated[int, Query(ge=1, le=read.MOST_STEPS)] = read.MOST_STEPS,
 ) -> WorldWayDTO:
-    sight = await _sight(db, principal)
-    found = await read.path(db, sight, a, b, steps=steps)
+    async with _question(db, principal) as sight:
+        found = await read.path(db, sight, a, b, steps=steps)
     if found is None:
         raise _nothing(sight.silent)
     return WorldWayDTO.model_validate(found)
@@ -320,14 +352,15 @@ async def list_changes(
     kinds: Kinds = [],  # noqa: B006
     limit: Annotated[int, Query(ge=1, le=read.MOST_CHANGES)] = 50,
 ) -> WorldChangesDTO:
-    sight = await _sight(db, principal)
-    found = await read.changes(db, sight, since, kinds=kinds, limit=limit)
+    async with _question(db, principal) as sight:
+        found = await read.changes(db, sight, since, kinds=kinds, limit=limit)
     return WorldChangesDTO.model_validate(found)
 
 
 @router.get("/suggestions", response_model=WorldSuggestedDTO, dependencies=_VIEW)
 async def list_suggestions(db: DbSession, principal: CurrentPrincipal) -> WorldSuggestedDTO:
-    found = await read.suggestions(db, await _sight(db, principal))
+    async with _question(db, principal) as sight:
+        found = await read.suggestions(db, sight)
     return WorldSuggestedDTO.model_validate(found)
 
 
@@ -346,9 +379,10 @@ async def list_queries(
     ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
 ) -> WorldQueriesDTO:
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
-    found = await offered(
-        db, asker=asker, agent=None, run=None, own_login=True, grant=None, ref_id=ref_id
-    )
+    async with _question(db, principal):
+        found = await offered(
+            db, asker=asker, agent=None, run=None, own_login=True, grant=None, ref_id=ref_id
+        )
     if isinstance(found, Nothing):
         raise _nothing(found.silent)
     return WorldQueriesDTO.model_validate(found)
@@ -359,19 +393,20 @@ async def ask_query(
     ref_id: uuid.UUID, key: str, db: DbSession, principal: CurrentPrincipal
 ) -> WorldAnswerDTO:
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
-    # The connection goes back to the pool: the count and the system may take their time.
-    await db.commit()
-    await _take_query(asker)
-    found = await run_query(
-        principal.tenant_id,
-        asker=asker,
-        agent=None,
-        run=None,
-        own_login=True,
-        grant=None,
-        ref_id=ref_id,
-        key=key,
-    )
+    async with _question(db, principal):
+        # The connection goes back to the pool: the count and the system may take their time.
+        await db.commit()
+        await _take_query(asker)
+        found = await run_query(
+            principal.tenant_id,
+            asker=asker,
+            agent=None,
+            run=None,
+            own_login=True,
+            grant=None,
+            ref_id=ref_id,
+            key=key,
+        )
     if isinstance(found, Nothing):
         raise _nothing(found.silent)
     return WorldAnswerDTO.model_validate(found)
@@ -391,11 +426,7 @@ async def _take_query(asker: Asker) -> None:
         window_s=QUERY_WINDOW_S,
     )
     if wait is not None:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            {"code": "too_many_queries"},
-            headers={"Retry-After": str(wait)},
-        )
+        raise _too_many(wait)
 
 
 @router.post("/corrections", status_code=status.HTTP_204_NO_CONTENT, dependencies=_CORRECT)
@@ -419,8 +450,8 @@ async def withdraw_correction(
 async def _both_visible(
     db: AsyncSession, principal: CurrentPrincipal, a: uuid.UUID, b: uuid.UUID
 ) -> None:
-    sight = await _sight(db, principal)
-    seen = await read.visible_refs(db, sight, {a, b})
+    async with _question(db, principal) as sight:
+        seen = await read.visible_refs(db, sight, {a, b})
     if seen.keys() != {a, b}:
         raise _nothing(sight.silent)
 
