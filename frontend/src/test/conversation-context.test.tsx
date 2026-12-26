@@ -79,6 +79,38 @@ describe("pinned context", () => {
     expect(screen.queryByRole("button", { name: /Unpin/ })).toBeNull();
   });
 
+  const thing = { kind: "thing", id: "t1", label: "", available: false };
+
+  it("says of a thing that is gone or hidden one sentence for both, and removes it", () => {
+    wrap(<PinnedBar pins={[{ ...thing, notRead: false }, PINS[0]]} pinning={pinning} />);
+    const row = screen.getByText(
+      "A pinned entry from the company overview is no longer available to you.",
+    );
+    // Which of the two it is, is not said.
+    expect(row.closest("li")).not.toHaveTextContent(/deleted|gone|may not|not allowed/);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(setPins).toHaveBeenCalledWith({ remove: { kind: "thing", id: "t1" } });
+    expect(screen.getByRole("button", { name: "Unpin Prices" })).toBeInTheDocument();
+  });
+
+  it("offers no removing of it to somebody who only looks on, and none twice", () => {
+    const { rerender } = render(<PinnedBar pins={[thing]} pinning={pinning} readOnly />);
+    expect(screen.getByText(/no longer available to you/)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    rerender(<PinnedBar pins={[thing]} pinning={{ mutate: setPins, isPending: true }} />);
+    expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+  });
+
+  it("does not take a thing that could not be read just now for one that is gone", () => {
+    wrap(<PinnedBar pins={[{ ...thing, notRead: true }]} pinning={pinning} />);
+    const row = screen.getByText("Entry from the company overview").closest("li");
+    expect(row).toHaveTextContent("cannot be read just now");
+    expect(screen.queryByText(/no longer available/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Unpin Entry from the company overview" }),
+    ).toBeInTheDocument();
+  });
+
   it("renders nothing without pins", () => {
     const { container } = wrap(<PinnedBar pins={[]} pinning={pinning} />);
     expect(container).toBeEmptyDOMElement();

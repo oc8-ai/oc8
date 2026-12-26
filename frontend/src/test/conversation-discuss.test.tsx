@@ -57,8 +57,8 @@ vi.mock("@/lib/hooks-copilot", () => ({
   }),
 }));
 vi.mock("@/components/conversation", () => ({
-  Conversation: ({ sessionId }: { sessionId: string | null }) => (
-    <div data-testid="chat" data-session={sessionId ?? ""} />
+  Conversation: (p: { sessionId: string | null; autoFocus?: boolean }) => (
+    <div data-testid="chat" data-session={p.sessionId ?? ""} data-focus={String(!!p.autoFocus)} />
   ),
 }));
 vi.mock("@/components/conversation/session-picker", () => ({ SessionPicker: () => null }));
@@ -75,6 +75,10 @@ import {
 import { CopilotPage, Route } from "@/routes/oscar";
 
 const UUID = "11111111-2222-3333-4444-555555555555";
+
+const NOT_READ = new ApiError("{}", 422, {
+  detail: { message: "x", refused: [{ kind: "thing", id: UUID }], notRead: true },
+});
 
 function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
@@ -122,11 +126,24 @@ describe("Discuss with Oscar", () => {
       pinned: "refused",
     });
   });
+
+  it("tells a thing that could not be read just now from one that is refused", async () => {
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockRejectedValue(NOT_READ);
+    const { result } = renderHook(() => useOpenPinnedChat(), { wrapper });
+    expect(await result.current({ kind: "thing", id: UUID })).toEqual({
+      sessionId: "s1",
+      pinned: "not_read",
+    });
+  });
 });
 
 describe("parsePin", () => {
   it("accepts a known kind with a uuid", () => {
     expect(parsePin(`approval:${UUID}`)).toEqual({ kind: "approval", id: UUID });
+  });
+  it("accepts a thing of the company overview", () => {
+    expect(parsePin(`thing:${UUID}`)).toEqual({ kind: "thing", id: UUID });
   });
   it.each([
     ["nothing", undefined],
@@ -204,6 +221,34 @@ describe("/oscar?pin=", () => {
     await waitFor(() => expect(done).toHaveBeenCalledWith("s1"));
     expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s1");
     expect(screen.getByRole("status")).toHaveTextContent(/can't pin that|kannst du nicht anheften/);
+  });
+
+  it.each([
+    ["could not be read just now", NOT_READ, /could not be read just now/],
+    ["may not be seen", new ApiError("{}", 422, { detail: {} }), /can't find anything about this/],
+    ["did not work", new ApiError("no", 500), /Open its page again/],
+  ])("chats all the same about a thing that %s, and says so", async (_n, error, text) => {
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockRejectedValue(error);
+    render(page(`thing:${UUID}`));
+    await waitFor(() => expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s1"));
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+    // The + menu does not offer things.
+    expect(screen.getByRole("status")).not.toHaveTextContent("+ menu");
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-focus", "true");
+  });
+
+  it("puts the cursor into the text field once the chat is there, and says what it waits for", async () => {
+    let release: (v: unknown) => void = () => undefined;
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockReturnValue(new Promise((r) => (release = r)));
+    render(page(`thing:${UUID}`));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-focus", "false");
+    expect(screen.getByRole("status")).toHaveTextContent("One moment");
+    await act(async () => release({}));
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-focus", "true");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("does not select, note or navigate when the reply arrives after the page is gone", async () => {

@@ -55,6 +55,22 @@ function attachment(id: string, filename: string) {
   };
 }
 
+it("takes the cursor when the page asks for it later, keeping what was typed", () => {
+  const chat = (over: { sessionId: string | null; autoFocus?: boolean }) => (
+    <QueryClientProvider client={client}>
+      <Conversation agentId="a" onSessionChange={vi.fn()} variant="full" {...over} />
+    </QueryClientProvider>
+  );
+  const client = new QueryClient();
+  const { rerender } = render(chat({ sessionId: null }));
+  const box = screen.getByRole("textbox", { name: /Message/ });
+  fireEvent.change(box, { target: { value: "What about" } });
+  expect(box).not.toHaveFocus();
+  rerender(chat({ sessionId: "s1", autoFocus: true }));
+  expect(screen.getByRole("textbox", { name: /Message/ })).toHaveFocus();
+  expect(screen.getByRole("textbox", { name: /Message/ })).toHaveValue("What about");
+});
+
 describe("Conversation session creation", () => {
   it("creates the chat once for two files dropped on a new chat", async () => {
     create.mockResolvedValue({ id: "new", agentId: "a" });

@@ -264,9 +264,9 @@ export function Composer(props: ComposerProps) {
   const autoFocus = !!props.autoFocus;
   useEffect(() => {
     if (autoFocus) textarea.current?.focus();
-    // Only on mount: the dock mounts a fresh chat whenever it opens.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // On mount (the dock mounts a fresh chat whenever it opens), and when the
+    // page asks for it later: a chat opened with something pinned.
+  }, [autoFocus]);
   // A bare `#` lists the first hits of each kind, as C1 listed knowledge bases.
   const contextItems = useContextSearch(sigil?.kind === "#" ? sigil.query : null, undefined, {
     recents: true,
