@@ -4051,6 +4051,13 @@ class WorldCorrectionDTO(CamelModel):
     verdict: Literal["same", "different"]
 
 
+class WorldSuggestionDTO(CamelModel):
+    a: WorldCardDTO
+    b: WorldCardDTO
+    #: What they have in common, not its value.
+    reason: Literal["vat", "mail", "domain", "person"]
+
+
 class WorldThingDTO(CamelModel):
     ref_id: uuid.UUID
     kind: str
@@ -4066,7 +4073,14 @@ class WorldThingDTO(CamelModel):
     more_history: bool
     #: What `GET /world/things/{refId}/history` goes on with.
     history_cursor: str | None = None
+    #: The open ones of all that is linked, the soonest due first: at most twenty.
+    open: list[WorldCardDTO]
+    #: What waits for a yes at the thing, the longest first, as `GET /approvals` has it.
+    #: Only what the person may see there and read.
+    waiting: list[ApprovalDTO] = []
     corrections: list[WorldCorrectionDTO]
+    #: What may be the same thing: `a` is a record of this one, `b` the other.
+    suggestions: list[WorldSuggestionDTO]
     #: Systems the person has a login to that did not answer: something may be
     #: missing. It says so whether anything is.
     silent: list[str]
@@ -4131,13 +4145,6 @@ class WorldStepDTO(CamelModel):
 class WorldWayDTO(CamelModel):
     steps: list[WorldStepDTO]
     by_own_login: bool
-
-
-class WorldSuggestionDTO(CamelModel):
-    a: WorldCardDTO
-    b: WorldCardDTO
-    #: What they have in common, not its value.
-    reason: Literal["vat", "mail", "domain", "person"]
 
 
 class WorldSuggestedDTO(CamelModel):

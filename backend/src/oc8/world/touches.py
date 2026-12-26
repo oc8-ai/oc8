@@ -69,8 +69,14 @@ from oc8.agent.rehearsal import is_rehearsal
 from oc8.agent.tool_idempotency import kept_under
 from oc8.agent.tool_routing import qualified
 from oc8.agent.tool_semantics import record_ids
-from oc8.approvals.repo import decided_tool_cards, is_member_owned, tool_cards_decided_after
+from oc8.approvals.repo import (
+    decided_tool_cards,
+    is_member_owned,
+    pending_tool_cards,
+    tool_cards_decided_after,
+)
 from oc8.authz.pdp import classifies, required_right
+from oc8.authz.scope import DecisionActor
 from oc8.capas.manifest import BULK_TOOLS
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.collab.flow_context import FLOW_ROOT_KEY
@@ -1000,18 +1006,75 @@ async def _held(db: AsyncSession, cards: Iterable[m.ApprovalRequest]) -> list[_H
 
 async def _place_of_held(db: AsyncSession, card: m.ApprovalRequest) -> str | None:
     """Where the held call goes, or would have gone, as things are now."""
+    held = next(iter(await _held(db, [card])), None)
+    if held is None:
+        return None
+    return await _place_now(db, held.run, held.conn, held.tool)
+
+
+async def _place_now(
+    db: AsyncSession, run: m.AgentRun, conn: m.McpConnection, tool: str
+) -> str | None:
+    """Where a call of the run would go now. None: nobody can tell."""
     from oc8.connections.access import ConnectionRequired
     from oc8.connections.runtime_env import login_now
 
-    held = next(iter(await _held(db, [card])), None)
-    agent = await db.get(m.Agent, held.run.agent_id) if held is not None else None
-    if held is None or agent is None:
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
         return None
     try:
-        login = await login_now(db, run=held.run, agent=agent, conn=held.conn, tool=held.tool)
-    except ConnectionRequired:
+        login = await login_now(db, run=run, agent=agent, conn=conn, tool=tool)
+    except (ConnectionRequired, PermissionError):
         return None
-    return await _place(db, held.conn, login_key(held.conn, login))
+    return await _place(db, conn, login_key(conn, login))
+
+
+async def waiting_at(
+    db: AsyncSession, refs: Collection[uuid.UUID], *, actor: DecisionActor
+) -> list[m.ApprovalRequest]:
+    """The cards whose held call names one of `refs`, all of them visible to the actor, the
+    one that waits longest first. Only what the actor may see today and read: which record a
+    card is about is in its words. And only where the call goes to the place the record is
+    from: elsewhere the same id is another one."""
+    from oc8.approvals.content import hidden_cards
+    from oc8.runtime.approval_resume import run_of_approval
+
+    rows = await db.execute(
+        select(m.McpConnection, m.WorldSource.target, m.WorldRef.entity, m.WorldRef.record_id)
+        .join(m.WorldSource, m.WorldSource.connection_id == m.McpConnection.id)
+        .join(m.WorldRef, m.WorldRef.source_id == m.WorldSource.id)
+        .where(one_of(m.WorldRef.id, refs))
+    )
+    there: dict[m.McpConnection, dict[Record, set[str]]] = {}
+    for conn, place, *record in rows.tuples():
+        there.setdefault(conn, {}).setdefault((record[0], record[1]), set()).add(place)
+    named: list[tuple[m.ApprovalRequest, m.McpConnection, str, set[str]]] = []
+    for conn, records in there.items():
+        if (system := _System.of(conn)) is None:
+            continue
+        cards = await pending_tool_cards(
+            db,
+            actor=actor,
+            connection_id=conn.id,
+            naming=(system.id_fields, {record_id for _, record_id in records}),
+            tools=system.bulk_names,
+        )
+        for card in cards:
+            arguments = card.payload.get("arguments")
+            if not isinstance(arguments, Mapping):
+                continue
+            tool = system.real(str(card.payload.get("tool") or ""))
+            of = [records[one] for one in system.named(tool, arguments) if one in records]
+            if of:
+                named.append((card, conn, tool, set().union(*of)))
+    hidden = await hidden_cards(db, [card for card, *_ in named], reader=actor)
+    waiting: list[m.ApprovalRequest] = []
+    for card, conn, tool, places in named:
+        if card.id in hidden or (run := await run_of_approval(db, card)) is None:
+            continue
+        if await _place_now(db, run, conn, tool) in places:
+            waiting.append(card)
+    return sorted(waiting, key=lambda card: (card.created_at, card.id))
 
 
 async def _decisions(

@@ -9,12 +9,16 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.data_rights.touched import AREAS_KEY
 from oc8.world import read
 from oc8.world.paging import Place, sealed, unsealed
+from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import NOW, Chart, ago
 from tests.world.test_read import _call, _hide, statements
+from tests.world.test_sight import REACH
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -367,8 +371,6 @@ async def test_the_links_go_on_where_the_thing_stops(chart: Chart, own_login: bo
     if own_login:
         await chart.acme.credential(owner=anna)
         async with chart.acme.app_session(chart.acme.tenant) as db:
-            from sqlalchemy import select
-
             everything = list(await db.scalars(select(m.WorldRef.id)))
         await chart.opens(*everything)
     thing = await _get(chart, f"/things/{firm}")
@@ -495,6 +497,303 @@ async def test_a_change_is_told_in_words(chart: Chart) -> None:
     since = ago(days=2).isoformat()
     lines = (await _get(chart, "/changes", since=since, kinds="order"))["lines"]
     assert lines[0] == state
+
+
+# ------------------------------------------------------------ what is open at a thing
+
+
+async def _opens_all(chart: Chart) -> None:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        everything = list(await db.scalars(select(m.WorldRef.id)))
+    await chart.opens(*everything)
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_what_is_open_has_the_soonest_due_first(chart: Chart, own_login: bool) -> None:
+    """Of all that is linked, not of the last changed ones that `links` has."""
+    firm = await chart.ref("Solar21")
+    for n in range(24):
+        due = (NOW + dt.timedelta(days=n - 3)).date()
+        fields = {"is_open": True, "due_on": due, "changed_there": ago(days=60 - n)}
+        await chart.link(await chart.ref(f"due {n:02}", "sale.order", **fields), firm)
+    for n in range(22):
+        fields = {"is_open": n % 2 == 0 or None, "changed_there": ago(hours=n)}
+        await chart.link(await chart.ref(f"new {n:02}", "sale.order", **fields), firm)
+    soon = {"due_on": ago(days=30).date()}
+    paid = await chart.ref("paid", "account.move", is_open=False, **soon)
+    await chart.link(paid, firm)
+    task = await chart.ref("task", "project.task", is_open=True, **soon)
+    await chart.link(task, firm, "concerns")
+    # Linked twice, there once.
+    await chart.link(task, firm)
+    anna = await chart.person("anna", *(() if own_login else sorted(ALL_ODOO)))
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await _opens_all(chart)
+    opened = (await _get(chart, f"/things/{firm}"))["open"]
+    assert [one["name"] for one in opened] == ["task", *(f"due {n:02}" for n in range(19))]
+    assert opened[0]["dueOn"] == ago(days=30).date().isoformat()
+    # What a thing names itself is linked to it too, and what has no date comes last.
+    [one] = (await _get(chart, f"/things/{task}"))["links"]
+    assert one["record"]["name"] == "Solar21"
+    await chart.acme.change(m.WorldRef, firm, is_open=True)
+    assert [one["name"] for one in (await _get(chart, f"/things/{task}"))["open"]] == ["Solar21"]
+
+
+async def test_what_the_login_may_not_read_is_not_said_to_be_open(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    order = await chart.ref("T1", "project.task", is_open=True, due_on=NOW.date())
+    await chart.link(order, firm)
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, order)
+    assert (await _get(chart, f"/things/{firm}"))["open"]
+    # Whether it is open is worked out from a field that not every version has.
+    chart.bridge.unknown_fields = {"state"}
+    await chart.forget()
+    thing = await _get(chart, f"/things/{firm}")
+    assert (len(thing["links"]), thing["open"]) == (1, [])
+
+
+# ------------------------------------------------------------- what may be the same
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_a_thing_has_its_own_suggestions(chart: Chart, own_login: bool) -> None:
+    """However many there are before them in the list of all."""
+    await chart.on("desk")
+    firm = await chart.ref("Solar21")
+    other = await chart.ref("Zolar", system="desk")
+    for one in (firm, other):
+        await chart.key(one, "domain", "solar21.de")
+    for n in range(read.MOST_SUGGESTED + 5):
+        for system in ("odoo", "desk"):
+            await chart.key(await chart.ref(f"A{n:02}", system=system), "domain", f"a{n}.de")
+    await chart.rejoin()
+    anna = await chart.person("anna", *(() if own_login else ("contacts",)), desk=True)
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await _opens_all(chart)
+    everything = await _get(chart, "/suggestions")
+    assert str(firm) not in repr(everything) and len(everything["pairs"]) == read.MOST_SUGGESTED
+    # The side of the thing first, whichever it is seen from.
+    for one, two in ((firm, other), (other, firm)):
+        [pair] = (await _get(chart, f"/things/{one}"))["suggestions"]
+        assert (pair["a"]["refId"], pair["b"]["refId"]) == (str(one), str(two))
+        assert pair["reason"] == "domain"
+    await chart.said(firm, other, "different")
+    assert (await _get(chart, f"/things/{firm}"))["suggestions"] == []
+
+
+# --------------------------------------------------------------- what waits for a yes
+
+
+async def _agent(chart: Chart, team: uuid.UUID) -> m.Agent:
+    return await chart.acme.agent(team, narrowing=REACH["frame"])
+
+
+async def _waits(
+    chart: Chart, agent: m.Agent, tool: str = "update_record", **fields: Any
+) -> uuid.UUID:
+    """A held call of the agent. `call`: its arguments; `mark`: what its run had read."""
+    call, mark = fields.pop("call"), fields.pop("mark", None)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        tenant, team = chart.acme.tenant, agent.department_id
+        task = m.Task(
+            tenant_id=tenant,
+            department_id=team,
+            assigned_agent_id=agent.id,
+            title="T",
+            state="waiting_for_approval",
+        )
+        db.add(task)
+        await db.flush()
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            task_id=task.id,
+            state="waiting_for_approval",
+            source="cron",
+            context=mark or {},
+        )
+        db.add(run)
+        await db.flush()
+        payload = {
+            "tool": tool,
+            "arguments": call,
+            "run_id": str(run.id),
+            "connection_id": str(chart.connections["odoo"]),
+        }
+        card = m.ApprovalRequest(
+            **{
+                "tenant_id": tenant,
+                "agent_id": agent.id,
+                "department_id": team,
+                "task_id": task.id,
+                "action_type": "tool_send",
+                "title": "Nora wants to call update_record",
+                "payload": payload,
+                **fields,
+            }
+        )
+        db.add(card)
+        await db.flush()
+        return card.id
+
+
+def _on(record: str, entity: str = "sale.order") -> dict[str, Any]:
+    return {"model": entity, "record_id": int(record), "values": {"note": "x"}}
+
+
+async def _waiting(chart: Chart, ref: uuid.UUID, who: str = ANNA) -> list[str]:
+    got = await _call(chart, "GET", f"/things/{ref}", who, "member")
+    assert got.status_code == 200, got.text
+    return [card["id"] for card in got.json()["waiting"]]
+
+
+async def test_what_waits_for_a_yes_is_shown_at_its_thing(chart: Chart) -> None:
+    order = await chart.ref("S1", "sale.order", record_id="7")
+    other = await chart.ref("S2", "sale.order", record_id="8")
+    task = await chart.ref("T1", "project.task", record_id="7")
+    team = await chart.acme.team("Sales", **REACH)
+    await chart.acme.release(team, "odoo", ALL_ODOO)
+    await chart.acme.person(ANNA, team)
+    nora = await _agent(chart, team)
+    first = await _waits(chart, nora, call=_on("7"), created_at=ago(hours=5))
+    many = {"model": "sale.order", "updates": [{"id": 7, "values": {}}, {"id": 8, "values": {}}]}
+    second = await _waits(chart, nora, "update_records", call=many, created_at=ago(hours=2))
+    await _waits(chart, nora, call=_on("7"), status="approved")
+    # Which waits longest comes first.
+    assert await _waiting(chart, order) == [str(first), str(second)]
+    assert await _waiting(chart, other) == [str(second)]
+    assert await _waiting(chart, task) == []
+    # As the list of approvals has it.
+    [card, _] = (await _get(chart, f"/things/{order}"))["waiting"]
+    assert (card["status"], card["agentName"], card["toolName"]) == (
+        *("pending", "Nora", "update_record"),
+    )
+    assert card["toolArguments"] == _on("7") and card["createdAt"]
+
+
+async def test_a_yes_to_another_database_is_not_for_this_record(chart: Chart) -> None:
+    """The same id there is another record."""
+    order = await chart.ref("S1", "sale.order", record_id="7")
+    team = await chart.acme.team("Sales", **REACH)
+    await chart.acme.person(ANNA, team)
+    await chart.acme.release(team, "odoo", ALL_ODOO)
+    nora = await _agent(chart, team)
+    await _waits(chart, nora, call=_on("7"))
+    # The team's own login, so that a second one leaves no doubt where it works.
+    tenant, of_team = chart.acme.tenant, chart.acme.login
+    await chart.add(
+        m.CredentialDepartment(tenant_id=tenant, credential_id=of_team, department_id=team)
+    )
+    assert len(await _waiting(chart, order)) == 1
+    login = await chart.acme.credential(database="another")
+    await chart.acme.add_access(nora, mode="fixed", credential_id=login, set_with_manage=True)
+    assert await _waiting(chart, order) == []
+
+
+async def test_a_yes_whose_call_would_be_refused_now_is_left_out(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody can tell where it goes, and the thing is shown all the same."""
+    order = await chart.ref("S1", "sale.order", record_id="7")
+    team = await chart.acme.team("Sales", **REACH)
+    await chart.acme.person(ANNA, team)
+    await chart.acme.release(team, "odoo", ALL_ODOO)
+    await _waits(chart, await _agent(chart, team), call=_on("7"))
+    assert len(await _waiting(chart, order)) == 1
+
+    async def refused(*_: Any, **__: Any) -> None:
+        raise PermissionError("not usable by the person this run acts for")
+
+    monkeypatch.setattr("oc8.connections.runtime_env.login_now", refused)
+    assert await _waiting(chart, order) == []
+
+
+@pytest.mark.parametrize("why", ["other department", "no seat", "content", "record"])
+async def test_nothing_hints_at_a_yes_one_of_whose_sides_is_hidden(chart: Chart, why: str) -> None:
+    firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order", record_id="7")
+    await chart.link(order, firm)
+    team = await chart.acme.team("Sales", **REACH)
+    await chart.acme.release(team, "odoo", ALL_ODOO if why != "record" else {"contacts"})
+    nora = await _agent(chart, team)
+    hers = await chart.acme.team("Hers")
+    await chart.acme.release(hers, "odoo", ALL_ODOO)
+    await chart.acme.person(ANNA, *([hers] if why == "other department" else [team]))
+    if why == "no seat":
+        # Sees the records by a login of their own, and no approval.
+        eve = await chart.acme.person("eve@acme.test")
+        await chart.acme.credential(owner=eve)
+        await chart.opens(firm, order)
+    who = "eve@acme.test" if why == "no seat" else ANNA
+
+    async def told() -> list[Any]:
+        answers = []
+        for path in (f"/things/{firm}", f"/things/{order}"):
+            await chart.forget()
+            got = await _call(chart, "GET", path, who, "member")
+            answers.append((got.status_code, got.json()))
+        return answers
+
+    before = await told()
+    mark = {AREAS_KEY: ["other_mcp/default:secret"]} if why == "content" else None
+    await _waits(chart, nora, call=_on("7"), mark=mark)
+    assert await told() == before
+    # The administrator decides everywhere, and still sees no record by that.
+    got = await _call(chart, "GET", f"/things/{order}")
+    assert (got.status_code, got.json()) == (404, {"detail": {"code": "nothing_to_see"}})
+
+
+# ------------------------------------------------------ nothing of it tells of hidden ones
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_hidden_records_change_nothing_of_a_thing(chart: Chart, own_login: bool) -> None:
+    """Sooner due, with the same keys, and with something waiting at them: the whole
+    answer and the calls it takes are as without them."""
+    await chart.on("desk")
+    firm, twin = await chart.ref("Solar21"), await chart.ref("Solar Bau")
+    for one in (firm, twin):
+        await chart.key(one, "domain", "solar21.de")
+    orders = []
+    for n in range(24):
+        due = (NOW + dt.timedelta(days=n)).date()
+        order = await chart.ref(f"S{n}", "sale.order", is_open=True, due_on=due)
+        await chart.link(order, firm)
+        orders.append(order)
+    await chart.rejoin()
+    team = await chart.acme.team("Sales", **REACH)
+    if not own_login:
+        await chart.acme.release(team, "odoo", {"contacts", "sales"})
+    anna = await chart.acme.person(ANNA, team)
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await chart.opens(firm, twin, *orders)
+
+    async def told() -> tuple[Any, list[str]]:
+        await chart.forget()
+        chart.bridge.calls.clear()
+        return await _get(chart, f"/things/{firm}"), chart.bridge.sent()
+
+    before = await told()
+    assert (len(before[0]["open"]), len(before[0]["suggestions"])) == (20, 1)
+    nora = await _agent(chart, team)
+    for n in range(30):
+        soon = {"is_open": True, "due_on": ago(days=n + 1).date()}
+        for system, entity in (("odoo", "account.move"), ("desk", "sale.order")):
+            entry = chart.entry("elsewhere", system)
+            hidden = await chart.ref("Hidden", entity, system=system, entry=entry, **soon)
+            await chart.link(hidden, firm)
+        await _waits(chart, nora, call=_on(str(9000 + n), "account.move"))
+    for n in range(2):
+        entry = chart.entry("elsewhere", "desk")
+        await chart.key(
+            await chart.ref(f"Hidden {n}", system="desk", entry=entry), "domain", "solar21.de"
+        )
+    await chart.rejoin()
+    assert await told() == before
 
 
 # ----------------------------------------------------------------------- the cursor

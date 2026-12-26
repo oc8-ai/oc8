@@ -61,6 +61,7 @@ LOW: dict[Any, dict[str, Any]] = {
         "MOST_FOUND": 3,
         "MOST_LISTED": 2,
         "MOST_LINKED": 2,
+        "MOST_OPEN": 2,
         "MOST_EVENTS": 2,
         "MOST_CHANGES": 3,
         "MOST_SUGGESTED": 3,
@@ -616,6 +617,14 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
             assert shown.keys() == seen.keys(), eyes.called
             await chart.forget()
             before, calls = await _everything(chart, db, eyes, asked_for, pairs)
+            # Looking for what may be the same makes nothing the same.
+            for id_ in asked_for[:5]:
+                if (thing := before[f"view {id_}"]) is not None:
+                    sight = await world_sight(
+                        db, asker=eyes.asker, agent=eyes.agent, own_login=eyes.has_login
+                    )
+                    alone = await read._records_of(db, sight, id_, read._what_they_name)
+                    assert [one.id for one in alone] == [one.ref_id for one in thing.records]
             for asked, answer in before.items():
                 said = repr(answer)
                 assert not [id_ for id_ in hidden if id_ in said], (eyes.called, asked)
@@ -723,3 +732,12 @@ async def test_what_is_left_out_unjudged_is_no_suggestion(
         # Of all of them the first, however few are shown.
         assert [len(some) for some in told[:4]] == [1, 2, 3, 4]
         assert all(some == told[-1][: len(some)] for some in told)
+        # Each thing has those of them that it is a side of. What was read twice has one id.
+        every_pair = {frozenset((pair.a.record, pair.b.record)) for pair in told[-1]}
+        for ref_id in {ref for pair in told[-1][:40] for ref in (pair.a.ref_id, pair.b.ref_id)}:
+            thing = await view(db, sight, ref_id)
+            assert thing
+            its = {one.record for one in thing.records}
+            found = {frozenset((pair.a.record, pair.b.record)) for pair in thing.suggestions}
+            assert found == {pair for pair in every_pair if pair & its}
+            assert all(pair.a.record in its for pair in thing.suggestions)

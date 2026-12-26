@@ -78,6 +78,7 @@ MOST_FOUND: Final = 50
 MOST_LISTED: Final = 50
 #: Of a thing, the most linked records of one kind, and events.
 MOST_LINKED: Final = 20
+MOST_OPEN: Final = 20
 MOST_EVENTS: Final = 50
 MOST_CHANGES: Final = 100
 MOST_SUGGESTED: Final = 50
@@ -96,15 +97,15 @@ _BACK: Final = (1000, 4000, 16000)
 #: order was cancelled is not what an agent's change of it says.
 _TELLS: Final = {"agent_changed": "status_changed", "agent_created": "created"}
 _FROM_SOURCE: Final = "source:"
-
-
-#: What an answer was made from, as a run is marked that read it in the systems
 #: What a field was and became, in an event.
 _ENDS: Final = ("from", "to")
-#: (`data_rights.touched`): the areas, and `<system>:member:<id>` where the asker's own
-#: login decided. For whoever puts it into words; no endpoint sends it.
+
+
 _NO_WORDS: Final[Mapping[str, str]] = MappingProxyType({})
 
+#: What an answer was made from, as a run is marked that read it in the systems
+#: (`data_rights.touched`): the areas, and `<system>:member:<id>` where the asker's own
+#: login decided. For whoever puts it into words; no endpoint sends it.
 Marks = frozenset[str]
 
 
@@ -161,9 +162,6 @@ class Line:
     field: str | None = None
     old: Any = None
     new: Any = None
-
-
-@dataclass(frozen=True)
     #: How people call them. Of a value None: it is what there is to show.
     field_label: str | None = None
     field_label_translations: Mapping[str, str] = _NO_WORDS
@@ -171,6 +169,9 @@ class Line:
     old_label_translations: Mapping[str, str] = _NO_WORDS
     new_label: str | None = None
     new_label_translations: Mapping[str, str] = _NO_WORDS
+
+
+@dataclass(frozen=True)
 class Correction:
     """What somebody said of a record of the thing and another one; it can be taken
     back (`joins.withdraw`), as both are on the map."""
@@ -196,7 +197,11 @@ class Thing:
     history: list[Line]
     more_history: bool
     next_history: Place | None
+    #: Of all that are linked the open ones, the soonest due first.
+    open: list[Card]
     corrections: list[Correction]
+    #: What may be the same as the thing: `a` is the side of the thing.
+    suggestions: list[Suggestion]
     silent: list[str]
     by_own_login: bool
     made_from: Marks
@@ -557,13 +562,18 @@ async def visible_refs(
 async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing | None:
     """The thing the reference is of. None: it is not there, or hidden, or a system that
     would show it is silent (`WorldSight.silent`)."""
-    records = await _records_of(db, sight, ref_id, _around)
-    if not records:
+    around = await _seen_from(db, sight, ref_id, _around, by_domain=True)
+    if around is None:
         return None
+    records = _first_of(around, ref_id)
     ref = records[0]
-    linked, next_links, roles, behind = await _linked(db, sight, records)
+    theirs = await _naming_them(db, sight, records)
+    linked, next_links, roles, behind = await _linked(db, sight, records, theirs)
+    opened = await _open(db, sight, records, theirs)
     history, next_history, read = await _history(db, sight, records, linked)
     corrections, others = await _corrections(db, sight, records)
+    pairs = _best(_pairs_of(sight, around, of={one.id for one in records}))
+    others += [*opened, *(other for _, _, other in pairs)]
     return Thing(
         ref_id=ref.id,
         kind=ref.kind,
@@ -576,7 +586,9 @@ async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing 
         history=history,
         more_history=next_history is not None,
         next_history=next_history,
+        open=[_card(sight, one) for one in opened],
         corrections=corrections,
+        suggestions=[pair for pair, _, _ in pairs],
         silent=sorted(sight.silent),
         by_own_login=sight.by_own_login,
         made_from=_marks(sight, [*records, *others]) | behind | read,
@@ -596,7 +608,8 @@ async def links(
     records = await _records_of(db, sight, ref_id, _what_they_name)
     if not records:
         return None
-    linked, next_, _, _ = await _linked(db, sight, records, kind=kind, after=after)
+    theirs = await _naming_them(db, sight, records)
+    linked, next_, _, _ = await _linked(db, sight, records, theirs, kind=kind, after=after)
     return Links(
         [Link(how, outward, _card(sight, other)) for how, outward, other in linked],
         next_.get(kind),
@@ -613,7 +626,8 @@ async def history(
     records = await _records_of(db, sight, ref_id, _what_they_name)
     if not records:
         return None
-    linked, _, _, behind = await _linked(db, sight, records)
+    theirs = await _naming_them(db, sight, records)
+    linked, _, _, behind = await _linked(db, sight, records, theirs)
     lines, next_, read = await _history(db, sight, records, linked, after)
     made_from = _marks(sight, records) | behind | read
     return History(lines, next_, sorted(sight.silent), sight.by_own_login, made_from)
@@ -624,13 +638,24 @@ async def _records_of(
 ) -> list[SeenRef]:
     """The records of the thing, first the one it is seen from; none if that is not to be
     seen."""
+    around = await _seen_from(db, sight, ref_id, also)
+    return _first_of(around, ref_id) if around is not None else []
+
+
+async def _seen_from(
+    db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID, also: Also, *, by_domain: bool = False
+) -> Judged | None:
+    """What is around the reference. None: it is not to be seen."""
     sight.asking.steps = 3 + STEPS
     await looked(db, sight)
     ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
     if ref is None:
-        return []
-    records = (await judged(db, sight, [ref], also=also)).thing(ref.id)
-    return [ref, *(one for one in records if one.id != ref.id)]
+        return None
+    return await judged(db, sight, [ref], by_domain=by_domain, also=also)
+
+
+def _first_of(around: Judged, ref_id: uuid.UUID) -> list[SeenRef]:
+    return [around.seen[ref_id], *(one for one in around.thing(ref_id) if one.id != ref_id)]
 
 
 async def _what_they_name(
@@ -659,10 +684,69 @@ def _rank(ref: SeenRef) -> tuple[bool, float, uuid.UUID]:
     return not ref.is_open, -_time(ref), ref.id
 
 
+async def _naming_them(
+    db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef]
+) -> set[uuid.UUID]:
+    """What a record names itself is little. Of the many that name it the systems know
+    which are the person's."""
+    if not sight.own:
+        return set()
+    return await naming(db, sight, records) | await persons_named(db, sight)
+
+
+def _ends(records: Sequence[SeenRef], outward: bool, *where: ColumnElement[bool]) -> Select[Any]:
+    """The links of a thing to others, each with the reference at its other end: the ones
+    it names (`outward`), or the ones that name it."""
+    link, ref = m.WorldLink, m.WorldRef
+    ids = {one.id for one in records}
+    # Which record it names, a bare one does not tell.
+    telling = {one.id for one in records if not one.bare}
+    both: tuple[Any, Any] = (link.from_ref_id, link.to_ref_id)
+    near, far = both if outward else both[::-1]
+    return (
+        select(link.kind.label("link"), literal(outward).label("outward"), ref.id)
+        .join(ref, ref.id == far)
+        .where(one_of(near, telling if outward else ids), not_(one_of(far, ids)), *where)
+    )
+
+
+async def _open(
+    db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef], theirs: Collection[uuid.UUID]
+) -> list[SeenRef]:
+    """The open ones of all that is linked to the thing, the soonest due first. `theirs`: as
+    for `_linked`."""
+    ref = m.WorldRef
+    # Several connections may have read one record.
+    ways: list[tuple[ColumnElement[bool], ColumnElement[bool], int | None]]
+    ways = [(visible(sight), visible(sight), MOST_OPEN * max(len(sight.places), 1))]
+    if sight.own:
+        ways.append((true(), one_of(ref.id, theirs), None))
+    rows: dict[uuid.UUID, m.WorldRef] = {}
+    for out, back, most in ways:
+        ends = union_all(_ends(records, True, out), _ends(records, False, back)).subquery()
+        found = await db.scalars(
+            select(ref)
+            .where(ref.id.in_(select(ends.c.id)), ref.is_open.is_(True))
+            .order_by(ref.due_on.nulls_last(), ref.changed_there.desc(), ref.id)
+            .limit(most)
+        )
+        rows |= {one.id: one for one in found}
+    seen, _ = await known(db, sight, list(rows.values()))
+    opened: dict[Any, SeenRef] = {}
+    for one in sorted((one for one in seen if one.is_open), key=_due):
+        opened.setdefault(_record_of(sight, one), one)
+    return list(opened.values())[:MOST_OPEN]
+
+
+def _due(ref: SeenRef) -> tuple[dt.date, float, uuid.UUID]:
+    return ref.due_on or dt.date.max, -_time(ref), ref.id
+
+
 async def _linked(
     db: AsyncSession,
     sight: WorldSight,
     records: Sequence[SeenRef],
+    theirs: Collection[uuid.UUID],
     *,
     kind: str | None = None,
     after: Place | None = None,
@@ -670,22 +754,14 @@ async def _linked(
     """The visible records linked to those of a thing, open and new ones first; by the
     kinds of which there are more, where they go on; and what the thing is to them, a
     customer or a supplier: an invoice nobody may see makes nobody one. Last what all that
-    was made from. `kind`: only these, from `after` on."""
+    was made from. `theirs`: what `_naming_them` says. `kind`: only these, from `after` on."""
     link, ref = m.WorldLink, m.WorldRef
     ids = {one.id for one in records}
-    telling = {one.id for one in records if not one.bare}
+    of_kind = [ref.kind == kind] if kind is not None else []
 
-    def ends(outward: bool, *where: ColumnElement[bool]) -> Select[Any]:
-        both: tuple[Any, Any] = (link.from_ref_id, link.to_ref_id)
-        near, far = both if outward else both[::-1]
-        found = select(link.kind.label("link"), literal(outward).label("outward"), ref.id)
-        within = [one_of(near, telling if outward else ids), not_(one_of(far, ids))]
-        within += [ref.kind == kind] if kind is not None else []
-        return (
-            found.add_columns(ref.kind, ref.is_open, ref.changed_there)
-            .join(ref, ref.id == far)
-            .where(*within, *where)
-        )
+    def ends(outward: bool, where: ColumnElement[bool]) -> Select[Any]:
+        found = _ends(records, outward, *of_kind, where)
+        return found.add_columns(ref.kind, ref.is_open, ref.changed_there)
 
     first = ("is_open", "changed_there", "id", "link", "outward")
 
@@ -726,9 +802,6 @@ async def _linked(
         twins = one_of(ref.id, {one.id for one in await _refs_named(db, sight, names)})
         rows += await of(and_(visible(sight), twins), and_(visible(sight), twins), None)
     if sight.own:
-        # What a record names itself is little. Of the many that name it the systems
-        # know which are the person's.
-        theirs = await naming(db, sight, records) | await persons_named(db, sight)
         rows += await of(true(), one_of(ref.id, theirs), None)
     # A private person who names them is one only if something else was seen to name them.
     seen, _ = await known(db, sight, [other for _, _, other in rows])
@@ -1139,6 +1212,9 @@ def _line(
     said = happened.params
     by_agent = not happened.origin.startswith(_FROM_SOURCE)
     agent_id = uuid_or_none(said.get("agent_id"))
+    look, field_ = sight.looks.get(ref.source_id, NO_LOOK), said.get("field")
+    called = look.field(ref, field_) if field_ else None
+    old, new = (look.value(ref, field_, said.get(end)) if field_ else None for end in _ENDS)
     return Line(
         record=_card(sight, ref),
         what=happened.what,
@@ -1152,6 +1228,12 @@ def _line(
         field=said.get("field"),
         old=said.get("from"),
         new=said.get("to"),
+        field_label=called.text if called is not None else None,
+        field_label_translations=called.translations if called is not None else _NO_WORDS,
+        old_label=old.text if old is not None else None,
+        old_label_translations=old.translations if old is not None else _NO_WORDS,
+        new_label=new.text if new is not None else None,
+        new_label_translations=new.translations if new is not None else _NO_WORDS,
     )
 
 
@@ -1225,9 +1307,6 @@ async def path(
 
 async def _further(
     db: AsyncSession, sight: WorldSight, side: _Side, only: Collection[uuid.UUID] | None
-    look, field_ = sight.looks.get(ref.source_id, NO_LOOK), said.get("field")
-    called = look.field(ref, field_) if field_ else None
-    old, new = (look.value(ref, field_, said.get(end)) if field_ else None for end in _ENDS)
 ) -> None:
     link, ref = m.WorldLink, m.WorldRef
     ends: tuple[Any, Any] = (link.from_ref_id, link.to_ref_id)
@@ -1241,12 +1320,6 @@ async def _further(
             theirs = await naming(db, sight, side.frontier.values(), most=_MOST_NEXT_ASKED)
             theirs |= await persons_named(db, sight)
             back = one_of(ref.id, theirs)
-        field_label=called.text if called is not None else None,
-        field_label_translations=called.translations if called is not None else _NO_WORDS,
-        old_label=old.text if old is not None else None,
-        old_label_translations=old.translations if old is not None else _NO_WORDS,
-        new_label=new.text if new is not None else None,
-        new_label_translations=new.translations if new is not None else _NO_WORDS,
         ways.append((true(), back, None))
     moves: list[tuple[uuid.UUID, uuid.UUID, str, bool]] = []
     for (near, far), outward in ((ends, True), (ends[::-1], False)):
@@ -1328,7 +1401,15 @@ async def _suggested(
     db: AsyncSession, sight: WorldSight, refs: Sequence[m.WorldRef]
 ) -> dict[frozenset[Any], _Pair]:
     """The suggestions around `refs`, each pair of records once."""
-    around = await judged(db, sight, await confirmed(db, sight, refs), by_domain=True)
+    seen = await confirmed(db, sight, refs)
+    return _pairs_of(sight, await judged(db, sight, seen, by_domain=True))
+
+
+def _pairs_of(
+    sight: WorldSight, around: Judged, *, of: Collection[uuid.UUID] | None = None
+) -> dict[frozenset[Any], _Pair]:
+    """The suggestions in what was looked at. `of`: only those of these records, whose side
+    comes first."""
     found: dict[frozenset[Any], _Pair] = {}
     for (a, b), join in around.joins.items():
         # Of others not everything that joins them was looked at.
@@ -1337,6 +1418,10 @@ async def _suggested(
         one, other = around.seen[a], around.seen[b]
         if (a, b) in around.decided or other in around.thing(a):
             continue
+        if of is not None and a not in of:
+            if b not in of:
+                continue
+            one, other = other, one
         pair = Suggestion(_card(sight, one), _card(sight, other), cast(Reason, join.rule))
         _add(found, sight, (pair, one, other))
     return found

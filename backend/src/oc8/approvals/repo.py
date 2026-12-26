@@ -871,6 +871,37 @@ async def decided_tool_cards(
     return list((await db.execute(stmt)).scalars().all())
 
 
+async def pending_tool_cards(
+    db: AsyncSession,
+    *,
+    actor: DecisionActor,
+    connection_id: uuid.UUID,
+    naming: tuple[Collection[str], Collection[str]],
+    tools: Collection[str],
+) -> list[ApprovalRequest]:
+    """The waiting held-call cards of a connection that this actor may see, the one that
+    waits longest first: those that name one of the records, or hold a call of one of the
+    `tools`, as for `decided_tool_cards`."""
+    payload = ApprovalRequest.payload
+    fields, ids = naming
+    any_of = [
+        one_of(payload["tool"].astext, tools),
+        *(one_of(payload["arguments"][name].astext, ids) for name in fields),
+    ]
+    found = await db.scalars(
+        select(ApprovalRequest)
+        .where(
+            ApprovalRequest.status == "pending",
+            ApprovalRequest.action_type == "tool_send",
+            payload["connection_id"].astext == str(connection_id),
+            or_(*any_of),
+            visible_to(actor),
+        )
+        .order_by(ApprovalRequest.created_at, ApprovalRequest.id)
+    )
+    return list(found)
+
+
 async def tool_cards_decided_after(
     db: AsyncSession, *, tenant_id: uuid.UUID, after: tuple[dt.datetime, uuid.UUID], limit: int
 ) -> list[tuple[dt.datetime, uuid.UUID]]:

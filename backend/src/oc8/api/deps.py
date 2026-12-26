@@ -303,6 +303,21 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Principal]]:
     return _dep
 
 
+async def actor_with(
+    request: Request, db: AsyncSession, principal: Principal, permission: str
+) -> HumanActor | None:
+    """The caller as the person `require_departmental(permission)` would admit, for a route
+    that is open to others too and shows them less. None: they would be refused."""
+    try:
+        member, scope = await scope_for_principal(db, principal)
+    except PermissionError:
+        return None
+    held = permission in (await _authority(request, db, principal)).tenant_wide
+    if member is None or not (held or scope.holds_anywhere(permission)):
+        return None
+    return HumanActor(principal=principal, member=member, scope=scope)
+
+
 def require_permission_or_heading(permission: str) -> Callable[..., Awaitable[Principal]]:
     """Admit a caller who holds `permission` tenant-wide, or who by a seat heads a
     department (`DepartmentScope.heads_a_department`).

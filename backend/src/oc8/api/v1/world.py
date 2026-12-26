@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Collection, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AfterValidator, AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,13 +21,17 @@ from oc8 import models as m
 from oc8.api.deps import (
     CurrentPrincipal,
     DbSession,
+    actor_with,
     require_permission,
     require_permission_or_heading,
 )
+from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
 from oc8.authz.permissions import MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
+from oc8.authz.scope import APPROVAL_VIEW
 from oc8.data_rights.asker import Asker, subject_asker
 from oc8.guardrails.setup_audit import at_once, take_within
 from oc8.schemas.dto import (
+    ApprovalDTO,
     NamedDTO,
     WorldAnswerDTO,
     WorldAreaPreviewDTO,
@@ -70,6 +74,7 @@ from oc8.world.sources import (
     switch_off,
     switch_on,
 )
+from oc8.world.touches import waiting_at
 from oc8.world.ways import Nothing, offered, run_query, system_map
 
 #: How many queries one person may send, each of which asks a system.
@@ -89,6 +94,7 @@ _MANAGE = [Depends(require_permission(perm(WORLD, MANAGE)))]
 _VIEW = [Depends(require_permission(perm(WORLD, VIEW)))]
 #: The heads of departments too, whether by role or by seat.
 _CORRECT = [Depends(require_permission_or_heading(WORLD_CORRECT))]
+
 
 
 def _storable(text: str) -> str:
@@ -372,7 +378,7 @@ async def list_things(
 
 @router.get("/things/{ref_id}", response_model=WorldThingDTO, dependencies=_VIEW)
 async def view_thing(
-    ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+    ref_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
 ) -> WorldThingDTO:
     async with _question(db, principal) as sight:
         thing = await read.view(db, sight, ref_id)
@@ -384,7 +390,24 @@ async def view_thing(
     }
     history = _history_of(principal, ref_id).cursor(thing.next_history)
     answer = WorldThingDTO.model_validate(thing)
-    return answer.model_copy(update={"link_cursors": cursors, "history_cursor": history})
+    waiting = await _waiting(request, db, principal, [record.ref_id for record in thing.records])
+    more = {"link_cursors": cursors, "history_cursor": history, "waiting": waiting}
+    return answer.model_copy(update=more)
+
+
+async def _waiting(
+    request: Request,
+    db: AsyncSession,
+    principal: CurrentPrincipal,
+    refs: Collection[uuid.UUID],
+) -> list[ApprovalDTO]:
+    """The approvals at records the person sees, by the rules of `GET /approvals`."""
+    actor = await actor_with(request, db, principal, APPROVAL_VIEW)
+    if actor is None:
+        return []
+    cards = await waiting_at(db, refs, actor=actor)
+    names = await resolve_approval_names(db, cards, reader=actor)
+    return [approval_to_dto(card, names) for card in cards]
 
 
 @router.get("/things/{ref_id}/links", response_model=WorldLinksDTO, dependencies=_VIEW)

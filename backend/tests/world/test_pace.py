@@ -177,6 +177,30 @@ async def test_no_question_makes_more_calls_than_a_system_can_take(
     assert all(made[name] <= most[name] for name in made), (made, most)
 
 
+async def test_what_may_be_the_same_as_a_thing_costs_it_no_call(chart: Chart) -> None:
+    """Nor does what is open there."""
+    anna, there = await _map(chart)
+    made = []
+    for more in (False, True):
+        if more:
+            other = await chart.ref("Klein GmbH")
+            for one in (there["firm"], other):
+                await chart.key(one, "domain", "klein.de")
+            await chart.acme.change(m.WorldRef, there["order"], is_open=True)
+            await chart.opens(*there.values(), other)
+            for kind in ("crm.lead", "project.project"):
+                chart.bridge.records[kind] = []
+        await chart.forget()
+        chart.bridge.calls.clear()
+        async with chart.asks(anna) as (db, sight):
+            thing = await view(db, sight, there["firm"])
+        assert thing
+        assert (len(thing.suggestions), len(thing.open)) == ((1, 1) if more else (0, 0))
+        made.append(len(chart.bridge.calls))
+    # As many as it took without either of them.
+    assert made == [23, 23]
+
+
 async def test_opening_a_session_takes_nothing_from_the_time_to_answer(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
