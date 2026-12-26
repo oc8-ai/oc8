@@ -1132,7 +1132,7 @@ class Near:
 async def near(
     db: AsyncSession,
     sight: WorldSight,
-    keys: Collection[Key],
+    keys: Sequence[Key],
     parents: Collection[SeenRef],
     others: Collection[m.WorldRef],
     doubtful: Collection[Key] | None,
@@ -1141,7 +1141,8 @@ async def near(
     one of `parents`, and of `others` those that are theirs. One step and one question for
     each kind that has keys or parts, also for nothing. `doubtful`: the keys of private
     persons of whom nobody knows yet whether anything names them. They are asked apart, as
-    they may take no place from the others; None: this question has no such persons."""
+    they may take no place from the others; None: this question has no such persons. Of
+    `keys` the first count, where there are too many (`_MOST_KEYS`)."""
     questions, apart = [], []
     asked: dict[tuple[uuid.UUID, str], list[str]] = {}
     for own in sight.own.values():
@@ -1157,7 +1158,7 @@ async def near(
                 any_of += _pointing_at(sight, own, entity, parents, parts_only=True)
             questions.append(_newest_of(own, entity, any_of, MOST_ASKED))
             if doubtful is not None:
-                any_of = _with(own, entity, doubtful) or [NOTHING]
+                any_of = _with(own, entity, sorted(doubtful)) or [NOTHING]
                 apart.append(_newest_of(own, entity, any_of, MOST_ASKED))
     answers = await _answers(db, sight, [*questions, *apart])
     theirs, _ = await _listed(db, sight, zip(questions, answers, strict=False), asked=asked)
@@ -1168,12 +1169,12 @@ async def near(
     return Near(theirs, beside, more or many or any(shown is None for _, shown in some))
 
 
-def _with(own: Own, entity: str, keys: Collection[Key]) -> list[Sequence[Any]]:
+def _with(own: Own, entity: str, keys: Sequence[Key]) -> list[Sequence[Any]]:
     """The filters for the records of a kind that have one of `keys`."""
     contains = own.world.page.contains
     tests: list[Sequence[Any]] = []
     for rule, name in own.world.entities[entity].keys.items() if contains else ():
-        values = sorted(value for of, value in keys if of == rule)[:_MOST_KEYS]
+        values = [value for of, value in keys if of == rule][:_MOST_KEYS]
         tests += [[[name, contains, value]] for value in values]
     return tests
 

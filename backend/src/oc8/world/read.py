@@ -453,19 +453,23 @@ async def things(
         await db.scalars(ordered.where(free, beyond, visible(sight, looked_up=False)).limit(most))
     )
     end = _changed(rows[-1]) if len(rows) == most else None
+
+    def is_here(one: m.WorldRef | SeenRef) -> bool:
+        # What waits for the next page is not counted here, only passed over.
+        behind = after is None or _changed(one) < (after.at, after.id)
+        return behind and (end is None or _changed(one) >= end)
+
     theirs, beside = set[uuid.UUID](), False
     if sight.own:
         theirs, beside = await newest(db, sight, _EVER, [kind])
         theirs |= await persons_named(db, sight)
-        # Not by `is_open`: which the login may not read. What waits for the next page is
-        # not counted here, only passed over.
-        own = ordered.where(of_kind, beyond, one_of(ref.id, theirs))
+        # Not by `is_open`: which the login may not read. And those of other pages too: a
+        # thing may have been on one, and a step asks for few of them by their keys.
         there = {one.id for one in rows}
-        rows += [
-            one
-            for one in await db.scalars(own)
-            if one.id not in there and (end is None or _changed(one) >= end)
-        ]
+        own = await db.scalars(ordered.where(of_kind, one_of(ref.id, theirs)))
+        rows += [one for one in own if one.id not in there]
+        # First those of this page: their keys are asked for first.
+        rows.sort(key=lambda one: not is_here(one))
     seen, doubtful = await known(db, sight, rows)
     around = await judged(db, sight, seen, doubtful=doubtful)
 
@@ -473,7 +477,7 @@ async def things(
         return one.kind == kind and is_open in (None, one.is_open)
 
     found = [around.seen[one.id] for one in rows if one.id in around.seen]
-    found = sorted(filter(is_meant, found), key=_changed, reverse=True)
+    found = sorted((one for one in found if is_meant(one) and is_here(one)), key=_changed)[::-1]
     # A thing is where its last change is, which may be on an earlier page.
     before = {
         one.id: [

@@ -9,16 +9,19 @@ import uuid
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 
 from oc8 import models as m
+from oc8.api.v1.world import _Paged
+from oc8.auth.principal import Principal
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.world import read
 from oc8.world.paging import Place, sealed, unsealed
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import NOW, Chart, ago
-from tests.world.test_read import _call, _hide, statements
-from tests.world.test_sight import REACH
+from tests.world.test_read import _call, _hide, _many, statements
+from tests.world.test_sight import REACH, _enable, _team_of
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -33,9 +36,16 @@ async def _get(chart: Chart, path: str, who: str = ANNA, **params: Any) -> dict[
 
 
 async def _pages(
-    chart: Chart, path: str, holds: str, first: str | None = None, **params: Any
+    chart: Chart,
+    path: str,
+    holds: str,
+    first: str | None = None,
+    *,
+    empty: bool = False,
+    **params: Any,
 ) -> list[dict[str, Any]]:
-    """The answers one after another, as somebody reads on to the end."""
+    """The answers one after another, as somebody reads on to the end. `empty`: all that
+    is left of a page may have been on earlier ones."""
     pages: list[dict[str, Any]] = []
     cursor = first
     while True:
@@ -44,7 +54,7 @@ async def _pages(
         cursor = pages[-1]["cursor"]
         if cursor is None:
             return pages
-        assert pages[-1][holds] and len(pages) < 50
+        assert (empty or pages[-1][holds]) and len(pages) < 50
 
 
 def _names(pages: list[dict[str, Any]], holds: str) -> list[str]:
@@ -137,6 +147,36 @@ async def test_a_value_of_another_type_is_shown_as_text(chart: Chart) -> None:
         ("text", "a lot", None),
         ("text", "soon", None),
     ]
+    # True is no number.
+    await chart.acme.change(m.WorldRef, order, facts={"amount_total": True, "currency_id": "EUR"})
+    [record] = (await _get(chart, f"/things/{order}"))["records"]
+    assert [(one["type"], one["value"], one["currency"]) for one in record["facts"]] == [
+        ("text", True, None)
+    ]
+
+
+async def test_there_is_no_link_once_the_login_leads_elsewhere(chart: Chart) -> None:
+    """The same number is another record there."""
+    login = await chart.acme.credential()
+    await chart.acme.change(m.WorldSource, chart.sources["odoo"], credential_id=login)
+    order = await chart.ref("S1", "sale.order")
+    # Her department has another one, which goes on to lead there.
+    team = await _team_of(chart, await chart.person("anna", "sales"))
+    await _enable(chart, chart.acme.login, team)
+
+    async def url() -> str | None:
+        [record] = (await _get(chart, f"/things/{order}"))["records"]
+        found: str | None = record["url"]
+        return found
+
+    before = await url()
+    assert before is not None
+    values = {"url": "https://odoo.acme.test", "database": "acme", "username": "reader"}
+    for other in ({"database": "test"}, {"url": "https://other.acme.test"}):
+        await chart.acme.change(m.Credential, login, field_values=values | other)
+        assert await url() is None
+    await chart.acme.change(m.Credential, login, field_values=values)
+    assert await url() == before
 
 
 async def test_what_the_login_may_not_read_is_in_no_word(chart: Chart) -> None:
@@ -341,6 +381,76 @@ async def test_other_kinds_of_one_table_take_no_place_from_a_kind(chart: Chart) 
     )
 
 
+async def _in_both(chart: Chart, many: int, odoo: float, desk: float) -> list[uuid.UUID]:
+    """Firms that are in both systems, by their VAT id; those of "odoo". `odoo`, `desk`:
+    hours ago the first changed there."""
+    ids = []
+    for system, hours in (("odoo", odoo), ("desk", desk)):
+        for n in range(many):
+            at = ago(hours=hours, minutes=n)
+            firm = await chart.ref(f"Firm {n:02}", system=system, changed_there=at)
+            await chart.key(firm, "vat", f"DE{n:03}")
+            ids.append(firm)
+    await chart.rejoin(*ids)
+    return ids[:many]
+
+
+@pytest.mark.parametrize(("odoo", "desk"), [(1, 120), (120, 1), (1, 1.5)])
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_a_thing_of_ones_own_and_a_released_record_is_listed_once(
+    chart: Chart, own_login: bool, odoo: float, desk: float
+) -> None:
+    """Also when there are more than the systems are asked about in one step."""
+    await chart.on("desk")
+    firms = await _in_both(chart, 60, odoo, desk)
+    anna = await chart.person("anna", *(() if own_login else ("contacts",)), desk=True)
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await chart.opens(*firms)
+    for limit in (7, 30, 50):
+        asked = {"kind": "company", "limit": limit}
+        pages = await _pages(chart, "/things", "hits", empty=True, **asked)
+        hits = [(hit["record"]["name"], hit["systems"]) for page in pages for hit in page["hits"]]
+        assert hits == [(f"Firm {n:02}", ["desk", "odoo"]) for n in range(60)]
+
+
+async def test_ones_own_and_released_ones_are_in_one_order(chart: Chart) -> None:
+    """Her own wait where the page of the released ones ends."""
+    await chart.on("desk")
+    for n in range(40):
+        system = "desk" if n % 2 else "odoo"
+        await chart.ref(f"S{n:02}", "sale.order", system=system, changed_there=ago(hours=n))
+    anna = await chart.person("anna", desk=True)
+    await chart.acme.credential(owner=anna)
+    await _opens_all(chart)
+    # More of the released ones than of her own fit in one look.
+    for n in range(40, 60):
+        await chart.ref(f"S{n:02}", "sale.order", system="desk", changed_there=ago(hours=n))
+    pages = await _pages(chart, "/things", "hits", kind="order", limit=3)
+    assert _names(pages, "hits") == [f"S{n:02}" for n in range(60)]
+
+
+async def test_a_thing_is_listed_where_its_newer_record_is_not(chart: Chart) -> None:
+    """It is hers too, but behind the last her system was asked for. That it is there is
+    found by its key, whatever keys her others have."""
+    await chart.on("desk")
+    newer = await _many(chart, [f"N{n:03}" for n in range(101)], "res.partner")
+    for n, one in enumerate(newer):
+        await chart.key(one, "vat", f"AT{n:03}")
+    old = await chart.ref("Solar21", changed_there=ago(days=2))
+    there = await chart.ref("Solar 21", system="desk", changed_there=ago(days=3))
+    for one in (old, there):
+        await chart.key(one, "vat", "DE1")
+    await chart.rejoin(old, there)
+    anna = await chart.person("anna", desk=True)
+    await chart.acme.credential(owner=anna)
+    await chart.opens(*newer, old, there)
+    pages = await _pages(chart, "/things", "hits", kind="company")
+    last = pages[-1]["hits"][-1]
+    assert (last["record"]["name"], last["systems"]) == ("Solar 21", ["desk", "odoo"])
+    assert pages[-1]["more"]
+
+
 async def test_a_silent_system_is_named_in_a_list(chart: Chart) -> None:
     await chart.ref("S1", "sale.order")
     anna = await chart.person("anna")
@@ -391,6 +501,35 @@ async def test_the_links_go_on_where_the_thing_stops(chart: Chart, own_login: bo
     # Without a cursor they begin where the thing does.
     again = await _get(chart, f"/things/{firm}/links", kind="order")
     assert [link["record"] for link in again["links"]] == first
+
+
+async def test_ones_own_wait_behind_the_last_of_the_released_ones(chart: Chart) -> None:
+    """Four lines for each released order: the first look ends before the page is full."""
+    await chart.on("desk")
+    await chart.on("twin", of="desk")
+    firm, there = await chart.ref("Solar21"), await chart.ref("Solar 21", system="desk")
+    await chart.join(firm, there)
+    names = []
+    for n in range(40):
+        name, at = f"S{n:02}", ago(hours=n)
+        names.append(name)
+        if n % 4 == 3:
+            order = await chart.ref(name, "sale.order", changed_there=at)
+            await chart.link(order, firm)
+            continue
+        for system in ("desk", "twin"):
+            fields = {"record_id": str(1000 + n), "changed_there": at}
+            order = await chart.ref(name, "sale.order", system=system, **fields)
+            for kind in ("belongs_to", "concerns"):
+                await chart.link(order, there, kind)
+    team = await chart.acme.team("Both")
+    for name in ("desk", "twin"):
+        await chart.acme.release(team, name, {"all"})
+    anna = await chart.acme.person(ANNA, team)
+    await chart.acme.credential(owner=anna)
+    await _opens_all(chart)
+    pages = await _pages(chart, f"/things/{firm}/links", "links", kind="order")
+    assert _names(pages, "links") == names
 
 
 async def test_a_record_linked_in_many_ways_is_on_one_page(chart: Chart) -> None:
@@ -560,7 +699,7 @@ async def test_what_the_login_may_not_read_is_not_said_to_be_open(chart: Chart) 
 
 @pytest.mark.parametrize("own_login", [False, True])
 async def test_a_thing_has_its_own_suggestions(chart: Chart, own_login: bool) -> None:
-    """However many there are before them in the list of all."""
+    """However many there are before them in the list of all, and none between two others."""
     await chart.on("desk")
     firm = await chart.ref("Solar21")
     other = await chart.ref("Zolar", system="desk")
@@ -581,6 +720,15 @@ async def test_a_thing_has_its_own_suggestions(chart: Chart, own_login: bool) ->
         [pair] = (await _get(chart, f"/things/{one}"))["suggestions"]
         assert (pair["a"]["refId"], pair["b"]["refId"]) == (str(one), str(two))
         assert pair["reason"] == "domain"
+    third = await chart.ref("Solar", record_id="999")
+    await chart.key(third, "domain", "solar21.de")
+    if own_login:
+        await _opens_all(chart)
+    for one, others in ((firm, (other, third)), (other, (firm, third))):
+        pairs = (await _get(chart, f"/things/{one}"))["suggestions"]
+        assert {pair["a"]["refId"] for pair in pairs} == {str(one)}
+        assert {pair["b"]["refId"] for pair in pairs} == set(map(str, others))
+    await chart.said(firm, third, "different")
     await chart.said(firm, other, "different")
     assert (await _get(chart, f"/things/{firm}"))["suggestions"] == []
 
@@ -970,6 +1118,38 @@ async def test_a_cursor_says_nothing_and_opens_nothing(chart: Chart) -> None:
     # What was taken away meanwhile is gone from the next page.
     await chart.acme.change(m.WorldRef, orders[2], entry=chart.entry("elsewhere"))
     assert _names([await _get(chart, "/things", **asked, cursor=cursor)], "hits") == ["S3"]
+
+
+async def test_a_cursor_is_of_one_thing_one_kind_and_one_organisation(chart: Chart) -> None:
+    firm, other = await _customer(chart, 25), await chart.ref("Other")
+    order = await chart.ref("S1", "sale.order")
+    await chart.link(order, firm)
+    for n in range(60):
+        await chart.event(firm, "value_changed", ago(minutes=n), params={"field": "n", "to": n})
+    await chart.person("anna", "contacts", "sales")
+    thing = await _get(chart, f"/things/{firm}")
+    links = {"kind": "order", "cursor": thing["linkCursors"]["order"]}
+    history = {"cursor": thing["historyCursor"]}
+    for path, params, code in (
+        (f"{firm}/links", links, 200),
+        (f"{firm}/history", history, 200),
+        (f"{other}/links", links, 422),
+        (f"{other}/history", history, 422),
+        (f"{firm}/links", {**links, "kind": "invoice"}, 422),
+    ):
+        got = await _call(chart, "GET", f"/things/{path}", ANNA, params=params)
+        assert got.status_code == code, (path, params)
+    # A person may belong to two organisations.
+    here, there = (_who(ANNA, tenant) for tenant in (chart.acme.tenant, uuid.uuid4()))
+    place = Place(NOW, order)
+    cursor = _Paged(here, "things").cursor(place)
+    assert _Paged(here, "things").after(cursor) == place
+    with pytest.raises(HTTPException):
+        _Paged(there, "things").after(cursor)
+
+
+def _who(subject: str, tenant: uuid.UUID) -> Principal:
+    return Principal(subject=subject, tenant_id=tenant, role="member")
 
 
 async def test_a_cursor_is_as_long_for_every_place() -> None:

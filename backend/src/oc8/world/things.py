@@ -110,6 +110,8 @@ class Judged:
         self.sight, self.by_domain, self._also = sight, by_domain, also
         #: Every visible reference that was met.
         self.seen = {ref.id: ref for ref in refs}
+        #: The place of those asked about among them: the first matter most.
+        self._places = {id_: n for n, id_ in enumerate(self.seen)}
         #: Those of which everything that may join them was looked at.
         self.followed: set[uuid.UUID] = set()
         self.joins: dict[Pair, Join] = {}
@@ -189,12 +191,17 @@ class Judged:
             waiting = self.sight.asking.waiting - self._holders.keys()
             doubtful = {key for key in waiting if self.by_domain or key[0] != "domain"}
         companies = [self.seen[id_] for id_ in relate if self.seen[id_].kind == _COMPANY]
-        near_ = await near(db, self.sight, keys, companies, list(others), doubtful)
+        first = sorted(keys, key=lambda key: (self._place_of(key), key))
+        near_ = await near(db, self.sight, first, companies, list(others), doubtful)
         if doubtful is not None:
             # Of no use where hidden ones took the place of others: these are asked again.
             self._beside = {} if near_.cut else dict.fromkeys(doubtful, near_.beside)
             self._doubts = False
         return near_.ids
+
+    def _place_of(self, key: Key) -> int:
+        end = len(self._places)
+        return min((self._places.get(id_, end) for id_ in self._holders.get(key, ())), default=end)
 
     async def _meet(self, db: AsyncSession, new: Collection[uuid.UUID]) -> None:
         self._asked |= set(new)
