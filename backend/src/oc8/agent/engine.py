@@ -327,6 +327,7 @@ from oc8.skills.runtime import (
     instruction_block,
 )
 from oc8.storage import s3
+from oc8.world import overview as overviews
 from oc8.world import touches
 
 # mypy's no_implicit_reexport (strict mode) otherwise treats these three
@@ -2463,6 +2464,7 @@ async def run_agent(
                             and held_route[0] in held_view.granted
                         )
                         held_nudge = False
+                        held_overview: str | None = None
                         if held_direct and effect != "refuse":
                             checked = await _direct_right_check(
                                 held_decision,
@@ -2742,6 +2744,17 @@ async def run_agent(
                                     succeeded=not finished.startswith("ERROR:"),
                                 )
                         if effect == "run" and not finished.startswith("ERROR:"):
+                            held_overview = await overviews.overview_for(
+                                db,
+                                run=run_row,
+                                agent=agent,
+                                conn=_conn_named(held_route[0]),
+                                login=_ran_on(held_route[0]),
+                                tool=held_route[6],
+                                arguments=arguments,
+                                result=finished,
+                                ctx=parked_ctx,
+                            )
                             # Linked like any tool result (the replay record
                             # above stays raw), so the answered call's records
                             # carry oc8_url too.
@@ -2768,7 +2781,8 @@ async def run_agent(
                                 role="user",
                                 content=(
                                     f"The same call {tool_name} finished with the "
-                                    f"operator's answer:\n{finished}"
+                                    f"operator's answer:\n"
+                                    f"{overviews.with_overview(finished, held_overview)}"
                                 ),
                             )
                         )
@@ -4715,6 +4729,7 @@ async def run_agent(
                         else:
                             _tool_call_started_at = dt.datetime.now(dt.UTC)
                         tool_error: ToolError | None = None
+                        overview: str | None = None
                         #: A frame denial's PDP reason, for the call record
                         #: (tool_error carries the model's sentence instead).
                         denial_record_reason: str | None = None
@@ -5296,6 +5311,16 @@ async def run_agent(
                             # shaping (the fence wraps the links too); a replay
                             # passes here as well, so a resume sees the same links.
                             if tool_error is None and not output.startswith("ERROR:"):
+                                overview = await overviews.overview_for(
+                                    db,
+                                    run=run_row,
+                                    agent=agent,
+                                    conn=_conn_named(call_key),
+                                    login=_ran_on(call_key),
+                                    tool=auth_tc.name,
+                                    arguments=tc.arguments,
+                                    result=output,
+                                )
                                 output, issued = await enrich_and_remember(
                                     db,
                                     tenant_id=tenant_id,
@@ -5535,7 +5560,10 @@ async def run_agent(
                         await _live_tool_call(tool_trace[-1])
                         messages.append(
                             NeutralMessage(
-                                role="tool", content=output, tool_call_id=tc.id, name=tc.name
+                                role="tool",
+                                content=overviews.with_overview(output, overview),
+                                tool_call_id=tc.id,
+                                name=tc.name,
                             )
                         )
                         for reminder in shaped.reminders:

@@ -11,19 +11,34 @@ What is hidden, what is not there and what may not be asked get one answer (`Not
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
-from sqlalchemy import exists, select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    Uuid,
+    any_,
+    exists,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.mcp_pool import never_reached_the_tool
 from oc8.audit import append_event
-from oc8.data_rights.touched import system_key
+from oc8.data_rights.touched import entries_of, holds_only, system_key
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -40,10 +55,12 @@ from oc8.world.sight import (
     confirmed,
     known,
     parts_shown,
+    released,
     visible,
     world_sight,
 )
 from oc8.world.sources import Login, login_of, mapped, organisation_login, place_of
+from oc8.world.things import judged
 from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
@@ -62,6 +79,11 @@ UNCOUNTED: ContextVar[bool] = ContextVar("world_uncounted", default=False)
 
 #: The most records one query is asked about.
 MOST_IDS: Final = MOST_ASKED
+#: Of a `glance`: how many records it names, how many that name the thing are counted,
+#: and of how many of these it looks at the events.
+_MOST_NAMED: Final = 3
+_MOST_NAMING: Final = 10_000
+_MOST_NEWEST: Final = 20
 
 
 @dataclass(frozen=True)
@@ -298,6 +320,161 @@ async def has_systems(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
     """Whether the organisation has a system on the map at all."""
     of_it = exists().where(m.WorldSource.tenant_id == tenant_id)
     return bool(await db.scalar(select(of_it)))
+
+
+# ------------------------------------------------------------------- a short look
+
+
+@dataclass(frozen=True)
+class Glance:
+    """The little there is to say of a thing in passing."""
+
+    ref_id: uuid.UUID
+    #: What it names, by kind and name.
+    belongs_to: list[tuple[str, str]]
+    #: By kind, how many open records name it, and whether there may be more.
+    open: dict[str, int]
+    more_open: bool
+    #: The newest event of it, or of the newest records that name it.
+    last: Last | None
+    made_from: Marks
+
+
+@dataclass(frozen=True)
+class Last:
+    kind: str
+    name: str
+    what: str
+    at: dt.datetime
+    by_agent: bool
+    field: str | None
+    new: Any
+
+
+async def glance(
+    db: AsyncSession, sight: WorldSight, record: tuple[str, str, str, str]
+) -> Glance | None:
+    """Of a record as a call names it (its system and place, kind and id), whichever
+    connection read it. From releases alone (`sight` without own logins), and in a few
+    statements, whatever there is: `read.view` takes three times as long for a big
+    customer. None: it is not there, or hidden."""
+    if sight.own:
+        raise ValueError("a glance asks no system")
+    ref, source, link = m.WorldRef, m.WorldSource, m.WorldLink
+    of_it = tuple_(source.system_key, source.target, ref.entity, ref.record_id)
+    joined = select(ref).join(source, source.id == ref.source_id)
+    found = await db.scalars(
+        joined.where(of_it == record, visible(sight)).order_by(ref.id).limit(1)
+    )
+    seen = await released(db, sight, list(found))
+    if not seen:
+        return None
+    [here] = seen.values()
+    records = (await judged(db, sight, [here])).thing(here.id)
+    ids = {here.id, *(one.id for one in records)}
+    rows = await db.scalars(
+        select(ref)
+        .where(
+            _any_of(ref.id, select(link.to_ref_id).where(one_of(link.from_ref_id, ids))),
+            not_(one_of(ref.id, ids)),
+            visible(sight),
+        )
+        .order_by(ref.name, ref.id)
+        .limit(_MOST_NAMED)
+    )
+    named = (await released(db, sight, list(rows))).values()
+    count, more, newest = await _naming(db, sight, ids)
+    last, read = await _last(db, sight, ids | newest)
+    return Glance(
+        here.id,
+        belongs_to=[(one.kind, one.name) for one in named],
+        open={kind: sum(of.values()) for kind, of in sorted(count.items())},
+        more_open=more,
+        last=last,
+        made_from=frozenset(one.mark for one in (here, *records, *named))
+        | {entry for of in count.values() for entry in of}
+        | read,
+    )
+
+
+def _any_of(id_: Any, ids: Select[Any]) -> ColumnElement[bool]:
+    """`id_ IN (ids)`, always by the index: while the database has no statistics, as
+    right after a fill, it reads all records for the other."""
+    return cast(ColumnElement[bool], id_ == any_(func.array(ids.scalar_subquery())))
+
+
+async def _naming(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
+) -> tuple[dict[str, dict[str, int]], bool, set[uuid.UUID]]:
+    """Of the visible records that name these: how many are open, by kind and area, each
+    once whichever connection read it; whether not all were counted, which is said of
+    visible ones only; and those that changed last."""
+    ref, source, link = m.WorldRef, m.WorldSource, m.WorldLink
+    names_it = _any_of(ref.id, select(link.from_ref_id).where(one_of(link.to_ref_id, ids)))
+    some = (
+        select(
+            *(ref.id, ref.kind, ref.entry, ref.is_open, ref.changed_there),
+            *(source.system_key, source.target, ref.entity, ref.record_id),
+        )
+        .join(source, source.id == ref.source_id)
+        .where(names_it, not_(one_of(ref.id, ids)), visible(sight))
+        .limit(_MOST_NAMING + 1)
+        .cte("naming")
+    )
+    one = some.c
+    record = tuple_(one.system_key, one.target, one.entity, one.record_id)
+    nobody, no_text = literal(None, Uuid), literal(None, Text)
+    opened = (
+        select(one.kind, one.entry, func.count(record.distinct()), nobody)
+        .where(one.is_open)
+        .group_by(one.kind, one.entry)
+    )
+    newest = (
+        select(no_text, no_text, literal(0), one.id)
+        .order_by(one.changed_there.desc(), one.id)
+        .limit(_MOST_NEWEST)
+        .subquery()
+    )
+    every = select(no_text, no_text, func.count(), nobody).select_from(some)
+    count: dict[str, dict[str, int]] = {}
+    last: set[uuid.UUID] = set()
+    more = False
+    for kind, entry, many, id_ in await db.execute(union_all(opened, select(newest), every)):
+        if kind is not None:
+            count.setdefault(kind, {})[entry] = many
+        elif id_ is not None:
+            last.add(id_)
+        else:
+            more = many > _MOST_NAMING
+    # Which of so many are looked at is chance: then the thing's own events are all.
+    return count, more, set() if more else last
+
+
+async def _last(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
+) -> tuple[Last | None, Marks]:
+    """The newest event of these visible records that holds nothing the asker may not
+    see, and what it is made from. Who did it is not said."""
+    event = m.WorldEvent
+    marks = event.data_rights.expression
+    newest = await db.execute(
+        select(event, m.WorldRef)
+        .join(m.WorldRef, m.WorldRef.id == event.ref_id)
+        .where(event.tenant_id == sight.tenant_id, one_of(event.ref_id, ids), visible(sight))
+        .where(or_(marks.is_(None), holds_only(marks, sight.marks)))
+        .order_by(event.happened_at.desc(), event.id.desc())
+        .limit(1)
+    )
+    for happened, ref in newest.tuples():
+        if (one := (await released(db, sight, [ref])).get(ref.id)) is not None:
+            said = happened.params
+            by_agent = not happened.origin.startswith("source:")
+            last = Last(
+                *(one.kind, one.name, happened.what, happened.happened_at, by_agent),
+                *(said.get("field"), said.get("to")),
+            )
+            return last, frozenset({one.mark, *entries_of(happened.data_rights)})
+    return None, frozenset()
 
 
 # --------------------------------------------------------------------- the pointer

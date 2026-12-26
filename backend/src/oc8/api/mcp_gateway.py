@@ -190,6 +190,7 @@ from oc8.skills.runtime import (
     skill_tool_schemas,
 )
 from oc8.world import touches
+from oc8.world.overview import overview_for, with_overview
 from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
 from oc8.world.tools import world_tools_for
 
@@ -1947,6 +1948,16 @@ async def _call_tool(
                     logger.warning(
                         "record link env for %s could not be resolved", conn.name, exc_info=True
                     )
+            overview = await overview_for(
+                db,
+                run=run,
+                agent=agent,
+                conn=conn,
+                login=reader.account,
+                tool=tc.name,
+                arguments=tc.arguments,
+                result=replay,
+            )
             replay, _issued = await enrich_and_remember(
                 db,
                 tenant_id=run.tenant_id,
@@ -1965,7 +1976,7 @@ async def _call_tool(
                 ok=not replay.startswith("ERROR:"),
             )
             await db.commit()
-            return _tool_result(replay)
+            return _tool_result(with_overview(replay, overview))
 
     # Before the call, never after: the point is that the recipient is not
     # reached a second time, and a check that ran afterwards would only be able
@@ -2188,6 +2199,16 @@ async def _call_tool(
         arguments=tc.arguments,
         result=output,
     )
+    overview = await overview_for(
+        db,
+        run=run,
+        agent=agent,
+        conn=conn,
+        login=login_key(conn, launch.identity.login),
+        tool=tc.name,
+        arguments=tc.arguments,
+        result=output,
+    )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.
     output, issued = await enrich_and_remember(
@@ -2220,7 +2241,8 @@ async def _call_tool(
     fenced = fence(shorten_long_strings(output), source=f"{conn.name}:{tc.name}")
     # oc8's own lines, after the fence: how the agent gets each fetched file
     # into its own workspace.
-    return _tool_result("\n".join([fenced, *_fetch_lines(run.id, kept)]))
+    told = "\n".join([fenced, *_fetch_lines(run.id, kept)])
+    return _tool_result(with_overview(told, overview))
 
 
 def _fetch_lines(run_id: uuid.UUID, kept: list[KeptFile]) -> list[str]:
