@@ -143,7 +143,9 @@ some may be missing:
 Every answer to you carries the same mark that your own login decided, whether
 or not anything is missing. The first question after a while takes some seconds
 longer, as oc8 signs in to Odoo with your login. If Odoo does not answer within
-about ten seconds, the answer says so. What Odoo said about your rights is remembered for up to five
+about ten seconds, or twenty for how two things are connected, the answer says
+so. This holds for "nothing found" too: there may be something that Odoo did not
+show in time. What Odoo said about your rights is remembered for up to five
 minutes.
 
 ## The same thing, or not

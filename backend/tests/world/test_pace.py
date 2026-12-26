@@ -20,6 +20,7 @@ from oc8.world.read import changes, path, search, suggestions, view
 from oc8.world.sight import confirmed
 from tests.world.chart import ENTITIES, Chart, ago
 from tests.world.source import Pace
+from tests.world.test_read import _call
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -348,3 +349,57 @@ async def test_a_step_more_is_not_for_what_is_hidden(chart: Chart, where: str) -
     assert len(told[0][0].records) == 2
     # There was one.
     assert len(told[0][1]) > QUESTIONS["view"][2]
+
+
+@pytest.mark.parametrize("silent", [False, True])
+async def test_nothing_found_says_that_a_system_did_not_answer(chart: Chart, silent: bool) -> None:
+    """And nothing of why there is nothing: hidden or not there is one answer, after the
+    same calls."""
+    a, b = await chart.ref("Klein Bau"), await chart.ref("Nord Bau")
+    hidden = await chart.ref("S1", "sale.order")
+    await chart.link(hidden, a)
+    who = await chart.person("anna")
+    await chart.acme.credential(owner=who)
+    await chart.opens(a, b)
+    for kind in (*ENTITIES, "crm.lead", "project.project"):
+        chart.bridge.records.setdefault(kind, [])
+
+    def no_invoices(call: Any, _: Any) -> None:
+        if silent and call.arguments["model"] == "account.move":
+            raise RuntimeError("away")
+
+    chart.bridge.race = no_invoices
+
+    async def told(method: str, path: str, **asked: Any) -> tuple[Any, ...]:
+        await chart.forget()
+        chart.bridge.calls.clear()
+        got = await _call(chart, method, path, "anna@acme.test", **asked)
+        return got.status_code, got.json(), chart.bridge.sent()
+
+    detail = {"code": "nothing_to_see", **({"silent": ["odoo"]} if silent else {})}
+    unconnected = await told("GET", "/path", params={"a": str(a), "b": str(b)})
+    assert unconnected[:2] == (404, {"detail": detail})
+    no_end = []
+    for one in (hidden, uuid.uuid4()):
+        ends = {"a": str(a), "b": str(one)}
+        no_end.append(
+            [
+                await told("GET", "/path", params=ends),
+                await told("GET", f"/things/{one}"),
+                await told("GET", f"/things/{one}/queries"),
+                await told("POST", f"/things/{one}/queries/open_invoices"),
+                await told("POST", "/corrections", json={**ends, "verdict": "same"}),
+                await told("DELETE", "/corrections", params=ends),
+            ]
+        )
+    # An id that is not there is asked about as one that is hidden.
+    assert no_end[0] == no_end[1]
+    assert all(got[:2] == (404, {"detail": detail}) for got in no_end[0])
+    assert all(got[2] for got in no_end[0])
+
+
+async def test_nothing_is_said_of_a_silent_system_to_who_has_no_login_to_it(chart: Chart) -> None:
+    await chart.person("ben", "contacts")
+    chart.bridge.fails = RuntimeError("away")
+    got = await _call(chart, "GET", f"/things/{uuid.uuid4()}", "ben@acme.test")
+    assert got.json() == {"detail": {"code": "nothing_to_see"}}

@@ -8,9 +8,9 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from typing import Annotated, Final
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import AfterValidator, AwareDatetime
@@ -264,10 +264,14 @@ async def _sight(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
     return await world_sight(db, asker=asker, agent=None, own_login=True)
 
 
-def _nothing() -> HTTPException:
+def _nothing(silent: Collection[str] = ()) -> HTTPException:
     """For what is hidden, what is not there and what does not hang together: which
-    of them it is, is not said."""
-    return HTTPException(status.HTTP_404_NOT_FOUND, {"code": "nothing_to_see"})
+    of them it is, is not said. `silent`: the systems that did not answer, so that there
+    may be something all the same."""
+    detail: dict[str, Any] = {"code": "nothing_to_see"}
+    if silent:
+        detail["silent"] = sorted(silent)
+    return HTTPException(status.HTTP_404_NOT_FOUND, detail)
 
 
 @router.get("/search", response_model=WorldFoundDTO, dependencies=_VIEW)
@@ -286,9 +290,10 @@ async def search_things(
 async def view_thing(
     ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
 ) -> WorldThingDTO:
-    thing = await read.view(db, await _sight(db, principal), ref_id)
+    sight = await _sight(db, principal)
+    thing = await read.view(db, sight, ref_id)
     if thing is None:
-        raise _nothing()
+        raise _nothing(sight.silent)
     return WorldThingDTO.model_validate(thing)
 
 
@@ -300,9 +305,10 @@ async def find_path(
     b: uuid.UUID,
     steps: Annotated[int, Query(ge=1, le=read.MOST_STEPS)] = read.MOST_STEPS,
 ) -> WorldWayDTO:
-    found = await read.path(db, await _sight(db, principal), a, b, steps=steps)
+    sight = await _sight(db, principal)
+    found = await read.path(db, sight, a, b, steps=steps)
     if found is None:
-        raise _nothing()
+        raise _nothing(sight.silent)
     return WorldWayDTO.model_validate(found)
 
 
@@ -344,7 +350,7 @@ async def list_queries(
         db, asker=asker, agent=None, run=None, own_login=True, grant=None, ref_id=ref_id
     )
     if isinstance(found, Nothing):
-        raise _nothing()
+        raise _nothing(found.silent)
     return WorldQueriesDTO.model_validate(found)
 
 
@@ -367,7 +373,7 @@ async def ask_query(
         key=key,
     )
     if isinstance(found, Nothing):
-        raise _nothing()
+        raise _nothing(found.silent)
     return WorldAnswerDTO.model_validate(found)
 
 
@@ -413,9 +419,10 @@ async def withdraw_correction(
 async def _both_visible(
     db: AsyncSession, principal: CurrentPrincipal, a: uuid.UUID, b: uuid.UUID
 ) -> None:
-    seen = await read.visible_refs(db, await _sight(db, principal), {a, b})
+    sight = await _sight(db, principal)
+    seen = await read.visible_refs(db, sight, {a, b})
     if seen.keys() != {a, b}:
-        raise _nothing()
+        raise _nothing(sight.silent)
 
 
 @contextmanager

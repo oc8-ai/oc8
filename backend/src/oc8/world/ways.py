@@ -130,9 +130,15 @@ class QueryResult:
 
 @dataclass(frozen=True)
 class Nothing:
-    """No such record or query for this asker: which of them it is, is not said."""
+    """No such record or query for this asker: which of them it is, is not said. Of a
+    system that is `silent` there may be one."""
 
+    silent: list[str]
     made_from: Marks
+
+
+def _nothing(sight: WorldSight) -> Nothing:
+    return Nothing(sorted(sight.silent), _everything(sight))
 
 
 # ------------------------------------------------------------------ the system map
@@ -370,7 +376,7 @@ async def offered(
     sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
     ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
     if ref is None:
-        return Nothing(_everything(sight))
+        return _nothing(sight)
     asking = await _asking(db, sight, asker, agent, run, own_login, grant, ref)
     queries = (
         [
@@ -406,18 +412,18 @@ async def run_query(
         sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
         ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
         if ref is None:
-            return Nothing(_everything(sight))
+            return _nothing(sight)
         asking = await _asking(db, sight, asker, agent, run, own_login, grant, ref)
         query = asking.queries.get(key) if asking else None
         if asking is None or query is None:
-            return Nothing(_everything(sight))
+            return _nothing(sight)
         parts, capped = await _parts(db, sight, ref)
         about = [ref, *parts]
         capped, about = capped or len(about) > MOST_IDS, about[:MOST_IDS]
         ids = [as_id(one.record_id) for one in about]
         # The rules see the ids too.
         if not await asking.allows(query, ids):
-            return Nothing(_everything(sight))
+            return _nothing(sight)
         try:
             call = await prepared(db, asking.source, query, login=asking.login, record_ids=ids)
         except WorldProblem as exc:
@@ -427,7 +433,7 @@ async def run_query(
     more = False
     # Counted last: a call that cannot be made is none.
     if call is not None and not await asking.counts(query, ids):
-        return Nothing(_everything(sight))
+        return _nothing(sight)
     outcome: str = problem or "aborted"
     try:
         if call is not None:
