@@ -12,12 +12,12 @@ What is hidden, what is not there and what may not be asked get one answer (`Not
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -36,7 +36,9 @@ from oc8.world.sight import (
     MOST_ASKED,
     SeenRef,
     WorldSight,
+    askable,
     confirmed,
+    known,
     parts_shown,
     visible,
     world_sight,
@@ -292,6 +294,12 @@ def _reached(sight: WorldSight, source_id: uuid.UUID) -> frozenset[str]:
     return sight.kinds.get(source_id, frozenset()) | theirs
 
 
+async def has_systems(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Whether the organisation has a system on the map at all."""
+    of_it = exists().where(m.WorldSource.tenant_id == tenant_id)
+    return bool(await db.scalar(select(of_it)))
+
+
 # --------------------------------------------------------------------- the pointer
 
 
@@ -308,6 +316,18 @@ async def pointer(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Pointer:
         login = own.login if own and not released else await login_of(db, source)
         url = _url(source, conn, declared, login, ref)
     return Pointer(sight.systems[source.id], ref.entity, ref.record_id, tool, arguments, url)
+
+
+async def pointers(
+    db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, Pointer]:
+    """`pointer` for those of `ref_ids` that are known to be seen: of an answer that was
+    given in this sight, all of them. Asks no system."""
+    rows = await db.scalars(
+        select(m.WorldRef).where(one_of(m.WorldRef.id, ref_ids), askable(sight))
+    )
+    seen, _ = await known(db, sight, list(rows))
+    return {ref.id: await pointer(db, sight, ref) for ref in seen}
 
 
 def _reading(

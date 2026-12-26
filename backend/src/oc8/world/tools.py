@@ -17,12 +17,10 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
-from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.runtime.fencing import fence, one_line
@@ -30,7 +28,7 @@ from oc8.world import read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.contract import LinkKind
 from oc8.world.read import Card, Line, Marks, Record
-from oc8.world.sight import WorldSight, askable, known, world_sight
+from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
     FOR_OUTSIDE,
     WORLD_ASK,
@@ -68,9 +66,7 @@ async def world_tools_for(
 ) -> frozenset[str]:
     """The tools `run` is offered: none where they could never answer. `asker`: when the
     caller knows it."""
-    if run is None or not await db.scalar(
-        select(exists().where(m.WorldSource.tenant_id == run.tenant_id))
-    ):
+    if run is None or not await ways.has_systems(db, run.tenant_id):
         return frozenset()
     if asker is None:
         asker = await _asker_of(db, run)
@@ -446,10 +442,7 @@ async def _places(
     db: AsyncSession, sight: WorldSight, cards: Iterable[Card]
 ) -> dict[uuid.UUID, ways.Pointer]:
     """Where the records of an answer are. Asks no system again."""
-    ids = {card.ref_id for card in cards}
-    rows = await db.scalars(select(m.WorldRef).where(one_of(m.WorldRef.id, ids), askable(sight)))
-    seen, _ = await known(db, sight, list(rows))
-    return {ref.id: await ways.pointer(db, sight, ref) for ref in seen}
+    return await ways.pointers(db, sight, {card.ref_id for card in cards})
 
 
 def _where(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
