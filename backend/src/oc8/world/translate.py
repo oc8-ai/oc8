@@ -113,6 +113,18 @@ def translate(decl: EntityDecl, record: Mapping[str, Any]) -> Translated:
     )
 
 
+def keys_of_waiting(decl: EntityDecl, record: Mapping[str, Any]) -> set[tuple[Any, str]]:
+    """The keys (rule, value) of a record that comes in only when another names it, or
+    may be one. None of any other."""
+    if decl.only_when_linked is None or _holds(decl.only_when_linked, record) is False:
+        return set()
+    part = decl.part_of
+    if part is not None and _holds(part.when, record) is True:
+        return set()
+    found = _keys(decl, record, _links(decl, record, is_part=False))
+    return {(rule, value) for rule, value in found.items() if value is not None}
+
+
 def changed_at(decl: EntityDecl, record: Mapping[str, Any]) -> dt.datetime | None:
     """When the record changed in its system; None: it does not say."""
     value = record.get(decl.changed)

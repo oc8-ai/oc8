@@ -129,6 +129,9 @@ class _Asking:
     named: dict[uuid.UUID, bool] = field(default_factory=dict)
     #: Those the newest records of the person's own name; None: not asked yet.
     persons: set[uuid.UUID] | None = None
+    #: The keys of private persons the systems found for a search, whether they are on
+    #: the map or not: that they are there would tell that something names them.
+    waiting: set[Key] = field(default_factory=set)
     no_cache: bool = False
 
 
@@ -835,11 +838,17 @@ def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
 
 
 async def confirmed(
-    db: AsyncSession, sight: WorldSight, refs: Sequence[m.WorldRef]
+    db: AsyncSession,
+    sight: WorldSight,
+    refs: Sequence[m.WorldRef],
+    *,
+    passing: Collection[m.WorldRef] = (),
 ) -> list[SeenRef]:
     """Those of `refs` the asker may see, in their order, with what they may see of
     each. One step of a question: every system the person has a login to is asked, also
-    about nothing."""
+    about nothing. `passing`: those of `refs` that hang on private persons whom maybe nothing
+    names. What is said of them is for this question only: a later one would tell by an
+    answer that is older that they do. So is what is said of a person's addresses."""
     free = await released(db, sight, refs)
     if not sight.own:
         return [free[ref.id] for ref in refs if ref.id in free]
@@ -849,7 +858,9 @@ async def confirmed(
     parts = await _parts_of(db, persons)
     ask_about = [ref for ref in [*rest, *(part for _, part in parts)] if not sight.opens(ref)]
     whose = [*persons.values(), *(part for _, part in parts)]
-    told = await _ask(db, sight, ask_about, whose)
+    for_now = {_name(ref) for ref in passing}
+    for_now |= {_name(part) for _, part in parts} - {_name(ref) for ref in rest}
+    told = await _ask(db, sight, ask_about, whose, for_now)
     found = await _find_named(db, sight, persons, parts, told)
     named |= {id_: id_ in found for id_ in persons}
     return _known(sight, refs, free)[0]
@@ -1177,6 +1188,7 @@ async def _theirs(
     if not sight.own:
         return set(), False
     answers = await _answers(db, sight, questions)
+    sight.asking.waiting |= {key for shown in answers if shown for key in shown.waiting}
     return await _listed(db, sight, zip(questions, answers, strict=True), bare_too=bare_too)
 
 
@@ -1284,11 +1296,12 @@ async def _ask(
     sight: WorldSight,
     refs: Iterable[m.WorldRef],
     whose: Collection[m.WorldRef],
+    for_now: Collection[_Name] = (),
 ) -> list[_Name]:
     """Find out which of `refs` the systems show to the person's own login, and which
     records that name one of `whose` (returned: those that tell it). Asks about every
     kind of record that is not released, about no record where there is nothing to ask,
-    and always the cache."""
+    and always the cache. Of `for_now` nothing is kept."""
     asking = sight.asking
     names = {_name(ref) for ref in refs} - asking.said.keys()
     names = {name for name in names if name[1] in sight.own[name[0]].kinds}
@@ -1325,7 +1338,7 @@ async def _ask(
         # Only of those asked about: a hidden link may have brought the others.
         said.update({(*kind, id_): told.get(id_, "nothing") for id_ in answered})
     asking.said |= said
-    await _keep(sight, said)
+    await _keep(sight, {name: one for name, one in said.items() if name not in for_now})
     return telling
 
 

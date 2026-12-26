@@ -118,13 +118,13 @@ class Bridge:
         if self.fails is not None:
             raise self.fails
         if self.login_problem is not None:
-            raise McpToolError(f"{MARKER}: the login was refused")
+            raise McpToolError(f"{MARKER}: the login was refused", refused=True)
         kind = arguments["model"]
         if kind not in self.records:
-            raise McpToolError(f"{MARKER}: '{kind}' is not open")
+            raise McpToolError(f"{MARKER}: '{kind}' is not open", refused=True)
         named = {*arguments["fields"], *(c[0] for c in arguments["domain"] if isinstance(c, list))}
         if missing := sorted(named & self.unknown_fields):
-            raise McpToolError(f"{MARKER}: invalid field {missing}")
+            raise McpToolError(f"{MARKER}: invalid field {missing}", refused=True)
         found = self.records[kind]
         if self.searches:
             found = [row for row in found if _found(row, arguments["domain"])]

@@ -17,6 +17,7 @@ import random
 import re
 import uuid
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -248,6 +249,15 @@ class World:
             await chart.key(id_, "vat", "held")
         for pair in ((b, a2), (a, hidden), (a2, hidden)):
             await chart.said(*pair)
+        # Somebody who works at a firm nobody sees, and is a private customer too.
+        self.eva = await self._ref("desk", kind="person")
+        private = await self._ref("odoo", kind="person", only_when_named=True)
+        order = await self._ref("odoo", "sale.order")
+        for id_ in (self.eva, private):
+            await chart.key(id_, "mail", "rare@eva.de")
+        await self._link(order, private, "belongs_to")
+        await self._link(self.eva, hidden, "works_at")
+        self.shown = {self.rows[id_].record for id_ in (self.task, private, order)}
 
     async def crowd(self, many: int) -> None:
         """Hidden records before all others: by name, by time, at every key and at every
@@ -385,8 +395,13 @@ def _place(source: m.WorldSource) -> tuple[str, str]:
 
 
 async def _everything(
-    db: AsyncSession, eyes: Eyes, ids: list[uuid.UUID], pairs: list[tuple[uuid.UUID, uuid.UUID]]
-) -> dict[str, Any]:
+    chart: Chart,
+    db: AsyncSession,
+    eyes: Eyes,
+    ids: list[uuid.UUID],
+    pairs: list[tuple[uuid.UUID, uuid.UUID]],
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """The answers, and how many calls each took."""
     once: list[Any] = []
 
     async def sight() -> Any:
@@ -397,19 +412,25 @@ async def _everything(
         return once[0]
 
     said: dict[str, Any] = {}
+    calls: dict[str, int] = {}
+
+    async def ask(name: str, question: Callable[..., Awaitable[Any]], *of: Any, **how: Any) -> None:
+        chart.bridge.calls.clear()
+        said[name] = await question(db, await sight(), *of, **how)
+        calls[name] = len(chart.bridge.calls)
+
     for text in ("solar", "klein", "solar21.de", "e.klein@solar21.de", "DE811907980"):
-        said[f"search {text}"] = await search(db, await sight(), text)
-    said["search 2"] = await search(db, await sight(), "a", limit=2)
-    said["search people"] = await search(db, await sight(), "e", kinds=["person"])
+        await ask(f"search {text}", search, text)
+    await ask("search 2", search, "a", limit=2)
+    await ask("search people", search, "e", kinds=["person"])
     for limit in (1, 3, 200):
-        since = NOW - dt.timedelta(days=9)
-        said[f"changes {limit}"] = await changes(db, await sight(), since, limit=limit)
-    said["suggestions"] = await suggestions(db, await sight())
+        await ask(f"changes {limit}", changes, NOW - dt.timedelta(days=9), limit=limit)
+    await ask("suggestions", suggestions)
     for id_ in ids:
-        said[f"view {id_}"] = await view(db, await sight(), id_)
+        await ask(f"view {id_}", view, id_)
     for a, b in pairs:
-        said[f"path {a} {b}"] = await path(db, await sight(), a, b)
-    return said
+        await ask(f"path {a} {b}", path, a, b)
+    return said, calls
 
 
 async def _all_stored(db: AsyncSession, _: Any) -> list[tuple[uuid.UUID, str, uuid.UUID]]:
@@ -542,7 +563,7 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
         if eyes.has_login:
             records = sorted({row.record for row in world.rows.values()})
             open_ = {record for record in records if world.dice.random() < 0.6}
-            open_ |= {world.rows[world.task].record}
+            open_ |= world.shown
             open_ -= {row.record for row in world.rows.values() if row.area == NOBODYS}
             eyes.shown = {id_ for id_ in ids if world.rows[id_].record in open_}
             nth = [one.called for one in askers if one.has_login].index(eyes.called)
@@ -552,7 +573,7 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
             chart.bridge.unknown_fields = eyes.closed
         seen = _visible(eyes, world.rows, world.links)
         hidden = {str(id_) for id_ in ids if id_ not in seen}
-        asked_for = [*world.dice.sample(ids, 8), *list(seen)[:6]]
+        asked_for = [world.eva, *world.dice.sample(ids, 8), *list(seen)[:6]]
         pairs = [(a, b) for a, b in (world.dice.sample(ids, 2) for _ in range(6))]
         await chart.forget()
         async with chart.acme.app_session(chart.acme.tenant) as db:
@@ -565,7 +586,7 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
                 shown = await visible_refs(db, sight, ids)
             assert shown.keys() == seen.keys(), eyes.called
             await chart.forget()
-            before = await _everything(db, eyes, asked_for, pairs)
+            before, calls = await _everything(chart, db, eyes, asked_for, pairs)
             for asked, answer in before.items():
                 said = repr(answer)
                 assert not [id_ for id_ in hidden if id_ in said], (eyes.called, asked)
@@ -576,9 +597,17 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
                     assert answer.made_from <= _made_from(eyes, world), (eyes.called, asked)
             await chart.forget()
             await world.delete_hidden(db, eyes, seen)
-            after = await _everything(db, eyes, asked_for, pairs)
+            after, calls_after = await _everything(chart, db, eyes, asked_for, pairs)
             for asked, answer in before.items():
                 assert answer == after[asked], (eyes.called, asked)
+            # A link is of what a visible record says, but where it leads is not on the map:
+            # nor may that there is one cost a call.
+            await chart.forget()
+            await db.execute(delete(m.WorldLink).where(m.WorldLink.to_ref_id.is_(None)))
+            unlinked, calls_unlinked = await _everything(chart, db, eyes, asked_for, pairs)
+            for asked, answer in before.items():
+                assert answer == unlinked[asked], (eyes.called, asked)
+            assert calls == calls_after == calls_unlinked, eyes.called
             told += len(before["changes 200"].lines) + len(before["suggestions"].pairs)
             await db.rollback()
     # Something was there to tell.

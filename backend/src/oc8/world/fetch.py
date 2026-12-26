@@ -35,6 +35,7 @@ from oc8.guardrails.lookup import DeadlinePassed, within_deadline
 from oc8.oauth.errors import OAuthReauthRequired
 from oc8.secrets.service import SecretNotFound
 from oc8.world.contract import complete_filter, either
+from oc8.world.joins import Key
 from oc8.world.problems import WorldProblem
 from oc8.world.sources import (
     Login,
@@ -45,6 +46,7 @@ from oc8.world.sources import (
     place_of,
     stored_login,
 )
+from oc8.world.translate import keys_of_waiting
 
 if TYPE_CHECKING:
     from oc8.world.contract import EntityDecl, PageDecl, QueryDecl, WorldDecl
@@ -72,7 +74,12 @@ class Incomplete(WorldProblem):
 
 
 class _Refused(Exception):
-    """The tool refused the call. Why, only its text says, which stays there."""
+    """The tool refused the call. Why, only its text says, which stays there. Not
+    `clearly`: its system may as well have been away or too slow."""
+
+    def __init__(self, *, clearly: bool = False) -> None:
+        super().__init__()
+        self.clearly = clearly
 
 
 @dataclass(frozen=True)
@@ -278,6 +285,8 @@ class Shown:
     complete: bool = True
     #: There are more than `most`.
     more: bool = False
+    #: The keys of those that come into the map only when another names them.
+    waiting: frozenset[Key] = frozenset()
 
 
 async def open_sessions(
@@ -356,6 +365,7 @@ async def look(
         }[level]
         where = question.where(decl, fields)
         shown: list[str] = []
+        waiting: set[Key] = set()
         while True:
             arguments = world.page.arguments(
                 question.entity,
@@ -371,10 +381,13 @@ async def look(
                 page = _page(text, world.page, ["id", *fields], limit=size, offset=len(shown))
             except (_Refused, WorldProblem) as exc:
                 # What came before is an answer all the same.
-                return Shown(level, frozenset(shown), complete=False) if shown else exc
+                so_far = Shown(level, frozenset(shown), complete=False, waiting=frozenset(waiting))
+                return so_far if shown else exc
             shown += [str(record["id"]) for record in page.records]
+            waiting |= {key for record in page.records for key in keys_of_waiting(decl, record)}
             if len(shown) >= min(page.total, question.most):
-                return Shown(level, frozenset(shown), more=page.total > len(shown))
+                more = page.total > len(shown)
+                return Shown(level, frozenset(shown), more=more, waiting=frozenset(waiting))
 
     def entity_of(n: int) -> EntityDecl:
         return ready[questions[n].source.id][1].entities[questions[n].entity]
@@ -391,9 +404,13 @@ async def look(
         for n, answer in zip(now, found, strict=True):
             if isinstance(answer, Shown):
                 answers[n] = answer
-            elif isinstance(answer, _Refused | Incomplete):
+                continue
+            # Also where it was refused before with more fields: that this kind is not
+            # open is known only when the last try was refused.
+            is_refusal = isinstance(answer, _Refused) and answer.clearly
+            answers[n] = Shown(None) if is_refusal else None
+            if is_refusal or isinstance(answer, Incomplete):
                 refused.append(n)
-                answers[n] = Shown(None) if isinstance(answer, _Refused) else None
         if level == "whole":
             # A login that shows one kind works.
             works = {questions[n].source.id for n, a in enumerate(answers) if a and a.level}
@@ -478,9 +495,11 @@ async def answer_to(call: DeclaredCall) -> Page:
     source, login, page, asked = call.source, call.login, call.page, call.arguments
     try:
         text = await _call(call.conn, call.launch, call.tool, asked, deadline=call.ends)
-    except _Refused:
+    except _Refused as exc:
         async with tenant_session(source.tenant_id) as db:
             await LoginCheck().require(db, login, deadline=call.ends, ends_session=True)
+        if not exc.clearly:
+            raise SourceUnavailable("unreachable") from None
         raise LoginRefused("kind_not_readable") from None
     async with tenant_session(source.tenant_id) as db:
         # The address may have changed while the system answered. The login as it is
@@ -580,8 +599,8 @@ async def _call(
         )
     except mcp_pool.McpThrottled as exc:
         raise _as_sent(exc, SourceUnavailable("busy")) from None
-    except McpToolError:
-        raise _Refused from None
+    except McpToolError as exc:
+        raise _Refused(clearly=exc.refused) from None
     except (DeadlinePassed, TimeoutError):
         logger.warning("map: %s did not answer in time", conn.id)
         raise SourceUnavailable("no_answer") from None

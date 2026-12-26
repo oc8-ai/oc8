@@ -42,7 +42,6 @@ from oc8.world.sight import (
     MOST_ASKED,
     SeenRef,
     WorldSight,
-    as_told,
     askable,
     confirmed,
     known,
@@ -162,7 +161,9 @@ class Judged:
                 unasked = new_keys - self._beside.keys()
                 asks = least >= 0 or bool(unasked or follow - self._ahead)
                 asks = asks or any(self._leads_on(id_) for id_ in relate)
-                if asks:
+                # What else was found the last step asks about (`_settle`).
+                companies = any(self.seen[id_].kind == _COMPANY for id_ in relate)
+                if least >= 0 or unasked or companies:
                     theirs |= await self._near(db, unasked, relate, found - self._asked)
                 theirs |= await persons_named(db, self.sight)
             found |= await self._keyed(db, new_keys, theirs)
@@ -185,7 +186,8 @@ class Judged:
         others = await db.scalars(select(m.WorldRef).where(one_of(m.WorldRef.id, found)))
         doubtful: set[Key] | None = None
         if self._doubts:
-            doubtful = await self._keys_of_open(db) - self._holders.keys()
+            waiting = self.sight.asking.waiting - self._holders.keys()
+            doubtful = {key for key in waiting if self.by_domain or key[0] != "domain"}
         companies = [self.seen[id_] for id_ in relate if self.seen[id_].kind == _COMPANY]
         near_ = await near(db, self.sight, keys, companies, list(others), doubtful)
         if doubtful is not None:
@@ -193,18 +195,6 @@ class Judged:
             self._beside = {} if near_.cut else dict.fromkeys(doubtful, near_.beside)
             self._doubts = False
         return near_.ids
-
-    async def _keys_of_open(self, db: AsyncSession) -> set[Key]:
-        shown = {id_: as_told(self.sight, ref) for id_, ref in self._open.items()}
-        key = m.WorldKey
-        rows = await db.execute(
-            select(key.ref_id, key.rule, key.value).where(one_of(key.ref_id, shown))
-        )
-        return {
-            (rule, value)
-            for id_, rule, value in rows.tuples()
-            if (ref := shown[id_]) and ref.tells(rule) and (self.by_domain or rule != "domain")
-        }
 
     async def _meet(self, db: AsyncSession, new: Collection[uuid.UUID]) -> None:
         self._asked |= set(new)
@@ -232,16 +222,15 @@ class Judged:
         if self._also is not None:
             also = await self._also(db, self.sight, {*self.seen, *around})
             beside |= {ref.id: ref for ref in also}
-        shown = await confirmed(db, self.sight, [*(beside | open_).values()])
+        for_now = [ref for id_, ref in beside.items() if id_ not in open_]
+        shown = await confirmed(db, self.sight, [*(beside | open_).values()], passing=for_now)
         self.seen |= {ref.id: ref for ref in shown if ref.id in open_}
         self._ahead |= around
 
     def _leads_on(self, id_: uuid.UUID) -> bool:
-        """Whether only the systems can say more of its family."""
-        if self.seen[id_].kind == _COMPANY:
-            return True
-        family = self._family[id_]
-        return id_ not in self._ahead and bool(family.parents or family.firms)
+        """Whether only the systems can say more of its family. Not whether it has a firm:
+        that may be a hidden one."""
+        return self.seen[id_].kind == _COMPANY or id_ not in self._ahead
 
     def _next(self, linked: set[uuid.UUID]) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
         """Whom to follow, and of whom the family tells more."""

@@ -10,10 +10,11 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
+from oc8.agent.mcp_client import McpToolError
 from oc8.world import read
 from oc8.world import sight as sight_module
 from oc8.world.read import changes, path, search, suggestions, view
@@ -290,6 +291,136 @@ async def test_private_persons_nobody_names_take_no_place_among_the_keys(
         assert (hit.record.ref_id, hit.systems) == (eva, ["odoo"] if there else ["desk", "odoo"])
 
 
+async def test_how_many_private_persons_the_map_has_costs_no_step(chart: Chart) -> None:
+    """The login shows 25 of them. That one is on the map tells that something names them,
+    and it is nothing visible."""
+    await chart.on("desk")
+    eva = await chart.ref("Eva Klein", kind="person", only_when_named=True)
+    desk = await chart.ref("Eva", system="desk", kind="person")
+    for one in (eva, desk):
+        await chart.key(one, "mail", "z.eva@klein.de")
+    order = await chart.ref("S1", "sale.order")
+    await chart.link(order, eva)
+    anna = await chart.person("anna", desk=True)
+    await chart.acme.credential(owner=anna)
+    await chart.opens(eva, order)
+    shown = chart.bridge.records["res.partner"]
+    many = sight_module._MOST_KEYS + 5
+    shown += [
+        {**shown[0], "id": 9000 + n, "name": f"Klein {n}", "email": f"a{n}@klein.de"}
+        for n in range(many)
+    ]
+    for kind in (*ENTITIES, "crm.lead", "project.project"):
+        chart.bridge.records.setdefault(kind, [])
+    told, there = [], 0
+    for on_the_map in (0, many - 6, many):
+        for n in range(there, on_the_map):
+            one = await chart.ref(
+                f"Klein {n}", kind="person", only_when_named=True, record_id=str(9000 + n)
+            )
+            await chart.key(one, "mail", f"a{n}@klein.de")
+            await chart.link(await chart.ref(f"H{n}", "sale.order"), one)
+        there = on_the_map
+        await chart.forget()
+        chart.bridge.calls.clear()
+        async with chart.asks(anna) as (db, sight):
+            found = await search(db, sight, "klein")
+        told.append((found, chart.bridge.sent()))
+    assert told[0] == told[1] == told[2]
+    assert [hit.record.ref_id for hit in told[0][0].hits] == [eva]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        TimeoutError(),
+        mcp_pool.McpThrottled("odoo", 1),
+        RuntimeError("broken"),
+        # The bridge does not say that it was refused.
+        McpToolError("Odoo is not reachable."),
+        "cut",
+    ],
+    ids=["late", "busy", "broken", "no refusal", "cut"],
+)
+@pytest.mark.parametrize("level", ["whole", "required"])
+async def test_a_kind_that_does_not_answer_is_silent_and_not_closed(
+    chart: Chart, fault: Any, level: str
+) -> None:
+    """Also when it was refused before with more fields."""
+    firm, order = await chart.ref("Klein Bau"), await chart.ref("S1", "sale.order")
+    await chart.link(order, firm)
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, order)
+    chart.bridge.unknown_fields = {"vat"} if level == "required" else set()
+
+    def fails(call: Any, page: list[Any]) -> None:
+        if call.arguments["model"] == "res.partner":
+            if isinstance(fault, BaseException):
+                raise fault
+            page.clear()
+
+    async def told() -> list[tuple[Any, list[str]]]:
+        said: list[tuple[Any, list[str]]] = []
+        for ask in (
+            lambda db, sight: view(db, sight, firm),
+            lambda db, sight: view(db, sight, order),
+            lambda db, sight: search(db, sight, "klein"),
+        ):
+            async with chart.asks(anna) as (db, sight):
+                said.append((await ask(db, sight), sorted(sight.silent)))
+        return said
+
+    await chart.forget()
+    chart.bridge.race = fails
+    away = await told()
+    assert [silent for _, silent in away] == [["odoo"]] * 3
+    assert away[0][0] is None and away[2][0].hits == []
+    chart.bridge.race = None
+    # Nothing of it was kept.
+    again = await told()
+    await chart.forget()
+    assert again == await told()
+    assert again[0][0] is not None and again[1][0].links and again[2][0].hits
+
+
+@pytest.mark.parametrize("by", ["said", "part"])
+async def test_what_hangs_on_a_private_person_nobody_names_is_not_kept(
+    chart: Chart, by: str
+) -> None:
+    """An answer that is older than another would tell that it does."""
+    eva = await chart.ref("Eva Klein", kind="person", only_when_named=True)
+    kind = "address" if by == "part" else "company"
+    firms = [await chart.ref(f"Nord {n}", kind=kind) for n in range(2)]
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    for kind in ("crm.lead", "project.project"):
+        chart.bridge.records.setdefault(kind, [])
+    told = []
+    for hangs in (False, True):
+        if hangs:
+            for firm in firms:
+                await (chart.said(eva, firm) if by == "said" else chart.link(firm, eva, "part_of"))
+        await chart.forget()
+        # Of the firms one is taken from her afterwards, and one given.
+        await chart.opens(eva, firms[0])
+        for one in chart.bridge.records["res.partner"]:
+            one["parent_id"] = False
+        async with chart.asks(anna) as (db, sight):
+            assert (await search(db, sight, "klein")).hits == []
+        await chart.opens(eva, firms[1])
+        for one in chart.bridge.records["res.partner"]:
+            one["parent_id"] = False
+        seen = []
+        for firm in firms:
+            chart.bridge.calls.clear()
+            async with chart.asks(anna) as (db, sight):
+                seen.append((await view(db, sight, firm) is not None, chart.bridge.sent()))
+        told.append(seen)
+    assert told[0] == told[1]
+    assert [shown for shown, _ in told[0]] == [False, True]
+
+
 async def test_a_login_that_may_not_read_a_key_still_finds_the_name(chart: Chart) -> None:
     firm = await chart.ref("DE811907980 Holding")
     await chart.key(firm, "vat", "DE811907980")
@@ -305,7 +436,7 @@ async def test_a_login_that_may_not_read_a_key_still_finds_the_name(chart: Chart
 @pytest.mark.parametrize("where", ["above", "said"])
 async def test_a_step_more_is_not_for_what_is_hidden(chart: Chart, where: str) -> None:
     """What is found last leads further, and that takes as many calls whether something
-    hidden hangs on it or not."""
+    hidden hangs on it, something that is not on the map, or nothing."""
     await chart.on("desk")
     start = await chart.ref("Eva Klein", system="desk", kind="person")
     anna = await chart.person("anna", desk=True)
@@ -329,12 +460,15 @@ async def test_a_step_more_is_not_for_what_is_hidden(chart: Chart, where: str) -
             await chart.key(one, "vat", "DE811907980")
         shown = [other]
     told = []
-    for there in (False, True):
+    for there in ("hidden", "not on the map", "nothing"):
         async with chart.acme.app_session(chart.acme.tenant) as db:
             for link in await db.scalars(select(m.WorldLink).where(m.WorldLink.kind == "works_at")):
-                # Of a firm that is not on the map nothing but the link is.
-                link.to_ref_id = hidden if there else None
-        if there and where == "said":
+                link.to_ref_id = hidden if there == "hidden" else None
+                if there == "nothing":
+                    await db.delete(link)
+            if where == "said":
+                await db.execute(delete(m.WorldCorrection))
+        if there == "hidden" and where == "said":
             await chart.said(last, hidden)
         await chart.opens(*shown)
         for kind in ("crm.lead", "project.project"):
@@ -345,7 +479,7 @@ async def test_a_step_more_is_not_for_what_is_hidden(chart: Chart, where: str) -
             thing = await view(db, sight, start)
         assert thing
         told.append((thing, chart.bridge.sent()))
-    assert told[0] == told[1]
+    assert told[0] == told[1] == told[2]
     assert len(told[0][0].records) == 2
     # There was one.
     assert len(told[0][1]) > QUESTIONS["view"][2]
