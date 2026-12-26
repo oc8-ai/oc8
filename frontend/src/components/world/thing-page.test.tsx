@@ -119,6 +119,8 @@ const aThing = (over: Partial<WorldThing> = {}): WorldThing => ({
   moreOpen: false,
   waiting: [],
   moreWaiting: false,
+  notes: [],
+  moreNotes: false,
   corrections: [],
   suggestions: [],
   silent: [],
@@ -133,6 +135,7 @@ let permissions: string[];
 let mayCorrect: boolean;
 /** Everything below the thing, by its path. */
 let answers: Record<string, unknown>;
+let client: QueryClient;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -140,6 +143,7 @@ beforeEach(() => {
   permissions = ["world:view"];
   mayCorrect = false;
   answers = {};
+  client = new QueryClient();
   toast.success.mockReset();
   toast.error.mockReset();
   post.mockReset().mockResolvedValue(undefined);
@@ -180,7 +184,7 @@ async function show(lang: "en" | "de" = "en", refId = R1) {
     history: createMemoryHistory({ initialEntries: [`/overview/${refId}`] }),
   });
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <LanguageProvider>
         <RouterProvider router={router as never} />
       </LanguageProvider>
@@ -257,7 +261,8 @@ describe("an empty thing", () => {
     await show();
     await loaded();
     await waitFor(() => expect(asked(`/world/things/${R1}/queries`)).toBe(1));
-    expect(screen.queryAllByRole("region")).toEqual([]);
+    // The notes are there to be written.
+    expect(screen.getAllByRole("region")).toEqual([await section("Notes")]);
   });
 });
 
@@ -374,7 +379,7 @@ describe("what is linked", () => {
     expect(within(await section("People")).getAllByRole("listitem")).toHaveLength(1);
     expect(await section("Invoices")).toHaveTextContent("INV 1");
     const names = screen.getAllByRole("region").map((one) => one.getAttribute("aria-label"));
-    expect(names).toEqual(["People", "Invoices"]);
+    expect(names).toEqual(["People", "Invoices", "Notes"]);
   });
 
   it("shows a few, then all, and goes on where the thing ended", async () => {
@@ -815,12 +820,6 @@ describe("the notes", () => {
     fireEvent.change(await field(), { target: { value: text } });
   afterEach(() => onlineManager.setOnline(true));
 
-  it("are not there where the server knows none", async () => {
-    await show();
-    await loaded();
-    expect(screen.queryByRole("region", { name: "Notes" })).toBeNull();
-  });
-
   it.each([
     [
       "en",
@@ -886,7 +885,9 @@ describe("the notes", () => {
     await write("And then Tom");
     await act(async () => done(note(9, { text: "Call Vera first", mine: true })));
     expect(post).toHaveBeenCalledTimes(1);
-    expect(within(place).getAllByRole("listitem")[0]).toHaveTextContent("Call Vera first");
+    await waitFor(() =>
+      expect(within(place).getAllByRole("listitem")[0]).toHaveTextContent("Call Vera first"),
+    );
     // What was typed since is another note.
     expect(await field()).toHaveValue("And then Tom");
     // Reading the whole thing anew would take the live answers away.
@@ -952,6 +953,154 @@ describe("the notes", () => {
     delete answers[`/world/things/${R1}`];
     fireEvent.click(again);
     expect(await field()).toHaveValue("Call Vera");
+  });
+
+  describe("a text that was not saved", () => {
+    type Router = Awaited<ReturnType<typeof show>>;
+    const leave = async (router: Router) => {
+      await act(() => router.navigate({ to: "/overview" } as never));
+      expect(screen.queryByRole("textbox", { name: "New note" })).toBeNull();
+    };
+    const open = (router: Router, n: number) =>
+      act(() => router.navigate({ to: `/overview/${id(n)}` } as never));
+
+    it("is there again when the person comes back, however late, and only at that thing", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const router = await show();
+        await write("Call Vera");
+        await leave(router);
+        await act(() => vi.advanceTimersByTimeAsync(60 * 60 * 1000));
+        await open(router, 2);
+        expect(await field()).toHaveValue("");
+        await open(router, 1);
+        expect(await field()).toHaveValue("Call Vera");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is never shown to another person, nor kept in the browser", async () => {
+      const router = await show();
+      await write("Call Vera");
+      expect(JSON.stringify({ ...window.localStorage, ...window.sessionStorage })).not.toContain(
+        "Call Vera",
+      );
+      await leave(router);
+      answers["/me"] = { subject: "tom", memberId: "m2" };
+      await act(() => client.refetchQueries({ queryKey: ["auth", "me"], type: "all" }));
+      await open(router, 1);
+      expect(await field()).toHaveValue("");
+    });
+
+    it("goes with everything else once the person is signed out", async () => {
+      const router = await show();
+      await write("Call Vera");
+      await leave(router);
+      act(() => client.clear());
+      await open(router, 1);
+      expect(await field()).toHaveValue("");
+    });
+
+    it("is sent once, and gone when it was saved, though the page was left meanwhile", async () => {
+      let done: (v: unknown) => void = () => undefined;
+      post.mockReturnValue(new Promise((resolve) => (done = resolve)));
+      const router = await show();
+      await write("Call Vera");
+      fireEvent.click(save());
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+      await leave(router);
+      await open(router, 1);
+      expect(await field()).toHaveValue("Call Vera");
+      expect(save()).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(save());
+      await act(async () => done(note(9, { text: "Call Vera" })));
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(await field()).toHaveValue("");
+    });
+  });
+
+  it("are read again when the thing was being read while one was saved", async () => {
+    await show();
+    await write("Call Vera");
+    let old: (v: unknown) => void = () => undefined;
+    answers[`/world/things/${R1}`] = new Promise((resolve) => (old = resolve));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(asked(`/world/things/${R1}`)).toBe(2));
+    // What is under way was read before the note was there.
+    answers[`/world/things/${R1}`] = aThing({ notes: [note(9)] });
+    post.mockResolvedValue(note(9));
+    fireEvent.click(save());
+    await waitFor(() => expect(asked(`/world/things/${R1}`)).toBe(3));
+    await act(async () => old(aThing()));
+    expect(await screen.findByText("Note 9")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["is on the screen", true],
+    ["is still being read", false],
+  ])("show at the same thing under another address, when it %s", async (_n, isThere) => {
+    const same = { records: [record(1), record(2)] };
+    thing = aThing(same);
+    let done: (v: unknown) => void = () => undefined;
+    post.mockReturnValue(new Promise((resolve) => (done = resolve)));
+    const router = await show();
+    await write("Call Vera");
+    fireEvent.click(save());
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    const other = `/world/things/${id(2)}`;
+    if (!isThere) answers[other] = new Promise(() => undefined);
+    await act(() => router.navigate({ to: `/overview/${id(2)}` } as never));
+    await waitFor(() => expect(asked(other)).toBe(1));
+    if (isThere) await field();
+    else answers[other] = aThing({ ...same, notes: [note(9)] });
+    await act(async () => done(note(9)));
+    expect(await screen.findByText("Note 9")).toBeInTheDocument();
+  });
+
+  it("do not show at another thing", async () => {
+    let done: (v: unknown) => void = () => undefined;
+    post.mockReturnValue(new Promise((resolve) => (done = resolve)));
+    const router = await show();
+    await write("Call Vera");
+    fireEvent.click(save());
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    thing = aThing({ refId: id(2), records: [record(2)] });
+    await act(() => router.navigate({ to: `/overview/${id(2)}` } as never));
+    await field();
+    // The page is told in a turn of its own.
+    await act(async () => {
+      done(note(9));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.queryByText("Note 9")).toBeNull();
+  });
+
+  it("stay the newest twenty when one is added", async () => {
+    thing = aThing({ notes: Array.from({ length: 20 }, (_, n) => note(20 - n)) });
+    post.mockResolvedValue(note(21));
+    await show();
+    await write("x");
+    fireEvent.click(save());
+    await screen.findByText("Note 21");
+    expect(within(await section("Notes")).getAllByRole("listitem")).toHaveLength(20);
+    expect(screen.queryByText("Note 1")).toBeNull();
+    expect(screen.getByText("Only the newest notes are shown.")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["bring up the next older one", true],
+    ["leave the thing as it is where there are no more", false],
+  ])("%s when one is deleted", async (_n, moreNotes) => {
+    thing = aThing({ notes: [note(2, { mayDelete: true })], moreNotes });
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: /Delete note/ }));
+    thing = aThing({ notes: [note(1)] });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByText("Note 2")).toBeNull());
+    if (moreNotes) expect(await screen.findByText("Note 1")).toBeInTheDocument();
+    await act(async () => undefined);
+    expect(asked(`/world/things/${R1}`)).toBe(moreNotes ? 2 : 1);
   });
 
   it("are deleted only by who may, and only once that is confirmed", async () => {

@@ -3,9 +3,10 @@
 // under their id, only while it is on the screen, and asked for again on the
 // next visit rather than on a timer: a question may go to the systems
 // themselves, and a person has three at a time.
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   useInfiniteQuery,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
@@ -137,6 +138,8 @@ export interface WorldNote {
 
 /** In characters, not in halves of them (`length`). */
 export const LONGEST_NOTE = 1000;
+/** A thing comes with so many, as on the server (`MOST_NOTES`). */
+const MOST_NOTES = 20;
 
 export interface WorldThing extends Told {
   refId: string;
@@ -157,9 +160,9 @@ export interface WorldThing extends Told {
   /** What waits for a yes: only that it does. The rest is on the approval's page. */
   waiting: WorldWaiting[];
   moreWaiting: boolean;
-  /** The newest. Not there: the server knows no notes yet. */
-  notes?: WorldNote[];
-  moreNotes?: boolean;
+  /** The newest. */
+  notes: WorldNote[];
+  moreNotes: boolean;
   corrections: { refId: string; other: WorldCard; verdict: WorldVerdict }[];
   suggestions: WorldSuggestion[];
 }
@@ -397,41 +400,96 @@ export function useRefreshThing(refId: string) {
 }
 
 /** What became of the notes is put into the thing as it is on the screen: to
- *  read it anew would ask the systems again and take the live answers away. */
+ *  read it anew would ask the systems again and take the live answers away.
+ *  By now that may be the same thing, opened at another of its records. */
 function useNotesOf(refId: string) {
   const person = usePerson();
   const qc = useQueryClient();
-  const queryKey = thingKey(person, refId);
-  return (change: (notes: WorldNote[]) => WorldNote[]) => {
-    qc.setQueryData<WorldThing>(
-      queryKey,
-      (thing) => thing && { ...thing, notes: change(thing.notes ?? []) },
-    );
-    // One being read right now may still be without it.
-    if (qc.isFetching({ queryKey, exact: true })) {
-      void qc.invalidateQueries({ queryKey, exact: true });
+  return (change: (thing: WorldThing) => Partial<WorldThing>) => {
+    const things = qc.getQueryCache().findAll({
+      queryKey: [...WORLD_MAP, person, "thing"],
+      predicate: ({ queryKey }) => queryKey.length === thingKey(person, refId).length,
+    });
+    for (const { queryKey, state } of things) {
+      const thing = state.data as WorldThing | undefined;
+      if (thing) {
+        if (!thing.records.some((record) => record.refId === refId)) continue;
+        qc.setQueryData<WorldThing>(queryKey, { ...thing, ...change(thing) });
+      }
+      // One being read right now may still be without it. The first reading of
+      // a thing is only given up by a reset.
+      if (state.fetchStatus === "idle") continue;
+      if (thing) void qc.invalidateQueries({ queryKey, exact: true });
+      else void qc.resetQueries({ queryKey, exact: true });
     }
   };
 }
 
 /** Writes a note at the record `refId`. */
 export function useWriteNote(refId: string) {
+  const person = usePerson();
+  const qc = useQueryClient();
   const change = useNotesOf(refId);
-  return useMutation({
+  const mutationKey = [...thingKey(person, refId), "write-note"];
+  const write = useMutation({
+    mutationKey,
     mutationFn: (text: string) => api.post<WorldNote>(`${thingPath(refId)}/notes`, { text }),
     // Offline it fails at once: nobody expects it to happen later.
     networkMode: "always",
-    onSuccess: (note) => change((notes) => [note, ...notes.filter((one) => one.id !== note.id)]),
+    onSuccess: (note) =>
+      change(({ notes, moreNotes }) => {
+        const all = [note, ...notes.filter((one) => one.id !== note.id)];
+        return {
+          notes: all.slice(0, MOST_NOTES),
+          moreNotes: moreNotes || all.length > MOST_NOTES,
+        };
+      }),
   });
+  return {
+    ...write,
+    /** Also one sent before the page was left and opened again. */
+    isSaving: useIsMutating({ mutationKey }) > 0,
+    /** The same at this moment: a click may come before the button knows. */
+    isOnItsWay: () => qc.isMutating({ mutationKey }) > 0,
+  };
+}
+
+/** The text of a note not saved yet: kept while the app is open, for this
+ *  person and record only, and gone with everything else of theirs. Never in
+ *  the browser's storage, where the next person would find it. */
+export function useNoteDraft(refId: string) {
+  const person = usePerson();
+  const qc = useQueryClient();
+  const queryKey = [...WORLD_MAP, person, "note-draft", refId];
+  // Not `useQuery`: it tells a moment later, and the cursor would jump.
+  const text = useSyncExternalStore(
+    (onChange) => qc.getQueryCache().subscribe(onChange),
+    () => qc.getQueryData<string>(queryKey) ?? "",
+    () => "",
+  );
+  const setText = (change: (now: string) => string) => {
+    qc.setQueryDefaults(queryKey, { gcTime: Number.POSITIVE_INFINITY });
+    qc.setQueryData<string>(queryKey, (now) => change(now ?? ""));
+  };
+  return [text, setText] as const;
 }
 
 export function useDeleteNote(refId: string) {
+  const person = usePerson();
+  const qc = useQueryClient();
   const change = useNotesOf(refId);
   return useMutation({
     mutationFn: (id: string) => api.delete<void>(`/world/notes/${encodeURIComponent(id)}`),
     // Offline it fails at once: nobody expects it to happen later.
     networkMode: "always",
-    onSuccess: (_nothing, id) => change((notes) => notes.filter((one) => one.id !== id)),
+    onSuccess: (_nothing, id) => {
+      const thing = qc.getQueryData<WorldThing>(thingKey(person, refId));
+      change(({ notes }) => ({ notes: notes.filter((one) => one.id !== id) }));
+      // Only the server has the next older one.
+      if (thing?.moreNotes) {
+        void qc.invalidateQueries({ queryKey: thingKey(person, refId), exact: true });
+      }
+    },
   });
 }
 

@@ -1,6 +1,6 @@
 // What people and agents wrote at the records of a thing: their word, never a
 // fact of a system. Shown as text, whatever stands in it.
-import { useId, useRef, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useId, useRef, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { fill } from "@/components/connections/texts";
@@ -13,6 +13,7 @@ import { useLang, useT } from "@/lib/i18n";
 import {
   LONGEST_NOTE,
   useDeleteNote,
+  useNoteDraft,
   useWriteNote,
   type WorldNote,
   type WorldThing,
@@ -55,17 +56,8 @@ function authorOf({ byAgent, agent, person }: WorldNote, t: T): string {
   return agent ? `${agent} · ${t("Agent", "Agent")}` : t("An agent", "Ein Agent");
 }
 
-/** `refId`: what the page was opened with; a new note is kept at that record.
- *  `draft`: kept by the page, so that it outlives a thing that is read anew. */
-export function NotesSection({
-  thing,
-  refId,
-  draft,
-}: {
-  thing: WorldThing;
-  refId: string;
-  draft: [string, Dispatch<SetStateAction<string>>];
-}) {
+/** `refId`: what the page was opened with; a new note is kept at that record. */
+export function NotesSection({ thing, refId }: { thing: WorldThing; refId: string }) {
   const t = useT();
   const { lang } = useLang();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -73,7 +65,6 @@ export function NotesSection({
   // Where the focus goes when the button it was on is gone.
   const list = useRef<HTMLDivElement>(null);
   const { notes, moreNotes } = thing;
-  if (!notes) return null;
 
   const remove = async (id: string) => {
     const yes = await confirm({
@@ -129,27 +120,18 @@ export function NotesSection({
           {t("Only the newest notes are shown.", "Nur die neuesten Notizen werden angezeigt.")}
         </Note>
       )}
-      <NewNote thing={thing} refId={refId} draft={draft} />
+      <NewNote thing={thing} refId={refId} />
       {ConfirmDialog}
     </Section>
   );
 }
 
-function NewNote({
-  thing,
-  refId,
-  draft: [text, setText],
-}: {
-  thing: WorldThing;
-  refId: string;
-  draft: [string, Dispatch<SetStateAction<string>>];
-}) {
+function NewNote({ thing, refId }: { thing: WorldThing; refId: string }) {
   const t = useT();
   const { lang } = useLang();
   const id = useId();
+  const [text, setText] = useNoteDraft(refId);
   const write = useWriteNote(refId);
-  // A click may come before the button knows that it is on its way.
-  const isOnItsWay = useRef(false);
   const words = text.trim();
   // As the server counts: characters, not halves of them.
   const over = [...words].length - LONGEST_NOTE;
@@ -159,16 +141,13 @@ function NewNote({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!isReady || isOnItsWay.current) return;
-    isOnItsWay.current = true;
+    if (!isReady || write.isOnItsWay()) return;
     try {
       await write.mutateAsync(words);
       // What was typed since is not in it.
       setText((now) => (now === text ? "" : now));
     } catch {
       // Said below; the text stays.
-    } finally {
-      isOnItsWay.current = false;
     }
   };
   return (
@@ -180,7 +159,7 @@ function NewNote({
         id={id}
         rows={2}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => setText(() => event.target.value)}
         aria-describedby={`${id}-who`}
         aria-invalid={over > 0}
       />
@@ -214,7 +193,7 @@ function NewNote({
         type="submit"
         variant="outline"
         // Not `disabled`: that would take the focus away.
-        aria-disabled={!isReady || write.isPending}
+        aria-disabled={!isReady || write.isSaving}
         className="aria-disabled:opacity-50"
       >
         {t("Save note", "Notiz speichern")}
