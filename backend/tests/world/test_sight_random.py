@@ -443,8 +443,6 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
 ) -> None:
     for limit, low in (("MOST_LINKED", 2), ("MOST_CHANGES", 200)):
         monkeypatch.setattr(read, limit, low)
-    # How long it may take is not what is asked here.
-    monkeypatch.setattr(sight_module, "WITHIN_S", 60)
     if seed % 2:
         # As with thousands of records: back over the events step by step.
         monkeypatch.setattr(read, "_FEW", 0)

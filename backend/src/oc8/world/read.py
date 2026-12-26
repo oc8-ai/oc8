@@ -268,7 +268,9 @@ async def search(
         .where(fits)
         .order_by(first, ref.archived, func.lower(ref.name), ref.id)
     )
-    rows = list((await db.execute(ranked.where(visible(sight)).limit(MOST_ASKED))).tuples())
+    rows = list(
+        (await db.execute(ranked.where(visible(sight, looked_up=False)).limit(MOST_ASKED))).tuples()
+    )
     beside = False
     if sight.own:
         # As it is written there, which may be as it was asked for.
@@ -589,7 +591,7 @@ async def changes(
         rows = await db.scalars(select(ref).where(one_of(ref.id, theirs), of_kind))
         about = {one.id: one for one in await confirmed(db, sight, list(rows))}
     ways = [and_(one_of(ref.id, about), _told_of(about.values()))] if about else []
-    free = and_(visible(sight), of_kind)
+    free = and_(visible(sight, looked_up=False), of_kind)
     # Few are looked up one by one: among all the events there is little of them.
     few = list(await db.scalars(select(ref.id).where(free).limit(_FEW + 1)))
     many = len(few) > _FEW

@@ -750,8 +750,8 @@ async def _own_login(db: AsyncSession, system: _System, member_id: uuid.UUID) ->
 # ------------------------------------------------------------ which records are
 
 
-def _opened(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
-    """A release shows the area of the queried reference."""
+def _opened(sight: WorldSight, ref: Any, *, looked_up: bool = False) -> ColumnElement[bool]:
+    """A release shows the area of the queried reference. `looked_up`: see `visible`."""
     every = {entry for entries in sight.entries.values() for entry in entries}
     of_it = [
         and_(
@@ -763,16 +763,23 @@ def _opened(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
         if entries
     ]
     # The first says nothing more: an index begins with it.
-    return and_(
-        ref.tenant_id == sight.tenant_id, one_of(ref.entry, sorted(every)), or_(false(), *of_it)
-    )
+    opened = and_(one_of(ref.entry, sorted(every)), or_(false(), *of_it))
+    # No index is looked for inside of an `IS TRUE`.
+    return and_(ref.tenant_id == sight.tenant_id, opened.is_(True) if looked_up else opened)
 
 
-def visible(sight: WorldSight, ref: Any = m.WorldRef) -> ColumnElement[bool]:
+def visible(
+    sight: WorldSight, ref: Any = m.WorldRef, *, looked_up: bool = True
+) -> ColumnElement[bool]:
     """The queried reference may be seen without asking its system. A private person
     is on the map only because another record names them, so only who sees such a
-    record sees them: they would tell of it."""
-    return and_(_opened(sight, ref), or_(not_(ref.only_when_named), _named(sight, ref)))
+    record sees them: they would tell of it.
+
+    `looked_up`: the references are found by their ids, and this only sorts out. The
+    database takes an organisation or a system its statistics do not know for empty: it
+    would read all there is of an area for each id."""
+    opened = _opened(sight, ref, looked_up=looked_up)
+    return and_(opened, or_(not_(ref.only_when_named), _named(sight, ref)))
 
 
 def askable(sight: WorldSight, ref: Any = m.WorldRef) -> ColumnElement[bool]:
@@ -786,7 +793,7 @@ def askable(sight: WorldSight, ref: Any = m.WorldRef) -> ColumnElement[bool]:
     ]
     # Of these the login may show who names them.
     of_it.append(and_(ref.only_when_named, one_of(ref.source_id, sight.own), _opened(sight, ref)))
-    return or_(visible(sight, ref), and_(ref.tenant_id == sight.tenant_id, or_(*of_it)))
+    return and_(ref.tenant_id == sight.tenant_id, or_(visible(sight, ref), *of_it).is_(True))
 
 
 def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
@@ -800,7 +807,7 @@ def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
             link.kind.not_in(WITHIN_A_THING),
             namer.id == link.from_ref_id,
             not_(namer.only_when_named),
-            _opened(sight, namer),
+            _opened(sight, namer, looked_up=True),
         )
 
     part, middle = aliased(m.WorldLink), aliased(m.WorldRef)
@@ -808,7 +815,7 @@ def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
         part.to_ref_id == ref.id,
         part.kind.in_(WITHIN_A_THING),
         middle.id == part.from_ref_id,
-        _opened(sight, middle),
+        _opened(sight, middle, looked_up=True),
         by_another(middle.id),
     )
     return or_(by_another(ref.id), through)
@@ -1021,7 +1028,8 @@ async def persons_named(db: AsyncSession, sight: WorldSight) -> set[uuid.UUID]:
     whose = (
         select(link.to_ref_id)
         .join(part, part.id == link.from_ref_id)
-        .where(part.id.in_(named), link.kind.in_(WITHIN_A_THING), _opened(sight, part))
+        .where(part.id.in_(named), link.kind.in_(WITHIN_A_THING))
+        .where(_opened(sight, part, looked_up=True))
     )
     persons = select(ref.id).where(
         ref.only_when_named, _opened(sight, ref), or_(ref.id.in_(named), ref.id.in_(whose))
@@ -1143,7 +1151,7 @@ async def _find_named(
         .join(namer, namer.id == link.from_ref_id)
         .where(one_of(link.to_ref_id, {*persons, *(id_ for _, id_ in seen)}))
         .where(link.kind.not_in(WITHIN_A_THING), not_(namer.only_when_named))
-        .where(or_(_opened(sight, namer), one_of(namer.id, theirs)))
+        .where(or_(_opened(sight, namer), one_of(namer.id, theirs)).is_(True))
         .distinct()
     )
     named = set(rows)

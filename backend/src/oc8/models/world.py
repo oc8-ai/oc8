@@ -221,12 +221,14 @@ class WorldLink(Base, PkMixin, TenantMixin):
     to_entity: Mapped[str] = mapped_column(Text, nullable=False)
     to_record_id: Mapped[str] = mapped_column(Text, nullable=False)
     to_ref_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("world_ref.id", ondelete="SET NULL"), index=True
+        Uuid, ForeignKey("world_ref.id", ondelete="SET NULL")
     )
 
     __table_args__ = (
         # Also the index on this end.
         UniqueConstraint("from_ref_id", "kind", "to_entity", "to_record_id", name="uq_world_link"),
+        # With the tenant: see migration 0195.
+        Index("ix_world_link_to_ref", "to_ref_id", "tenant_id"),
         Index("ix_world_link_to_record", "tenant_id", "to_entity", "to_record_id"),
     )
 
