@@ -281,7 +281,7 @@ describe("/oscar?pin=", () => {
     expect(screen.getByTestId("chat")).toHaveAttribute("data-opening", "false");
   });
 
-  it("does not jump away from a chat opened since, and leaves no empty one behind", async () => {
+  it("does not jump away from a chat opened since, and removes no chat", async () => {
     const settle = slowPin();
     const done = vi.fn();
     render(page(`thing:${UUID}`, done));
@@ -295,20 +295,20 @@ describe("/oscar?pin=", () => {
     expect(chat).toHaveAttribute("data-focus", "false");
     expect(screen.queryByRole("status")).toBeNull();
     expect(done).not.toHaveBeenCalled();
-    expect(m.remove).toHaveBeenCalledTimes(1);
-    expect(m.remove).toHaveBeenCalledWith("/chat/sessions/s1");
+    // It may have been used from another tab meanwhile.
+    expect(m.remove).not.toHaveBeenCalled();
   });
 
-  it("leaves no empty chat behind when somebody leaves during the opening", async () => {
+  it("removes no chat when somebody leaves during the opening", async () => {
     const settle = slowPin();
     const { unmount } = render(page(`thing:${UUID}`));
     await waitFor(() => expect(m.put).toHaveBeenCalled());
     unmount();
     await act(async () => settle().ok({}));
-    expect(m.remove).toHaveBeenCalledWith("/chat/sessions/s1");
+    expect(m.remove).not.toHaveBeenCalled();
   });
 
-  it("neither removes nor announces the new chat where somebody opened it since", async () => {
+  it("says nothing about the new chat where somebody opened it since", async () => {
     const settle = slowPin();
     m.post.mockResolvedValue({ id: "other", agentId: "assistant" });
     const done = vi.fn();
@@ -319,14 +319,6 @@ describe("/oscar?pin=", () => {
     expect(m.remove).not.toHaveBeenCalled();
     expect(done).not.toHaveBeenCalled();
     expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  it("never removes a chat that is shown", async () => {
-    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
-    m.put.mockRejectedValue(new ApiError("{}", 422, {}));
-    render(page(`thing:${UUID}`));
-    await waitFor(() => expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s1"));
-    expect(m.remove).not.toHaveBeenCalled();
   });
 
   it("does not select, note or navigate when the reply arrives after the page is gone", async () => {

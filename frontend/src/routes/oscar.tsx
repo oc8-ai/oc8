@@ -247,8 +247,6 @@ export function CopilotPage({
   // as the question would go out without the thing it is about.
   const opening = useRef<object | null>(null);
   const [isOpening, setIsOpening] = useState(false);
-  const shown = useRef(sessionId);
-  shown.current = sessionId;
   const leaveOpening = () => {
     if (!opening.current) return;
     opening.current = null;
@@ -302,10 +300,9 @@ export function CopilotPage({
         "Einen Moment, ich öffne einen neuen Chat dazu.",
       ),
     );
-    const isWanted = (id: string) => isMine() || (mounted.current && shown.current === id);
-    openPinned(parsed, isWanted).then(
+    openPinned(parsed).then(
       (opened) => {
-        if (!opened || !isMine()) return;
+        if (!isMine()) return;
         settle();
         setSessionId(opened.sessionId);
         setPinOpened(true);

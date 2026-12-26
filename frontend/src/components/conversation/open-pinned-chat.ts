@@ -6,7 +6,7 @@ import { useCallback } from "react";
 
 import { api, ApiError } from "@/lib/api";
 import type { ChatSessionDetailDTO } from "@/lib/conversation-api";
-import { forgetDeletedSession, type ChatSessionDTO } from "@/lib/hooks-chat";
+import { chatKeys, type ChatSessionDTO } from "@/lib/hooks-chat";
 import { isUuid } from "@/lib/ids";
 
 /** The kinds `PUT /chat/sessions/{id}/pins` accepts. */
@@ -75,16 +75,12 @@ function whyNotPinned(error: unknown): OpenedChat["pinned"] {
 }
 
 /** Create a Copilot chat and pin `pin` to it. Throws only when the chat could
- *  not be created; a refused or failed pin leaves the new chat in place. Once
- *  nobody waits for it any more (`isWanted`), the chat, which is empty and in
- *  no list yet, is removed again, and the answer is null. */
-export function useOpenPinnedChat(): (
-  pin: ParsedPin,
-  isWanted?: (sessionId: string) => boolean,
-) => Promise<OpenedChat | null> {
+ *  not be created; a refused or failed pin leaves the new chat in place. It is
+ *  never deleted again: it is in the list at once and may have been used. */
+export function useOpenPinnedChat(): (pin: ParsedPin) => Promise<OpenedChat> {
   const qc = useQueryClient();
   return useCallback(
-    async (pin, isWanted = () => true) => {
+    async (pin: ParsedPin) => {
       const assistant = await qc.fetchQuery({
         queryKey: ["assistant"],
         queryFn: () => api.get<{ agentId: string }>("/assistant"),
@@ -93,27 +89,16 @@ export function useOpenPinnedChat(): (
       const session = await api.post<ChatSessionDTO>("/chat/sessions", {
         agentId: assistant.agentId,
       });
-      const list = () => void qc.invalidateQueries({ queryKey: ["chat", "sessions"] });
-      let pinned: OpenedChat["pinned"] = "ok";
+      void qc.invalidateQueries({ queryKey: chatKeys.sessions(session.agentId) });
+      void qc.invalidateQueries({ queryKey: chatKeys.sessions() });
       try {
         await api.put<ChatSessionDetailDTO>(`/chat/sessions/${session.id}/pins`, {
           refs: [{ kind: pin.kind, id: pin.id }],
         });
+        return { sessionId: session.id, pinned: "ok" as const };
       } catch (error) {
-        pinned = whyNotPinned(error);
+        return { sessionId: session.id, pinned: whyNotPinned(error) };
       }
-      if (isWanted(session.id)) {
-        list();
-        return { sessionId: session.id, pinned };
-      }
-      try {
-        await api.delete<void>(`/chat/sessions/${encodeURIComponent(session.id)}`);
-        forgetDeletedSession(qc, session.id);
-      } catch {
-        // It stays then, and is to be seen.
-        list();
-      }
-      return null;
     },
     [qc],
   );
