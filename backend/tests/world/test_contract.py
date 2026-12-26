@@ -607,8 +607,10 @@ def test_a_link_within_one_thing_does_not_bring_the_other_record_in() -> None:
 def test_the_filters_for_a_kind_hold_for_all_of_it() -> None:
     entities = _parsed().world.entities
     party, bill = entities[PARTY], entities[BILL]
-    assert party.filters_for("person") == [[["sort", "=", "human"]]]
-    assert party.filters_for("company") == [[["sort", "!=", "human"]]]
+    # Not those that would be one if they were no address.
+    none = [["sort", "!=", "address"]], [["above", "=", False]]
+    assert party.filters_for("person") == [[["sort", "=", "human"], *one] for one in none]
+    assert party.filters_for("company") == [[["sort", "!=", "human"], *one] for one in none]
     assert party.filters_for("address") == [[["sort", "=", "address"], ["above", "!=", False]]]
     assert (bill.filters_for("invoice"), bill.filters_for("deal")) == ([[]], [])
 

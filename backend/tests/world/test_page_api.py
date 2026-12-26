@@ -147,11 +147,11 @@ async def test_a_value_of_another_type_is_shown_as_text(chart: Chart) -> None:
         ("text", "a lot", None),
         ("text", "soon", None),
     ]
-    # True is no number.
+    # True is no number, and the currency of what is none is told all the same.
     await chart.acme.change(m.WorldRef, order, facts={"amount_total": True, "currency_id": "EUR"})
     [record] = (await _get(chart, f"/things/{order}"))["records"]
     assert [(one["type"], one["value"], one["currency"]) for one in record["facts"]] == [
-        ("text", True, None)
+        ("text", True, "EUR")
     ]
 
 
@@ -449,6 +449,19 @@ async def test_a_thing_is_listed_where_its_newer_record_is_not(chart: Chart) -> 
     last = pages[-1]["hits"][-1]
     assert (last["record"]["name"], last["systems"]) == ("Solar 21", ["desk", "odoo"])
     assert pages[-1]["more"]
+
+
+async def test_people_are_not_crowded_out_by_addresses(chart: Chart) -> None:
+    firm = await chart.ref("Firm")
+    eva = await chart.ref("Eva", kind="person", changed_there=ago(days=9))
+    others = [await chart.ref(f"P{n}", kind="address") for n in range(120)]
+    for one in others:
+        await chart.link(one, firm, "part_of")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(eva, firm, *others)
+    found = await _get(chart, "/things", kind="person")
+    assert (_names([found], "hits"), found["more"]) == (["Eva"], False)
 
 
 async def test_a_silent_system_is_named_in_a_list(chart: Chart) -> None:

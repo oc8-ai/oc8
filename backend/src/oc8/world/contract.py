@@ -77,6 +77,9 @@ Test = tuple[Name, Literal["=", "!=", "<", "<=", ">", ">=", "in", "not in"], Sca
 #: Holds when every test does.
 Condition = Annotated[list[Test], Field(min_length=1)]
 
+#: What holds just where the other does not, also for an empty field.
+_OPPOSITE: Final = {"=": "!=", "!=": "=", "in": "not in", "not in": "in"}
+
 #: The one variable of a checked query, always a whole value: the ids of the
 #: record asked about and, for a company, of its addresses and people the asker
 #: may see. An invoice often goes to one of those.
@@ -261,7 +264,8 @@ class EntityDecl(_Declared):
 
     kind: Kind
     #: Field -> value -> kind, the first that fits; the value as JSON writes it
-    #: ("true").
+    #: ("true"). Texts, true and false only: the source is asked for a number as a text
+    #: (`filters_for`).
     kind_when: dict[str, dict[str, Kind]] = {}
     name: Name
     changed: Name
@@ -340,15 +344,23 @@ class EntityDecl(_Declared):
 
     def filters_for(self, kind: str) -> list[list[Any]]:
         """Conditions of which one holds for every record of the kind. It may hold for
-        others too: a part, for example, that would be one if it were none."""
+        others too."""
         by = [
             (name, True if value == "true" else False if value == "false" else value, to)
             for name, kinds in self.kind_when.items()
             for value, to in kinds.items()
         ]
         found: list[list[Any]] = [[[name, "=", value]] for name, value, to in by if to == kind]
+        parted: list[list[Any]] = []
         if kind == self.kind:
             found.append([[name, "!=", value] for name, value, to in by if to != kind])
+        # A part is none, whatever else it says: there may be many more of these.
+        for name, operator, value in self.part_of.when if self.part_of is not None else ():
+            if (opposite := _OPPOSITE.get(operator)) is None:
+                parted = []
+                break
+            parted += [[*one, [name, opposite, value]] for one in found]
+        found = parted or found
         if self.part_of is not None and kind == self.part_of.kind:
             found.append([list(test) for test in self.part_of.when])
         return found

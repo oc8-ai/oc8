@@ -114,11 +114,10 @@ class Look:
                 type_ = "text"
             else:
                 value = day
-        elif type_ in ("money", "number") and not is_number:
-            type_ = "text"
-        elif type_ == "money" and declared is not None:
-            held = ref.facts.get(declared.currency)
-            currency = str(held) if held is not None else None
+        elif type_ in ("money", "number"):
+            if declared is not None and (held := ref.facts.get(declared.currency)) is not None:
+                currency = str(held)
+            type_ = type_ if is_number else "text"
         called = self._value(declared, value)
         return Fact(
             key=name,
