@@ -217,6 +217,23 @@ describe("Live tab", () => {
     expect(screen.getAllByRole("link", { name: /Continue with Oscar/ })).toHaveLength(1);
   });
 
+  it.each([
+    ["nothing", /worked without the entry from the company overview/],
+    ["not_read", /could not be read at that time/],
+  ] as const)("says that a run went without its thing: %s", (thing, text) => {
+    state.runs = [
+      run({ id: "said", state: "done", thing }),
+      // What a colleague's run was about is not told.
+      run({ id: "colleague", state: "done", thing, redacted: true }),
+      run({ id: "given", state: "done", thing: "given" }),
+      run({ id: "none", state: "done", thing: null }),
+      run({ id: "old", state: "done" }),
+    ];
+    wrap(tab());
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.queryAllByText(/entry from the company overview/)).toHaveLength(1);
+  });
+
   it("chats as usual while nothing runs", () => {
     state.runs = [run({ state: "done" })];
     wrap(tab());

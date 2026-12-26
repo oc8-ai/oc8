@@ -5,6 +5,7 @@ import { Panel } from "@/components/app-shell";
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { RunFailureReason } from "@/components/run-reasoning";
+import { RunThingNotice } from "@/components/run-thing-notice";
 import { RunStepTimeline } from "@/components/run-step-timeline";
 import { useActivity, useAgents, useRun } from "@/lib/hooks";
 import { urlId } from "@/lib/ids";
@@ -95,6 +96,7 @@ function RunFocus({
             {t("This run could not be loaded.", "Dieser Lauf konnte nicht geladen werden.")}
           </p>
         )}
+        <RunThingNotice thing={run?.thing} />
         {run?.state === "failed" && !run.contentHidden && (
           <RunFailureReason reason={run.failureReason ?? run.output} />
         )}

@@ -20,7 +20,7 @@ import {
   type ChatSessionDTO,
   type RunActivityDTO,
 } from "@/lib/hooks-chat";
-import type { RunComponentDTO } from "@/lib/hooks";
+import type { RunComponentDTO, RunDTO } from "@/lib/hooks";
 import { runLiveAnswerKey, runLiveStateKey, type RunLiveState } from "@/lib/live/apply-event";
 import type { ReasoningLevel } from "@/lib/reasoning-levels";
 
@@ -595,6 +595,8 @@ export interface LiveRunDTO {
   startedBy: string | null;
   /** A colleague's run: shown as labels only, never watched live. */
   redacted: boolean;
+  /** See RunDTO.thing (lib/hooks.ts). */
+  thing?: RunDTO["thing"];
   /** The cards it rendered; always empty for a `redacted` run. */
   renderedComponents: RunComponentDTO[];
   /** A stop asked of it while it still runs ("Wird gestoppt …"): when, from
