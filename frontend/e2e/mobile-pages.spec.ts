@@ -46,6 +46,22 @@ const PERMISSIONS = [
   "approval:decide",
   "role:view",
   "plugin:manage",
+  "world:view",
+];
+
+/** Every kind there is: the row of chips at its longest. */
+const WORLD_KINDS = [
+  "appointment",
+  "company",
+  "deal",
+  "document",
+  "invoice",
+  "order",
+  "person",
+  "product",
+  "project",
+  "task",
+  "ticket",
 ];
 
 const page = <T>(items: T[]) => ({ items, totalCount: items.length });
@@ -139,6 +155,33 @@ function pageFixtures(): Record<string, Fixture> {
     "/knowledge/bases": page([]),
     "/activity": [ACTIVITY],
     "/runs/*": RUN,
+    "/world/state": { on: true, mayCorrect: true, kinds: WORLD_KINDS },
+    "/world/things": {
+      hits: [
+        {
+          record: {
+            refId: "00000000-0000-4000-8000-0000000000f1",
+            system: "warenwirtschaft",
+            record: "7",
+            url: null,
+            kind: "company",
+            name: LONG,
+            status: null,
+            statusLabel: null,
+            statusLabelTranslations: {},
+            isOpen: null,
+            archived: true,
+            dueOn: null,
+            changedAt: MINUTES_AGO,
+          },
+          systems: ["warenwirtschaft", `kundendienst_${"x".repeat(60)}`],
+        },
+      ],
+      cursor: "c1",
+      more: true,
+      silent: ["zeiterfassung"],
+      byOwnLogin: true,
+    },
     "/notifications/unread-count": { count: 0 },
     "/notifications": { items: [], totalCount: 0, nextCursor: null },
     "/assistant": { agentId: COPILOT_AGENT_ID },

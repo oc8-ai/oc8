@@ -21,6 +21,10 @@ import {
   useKnowledgeBases,
   useActivity,
 } from "@/lib/hooks";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
+import { isWaiting, useWorldSearch, useWorldState } from "@/lib/world-map-api";
+import { TYPING_MS, wordOf } from "@/components/world/overview-search";
+import { kindName, silentText, waitingText } from "@/components/world/world-texts";
 import type { Agent, Department, Integration, KnowledgeBase, ActivityItem } from "@/lib/mock-data";
 
 export function GlobalSearch() {
@@ -67,6 +71,17 @@ export function GlobalSearch() {
       .slice(0, 5);
   })();
 
+  // The things in the connected systems are asked of the server, and only while
+  // the box is open.
+  const { data: world } = useWorldState();
+  const typed = wordOf(search) ?? "";
+  const settled = useDebouncedValue(typed, TYPING_MS);
+  const asksThings = open && world?.on === true && typed !== "";
+  const things = useWorldSearch(asksThings ? settled : "", { limit: 5 });
+  const isCurrent = asksThings && settled === typed;
+  const hits = (isCurrent && things.data?.hits) || [];
+  const searching = asksThings && (!isCurrent || (!things.data && !things.isError));
+
   // Set up global keyboard shortcut
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -86,7 +101,20 @@ export function GlobalSearch() {
     filteredDepartments.length > 0 ||
     filteredIntegrations.length > 0 ||
     filteredBases.length > 0 ||
-    filteredActivities.length > 0;
+    filteredActivities.length > 0 ||
+    hits.length > 0;
+
+  let thingsNote: string | null = null;
+  if (searching) {
+    thingsNote = isWaiting(things) ? waitingText(t) : t("Searching…", "Suche läuft…");
+  } else if (isCurrent && things.isError) {
+    thingsNote = t(
+      "The company overview could not be searched.",
+      "Die Firmenübersicht ließ sich nicht durchsuchen.",
+    );
+  } else if (isCurrent && things.data && things.data.silent.length > 0) {
+    thingsNote = silentText(things.data.silent, t);
+  }
 
   return (
     <>
@@ -104,15 +132,55 @@ export function GlobalSearch() {
 
       <CommandDialog open={open} onOpenChange={setOpen}>
         <CommandInput
-          placeholder={t(
-            "Search agents, departments, runs…",
-            "Nach Agenten, Abteilungen, Läufen suchen…",
-          )}
+          placeholder={
+            world?.on
+              ? t("Search customers, agents, runs…", "Nach Kunden, Agenten, Läufen suchen…")
+              : t("Search agents, departments, runs…", "Nach Agenten, Abteilungen, Läufen suchen…")
+          }
           value={search}
           onValueChange={setSearch}
         />
         <CommandList>
-          {!hasResults && <CommandEmpty>{t("No results", "Keine Ergebnisse")}</CommandEmpty>}
+          {!hasResults && !searching && (
+            <CommandEmpty>{t("No results", "Keine Ergebnisse")}</CommandEmpty>
+          )}
+
+          {hits.length > 0 && (
+            <CommandGroup title={t("Company overview", "Firmenübersicht")}>
+              {hits.map(({ record, systems }) => (
+                <CommandItem
+                  key={record.refId}
+                  value={record.refId}
+                  // The server found it, maybe by a mail address: the box's own
+                  // filter must not drop it for its name.
+                  keywords={[search]}
+                  onSelect={() => {
+                    navigate({ to: `/overview/${record.refId}` as string });
+                    setOpen(false);
+                  }}
+                >
+                  <span className="min-w-0 truncate">{record.name}</span>
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                    {[kindName(record.kind, t), ...systems].join(" · ")}
+                  </span>
+                </CommandItem>
+              ))}
+              {things.data?.more && (
+                <CommandItem
+                  value="world-more"
+                  keywords={[search]}
+                  onSelect={() => {
+                    navigate({ to: "/overview", search: { q: settled } });
+                    setOpen(false);
+                  }}
+                >
+                  <span className="text-muted-foreground">
+                    {t("Show more in the company overview", "Mehr in der Firmenübersicht zeigen")}
+                  </span>
+                </CommandItem>
+              )}
+            </CommandGroup>
+          )}
 
           {filteredAgents.length > 0 && (
             <CommandGroup title={t("Agents", "Agenten")}>
@@ -192,6 +260,12 @@ export function GlobalSearch() {
                 </CommandItem>
               ))}
             </CommandGroup>
+          )}
+
+          {thingsNote && (
+            <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
+              {thingsNote}
+            </p>
           )}
         </CommandList>
       </CommandDialog>

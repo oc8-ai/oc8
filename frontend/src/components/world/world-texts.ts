@@ -177,6 +177,92 @@ export function kindLabel(kind: string, t: T): string {
   }
 }
 
+/** What the overview starts with, and the order of its kinds. */
+const KINDS = [
+  "company",
+  "person",
+  "project",
+  "ticket",
+  "deal",
+  "order",
+  "invoice",
+  "task",
+  "appointment",
+  "document",
+  "product",
+];
+
+export function inOrder(kinds: string[]): string[] {
+  const place = (kind: string) => (KINDS.includes(kind) ? KINDS.indexOf(kind) : KINDS.length);
+  return [...kinds].sort((a, b) => place(a) - place(b) || a.localeCompare(b));
+}
+
+/** Whether records of the kind are open or closed at all. */
+export const canBeOpen = (kind: string) => !["company", "person", "product"].includes(kind);
+
+/** Of the records themselves, where a person is one and a company another. */
+export const kindsLabel = (kind: string, t: T) =>
+  kind === "person" ? t("People", "Personen") : kindLabel(kind, t);
+
+/** One of them. */
+export function kindName(kind: string, t: T): string {
+  switch (kind) {
+    case "company":
+      return t("Company", "Unternehmen");
+    case "person":
+      return t("Person", "Person");
+    case "deal":
+      return t("Sales opportunity", "Verkaufschance");
+    case "order":
+      return t("Order", "Auftrag");
+    case "invoice":
+      return t("Invoice", "Rechnung");
+    case "ticket":
+      return t("Support ticket", "Support-Ticket");
+    case "project":
+      return t("Project", "Projekt");
+    case "task":
+      return t("Task", "Aufgabe");
+    case "appointment":
+      return t("Appointment", "Termin");
+    case "document":
+      return t("Document", "Dokument");
+    case "product":
+      return t("Product", "Produkt");
+    default:
+      return t("Other record", "Weiterer Datensatz");
+  }
+}
+
+/** The one sentence for what is hidden and for what is not there: which of the
+ *  two it is, is never said. */
+export const nothingText = (t: T) =>
+  t(
+    "I can't find anything about this that you may see.",
+    "Dazu finde ich nichts, das du sehen darfst.",
+  );
+
+export const silentText = (systems: string[], t: T) =>
+  fill(
+    t(
+      "No answer from {systems}. Something may be missing here.",
+      "Keine Antwort von {systems}. Hier kann etwas fehlen.",
+    ),
+    { systems: systems.join(", ") },
+  );
+
+export const ownLoginText = (t: T) =>
+  t(
+    "This comes from your own login. There may be more than is shown.",
+    "Das kommt über deinen eigenen Zugang. Es kann mehr geben, als hier steht.",
+  );
+
+export const waitingText = (t: T) =>
+  t(
+    "Many requests are running right now. This goes on by itself.",
+    "Gerade laufen viele Anfragen. Es geht von selbst weiter.",
+  );
+
 const locale = (lang: string) => (lang === "en" ? "en-GB" : lang);
 
 export const formatCount = (count: number, lang: string) =>
@@ -184,6 +270,13 @@ export const formatCount = (count: number, lang: string) =>
 
 export const formatWhen = (iso: string, lang: string) =>
   new Date(iso).toLocaleString(locale(lang), { dateStyle: "medium", timeStyle: "short" });
+
+/** The day, also of a time. One without a time is that day everywhere. */
+export const formatDay = (iso: string, lang: string) =>
+  new Date(iso).toLocaleDateString(locale(lang), {
+    dateStyle: "medium",
+    ...(iso.length === 10 ? { timeZone: "UTC" } : {}),
+  });
 
 /** How far the first reading is, in words. */
 export function progressText(source: WorldSource, t: T, lang: string): string {

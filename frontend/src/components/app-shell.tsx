@@ -20,6 +20,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Network,
   SquarePen,
   PanelLeftClose,
   PanelLeftOpen,
@@ -76,6 +77,7 @@ import { CopilotAvatar, OSCAR_NAME } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
 import { mascotState, statusLabel } from "@/lib/copilot-status";
+import { useWorldState } from "@/lib/world-map-api";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/app-version";
 import { useAgents, useApprovals, useClarifications, useStanding } from "@/lib/hooks";
@@ -542,6 +544,7 @@ export function corePageTitle(
   if (p === "/") return t("Office", "Büro");
   if (p.startsWith("/workspace")) return t("My work", "Meine Arbeit");
   if (p.startsWith("/oscar")) return t("Oscar", "Oscar");
+  if (p.startsWith("/overview")) return t("Company overview", "Firmenübersicht");
   if (p.startsWith("/approvals")) return t("Approvals", "Freigaben");
   if (p.startsWith("/departments")) return t("Departments", "Abteilungen");
   if (p.startsWith("/agents")) return t("Agents", "Agenten");
@@ -664,6 +667,9 @@ export function AppShell() {
   const notifCount = agents.filter((a) => a.status === "warning" || a.status === "error").length;
   const edition = useFrontendEdition();
   const callerCapabilities = useCallerCapabilities();
+  // While it is off, only who can switch it on is led there.
+  const { data: world } = useWorldState();
+  const showsOverview = world?.on === true || may("world:manage");
 
   const nav: NavEntry[] = [
     { to: "/", label: t("Office", "Büro"), icon: Building2, exact: true, needs: "department:view" },
@@ -686,6 +692,17 @@ export function AppShell() {
       needs: "copilot:use",
       adornment: copilotAdornment,
     },
+    ...(showsOverview
+      ? [
+          {
+            to: "/overview",
+            label: t("Company overview", "Firmenübersicht"),
+            icon: Network,
+            needs: "world:view",
+            strict: true,
+          },
+        ]
+      : []),
     {
       to: "/departments",
       label: t("Departments", "Abteilungen"),
@@ -885,6 +902,11 @@ export function AppShell() {
         "Entscheidungen und Rückfragen, die auf dich warten.",
       );
     }
+    if (p.startsWith("/overview"))
+      return t(
+        "Customers, projects and tickets from your systems.",
+        "Kunden, Projekte und Tickets aus deinen Systemen.",
+      );
     if (p.startsWith("/departments"))
       return t(
         "Teams, goals, and workload at a glance.",

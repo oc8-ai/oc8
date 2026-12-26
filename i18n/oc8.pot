@@ -1043,6 +1043,9 @@ msgstr ""
 msgid "An admin has to install this template."
 msgstr ""
 
+msgid "An administrator can release data to your department. If you have your own login to a system, add it under Connections."
+msgstr ""
+
 msgid "an agent"
 msgstr ""
 
@@ -1221,6 +1224,9 @@ msgid "Applies to"
 msgstr ""
 
 msgid "Apply this change"
+msgstr ""
+
+msgid "Appointment"
 msgstr ""
 
 msgid "Appointments"
@@ -3161,6 +3167,9 @@ msgstr ""
 msgid "customer-onboarding"
 msgstr ""
 
+msgid "Customers, projects and tickets from your systems."
+msgstr ""
+
 msgid "Customised"
 msgstr ""
 
@@ -3633,6 +3642,9 @@ msgid "Drift guard — pause on off-role actions"
 msgstr ""
 
 msgid "Drop a .csv or .xlsx file here, or click to choose one"
+msgstr ""
+
+msgid "Due"
 msgstr ""
 
 msgid "Duplicate"
@@ -4460,6 +4472,9 @@ msgstr ""
 msgid "Go back when"
 msgstr ""
 
+msgid "Go to Connections"
+msgstr ""
+
 msgid "Go to departments →"
 msgstr ""
 
@@ -4647,6 +4662,9 @@ msgid "human reviewer"
 msgstr ""
 
 msgid "Human reviewer"
+msgstr ""
+
+msgid "I can't find anything about this that you may see."
 msgstr ""
 
 msgid "I check it and tell you when it matters"
@@ -4850,6 +4868,9 @@ msgstr ""
 msgid "Invite"
 msgstr ""
 
+msgid "Invoice"
+msgstr ""
+
 msgid "Invoices"
 msgstr ""
 
@@ -4869,6 +4890,9 @@ msgid "It also deletes 1 linked record."
 msgstr ""
 
 msgid "It also deletes linked records."
+msgstr ""
+
+msgid "It brings customers, projects and tickets from your systems together in one place. Choose under Connections which systems belong in it."
 msgstr ""
 
 msgid "It could not be checked whether releases are lost by this."
@@ -4962,6 +4986,9 @@ msgid "key"
 msgstr ""
 
 msgid "Key name"
+msgstr ""
+
+msgid "Kind"
 msgstr ""
 
 msgid "Kind of record"
@@ -5375,6 +5402,9 @@ msgstr ""
 msgid "Many records are no longer in {system}. Were they deleted there on purpose?"
 msgstr ""
 
+msgid "Many requests are running right now. This goes on by itself."
+msgstr ""
+
 msgid "Map a field"
 msgstr ""
 
@@ -5627,6 +5657,9 @@ msgstr ""
 msgid "Name your workspace"
 msgstr ""
 
+msgid "Name, email or VAT number"
+msgstr ""
+
 msgid "Needs a mail server. Set one up under Mail server first."
 msgstr ""
 
@@ -5847,6 +5880,9 @@ msgid "No agents outside a selected department."
 msgstr ""
 
 msgid "No agents yet that you can use as a template."
+msgstr ""
+
+msgid "No answer from {systems}. Something may be missing here."
 msgstr ""
 
 msgid "No API keys yet."
@@ -6659,6 +6695,9 @@ msgstr ""
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr ""
 
+msgid "Only open"
+msgstr ""
+
 msgid "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search."
 msgstr ""
 
@@ -6812,6 +6851,9 @@ msgstr ""
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr ""
 
+msgid "Order"
+msgstr ""
+
 msgid "Orders"
 msgstr ""
 
@@ -6882,6 +6924,9 @@ msgid "Other answer"
 msgstr ""
 
 msgid "Other model"
+msgstr ""
+
+msgid "Other record"
 msgstr ""
 
 msgid "Other records"
@@ -7319,6 +7364,9 @@ msgstr ""
 msgid "Problems"
 msgstr ""
 
+msgid "Product"
+msgstr ""
+
 msgid "Products"
 msgstr ""
 
@@ -7326,6 +7374,9 @@ msgid "Profile"
 msgstr ""
 
 msgid "Progress of {system}"
+msgstr ""
+
+msgid "Project"
 msgstr ""
 
 msgid "Projects"
@@ -8114,6 +8165,9 @@ msgstr ""
 msgid "Sales opportunities"
 msgstr ""
 
+msgid "Sales opportunity"
+msgstr ""
+
 msgid "Sampling overrides"
 msgstr ""
 
@@ -8288,6 +8342,9 @@ msgstr ""
 msgid "Search connections …"
 msgstr ""
 
+msgid "Search customers, agents, runs…"
+msgstr ""
+
 msgid "Search data sources…"
 msgstr ""
 
@@ -8342,6 +8399,9 @@ msgstr ""
 msgid "Search templates"
 msgstr ""
 
+msgid "Search the company overview"
+msgstr ""
+
 msgid "Search the web for this message"
 msgstr ""
 
@@ -8370,6 +8430,9 @@ msgid "Searching the knowledge base …"
 msgstr ""
 
 msgid "Searching the web …"
+msgstr ""
+
+msgid "Searching…"
 msgstr ""
 
 msgid "SearXNG address"
@@ -8622,6 +8685,9 @@ msgid "Show earlier"
 msgstr ""
 
 msgid "Show fewer"
+msgstr ""
+
+msgid "Show more in the company overview"
 msgstr ""
 
 msgid "Show older"
@@ -9110,6 +9176,9 @@ msgstr ""
 msgid "Support"
 msgstr ""
 
+msgid "Support ticket"
+msgstr ""
+
 msgid "Support tickets"
 msgstr ""
 
@@ -9392,6 +9461,9 @@ msgstr ""
 msgid "That earlier version of the dashboard does not exist."
 msgstr ""
 
+msgid "That is everything."
+msgstr ""
+
 msgid "That link did not name an object I can pin, so this is a new chat."
 msgstr ""
 
@@ -9612,6 +9684,12 @@ msgid "the chosen login needs the new version of this capa. Ask an admin to upda
 msgstr ""
 
 msgid "The code expired before it was confirmed. Start again to get a new one."
+msgstr ""
+
+msgid "The company overview could not be searched."
+msgstr ""
+
+msgid "The company overview is not switched on yet."
 msgstr ""
 
 msgid "The configuration version this run is pinned to"
@@ -10115,6 +10193,12 @@ msgstr ""
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
 msgstr ""
 
+msgid "There is more in the system than is shown here. Search for it."
+msgstr ""
+
+msgid "There is more than is shown here. Type more of the name."
+msgstr ""
+
 msgid "There is no department here to connect it for."
 msgstr ""
 
@@ -10320,6 +10404,9 @@ msgid "This chat belongs to "
 msgstr ""
 
 msgid "This chat no longer exists. Start a new one."
+msgstr ""
+
+msgid "This comes from your own login. There may be more than is shown."
 msgstr ""
 
 msgid "This company has not defined any roles of its own. As long as everybody may do everything, you do not need any."

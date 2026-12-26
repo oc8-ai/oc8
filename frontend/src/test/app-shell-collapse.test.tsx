@@ -70,6 +70,8 @@ vi.mock("@/lib/governance-hooks", () => ({
   useCallerCapabilities: () => null,
 }));
 
+vi.mock("@/lib/world-map-api", () => ({ useWorldState: () => ({ data: undefined }) }));
+
 // Out of scope for this feature (brief: "Do not touch CopilotDock,
 // GlobalSearch, or anything in <header>/<main>") and each pulls in its own
 // unrelated hooks -- stubbed so this test only exercises the sidebar.
