@@ -353,11 +353,54 @@ describe("two tabs that renew the session at once", () => {
     answer = () => new Promise((resolve) => (config = resolve));
     const out = api.logoutCommunity();
     await vi.waitFor(() => expect(sent).toHaveLength(1));
+    // As `setCommunityToken` does in the other tab.
+    window.localStorage.removeItem(api.SIGNED_OUT_KEY);
     stored(KEY, token("ben"))();
     config(json(200, { ssoLogoutUrl: "https://sso.example.com/logout" }));
     await out;
     expect(location.href).toBe("here");
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])(
+    "still signs out at the provider when a renewal under way ends late (ended: %s)",
+    async (ended) => {
+      const location = { ...original, reload, href: "here", origin: "http://localhost" };
+      Object.defineProperty(window, "location", { configurable: true, value: location });
+      // An edition's own renewer and store know nothing of the sign-out mark.
+      let kept: string | null = token("anna");
+      api.setTokenStore({
+        get: () => kept,
+        set: (next) => void (kept = next),
+        clear: () => void (kept = null),
+      });
+      let config: (r: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (config = resolve));
+      if (ended) {
+        api.endLocalSession();
+        kept = token("anna", NOW + 5);
+      }
+      const out = api.logoutCommunity({ ended });
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      kept = token("anna", NOW + 5);
+      config(json(200, { ssoLogoutUrl: "https://sso.example.com/logout" }));
+      await out;
+      expect(location.href).toContain("https://sso.example.com/logout?");
+      expect(reload).not.toHaveBeenCalled();
+    },
+  );
+
+  it("knows whether somebody else is signed in since", () => {
+    const isSomebodyElse = api.rememberPerson();
+    stored(KEY, NEWER());
+    expect(isSomebodyElse()).toBe(false);
+    stored(KEY, null);
+    expect(isSomebodyElse()).toBe(false);
+    // The token was gone already, so whoever has one now came after it.
+    const isSomebody = api.rememberPerson();
+    stored(KEY, token("ben"));
+    expect(isSomebodyElse()).toBe(true);
+    expect(isSomebody()).toBe(true);
   });
 
   it("leaves alone who signs in while the notice of a sign-out is read", async () => {

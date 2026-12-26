@@ -141,8 +141,9 @@ export function endLocalSession(): void {
 export async function logoutCommunity({ ended = false } = {}): Promise<void> {
   if (typeof window === "undefined" || over) return;
   if (!ended) endLocalSession();
-  else if (hasCommunitySession()) {
-    // Somebody has signed in since, in another tab: theirs to keep.
+  else if (hasCommunitySession() && !isMarkedSignedOut()) {
+    // Somebody has signed in since, in another tab: theirs to keep. A token
+    // beside the mark is none of a sign-in, but of a renewal that ended late.
     window.location.reload();
     return;
   }
@@ -151,7 +152,7 @@ export async function logoutCommunity({ ended = false } = {}): Promise<void> {
     const res = await fetch(`${API_URL}/auth/config`);
     // The provider's session may be the other person's by now.
     if (over) return;
-    if (res.ok && !hasCommunitySession()) {
+    if (res.ok && (isMarkedSignedOut() || !hasCommunitySession())) {
       const config = (await res.json()) as { ssoLogoutUrl?: string | null };
       if (config.ssoLogoutUrl) {
         // Without post_logout_redirect_uri, Keycloak shows its own logout
@@ -395,6 +396,15 @@ function endsThisSession(event: StorageEvent): boolean {
 
 /** The token this page would use, whoever's it is by now. */
 const storedToken = () => tokenStore.get() ?? window.localStorage.getItem(TOKEN_KEY);
+
+/** Remembers who is signed in, and tells later whether somebody else is. */
+export function rememberPerson(): () => boolean {
+  const before = storedToken();
+  return () => {
+    const now = storedToken();
+    return now !== null && (before === null || areTwoPersons(before, now));
+  };
+}
 
 /** Calls back when another tab signs in as somebody else or signs out, once
  *  what this tab holds of the person before is let go. From then on this page
