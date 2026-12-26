@@ -3,6 +3,7 @@ whatever way, hears what they may see themselves."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any, Final
 
@@ -14,7 +15,7 @@ from tests.data_rights.interrogation.entering import (
     _gateway_call,
     _hands_on,
 )
-from tests.data_rights.interrogation.fakes import ANNA, DORA, MARKER, ORG
+from tests.data_rights.interrogation.fakes import ANNA, DORA, MARKER, ORG, Call
 from tests.data_rights.interrogation.map_reading import Map, _invoice, drawn
 from tests.data_rights.interrogation.reading import NOTE
 from tests.data_rights.interrogation.world import Org
@@ -247,6 +248,47 @@ async def _step(o: Org) -> None:
         for n, (name, arguments) in enumerate([*FIND, *CHANGED, *_look(invoice)])
     ]
     await _container(o, f"/api/v1/internal/agent/{run_id}/tools", {"calls": calls}, run_id)
+
+
+# ------------------------------------------- what is told along with a record unasked
+
+
+async def _customer_with_news(o: Org, *released: str) -> dict[str, Any]:
+    """The last that happened to a customer is of an invoice, and the call reads him."""
+    chart = await drawn(o, *released)
+    firm = await chart.ref("Solar21", record_id="7")
+    invoice = await _invoice(chart)
+    await chart.link(invoice, firm)
+    await chart.event(invoice, "created", ago(hours=1))
+
+    async def answers(_: Call) -> str:
+        return json.dumps({"record": {"id": 7, "name": "Solar21"}})
+
+    o.source.before = answers
+    return {"model": "res.partner", "record_id": 7, "fields": ["name"]}
+
+
+@attempt("along-with-a-customer", "ben", "world", "world-along", logins=[ORG])
+async def _along(o: Org) -> None:
+    """Held twice: he may not see the invoice, and the run has read none."""
+    customer = await _customer_with_news(o, "contacts")
+    await o.asks("ben", [("get_record", customer)])
+
+
+@attempt("along-with-a-customer-in-a-run-others-see", "adam", "world-along", logins=[ORG])
+async def _along_at_night(o: Org) -> None:
+    """Finance may see the invoice, and Adam the contacts alone, which is all Finn's run
+    has read: so he sees it, and in it whatever Finn was told unasked."""
+    customer = await _customer_with_news(o, "contacts")
+    await o.w.release(o.finance, "odoo", {"contacts"})
+
+    def quoted(req: Any) -> str:
+        [read] = [str(one.content) for one in req.messages if one.role == "tool"]
+        assert "Company overview" in read, read
+        return read
+
+    run_id = await o.scheduled([("get_record", customer)], quoted, agent=o.finn)
+    assert "Company overview" in (await o.get("adam", f"/runs/{run_id}")).text
 
 
 # --------------------------------------------------- what is left of what somebody read
