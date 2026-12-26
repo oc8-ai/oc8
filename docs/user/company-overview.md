@@ -50,6 +50,10 @@ reason they typed), that work was handed on, and that a task was finished or
 failed. Nothing is kept from private chats with Oscar, temporary chats, personal
 agents or test runs.
 
+With the update to 0.87.0, the changes agents made in the **90 days before** are
+added once. Changes for which oc8 had not stored which connection they went
+through are left out: nobody can tell which system they were made in.
+
 What happened is kept for **24 months**. A record stays as long as it is in Odoo
 and Odoo stays switched on.
 
@@ -173,6 +177,10 @@ invoices**, **open tickets**, and **quotations and orders**.
 - The answer is not stored. The [audit log](ui/audit.md) notes who asked which
   question and with whose login, not about whom and not the result.
 - Each person can ask 20 questions a minute.
+
+With your own login, at most **three** questions to the overview can be open at
+the same time, live or not. One more is refused with "too many" (429); ask again
+in a moment.
 
 ## API
 

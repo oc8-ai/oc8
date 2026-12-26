@@ -1164,7 +1164,9 @@ connections themselves.
   - **Nothing is put on the map until an administrator switches a system on.**
     One thing starts with the upgrade: for a connected Odoo, oc8 notes which
     records agents read or change (ids, not content), and once adds the changes
-    of the last 90 days. The history on the map is made from these notes.
+    of the last 90 days. The history on the map is made from these notes. They
+    are kept for 24 months (table `world_touch`), also where no system is ever
+    switched on.
   - **Update the app and the capas tree together** (`odoo_mcp` 1.16.0). The map
     is read from the capa on disk, so nobody has to click **Update** under
     Capas. If oc8 says a login needs the new version of the capa, click it.
@@ -1172,6 +1174,10 @@ connections themselves.
     to reach them.
   - **Links to Odoo records** now have the form `/web#id=...&model=...`, which
     Odoo 16 takes as well. Newer versions forward the browser.
+  - **Record links of every capa** are built without a query or fragment in the
+    system's base address: `https://erp.example.com/?db=x` becomes
+    `https://erp.example.com`. It could hold a key. If your links need such a
+    query, they no longer lead to the record.
   - **New rights:** `world:view` (every built-in role for people), `world:correct`
     (administrators and department managers, also heads of departments by their
     seat) and `world:manage` (administrators). A role you built yourself gets

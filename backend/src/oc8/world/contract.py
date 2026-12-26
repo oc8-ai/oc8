@@ -5,6 +5,17 @@ Core names no system and no kind of record of one. Everything declared here is
 fetched with the organisation's login and shown by the area of its entity, so a
 declaration may name only what a right on that area covers anyway
 (`ToolPackConnection.data_areas` and `data_fields`).
+
+What a system has to offer today, through one list tool of its capa:
+
+- whole numbers as ids, and a new record gets a higher one than all before it;
+- with every page, how many records the filter finds in all;
+- on every kind of record the time of its last change, to filter and order by;
+- filters as a list of `[field, operator, value]` that all have to hold, with the
+  operators of `Test` and `contains`, and `"|"` or `"&"` before the two it joins.
+
+This is not checked when the manifest is parsed: a system without one of these, with
+texts for ids for example, fails while it is read. It needs work in core first.
 """
 
 from __future__ import annotations
