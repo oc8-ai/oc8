@@ -639,7 +639,9 @@ describe("live questions", () => {
       await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
       fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
       const button = screen.getByRole("button", { name: "Open invoices" });
-      await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "true"));
+      // The question is let go of, and still none can be asked.
+      await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+      expect(button).toHaveAttribute("aria-disabled", "true");
       await act(async () => late(answer()));
       expect(rows()).not.toBeInTheDocument();
       await act(async () => void fireEvent.click(button));
