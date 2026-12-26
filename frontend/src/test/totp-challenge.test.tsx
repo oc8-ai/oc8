@@ -81,10 +81,12 @@ describe("TotpChallenge", () => {
 
     it("keeps send again disabled for 60 seconds after a send", async () => {
       render(<TotpChallenge token="challenge-token" methods={["email"]} onVerified={vi.fn()} />);
-      fireEvent.click(screen.getByRole("button", { name: /^send code$/i }));
-
-      const again = await screen.findByRole("button", { name: /send again/i });
-      expect(again).toBeDisabled();
+      // Until `act` is through, the countdown may not run yet, and the time passed below
+      // would be lost on it.
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /^send code$/i }));
+      });
+      expect(screen.getByRole("button", { name: /send again/i })).toBeDisabled();
 
       act(() => {
         vi.advanceTimersByTime(30_000);
