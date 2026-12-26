@@ -1155,6 +1155,45 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.87.0:** the company overview, a map of the records in
+  connected systems (Odoo for now). The guide is
+  [Company overview](user/company-overview.md). **Six migrations** (0190 to
+  0195: new tables, all empty, then columns and indexes on them; each gives up
+  after waiting five seconds for a lock, run it again then), no new environment
+  variables, Helm chart 0.36.0.
+  - **Nothing is put on the map until an administrator switches a system on.**
+    One thing starts with the upgrade: for a connected Odoo, oc8 notes which
+    records agents read or change (ids, not content), and once adds the changes
+    of the last 90 days. The history on the map is made from these notes.
+  - **Update the app and the capas tree together** (`odoo_mcp` 1.16.0). The map
+    is read from the capa on disk, so nobody has to click **Update** under
+    Capas. If oc8 says a login needs the new version of the capa, click it.
+  - **The `scheduler` service reads the systems** for the map. It has to run and
+    to reach them.
+  - **Links to Odoo records** now have the form `/web#id=...&model=...`, which
+    Odoo 16 takes as well. Newer versions forward the browser.
+  - **New rights:** `world:view` (every built-in role for people), `world:correct`
+    (administrators and department managers, also heads of departments by their
+    seat) and `world:manage` (administrators). A role you built yourself gets
+    `world:view` and `world:correct` only if you add them.
+  - **A development database** that already ran an earlier state of 0191, or
+    was analysed before 0195, has to be made anew.
+  - **Checklist after the update:**
+    1. Check that the migrations are at 0195 and the `scheduler` runs.
+    2. To use the map: under **Connections**, **Organisation**, **Company
+       overview**, add Odoo. For invoices, the login needs `account.move` (see
+       [Invoices in Odoo](user/company-overview.md#invoices-in-odoo)).
+    3. Read the preview before you confirm: it names the departments that see
+       the records now. Release areas to departments as needed.
+    4. Look there again once it has been read: a problem is shown on the
+       system.
+  - **Going back to 0.86.1:** run `alembic downgrade 0189` first, with the new
+    version still in place, then roll back app **and** capas tree. **The map is
+    lost, what people corrected on it too.** Nothing changes in the connected
+    systems. 0.86.1 cannot read what 0.87.0 stored about the Odoo capa in an
+    organisation that installed it or clicked **Update** under 0.87.0: its
+    agents go on using it, but it is missing where systems are connected until
+    you upgrade again.
 - **Upgrading to 0.86.1:** older faults. **Three migrations** (0187: one
   nullable column on `tool_invocation`, no rewrite; 0188: one new table,
   `lost_system_name`; 0189: one nullable column on `agent_run`, filled for

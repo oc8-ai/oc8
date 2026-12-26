@@ -15,6 +15,7 @@ const sidebars: SidebarsConfig = {
         'user/daily-workflow',
         'user/governance-and-approvals',
         'user/data-rights',
+        'user/company-overview',
         'user/agent-tests',
         'user/ui/agent-batches',
         'user/decision-models',
