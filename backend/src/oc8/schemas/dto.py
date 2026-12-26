@@ -1815,6 +1815,18 @@ class TodoDTO(CamelModel):
     status: str
 
 
+class AgentToStartDTO(CamelModel):
+    """An agent the caller may start (`POST /agents/{id}/run`)."""
+
+    id: uuid.UUID
+    name: str
+    role_title: str
+    status: str
+    department_id: uuid.UUID
+    department_name: str
+    is_assistant: bool
+
+
 class RunDTO(CamelModel):
     id: str
     agent_id: str
