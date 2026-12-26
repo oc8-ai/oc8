@@ -165,14 +165,15 @@ function Rows({ answer, caption }: { answer: WorldAnswer; caption: string }) {
   const hasLinks = rows.some(({ url }) => url !== null);
   const cell = "max-w-72 py-1.5 pr-4 align-top [overflow-wrap:break-word]";
   return (
-    <div className="overflow-x-auto" tabIndex={0} role="group" aria-label={caption}>
+    // `relative`: what is only for screen readers would else widen the page.
+    <div className="relative overflow-x-auto" tabIndex={0} role="group" aria-label={caption}>
       <table className="w-full text-left text-xs">
         <caption className="caption-top pb-2 text-left text-muted-foreground">{caption}</caption>
         <thead>
           <tr className="border-b border-border text-muted-foreground">
             {columns.map(({ key, label, labelTranslations }) => (
               <th key={key} scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">
-                {label === key
+                {label === key && Object.keys(labelTranslations).length === 0
                   ? key.replace(/_id$/, "").replaceAll("_", " ")
                   : resolveTranslation(label, labelTranslations, lang)}
               </th>
@@ -194,7 +195,9 @@ function Rows({ answer, caption }: { answer: WorldAnswer; caption: string }) {
               ))}
               {hasLinks && (
                 <td className={cell}>
-                  <SystemLink card={{ system, record, url }} exact />
+                  <div className="min-w-32">
+                    <SystemLink card={{ system, record, url }} exact />
+                  </div>
                 </td>
               )}
             </tr>

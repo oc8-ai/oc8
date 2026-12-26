@@ -147,6 +147,18 @@ const WORLD_THING = {
     },
   ],
   moreWaiting: true,
+  notes: [false, true].map((byAgent, n) => ({
+    id: WORLD_CARD.refId.replace(/1$/, String(n)),
+    refId: WORLD_CARD.refId,
+    text: `${LONG} ${"x".repeat(80)}`,
+    at: MINUTES_AGO,
+    byAgent,
+    person: byAgent ? null : LONG,
+    agent: byAgent ? LONG : null,
+    mine: false,
+    mayDelete: true,
+  })),
+  moreNotes: true,
   corrections: [{ refId: WORLD_CARD.refId, other: WORLD_CARD, verdict: "different" }],
   suggestions: [{ a: WORLD_CARD, b: WORLD_CARD, reason: "vat" }],
   silent: ["zeiterfassung"],
@@ -431,6 +443,49 @@ test("the page of a thing in the company overview fits the phone", async ({ page
   await expect(tab.getByRole("region", { name: "Corrected by hand" })).toBeVisible();
   await tab.waitForLoadState("networkidle");
   expect(await overflowing(tab)).toEqual([]);
+});
+
+/** What a system answers live: more columns than fit, with long values. */
+const WIDE_ANSWER = {
+  system: "warenwirtschaft",
+  kind: "invoice",
+  columns: [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+    key: `c${n}`,
+    label: `Column number ${n}`,
+    labelTranslations: {},
+    type: "text",
+  })),
+  rows: [1, 2].map((n) => ({
+    record: `1140${n}`,
+    url: `https://erp.example.com/${n}`,
+    cells: [LONG, "x".repeat(80), LONG, "7", LONG, "8", LONG].map((value) => ({
+      value,
+      valueLabel: null,
+      valueLabelTranslations: {},
+      currency: null,
+    })),
+  })),
+  more: true,
+  capped: false,
+  problem: null,
+  silent: [],
+  byOwnLogin: false,
+};
+
+test("a wide live answer scrolls in its own box on the phone", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.route("**/world/things/*/queries/q1", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: WIDE_ANSWER })
+      : route.fallback(),
+  );
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await tab.getByRole("button", { name: LONG, exact: true }).first().click();
+  const link = tab.getByRole("link", { name: "Open in warenwirtschaft 11401 (new tab)" });
+  await expect(link).toBeVisible();
+  expect(await overflowing(tab)).toEqual([]);
+  // Words, not one letter below the other.
+  expect((await link.boundingBox())!.height).toBeLessThan(50);
 });
 
 test("commissioning an agent from a thing fits the phone", async ({ page: tab }) => {

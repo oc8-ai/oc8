@@ -1,6 +1,6 @@
 // The page of a thing: what it is and what is going on first, everything else
 // below or beside. In one column on a phone, in the order of importance.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
 import { ArrowLeft, Bot, RefreshCw } from "lucide-react";
 
@@ -25,6 +25,7 @@ import {
   useCorrecting,
 } from "./thing-correct";
 import { BUTTON, SystemLink, useStanding } from "./thing-parts";
+import { NotesSection } from "./thing-notes";
 import { QueriesSection } from "./thing-queries";
 import { ReadersSection } from "./thing-readers";
 import { DetailsSection, HistorySection, LinkedSection, OpenSection } from "./thing-sections";
@@ -114,6 +115,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
   const correcting = useCorrecting(isReading);
   const mayStart = useMaySomewhere()("run:start");
   const [commissioning, setCommissioning] = useState(false);
+  const draft = useState("");
   // Also when it was here a moment ago: what was read then is not theirs to see now.
   const gone = refusalCode(query.error) === "nothing_to_see";
   const failed = query.isError && !query.isFetching;
@@ -138,6 +140,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
             isReading={isReading}
             correcting={mayCorrect ? correcting : null}
             onCommission={mayStart ? () => setCommissioning(true) : null}
+            draft={draft}
           />
         </>
       ) : (
@@ -159,12 +162,14 @@ function Thing({
   isReading,
   correcting,
   onCommission,
+  draft,
 }: {
   thing: WorldThing;
   refId: string;
   isFetching: boolean;
   isReading: boolean;
   correcting: ReturnType<typeof useCorrecting> | null;
+  draft: ComponentProps<typeof NotesSection>["draft"];
   onCommission: (() => void) | null;
 }) {
   const { records } = thing;
@@ -207,6 +212,7 @@ function Thing({
             thing={thing}
             isReading={isReading}
           />
+          <NotesSection thing={thing} refId={refId} draft={draft} />
           <HistorySection thing={thing} />
           {correcting && <SuggestionsSection thing={thing} correcting={correcting} />}
           {correcting && <CorrectionsSection thing={thing} correcting={correcting} />}

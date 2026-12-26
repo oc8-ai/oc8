@@ -173,6 +173,9 @@ msgstr ""
 msgid "{n} actions"
 msgstr ""
 
+msgid "{n} characters too long"
+msgstr ""
+
 msgid "{n} connections"
 msgstr ""
 
@@ -1065,6 +1068,9 @@ msgid "An administrator can release data to your department. If you have your ow
 msgstr ""
 
 msgid "an agent"
+msgstr ""
+
+msgid "An agent"
 msgstr ""
 
 msgid "An agent can have at most 50 test cases."
@@ -3440,6 +3446,9 @@ msgstr ""
 msgid "Delete model?"
 msgstr ""
 
+msgid "Delete note by {name}"
+msgstr ""
+
 msgid "Delete preset"
 msgstr ""
 
@@ -3462,6 +3471,9 @@ msgid "Delete this file?"
 msgstr ""
 
 msgid "Delete this memory"
+msgstr ""
+
+msgid "Delete this note?"
 msgstr ""
 
 msgid "Delete this preset?"
@@ -5003,6 +5015,9 @@ msgstr ""
 msgid "it is incomplete or contradicts itself; change it or describe it differently."
 msgstr ""
 
+msgid "It is then gone for everybody. This cannot be taken back."
+msgstr ""
+
 msgid "it names a system or action this agent does not have."
 msgstr ""
 
@@ -5880,6 +5895,9 @@ msgid "New mission"
 msgstr ""
 
 msgid "New model"
+msgstr ""
+
+msgid "New note"
 msgstr ""
 
 msgid "New password"
@@ -6855,6 +6873,9 @@ msgid "Only the first 3 files get a preview."
 msgstr ""
 
 msgid "Only the first choices are listed. Type one that is missing."
+msgstr ""
+
+msgid "Only the newest notes are shown."
 msgstr ""
 
 msgid "Only the ones I release"
@@ -8360,6 +8381,9 @@ msgstr ""
 msgid "Save current layout as preset"
 msgstr ""
 
+msgid "Save note"
+msgstr ""
+
 msgid "Save or discard your changes to the rules first."
 msgstr ""
 
@@ -9090,6 +9114,9 @@ msgid "Some tools are turned off for this department"
 msgstr ""
 
 msgid "Some triggers are switched off until their settings are complete"
+msgstr ""
+
+msgid "Somebody"
 msgstr ""
 
 msgid "Somebody already decided this."
@@ -10115,6 +10142,9 @@ msgstr ""
 msgid "The new chat could not be created. Try again."
 msgstr ""
 
+msgid "The note is kept at {record}. Whoever may see that can read it."
+msgstr ""
+
 msgid "The object was not pinned. Try pinning it from the + menu."
 msgstr ""
 
@@ -10866,6 +10896,9 @@ msgid "This name is already in the list."
 msgstr ""
 
 msgid "This name is not in the list yet. Choose “Add” to include it."
+msgstr ""
+
+msgid "This note cannot be saved. It may hold no password, key or access code, because others read it."
 msgstr ""
 
 msgid "This one call changes 1 record."
@@ -12104,6 +12137,9 @@ msgstr ""
 msgid "Whoever may decide in this department answers the question."
 msgstr ""
 
+msgid "Whoever may see this entry can read the note."
+msgstr ""
+
 msgid "whoever started the test may not see this data in the system"
 msgstr ""
 
@@ -12363,6 +12399,9 @@ msgid "You may not connect this system here. Ask an administrator."
 msgstr ""
 
 msgid "You may not decide this."
+msgstr ""
+
+msgid "You may not delete this note."
 msgstr ""
 
 msgid "You may not have permission to view this page, or the server could not be reached."

@@ -20,7 +20,14 @@ import { ApiError } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
 import { useRunAgent, useStartableAgents, type AgentToStartDTO, type RunDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
-import { heldUpText, nothingText, problemText, silentIn, silentText } from "./world-texts";
+import {
+  busyText,
+  heldUpText,
+  nothingText,
+  problemText,
+  silentIn,
+  silentText,
+} from "./world-texts";
 
 type T = (en: string, de: string) => string;
 
@@ -44,10 +51,7 @@ function refusalText(error: unknown, t: T): string {
         "Dieser Agent wartet noch auf eine Freigabe. Du kannst ihn starten, sobald ihn jemand freigegeben hat.",
       );
     case 429:
-      return t(
-        "Many requests are running right now. Try again shortly.",
-        "Gerade laufen viele Anfragen. Versuch es gleich noch einmal.",
-      );
+      return busyText(t);
     case 403:
     case 404:
       return t(

@@ -121,6 +121,23 @@ export interface WorldWaiting {
   since: string;
 }
 
+/** Of a person or an agent, at one record of a thing. */
+export interface WorldNote {
+  id: string;
+  refId: string;
+  text: string;
+  at: string;
+  byAgent: boolean;
+  /** Who wrote it, where that is still known and may be told. */
+  person: string | null;
+  agent: string | null;
+  mine: boolean;
+  mayDelete: boolean;
+}
+
+/** In characters, not in halves of them (`length`). */
+export const LONGEST_NOTE = 1000;
+
 export interface WorldThing extends Told {
   refId: string;
   kind: string;
@@ -140,6 +157,9 @@ export interface WorldThing extends Told {
   /** What waits for a yes: only that it does. The rest is on the approval's page. */
   waiting: WorldWaiting[];
   moreWaiting: boolean;
+  /** The newest. Not there: the server knows no notes yet. */
+  notes?: WorldNote[];
+  moreNotes?: boolean;
   corrections: { refId: string; other: WorldCard; verdict: WorldVerdict }[];
   suggestions: WorldSuggestion[];
 }
@@ -374,6 +394,45 @@ export function useRefreshThing(refId: string) {
   const person = usePerson();
   const qc = useQueryClient();
   return () => qc.invalidateQueries({ queryKey: thingKey(person, refId) });
+}
+
+/** What became of the notes is put into the thing as it is on the screen: to
+ *  read it anew would ask the systems again and take the live answers away. */
+function useNotesOf(refId: string) {
+  const person = usePerson();
+  const qc = useQueryClient();
+  const queryKey = thingKey(person, refId);
+  return (change: (notes: WorldNote[]) => WorldNote[]) => {
+    qc.setQueryData<WorldThing>(
+      queryKey,
+      (thing) => thing && { ...thing, notes: change(thing.notes ?? []) },
+    );
+    // One being read right now may still be without it.
+    if (qc.isFetching({ queryKey, exact: true })) {
+      void qc.invalidateQueries({ queryKey, exact: true });
+    }
+  };
+}
+
+/** Writes a note at the record `refId`. */
+export function useWriteNote(refId: string) {
+  const change = useNotesOf(refId);
+  return useMutation({
+    mutationFn: (text: string) => api.post<WorldNote>(`${thingPath(refId)}/notes`, { text }),
+    // Offline it fails at once: nobody expects it to happen later.
+    networkMode: "always",
+    onSuccess: (note) => change((notes) => [note, ...notes.filter((one) => one.id !== note.id)]),
+  });
+}
+
+export function useDeleteNote(refId: string) {
+  const change = useNotesOf(refId);
+  return useMutation({
+    mutationFn: (id: string) => api.delete<void>(`/world/notes/${encodeURIComponent(id)}`),
+    // Offline it fails at once: nobody expects it to happen later.
+    networkMode: "always",
+    onSuccess: (_nothing, id) => change((notes) => notes.filter((one) => one.id !== id)),
+  });
 }
 
 /** The questions the systems answer live about a thing. */

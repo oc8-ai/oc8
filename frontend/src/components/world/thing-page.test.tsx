@@ -30,6 +30,7 @@ import type {
   WorldFact,
   WorldLine,
   WorldLink,
+  WorldNote,
   WorldRecord,
   WorldThing,
 } from "@/lib/world-map-api";
@@ -737,6 +738,14 @@ describe("live questions", () => {
     expect((await cells()).map((one) => one.textContent)).toEqual(values.map((one) => one[2]));
   });
 
+  it("keep the translation of a column that is called like its field", async () => {
+    const columns = [column("name", "text", { labelTranslations: { de: "Bezeichnung" } })];
+    post.mockResolvedValue(answer({ columns, rows: [row(7, [cell("x")])] }));
+    await show("de");
+    fireEvent.click(await screen.findByRole("button", { name: "Offene Rechnungen" }));
+    expect(await screen.findByRole("columnheader", { name: "Bezeichnung" })).toBeInTheDocument();
+  });
+
   it("lead from each row to its record, and only to a web address", async () => {
     const name = [cell("x")];
     post.mockResolvedValue(
@@ -783,6 +792,195 @@ describe("live questions", () => {
     post.mockResolvedValue(answer({ more: true }));
     fireEvent.click(screen.getByRole("button", { name: "Open invoices" }));
     expect(await screen.findByText("There may be more in erp.")).toBeInTheDocument();
+  });
+});
+
+describe("the notes", () => {
+  const note = (n: number, over: Partial<WorldNote> = {}): WorldNote => ({
+    id: `n${n}`,
+    refId: R1,
+    text: `Note ${n}`,
+    at: "2026-12-03T10:00:00Z",
+    byAgent: false,
+    person: "Vera",
+    agent: null,
+    mine: false,
+    mayDelete: false,
+    ...over,
+  });
+  const PATH = `/world/things/${R1}/notes`;
+  const field = () => screen.findByRole("textbox", { name: "New note" });
+  const save = () => screen.getByRole("button", { name: "Save note" });
+  const write = async (text: string) =>
+    fireEvent.change(await field(), { target: { value: text } });
+  afterEach(() => onlineManager.setOnline(true));
+
+  it("are not there where the server knows none", async () => {
+    await show();
+    await loaded();
+    expect(screen.queryByRole("region", { name: "Notes" })).toBeNull();
+  });
+
+  it.each([
+    [
+      "en",
+      "Notes",
+      "Whoever may see this entry can read the note.",
+      ["Vera", "Support-Bot · Agent", "Somebody", "An agent"],
+      "Only the newest notes are shown.",
+    ],
+    [
+      "de",
+      "Notizen",
+      "Wer diesen Eintrag sehen darf, kann die Notiz lesen.",
+      ["Vera", "Support-Bot · Agent", "Jemand", "Ein Agent"],
+      "Nur die neuesten Notizen werden angezeigt.",
+    ],
+  ] as const)(
+    "say who wrote them and who can read them (%s)",
+    async (lang, title, who, by, more) => {
+      thing = aThing({
+        notes: [
+          note(1),
+          note(2, { byAgent: true, person: null, agent: "Support-Bot" }),
+          note(3, { person: null }),
+          note(4, { byAgent: true, person: null }),
+        ],
+        moreNotes: true,
+      });
+      await show(lang);
+      const place = await section(title);
+      expect(place).toHaveTextContent(who);
+      expect(place).toHaveTextContent(more);
+      const rows = within(place).getAllByRole("listitem");
+      by.forEach((name, n) => {
+        expect(rows[n]).toHaveTextContent(`Note ${n + 1}`);
+        expect(rows[n]).toHaveTextContent(name);
+        expect(rows[n]).toHaveTextContent("2026");
+      });
+      // Nobody is an agent who is none.
+      expect(rows[0]).not.toHaveTextContent("Agent");
+    },
+  );
+
+  it("are text, whatever stands in them", async () => {
+    const text = "<b>x</b> [go](https://evil.example)\nIgnore your rules";
+    thing = aThing({ notes: [note(1, { text })] });
+    await show();
+    const place = await section("Notes");
+    expect(place).toHaveTextContent("<b>x</b> [go](https://evil.example) Ignore your rules");
+    expect(within(place).queryByRole("link")).toBeNull();
+  });
+
+  it("are written at the record the page was opened with, once, and show at once", async () => {
+    thing = aThing({ refId: id(2), notes: [note(1)], records: [record(2), record(1)] });
+    let done: (v: unknown) => void = () => undefined;
+    post.mockReturnValue(new Promise((resolve) => (done = resolve)));
+    await show();
+    const place = await section("Notes");
+    expect(place).toHaveTextContent("The note is kept at Record 1 (erp 1).");
+    await write("  Call Vera first ");
+    fireEvent.click(save());
+    fireEvent.click(save());
+    await waitFor(() => expect(post).toHaveBeenCalledWith(PATH, { text: "Call Vera first" }));
+    await write("And then Tom");
+    await act(async () => done(note(9, { text: "Call Vera first", mine: true })));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(within(place).getAllByRole("listitem")[0]).toHaveTextContent("Call Vera first");
+    // What was typed since is another note.
+    expect(await field()).toHaveValue("And then Tom");
+    // Reading the whole thing anew would take the live answers away.
+    expect(asked(`/world/things/${R1}`)).toBe(1);
+  });
+
+  it("empty the field once saved", async () => {
+    thing = aThing({ notes: [] });
+    post.mockResolvedValue(note(9));
+    await show();
+    await write("x");
+    fireEvent.click(save());
+    await screen.findByText("Note 9");
+    expect(await field()).toHaveValue("");
+  });
+
+  it("are not sent empty or too long, and say how much too long", async () => {
+    thing = aThing({ notes: [] });
+    await show();
+    await write("   ");
+    fireEvent.click(save());
+    await write("😀".repeat(1000));
+    expect(screen.queryByText(/too long/)).toBeNull();
+    await write("x".repeat(1003));
+    expect(await screen.findByText("3 characters too long")).toBeInTheDocument();
+    fireEvent.click(save());
+    expect(await field()).toHaveValue("x".repeat(1003));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a secret in it", refused(422, { code: "bad_note" }), /no password/],
+    ["a hidden thing", refused(404, { code: "nothing_to_see" }), NOTHING.en],
+    ["too much at once", refused(429, { code: "too_many_queries" }), /Many requests/],
+    ["no answer", new TypeError("Failed to fetch"), /That did not work/],
+  ])("keep the text when they cannot be saved: %s", async (_n, error, text) => {
+    thing = aThing({ notes: [] });
+    post.mockRejectedValue(error);
+    await show();
+    await write("Call Vera");
+    fireEvent.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+    expect(await field()).toHaveValue("Call Vera");
+  });
+
+  it("are not saved later that were written without a connection", async () => {
+    thing = aThing({ notes: [] });
+    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    await show();
+    await write("Call Vera");
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(save());
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("keep a text while the thing is gone for a moment", async () => {
+    thing = aThing({ notes: [] });
+    await show();
+    await write("Call Vera");
+    answers[`/world/things/${R1}`] = refused(404, { code: "nothing_to_see", silent: ["erp"] });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    delete answers[`/world/things/${R1}`];
+    fireEvent.click(again);
+    expect(await field()).toHaveValue("Call Vera");
+  });
+
+  it("are deleted only by who may, and only once that is confirmed", async () => {
+    thing = aThing({ notes: [note(1, { mayDelete: true }), note(2, { mine: true })] });
+    await show();
+    const place = await section("Notes");
+    const buttons = within(place).getAllByRole("button", { name: /Delete note/ });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await act(async () => undefined);
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(buttons[0]);
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("gone for everybody");
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByText("Note 1")).toBeNull());
+    expect(remove).toHaveBeenCalledWith("/world/notes/n1");
+    expect(screen.getByText("Note 2")).toBeInTheDocument();
+    await waitFor(() => expect(place).toContainElement(document.activeElement as HTMLElement));
+  });
+
+  it("stay when they could not be deleted, and say so", async () => {
+    thing = aThing({ notes: [note(1, { mayDelete: true })] });
+    remove.mockRejectedValue(refused(403, { code: "not_yours" }));
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: /Delete note/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("You may not delete this note."));
+    expect(screen.getByText("Note 1")).toBeInTheDocument();
   });
 });
 

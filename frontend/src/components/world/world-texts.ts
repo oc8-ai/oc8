@@ -280,6 +280,13 @@ export const waitingText = (t: T) =>
     "Gerade laufen viele Anfragen. Es geht von selbst weiter.",
   );
 
+/** Something was refused for that; it does not go on by itself. */
+export const busyText = (t: T) =>
+  t(
+    "Many requests are running right now. Try again shortly.",
+    "Gerade laufen viele Anfragen. Versuch es gleich noch einmal.",
+  );
+
 const locale = (lang: string) => (lang === "en" ? "en-GB" : lang);
 
 export const formatCount = (count: number, lang: string) =>
