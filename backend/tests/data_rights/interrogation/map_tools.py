@@ -300,6 +300,8 @@ async def _nora_looks(o: Org, *turns: Any) -> uuid.UUID:
     await _invoice(await drawn(o, "accounting"))
     run_id = await o.scheduled(FIND, *turns)
     assert o.leaks(), "she may see it"
+    # What she writes down holds the same, whatever the map answered.
+    assert MARKER in "".join(o.map_told), o.map_told
     await o.withdraw()
     o.begin()
     return run_id
