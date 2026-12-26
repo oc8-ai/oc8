@@ -423,8 +423,10 @@ async def view(
     linked, more_of, roles, behind = await _linked(db, sight, records, kinds)
     about = {one.id: one for one in [*records, *(other for _, _, other in linked)]}
     of_these = and_(one_of(m.WorldRef.id, about), _told_of(about.values()))
-    history, more_history, read = [], False, frozenset[str]()
-    corrections, others = [], []
+    history: list[Line] = []
+    more_history, read = False, frozenset[str]()
+    corrections: list[Correction] = []
+    others: list[SeenRef] = []
     if not kinds:
         history, more_history, read = await _lines(db, sight, of_these, about, limit=MOST_EVENTS)
         corrections, others = await _corrections(db, sight, records)

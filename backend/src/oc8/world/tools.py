@@ -61,8 +61,9 @@ NOTHING: Final = "I can't find anything about this that you may see."
 
 #: The most characters of an answer, with all that is around it.
 MOST_CHARS: Final = 6000
-#: Of one that was asked for some kinds of linked records: `read.MOST_OF_A_KIND` have room.
-_MOST_CHARS_OF_KINDS: Final = 12_000
+#: Of one that was asked for some kinds of linked records. A longer one becomes a file
+#: (`c_spill.SPILL_THRESHOLD_CHARS`).
+MOST_CHARS_OF_KINDS: Final = 7_800
 #: What is asked of the map: more than has room.
 _MOST_HITS: Final = 25
 _MOST_LINES: Final = 30
@@ -360,7 +361,7 @@ async def _look_for(
             ),
             notes=_unread(found),
             silent=found.silent,
-            room=_MOST_CHARS_OF_KINDS,
+            room=MOST_CHARS_OF_KINDS,
         )
 
     return await ask_map(db, run, agent, some)
@@ -778,4 +779,4 @@ def _counted(name: str, left_out: Sequence[Mapping[str, Any]]) -> str:
     return "links to " + ", ".join(f"{count} {kind}" for kind, count in sorted(of.items()))
 
 
-__all__ = ["MOST_CHARS", "NOTHING", "execute_world_tool", "world_tools_for"]
+__all__ = ["MOST_CHARS", "MOST_CHARS_OF_KINDS", "NOTHING", "execute_world_tool", "world_tools_for"]

@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from oc8 import models as m
 from oc8.agent.control_tools import execute_control_tool
 from oc8.agent.harness.stages.b_risk_tier import classify_tier
+from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.agent.rehearsal import decide
 from oc8.auth import get_identity_provider
 from oc8.authz.pdp import Decision, Effect
@@ -31,7 +32,7 @@ from oc8.runtime.queue import RunMessage
 from oc8.world import asking, read, ways
 from oc8.world.asking import QUERIES_PER_WINDOW
 from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
-from oc8.world.tools import MOST_CHARS, NOTHING, world_tools_for
+from oc8.world.tools import MOST_CHARS, MOST_CHARS_OF_KINDS, NOTHING, world_tools_for
 from tests.connections.helpers import api
 from tests.data_rights.interrogation.fakes import Model
 from tests.data_rights.rights import ALL_ODOO
@@ -462,6 +463,8 @@ async def test_of_one_kind_there_can_still_be_too_many(chart: Chart) -> None:
     look = {"ref": str(firm), "kinds": "tickets"}
     answer = await _in_process(chart, run_id, agent, "world_look", look)
     said = answer.partition("(Data ")[0]
+    # A longer one would become a file.
+    assert len(answer) <= MOST_CHARS_OF_KINDS < SPILL_THRESHOLD_CHARS - 100
     assert "there_may_be_more: true" in said and "world_look" not in said
     assert "More are linked than were read: ticket." in said
     assert _inside(answer)["links"]
