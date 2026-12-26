@@ -377,6 +377,27 @@ class Last:
     new: Any
 
 
+async def on_the_map(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    system: str,
+    record: tuple[str, str],
+    entries: Collection[str],
+) -> bool:
+    """Whether there is such a record (its kind there and its id) under one of these
+    entries, whatever place the system is at. For whoever may know that: it asks nobody's
+    rights."""
+    ref, source = m.WorldRef, m.WorldSource
+    found = await db.scalar(
+        select(ref.id)
+        .join(source, source.id == ref.source_id)
+        .where(source.tenant_id == tenant_id, source.system_key == system)
+        .where(tuple_(ref.entity, ref.record_id) == record, one_of(ref.entry, entries))
+        .limit(1)
+    )
+    return found is not None
+
+
 async def glance(
     db: AsyncSession, sight: WorldSight, record: tuple[str, str, str, str]
 ) -> Glance | None:

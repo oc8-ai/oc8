@@ -41,7 +41,6 @@ from oc8.data_rights.touched import (
     readers_of,
     system_key,
 )
-from oc8.db.lists import one_of
 from oc8.db.savepoints import contained
 from oc8.runtime.fencing import fence, one_line
 from oc8.world import touches
@@ -130,13 +129,18 @@ async def _overview(
     record: touches.Record,
     ctx: dict[str, Any] | None,
 ) -> str | None:
+    from oc8.world import ways  # deferred, as below
+
     await db.flush()
     # A session of its own on the same connection: what it loads replaces nothing the run
     # works with, and its savepoint is always rolled back.
     own = AsyncSession(await db.connection(), join_transaction_mode="create_savepoint")
     async with own as aside:
         _in_time(aside)
-        if not await _is_there(aside, run, conn, record):
+        # Before all the questions whose answer costs more.
+        if not await ways.on_the_map(
+            aside, run.tenant_id, system_key(conn), record, entries_of(run.context)
+        ):
             return None
         place = await touches.place_of_call(aside, conn, login)
         if place is None:
@@ -148,24 +152,6 @@ async def _overview(
     if said is None or not await _first_time(db, run, key, ctx):
         return None
     return said
-
-
-async def _is_there(
-    db: AsyncSession, run: m.AgentRun, conn: m.McpConnection, record: touches.Record
-) -> bool:
-    """Whether the map has such a record, in an area the run has read, wherever its system
-    is: nothing else could be told of. Before all the questions whose answer costs more."""
-    ref, source = m.WorldRef, m.WorldSource
-    entity, record_id = record
-    found = await db.scalar(
-        select(ref.id)
-        .join(source, source.id == ref.source_id)
-        .where(source.tenant_id == run.tenant_id, source.system_key == system_key(conn))
-        .where(ref.entity == entity, ref.record_id == record_id)
-        .where(one_of(ref.entry, entries_of(run.context)))
-        .limit(1)
-    )
-    return found is not None
 
 
 def _key(*record: str) -> str:
