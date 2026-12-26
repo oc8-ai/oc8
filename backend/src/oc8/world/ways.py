@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
@@ -52,6 +53,10 @@ if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
     from oc8.guardrails.runtime import GuardrailContext
     from oc8.world.contract import QueryDecl, WorldDecl
+
+#: Set while a run asks the map something that was not counted as a query
+#: (`world.asking.ask_map`).
+UNCOUNTED: ContextVar[bool] = ContextVar("world_uncounted", default=False)
 
 #: The most records one query is asked about.
 MOST_IDS: Final = MOST_ASKED
@@ -397,11 +402,15 @@ async def run_query(
     ref_id: uuid.UUID,
     key: str,
 ) -> QueryResult | Nothing:
-    """What a query on offer (`offered`) finds for the record now, and for a company its
+    """Raises where `ask_map` did not count it (`UNCOUNTED`).
+
+    What a query on offer (`offered`) finds for the record now, and for a company its
     addresses and people as far as the asker sees them. On sessions of its own: none is
     open while the system answers, and that it was asked stays in the audit."""
     from oc8.db.session import tenant_session
 
+    if UNCOUNTED.get():
+        raise RuntimeError("a query that was not counted: `ask_map` needs `query=True`")
     call: DeclaredCall | None = None
     problem: Problem | None = None
     async with tenant_session(tenant_id) as db:
