@@ -356,7 +356,7 @@ export function eventText(what: string, t: T): string {
     case "handed_over":
       return t("Handed over", "Übergeben");
     case "approved":
-      return t("Released", "Freigegeben");
+      return t("Approval given", "Freigegeben");
     case "rejected":
       return t("Rejected", "Abgelehnt");
     default:

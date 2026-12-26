@@ -92,7 +92,7 @@ msgstr ""
 msgid "{agent} is blocked"
 msgstr ""
 
-msgid "{agent}, may pass it on to: {people}"
+msgid "{agent} may pass it on to: {people}"
 msgstr ""
 
 msgid "{app} login"
@@ -1263,6 +1263,9 @@ msgid "Approval for:"
 msgstr ""
 
 msgid "Approval from {amount}"
+msgstr ""
+
+msgid "Approval given"
 msgstr ""
 
 msgid "Approval granted"
@@ -7863,9 +7866,6 @@ msgid "Release and end the review"
 msgstr ""
 
 msgid "Release on purpose"
-msgstr ""
-
-msgid "Released"
 msgstr ""
 
 msgid "Released already and still valid:"

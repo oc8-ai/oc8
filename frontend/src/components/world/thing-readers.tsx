@@ -88,8 +88,8 @@ function Readers({ of, named }: { of: WorldReaders["records"][number]; named: bo
                   {to.length > 0
                     ? fill(
                         t(
-                          "{agent}, may pass it on to: {people}",
-                          "{agent}, darf es weitergeben an: {people}",
+                          "{agent} may pass it on to: {people}",
+                          "{agent} darf es weitergeben an: {people}",
                         ),
                         {
                           agent: agent.name,

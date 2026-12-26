@@ -496,7 +496,11 @@ describe("without a connection", () => {
 
 describe("the history", () => {
   it.each([
-    ["en", "History", ["Status changed", "New → In progress", "Released", "Anna", "All fine"]],
+    [
+      "en",
+      "History",
+      ["Status changed", "New → In progress", "Approval given", "Anna", "All fine"],
+    ],
     ["de", "Verlauf", ["Status geändert", "Neu → In Arbeit", "Freigegeben", "Anna", "All fine"]],
   ] as const)("is told in words (%s)", async (lang, title, texts) => {
     thing = aThing({
@@ -944,7 +948,7 @@ describe("who sees this", () => {
     fireEvent.click(button);
     expect(await screen.findByText("Sales")).toBeInTheDocument();
     expect(screen.getByText(/Bot/)).toHaveTextContent(
-      "Bot, may pass it on to: Sales, people outside",
+      "Bot may pass it on to: Sales, people outside",
     );
     expect(screen.getByText(/own login/)).toBeInTheDocument();
   });
