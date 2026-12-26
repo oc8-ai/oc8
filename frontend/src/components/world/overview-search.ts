@@ -3,6 +3,8 @@
 
 /** Fewer characters than this are not searched for. */
 export const SHORTEST_WORD = 2;
+/** In these scripts one character can be a whole name. */
+const WHOLE_WORD = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 /** How long typing has to stop before the word is searched for. */
 export const TYPING_MS = 350;
 /** What the server takes. */
@@ -18,7 +20,7 @@ export interface OverviewSearch {
 /** The word to search for in what was typed; undefined while it is too short. */
 export function wordOf(typed: string): string | undefined {
   const word = typed.replaceAll("\0", "").trim().slice(0, LONGEST_WORD);
-  return word.length >= SHORTEST_WORD ? word : undefined;
+  return word.length >= SHORTEST_WORD || WHOLE_WORD.test(word) ? word : undefined;
 }
 
 export function overviewSearch(search: Record<string, unknown>): OverviewSearch {

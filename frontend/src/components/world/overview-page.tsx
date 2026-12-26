@@ -1,36 +1,48 @@
 // The company overview: find a customer, a project or a ticket and open it.
 // Without a word it lists one kind, the last changed first; with one it
 // searches, the best fit first.
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
 
 import { Panel } from "@/components/app-shell";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { fill } from "@/components/connections/texts";
 import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
   hitsOf,
-  isWaiting,
   openOnly,
   useWorldSearch,
   useWorldThings,
   type WorldHit,
 } from "@/lib/world-map-api";
+import { LoadMore, useFocusAfterMore } from "./load-more";
 import { Notice, OverviewGate } from "./overview-gate";
 import type { OverviewSearch } from "./overview-search";
 import { SearchBox } from "./search-box";
 import { useStanding } from "./thing-parts";
 import {
   canBeOpen,
+  formatCount,
   formatDay,
+  heldUpText,
   inOrder,
   kindName,
   kindsLabel,
   nothingText,
   ownLoginText,
   silentText,
-  waitingText,
 } from "./world-texts";
+
+/** What there is to say about the list, told in a place that is always there:
+ *  a screen reader announces only what changes in one it knows. */
+interface Said {
+  shown: number;
+  /** All that can be reached was looked at. */
+  ended: boolean;
+  notes: string;
+}
+type Say = (said: Said | null) => void;
 
 type Change = (to: (now: OverviewSearch) => OverviewSearch) => void;
 
@@ -58,6 +70,7 @@ function Things({
   // Of a kind that is never open the switch would only empty the list.
   const switchable = kind === undefined || canBeOpen(kind);
   const onlyOpen = switchable && search.open === true;
+  const [said, say] = useState<Said | null>(null);
 
   return (
     <div className="space-y-4">
@@ -94,10 +107,31 @@ function Things({
         </div>
       </Panel>
       {word ? (
-        <Found word={word} kind={kind} onlyOpen={onlyOpen} />
+        <Found word={word} kind={kind} onlyOpen={onlyOpen} say={say} />
       ) : (
-        kind !== undefined && <Listed kind={kind} onlyOpen={onlyOpen} />
+        kind !== undefined && <Listed kind={kind} onlyOpen={onlyOpen} say={say} />
       )}
+      <Results said={said} />
+    </div>
+  );
+}
+
+function Results({ said }: { said: Said | null }) {
+  const t = useT();
+  const { lang } = useLang();
+  return (
+    <div role="status" data-results className="space-y-3">
+      {said && said.shown > 0 && (
+        <p className="sr-only">
+          {fill(t("{n} shown", "{n} angezeigt"), { n: formatCount(said.shown, lang) })}
+        </p>
+      )}
+      {said && said.shown === 0 && said.ended && (
+        <Notice>
+          <p className="text-sm">{nothingText(t)}</p>
+        </Notice>
+      )}
+      {said?.notes && <p className="px-1 text-xs text-muted-foreground">{said.notes}</p>}
     </div>
   );
 }
@@ -128,13 +162,16 @@ function Chip({
   );
 }
 
-function Listed({ kind, onlyOpen }: { kind: string; onlyOpen: boolean }) {
+function Listed({ kind, onlyOpen, say }: { kind: string; onlyOpen: boolean; say: Say }) {
   const t = useT();
   const query = useWorldThings(kind, onlyOpen);
   const pages = query.data?.pages ?? [];
   const ended = !query.hasNextPage;
+  const { list, leaving } = useFocusAfterMore<HTMLUListElement>();
   return (
     <Hits
+      say={say}
+      list={list}
       query={query}
       hits={query.data && hitsOf(query.data)}
       silent={[...new Set(pages.flatMap((page) => page.silent))].sort()}
@@ -142,8 +179,8 @@ function Listed({ kind, onlyOpen }: { kind: string; onlyOpen: boolean }) {
       more={
         ended && pages.at(-1)?.more
           ? t(
-              "There is more in the system than is shown here. Search for it.",
-              "Im System gibt es mehr, als hier steht. Such danach.",
+              "There may be more in the system than is shown here. Search for it.",
+              "Im System kann es mehr geben, als hier steht. Such danach.",
             )
           : null
       }
@@ -154,14 +191,14 @@ function Listed({ kind, onlyOpen }: { kind: string; onlyOpen: boolean }) {
         <LoadFailed onRetry={() => void query.fetchNextPage()} />
       ) : (
         !ended && (
-          <button
-            type="button"
-            onClick={() => void query.fetchNextPage()}
-            disabled={query.isFetching}
-            className="rounded-md border border-border bg-panel px-3 py-1.5 text-sm text-muted-foreground transition hover:text-foreground disabled:opacity-50"
-          >
-            {query.isFetchingNextPage ? t("Loading…", "Lädt…") : t("Load more", "Mehr laden")}
-          </button>
+          <LoadMore
+            loading={query.isFetching}
+            onClick={(button) => {
+              leaving(button);
+              void query.fetchNextPage();
+            }}
+            className="rounded-md border border-border bg-panel px-3 py-1.5 text-sm text-muted-foreground transition hover:text-foreground"
+          />
         )
       )}
     </Hits>
@@ -172,16 +209,19 @@ function Found({
   word,
   kind,
   onlyOpen,
+  say,
 }: {
   word: string;
   kind: string | undefined;
   onlyOpen: boolean;
+  say: Say;
 }) {
   const t = useT();
   const query = useWorldSearch(word, { kind });
   const { data } = query;
   return (
     <Hits
+      say={say}
       query={query}
       hits={data && (onlyOpen ? openOnly(data.hits) : data.hits)}
       silent={data?.silent ?? []}
@@ -189,8 +229,8 @@ function Found({
       more={
         data?.more
           ? t(
-              "There is more than is shown here. Type more of the name.",
-              "Es gibt mehr, als hier steht. Schreib mehr vom Namen.",
+              "There may be more than is shown here. Type more of the name.",
+              "Es kann mehr geben, als hier steht. Schreib mehr vom Namen.",
             )
           : null
       }
@@ -201,6 +241,8 @@ function Found({
 }
 
 function Hits({
+  say,
+  list,
   query,
   hits,
   silent,
@@ -211,7 +253,15 @@ function Hits({
   withKind = false,
   children,
 }: {
-  query: { isFetching: boolean; failureReason: unknown; isError: boolean; refetch: () => unknown };
+  say: Say;
+  list?: Ref<HTMLUListElement>;
+  query: {
+    isFetching: boolean;
+    fetchStatus: string;
+    failureReason: unknown;
+    isError: boolean;
+    refetch: () => unknown;
+  };
   /** undefined: not known yet. */
   hits: WorldHit[] | undefined;
   silent: string[];
@@ -226,47 +276,48 @@ function Hits({
   children?: ReactNode;
 }) {
   const t = useT();
-  const waiting = isWaiting(query);
+  const heldUp = heldUpText(query, t);
+  const notes: string[] = [];
+  if (silent.length > 0) notes.push(silentText(silent, t));
+  if (more) notes.push(more);
+  else if (byOwnLogin) notes.push(ownLoginText(t));
+  // Else a last page without anything looks as if the button had done nothing.
+  if (ended && paged && notes.length === 0) {
+    notes.push(t("There is no more I can show you here.", "Mehr kann ich dir hier nicht zeigen."));
+  }
+  if (heldUp) notes.push(heldUp);
+
+  const shown = hits?.length;
+  const text = notes.join(" ");
+  useEffect(() => {
+    say(shown === undefined ? null : { shown, ended, notes: text });
+  }, [say, shown, ended, text]);
+  useEffect(() => () => say(null), [say]);
+
   if (!hits) {
     return (
       <Notice>
         {query.isError && !query.isFetching ? (
           <LoadFailed onRetry={() => void query.refetch()} />
         ) : (
-          <LoadingLine text={waiting ? waitingText(t) : undefined} />
+          <LoadingLine text={heldUp ?? undefined} />
         )}
       </Notice>
     );
   }
-  const notes: string[] = [];
-  if (silent.length > 0) notes.push(silentText(silent, t));
-  if (more) notes.push(more);
-  else if (byOwnLogin) notes.push(ownLoginText(t));
-  // Else a last page without anything looks as if the button had done nothing.
-  if (ended && paged && notes.length === 0) notes.push(t("That is everything.", "Das ist alles."));
-  if (waiting) notes.push(waitingText(t));
   return (
-    <div className="space-y-3">
-      {hits.length > 0 ? (
+    <>
+      {hits.length > 0 && (
         <Panel className="overflow-hidden">
-          <ul className="divide-y divide-border/60">
+          <ul ref={list} className="divide-y divide-border/60">
             {hits.map((hit) => (
               <Row key={hit.record.refId} hit={hit} withKind={withKind} />
             ))}
           </ul>
         </Panel>
-      ) : (
-        ended && (
-          <Notice>
-            <p className="text-sm">{nothingText(t)}</p>
-          </Notice>
-        )
       )}
       {children && <div className="flex justify-center">{children}</div>}
-      <p role="status" className="px-1 text-xs text-muted-foreground">
-        {notes.join(" ")}
-      </p>
-    </div>
+    </>
   );
 }
 

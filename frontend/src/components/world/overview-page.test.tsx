@@ -1,6 +1,6 @@
 // The company overview's search and list, at its real address: the word, the
 // kind and "only open" are in it, so that going back leads to the same list.
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import {
   Outlet,
   RouterProvider,
@@ -9,7 +9,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
@@ -57,6 +57,7 @@ const NOTHING = {
 };
 
 let permissions: string[];
+let me: { subject: string; memberId: string };
 let state: { on: boolean; mayCorrect: boolean; kinds: string[] };
 let sources: unknown[];
 /** What `/world/things` and `/world/search` answer. */
@@ -70,11 +71,12 @@ const asked = () =>
 beforeEach(() => {
   window.localStorage.clear();
   permissions = ["world:view"];
+  me = { subject: "anna", memberId: "m1" };
   state = { on: true, mayCorrect: false, kinds: ["company", "invoice", "person", "ticket"] };
   sources = [];
   answer = () => page([card("a")]);
   get.mockReset().mockImplementation(async (path: string) => {
-    if (path === "/me") return { subject: "anna", memberId: "m1", role: "member", kind: "x" };
+    if (path === "/me") return { ...me, role: "member", kind: "x" };
     if (path === "/governance") return { callerPermissions: permissions };
     if (path === "/world/state") return state;
     if (path === "/world/sources") return sources;
@@ -104,6 +106,11 @@ async function show(address = "/overview", lang: "en" | "de" = "en") {
     routeTree: root.addChildren([list as never, thing, connections]),
     history: createMemoryHistory({ initialEntries: [address] }),
   });
+  renderRouter(router);
+  return router;
+}
+
+function renderRouter(router: unknown) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <LanguageProvider>
@@ -111,7 +118,6 @@ async function show(address = "/overview", lang: "en" | "de" = "en") {
       </LanguageProvider>
     </QueryClientProvider>,
   );
-  return router;
 }
 
 const chip = (name: string) => screen.findByRole("button", { name });
@@ -133,6 +139,74 @@ describe("the address", () => {
     expect(overviewSearch({ q: 4711 })).toEqual({ q: "4711" });
     expect(overviewSearch({ q: "a\0b" })).toEqual({ q: "ab" });
     expect(overviewSearch({ q: "x".repeat(500) }).q).toHaveLength(200);
+  });
+
+  it("takes one character where that is a whole name", () => {
+    for (const q of ["李", "김", "あ"]) expect(overviewSearch({ q })).toEqual({ q });
+    expect(overviewSearch({ q: "é" })).toEqual({});
+  });
+});
+
+describe("for a screen reader", () => {
+  const said = () => document.querySelector("[data-results]")!;
+
+  it("says what was found in a place that was there before", async () => {
+    let ready: (v: unknown) => void = () => undefined;
+    answer = () => new Promise((resolve) => (ready = resolve));
+    await show("/overview?q=solar");
+    await box();
+    const place = said();
+    expect(place).toHaveAttribute("role", "status");
+    expect(place).toBeEmptyDOMElement();
+    await waitFor(() => expect(asked()).toHaveLength(1));
+    await act(async () => ready(page([card("a"), card("b")])));
+    await waitFor(() => expect(place).toHaveTextContent("2 shown"));
+    expect(said()).toBe(place);
+    answer = () => page([]);
+    await type("nobody");
+    fireEvent.submit((await box()).closest("form")!);
+    await waitFor(() => expect(place).toHaveTextContent(NOTHING.en));
+    expect(said()).toBe(place);
+  });
+
+  it("keeps the focus on the button, and after the last page on the first new row", async () => {
+    let ready: (v: unknown) => void = () => undefined;
+    answer = (path) =>
+      path.includes("cursor=c1")
+        ? new Promise((resolve) => (ready = resolve))
+        : page([card("a")], { cursor: "c1", more: true });
+    await show();
+    const button = await screen.findByRole("button", { name: "Load more" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "true"));
+    // jsdom keeps the focus on a disabled button, a browser does not.
+    expect(button).toBeEnabled();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    await act(async () => ready(page([card("b")])));
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(screen.getAllByRole("listitem")[1]).toHaveFocus();
+    expect(asked()).toHaveLength(2);
+  });
+});
+
+describe("offline", () => {
+  afterEach(() => onlineManager.setOnline(true));
+
+  it.each([
+    ["en", "No connection. This goes on by itself."],
+    ["de", "Keine Verbindung. Es geht von selbst weiter."],
+  ] as const)("says why nothing comes (%s)", async (lang, text) => {
+    await show("/overview", lang);
+    await screen.findByRole("link", { name: /Company a/ });
+    act(() => onlineManager.setOnline(false));
+    await type("solar");
+    fireEvent.submit((await box()).closest("form")!);
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByRole("link", { name: /Company a/ })).toBeInTheDocument();
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
   });
 });
 
@@ -205,14 +279,14 @@ describe("more", () => {
       path.includes("cursor=c1") ? page([]) : page([card("a")], { cursor: "c1", more: true });
     await show();
     fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
-    expect(await screen.findByText("That is everything.")).toBeInTheDocument();
+    expect(await screen.findByText("There is no more I can show you here.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
   });
 
   it.each([
-    ["en", "There is more in the system than is shown here. Search for it."],
-    ["de", "Im System gibt es mehr, als hier steht. Such danach."],
+    ["en", "There may be more in the system than is shown here. Search for it."],
+    ["de", "Im System kann es mehr geben, als hier steht. Such danach."],
   ] as const)("says that the system has more (%s)", async (lang, text) => {
     answer = () => page([card("a")], { more: true, byOwnLogin: true });
     await show("/overview", lang);
@@ -334,8 +408,8 @@ describe("with a word", () => {
   });
 
   it.each([
-    ["en", "There is more than is shown here. Type more of the name."],
-    ["de", "Es gibt mehr, als hier steht. Schreib mehr vom Namen."],
+    ["en", "There may be more than is shown here. Type more of the name."],
+    ["de", "Es kann mehr geben, als hier steht. Schreib mehr vom Namen."],
   ] as const)("asks for a longer word when there is more (%s)", async (lang, text) => {
     answer = () => page([card("a")], { more: true });
     await show("/overview?q=so", lang);

@@ -186,7 +186,7 @@ export interface WorldReaders {
 /** Everything read from the map, whoever read it. */
 export const WORLD_MAP = ["world-map"] as const;
 
-function usePerson(): string | null {
+export function usePerson(): string | null {
   const { data } = useAuth();
   return data ? (data.memberId ?? data.subject) : null;
 }
@@ -216,6 +216,9 @@ export function isWaiting(query: { isFetching: boolean; failureReason: unknown }
   const { isFetching, failureReason } = query;
   return isFetching && isBusy(failureReason);
 }
+
+/** There is no connection: the question is asked once it is back. */
+export const isOffline = (query: { fetchStatus: string }) => query.fetchStatus === "paused";
 
 /** The things of all pages; one that changed meanwhile may be on two. */
 export function hitsOf(data: InfiniteData<WorldListed, unknown> | undefined): WorldHit[] {
@@ -385,6 +388,8 @@ export function useAskWorldQuery(refId: string) {
     mutationFn: (key: string) =>
       api.post<WorldAnswer>(`${thingPath(refId)}/queries/${encodeURIComponent(key)}`),
     gcTime: 0,
+    // Offline it fails at once instead of being asked at some later time.
+    networkMode: "always",
   });
 }
 
@@ -406,6 +411,8 @@ export function useCorrectWorld() {
   return useMutation({
     mutationFn: (pair: { a: string; b: string; verdict: WorldVerdict }) =>
       api.post<void>("/world/corrections", pair),
+    // Offline it fails at once: nobody expects it to happen later.
+    networkMode: "always",
     // Not waited for: reading anew may take longer than saying that it worked.
     onSettled: () => void qc.invalidateQueries({ queryKey: WORLD_MAP }),
   });
@@ -416,6 +423,8 @@ export function useWithdrawCorrection() {
   return useMutation({
     mutationFn: ({ a, b }: { a: string; b: string }) =>
       api.delete<void>(pathWith("/world/corrections", { a, b })),
+    // Offline it fails at once: nobody expects it to happen later.
+    networkMode: "always",
     // Not waited for: reading anew may take longer than saying that it worked.
     onSettled: () => void qc.invalidateQueries({ queryKey: WORLD_MAP }),
   });

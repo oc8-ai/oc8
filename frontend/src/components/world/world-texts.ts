@@ -4,7 +4,13 @@ import { fill } from "@/components/connections/texts";
 import { refusalCode } from "@/lib/data-rights-api";
 import { resolveTranslation } from "@/lib/i18n";
 import type { WorldProblem, WorldSource } from "@/lib/world-api";
-import type { WorldCard, WorldFact, WorldSuggestion } from "@/lib/world-map-api";
+import {
+  isOffline,
+  isWaiting,
+  type WorldCard,
+  type WorldFact,
+  type WorldSuggestion,
+} from "@/lib/world-map-api";
 
 type T = (en: string, de: string) => string;
 
@@ -152,7 +158,7 @@ export const worldErrorText = (error: unknown, t: T) => problemText(refusalCode(
 export function kindLabel(kind: string, t: T): string {
   switch (kind) {
     case "company":
-      return t("Companies", "Firmen");
+      return t("Companies", "Unternehmen");
     // A system keeps people and companies in one list.
     case "person":
       return t("People and companies", "Personen und Firmen");
@@ -282,6 +288,22 @@ export const formatDay = (iso: string, lang: string) =>
 
 export const formatTime = (at: number, lang: string) =>
   new Date(at).toLocaleTimeString(locale(lang), { timeStyle: "short" });
+
+/** Why an answer does not come yet, where there is a reason to name. */
+export function heldUpText(
+  query: { isFetching: boolean; failureReason: unknown; fetchStatus: string },
+  t: T,
+): string | null {
+  // Both read every time, as in `isWaiting`.
+  const [offline, waiting] = [isOffline(query), isWaiting(query)];
+  if (offline) {
+    return t(
+      "No connection. This goes on by itself.",
+      "Keine Verbindung. Es geht von selbst weiter.",
+    );
+  }
+  return waiting ? waitingText(t) : null;
+}
 
 /** What a customer or supplier is called. */
 export const roleName = (role: string, t: T) =>
