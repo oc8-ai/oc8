@@ -1,17 +1,21 @@
 // The page of a thing: what it is and what is going on first, everything else
 // below or beside. In one column on a phone, in the order of importance.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { ArrowLeft, Bot, RefreshCw } from "lucide-react";
 
 import { Panel } from "@/components/app-shell";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
+import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
+import { useMaySomewhere } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import { isUuid } from "@/lib/ids";
 import { cn } from "@/lib/utils";
 import { useRefreshThing, useWorldThing, type WorldThing } from "@/lib/world-map-api";
+import { CommissionDialog } from "./commission-dialog";
 import { Notice, OverviewGate } from "./overview-gate";
 import {
   BelongsTogether,
@@ -31,6 +35,7 @@ import {
   nothingText,
   ownLoginText,
   roleName,
+  silentIn,
   silentText,
 } from "./world-texts";
 
@@ -101,18 +106,14 @@ function NothingHere({
   );
 }
 
-function silentIn(error: unknown): string[] {
-  const body = error instanceof ApiError ? (error.body as { detail?: { silent?: unknown } }) : null;
-  const silent = body?.detail?.silent;
-  return Array.isArray(silent) ? silent.filter((one) => typeof one === "string") : [];
-}
-
 function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
   const t = useT();
   const query = useWorldThing(refId);
   // Also while it only waits to be read: there is no connection.
   const isReading = query.fetchStatus !== "idle";
   const correcting = useCorrecting(isReading);
+  const mayStart = useMaySomewhere()("run:start");
+  const [commissioning, setCommissioning] = useState(false);
   // Also when it was here a moment ago: what was read then is not theirs to see now.
   const gone = refusalCode(query.error) === "nothing_to_see";
   const failed = query.isError && !query.isFetching;
@@ -136,6 +137,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
             isFetching={query.isFetching}
             isReading={isReading}
             correcting={mayCorrect ? correcting : null}
+            onCommission={mayStart ? () => setCommissioning(true) : null}
           />
         </>
       ) : (
@@ -143,7 +145,8 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
           {failed ? <LoadFailed onRetry={retry} /> : <LoadingLine text={heldUp ?? undefined} />}
         </Notice>
       )}
-      {/* Here, so that a question outlives a thing that is read anew. */}
+      {/* Here, so that both outlive a thing that is read anew. */}
+      <CommissionDialog refId={refId} open={commissioning} onOpenChange={setCommissioning} />
       {correcting.dialog}
     </>
   );
@@ -155,12 +158,14 @@ function Thing({
   isFetching,
   isReading,
   correcting,
+  onCommission,
 }: {
   thing: WorldThing;
   refId: string;
   isFetching: boolean;
   isReading: boolean;
   correcting: ReturnType<typeof useCorrecting> | null;
+  onCommission: (() => void) | null;
 }) {
   const { records } = thing;
   const kinds = inOrder([
@@ -170,7 +175,7 @@ function Thing({
     records.length > 1 || records.some((one) => one.facts.length > 0) || kinds.includes("person");
   return (
     <>
-      <Head thing={thing} refId={refId} isFetching={isFetching} />
+      <Head thing={thing} refId={refId} isFetching={isFetching} onCommission={onCommission} />
       <OpenSection thing={thing} />
       <div
         className={cn(
@@ -219,10 +224,12 @@ function Head({
   thing,
   refId,
   isFetching,
+  onCommission,
 }: {
   thing: WorldThing;
   refId: string;
   isFetching: boolean;
+  onCommission: (() => void) | null;
 }) {
   const t = useT();
   const standing = useStanding();
@@ -282,6 +289,20 @@ function Head({
             {notes.join(" ")}
           </p>
         )}
+        <div className="flex flex-wrap gap-2 pt-1 empty:hidden">
+          <DiscussWithCopilot
+            kind="thing"
+            id={refId}
+            label={thing.name}
+            text={t("Ask Oscar about it", "Oscar dazu fragen")}
+          />
+          {onCommission && (
+            <Button type="button" variant="outline" onClick={onCommission}>
+              <Bot aria-hidden />
+              {t("Commission an agent", "Agenten beauftragen")}
+            </Button>
+          )}
+        </div>
       </div>
     </Panel>
   );

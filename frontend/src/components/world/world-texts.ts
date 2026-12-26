@@ -1,6 +1,7 @@
 // The company overview's wording: what a problem means and what to do, the
 // kinds of record, and how far the first reading is.
 import { fill } from "@/components/connections/texts";
+import { ApiError } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
 import { resolveTranslation } from "@/lib/i18n";
 import type { WorldProblem, WorldSource } from "@/lib/world-api";
@@ -250,6 +251,13 @@ export const nothingText = (t: T) =>
     "I can't find anything about this that you may see.",
     "Dazu finde ich nichts, das du sehen darfst.",
   );
+
+/** The systems a refusal names as silent. */
+export function silentIn(error: unknown): string[] {
+  const body = error instanceof ApiError ? (error.body as { detail?: { silent?: unknown } }) : null;
+  const silent = body?.detail?.silent;
+  return Array.isArray(silent) ? silent.filter((one) => typeof one === "string") : [];
+}
 
 export const silentText = (systems: string[], t: T) =>
   fill(

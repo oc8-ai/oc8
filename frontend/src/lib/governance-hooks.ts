@@ -269,6 +269,18 @@ export function useMayInDepartment(): (
   );
 }
 
+/** `useMayInDepartment` for any department: whether to offer a control that
+ *  asks the server where it applies. */
+export function useMaySomewhere(): (permission: string) => boolean {
+  const { data } = useGovernance();
+  return useCallback(
+    (permission: string) =>
+      !!data?.callerPermissions?.includes(permission) ||
+      !!data?.seats?.some((s) => s.ownerPermissions?.includes(permission)),
+    [data],
+  );
+}
+
 /** What the caller's role is CALLED, resolved — the name to put under their own
  *  avatar and nowhere else.
  *

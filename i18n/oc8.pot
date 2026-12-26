@@ -89,6 +89,9 @@ msgstr ""
 msgid "{agent} could not be blocked"
 msgstr ""
 
+msgid "{agent} has the task."
+msgstr ""
+
 msgid "{agent} is blocked"
 msgstr ""
 
@@ -474,6 +477,9 @@ msgid "A person signs in to connect it, under Connections."
 msgstr ""
 
 msgid "A personal department cannot share a login. Connect it for this agent only."
+msgstr ""
+
+msgid "A pinned entry from the company overview is no longer available to you."
 msgstr ""
 
 msgid "A published flow keeps its id. To use another, save it as a new flow."
@@ -1394,6 +1400,9 @@ msgstr ""
 msgid "Ask Oscar …"
 msgstr ""
 
+msgid "Ask Oscar about it"
+msgstr ""
+
 msgid "Ask the system live"
 msgstr ""
 
@@ -1835,6 +1844,9 @@ msgstr ""
 msgid "Cannot be changed later, and cannot be the name of a built-in role."
 msgstr ""
 
+msgid "cannot be read just now"
+msgstr ""
+
 msgid "Canvas"
 msgstr ""
 
@@ -2102,6 +2114,9 @@ msgstr ""
 msgid "Choose a starting layout"
 msgstr ""
 
+msgid "Choose an agent"
+msgstr ""
+
 msgid "Choose an agent…"
 msgstr ""
 
@@ -2220,6 +2235,9 @@ msgid "commands"
 msgstr ""
 
 msgid "Commands"
+msgstr ""
+
+msgid "Commission an agent"
 msgstr ""
 
 msgid "Communication"
@@ -4001,6 +4019,9 @@ msgstr ""
 msgid "Entries are missing from this log."
 msgstr ""
 
+msgid "Entry from the company overview"
+msgstr ""
+
 msgid "ERP"
 msgstr ""
 
@@ -5486,6 +5507,9 @@ msgstr ""
 msgid "Many requests are running right now. This goes on by itself."
 msgstr ""
 
+msgid "Many requests are running right now. Try again shortly."
+msgstr ""
+
 msgid "Map a field"
 msgstr ""
 
@@ -6009,6 +6033,9 @@ msgid "No chats yet. Start one with New chat."
 msgstr ""
 
 msgid "No chunks found."
+msgstr ""
+
+msgid "No clear answer came back. Look under Activity whether the run has started before you try again."
 msgstr ""
 
 msgid "No comparison"
@@ -6753,6 +6780,9 @@ msgid "Once it is uploaded, verify it: oc8 signs in with it once."
 msgstr ""
 
 msgid "Once the review has ended, whoever asks {agent} gets from this system only what their own login shows."
+msgstr ""
+
+msgid "One moment, I'm opening a new chat about it."
 msgstr ""
 
 msgid "One of the departments no longer exists."
@@ -9695,6 +9725,9 @@ msgstr ""
 msgid "The agent does not have this connection"
 msgstr ""
 
+msgid "The agent gets this entry as context, but only what both of you may see."
+msgstr ""
+
 msgid "The agent has no fixed login for the capa's tools."
 msgstr ""
 
@@ -9750,6 +9783,9 @@ msgid "The agent was not created. Try again."
 msgstr ""
 
 msgid "The agent will then send mail to these domains without asking — this can't be undone."
+msgstr ""
+
+msgid "The agent worked without the entry from the company overview. It only gets what both it and the person who started the run may see."
 msgstr ""
 
 msgid "The agent's basic setting asks for approval for this kind of action."
@@ -9927,6 +9963,9 @@ msgid "The embedding model used for queries must be the same family (and dimensi
 msgstr ""
 
 msgid "The endpoints are saved."
+msgstr ""
+
+msgid "The entry from the company overview could not be read at that time. The agent worked without it."
 msgstr ""
 
 msgid "the event"
@@ -10370,6 +10409,9 @@ msgstr ""
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
 msgstr ""
 
+msgid "There is no agent you may start. Create one under Agents, or ask whoever looks after the agents."
+msgstr ""
+
 msgid "There is no department here to connect it for."
 msgstr ""
 
@@ -10517,6 +10559,9 @@ msgstr ""
 msgid "This agent only"
 msgstr ""
 
+msgid "This agent still waits for approval. You can start it once somebody has approved it."
+msgstr ""
+
 msgid "This agent was already created."
 msgstr ""
 
@@ -10647,6 +10692,9 @@ msgid "This could not be loaded."
 msgstr ""
 
 msgid "This could not be read again and may be out of date."
+msgstr ""
+
+msgid "This could not be read just now, so it is not pinned. You can chat all the same."
 msgstr ""
 
 msgid "This dashboard can't be shown."
@@ -10964,6 +11012,9 @@ msgstr ""
 msgid "This trigger may use its creator's account only if the creator allows it in the trigger's settings."
 msgstr ""
 
+msgid "This was not pinned. You can chat all the same. Open its page again to pin it."
+msgstr ""
+
 msgid "This webhook has no owner."
 msgstr ""
 
@@ -11051,7 +11102,13 @@ msgstr ""
 msgid "to hire an assistant, like any agent."
 msgstr ""
 
+msgid "To the agents"
+msgstr ""
+
 msgid "To the decision"
+msgstr ""
+
+msgid "To the run"
 msgstr ""
 
 msgid "To the running run · taken into account at the next step"
@@ -11855,6 +11912,9 @@ msgstr ""
 msgid "What is read"
 msgstr ""
 
+msgid "What is to be done?"
+msgstr ""
+
 msgid "What is waiting for my approval?"
 msgstr ""
 
@@ -12216,6 +12276,9 @@ msgid "You can attach up to 10 items."
 msgstr ""
 
 msgid "You can keep working."
+msgstr ""
+
+msgid "You can no longer start this agent. Choose another one."
 msgstr ""
 
 msgid "You can read every department, but decide in none — your role is read-only."

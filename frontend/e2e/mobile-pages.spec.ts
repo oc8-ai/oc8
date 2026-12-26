@@ -433,6 +433,34 @@ test("the page of a thing in the company overview fits the phone", async ({ page
   expect(await overflowing(tab)).toEqual([]);
 });
 
+test("commissioning an agent from a thing fits the phone", async ({ page: tab }) => {
+  const permissions = [...PERMISSIONS, "run:start"];
+  await signedInWithMockApi(tab, {
+    ...pageFixtures(),
+    "/governance": {
+      ...(pageFixtures()["/governance"] as Record<string, unknown>),
+      permissions,
+      callerPermissions: permissions,
+    },
+    "/agents/startable": [1, 2].map((n) => ({
+      id: AGENT_ID.replace(/1$/, String(n)),
+      name: LONG,
+      roleTitle: LONG,
+      status: "paused",
+      departmentId: DEPARTMENT_ID,
+      departmentName: LONG,
+      isAssistant: false,
+    })),
+  });
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await expect(tab.getByRole("link", { name: /^Ask Oscar about it/ })).toBeVisible();
+  await tab.getByRole("button", { name: "Commission an agent" }).click();
+  await tab.getByRole("combobox", { name: "Agent" }).selectOption({ index: 1 });
+  await tab.getByRole("textbox", { name: "What is to be done?" }).fill(LONG);
+  await expect(tab.getByRole("button", { name: "Start", exact: true })).toBeInViewport();
+  expect(await overflowing(tab)).toEqual([]);
+});
+
 test("a plain text-sm field on another page is 16px, so iOS does not zoom", async ({
   page: tab,
 }) => {
