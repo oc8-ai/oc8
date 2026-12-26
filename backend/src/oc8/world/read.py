@@ -18,6 +18,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
 from sqlalchemy import (
@@ -98,8 +99,12 @@ _FROM_SOURCE: Final = "source:"
 
 
 #: What an answer was made from, as a run is marked that read it in the systems
+#: What a field was and became, in an event.
+_ENDS: Final = ("from", "to")
 #: (`data_rights.touched`): the areas, and `<system>:member:<id>` where the asker's own
 #: login decided. For whoever puts it into words; no endpoint sends it.
+_NO_WORDS: Final[Mapping[str, str]] = MappingProxyType({})
+
 Marks = frozenset[str]
 
 
@@ -159,6 +164,13 @@ class Line:
 
 
 @dataclass(frozen=True)
+    #: How people call them. Of a value None: it is what there is to show.
+    field_label: str | None = None
+    field_label_translations: Mapping[str, str] = _NO_WORDS
+    old_label: str | None = None
+    old_label_translations: Mapping[str, str] = _NO_WORDS
+    new_label: str | None = None
+    new_label_translations: Mapping[str, str] = _NO_WORDS
 class Correction:
     """What somebody said of a record of the thing and another one; it can be taken
     back (`joins.withdraw`), as both are on the map."""
@@ -1213,6 +1225,9 @@ async def path(
 
 async def _further(
     db: AsyncSession, sight: WorldSight, side: _Side, only: Collection[uuid.UUID] | None
+    look, field_ = sight.looks.get(ref.source_id, NO_LOOK), said.get("field")
+    called = look.field(ref, field_) if field_ else None
+    old, new = (look.value(ref, field_, said.get(end)) if field_ else None for end in _ENDS)
 ) -> None:
     link, ref = m.WorldLink, m.WorldRef
     ends: tuple[Any, Any] = (link.from_ref_id, link.to_ref_id)
@@ -1226,6 +1241,12 @@ async def _further(
             theirs = await naming(db, sight, side.frontier.values(), most=_MOST_NEXT_ASKED)
             theirs |= await persons_named(db, sight)
             back = one_of(ref.id, theirs)
+        field_label=called.text if called is not None else None,
+        field_label_translations=called.translations if called is not None else _NO_WORDS,
+        old_label=old.text if old is not None else None,
+        old_label_translations=old.translations if old is not None else _NO_WORDS,
+        new_label=new.text if new is not None else None,
+        new_label_translations=new.translations if new is not None else _NO_WORDS,
         ways.append((true(), back, None))
     moves: list[tuple[uuid.UUID, uuid.UUID, str, bool]] = []
     for (near, far), outward in ((ends, True), (ends[::-1], False)):

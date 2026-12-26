@@ -77,6 +77,15 @@ class Look:
         declared = decl.shown_as.get(decl.status or "")
         return self._value(declared, ref.status) or Word(ref.status)
 
+    def field(self, ref: SeenRef, name: str) -> Word:
+        """What a field of the record is called; its name where the capa has no word."""
+        declared = self.entities.get(ref.entity, _UNDECLARED).shown_as.get(name)
+        return self._word(declared.label) if declared is not None else Word(name)
+
+    def value(self, ref: SeenRef, name: str, value: Any) -> Word | None:
+        """What this value of the field is called. None: it is what there is to show."""
+        return self._value(self.entities.get(ref.entity, _UNDECLARED).shown_as.get(name), value)
+
     def _value(self, declared: FieldDecl | None, value: Any) -> Word | None:
         text = declared.values.get(as_written(value)) if declared is not None else None
         return self._word(text) if text is not None else None

@@ -4029,9 +4029,18 @@ class WorldLineDTO(CamelModel):
     reason: str | None
     #: Of a decision. None: what came of it is not known, and is to be left out.
     outcome: str | None
+    #: What changed, by the system's own names. The labels are English, as the capa writes
+    #: them. Without a word of it `field_label` is the `field`, and that of a value None:
+    #: show the value.
     field: str | None
+    field_label: str | None
+    field_label_translations: dict[str, str]
     old: Any
+    old_label: str | None
+    old_label_translations: dict[str, str]
     new: Any
+    new_label: str | None
+    new_label_translations: dict[str, str]
 
 
 class WorldCorrectionDTO(CamelModel):

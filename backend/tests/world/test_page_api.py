@@ -467,6 +467,36 @@ async def test_the_rest_of_a_hidden_thing_is_the_rest_of_none(chart: Chart) -> N
         assert told[0][:2] == (404, {"detail": {"code": "nothing_to_see"}})
 
 
+async def test_a_change_is_told_in_words(chart: Chart) -> None:
+    order = await chart.ref("S1", "sale.order")
+    plan = await chart.ref("T1", "project.task")
+    changed = {"field": "state", "from": "draft", "to": "sale"}
+    await chart.event(order, "status_changed", ago(hours=1), params=changed)
+    unnamed = {"field": "not_declared", "from": 1, "to": 2}
+    await chart.event(order, "value_changed", ago(hours=2), params=unnamed)
+    await chart.event(order, "created", ago(hours=3))
+    moved = {"field": "stage_id", "from": None, "to": "In review"}
+    await chart.event(plan, "status_changed", ago(hours=1), params=moved)
+    await chart.person("anna", "sales", "projects")
+    names = ("field", "fieldLabel", "old", "oldLabel", "new", "newLabel")
+    state, other, created = (await _get(chart, f"/things/{order}"))["history"]
+    assert [state[name] for name in names] == [
+        *("state", "Status", "draft", "Quotation", "sale", "Sales order")
+    ]
+    assert state["fieldLabelTranslations"] == {"de": "Status"}
+    assert state["oldLabelTranslations"] == {"de": "Angebot"}
+    assert state["newLabelTranslations"] == {"de": "Auftrag"}
+    # Nobody has a word for it: it stays as the system has it.
+    assert [other[name] for name in names] == ["not_declared", "not_declared", 1, None, 2, None]
+    assert [created[name] for name in names] == [None] * 6
+    [stage] = (await _get(chart, f"/things/{plan}/history"))["lines"]
+    assert (stage["fieldLabel"], stage["new"], stage["newLabel"]) == ("Stage", "In review", None)
+    # Wherever a line is told.
+    since = ago(days=2).isoformat()
+    lines = (await _get(chart, "/changes", since=since, kinds="order"))["lines"]
+    assert lines[0] == state
+
+
 # ----------------------------------------------------------------------- the cursor
 
 
