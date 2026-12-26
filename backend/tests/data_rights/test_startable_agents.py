@@ -1,4 +1,5 @@
-"""`GET /agents/startable`: whoever is in the list can be started, and nobody else."""
+"""`GET /agents/startable`: whoever is in the list can be started, and nobody else but Oscar,
+whom one asks by another way."""
 
 from __future__ import annotations
 
@@ -66,7 +67,8 @@ async def test_the_list_is_exactly_what_can_be_started(world: Org, who: str) -> 
         assert r.status_code in (200, 404, 409), r.text
         if r.status_code == 200:
             can.add(name)
-    assert {one["name"] for one in listed} == can
+    assert {one["name"] for one in listed} == can - {world.oscar.name}
+    assert who != "adam" or world.oscar.name in can
     assert "Nora" in can and not can & {"Gone", "Hiring"}
     assert ("Pia" in can) is (who == "anna") and ("Bob" in can) is (who == "ben")
     if who == "dora":
@@ -84,11 +86,9 @@ async def test_an_entry_says_who_it_is_and_no_more(world: Org) -> None:  # noqa:
         "status": "running",
         "departmentId": pia["departmentId"],
         "departmentName": "Anna",
-        "isAssistant": False,
     }
     names = [one["name"] for one in listed]
     assert names == sorted(names, key=str.lower)
-    assert [one["name"] for one in listed if one["isAssistant"]] in ([], ["Oscar"], ["Copilot"])
 
 
 async def test_who_may_start_nothing_gets_no_list(world: Org) -> None:  # noqa: F811

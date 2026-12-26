@@ -131,7 +131,7 @@ async def list_startable_agents(
     actor: Annotated[HumanActor, Depends(require_departmental(RUN_START))],
 ) -> list[AgentToStartDTO]:
     """The agents `POST /agents/{agent_id}/run` admits for the caller, by the same door and
-    reach. `GET /agents` lists those they may look at, which are others."""
+    reach, but for Oscar. `GET /agents` lists those they may look at, which are others."""
     reach = await resolve_start_reach(request, db, actor)
     found = await startable_agents(db, reach=reach, tenant_id=actor.principal.tenant_id)
     return [
@@ -142,7 +142,6 @@ async def list_startable_agents(
             status=agent.status,
             department_id=agent.department_id,
             department_name=department,
-            is_assistant=agent.is_tenant_assistant,
         )
         for agent, department in found
     ]

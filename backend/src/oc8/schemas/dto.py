@@ -1824,7 +1824,6 @@ class AgentToStartDTO(CamelModel):
     status: str
     department_id: uuid.UUID
     department_name: str
-    is_assistant: bool
 
 
 class RunDTO(CamelModel):
