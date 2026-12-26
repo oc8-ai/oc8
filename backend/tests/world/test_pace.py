@@ -17,7 +17,7 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.world import read
 from oc8.world import sight as sight_module
-from oc8.world.read import changes, path, search, suggestions, view
+from oc8.world.read import changes, history, links, path, search, suggestions, things, view
 from oc8.world.sight import confirmed
 from tests.world.chart import ENTITIES, Chart, ago
 from tests.world.source import Pace
@@ -77,6 +77,24 @@ QUESTIONS = {
         24,
         4,
     ),
+    "things": (
+        lambda there: lambda db, sight: things(db, sight, "order"),
+        lambda found: len(found.hits),
+        20,
+        3,
+    ),
+    "links": (
+        lambda there: lambda db, sight: links(db, sight, there["firm"], "order"),
+        lambda found: len(found.links),
+        24,
+        4,
+    ),
+    "history": (
+        lambda there: lambda db, sight: history(db, sight, there["firm"]),
+        lambda found: len(found.lines),
+        24,
+        4,
+    ),
     "suggestions": (
         lambda there: suggestions,
         lambda found: len(found.pairs),
@@ -90,7 +108,16 @@ QUESTIONS = {
         6,
     ),
 }
-THERE = {"search": 3, "changes": 1, "view": 2, "suggestions": 1, "path": 3}
+THERE = {
+    "search": 3,
+    "changes": 1,
+    "view": 2,
+    "things": 3,
+    "links": 2,
+    "history": 1,
+    "suggestions": 1,
+    "path": 3,
+}
 
 
 @pytest.mark.parametrize("name", QUESTIONS)

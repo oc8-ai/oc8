@@ -61,10 +61,17 @@ from oc8.data_rights.touched import OUTSIDE_WORDS, UNPLACED, system_key, systems
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
-from oc8.world.contract import WITHIN_A_THING
+from oc8.world.contract import WITHIN_A_THING, all_of
 from oc8.world.fetch import NO_RECORD, NOTHING, Level, Question, Shown, look, open_sessions
 from oc8.world.keys import RULES
-from oc8.world.sources import Login, SourceRefused, mapped, organisation_login, place_of
+from oc8.world.sources import (
+    Login,
+    SourceRefused,
+    leads_to,
+    mapped,
+    organisation_login,
+    place_of,
+)
 from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
@@ -73,6 +80,7 @@ if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
     from oc8.guardrails.runtime import GuardrailContext
     from oc8.world.contract import WorldDecl
+    from oc8.world.looks import Look
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +218,8 @@ class WorldSight:
     scope: DepartmentScope | None = None
     department_id: uuid.UUID | None = None
     asking: _Asking = field(default_factory=_Asking)
+    #: By source, the words and links its records are shown with (`world.looks.looked`).
+    looks: dict[uuid.UUID, Look] = field(default_factory=dict)
 
     def names_agents_of(self, department_id: uuid.UUID | None) -> bool:
         if self.scope is not None:
@@ -760,10 +770,7 @@ async def _own_login(db: AsyncSession, system: _System, member_id: uuid.UUID) ->
 
     choice = await own_login(db, system.integration, member_id)
     login = choice and (choice.credential or choice.oauth_connection)
-    source, conn = system.source, system.conn
-    if not login or (system_key(conn), place_of(conn, login)) != (source.system_key, source.target):
-        return None
-    return login
+    return login if login and leads_to(system.conn, login, system.source) else None
 
 
 # ------------------------------------------------------------ which records are
@@ -1024,8 +1031,11 @@ async def newest(
             decl = own.world.entities[entity]
             if kinds and decl.kinds.isdisjoint(kinds):
                 continue
-            after = [[decl.changed, ">=", since.strftime(own.world.page.time_format)]]
-            questions.append(_newest_of(own, entity, [after]))
+            after = [decl.changed, ">=", since.strftime(own.world.page.time_format)]
+            # Else the records of another kind would take the places on the page.
+            of_kinds = [one for kind in sorted(set(kinds)) for one in decl.filters_for(kind)]
+            tests = [all_of([[test] for test in (after, *one)]) for one in of_kinds or [[]]]
+            questions.append(_newest_of(own, entity, tests))
     return await _theirs(db, sight, questions)
 
 

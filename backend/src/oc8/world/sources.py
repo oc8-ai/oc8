@@ -83,6 +83,11 @@ def place_of(conn: m.McpConnection, login: Login) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def leads_to(conn: m.McpConnection, login: Login, source: m.WorldSource) -> bool:
+    """Whether the login leads to where the records of the source are from."""
+    return (system_key(conn), place_of(conn, login)) == (source.system_key, source.target)
+
+
 def _address(value: Any) -> Any:
     """An address as every spelling of it reads; anything else as it is."""
     if not isinstance(value, str) or "://" not in value:

@@ -91,7 +91,7 @@ async def test_two_people_see_two_things_of_one_customer(chart: Chart) -> None:
         set(),
         [],
     )
-    assert his.records[1].facts == {"city": "Bonn"}
+    assert [fact.value for fact in his.records[1].facts] == ["Bonn"]
     # Seen from the other record it is the same thing under another address.
     other = await _thing(chart, ben, there)
     assert (other.ref_id, other.name) == (there, "Solar 21 GmbH")
@@ -1859,7 +1859,7 @@ async def test_the_routes_answer_by_the_persons_own_rights(chart: Chart) -> None
     assert "made" not in repr(answers).lower() and chart.keys["odoo"] not in repr(answers)
     assert answers["/search"]["hits"][0]["record"]["name"] == "Solar21"
     thing = answers[f"/things/{firm}"]
-    assert thing["records"][0]["facts"] == {"city": "Bonn"}
+    assert [fact["value"] for fact in thing["records"][0]["facts"]] == ["Bonn"]
     assert thing["links"][0]["record"]["name"] == "S1"
     assert [step["record"]["name"] for step in answers["/path"]["steps"]] == ["Solar21", "S1"]
     assert answers["/changes"]["lines"][0]["what"] == "created"
@@ -1886,7 +1886,10 @@ async def test_the_right_alone_shows_nothing(chart: Chart) -> None:
         "/suggestions": ({}, "pairs"),
         "/systems": ({}, "systems"),
         "/path": ({"a": str(firm), "b": str(order)}, None),
+        "/things": ({"kind": "company"}, "hits"),
         "/things/{ref_id}": ({}, None),
+        "/things/{ref_id}/links": ({"kind": "order"}, None),
+        "/things/{ref_id}/history": ({}, None),
         "/things/{ref_id}/queries": ({}, None),
     }
     routes: list[Any] = [r for r in router.routes if r.dependencies == _VIEW]  # type: ignore[attr-defined]
@@ -1923,6 +1926,8 @@ NAMES_THE_TABLES = {
     "world/read.py",
     "world/things.py",
     "world/ways.py",
+    # What a source's records are called, and the link to them.
+    "world/looks.py",
     # Fill the map, and answer nobody.
     "world/fetch.py",
     "world/joins.py",

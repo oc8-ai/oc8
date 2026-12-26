@@ -3970,17 +3970,42 @@ class WorldCardDTO(CamelModel):
 
     ref_id: uuid.UUID
     system: str
+    #: Its id in the system, and the link to it there.
+    record: str
+    url: str | None
     kind: str
     name: str
     status: str | None
+    #: The status in words, English as the capa writes it; the status itself where the
+    #: capa has none for it.
+    status_label: str | None
+    status_label_translations: dict[str, str]
     is_open: bool | None
     archived: bool
     due_on: date | None
     changed_at: datetime
 
 
+class WorldFactDTO(CamelModel):
+    """A field of a record. The labels are English, as the capa writes them; without one
+    `label` is the `key`."""
+
+    key: str
+    label: str
+    label_translations: dict[str, str]
+    #: `date`: `value` is a day, or a time in UTC, in ISO 8601.
+    type: Literal["text", "date", "money", "number"]
+    value: Any
+    #: Of a choice, what this value is called. None: show `value`.
+    value_label: str | None
+    value_label_translations: dict[str, str]
+    #: Of `money`, as the system calls it. None: not known.
+    currency: str | None
+
+
 class WorldRecordDTO(WorldCardDTO):
-    facts: dict[str, Any]
+    #: Without the empty ones.
+    facts: list[WorldFactDTO]
     created_at: datetime | None
 
 
@@ -4024,10 +4049,14 @@ class WorldThingDTO(CamelModel):
     roles: list[str]
     records: list[WorldRecordDTO]
     links: list[WorldLinkDTO]
-    #: The kinds of which there are more records than `links` has.
+    #: The kinds of which there are more records than `links` has, and for each the
+    #: cursor that `GET /world/things/{refId}/links` goes on with.
     more_of: list[str]
+    link_cursors: dict[str, str] = {}
     history: list[WorldLineDTO]
     more_history: bool
+    #: What `GET /world/things/{refId}/history` goes on with.
+    history_cursor: str | None = None
     corrections: list[WorldCorrectionDTO]
     #: Systems the person has a login to that did not answer: something may be
     #: missing. It says so whether anything is.
@@ -4045,6 +4074,33 @@ class WorldHitDTO(CamelModel):
 class WorldFoundDTO(CamelModel):
     hits: list[WorldHitDTO]
     more: bool
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldListedDTO(CamelModel):
+    """A page of the things of a kind. It may have fewer than were asked for: the end is
+    where there is no `cursor`."""
+
+    hits: list[WorldHitDTO]
+    cursor: str | None = None
+    #: There may be more. Also at the end: an own login is asked for the records that
+    #: changed last, and no further.
+    more: bool
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldLinksDTO(CamelModel):
+    links: list[WorldLinkDTO]
+    cursor: str | None = None
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldHistoryDTO(CamelModel):
+    lines: list[WorldLineDTO]
+    cursor: str | None = None
     silent: list[str]
     by_own_login: bool
 

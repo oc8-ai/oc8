@@ -32,7 +32,17 @@ from oc8.world import fetch, joins, read
 from oc8.world import sight as sight_module
 from oc8.world import things as things_module
 from oc8.world.contract import WITHIN_A_THING
-from oc8.world.read import changes, path, search, suggestions, view, visible_refs
+from oc8.world.read import (
+    changes,
+    history,
+    links,
+    path,
+    search,
+    suggestions,
+    things,
+    view,
+    visible_refs,
+)
 from oc8.world.sight import world_sight
 from oc8.world.sources import mapped
 from oc8.world.things import maybe_alike
@@ -49,6 +59,7 @@ NARROW = range(6, 9)
 LOW: dict[Any, dict[str, Any]] = {
     read: {
         "MOST_FOUND": 3,
+        "MOST_LISTED": 2,
         "MOST_LINKED": 2,
         "MOST_EVENTS": 2,
         "MOST_CHANGES": 3,
@@ -419,6 +430,17 @@ async def _everything(
         said[name] = await question(db, await sight(), *of, **how)
         calls[name] = len(chart.bridge.calls)
 
+    async def pages(
+        name: str, question: Callable[..., Awaitable[Any]], *of: Any, **how: Any
+    ) -> None:
+        """From the first page to the last, or the third."""
+        after = None
+        for n in range(3):
+            await ask(f"{name}, page {n}", question, *of, after=after, **how)
+            answer = said[f"{name}, page {n}"]
+            if answer is None or (after := answer.next) is None:
+                return
+
     for text in ("solar", "klein", "solar21.de", "e.klein@solar21.de", "DE811907980"):
         await ask(f"search {text}", search, text)
     await ask("search 2", search, "a", limit=2)
@@ -426,8 +448,14 @@ async def _everything(
     for limit in (1, 3, 200):
         await ask(f"changes {limit}", changes, NOW - dt.timedelta(days=9), limit=limit)
     await ask("suggestions", suggestions)
+    for kind, is_open in (("company", None), ("company", True), ("person", None), ("order", None)):
+        await pages(f"{kind} {is_open}", things, kind, is_open=is_open, limit=2)
     for id_ in ids:
         await ask(f"view {id_}", view, id_)
+    # What `view` begins with.
+    for id_ in ids[:2]:
+        await pages(f"links {id_}", links, id_, "order")
+        await pages(f"history {id_}", history, id_)
     for a, b in pairs:
         await ask(f"path {a} {b}", path, a, b)
     return said, calls

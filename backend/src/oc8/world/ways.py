@@ -28,6 +28,7 @@ from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.world.contract import WITHIN_A_THING
 from oc8.world.fetch import DeclaredCall, answer_to, prepared, query_arguments
+from oc8.world.looks import looked
 from oc8.world.problems import Problem, WorldProblem
 from oc8.world.read import Marks, visible_refs
 from oc8.world.sight import (
@@ -39,7 +40,7 @@ from oc8.world.sight import (
     visible,
     world_sight,
 )
-from oc8.world.sources import Login, login_of, mapped, organisation_login, place_of
+from oc8.world.sources import Login, leads_to, mapped, organisation_login, place_of
 from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
@@ -300,10 +301,9 @@ async def pointer(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Pointer:
     if (found := mapped(conn)) is not None:
         declared, world = found
         tool, arguments = _reading(declared, world, ref)
-        own = sight.own.get(source.id)
-        released = ref.entity in sight.kinds.get(source.id, ())
-        login = own.login if own and not released else await login_of(db, source)
-        url = _url(source, conn, declared, login, ref)
+        await looked(db, sight)
+        if (look := sight.looks.get(source.id)) is not None:
+            url = look.url(sight, ref)
     return Pointer(sight.systems[source.id], ref.entity, ref.record_id, tool, arguments, url)
 
 
@@ -325,35 +325,6 @@ def _reading(
     if areas != frozenset({declared.data_areas[ref.entity]}):
         return None, {}
     return spec.read_tool, arguments
-
-
-def _url(
-    source: m.WorldSource,
-    conn: m.McpConnection,
-    declared: ToolPackConnection,
-    login: Login | None,
-    ref: SeenRef,
-) -> str | None:
-    from oc8.connections.integrations import integration_of_row
-    from oc8.records.links import link_context, link_for
-
-    integration = integration_of_row(conn)
-    if login is None or integration is None or not _leads_to(conn, login, source):
-        return None
-    env: dict[str, str] = {}
-    if isinstance(login, m.Credential):
-        # The plain fields only: a secret is not in them.
-        values = login.field_values or {}
-        fields = integration.credential_env_fields
-        env = {name: str(values[of]) for name, of in fields.items() if values.get(of)}
-        base = declared.record_url.base_url_path if declared.record_url else []
-        if base[:1] == ["env"] and base[-1] in fields and base[-1] not in env:
-            return None  # else the capa's example address would be taken
-    return link_for(link_context(conn, env), entity=ref.entity, ref=ref.record_id)
-
-
-def _leads_to(conn: m.McpConnection, login: Login, source: m.WorldSource) -> bool:
-    return (system_key(conn), place_of(conn, login)) == (source.system_key, source.target)
 
 
 # --------------------------------------------------------------------- the queries
@@ -799,7 +770,7 @@ async def _login(
     if sight.member_id is not None and own_login:
         choice = await logins.own_login(db, integration, sight.member_id)
         own = choice and (choice.credential or choice.oauth_connection)
-        if own and (source is None or _leads_to(conn, own, source)):
+        if own and (source is None or leads_to(conn, own, source)):
             return own
     try:
         if caller.rules is None or caller.agent is None:
@@ -826,7 +797,7 @@ async def _login(
         return None
     if login.owner_member_id is not None:
         return None
-    return login if source is None or _leads_to(conn, login, source) else None
+    return login if source is None or leads_to(conn, login, source) else None
 
 
 def _view(caller: _Caller) -> Any:

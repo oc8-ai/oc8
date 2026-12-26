@@ -33,7 +33,10 @@ from oc8.schemas.dto import (
     WorldAreaPreviewDTO,
     WorldChangesDTO,
     WorldFoundDTO,
+    WorldHistoryDTO,
     WorldKindPreviewDTO,
+    WorldLinksDTO,
+    WorldListedDTO,
     WorldPreviewDTO,
     WorldQueriesDTO,
     WorldSourceDTO,
@@ -49,6 +52,7 @@ from oc8.schemas.requests import (
 )
 from oc8.world import read
 from oc8.world.joins import MapBusy, correct, withdraw
+from oc8.world.paging import Place, sealed, unsealed
 from oc8.world.preview import preview
 from oc8.world.problems import WorldProblem
 from oc8.world.sight import WorldSight, world_sight
@@ -103,6 +107,9 @@ def _as_utc(time: dt.datetime) -> dt.datetime:
 #: What the database cannot take is the asker's mistake.
 Text = Annotated[str, AfterValidator(_storable)]
 Kinds = Annotated[list[Text], Query(max_length=20)]
+Kind = Annotated[Text, Query(min_length=1, max_length=40)]
+#: What an answer gave to go on with.
+Cursor = Annotated[str | None, Query(max_length=200)]
 
 _STATUS = {
     "unknown_connection": status.HTTP_404_NOT_FOUND,
@@ -318,6 +325,51 @@ async def search_things(
     return WorldFoundDTO.model_validate(found)
 
 
+class _Paged:
+    """The cursors of one list, for the person who asks and nobody else."""
+
+    def __init__(self, principal: CurrentPrincipal, *question: object) -> None:
+        self._question = principal.tenant_id, principal.subject, *question
+
+    def after(self, cursor: str | None) -> Place | None:
+        """Refused before anything is looked up: that tells nothing of the map."""
+        if cursor is None:
+            return None
+        try:
+            return unsealed(cursor, self._question)
+        except ValueError:
+            code = status.HTTP_422_UNPROCESSABLE_ENTITY
+            raise HTTPException(code, {"code": "bad_cursor"}) from None
+
+    def cursor(self, place: Place | None) -> str | None:
+        return sealed(place, self._question) if place is not None else None
+
+
+def _links_of(principal: CurrentPrincipal, ref_id: uuid.UUID, kind: str) -> _Paged:
+    return _Paged(principal, "links", ref_id, kind)
+
+
+def _history_of(principal: CurrentPrincipal, ref_id: uuid.UUID) -> _Paged:
+    return _Paged(principal, "history", ref_id)
+
+
+@router.get("/things", response_model=WorldListedDTO, dependencies=_VIEW)
+async def list_things(
+    db: DbSession,
+    principal: CurrentPrincipal,
+    kind: Kind,
+    is_open: Annotated[bool | None, Query(alias="open")] = None,
+    cursor: Cursor = None,
+    limit: Annotated[int, Query(ge=1, le=read.MOST_LISTED)] = read.MOST_LISTED,
+) -> WorldListedDTO:
+    paged = _Paged(principal, "things", kind, is_open)
+    after = paged.after(cursor)
+    async with _question(db, principal) as sight:
+        found = await read.things(db, sight, kind, is_open=is_open, after=after, limit=limit)
+    answer = WorldListedDTO.model_validate(found)
+    return answer.model_copy(update={"cursor": paged.cursor(found.next)})
+
+
 @router.get("/things/{ref_id}", response_model=WorldThingDTO, dependencies=_VIEW)
 async def view_thing(
     ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
@@ -326,7 +378,46 @@ async def view_thing(
         thing = await read.view(db, sight, ref_id)
     if thing is None:
         raise _nothing(sight.silent)
-    return WorldThingDTO.model_validate(thing)
+    cursors = {
+        kind: _links_of(principal, ref_id, kind).cursor(place)
+        for kind, place in thing.next_links.items()
+    }
+    history = _history_of(principal, ref_id).cursor(thing.next_history)
+    answer = WorldThingDTO.model_validate(thing)
+    return answer.model_copy(update={"link_cursors": cursors, "history_cursor": history})
+
+
+@router.get("/things/{ref_id}/links", response_model=WorldLinksDTO, dependencies=_VIEW)
+async def list_links(
+    ref_id: uuid.UUID,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    kind: Kind,
+    cursor: Cursor = None,
+) -> WorldLinksDTO:
+    """The records of a kind that are linked to the thing, twenty a page."""
+    paged = _links_of(principal, ref_id, kind)
+    after = paged.after(cursor)
+    async with _question(db, principal) as sight:
+        found = await read.links(db, sight, ref_id, kind, after=after)
+    if found is None:
+        raise _nothing(sight.silent)
+    answer = WorldLinksDTO.model_validate(found)
+    return answer.model_copy(update={"cursor": paged.cursor(found.next)})
+
+
+@router.get("/things/{ref_id}/history", response_model=WorldHistoryDTO, dependencies=_VIEW)
+async def list_history(
+    ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal, cursor: Cursor = None
+) -> WorldHistoryDTO:
+    paged = _history_of(principal, ref_id)
+    after = paged.after(cursor)
+    async with _question(db, principal) as sight:
+        found = await read.history(db, sight, ref_id, after=after)
+    if found is None:
+        raise _nothing(sight.silent)
+    answer = WorldHistoryDTO.model_validate(found)
+    return answer.model_copy(update={"cursor": paged.cursor(found.next)})
 
 
 @router.get("/path", response_model=WorldWayDTO, dependencies=_VIEW)

@@ -19,13 +19,17 @@ from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
 from oc8.guardrails.model import GuardrailSet, own_action_id, rule_hash
 from oc8.world import sight as sight_module
 from oc8.world.preview import preview
-from oc8.world.read import search, view, visible_refs
+from oc8.world.read import Record, search, view, visible_refs
 from oc8.world.sight import WorldSight, confirmed, visible, world_sight
 from oc8.world.sources import place_of
 from tests.data_rights.rights import ALL_ODOO, custom, in_days, odoo
 from tests.world.chart import ENTITIES, NOW, Chart
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+
+def _facts(record: Record) -> dict[str, Any]:
+    return {fact.key: fact.value for fact in record.facts}
 
 
 async def _sees(chart: Chart, who: Asker | uuid.UUID, agent: m.Agent | None = None) -> set[str]:
@@ -686,7 +690,7 @@ async def test_a_field_the_login_may_not_read_is_not_shown(chart: Chart, closed:
     await chart.opens(order)
     async with chart.asks(anna) as (db, sight):
         whole = await view(db, sight, order)
-        assert whole and whole.records[0].facts == {"amount_total": 4711}
+        assert whole and whole.records[0].facts[0].value == 4711
         assert len(whole.history) == 3 and [li.record.name for li in whole.links] == ["Solar21"]
         assert (thing := await view(db, sight, firm)) and thing.roles == ["customer"]
     chart.bridge.unknown_fields = {closed}
@@ -703,7 +707,7 @@ async def test_a_field_the_login_may_not_read_is_not_shown(chart: Chart, closed:
     [record] = bare.records
     told = (record.name, record.status, record.is_open, record.archived, record.due_on)
     assert told == ("S1", None, None, False, None)
-    assert (record.facts, record.created_at, bare.links, bare.roles) == ({}, None, [], [])
+    assert (record.facts, record.created_at, bare.links, bare.roles) == ([], None, [], [])
     assert bare.history == []
 
 
@@ -722,7 +726,7 @@ async def test_what_the_organisations_login_lacks_is_asked_of_ones_own(chart: Ch
     await chart.opens(task)
     async with chart.asks(anna) as (db, sight):
         whole = await view(db, sight, task)
-    assert whole and whole.records[0].facts == facts and len(whole.history) == 2
+    assert whole and _facts(whole.records[0]) == facts and len(whole.history) == 2
     await chart.forget()
     chart.bridge.unknown_fields = {"state"}
     async with chart.asks(anna) as (db, sight):
@@ -730,7 +734,7 @@ async def test_what_the_organisations_login_lacks_is_asked_of_ones_own(chart: Ch
     # All but what comes of that field.
     assert partly and not partly.silent
     [record] = partly.records
-    assert (record.facts, record.is_open, record.status) == ({"priority": "1"}, None, "New")
+    assert (_facts(record), record.is_open, record.status) == ({"priority": "1"}, None, "New")
     assert [line.what for line in partly.history] == ["status_changed"]
 
 

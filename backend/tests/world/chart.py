@@ -249,6 +249,7 @@ class Chart:
                     "display_name": row.name,
                     **has.get(row.id, {}),
                     "write_date": row.changed_there.isoformat(),
+                    "is_company": row.kind == "company",
                     "partner_share": True,
                     "employee": False,
                     "type": "other" if row.kind == "address" else "contact",
