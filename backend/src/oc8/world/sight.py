@@ -124,6 +124,9 @@ class _Asking:
     #: None: `WITHIN_S`.
     within_s: float | None = None
     ends: float | None = None
+    #: By when the systems have to be done with the whole question, the opening of their
+    #: sessions included, whatever the other limits say; by the clock of `monotonic`.
+    until: float | None = None
     #: How many more steps it has at most, unless what it finds leads further.
     steps: int = 1
     said: dict[_Name, _Told] = field(default_factory=dict)
@@ -1485,7 +1488,7 @@ async def _answers(
     asking = sight.asking
     if asking.ends is None:
         await _open(db, sight)
-        asking.ends = time.monotonic() + (asking.within_s or WITHIN_S)
+        asking.ends = _no_later(time.monotonic() + (asking.within_s or WITHIN_S), asking)
     now = time.monotonic()
     left = max(asking.ends - now, 0)
     # One more than planned: what is found may lead further.
@@ -1506,11 +1509,15 @@ async def _answers(
     return answers
 
 
+def _no_later(at: float, asking: _Asking) -> float:
+    return at if asking.until is None else min(at, asking.until)
+
+
 async def _open(db: AsyncSession, sight: WorldSight) -> None:
     """Once in a question, for all systems, whatever is asked: starting a bridge and
     signing in may take longer than the answers."""
     logins = {id_: (own.source, own.login, own.kinds[0]) for id_, own in sight.own.items()}
-    until = time.monotonic() + OPENS_WITHIN_S
+    until = _no_later(time.monotonic() + OPENS_WITHIN_S, sight.asking)
     for source_id in await open_sessions(db, logins, deadline=until):
         sight.asking.silent.add(source_id)
         sight.asking.closed |= {(source_id, kind) for kind in sight.own[source_id].kinds}

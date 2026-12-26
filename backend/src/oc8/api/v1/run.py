@@ -28,7 +28,7 @@ from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental
 from oc8.approvals.changed_system import shown_on_run
 from oc8.authz.authority import authority_for_principal
-from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, perm
+from oc8.authz.permissions import RUN, RUN_CONTROL, RUN_START, VIEW, WORLD, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.chat.service import record_answer_turn
@@ -57,6 +57,7 @@ from oc8.schemas.dto import (
 )
 from oc8.schemas.paging import Page
 from oc8.schemas.requests import RunAgentRequest, StopRunRequest
+from oc8.world.given import GIVEN_KEY, THING_KEY, Named, named
 
 router = APIRouter()
 _SPILL_BASENAME = re.compile(r"^step-\d+-.*\.txt$")
@@ -271,6 +272,7 @@ def run_to_dto(
         id=str(run.id),
         agent_id=str(run.agent_id),
         state=run.state,
+        thing=ctx.get(GIVEN_KEY) if run.source == "manual" else None,
         phase=run.phase,
         output=ctx.get("output"),
         failure_reason=failure_reason(run),
@@ -543,6 +545,9 @@ async def run(
         raise HTTPException(status.HTTP_409_CONFLICT, "agent awaiting hire approval")
 
     context: dict[str, object] = {"task": body.task}
+    if body.thing_ref_id is not None:
+        await _refuse_unseen_thing(request, db, actor, body.thing_ref_id)
+        context[THING_KEY] = str(body.thing_ref_id)
     # Record the originating operator ONLY for an operator principal (§12.5 A3):
     # this route has no role gate, so a plugin/agent token could reach it, and its
     # subject must NOT be resolved as ("operator", subject) in the audit trail --
@@ -579,6 +584,32 @@ async def run(
         db, tenant_id=principal.tenant_id, agent_id=agent.id, context=context, source="manual"
     )
     return run_to_dto(run_row)
+
+
+async def _refuse_unseen_thing(
+    request: Request, db: DbSession, actor: HumanActor, ref_id: uuid.UUID
+) -> None:
+    """The answers of the map's own pages for what the person cannot open. Whether the agent
+    may see it is not said here: it is looked up when the run begins (`world.given`)."""
+    authority = await authority_for_principal(request, db, actor.principal)
+    found = Named()
+    # Whoever is no person asks for nobody, and the run would see nothing.
+    if actor.principal.kind == "operator" and perm(WORLD, VIEW) in authority.tenant_wide:
+        found = await named(
+            db,
+            tenant_id=actor.principal.tenant_id,
+            member_id=actor.member.id,
+            ref_ids=[ref_id],
+        )
+    if found.busy_for is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            {"code": "too_many_queries"},
+            headers={"Retry-After": str(found.busy_for)},
+        )
+    if ref_id not in found.names:
+        silent = {"silent": list(found.silent)} if found.silent else {}
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "nothing_to_see", **silent})
 
 
 @router.get("/agents/{agent_id}/workspace/files", response_model=WorkspaceFilesDTO)

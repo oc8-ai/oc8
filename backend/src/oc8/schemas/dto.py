@@ -1831,6 +1831,11 @@ class RunDTO(CamelModel):
     id: str
     agent_id: str
     state: str
+    #: Of a run started from a thing of the company overview, what the agent got of it when
+    #: it last began to work: `nothing` where it is hidden from the person or the agent, or
+    #: gone, which is not told apart; `not_read` where a system did not answer. None before
+    #: that, and for every other run.
+    thing: Literal["given", "nothing", "not_read"] | None = None
     phase: str | None = None
     output: str | None = None
     #: Why a `failed` run failed, in words an operator can act on (see

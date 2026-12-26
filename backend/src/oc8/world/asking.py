@@ -231,6 +231,31 @@ def _busy(wait_s: int) -> Asked[Any]:
     return Asked(None, frozenset(), busy_for=wait_s)
 
 
+async def ask_as_member[T](
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    read: Callable[[AsyncSession, WorldSight], Awaitable[T]],
+) -> Asked[T]:
+    """What `read` finds for a member who asks themselves, for a request whose session may
+    have written already. `read` gets another session, and `db` holds no connection
+    meanwhile where it can do without."""
+    from oc8.data_rights.asker import Asker
+
+    async with _connection_given_back(db):
+        try:
+            async with tenant_session(tenant_id) as own:
+                asker = Asker("person", member_id)
+                sight = await world_sight(own, asker=asker, agent=None, own_login=True)
+                async with question_place(sight, agent_id=None) as taken:
+                    if not taken:
+                        return _busy(SOON_S)
+                    answer: Any = await read(own, sight)
+        except NoFreeConnection:
+            return _busy(SOON_S)
+    return Asked(answer, answer.made_from, sorted(sight.silent), sight.by_own_login)
+
+
 async def mark_run(db: AsyncSession, run: m.AgentRun, asker: Asker, made_from: Marks) -> None:
     """Note on `run`, on its own session, what a text of the map was made from that comes
     to it by another way than `ask_map`, before anybody gets a word of it. Ends the

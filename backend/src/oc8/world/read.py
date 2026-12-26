@@ -213,6 +213,16 @@ class Thing:
 
 
 @dataclass(frozen=True)
+class Records:
+    """Those that were asked for and are to be seen."""
+
+    records: list[Record]
+    silent: list[str]
+    by_own_login: bool
+    made_from: Marks
+
+
+@dataclass(frozen=True)
 class Hit:
     """A thing found, by the record that fits best."""
 
@@ -573,6 +583,18 @@ async def visible_refs(
     )
     seen = await confirmed(db, sight, list(rows))
     return {ref.id: ref for ref in seen}
+
+
+async def records(db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]) -> Records:
+    """These records alone, without what else belongs to the things they are of: one step
+    for all of them."""
+    await looked(db, sight)
+    seen = await visible_refs(db, sight, ref_ids)
+    found = [seen[id_] for id_ in ref_ids if id_ in seen]
+    # What is missing is said by everything the asker may see.
+    made_from = _marks(sight, found) if len(found) == len(ref_ids) else everything(sight)
+    shown = [_record(sight, one) for one in found]
+    return Records(shown, sorted(sight.silent), sight.by_own_login, made_from)
 
 
 async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing | None:

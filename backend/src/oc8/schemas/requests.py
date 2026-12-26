@@ -743,6 +743,9 @@ class UpdateHttpToolsRequest(CamelModel):
 class RunAgentRequest(CamelModel):
     task: str
     mcp_connection_id: uuid.UUID | None = None
+    #: The thing of the company overview the run is started from: only which one. What the
+    #: agent is told of it the server looks up (`oc8.world.given`).
+    thing_ref_id: uuid.UUID | None = None
 
 
 class SetBudgetRequest(CamelModel):
