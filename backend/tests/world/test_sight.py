@@ -171,23 +171,50 @@ async def _enable(chart: Chart, login: uuid.UUID, team: uuid.UUID) -> None:
     await chart.add(m.CredentialDepartment(tenant_id=chart.acme.tenant, **enabled))
 
 
-@pytest.mark.parametrize("several", [False, True])
-async def test_a_department_without_one_login_has_the_place_all_logins_lead_to(
-    chart: Chart, several: bool
+async def test_a_department_without_a_login_has_the_place_all_logins_lead_to(
+    chart: Chart,
 ) -> None:
-    """None, because the organisation's is enabled for another department, or two."""
+    """The organisation's is enabled for another department."""
     await _records(chart)
     anna, ben = await chart.person("anna", *ALL_ODOO), await chart.person("ben")
     await _enable(chart, chart.acme.login, await _team_of(chart, ben))
-    if several:
-        for _ in range(2):
-            await _login_for(chart, await _team_of(chart, anna))
     assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
     # One that leads elsewhere, whoever has it, and nobody can tell any more.
     elsewhere = await _login_for(chart, await chart.acme.team("Far"), database="far")
     assert await _sees(chart, anna) == set()
     # Somebody's own, or one enabled for nobody, says nothing.
     await chart.acme.change(m.Credential, elsewhere, owner_member_id=ben)
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+
+
+async def test_of_several_logins_of_its_own_only_these_count(chart: Chart) -> None:
+    """Where the login of another department leads says nothing of this one."""
+    await _records(chart)
+    anna = await chart.person("anna", *ALL_ODOO)
+    team = await _team_of(chart, anna)
+    for _ in range(2):
+        await _login_for(chart, team)
+    await _login_for(chart, await chart.acme.team("Far"), database="far")
+    assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
+    # One of its own does.
+    await _login_for(chart, team, database="far")
+    assert await _sees(chart, anna) == set()
+
+
+@pytest.mark.parametrize("kept", [False, True])
+async def test_the_login_of_an_archived_department_counts_no_more(chart: Chart, kept: bool) -> None:
+    """It may lead to an old database, and nothing on the screen explains it."""
+    await _records(chart)
+    anna, old = await chart.person("anna", *ALL_ODOO), await chart.acme.team("Old")
+    await _enable(chart, chart.acme.login, await chart.acme.team("Live"))
+    if kept:
+        olds = odoo(chart.acme.tenant)
+        olds.department_id = old
+        await chart.acme.system(olds)
+    else:
+        await _login_for(chart, old, database="far")
+    assert await _sees(chart, anna) == set()
+    await chart.acme.change(m.Department, old, deleted_at=in_days(0))
     assert await _sees(chart, anna) == {"Solar21", "S1", "INV1"}
 
 

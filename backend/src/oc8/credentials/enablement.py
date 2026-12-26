@@ -183,12 +183,20 @@ async def chosen_credentials(
     return list((direct or everywhere).values())
 
 
-async def credentials_in_use(db: AsyncSession, credential_type: str) -> list[m.Credential]:
+async def credentials_in_use(
+    db: AsyncSession, credential_type: str, *, archived_too: bool = True
+) -> list[m.Credential]:
     """The organisation logins of the type that are enabled for any department (a row
-    in `credential_department`, or `all_departments`) in this tenant, oldest first."""
+    in `credential_department`, or `all_departments`) in this tenant, oldest first.
+    Archiving a department keeps its rows: `archived_too` says whether they count."""
     enabled = select(m.CredentialDepartment.id).where(
         m.CredentialDepartment.credential_id == m.Credential.id
     )
+    if not archived_too:
+        department = m.Department
+        enabled = enabled.join(
+            department, department.id == m.CredentialDepartment.department_id
+        ).where(department.deleted_at.is_(None))
     stmt = (
         select(m.Credential)
         .where(

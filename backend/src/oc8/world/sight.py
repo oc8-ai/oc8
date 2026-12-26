@@ -502,8 +502,8 @@ class _Releases:
 
     async def _place_for(self, department_id: uuid.UUID, name: str) -> tuple[str, str] | None:
         """Where the department works with the system: where the login leads that it
-        would use, or if it has none, or several, the one place all of the
-        organisation's do. None: nobody can tell."""
+        would use, or if it has several, the one place all of them do; if it has none,
+        the one all of the organisation's do. None: nobody can tell."""
         from oc8.connections.access import ConnectionRequired
         from oc8.connections.integrations import integration_of_row
         from oc8.connections.login import resolve_login
@@ -529,8 +529,25 @@ class _Releases:
                 right="read",
             )
         except ConnectionRequired:
+            if places := await self._places_of_its_own(conn, integration, department_id):
+                return places.pop() if len(places) == 1 else None
             return await self._place_of_all(conn, integration)
         return await self._leads(conn, choice.oauth_connection or choice.credential)
+
+    async def _places_of_its_own(
+        self, conn: m.McpConnection, integration: Integration, department_id: uuid.UUID
+    ) -> set[tuple[str, str] | None]:
+        """Where the logins lead that are enabled for this very department."""
+        if integration.credential_type is None:
+            return set()
+        login, enabled = m.Credential, m.CredentialDepartment
+        logins = await self.db.scalars(
+            select(login)
+            .join(enabled, enabled.credential_id == login.id)
+            .where(enabled.department_id == department_id, login.owner_member_id.is_(None))
+            .where(login.credential_type == integration.credential_type)
+        )
+        return {await self._leads(conn, one) for one in logins}
 
     async def _place_of_all(
         self, conn: m.McpConnection, integration: Integration
@@ -543,10 +560,14 @@ class _Releases:
 
         places: set[tuple[str, str] | None] = set()
         if integration.credential_type is not None:
-            for login in await credentials_in_use(self.db, integration.credential_type):
+            for login in await credentials_in_use(
+                self.db, integration.credential_type, archived_too=False
+            ):
                 places.add(await self._leads(conn, login))
-        row = m.McpConnection
+        row, department = m.McpConnection, m.Department
+        archived = select(department.id).where(department.deleted_at.is_not(None))
         named = select(row).where(row.tenant_id == self.tenant_id, row.name == conn.name)
+        named = named.where(or_(row.department_id.is_(None), row.department_id.not_in(archived)))
         for other in await self.db.scalars(named.where(not_retired())):
             if _bound_to(other) != (None, None) or holds_copied_login(other, integration):
                 try:
