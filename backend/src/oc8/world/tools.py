@@ -40,7 +40,7 @@ from oc8.runtime.fencing import fence, one_line
 from oc8.world import read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.contract import CoreKind, LinkKind
-from oc8.world.read import Card, Line, Link, Marks, Record
+from oc8.world.read import Card, Line, Link, Marks, Record, Thing
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
     FOR_OUTSIDE,
@@ -62,6 +62,8 @@ NOTHING: Final = "I can't find anything about this that you may see."
 
 #: The most characters of an answer, with all that is around it.
 MOST_CHARS: Final = 6000
+#: Of one that was asked for some kinds of linked records: `read.MOST_OF_A_KIND` have room.
+_MOST_CHARS_OF_KINDS: Final = 12_000
 #: What is asked of the map: more than has room.
 _MOST_HITS: Final = 25
 _MOST_LINES: Final = 30
@@ -136,6 +138,8 @@ class _Told:
     notes: Sequence[str] = ()
     silent: Collection[str] = ()
     by_own_login: bool = False
+    #: The most characters of the text.
+    room: int = MOST_CHARS
 
 
 async def execute_world_tool(
@@ -287,7 +291,9 @@ async def _find(
 async def _look(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
 ) -> Asked[_Told | None]:
-    ref_id = _ref(arguments, "ref")
+    ref_id, kinds = _ref(arguments, "ref"), await _kinds(arguments.get("kinds"))
+    if kinds:
+        return await _look_for(db, run, agent, ref_id, kinds)
     grant = await _grant(db, run, agent)
 
     async def thing(db: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told | None:
@@ -305,16 +311,14 @@ async def _look(
                     {"query": one.key, "label": _clean(one.label), "finds": one.kind}
                     for one in on_offer.queries
                 ]
-        linked = _in_turn(sorted(found.links, key=lambda one: _urgency(one.record)))
+        linked = _by_urgency(found.links)
         about = [
             *found.records,
             *(one.record for one in linked),
             *(line.record for line in found.history),
         ]
         at = await _places(db, sight, about)
-        notes = []
-        if found.more_of:
-            notes = [f"More are linked than were read: {', '.join(found.more_of)}."]
+        notes = _unread(found)
         if agent.is_tenant_assistant and not grant.granted:
             notes.append("No queries: the person has let you use no system in this conversation.")
         return _Told(
@@ -323,10 +327,7 @@ async def _look(
             parts={
                 "records": [_record(one, at) for one in found.records],
                 "queries": queries,
-                "links": [
-                    {"link": _way(one.kind, one.outward, "it")} | _entry(one.record, at)
-                    for one in linked
-                ],
+                "links": _links(linked, at),
                 "history": [_happened(line, at) for line in found.history],
             },
             more=bool(found.more_of) or found.more_history,
@@ -336,6 +337,46 @@ async def _look(
         )
 
     return await ask_map(db, run, agent, thing)
+
+
+async def _look_for(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, ref_id: uuid.UUID, kinds: Collection[str]
+) -> Asked[_Told | None]:
+    """The linked records of these kinds alone, which so have all the room."""
+
+    async def some(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told | None:
+        found = await read.view(db, sight, ref_id, kinds=kinds)
+        if found is None:
+            return None
+        linked = _by_urgency(found.links)
+        at = await _places(db, sight, [one.record for one in linked])
+        return _Told(
+            found.made_from,
+            head=_set(name=_clean(found.name), kind=found.kind),
+            parts={"links": _links(linked, at)},
+            more=bool(found.more_of),
+            rest=lambda _: (
+                "The rest is in the system itself, or in a world_ask query if it has one."
+            ),
+            notes=_unread(found),
+            silent=found.silent,
+            room=_MOST_CHARS_OF_KINDS,
+        )
+
+    return await ask_map(db, run, agent, some)
+
+
+def _links(linked: Iterable[Link], at: Mapping[uuid.UUID, ways.Pointer]) -> list[dict[str, Any]]:
+    return [{"link": _way(one.kind, one.outward, "it")} | _entry(one.record, at) for one in linked]
+
+
+def _unread(found: Thing) -> list[str]:
+    more = ", ".join(found.more_of)
+    return [f"More are linked than were read: {more}."] if more else []
+
+
+def _by_urgency(links: Iterable[Link]) -> list[Link]:
+    return _in_turn(sorted(links, key=lambda one: _urgency(one.record)))
 
 
 def _urgency(card: Card) -> tuple[bool, bool, dt.date, float]:
@@ -354,12 +395,14 @@ def _in_turn(links: Iterable[Link]) -> list[Link]:
 
 
 def _rest_of(kinds: Collection[str], queries: Sequence[Mapping[str, Any]]) -> str:
-    """What gets more of a thing: world_look itself takes nothing but the thing."""
+    """What gets more of a thing."""
+    if not kinds:
+        return "More of the history is in its systems."
     ways_on = [f'"{one["query"]}"' for one in queries if one["finds"] in kinds]
-    find = f"world_find with `kinds` {_json(sorted(kinds))} and `text` or `changed_since`"
+    look = f"world_look with `kinds` {' or '.join(_json([kind]) for kind in sorted(kinds))}"
     if ways_on:
-        return f"For the rest: world_ask with the query {' or '.join(ways_on)}, or {find}."
-    return f"For the rest: {find}." if kinds else "More of the history is in its systems."
+        return f"For the rest: world_ask with the query {' or '.join(ways_on)}, or {look}."
+    return f"For the rest: {look}."
 
 
 async def _connect(
@@ -664,14 +707,14 @@ def _cited(parts: _Parts, by_key: Mapping[str, Any]) -> _Parts:
 
 
 def _written(asked: Asked[_Told | None], told: _Told) -> _Parts:
-    """The entries that have room in a text of `MOST_CHARS`."""
-    room = MOST_CHARS
+    """The entries that have room in the text."""
+    room = told.room
     while True:
         kept = _fitting(told.parts, room)
         size = len(_text(asked, told, kept))
-        if size <= MOST_CHARS or not any(kept.values()):
+        if size <= told.room or not any(kept.values()):
             return kept
-        room -= size - MOST_CHARS
+        room -= size - told.room
 
 
 def _fitting(parts: _Parts, room: int) -> dict[str, Sequence[Mapping[str, Any]]]:

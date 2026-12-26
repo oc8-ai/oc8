@@ -44,9 +44,14 @@ WORLD_LOOK = NeutralTool(
     description=(
         "Everything the overview has on one thing: its records with facts, linked orders, "
         "invoices and so on, history with decisions, the queries world_ask takes, and the tool "
-        "that reads a record in its system."
+        "that reads a record in its system. With `kinds` only its linked records of these, and "
+        "more of them."
     ),
-    parameters={"type": "object", "properties": {"ref": _REF}, "required": ["ref"]},
+    parameters={
+        "type": "object",
+        "properties": {"ref": _REF, "kinds": {"type": "array", "items": {"type": "string"}}},
+        "required": ["ref"],
+    },
 )
 
 WORLD_CONNECT = NeutralTool(

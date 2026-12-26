@@ -73,6 +73,8 @@ from oc8.world.things import STEPS, Judged, judged, maybe_alike
 MOST_FOUND: Final = 50
 #: Of a thing, the most linked records of one kind, and events.
 MOST_LINKED: Final = 20
+#: The same where only the linked records of some kinds are asked for.
+MOST_OF_A_KIND: Final = 50
 MOST_EVENTS: Final = 50
 MOST_CHANGES: Final = 100
 MOST_SUGGESTED: Final = 50
@@ -406,20 +408,26 @@ async def visible_refs(
     return {ref.id: ref for ref in seen}
 
 
-async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing | None:
+async def view(
+    db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID, *, kinds: Collection[str] = ()
+) -> Thing | None:
     """The thing the reference is of. None: it is not there, or hidden, or a system that
-    would show it is silent (`WorldSight.silent`)."""
+    would show it is silent (`WorldSight.silent`). `kinds`: more of its linked records,
+    only of these, and without history and corrections."""
     sight.asking.steps = 3 + STEPS
     ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
     if ref is None:
         return None
     records = (await judged(db, sight, [ref], also=_around)).thing(ref.id)
     records = [ref, *(one for one in records if one.id != ref.id)]
-    linked, more_of, roles, behind = await _linked(db, sight, records)
+    linked, more_of, roles, behind = await _linked(db, sight, records, kinds)
     about = {one.id: one for one in [*records, *(other for _, _, other in linked)]}
     of_these = and_(one_of(m.WorldRef.id, about), _told_of(about.values()))
-    history, more_history, read = await _lines(db, sight, of_these, about, limit=MOST_EVENTS)
-    corrections, others = await _corrections(db, sight, records)
+    history, more_history, read = [], False, frozenset[str]()
+    corrections, others = [], []
+    if not kinds:
+        history, more_history, read = await _lines(db, sight, of_these, about, limit=MOST_EVENTS)
+        corrections, others = await _corrections(db, sight, records)
     return Thing(
         ref_id=ref.id,
         kind=ref.kind,
@@ -462,7 +470,7 @@ _Linked = tuple[LinkKind, bool, SeenRef]
 
 
 async def _linked(
-    db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef]
+    db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef], kinds: Collection[str] = ()
 ) -> tuple[list[_Linked], list[str], list[str], Marks]:
     """The visible records linked to those of a thing, open and new ones first; the
     kinds of which there are more; and what the thing is to them, a customer or a
@@ -471,12 +479,15 @@ async def _linked(
     link, ref = m.WorldLink, m.WorldRef
     ids = {one.id for one in records}
     telling = {one.id for one in records if not one.bare}
+    most = MOST_OF_A_KIND if kinds else MOST_LINKED
 
     def ends(outward: bool, *where: ColumnElement[bool]) -> Select[Any]:
         both: tuple[Any, Any] = (link.from_ref_id, link.to_ref_id)
         near, far = both if outward else both[::-1]
         found = select(link.kind.label("link"), literal(outward).label("outward"), ref.id)
-        within = one_of(near, telling if outward else ids), not_(one_of(far, ids))
+        within = [one_of(near, telling if outward else ids), not_(one_of(far, ids))]
+        if kinds:
+            within.append(ref.kind.in_(kinds))
         return (
             found.add_columns(ref.kind, ref.is_open, ref.changed_there)
             .join(ref, ref.id == far)
@@ -505,7 +516,7 @@ async def _linked(
         ]
 
     # One record may be linked in several ways, and read by two connections.
-    rows = await of(visible(sight), visible(sight), 3 * (MOST_LINKED + 1))
+    rows = await of(visible(sight), visible(sight), 3 * (most + 1))
     if sight.own:
         # What a record names itself is little. Of the many that name it the systems
         # know which are the person's.
@@ -545,7 +556,7 @@ async def _linked(
         if (name := _record_of(sight, one)) in told:
             continue
         told.add(name)
-        if count[one.kind] == MOST_LINKED:
+        if count[one.kind] == most:
             more.add(one.kind)
             continue
         count[one.kind] += 1

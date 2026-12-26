@@ -28,7 +28,7 @@ from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.executor import execute_run
 from oc8.runtime.queue import RunMessage
-from oc8.world import asking, ways
+from oc8.world import asking, read, ways
 from oc8.world.asking import QUERIES_PER_WINDOW
 from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
 from oc8.world.tools import MOST_CHARS, NOTHING, world_tools_for
@@ -429,6 +429,60 @@ async def test_what_was_left_out_of_a_thing_is_named_by_kind(chart: Chart) -> No
     assert not query.startswith("ERROR")
     kinds = {"kinds": ["invoice"], "changed_since": ago(days=99).isoformat()}
     assert not (await _in_process(chart, run_id, agent, "world_find", kinds)).startswith("ERROR")
+
+
+async def test_the_rest_of_a_kind_is_one_call_away(chart: Chart, through: Through) -> None:
+    """Where no query is on offer, a search for the customer's name would find no ticket."""
+    firm = await chart.ref("Solar21")
+    for n in range(30):
+        ticket = await chart.ref(f"T{n} no light on the roof", "helpdesk.ticket", is_open=n < 25)
+        await chart.link(ticket, firm)
+        await chart.link(await chart.ref(f"S{n}", "sale.order"), firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    look = {"ref": str(firm)}
+    first = await through(chart, run_id, agent, "world_look", look)
+    said = first.partition("(Data ")[0]
+    assert "More are linked than were read: order, ticket." in said
+    assert 'world_look with `kinds` ["order"] or ["ticket"]' in said and "world_find" not in said
+    rest = await through(chart, run_id, agent, "world_look", {**look, "kinds": ["ticket"]})
+    links = _inside(rest)["links"]
+    assert {one["name"] for one in links} == {f"T{n} no light on the roof" for n in range(30)}
+    assert "there_may_be_more" not in rest
+    assert set(_inside(rest)) == {"name", "kind", "links"}
+
+
+async def test_of_one_kind_there_can_still_be_too_many(chart: Chart) -> None:
+    """Then the same call again is no advice."""
+    firm = await chart.ref("Solar21")
+    for n in range(read.MOST_OF_A_KIND + 1):
+        await chart.link(await chart.ref(f"T{n} {'x' * 90}", "helpdesk.ticket"), firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    look = {"ref": str(firm), "kinds": "tickets"}
+    answer = await _in_process(chart, run_id, agent, "world_look", look)
+    said = answer.partition("(Data ")[0]
+    assert "there_may_be_more: true" in said and "world_look" not in said
+    assert "More are linked than were read: ticket." in said
+    assert _inside(answer)["links"]
+
+
+async def test_of_a_kind_that_is_hidden_nothing_is_said(chart: Chart) -> None:
+    firm, _ = await _firm_with_all(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "ben", "contacts", "sales"))
+    look = {"ref": str(firm), "kinds": ["invoice"]}
+    none = await _in_process(chart, run_id, agent, "world_look", look)
+    assert "links" not in _inside(none)
+    for n in range(30):
+        await chart.link(await chart.ref(f"INV{n}", "account.move", is_open=True), firm)
+    await chart.forget()
+    there = await _in_process(chart, run_id, agent, "world_look", look)
+    assert _inside(there) == _inside(none)
+    assert there.partition("(Data ")[0] == none.partition("(Data ")[0]
+    wrong = {**look, "kinds": ["account.move"]}
+    refused = await _in_process(chart, run_id, agent, "world_look", wrong)
+    assert refused.startswith("ERROR") and "ticket" in refused
 
 
 async def test_hidden_ones_are_not_among_what_was_left_out(chart: Chart) -> None:
