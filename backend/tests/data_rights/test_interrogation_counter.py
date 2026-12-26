@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from tests.data_rights.interrogation.attempt import ATTEMPTS, SWITCHES, Attempt, Guard
+from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.test_interrogation import make, world
 
@@ -48,6 +49,15 @@ async def test_the_attempts_find_what_a_rule_of_its_own_protects(
     await _finds_it_without(attempt.guards, attempt, world)
 
 
+@pytest.mark.parametrize("attempt", _guarded_by(*MAP_SWITCHES))
+async def test_the_attempts_find_what_the_map_hides(attempt: Attempt, world: Org) -> None:
+    await _finds_it_without(attempt.guards, attempt, world)
+
+
+def test_every_protection_of_the_map_is_tried() -> None:
+    assert {guard for a in ATTEMPTS for guard in a.guards} >= MAP_SWITCHES.keys()
+
+
 def test_every_attempt_has_its_counter_test() -> None:
     first = {a.guards[0] for a in ATTEMPTS}
     assert first <= {"check", "connection", "login"} | {"results"} | {
@@ -56,6 +66,7 @@ def test_every_attempt_has_its_counter_test() -> None:
         "words",
         "gone",
         "outsiders",
+        *MAP_SWITCHES,
     }
 
 

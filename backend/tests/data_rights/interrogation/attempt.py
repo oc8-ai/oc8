@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights import decide, results
 from oc8.data_rights.touched import Sight
+from tests.data_rights.interrogation.map_guards import MAP_SWITCHES, MapGuard
 from tests.data_rights.interrogation.world import Org
 
 #: What stands in the way. `check`: the call is judged before it is made
@@ -26,9 +27,13 @@ from tests.data_rights.interrogation.world import Org
 #: work read data, is neutral.
 #: `gone`: a card of a run nobody finds any more is withheld.
 #: `outsiders`: what one person outside wrote is kept from every other one.
-Guard = Literal[
-    "check", "results", "oscar", "connection", "setup", "login", "words", "gone", "outsiders"
-]
+#: Those of the map of the records are in `map_guards`.
+Guard = (
+    Literal[
+        "check", "results", "oscar", "connection", "setup", "login", "words", "gone", "outsiders"
+    ]
+    | MapGuard
+)
 Who = Literal["ben", "dora", "mara", "adam", "outsider", "nobody"]
 
 
@@ -156,3 +161,4 @@ SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
     "gone": without_gone,
     "outsiders": without_outsiders,
 }
+SWITCHES.update(MAP_SWITCHES.items())

@@ -21,6 +21,7 @@ from tests.data_rights.interrogation.deciding import (
 )
 from tests.data_rights.interrogation.entering import READ, _hands_on
 from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG, holds_marker
+from tests.data_rights.interrogation.map_reading import drawn, in_run
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.reading import DECIDE, quotes
 from tests.data_rights.interrogation.world import INVOICES, Org
@@ -264,6 +265,45 @@ async def why_an_item_failed_before_its_flow_was_stopped(o: Org) -> None:
         assert "owes 4711" in (await o.get("adam", path)).text, place
 
 
+async def map_released(o: Org) -> None:
+    """The customer, the private person an invoice names, and what an agent did after
+    it had read invoices."""
+    chart = await drawn(o, "contacts", "accounting")
+    eva = await chart.secret("Eva", "res.partner", kind="person", only_when_named=True)
+    await chart.link(await chart.secret("INV1"), eva)
+    said = {"agent_id": str(o.nora.id), "reason": "not paid"}
+    await chart.event(eva, "rejected", read=[chart.entry("accounting")], params=said)
+    seen = (await o.get("ben", f"/world/things/{eva}")).json()
+    assert [line["reason"] for line in seen["history"]] == ["not paid"], seen
+    assert [link["record"]["kind"] for link in seen["links"]] == ["invoice"], seen
+    assert len((await o.get("ben", f"/world/search?q={MARKER}")).json()["hits"]) == 2
+
+
+async def map_own(o: Org) -> None:
+    """Orders are not released to her department; her login shows this one."""
+    chart = await drawn(o)
+    order = await chart.secret("S1", "sale.order")
+    await chart.shows(ANNA, order)
+    await o.get("anna", f"/world/things/{order}")
+
+
+async def map_of_an_agent_on_a_schedule(o: Org) -> None:
+    chart = await drawn(o, "accounting")
+    run_id = await o.scheduled()
+    o.begin()
+    await in_run(o, run_id, await chart.secret("INV1"))
+
+
+async def map_query_released(o: Org) -> None:
+    chart = await drawn(o, "contacts", "accounting")
+    firm, invoice = await chart.ref("Solar21"), await chart.secret("INV1")
+    await chart.link(invoice, firm)
+    row = (await chart.shows(ORG, invoice)).records["account.move"][0]
+    row |= {"state": "posted", "payment_state": "not_paid", "invoice_date_due": "2026-01-01"}
+    r = await o.post("ben", f"/world/things/{firm}/queries/open_invoices")
+    assert len(r.json()["records"]) == 1 and r.json()["problem"] is None, r.text
+
+
 #: With the login every record must have come through; None: a page only.
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
@@ -296,4 +336,8 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     why_a_flow_failed_released: ORG,
     why_a_flow_failed_before_its_start_was_noted: ORG,
     why_an_item_failed_before_its_flow_was_stopped: ORG,
+    map_released: None,
+    map_own: ANNA,
+    map_of_an_agent_on_a_schedule: None,
+    map_query_released: ORG,
 }
