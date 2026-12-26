@@ -28,6 +28,7 @@ from oc8.world import sight as sight_module
 from oc8.world import things as things_module
 from oc8.world.read import Line, Thing, changes, path, search, suggestions, view, visible_refs
 from oc8.world.sync import INTERVAL
+from oc8.world.things import maybe_alike
 from tests.connections.helpers import api, headers
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import ENTITIES, NOW, Chart, ago
@@ -868,7 +869,7 @@ async def test_the_calls_for_suggestions_do_not_grow_with_the_pairs(
     assert len(set(calls)) == 1, calls
 
 
-async def _same(chart: Chart, name: str, *hidden: str, spoken_of: bool = False) -> None:
+async def _same(chart: Chart, name: str, *hidden: str, spoken_of: bool = False) -> uuid.UUID:
     """Two that are sure to be the same, but for a third nobody here sees."""
     refs = [await chart.ref(name), await chart.ref(name, system="desk")]
     refs += [await chart.ref(one, entry=chart.entry("elsewhere")) for one in hidden]
@@ -877,6 +878,7 @@ async def _same(chart: Chart, name: str, *hidden: str, spoken_of: bool = False) 
     if spoken_of:
         await chart.said(refs[0], await chart.ref("Another"), "different")
     await chart.rejoin(*refs)
+    return refs[0]
 
 
 @pytest.mark.parametrize("own_login", [False, True])
@@ -926,6 +928,24 @@ async def test_two_that_an_own_record_splits_are_a_suggestion(chart: Chart) -> N
         await chart.forget()
         async with chart.asks(anna) as (db, sight):
             assert len((await suggestions(db, sight)).pairs) == pairs
+
+
+async def test_a_hidden_daughter_leaves_no_more_to_judge(chart: Chart) -> None:
+    """How long that takes would tell of her. A parent makes the two a suggestion, hidden
+    or not."""
+    await chart.on("desk")
+    firms = {}
+    for name in ("Alone", "Hidden daughter", "Daughter", "Hidden parent"):
+        firms[name] = await _same(chart, name, "Hidden")
+    hidden = {"entry": chart.entry("elsewhere")}
+    await chart.link(await chart.ref("Below", **hidden), firms["Hidden daughter"])
+    await chart.link(await chart.ref("Below"), firms["Daughter"])
+    await chart.link(firms["Hidden parent"], await chart.ref("Above", **hidden))
+    await chart.rejoin()
+    anna = await chart.person("anna", "contacts", desk=True)
+    async with chart.asks(anna) as (db, sight):
+        left = {name for _, name, _ in await maybe_alike(db, sight)}
+        assert left == {"Daughter", "Hidden parent"}
 
 
 async def test_which_suggestions_are_shown_hangs_on_nothing_hidden(

@@ -451,11 +451,13 @@ def _said_of(sight: WorldSight) -> CompoundSelect[Any]:
 
 
 def _in_a_family(sight: WorldSight) -> Select[Any]:
-    """The companies that have a parent or, visible or not, a daughter. All at once too:
-    a company may have thousands of orders, which belong to it as a daughter does."""
+    """The companies that have a parent, visible or not, or a visible daughter: with a
+    hidden one there would be more to judge. All at once too: a company may have thousands
+    of orders, which belong to it as a daughter does."""
     link, daughter = m.WorldLink, aliased(m.WorldRef)
+    parent = case((visible(sight, daughter), link.to_ref_id))
     return (
-        select(func.unnest(array([link.from_ref_id, link.to_ref_id])).label("id"))
+        select(func.unnest(array([link.from_ref_id, parent])).label("id"))
         .join(daughter, daughter.id == link.from_ref_id)
         .where(link.tenant_id == sight.tenant_id, link.kind == "belongs_to")
         .where(daughter.kind == _COMPANY)
