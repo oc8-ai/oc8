@@ -1,0 +1,615 @@
+"""The map as tools of agents and Oscar (`tool_schemas`): who is offered them, and how an
+answer of the map is put to a model.
+
+Every reader is called through `ask_map`, which marks the run before anything of the
+answer is here. What an answer holds comes from systems and people: it is material for
+the model, so it goes into a fence, each text on one line. Outside the fence stands only
+what oc8 says itself.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import uuid
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Final
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.audit import append_event
+from oc8.ids import uuid_or_none
+from oc8.modelrouter import ToolCall
+from oc8.runtime.fencing import fence, one_line
+from oc8.world import read, ways
+from oc8.world.asking import AsAsked, Asked, ask_map
+from oc8.world.contract import LinkKind
+from oc8.world.read import Card, Line, Marks, Record
+from oc8.world.sight import WorldSight, world_sight
+from oc8.world.tool_schemas import (
+    FOR_OUTSIDE,
+    WORLD_ASK,
+    WORLD_CONNECT,
+    WORLD_FIND,
+    WORLD_LOOK,
+    WORLD_TOOL_NAMES,
+)
+
+if TYPE_CHECKING:
+    from oc8.agent.harness.stages.b_direct_access import DirectAccessView
+    from oc8.data_rights.asker import Asker
+
+logger = logging.getLogger(__name__)
+
+#: For what is hidden, what is not there and what does not hang together.
+NOTHING: Final = "I can't find anything about this that you may see."
+
+#: The most characters of an answer, with all that is around it.
+MOST_CHARS: Final = 6000
+#: What is asked of the map: more than has room.
+_MOST_HITS: Final = 25
+_MOST_LINES: Final = 30
+#: The most characters of the facts of one record.
+_MOST_FACTS: Final = 1200
+#: How much of the room each part of a thing has for sure.
+_SHARES: Final = {"records": 0.4, "queries": 0.1, "links": 0.28, "history": 0.2}
+
+
+# ------------------------------------------------------------------ who is offered them
+
+
+async def world_tools_for(
+    db: AsyncSession, *, run: m.AgentRun | None, agent: m.Agent, asker: Asker | None = None
+) -> frozenset[str]:
+    """The tools `run` is offered: none where they could never answer. `asker`: when the
+    caller knows it."""
+    if run is None or not await ways.has_systems(db, run.tenant_id):
+        return frozenset()
+    if asker is None:
+        asker = await _asker_of(db, run)
+    if asker.kind != "person":
+        sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
+        if not any(sight.kinds.values()):
+            return frozenset()
+    return await _open_to(db, run, asker)
+
+
+async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset[str]:
+    """The tools whoever `run` asks for may use. What they answer, `world_sight` decides."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
+    from oc8.data_rights.releases import live_member
+    from oc8.runtime.person import claimed_role
+
+    if asker.outside:
+        return FOR_OUTSIDE
+    if asker.kind != "person" or asker.member_id is None:
+        return WORLD_TOOL_NAMES
+    member = await live_member(db, asker.member_id)
+    if member is None:
+        return frozenset()
+    # Without an assigned role the token says which, and only a web turn has one. No
+    # person has less than a member.
+    role = claimed_role(run, member.id) or MEMBER_ROLE
+    authority = await authority_for_member(db, member, token_role=role)
+    return WORLD_TOOL_NAMES if perm(WORLD, VIEW) in authority.tenant_wide else frozenset()
+
+
+async def _asker_of(db: AsyncSession, run: m.AgentRun) -> Asker:
+    from oc8.data_rights.asker import resolve_asker  # it reaches modules that import the map
+
+    return await resolve_asker(db, run)
+
+
+# -------------------------------------------------------------------- what is answered
+
+
+@dataclass(frozen=True)
+class _Told:
+    """An answer of the map as the model gets it, before it is cut to size."""
+
+    made_from: Marks
+    #: Of the whole answer.
+    head: Mapping[str, Any] = field(default_factory=dict)
+    #: Its lists, the most important first, and so within each.
+    parts: Mapping[str, Sequence[Mapping[str, Any]]] = field(default_factory=dict)
+    more: bool = False
+    #: What oc8 has to say of it, in its own words.
+    notes: Sequence[str] = ()
+    silent: Collection[str] = ()
+    by_own_login: bool = False
+
+
+async def execute_world_tool(
+    db: AsyncSession,
+    *,
+    run: m.AgentRun | None,
+    agent: m.Agent,
+    tc: ToolCall,
+    originating_operator: str | None = None,
+) -> str:
+    """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
+    if run is None or tc.name not in await _open_to(db, run, await _asker_of(db, run)):
+        return f"ERROR: {tc.name} is not available in this run"
+    try:
+        asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
+    except _Refused as exc:
+        return f"ERROR: {exc}"
+    except Exception as exc:
+        # By its class only: a text of the database may quote a record.
+        logger.warning("%s failed: %s", tc.name, type(exc).__name__)
+        return "ERROR: the company overview could not be read. That says nothing of what is there."
+    if asked.busy_for is not None:
+        return (
+            "The company overview is busy and looked nothing up, which says nothing of what is "
+            f"there. Try again in {asked.busy_for} seconds."
+        )
+    text, told = _written(asked)
+    await _remember(db, run, [entry["oc8_url"] for entry in told if entry.get("oc8_url")])
+    await _note(db, run, agent, tc, len(told), originating_operator)
+    return text
+
+
+class _Refused(Exception):
+    """A call that cannot be answered, and why: nothing was looked up."""
+
+
+async def _remember(db: AsyncSession, run: m.AgentRun, urls: Sequence[str]) -> None:
+    """Else the check of the final answer takes the links out (`records.vetting`)."""
+    from oc8.records.registry import link_scope, remember_links
+
+    if not urls:
+        return
+    try:
+        scope = await link_scope(db, run=run)
+        async with db.begin_nested():
+            await remember_links(db, tenant_id=run.tenant_id, scope=scope, urls=urls)
+    except Exception as exc:
+        logger.warning("links of the map could not be remembered: %s", type(exc).__name__)
+
+
+async def _note(
+    db: AsyncSession,
+    run: m.AgentRun,
+    agent: m.Agent,
+    tc: ToolCall,
+    count: int,
+    originating_operator: str | None,
+) -> None:
+    from oc8.audit.tool_calls import run_link
+    from oc8.departments.personal import withholds_content_from_trail
+
+    # Not which record it was about: whoever reads the audit may not see it.
+    resource: dict[str, Any] = {"tool": tc.name, "count": count}
+    words = _words(tc.arguments.get("text"))
+    # What somebody asks Oscar or their own agent is theirs.
+    if words and not (
+        agent.is_tenant_assistant or await withholds_content_from_trail(db, agent.id)
+    ):
+        resource["query"] = words
+    await append_event(
+        db,
+        tenant_id=run.tenant_id,
+        actor_type="agent",
+        actor_id=agent.id,
+        category="tool_action",
+        action="world.read",
+        resource=resource | run_link(run.id, run.context),
+        decision="allow",
+        originating_operator=originating_operator,
+    )
+
+
+# --------------------------------------------------------------------------- the calls
+
+
+async def _find(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[_Told | None]:
+    text, kinds = _words(arguments.get("text")), _kinds(arguments.get("kinds"))
+    since = await _time_of(db, run, arguments.get("changed_since"))
+    notes = ["Nothing may only mean that no kind is called that: try without `kinds`."]
+    notes = notes if kinds else []
+
+    async def hits(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told:
+        found = await read.search(db, sight, text, kinds=kinds, limit=_MOST_HITS)
+        at = await _places(db, sight, [hit.record for hit in found.hits])
+        entries = [
+            _entry(hit.record, at)
+            | _set(also_in=[_clean(name) for name in hit.systems if name != hit.record.system])
+            for hit in found.hits
+        ]
+        said = [] if entries else notes
+        if since is not None:
+            said = [*said, "changed_since was not used: world_look has a thing's history."]
+        return _Told(found.made_from, parts={"hits": entries}, more=found.more, notes=said)
+
+    async def changes(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told:
+        assert since is not None
+        found = await read.changes(db, sight, since, kinds=kinds, limit=_MOST_LINES)
+        at = await _places(db, sight, [line.record for line in found.lines])
+        entries = [_happened(line, at) for line in found.lines]
+        return _Told(
+            found.made_from,
+            parts={"changes": entries},
+            more=found.more,
+            notes=[] if entries else notes,
+        )
+
+    async def systems(db: AsyncSession, _: WorldSight, who: AsAsked) -> _Told:
+        found = await ways.system_map(db, **who)
+        entries = [
+            _set(
+                system=_clean(entry.system),
+                holds_kinds=entry.holds_kinds,
+                holds_areas=entry.holds_areas,
+                searchable_here=entry.on_map,
+                by_own_login=entry.by_own_login or None,
+            )
+            for entry in found.systems
+        ]
+        notes = ["A system that is not listed may exist all the same."]
+        if kinds:
+            notes.append("`kinds` was not used: it needs `text` or `changed_since`.")
+        return _Told(
+            found.made_from,
+            parts={"systems": entries},
+            notes=notes,
+            by_own_login=found.by_own_login,
+        )
+
+    if text:
+        return await ask_map(db, run, agent, hits)
+    return await ask_map(db, run, agent, changes if since is not None else systems)
+
+
+async def _look(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[_Told | None]:
+    ref_id = _ref(arguments, "ref")
+    grant = await _grant(db, run, agent)
+
+    async def thing(db: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told | None:
+        found = await read.view(db, sight, ref_id)
+        if found is None:
+            return None
+        made_from, queries, silent = found.made_from, [], found.silent
+        if not who["asker"].outside:
+            on_offer = await ways.offered(db, **who, grant=grant, ref_id=ref_id)
+            made_from |= on_offer.made_from
+            silent = [*silent, *on_offer.silent]
+            if isinstance(on_offer, ways.Offered):
+                queries = [
+                    {"query": one.key, "label": _clean(one.label), "finds": one.kind}
+                    for one in on_offer.queries
+                ]
+        linked = sorted(
+            found.links, key=lambda one: (not one.record.is_open, -_seconds(one.record))
+        )
+        about = [
+            *found.records,
+            *(one.record for one in linked),
+            *(line.record for line in found.history),
+        ]
+        at = await _places(db, sight, about)
+        notes = []
+        if found.more_of:
+            notes = [f"Linked are more of: {', '.join(found.more_of)}."]
+        if agent.is_tenant_assistant and not grant.granted:
+            notes.append("No queries: the person has let you use no system in this conversation.")
+        return _Told(
+            made_from,
+            head=_set(name=_clean(found.name), kind=found.kind, roles=found.roles),
+            parts={
+                "records": [_record(one, at) for one in found.records],
+                "queries": queries,
+                "links": [
+                    {"link": _way(one.kind, one.outward, "it")} | _entry(one.record, at)
+                    for one in linked
+                ],
+                "history": [_happened(line, at) for line in found.history],
+            },
+            more=bool(found.more_of) or found.more_history,
+            notes=notes,
+            silent=silent,
+        )
+
+    return await ask_map(db, run, agent, thing)
+
+
+async def _connect(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[_Told | None]:
+    a, b = _ref(arguments, "a"), _ref(arguments, "b")
+
+    async def way(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told | None:
+        found = await read.path(db, sight, a, b)
+        if found is None:
+            return None
+        at = await _places(db, sight, [step.record for step in found.steps])
+        steps = [
+            _set(link=_way(step.link, bool(step.outward), "the one before") if step.link else None)
+            | _entry(step.record, at)
+            for step in found.steps
+        ]
+        return _Told(found.made_from, parts={"way": steps})
+
+    return await ask_map(db, run, agent, way)
+
+
+async def _ask(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[_Told | None]:
+    ref_id, key = _ref(arguments, "ref"), _words(arguments.get("query"))
+    if not key:
+        raise _Refused("world_ask needs the `query` that world_look names")
+    grant = await _grant(db, run, agent)
+    if agent.is_tenant_assistant and not grant.granted:
+        # Before anything is counted or looked up, so that it says nothing of the record.
+        raise _Refused(
+            "no query can be sent, as the person has let you use no system in this "
+            "conversation. If you have offer_direct_access, it asks them"
+        )
+
+    async def query(_: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told:
+        found = await ways.run_query(sight.tenant_id, **who, grant=grant, ref_id=ref_id, key=key)
+        if isinstance(found, ways.Nothing):
+            notes = ["Or it is no query on offer to you: world_look lists those."]
+            return _Told(found.made_from, notes=notes, silent=found.silent)
+        notes = []
+        if found.problem is not None:
+            notes = [f"No answer ({found.problem}): it is not known whether there are records."]
+        elif not found.records:
+            notes = ["The system found no record for this query."]
+        if found.capped:
+            notes.append("Not all addresses and people of the company were asked about.")
+        return _Told(
+            found.made_from,
+            head=_set(
+                query=key,
+                system=_clean(found.system),
+                kind=found.kind,
+                asked_at=_time(dt.datetime.now(dt.UTC)),
+            ),
+            parts={"records": [_live(one, found.urls) for one in found.records]},
+            more=found.more,
+            notes=notes,
+            silent=[*found.silent, *([found.system] if found.problem is not None else [])],
+            by_own_login=found.by_own_login,
+        )
+
+    return await ask_map(db, run, agent, query, query=True)
+
+
+_Call = Callable[
+    [AsyncSession, m.AgentRun, m.Agent, Mapping[str, Any]], Awaitable[Asked[_Told | None]]
+]
+_CALLS: Final[Mapping[str, _Call]] = {
+    WORLD_FIND.name: _find,
+    WORLD_LOOK.name: _look,
+    WORLD_CONNECT.name: _connect,
+    WORLD_ASK.name: _ask,
+}
+
+
+async def _grant(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> DirectAccessView:
+    from oc8.connections.direct_access import load_direct_access
+
+    return await load_direct_access(db, run=run, agent=agent)
+
+
+# ------------------------------------------------------------------------ what is asked
+
+
+def _words(raw: Any) -> str:
+    return one_line(str(raw), 200) if raw is not None else ""
+
+
+def _kinds(raw: Any) -> list[str]:
+    some = raw if isinstance(raw, list) else [raw]
+    return [kind for one in some[:20] if (kind := _words(one).lower())]
+
+
+def _ref(arguments: Mapping[str, Any], name: str) -> uuid.UUID:
+    if (ref := uuid_or_none(arguments.get(name))) is None:
+        raise _Refused(f"`{name}` has to be a `ref` from an answer of these tools")
+    return ref
+
+
+async def _time_of(db: AsyncSession, run: m.AgentRun, raw: Any) -> dt.datetime | None:
+    """A day begins where the organisation is."""
+    from oc8.agent.harness.prompts import resolve_timezone
+
+    if not (said := _words(raw)):
+        return None
+    try:
+        time = dt.datetime.fromisoformat(said)
+        if time.tzinfo is None:
+            org = await db.get(m.Organization, run.tenant_id)
+            time = time.replace(tzinfo=resolve_timezone(org.timezone if org else "UTC")[1])
+        return time.astimezone(dt.UTC)
+    except (ValueError, OverflowError):
+        raise _Refused("`changed_since` has to be a date or time such as 2026-12-01") from None
+
+
+# --------------------------------------------------------- a record, as the model reads it
+
+
+async def _places(
+    db: AsyncSession, sight: WorldSight, cards: Iterable[Card]
+) -> dict[uuid.UUID, ways.Pointer]:
+    """Where the records of an answer are. Asks no system again."""
+    return await ways.pointers(db, sight, {card.ref_id for card in cards})
+
+
+def _where(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
+    found = at.get(card.ref_id)
+    return _set(
+        ref=str(card.ref_id),
+        kind=card.kind,
+        name=_clean(card.name),
+        system=_clean(card.system),
+        record=_clean(found.record_id) if found else None,
+        oc8_url=found.url if found else None,
+    )
+
+
+def _entry(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
+    return _where(card, at) | _set(
+        status=_clean(card.status),
+        open=card.is_open,
+        archived=card.archived or None,
+        due=_clean(card.due_on),
+        changed=_time(card.changed_at),
+    )
+
+
+def _record(one: Record, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
+    found = at.get(one.ref_id)
+    return _entry(one, at) | _set(
+        created=_time(one.created_at) if one.created_at else None,
+        facts=_within(one.facts, _MOST_FACTS),
+        read_with={"tool": found.tool, "arguments": found.arguments}
+        if found and found.tool
+        else None,
+    )
+
+
+def _live(record: Mapping[str, Any], urls: Mapping[str, str]) -> dict[str, Any]:
+    """A record of a query, as the system has it now."""
+    id_ = str(record.get("id", ""))
+    fields = {name: value for name, value in record.items() if name != "id"}
+    return _set(record=_clean(id_), oc8_url=urls.get(id_)) | _within(fields, _MOST_FACTS)
+
+
+def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
+    by = _clean(line.agent) or "an agent" if line.by_agent else None
+    return _set(
+        at=_time(line.at),
+        what=line.what,
+        field=_clean(line.field),
+        old=_clean(line.old),
+        new=_clean(line.new),
+        by_agent=by,
+        person=_clean(line.person),
+        reason=_clean(line.reason),
+        outcome=_clean(line.outcome),
+    ) | _where(line.record, at)
+
+
+def _way(kind: LinkKind, outward: bool, other: str) -> str:
+    return f"{other} {kind} this" if outward else f"this {kind} {other}"
+
+
+def _set(**fields: Any) -> dict[str, Any]:
+    """Without what is empty: False and 0 say something."""
+    return {name: value for name, value in fields.items() if value not in (None, "", [], {})}
+
+
+def _clean(value: Any) -> Any:
+    """A value of a system or a person, each text of it on one line."""
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if isinstance(value, list | tuple):
+        return [_clean(one) for one in value[:20]]
+    if isinstance(value, Mapping):
+        return {one_line(str(name), 60): _clean(one) for name, one in list(value.items())[:20]}
+    return one_line(str(value), 200)
+
+
+def _within(fields: Mapping[str, Any], most: int) -> dict[str, Any]:
+    """The first of `fields` that have room."""
+    kept: dict[str, Any] = {}
+    for name, value in fields.items():
+        if value is None:
+            continue
+        one = {one_line(str(name), 60): _clean(value)}
+        if len(_json(kept | one)) > most:
+            return kept | {"more_fields": True}
+        kept |= one
+    return kept
+
+
+def _time(at: dt.datetime) -> str:
+    return at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _seconds(card: Card) -> float:
+    return card.changed_at.timestamp()
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+# -------------------------------------------------------------------------- the answer
+
+
+def _written(asked: Asked[_Told | None]) -> tuple[str, list[Mapping[str, Any]]]:
+    """The text for the model, no longer than `MOST_CHARS`, and the entries in it."""
+    told = asked.answer or _Told(asked.made_from)
+    room = MOST_CHARS
+    while True:
+        kept = _fitting(told.parts, room)
+        text = _text(asked, told, kept)
+        if len(text) <= MOST_CHARS or not any(kept.values()):
+            return text, [entry for some in kept.values() for entry in some]
+        room -= len(text) - MOST_CHARS
+
+
+def _fitting(
+    parts: Mapping[str, Sequence[Mapping[str, Any]]], room: int
+) -> dict[str, Sequence[Mapping[str, Any]]]:
+    """The first entries of each part: as many as its share has room for, and then what
+    the others left free."""
+    sizes = {name: [len(_json(entry)) + 2 for entry in some] for name, some in parts.items()}
+    count = dict.fromkeys(parts, 0)
+    free = room
+    for shares in (_SHARES, {}):
+        for name, of in sizes.items():
+            left = min(free, int(room * shares.get(name, 1)))
+            while count[name] < len(of) and of[count[name]] <= left:
+                left -= of[count[name]]
+                free -= of[count[name]]
+                count[name] += 1
+    return {name: some[: count[name]] for name, some in parts.items()}
+
+
+def _text(
+    asked: Asked[_Told | None], told: _Told, kept: Mapping[str, Sequence[Mapping[str, Any]]]
+) -> str:
+    left_out = {
+        name: len(all_) - len(kept[name])
+        for name, all_ in told.parts.items()
+        if len(all_) > len(kept[name])
+    }
+    lines = []
+    if not told.head and not any(told.parts.values()):
+        lines.append(NOTHING)
+    if asked.silent:
+        names = _json([one_line(name, 60) for name in asked.silent[:20]])
+        lines.append(
+            f"missing_systems: {names}. They did not answer, so what they hold is not in here "
+            "and may exist all the same. Say so."
+        )
+    if told.more or left_out:
+        lines.append("there_may_be_more: true. Ask more narrowly for the rest.")
+    if left_out:
+        counts = ", ".join(f"{count} {name}" for name, count in left_out.items())
+        lines.append(f"Left out here for length: {counts}.")
+    lines += told.notes
+    if asked.by_own_login:
+        lines.append("Of some systems only what the person's own login opens is shown.")
+    chunks = [f"{_json(name)}:{_json(value)}" for name, value in told.head.items()]
+    for name, some in kept.items():
+        if some:
+            chunks.append(f"{_json(name)}:[\n" + ",\n".join(map(_json, some)) + "\n]")
+    if chunks:
+        lines.append(fence("{" + ",\n".join(chunks) + "}", tag="tool_output"))
+    return "\n".join(lines)
+
+
+__all__ = ["MOST_CHARS", "NOTHING", "execute_world_tool", "world_tools_for"]

@@ -12,11 +12,12 @@ What is hidden, what is not there and what may not be asked get one answer (`Not
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -36,7 +37,9 @@ from oc8.world.sight import (
     MOST_ASKED,
     SeenRef,
     WorldSight,
+    askable,
     confirmed,
+    known,
     parts_shown,
     visible,
     world_sight,
@@ -53,6 +56,10 @@ if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
     from oc8.guardrails.runtime import GuardrailContext
     from oc8.world.contract import QueryDecl, WorldDecl
+
+#: Set while a run asks the map something that was not counted as a query
+#: (`world.asking.ask_map`).
+UNCOUNTED: ContextVar[bool] = ContextVar("world_uncounted", default=False)
 
 #: The most records one query is asked about.
 MOST_IDS: Final = MOST_ASKED
@@ -128,6 +135,8 @@ class QueryResult:
     silent: list[str]
     by_own_login: bool
     made_from: Marks
+    #: The links to the records, by id.
+    urls: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -286,6 +295,12 @@ def _reached(sight: WorldSight, source_id: uuid.UUID) -> frozenset[str]:
     return sight.kinds.get(source_id, frozenset()) | theirs
 
 
+async def has_systems(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Whether the organisation has a system on the map at all."""
+    of_it = exists().where(m.WorldSource.tenant_id == tenant_id)
+    return bool(await db.scalar(select(of_it)))
+
+
 # --------------------------------------------------------------------- the pointer
 
 
@@ -301,6 +316,18 @@ async def pointer(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Pointer:
         if (look := sight.looks.get(source.id)) is not None:
             url = look.url(sight, ref)
     return Pointer(sight.systems[source.id], ref.entity, ref.record_id, tool, arguments, url)
+
+
+async def pointers(
+    db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, Pointer]:
+    """`pointer` for those of `ref_ids` that are known to be seen: of an answer that was
+    given in this sight, all of them. Asks no system."""
+    rows = await db.scalars(
+        select(m.WorldRef).where(one_of(m.WorldRef.id, ref_ids), askable(sight))
+    )
+    seen, _ = await known(db, sight, list(rows))
+    return {ref.id: await pointer(db, sight, ref) for ref in seen}
 
 
 def _reading(
@@ -368,11 +395,15 @@ async def run_query(
     ref_id: uuid.UUID,
     key: str,
 ) -> QueryResult | Nothing:
-    """What a query on offer (`offered`) finds for the record now, and for a company its
+    """Raises where `ask_map` did not count it (`UNCOUNTED`).
+
+    What a query on offer (`offered`) finds for the record now, and for a company its
     addresses and people as far as the asker sees them. On sessions of its own: none is
     open while the system answers, and that it was asked stays in the audit."""
     from oc8.db.session import tenant_session
 
+    if UNCOUNTED.get():
+        raise RuntimeError("a query that was not counted: `ask_map` needs `query=True`")
     call: DeclaredCall | None = None
     problem: Problem | None = None
     async with tenant_session(tenant_id) as db:
@@ -413,6 +444,13 @@ async def run_query(
     finally:
         async with tenant_session(tenant_id) as db:
             await _note(db, sight.member_id, asking, query, run, outcome)
+    urls: dict[str, str] = {}
+    if records:
+        async with tenant_session(tenant_id) as db:
+            for id_ in {str(record["id"]) for record in records}:
+                there = replace(ref, entity=query.entity, record_id=id_)
+                if (url := (await pointer(db, sight, there)).url) is not None:
+                    urls[id_] = url
     own = asking.login.owner_member_id is not None
     area = asking.declared.data_areas[query.entity]
     owner = f"member:{sight.member_id}" if own else area
@@ -427,6 +465,7 @@ async def run_query(
         sorted(sight.silent),
         sight.by_own_login or own,
         sight.own_marks | made_from | (_everything(sight) if not records else frozenset()),
+        urls,
     )
 
 

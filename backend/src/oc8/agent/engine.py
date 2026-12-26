@@ -1440,6 +1440,7 @@ async def run_agent(
         )
         produces_board = preamble.produces_board
         has_web_search = preamble.has_web_search
+        world_tools = preamble.world_tools
         # C3's step stamp uses the SAME resolved timezone as A2's "Now" line
         # above, instead of re-resolving it -- consumed by the harness.shape()
         # call inside loop() below.
@@ -1617,6 +1618,7 @@ async def run_agent(
                     offer_direct_access=direct_run is not None and not ready_as_asked,
                     submit_result=submit_result_tool(result_request),
                     offer_web_search=has_web_search,
+                    world_tools=world_tools,
                     temporary_chat=temporary_chat,
                     offer_fetch_url=fetch_url_offered(
                         agent,

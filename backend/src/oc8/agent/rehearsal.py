@@ -60,6 +60,10 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "suggest_replies",
         "todo_write",
         "view_images",
+        "world_ask",
+        "world_connect",
+        "world_find",
+        "world_look",
     }
 )
 

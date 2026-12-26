@@ -14,7 +14,14 @@ import { useObjectNavigation } from "./use-object-navigation";
 export type ToolKind = "web" | "knowledge" | "file" | "connection" | "delegation" | "generic";
 
 const WEB = new Set(["web_search", "fetch_url"]);
-const KNOWLEDGE = new Set(["search_knowledge", "search_memory"]);
+const KNOWLEDGE = new Set([
+  "search_knowledge",
+  "search_memory",
+  "world_find",
+  "world_look",
+  "world_connect",
+  "world_ask",
+]);
 const FILE = new Set([
   "read_context",
   "read_run_file",

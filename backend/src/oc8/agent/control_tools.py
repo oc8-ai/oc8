@@ -116,6 +116,7 @@ from oc8.storage.attachments import (
     is_audio,
     store_attachment_bytes,
 )
+from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
 
 if TYPE_CHECKING:
     from oc8.chat.context.base import Viewer
@@ -2038,6 +2039,7 @@ CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     READ_CHAT_FILE.name: READ_CHAT_FILE,
     FETCH_URL.name: FETCH_URL,
     WEB_SEARCH.name: WEB_SEARCH,
+    **{t.name: t for t in WORLD_TOOLS},
     SEARCH_MEMORY.name: SEARCH_MEMORY,
     RENDER_COMPONENT.name: RENDER_COMPONENT,
     BOARD_WRITE.name: BOARD_WRITE,
@@ -2107,6 +2109,7 @@ def offered_tools(
     temporary_chat: bool = False,
     offer_fetch_url: bool = True,
     submit_result: NeutralTool | None = None,
+    world_tools: frozenset[str] = frozenset(),
 ) -> list[NeutralTool]:
     """The full tool list to offer the model this step.
 
@@ -2163,6 +2166,9 @@ def offered_tools(
     `offer_fetch_url` is `fetch_url_offered(...)`: False only on a Copilot
     chat turn that neither switched on Web nor named a URL. The dispatch
     refuses the call there as well.
+
+    `world_tools` is the run preamble's (`oc8.world.tools.world_tools_for`): the
+    tools of the map this run may use. The dispatch asks again who may.
 
     `edition_tools` are the edition tools offered on this run
     (`oc8.edition.tools.edition_offer`); a writing one is dropped in a
@@ -2319,6 +2325,7 @@ def offered_tools(
         offered.extend(CHAT_FILE_TOOLS)
     if offer_web_search:
         offered.append(WEB_SEARCH)
+    offered.extend(t for t in WORLD_TOOLS if t.name in world_tools)
     # Same reasoning as has_knowledge above: offering read_reference_file to
     # an agent whose assigned skills carry no reference_root at all would be
     # a tool that can only ever answer "that skill has no reference files".
@@ -4721,6 +4728,21 @@ async def execute_control_tool(
     )
     if direct_outcome is not None:
         return direct_outcome
+
+    if tc.name in WORLD_TOOL_NAMES:
+        if decision.effect is not Effect.ALLOW:
+            return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
+        from oc8.world.tools import execute_world_tool
+
+        return ControlOutcome(
+            output=await execute_world_tool(
+                db,
+                run=await db.get(m.AgentRun, run_id) if run_id is not None else None,
+                agent=agent,
+                tc=tc,
+                originating_operator=originating_operator,
+            )
+        )
 
     if tc.name == FIND_TOOLS.name:
         return _execute_find_tools(tc, harness_state)

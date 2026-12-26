@@ -9,10 +9,12 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy import select, text
+from sqlalchemy.exc import TimeoutError as NoFreeConnection
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -35,7 +37,7 @@ from oc8.db.session import NotLendable, tenant_session
 from oc8.guardrails.setup_audit import at_once
 from oc8.runtime.agent_status import holds_run_slot, take_run_slot
 from oc8.runtime.run_context import append_tool_call, holds_run_row
-from oc8.world import read
+from oc8.world import asking, read
 from oc8.world.asking import (
     QUERIES_PER_WINDOW,
     QUESTIONS_AT_ONCE,
@@ -279,6 +281,28 @@ async def test_a_query_is_counted_before_it_is_asked(chart: Chart) -> None:
         assert not chart.bridge.calls
 
 
+async def test_a_query_that_would_not_be_counted_is_not_sent(chart: Chart) -> None:
+    """However the tool puts its answer: nobody sees there that it was a query."""
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+
+    async def wrapped(db: AsyncSession, sight: WorldSight, who: AsAsked) -> Any:
+        found = await _orders_of(firm)(db, sight, who)
+        return SimpleNamespace(made_from=found.made_from)
+
+    for asks in (_orders_of(firm), wrapped):
+        with pytest.raises(RuntimeError, match="not counted"):
+            await _ask(chart, run_id, agent, asks)
+    assert not chart.bridge.calls
+    # Nor is it held against the next one.
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        found = await ask_map(db, run, agent, wrapped, query=True)
+    assert found.answer is not None and chart.bridge.calls
+
+
 async def test_no_free_connection_is_a_reason_to_wait(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -317,10 +341,11 @@ async def test_a_request_holds_no_connection_while_a_system_is_asked(
             assert await db.scalar(select(m.AgentRun.id).where(m.AgentRun.id == run_id))
 
 
-async def test_nothing_of_the_caller_is_given_up_or_stored_early(
+async def test_nothing_of_the_caller_is_given_up_or_stored_while_the_question_is_asked(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A lock and an event of the audit, of which the transaction shows nothing."""
+    """A lock and an event of the audit, of which the transaction shows nothing. Only the
+    mark ends the transaction."""
     agent = await _agent(chart)
     run_id = await _run_of(chart, agent, **_of(UNIDENTIFIED))
     held = text(
@@ -349,6 +374,87 @@ async def test_nothing_of_the_caller_is_given_up_or_stored_early(
         run = await db.get_one(m.AgentRun, run_id)
         await take_run_slot(db, agent.id)
         await ask_map(db, run, agent, _search("solar"))
+
+
+async def test_the_mark_ends_the_transaction_of_a_request(chart: Chart) -> None:
+    """What it held is given up only then, and what was staged is stored with the mark."""
+    agent = await _agent(chart, "contacts")
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    held = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objid = 4711"
+    )
+    during: list[Any] = []
+
+    async def asks(db: AsyncSession, sight: WorldSight, _: AsAsked) -> Any:
+        stored = await db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "test"))
+        during.extend([await db.scalar(held), stored])
+        return await read.search(db, sight, "solar")
+
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        await db.execute(text("SELECT pg_advisory_xact_lock(4711)"))
+        await _event(db, run)
+        await ask_map(db, run, agent, asks)
+        assert during == [1, None]
+        assert await db.scalar(held) == 0
+        await db.rollback()
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        assert await db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "test"))
+    assert AREAS_KEY in await _context(chart, run_id)
+
+
+@pytest.mark.parametrize("taken_when", ["after the question", "after the mark"])
+async def test_a_full_pool_leaves_the_caller_a_session_that_is_bound(
+    chart: Chart, taken_when: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody else has the connection the request gave back."""
+    agent = await _agent(chart, "contacts")
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    async with _pool_of(1, monkeypatch) as pool, AsyncExitStack() as others:
+
+        async def takes_it() -> None:
+            await others.enter_async_context(tenant_session(chart.acme.tenant))
+            assert pool.checkedout() == 1
+
+        async def ask(*args: Any) -> Any:
+            found = await _ask_of(*args)
+            await takes_it()
+            return found
+
+        async def store(db: AsyncSession, run: m.AgentRun) -> None:
+            await db.commit()
+            await takes_it()
+            await db.execute(text("SELECT set_config('app.tenant_id', 'x', true)"))
+
+        if taken_when == "after the question":
+            _ask_of = asking._ask
+            monkeypatch.setattr(asking, "_ask", ask)
+        else:
+            monkeypatch.setattr(asking, "store_notes", store)
+        async with tenant_session(chart.acme.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            busy = await ask_map(db, run, agent, _search("solar"))
+            assert busy.answer is None and busy.busy_for is not None
+            # It has none, and says so rather than to see nothing.
+            with pytest.raises(NoFreeConnection):
+                await db.scalar(select(m.AgentRun.id))
+            await others.aclose()
+            assert await db.scalar(select(m.AgentRun.id)) == run_id
+
+
+async def test_after_a_cancel_the_session_is_bound(chart: Chart) -> None:
+    agent = await _agent(chart, "contacts")
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+
+    async def hangs(*_: Any) -> None:
+        await asyncio.sleep(60)
+
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await ask_map(db, run, agent, hangs)
+        assert await db.scalar(select(m.AgentRun.id)) == run_id
 
 
 @pytest.mark.parametrize("asker", [AUTOMATIC, OUTSIDE])

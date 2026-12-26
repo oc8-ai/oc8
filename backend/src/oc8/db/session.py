@@ -19,8 +19,9 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from sqlalchemy import text
+from sqlalchemy import Connection, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session, SessionTransaction
 
 from oc8.config import get_settings
 from oc8.db.engine import get_sessionmaker
@@ -82,6 +83,23 @@ async def lent(session: AsyncSession, bound: str) -> AsyncIterator[None]:
     await session.commit()
     yield
     await session.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": bound})
+
+
+def bind_when_next_used(session: AsyncSession, tenant_id: uuid.UUID | str) -> None:
+    """Have the next transaction of `session` bound to the organisation as it begins, for
+    a session that has just ended one. Unlike a statement now it needs no connection yet:
+    if there is none then, that is an error, and never a session that sees nothing."""
+    bound = False
+
+    def bind(_: Session, __: SessionTransaction, connection: Connection) -> None:
+        nonlocal bound
+        if not bound:
+            connection.execute(
+                text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+            )
+            bound = True
+
+    event.listen(session.sync_session, "after_begin", bind)
 
 
 @asynccontextmanager
