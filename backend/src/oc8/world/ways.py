@@ -51,11 +51,11 @@ from oc8.world.sight import (
     MOST_ASKED,
     SeenRef,
     WorldSight,
+    as_told,
     askable,
     confirmed,
     known,
     parts_shown,
-    released,
     visible,
     world_sight,
 )
@@ -392,10 +392,9 @@ async def glance(
     found = await db.scalars(
         joined.where(of_it == record, visible(sight)).order_by(ref.id).limit(1)
     )
-    seen = await released(db, sight, list(found))
-    if not seen:
+    here = next((seen for one in found if (seen := as_told(sight, one)) is not None), None)
+    if here is None:
         return None
-    [here] = seen.values()
     records = (await judged(db, sight, [here])).thing(here.id)
     ids = {here.id, *(one.id for one in records)}
     rows = await db.scalars(
@@ -408,7 +407,7 @@ async def glance(
         .order_by(ref.name, ref.id)
         .limit(_MOST_NAMED)
     )
-    named = (await released(db, sight, list(rows))).values()
+    named = [seen for one in rows if (seen := as_told(sight, one)) is not None]
     count, more, newest = await _naming(db, sight, ids)
     last, read = await _last(db, sight, ids | newest)
     return Glance(
@@ -492,7 +491,7 @@ async def _last(
         .limit(1)
     )
     for happened, ref in newest.tuples():
-        if (one := (await released(db, sight, [ref])).get(ref.id)) is not None:
+        if (one := as_told(sight, ref)) is not None:
             said = happened.params
             by_agent = not happened.origin.startswith("source:")
             last = Last(

@@ -239,6 +239,7 @@ class Org:
         self.monkeypatch.setattr(tools_module, "execute_world_tool", tell)
         self.monkeypatch.setattr(sight_module, "_tenant", on_the_map)
         self.monkeypatch.setattr(engine, "login_now", whose)
+        self.monkeypatch.setattr("oc8.world.overview.MOST_S", 60.0, raising=False)
         self.monkeypatch.setattr(decide, "decide_data", judge)
         self.monkeypatch.setattr(results, "seen_entries", look)
         self.monkeypatch.setattr(results, "sight", in_sight)

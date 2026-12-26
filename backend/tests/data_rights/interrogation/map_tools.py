@@ -259,6 +259,7 @@ async def _customer_with_news(o: Org, *released: str) -> dict[str, Any]:
     firm = await chart.ref("Solar21", record_id="7")
     invoice = await _invoice(chart)
     await chart.link(invoice, firm)
+    await chart.event(firm, "created", ago(days=9))  # Else there is nothing to say.
     await chart.event(invoice, "created", ago(hours=1))
 
     async def answers(_: Call) -> str:

@@ -3,9 +3,11 @@ gate, made of what the run has read already, so that it hides the run from nobod
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
@@ -14,6 +16,7 @@ from typing import Any, Final
 import pytest
 from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent import mcp_pool
@@ -31,7 +34,7 @@ from oc8.data_rights.touched import (
     system_key,
 )
 from oc8.db.session import tenant_session
-from oc8.world import ways
+from oc8.world import overview, ways
 from tests.conftest import AppSessionFactory
 from tests.data_rights.gates import GATES
 from tests.data_rights.rights import ALL_ODOO, World
@@ -43,6 +46,9 @@ from tests.world.test_touches import INVOICE, READ, UPDATE, Office
 from tests.world.test_ways import _person
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
+
+#: As it is shipped: no other test has to be that fast.
+LIMIT_S: Final = getattr(overview, "MOST_S", None)
 
 PARTNER: Final = "res.partner"
 FIRM: Final = {"model": PARTNER, "record_id": 1, "fields": ["name"]}
@@ -69,6 +75,11 @@ def _overview(answer: str) -> dict[str, Any] | None:
     return {"ref": re.findall(r"\(ref ([0-9a-f-]{36})\)", one["said"])[0], **inside}
 
 
+@pytest.fixture(autouse=True)
+def time_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(overview, "MOST_S", 60.0, raising=False)
+
+
 class Desk(Office):
     """Nora of the support works on Solar21, a customer with two open invoices."""
 
@@ -77,6 +88,8 @@ class Desk(Office):
         self.bridge.answer = ANSWER
         async with self.world.app_session(self.world.tenant) as db:
             await db.execute(update(m.WorldRef).values(entry=self.entry("accounting")))
+            for ref_id in list(await db.scalars(select(m.WorldRef.id))):
+                db.add(self.made(ref_id))
         self.firm = await self.record(PARTNER, "1", "Solar21")
         for number, is_open in (("71", True), ("72", True), ("73", False)):
             await self.record(INVOICE, number, f"INV-{number}", of=self.firm, is_open=is_open)
@@ -100,6 +113,7 @@ class Desk(Office):
             )
             db.add(ref)
             await db.flush()
+            db.add(self.made(ref.id))
             if of is not None:
                 db.add(
                     m.WorldLink(
@@ -112,6 +126,11 @@ class Desk(Office):
                     )
                 )
             return ref.id
+
+    def made(self, ref_id: uuid.UUID) -> m.WorldEvent:
+        """So that there is something to say of each."""
+        told = {"what": "created", "happened_at": ago(days=30), "origin": f"test:{ref_id}"}
+        return m.WorldEvent(tenant_id=self.world.tenant, ref_id=ref_id, **told)
 
     def entry(self, area: str) -> str:
         return f"{system_key(self.conn)}:{area}"
@@ -337,25 +356,29 @@ async def _knows(chart: Chart, run_id: uuid.UUID, **fields: Any) -> None:
         run.context = {**(run.context or {}), **fields}
 
 
-async def _told(chart: Chart, run_id: uuid.UUID, agent: m.Agent, ref: uuid.UUID) -> Any:
-    """The overview along with a read of the record, on the organisation's login. The run
-    is marked as before: with more, somebody could not see it any more."""
-    from oc8.world.overview import overview_for
+async def _along(
+    db: AsyncSession, chart: Chart, run_id: uuid.UUID, agent: m.Agent, model: str, id_: int
+) -> str | None:
+    """What is added to a read of the record on the organisation's login."""
+    return await overview.overview_for(
+        db,
+        run=await db.get_one(m.AgentRun, run_id),
+        agent=await db.get_one(m.Agent, agent.id),
+        conn=await db.get_one(m.McpConnection, chart.connections["odoo"]),
+        login=chart.logins["odoo"],
+        tool="get_record",
+        arguments={"model": model, "record_id": id_},
+        result="{}",
+    )
 
+
+async def _told(chart: Chart, run_id: uuid.UUID, agent: m.Agent, ref: uuid.UUID) -> Any:
+    """The overview along with the record. The run is marked as before: with more, somebody
+    could not see it any more."""
     async with tenant_session(chart.acme.tenant) as db:
-        run = await db.get_one(m.AgentRun, run_id)
+        before = stored_mark((await db.get_one(m.AgentRun, run_id)).context)
         row = await db.get_one(m.WorldRef, ref)
-        before = stored_mark(run.context)
-        said = await overview_for(
-            db,
-            run=run,
-            agent=await db.get_one(m.Agent, agent.id),
-            conn=await db.get_one(m.McpConnection, chart.connections["odoo"]),
-            login=chart.logins["odoo"],
-            tool="get_record",
-            arguments={"model": row.entity, "record_id": int(row.record_id)},
-            result="{}",
-        )
+        said = await _along(db, chart, run_id, agent, row.entity, int(row.record_id))
         await db.commit()
     async with tenant_session(chart.acme.tenant) as db:
         assert stored_mark((await db.get_one(m.AgentRun, run_id)).context) == before
@@ -368,6 +391,7 @@ async def _firm(chart: Chart, name: str = "Solar21") -> uuid.UUID:
     order = await chart.ref("S1", "sale.order", is_open=True)
     for one in (invoice, order):
         await chart.link(one, firm)
+    await chart.event(firm, "created", ago(days=30))
     return firm
 
 
@@ -434,6 +458,7 @@ async def test_a_record_that_may_not_be_seen_has_none(chart: Chart) -> None:
 async def test_what_it_belongs_to_is_named_only_if_it_may_be_seen(chart: Chart) -> None:
     firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
     await chart.link(order, firm)
+    await chart.event(order, "created")
     agent = await _agent(chart, *ALL_ODOO)
     for of_person, read in ((ALL_ODOO, ["sales"]), (["sales"], ["sales", "contacts"])):
         who = await _person(chart, f"p{uuid.uuid4().hex[:6]}", *of_person)
@@ -516,7 +541,8 @@ async def test_a_name_with_an_order_in_it_is_material_and_never_too_long(chart: 
     run_id = await _run(chart, agent, anna, "support", "contacts")
     # `_overview` looks at the length, the fence and that there is one.
     told = await _told(chart, run_id, agent, ticket)
-    assert told["belongs_to"] and "\n" not in json.dumps(told, ensure_ascii=False)
+    # As JSON spells a line break.
+    assert told["belongs_to"] and "\\n" not in json.dumps(told, ensure_ascii=False)
 
 
 async def test_of_very_many_it_says_that_there_are_more(
@@ -601,13 +627,12 @@ async def test_it_takes_as_many_statements_however_much_there_is(chart: Chart) -
         run_id = await _run(chart, agent, anna, "contacts", "sales")
         with _statements() as sent:
             assert await _told(chart, run_id, agent, firm)
-        counts.append(len(sent))
+        # How often it says what time is left depends on the time.
+        counts.append(sum("set_config" not in one for one in sent))
     assert counts[0] == counts[1]
 
 
-async def test_a_call_that_names_no_record_of_the_map_costs_no_statement(chart: Chart) -> None:
-    from oc8.world.overview import overview_for
-
+async def test_a_call_that_names_no_record_costs_no_statement(chart: Chart) -> None:
     agent = await _agent(chart, *ALL_ODOO)
     run_id = await _run(chart, agent, await _person(chart, "anna", *ALL_ODOO), "contacts")
     async with tenant_session(chart.acme.tenant) as db:
@@ -615,7 +640,7 @@ async def test_a_call_that_names_no_record_of_the_map_costs_no_statement(chart: 
         conn = await db.get_one(m.McpConnection, chart.connections["odoo"])
         who = await db.get_one(m.Agent, agent.id)
         with _statements() as sent:
-            said = await overview_for(
+            said = await overview.overview_for(
                 db,
                 run=run,
                 agent=who,
@@ -626,3 +651,107 @@ async def test_a_call_that_names_no_record_of_the_map_costs_no_statement(chart: 
                 result='{"records": [{"id": 101}]}',
             )
     assert said is None and sent == []
+
+
+@pytest.mark.parametrize("why", ["not there", "of an area the run has not read"])
+async def test_a_record_it_cannot_tell_of_costs_one_look_at_the_map(chart: Chart, why: str) -> None:
+    await _firm(chart)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        named = select(m.WorldRef.record_id).where(m.WorldRef.name == "INV1")
+        invoice = int(await db.scalar(named) or 0)
+    model, id_ = (PARTNER, 4711) if why == "not there" else (INVOICE, invoice)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run(chart, agent, await _person(chart, "anna", *ALL_ODOO), "contacts")
+    async with tenant_session(chart.acme.tenant) as db:
+        held = [  # Else the session forgets them.
+            await db.get_one(m.AgentRun, run_id),
+            await db.get_one(m.Agent, agent.id),
+            await db.get_one(m.McpConnection, chart.connections["odoo"]),
+        ]
+        with _statements() as sent:
+            assert await _along(db, chart, run_id, agent, model, id_) is None
+    assert held and ["world_ref" in one for one in sent if "FROM" in one] == [True], sent
+
+
+async def test_where_there_is_nothing_to_say_nothing_is_said(chart: Chart) -> None:
+    """Not that there is something it does not tell, either."""
+    firm = await chart.ref("Solar21")
+    invoice = await chart.ref("INV1", "account.move", is_open=True)
+    await chart.link(invoice, firm)
+    await chart.event(invoice, "created")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run(chart, agent, await _person(chart, "anna", *ALL_ODOO), "contacts")
+    assert await _told(chart, run_id, agent, firm) is None
+    # And it is not taken for told.
+    await chart.event(firm, "created")
+    assert (await _told(chart, run_id, agent, firm))["last"]["what"] == "created"
+
+
+# ------------------------------------------------------------------------- its time
+
+
+async def _dawdles(slow: str, db: AsyncSession) -> None:
+    if slow == "a statement":
+        await db.execute(text("SELECT pg_sleep(8)"))
+    elif slow == "many statements":
+        for _ in range(160):
+            await db.execute(text("SELECT pg_sleep(0.05)"))
+    else:
+        await asyncio.sleep(1.1)
+        await db.execute(text("SELECT 1"))
+
+
+@pytest.mark.parametrize("slow", ["a statement", "many statements", "between statements"])
+async def test_it_ends_in_time_and_costs_nothing_else(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    assert LIMIT_S == 0.3
+    monkeypatch.setattr(overview, "MOST_S", 1.0)
+    firm = await _firm(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run(chart, agent, await _person(chart, "anna", *ALL_ODOO), "contacts")
+    at = []
+
+    async def glance(db: AsyncSession, *_: Any) -> None:
+        at.append("begun")
+        await _dawdles(slow, db)
+        at.append("ended")
+
+    async with tenant_session(chart.acme.tenant) as db:
+        id_ = int((await db.get_one(m.WorldRef, firm)).record_id)
+        await db.execute(text("SET LOCAL statement_timeout = '7s'"))
+        await db.execute(update(m.Agent).where(m.Agent.id == agent.id).values(name="Written"))
+        with monkeypatch.context() as patch:
+            patch.setattr(ways, "glance", glance)
+            begun = time.monotonic()
+            said = await _along(db, chart, run_id, agent, PARTNER, id_)
+            took = time.monotonic() - begun
+        assert (said, at) == (None, ["begun"])
+        assert took < 1.3, took
+        # The run's session goes on, with what it wrote and with its own limit.
+        assert await db.scalar(text("SHOW statement_timeout")) == "7s"
+        assert await db.scalar(select(m.Agent.name).where(m.Agent.id == agent.id)) == "Written"
+        monkeypatch.setattr(overview, "MOST_S", 60.0)
+        assert await _along(db, chart, run_id, agent, PARTNER, id_) is not None
+        assert await db.scalar(text("SHOW statement_timeout")) == "7s"
+
+
+async def test_nor_does_a_fault_leave_its_limit(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await _firm(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run(chart, agent, await _person(chart, "anna", *ALL_ODOO), "contacts")
+    seen = []
+
+    async def glance(db: AsyncSession, *_: Any) -> None:
+        seen.append(await db.scalar(text("SHOW statement_timeout")))
+        await db.execute(text("SELECT 1/0"))
+
+    monkeypatch.setattr(ways, "glance", glance)
+    async with tenant_session(chart.acme.tenant) as db:
+        id_ = int((await db.get_one(m.WorldRef, firm)).record_id)
+        before = await db.scalar(text("SHOW statement_timeout"))
+        assert await _along(db, chart, run_id, agent, PARTNER, id_) is None
+        assert await db.scalar(text("SHOW statement_timeout")) == before
+    assert seen and seen != [before]
