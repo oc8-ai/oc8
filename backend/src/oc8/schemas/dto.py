@@ -4153,6 +4153,42 @@ class WorldSuggestedDTO(CamelModel):
     by_own_login: bool
 
 
+class WorldStateDTO(CamelModel):
+    """What the menu and the empty page need. No system is asked for it."""
+
+    #: The map shows the person something, if there is anything. Off also where it has only
+    #: what they may not see: that there is a map is not said then.
+    on: bool
+    #: Whether they may say that two records are the same, of those they see.
+    may_correct: bool
+    #: The kinds they may see records of, not those there are any of.
+    kinds: list[str]
+
+
+class WorldReadingAgentDTO(CamelModel):
+    id: uuid.UUID
+    name: str
+    #: To whom it may tell of the record: people of these departments, and outside people.
+    departments: list[NamedDTO]
+    outside: bool
+
+
+class WorldRecordReadersDTO(CamelModel):
+    record: WorldCardDTO
+    departments: list[NamedDTO]
+    agents: list[WorldReadingAgentDTO]
+
+
+class WorldReadersDTO(CamelModel):
+    """To whom releases show the records of a thing, as far as the asker sees these. A private
+    person they see only where another record they see names them."""
+
+    records: list[WorldRecordReadersDTO]
+    #: Whoever has a login of their own to the system may see them too. Said always, and
+    #: never of whom.
+    also: Literal["own_logins"] = "own_logins"
+
+
 class WorldSystemDTO(CamelModel):
     """What a system can hold, not what a login opens there."""
 

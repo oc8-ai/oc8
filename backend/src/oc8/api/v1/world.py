@@ -22,11 +22,13 @@ from oc8.api.deps import (
     CurrentPrincipal,
     DbSession,
     actor_with,
+    holds_or_heads,
+    require_departmental,
     require_permission,
     require_permission_or_heading,
 )
 from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
-from oc8.authz.permissions import MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
+from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.authz.scope import APPROVAL_VIEW
 from oc8.data_rights.asker import Asker, subject_asker
 from oc8.guardrails.setup_audit import at_once, take_within
@@ -35,6 +37,7 @@ from oc8.schemas.dto import (
     NamedDTO,
     WorldAnswerDTO,
     WorldAreaPreviewDTO,
+    WorldCardDTO,
     WorldChangesDTO,
     WorldFoundDTO,
     WorldHistoryDTO,
@@ -43,7 +46,11 @@ from oc8.schemas.dto import (
     WorldListedDTO,
     WorldPreviewDTO,
     WorldQueriesDTO,
+    WorldReadersDTO,
+    WorldReadingAgentDTO,
+    WorldRecordReadersDTO,
     WorldSourceDTO,
+    WorldStateDTO,
     WorldSuggestedDTO,
     WorldSystemsDTO,
     WorldThingDTO,
@@ -95,6 +102,10 @@ _VIEW = [Depends(require_permission(perm(WORLD, VIEW)))]
 #: The heads of departments too, whether by role or by seat.
 _CORRECT = [Depends(require_permission_or_heading(WORLD_CORRECT))]
 
+#: Who may release data, or runs the map; neither is a right of a seat.
+_READERS = [
+    Depends(require_departmental(perm(WORLD, MANAGE), or_tenant_wide=perm(DEPARTMENT, MANAGE)))
+]
 
 
 def _storable(text: str) -> str:
@@ -318,6 +329,19 @@ def _nothing(silent: Collection[str] = ()) -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, detail)
 
 
+@router.get("/state", response_model=WorldStateDTO, dependencies=_VIEW)
+async def show_state(request: Request, db: DbSession, principal: CurrentPrincipal) -> WorldStateDTO:
+    """Asked for with every page of the app: nothing is counted, and no system asked."""
+    try:
+        may_correct = await holds_or_heads(request, db, principal, WORLD_CORRECT)
+    except PermissionError:
+        may_correct = False
+    kinds = list[str]()
+    if await db.scalar(select(m.WorldSource.id).limit(1)) is not None:
+        kinds = sorted((await _sight(db, principal)).shows)
+    return WorldStateDTO(on=bool(kinds), may_correct=may_correct, kinds=kinds)
+
+
 @router.get("/search", response_model=WorldFoundDTO, dependencies=_VIEW)
 async def search_things(
     db: DbSession,
@@ -408,6 +432,40 @@ async def _waiting(
     cards = await waiting_at(db, refs, actor=actor)
     names = await resolve_approval_names(db, cards, reader=actor)
     return [approval_to_dto(card, names) for card in cards]
+
+
+@router.get("/things/{ref_id}/readers", response_model=WorldReadersDTO, dependencies=_READERS)
+async def list_readers(
+    ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+) -> WorldReadersDTO:
+    """Whom releases show the thing to. Managing them shows no record: of one that is hidden
+    from the asker nothing is said."""
+    async with _question(db, principal) as sight:
+        found = await read.readers(db, sight, ref_id)
+    if found is None:
+        raise _nothing(sight.silent)
+    return WorldReadersDTO(
+        records=[
+            WorldRecordReadersDTO(
+                record=WorldCardDTO.model_validate(card),
+                departments=[_named(row) for row in to.departments],
+                agents=[
+                    WorldReadingAgentDTO(
+                        id=agent.id,
+                        name=agent.name,
+                        departments=[_named(row) for row in teams],
+                        outside=outside,
+                    )
+                    for agent, teams, outside in to.agents
+                ],
+            )
+            for card, to in found
+        ]
+    )
+
+
+def _named(row: m.Department) -> NamedDTO:
+    return NamedDTO(id=row.id, name=row.name)
 
 
 @router.get("/things/{ref_id}/links", response_model=WorldLinksDTO, dependencies=_VIEW)

@@ -208,6 +208,8 @@ class WorldSight:
     member_id: uuid.UUID | None = None
     #: What a run may have read whose work the asker may hear of.
     marks: frozenset[str] = frozenset()
+    #: What the records it opens can be to oc8, whether or not there are any.
+    shows: frozenset[str] = frozenset()
     #: Of every source, the system and place an id is of, and the system's name.
     places: Mapping[uuid.UUID, tuple[str, str]] = field(default_factory=dict)
     systems: Mapping[uuid.UUID, str] = field(default_factory=dict)
@@ -341,18 +343,20 @@ async def world_sight(
     entries: dict[uuid.UUID, frozenset[str]] = {}
     shown: dict[uuid.UUID, frozenset[str]] = {}
     own: dict[uuid.UUID, Own] = {}
+    shows: set[str] = set()
     for system in live:
         key = system.source.id
         shown[key] = frozenset(entity for of, entity in granted.opened.kinds if of == key)
         entries[key] = frozenset(system.entry(entity) for entity in shown[key])
-        if member is None or not own_login:
-            continue
-        may = frozenset(system.world.entities)
-        if granted.own is not None:
-            may &= granted.own.get(system.conn.name, frozenset())
-        kinds = tuple(sorted(may - shown[key]))
-        if kinds and (login := await _own_login(db, system, member.id)) is not None:
-            own[key] = Own(system.source, login, system.world, kinds)
+        if member is not None and own_login:
+            may = frozenset(system.world.entities)
+            if granted.own is not None:
+                may &= granted.own.get(system.conn.name, frozenset())
+            kinds = tuple(sorted(may - shown[key]))
+            if kinds and (login := await _own_login(db, system, member.id)) is not None:
+                own[key] = Own(system.source, login, system.world, kinds)
+        opened = (*shown[key], *(own[key].kinds if key in own else ()))
+        shows |= {kind for entity in opened for kind in system.world.entities[entity].kinds}
     inside = member is not None or asker.kind == "automatic"
     marks = set(granted.opened.marks)
     if inside:
@@ -366,6 +370,7 @@ async def world_sight(
         own=own,
         member_id=member.id if member is not None else None,
         marks=frozenset(marks),
+        shows=frozenset(shows),
         places=places,
         systems=names,
         inside=inside,
@@ -761,6 +766,69 @@ async def departments_shown(
         for _, entity in (await releases.to(frozenset({department_id}))).kinds:
             found[system.areas[entity]].add(department_id)
     return found
+
+
+@dataclass(frozen=True)
+class Readers:
+    """Who sees records of a kind without a login of their own."""
+
+    departments: list[m.Department]
+    #: An agent, whom it may tell: these departments, and whether outside people.
+    agents: list[tuple[m.Agent, list[m.Department], bool]]
+
+
+async def released_to(
+    db: AsyncSession, kinds: Collection[tuple[uuid.UUID, str]]
+) -> dict[tuple[uuid.UUID, str], Readers]:
+    """To whom a release shows each of these: of a source a kind of record. Worked out as for
+    the person who asks (`world_sight`), so that a release that leads elsewhere, or that the
+    agent itself could not read, is none."""
+    from oc8.data_rights.review import release_holders
+
+    tenant_id = await _tenant(db)
+    rows = await db.execute(
+        select(m.WorldSource, m.McpConnection)
+        .join(m.McpConnection, m.McpConnection.id == m.WorldSource.connection_id)
+        .where(one_of(m.WorldSource.id, {source_id for source_id, _ in kinds}))
+    )
+    live = [s for row in rows.tuples().all() if (s := await _live(db, *row)) is not None]
+    systems = await systems_in_use(db, tenant_id)
+    releases = _Releases(db, tenant_id, systems, live)
+    keys = {system.source.system_key for system in live}
+    names = sorted({conn.name for key in keys for conn in systems.get(key, ())})
+    departments: dict[m.Department, frozenset[tuple[uuid.UUID, str]]] = {}
+    agents: dict[m.Agent, tuple[dict[m.Department, None], bool]] = {}
+    for name in names:
+        holders = await release_holders(db, tenant_id, name)
+        for department, _ in holders.departments:
+            if department.kind == DEPARTMENT_KIND_STANDARD and department not in departments:
+                departments[department] = (await releases.to(frozenset({department.id}))).kinds
+        for agent, _, teams, outside in holders.agents:
+            before, beside = agents.get(agent, ({}, False))
+            agents[agent] = (before | dict.fromkeys(teams), beside or outside)
+    #: By agent, whom it may tell of which kinds; None: outside people.
+    told: dict[m.Agent, dict[m.Department | None, frozenset[tuple[uuid.UUID, str]]]] = {}
+    for agent, (teams_of, outside) in agents.items():
+        if (found := await _agent(db, agent.id)) is None:
+            continue
+        reach, told[agent] = await releases.reach(*found), {}
+        for team in [*teams_of, *([None] if outside else [])]:
+            whom = frozenset({team.id}) if team is not None else None
+            told[agent][team] = (await releases.through(agent, reach, whom)).kinds
+    shown: dict[tuple[uuid.UUID, str], Readers] = {}
+    for kind in kinds:
+        by_agent = []
+        for agent in sorted(told, key=_by_name):
+            if to := [team for team, opened in told[agent].items() if kind in opened]:
+                teams_told = sorted((team for team in to if team is not None), key=_by_name)
+                by_agent.append((agent, teams_told, None in to))
+        of_teams = [team for team, opened in departments.items() if kind in opened]
+        shown[kind] = Readers(sorted(of_teams, key=_by_name), by_agent)
+    return shown
+
+
+def _by_name(row: m.Department | m.Agent) -> tuple[str, uuid.UUID]:
+    return row.name.lower(), row.id
 
 
 async def _own_login(db: AsyncSession, system: _System, member_id: uuid.UUID) -> Login | None:
@@ -1456,6 +1524,7 @@ async def _keep(sight: WorldSight, said: Mapping[_Name, _Told]) -> None:
 
 __all__ = [
     "MOST_ASKED",
+    "Readers",
     "SeenRef",
     "WorldSight",
     "as_told",
@@ -1468,6 +1537,7 @@ __all__ = [
     "newest",
     "persons_named",
     "released",
+    "released_to",
     "searched",
     "visible",
     "with_keys",

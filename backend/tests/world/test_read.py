@@ -1885,6 +1885,7 @@ async def test_the_right_alone_shows_nothing(chart: Chart) -> None:
         "/changes": ({"since": ago(days=9).isoformat()}, "lines"),
         "/suggestions": ({}, "pairs"),
         "/systems": ({}, "systems"),
+        "/state": ({}, "kinds"),
         "/path": ({"a": str(firm), "b": str(order)}, None),
         "/things": ({"kind": "company"}, "hits"),
         "/things/{ref_id}": ({}, None),

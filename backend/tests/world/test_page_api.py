@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.data_rights.touched import AREAS_KEY
@@ -794,6 +794,145 @@ async def test_hidden_records_change_nothing_of_a_thing(chart: Chart, own_login:
         )
     await chart.rejoin()
     assert await told() == before
+
+
+# --------------------------------------------------------------------- for the menu
+
+
+async def test_the_menu_is_told_what_there_is_without_asking_anybody(chart: Chart) -> None:
+    await chart.person("anna", "contacts", "sales")
+    ben = await chart.person("ben")
+    await chart.acme.credential(owner=ben)
+    await chart.person("eve")
+    kinds = ["address", "company", "deal", "order", "person"]
+    anna = {"on": True, "mayCorrect": False, "kinds": kinds}
+    empty = {"on": False, "mayCorrect": False, "kinds": []}
+
+    async def state(who: str, role: str = "member") -> Any:
+        got = await _call(chart, "GET", "/state", f"{who}@acme.test", role)
+        assert got.status_code == 200, got.text
+        return got.json()
+
+    # Nor by whether there is a record at all.
+    assert await state("anna") == anna
+    await chart.ref("Solar21")
+    await chart.ref("INV1", "account.move")
+    assert await state("anna") == anna
+    # Their own login may open less: no system is asked.
+    assert {"company", "invoice", "order", "ticket"} < set((await state("ben"))["kinds"])
+    assert await state("eve") == empty
+    # An administrator may correct, and sees no more for it.
+    assert await state("eve", "org_admin") == {**empty, "mayCorrect": True}
+    assert chart.bridge.calls == [] and chart.bridge.checks == 0
+
+
+async def test_a_head_of_a_department_may_correct(chart: Chart) -> None:
+    team = await chart.acme.team("Sales")
+    ben = await chart.acme.person("ben@acme.test", team)
+    for seat, may in (("dept_viewer", False), ("dept_approver", True)):
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            row = m.OrgMemberDepartment
+            [held] = await db.scalars(select(row).where(row.member_id == ben))
+            held.seat_role = seat
+        got = await _call(chart, "GET", "/state", "ben@acme.test", "member")
+        assert got.json()["mayCorrect"] is may
+
+
+async def test_the_menu_costs_little(chart: Chart) -> None:
+    """Without a map almost nothing, and never more for more records."""
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+
+    async def cost() -> int:
+        with statements() as made:
+            await _call(chart, "GET", "/state", ANNA, "member")
+        assert not [one for one in made if "world_ref" in one]
+        return len(made)
+
+    few = await cost()
+    for n in range(5):
+        await chart.ref(f"F{n}")
+    assert await cost() == few <= 25
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.WorldSource))
+    assert await cost() <= 8
+
+
+# --------------------------------------------------------------- who else may see it
+
+
+async def test_who_may_see_a_thing_by_a_release(chart: Chart) -> None:
+    await chart.on("desk")
+    await _organisations_login(chart)
+    firm = await chart.ref("Solar21")
+    desk = await chart.ref("Solar 21", system="desk")
+    order = await chart.ref("S1", "sale.order")
+    await chart.join(firm, desk)
+    acme = chart.acme
+    sales = await acme.team("Sales", **REACH)
+    await acme.release(sales, "odoo", {"contacts", "sales"})
+    await acme.release(await acme.team("Books"), "odoo", {"accounting"})
+    support = await acme.team("Support")
+    await acme.release(support, "desk", {"all"})
+    nora = await _agent(chart, sales)
+    await acme.release_agent(nora, "odoo", {"contacts"}, support)
+    await acme.release_agent(nora, "odoo", {"contacts"}, None)
+    # What it may not read itself it tells nobody.
+    idle = await acme.agent(support, narrowing={})
+    await acme.change(m.Agent, idle.id, name="Idle")
+    await acme.release_agent(idle, "odoo", {"contacts"}, sales)
+    # A login of one's own is nobody's to tell of.
+    eve = await acme.person("eve@acme.test")
+    await acme.credential(owner=eve)
+    await acme.person(ANNA, sales, support)
+    found = await _get(chart, f"/things/{firm}/readers")
+    named = [
+        (
+            one["record"]["refId"],
+            [row["name"] for row in one["departments"]],
+            [
+                (row["name"], [team["name"] for team in row["departments"]], row["outside"])
+                for row in one["agents"]
+            ],
+        )
+        for one in found["records"]
+    ]
+    assert named == [
+        (str(firm), ["Sales"], [("Nora", ["Support"], True)]),
+        (str(desk), ["Support"], []),
+    ]
+    assert found["also"] == "own_logins"
+    assert "eve" not in repr(found).lower()
+    [only] = (await _get(chart, f"/things/{order}/readers"))["records"]
+    assert ([row["name"] for row in only["departments"]], only["agents"]) == (["Sales"], [])
+
+
+async def test_only_who_manages_releases_or_the_map_is_told_who_sees_it(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    hidden = await chart.ref("S1", "sale.order")
+    await chart.person("anna", "contacts")
+    for role, status in (("member", 403), ("org_admin", 200)):
+        got = await _call(chart, "GET", f"/things/{firm}/readers", ANNA, role)
+        assert got.status_code == status, role
+    # And only of what they see themselves.
+    told = []
+    for ref in (hidden, uuid.uuid4()):
+        with statements() as made:
+            got = await _call(chart, "GET", f"/things/{ref}/readers", ANNA)
+        told.append((got.status_code, got.json(), made))
+    assert told[0] == told[1]
+    assert told[0][:2] == (404, {"detail": {"code": "nothing_to_see"}})
+
+
+async def test_a_hidden_record_of_the_thing_has_no_readers(chart: Chart) -> None:
+    await chart.on("desk")
+    firm, desk = await chart.ref("Solar21"), await chart.ref("Solar 21", system="desk")
+    await chart.acme.release(await chart.acme.team("Support"), "desk", {"all"})
+    await chart.person("anna", "contacts")
+    before = await _get(chart, f"/things/{firm}/readers")
+    await chart.join(firm, desk)
+    assert await _get(chart, f"/things/{firm}/readers") == before
+    assert len(before["records"]) == 1
 
 
 # ----------------------------------------------------------------------- the cursor

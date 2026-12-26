@@ -56,6 +56,7 @@ from oc8.world.looks import NO_LOOK, Fact, looked
 from oc8.world.paging import Place
 from oc8.world.sight import (
     MOST_ASKED,
+    Readers,
     SeenRef,
     WorldSight,
     askable,
@@ -65,6 +66,7 @@ from oc8.world.sight import (
     newest,
     persons_named,
     released,
+    released_to,
     searched,
     visible,
     with_keys,
@@ -631,6 +633,17 @@ async def history(
     lines, next_, read = await _history(db, sight, records, linked, after)
     made_from = _marks(sight, records) | behind | read
     return History(lines, next_, sorted(sight.silent), sight.by_own_login, made_from)
+
+
+async def readers(
+    db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID
+) -> list[tuple[Card, Readers]] | None:
+    """To whom releases show the records of the thing that the asker sees. None: as there."""
+    records = await _records_of(db, sight, ref_id, _what_they_name)
+    if not records:
+        return None
+    to = await released_to(db, {(one.source_id, one.entity) for one in records})
+    return [(_card(sight, one), to[one.source_id, one.entity]) for one in records]
 
 
 async def _records_of(
@@ -1540,6 +1553,7 @@ __all__ = [
     "history",
     "links",
     "path",
+    "readers",
     "search",
     "suggestions",
     "things",
