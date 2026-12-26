@@ -414,20 +414,24 @@ async def test_a_thing_of_ones_own_and_a_released_record_is_listed_once(
         assert hits == [(f"Firm {n:02}", ["desk", "odoo"]) for n in range(60)]
 
 
-async def test_ones_own_and_released_ones_are_in_one_order(chart: Chart) -> None:
-    """Her own wait where the page of the released ones ends."""
-    await chart.on("desk")
-    for n in range(40):
-        system = "desk" if n % 2 else "odoo"
-        await chart.ref(f"S{n:02}", "sale.order", system=system, changed_there=ago(hours=n))
-    anna = await chart.person("anna", desk=True)
-    await chart.acme.credential(owner=anna)
-    await _opens_all(chart)
-    # More of the released ones than of her own fit in one look.
-    for n in range(40, 60):
-        await chart.ref(f"S{n:02}", "sale.order", system="desk", changed_there=ago(hours=n))
-    pages = await _pages(chart, "/things", "hits", kind="order", limit=3)
-    assert _names(pages, "hits") == [f"S{n:02}" for n in range(60)]
+async def test_ones_own_wait_where_the_page_of_the_released_ones_ends(chart: Chart) -> None:
+    """Three connections read each of these: the first look ends before the page is full."""
+    systems = ("desk", "twin", "third")
+    for system in systems:
+        await chart.on(system, of="desk")
+    hers = []
+    for n in range(10):
+        for system in systems if n < 6 else ("odoo",):
+            fields = {"record_id": str(1000 + n), "changed_there": ago(hours=n)}
+            order = await chart.ref(f"S{n}", "sale.order", system=system, **fields)
+            hers += [order] if system == "odoo" else []
+    team = await chart.acme.team("All")
+    for system in systems:
+        await chart.acme.release(team, system, {"all"})
+    await chart.acme.credential(owner=await chart.acme.person(ANNA, team))
+    await chart.opens(*hers)
+    pages = await _pages(chart, "/things", "hits", kind="order", limit=4)
+    assert _names(pages, "hits") == [f"S{n}" for n in range(10)]
 
 
 async def test_a_thing_is_listed_where_its_newer_record_is_not(chart: Chart) -> None:
@@ -614,7 +618,7 @@ async def test_ones_own_wait_behind_the_last_of_the_released_ones(chart: Chart) 
     for n in range(40):
         name, at = f"S{n:02}", ago(hours=n)
         names.append(name)
-        if n % 4 == 3:
+        if n % 8 == 7:
             order = await chart.ref(name, "sale.order", changed_there=at)
             await chart.link(order, firm)
             continue
