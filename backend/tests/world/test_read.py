@@ -864,6 +864,21 @@ async def test_released_private_persons_are_found_by_what_the_login_shows(chart:
     assert _links(thing) == {"S1"}
 
 
+async def test_an_own_record_names_nobody_through_a_hidden_address(chart: Chart) -> None:
+    """That the address is of that person, only the address tells."""
+    contacts, other = chart.entry("contacts"), chart.entry("support")
+    hers = await chart.ref("S1", "sale.order")
+    for name, entry in (("Eva Solar", contacts), ("Tom Solar", other)):
+        person = await chart.ref(name, kind="person", only_when_named=True)
+        address = await chart.ref(f"Home of {name}", kind="address", entry=entry)
+        await chart.link(address, person, "part_of")
+        await chart.link(hers, address)
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(hers)
+    assert await _found(chart, anna, "solar") == ["Eva Solar", "Home of Eva Solar"]
+
+
 async def test_running_out_of_time_is_said_the_same_way_to_everybody(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
