@@ -40,6 +40,7 @@ from oc8.schemas.dto import (
     WorldKindPreviewDTO,
     WorldLinksDTO,
     WorldListedDTO,
+    WorldNoteDTO,
     WorldPreviewDTO,
     WorldQueriesDTO,
     WorldReadersDTO,
@@ -57,8 +58,9 @@ from oc8.schemas.requests import (
     ChangeWorldSourceRequest,
     CorrectWorldRequest,
     SwitchOnWorldSourceRequest,
+    WriteWorldNoteRequest,
 )
-from oc8.world import read
+from oc8.world import notes, read
 from oc8.world.asking import (
     SOON_S,
     question_place,
@@ -316,14 +318,18 @@ def _nothing(silent: Collection[str] = ()) -> HTTPException:
 @router.get("/state", response_model=WorldStateDTO, dependencies=_VIEW)
 async def show_state(request: Request, db: DbSession, principal: CurrentPrincipal) -> WorldStateDTO:
     """Asked for with every page of the app: nothing is counted, and no system asked."""
-    try:
-        may_correct = await holds_or_heads(request, db, principal, WORLD_CORRECT)
-    except PermissionError:
-        may_correct = False
+    may_correct = await _may_correct(request, db, principal)
     kinds = list[str]()
     if await db.scalar(select(m.WorldSource.id).limit(1)) is not None:
         kinds = sorted((await _sight(db, principal)).shows)
     return WorldStateDTO(on=bool(kinds), may_correct=may_correct, kinds=kinds)
+
+
+async def _may_correct(request: Request, db: AsyncSession, principal: CurrentPrincipal) -> bool:
+    try:
+        return await holds_or_heads(request, db, principal, WORLD_CORRECT)
+    except PermissionError:
+        return False
 
 
 @router.get("/search", response_model=WorldFoundDTO, dependencies=_VIEW)
@@ -401,13 +407,61 @@ async def view_thing(
     answer = WorldThingDTO.model_validate(thing)
     refs = [record.ref_id for record in thing.records]
     waiting, more_waiting = await _waiting(request, db, principal, refs)
+    may_correct = await _may_correct(request, db, principal)
     more = {
         "link_cursors": cursors,
+        "notes": [_note(one, may_correct) for one in thing.notes],
         "history_cursor": history,
         "waiting": waiting,
         "more_waiting": more_waiting,
     }
     return answer.model_copy(update=more)
+
+
+def _note(one: read.Note, may_correct: bool) -> WorldNoteDTO:
+    told = WorldNoteDTO.model_validate(one)
+    return told.model_copy(update={"may_delete": one.mine or may_correct})
+
+
+@router.post(
+    "/things/{ref_id}/notes",
+    response_model=WorldNoteDTO,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=_VIEW,
+)
+async def write_note(
+    ref_id: uuid.UUID, body: WriteWorldNoteRequest, db: DbSession, principal: CurrentPrincipal
+) -> WorldNoteDTO:
+    """At this record of the thing: whoever sees it sees the note."""
+    try:
+        words = notes.cleaned(body.text)
+    except ValueError as exc:
+        code = status.HTTP_422_UNPROCESSABLE_ENTITY
+        raise HTTPException(code, {"code": "bad_note", "message": f"A note {exc}."}) from None
+    async with _question(db, principal) as sight:
+        if sight.member_id is None:
+            raise _nothing()
+        if (wait := await notes.take_place(sight.member_id)) is not None:
+            raise _too_many(wait)
+        at = await read.spot(db, sight, ref_id)
+        if at is None:
+            raise _nothing(sight.silent)
+        made = await notes.write(db, at.name, words, actor=principal, member_id=sight.member_id)
+        return _note(await read.as_note(db, sight, made, at), may_correct=False)
+
+
+@router.delete("/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_VIEW)
+async def remove_note(
+    note_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
+) -> None:
+    async with _question(db, principal) as sight:
+        found = await read.note(db, sight, note_id)
+    if found is None:
+        raise _nothing(sight.silent)
+    stored, told = found
+    if not (told.mine or await _may_correct(request, db, principal)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "not_yours"})
+    await notes.remove(db, stored, actor=principal)
 
 
 async def _waiting(

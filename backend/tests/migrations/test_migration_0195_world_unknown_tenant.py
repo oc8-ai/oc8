@@ -32,7 +32,8 @@ def _without_statistics(conn: sa.Connection) -> set[tuple[str, str]]:
             "WHERE attstattarget = 0 AND attnum > 0 AND attrelid::regclass::text LIKE 'world_%'"
         )
     )
-    return {(table, column) for table, column in rows}
+    # That one came later (0196).
+    return {(table, column) for table, column in rows if table != "world_note"}
 
 
 def _indexes(conn: sa.Connection) -> list[str]:

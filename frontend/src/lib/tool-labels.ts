@@ -167,6 +167,10 @@ function controlToolLabel(tool: string, running: boolean, t: Translate): string 
       return running
         ? t("Asking a connected system", "Fragt ein verbundenes System")
         : t("Asked a connected system", "Verbundenes System gefragt");
+    case "world_note":
+      return running
+        ? t("Writing a note in the company overview", "Schreibt eine Notiz in die Firmenübersicht")
+        : t("Wrote a note in the company overview", "Notiz in die Firmenübersicht geschrieben");
     case "fetch_url":
       return running
         ? t("Opening a web page", "Öffnet eine Webseite")

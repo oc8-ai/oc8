@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from oc8.authz.pdp import Decision, Effect, ToolPolicy
 from oc8.chat.modes import MODES, WRITING_CONTROL_TOOLS
 from oc8.copilot.models import CopilotProposal
 from oc8.modelrouter import ToolCall
+from tests.data_rights.conftest import shipped_capas  # noqa: F401
 from tests.guardrails.runtime_helpers import guardrails_for
 
 #: Arguments that pass each writing tool's own validation, so a refusal can only
@@ -52,6 +54,7 @@ _ARGS: dict[str, dict[str, Any]] = {
         "as_of": "2026-03-01",
         "values": {"amount": 1},
     },
+    "world_note": {"ref": str(uuid.uuid4()), "text": "They pay late"},
 }
 
 _LOCAL = {"stdout": "hi\n", "stderr": "", "exit_code": 0, "timed_out": False}
@@ -71,6 +74,7 @@ _TRACE_TABLES = (
     m.DataBoardBatch,
     m.DataBoardRecord,
     m.MemberNotification,
+    m.WorldNote,
 )
 
 
@@ -106,6 +110,24 @@ async def _seed(db: Any, tenant: uuid.UUID) -> tuple[m.Agent, m.Task, m.AgentRun
     db.add(run)
     await db.flush()
     return agent, task, run
+
+
+async def _a_customer_on_the_map(app_session: Any) -> uuid.UUID:
+    """The organisation, with an agent at work that may see the customer. The map is asked
+    in a transaction of its own, so all of it is committed."""
+    from oc8.data_rights.asker import AUTOMATIC
+    from tests.data_rights.rights import ALL_ODOO
+    from tests.world.chart import Chart
+    from tests.world.source import company
+    from tests.world.test_asking import _of
+    from tests.world.test_sight import _agent
+    from tests.world.test_tools import _run_of
+
+    chart = Chart(await company(app_session), SimpleNamespace())  # type: ignore[arg-type]
+    await chart.on()
+    await chart.ref("Solar21")
+    await _run_of(chart, await _agent(chart, *ALL_ODOO), **_of(AUTOMATIC))
+    return chart.acme.tenant
 
 
 async def _traces(db: Any) -> dict[str, int]:
@@ -188,6 +210,17 @@ async def _live(
             producer_task,
             producer_run.id,
             {**_ARGS[tool], "board": str(board.id)},
+        )
+
+    if tool == "world_note":
+        # Not the Assistant: what somebody tells it is no note for others.
+        noting = (await db.scalars(select(m.AgentRun))).one()
+        customer = (await db.scalars(select(m.WorldRef.id))).one()
+        return (
+            await db.get_one(m.Agent, noting.agent_id),
+            await db.get_one(m.Task, noting.task_id),
+            noting.id,
+            {**_ARGS[tool], "ref": str(customer)},
         )
 
     if tool == "propose_solution":
@@ -311,6 +344,9 @@ async def test_a_writing_control_tool_under_plan_does_nothing(
     if tool == "write_output_file":
         request.getfixturevalue("minio_url")  # a real attachment store
     tenant = uuid.uuid4()
+    if tool == "world_note":
+        request.getfixturevalue("shipped_capas")
+        tenant = await _a_customer_on_the_map(app_session)
     async with app_session(tenant) as db:
         agent, task, run_id, args = await _live(db, tenant, tool)
         tc = ToolCall(id="c1", name=tool, arguments=args)

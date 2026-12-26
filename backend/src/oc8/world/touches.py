@@ -222,7 +222,7 @@ async def note_touch(
             if not await _shared(db, run):
                 return
             place = await _place(db, conn, login)
-            mark = await _mark_now(db, run.id)
+            mark = await mark_now(db, run.id)
         if place is not None:
             now = dt.datetime.now(dt.UTC)
             touches = [_touch(run, conn, login, place, *record, now) for record in records]
@@ -645,7 +645,8 @@ async def _place(
 # ----------------------------------------------------------- events of touches
 
 
-async def _mark_now(db: AsyncSession, run_id: uuid.UUID) -> dict[str, Any] | None:
+async def mark_now(db: AsyncSession, run_id: uuid.UUID) -> dict[str, Any] | None:
+    """What the run has read up to now, for what it leaves behind to carry."""
     mark = run_mark()
     read = select(*(mark[key].label(key) for key in _MARK_KEYS)).where(m.AgentRun.id == run_id)
     return _mark_in((await db.execute(read)).one())

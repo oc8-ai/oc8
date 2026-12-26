@@ -1824,7 +1824,6 @@ class AgentToStartDTO(CamelModel):
     status: str
     department_id: uuid.UUID
     department_name: str
-    is_assistant: bool
 
 
 class RunDTO(CamelModel):
@@ -4063,6 +4062,24 @@ class WorldLineDTO(CamelModel):
     new_label_translations: dict[str, str]
 
 
+class WorldNoteDTO(CamelModel):
+    """What a person or an agent wrote at a record of the thing: their word, never a fact
+    of the system."""
+
+    id: uuid.UUID
+    #: The record it is at.
+    ref_id: uuid.UUID
+    text: str
+    at: datetime
+    by_agent: bool
+    #: Who wrote it, where that is still known and the person may know the name.
+    person: str | None
+    agent: str | None
+    mine: bool
+    #: `DELETE /world/notes/{id}`: whoever wrote it, or may correct the map.
+    may_delete: bool = False
+
+
 class WorldCorrectionDTO(CamelModel):
     """Can be taken back: `DELETE /world/corrections` with `ref_id` and the other."""
 
@@ -4118,6 +4135,9 @@ class WorldThingDTO(CamelModel):
     waiting: list[WorldWaitingDTO] = []
     #: There may be more that waits.
     more_waiting: bool = False
+    #: The newest twenty, the newest first, and whether the person may see more.
+    notes: list[WorldNoteDTO]
+    more_notes: bool
     corrections: list[WorldCorrectionDTO]
     #: What may be the same thing: `a` is a record of this one, `b` the other.
     suggestions: list[WorldSuggestionDTO]

@@ -139,6 +139,7 @@ _MARKED: dict[str, tuple[str, ...]] = {
     "tool_allow_rule": ("scope",),
     "tool_invocation": ("result",),
     "trigger": ("task_text", "name"),
+    "world_note": ("text",),
 }
 
 
@@ -240,6 +241,16 @@ async def _conversation(
     await add("run_state_transition", run_id=run, to_state="done", at=_NOW)
     await add("run_cancellation", run_id=run, cancellation_kind="stop", force=False)
     await add("record_claim", run_id=run, agent_id=agent)
+    await add(
+        "world_note",
+        system_key="odoo",
+        target="t",
+        entity="res.partner",
+        record_id="7",
+        by_agent=True,
+        agent_id=agent,
+        run_id=run,
+    )
     store = await db.scalar(select(m.MemoryStore.id).where(m.MemoryStore.owner_id == agent))
     if store is None:
         store = await _add(
@@ -1352,6 +1363,8 @@ async def test_every_kind_of_pin_is_decided() -> None:
         "knowledge_base",
         "data_source",
         "source_file",
+        # A record of a connected system, whose name is not kept with the pin.
+        "thing",
     }
     assert set(oscar.PINNED).isdisjoint(company)
     assert set(RESOLVERS) == set(oscar.PINNED) | company
@@ -1439,6 +1452,7 @@ _JSON_COLUMNS: dict[str, dict[str, str]] = {
         ("frame", "frame_capa_defaults", "presentation", "pending_frame_tools"), _SETTING
     ),
     "file_attachment": {"data_rights": _WITH_ROW},
+    "world_note": {"data_rights": _WITH_ROW},
     "flow": {"layout": _SETTING},
     "flow_run": {
         "current_stages": _FIGURE,

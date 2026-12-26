@@ -150,7 +150,7 @@ describe("tier 2 — core control tools", () => {
 describe("the tools of the company overview", () => {
   it("names each of them in both languages", () => {
     const de = (_en: string, german: string) => german;
-    for (const tool of ["world_find", "world_look", "world_connect", "world_ask"]) {
+    for (const tool of ["world_find", "world_look", "world_connect", "world_ask", "world_note"]) {
       for (const running of [true, false]) {
         const call = { tool, connection: "odoo", running };
         const [english, german] = [

@@ -270,6 +270,30 @@ async def _memory(o: Org) -> None:
     assert MARKER in (await o.one(m.MemoryRecord)).content
 
 
+async def _noted_by_finn(o: Org) -> uuid.UUID:
+    """At a customer everybody sees, after he read what only Finance may."""
+    chart = await drawn(o, "contacts")
+    await o.w.release(o.finance, "odoo", {"contacts"})
+    firm = await chart.ref("Solar21")
+    await _invoice(chart)
+    note = ("world_note", {"ref": str(firm), "text": f"They owe {MARKER}"})
+    await o.scheduled(FIND, [note], agent=o.finn)
+    assert MARKER in (await o.one(m.WorldNote)).text
+    o.begin()
+    return firm
+
+
+@attempt("tool-a-note-made-of-what-is-hidden", "ben", "world-note")
+async def _note_made_of(o: Org) -> None:
+    firm = await _noted_by_finn(o)
+    await o.asks("ben", _look(firm))
+
+
+@attempt("page-a-note-made-of-what-is-hidden", "ben", "world-note")
+async def _page_with_a_note(o: Org) -> None:
+    await o.get("ben", f"/world/things/{await _noted_by_finn(o)}")
+
+
 @attempt("tool-the-run-that-looked", "adam", "results")
 async def _run(o: Org) -> None:
     await o.get("adam", f"/runs/{await _nora_looks(o)}")

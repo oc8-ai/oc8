@@ -1670,6 +1670,12 @@ class ChangeWorldSourceRequest(WorldLoginChoice):
         return self
 
 
+class WriteWorldNoteRequest(CamelModel):
+    """A note at a record of the map. What it may hold says `world.notes.cleaned`."""
+
+    text: str
+
+
 class CorrectWorldRequest(CamelModel):
     """Two records of the map are the same thing, or are not."""
 

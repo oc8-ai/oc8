@@ -433,6 +433,8 @@ RULES: Final[Mapping[str, Rule]] = {
     ),
     "agent_batch": _OF_OSCARS,
     "agent_batch_row": Rule(omit={"batch_id": "agent_batch", "agent_run_id": "agent_run"}),
+    # He writes none; a run that quotes his chats may have.
+    "world_note": Rule(omit={"run_id": "agent_run", "agent_id": OSCAR}),
     # Rows a run wrote to a board. Oscar has no tool for it.
     "data_board_batch": _OF_A_RUN,
     "data_board_record": Rule(omit={"run_id": "agent_run", "batch_id": "data_board_batch"}),

@@ -531,7 +531,7 @@ async def test_the_audit_has_the_tool_and_how_much_it_found(chart: Chart) -> Non
 
 
 async def test_the_tools_read_and_run_in_a_rehearsal() -> None:
-    for name in WORLD_TOOL_NAMES:
+    for name in WORLD_TOOL_NAMES - {"world_note"}:
         assert classify_tier(name, scopes=None, config=None, annotations=None) == "read"
         assert decide(name, tier="read", is_control=True) is None
 
@@ -541,4 +541,4 @@ async def test_the_descriptions_stay_small() -> None:
         json.dumps({"name": t.name, "description": t.description, "parameters": t.parameters})
         for t in WORLD_TOOLS
     ]
-    assert sum(map(len, said)) < 2400  # about 600 tokens
+    assert sum(map(len, said)) < 2900  # about 720 tokens

@@ -263,6 +263,8 @@ WRITING_CONTROL_TOOLS: frozenset[str] = frozenset(
         "offer_direct_access",
         # Writes dashboard data: a read-only turn records nothing.
         "board_write",
+        # Leaves a note that others read.
+        "world_note",
     }
 )
 

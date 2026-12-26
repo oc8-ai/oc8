@@ -35,14 +35,14 @@ if TYPE_CHECKING:
 #: they ask themselves. `told`: the system says what it shows. `fields`: and which fields.
 #: `kept`: what it said is kept for that login. `named`: a private person is seen with a
 #: record that names them. `thing`: what is one thing is judged by what is visible.
-#: `work`: an event is told to whoever may see all its run had read. `agents`: an agent is
-#: named where one may look. `inside`: what was written inside stays there. `query`: a
-#: checked query is of a kind that is open, and (`query-place`) goes to the database its
-#: record is from, which is looked at once more as it is sent (`sent-place`). `systems`: the
-#: list of the systems names only what is open too. `list`: an own login's records are asked
-#: for, not picked among all. `steps`: as much is asked for nothing as for something. `now`:
-#: rights are looked up anew. `open`: somebody outside has two of the tools. `mark`: a run
-#: notes what the map told it, so that what it leaves is judged by that.
+#: `work`: an event is told to whoever may see all its run had read. `note`: so is a note.
+#: `agents`: an agent is named where one may look. `inside`: what was written inside stays
+#: there. `query`: a checked query is of a kind that is open, and (`query-place`) goes to the
+#: database its record is from, which is looked at once more as it is sent (`sent-place`).
+#: `systems`: the list of the systems names only what is open too. `list`: an own login's
+#: records are asked for, not picked among all. `steps`: as much is asked for nothing as for
+#: something. `now`: rights are looked up anew. `open`: somebody outside has two of the tools.
+#: `mark`: a run notes what the map told it, so that what it leaves is judged by that.
 MapGuard = Literal[
     "world",
     "world-place",
@@ -59,6 +59,7 @@ MapGuard = Literal[
     "world-named",
     "world-thing",
     "world-work",
+    "world-note",
     "world-agents",
     "world-inside",
     "world-query",
@@ -241,6 +242,11 @@ def without_work(world: Org) -> None:
     world.monkeypatch.setattr("oc8.world.read._may_read", lambda *_: true())
 
 
+def without_note(world: Org) -> None:
+    """Whoever sees a record reads every note at it."""
+    world.monkeypatch.setattr("oc8.world.notes._may_read", lambda *_: true())
+
+
 def without_agents(world: Org) -> None:
     """Every agent is named to everybody."""
     world.monkeypatch.setattr(WorldSight, "names_agents_of", lambda *_: True)
@@ -387,6 +393,7 @@ MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world-named": without_named,
     "world-thing": without_thing,
     "world-work": without_work,
+    "world-note": without_note,
     "world-agents": without_agents,
     "world-inside": without_inside,
     "world-query": without_query,

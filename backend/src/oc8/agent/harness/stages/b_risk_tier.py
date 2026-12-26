@@ -85,6 +85,8 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "world_connect",
         "world_find",
         "world_look",
+        # Kept in oc8, touches no system: posture must never ask. The tool is the gate.
+        "world_note",
     }
 )
 

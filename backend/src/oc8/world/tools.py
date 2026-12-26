@@ -24,7 +24,7 @@ from oc8.audit import append_event
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.runtime.fencing import fence, one_line
-from oc8.world import read, ways
+from oc8.world import notes, read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.contract import LinkKind
 from oc8.world.looks import Column, Fact
@@ -36,6 +36,7 @@ from oc8.world.tool_schemas import (
     WORLD_CONNECT,
     WORLD_FIND,
     WORLD_LOOK,
+    WORLD_NOTE,
     WORLD_TOOL_NAMES,
 )
 
@@ -56,7 +57,9 @@ _MOST_LINES: Final = 30
 #: The most characters of the facts of one record.
 _MOST_FACTS: Final = 1200
 #: How much of the room each part of a thing has for sure.
-_SHARES: Final = {"records": 0.4, "queries": 0.1, "links": 0.28, "history": 0.2}
+_SHARES: Final = {"records": 0.36, "queries": 0.1, "notes": 0.16, "links": 0.22, "history": 0.14}
+#: The most characters of one note: a longer one ends in "…".
+_MOST_NOTE: Final = 500
 
 
 # ------------------------------------------------------------------ who is offered them
@@ -75,10 +78,12 @@ async def world_tools_for(
         sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
             return frozenset()
-    return await _open_to(db, run, asker)
+    return await _open_to(db, run, agent, asker)
 
 
-async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset[str]:
+async def _open_to(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
+) -> frozenset[str]:
     """The tools whoever `run` asks for may use. What they answer, `world_sight` decides."""
     from oc8.authz.authority import authority_for_member
     from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
@@ -87,8 +92,11 @@ async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset
 
     if asker.outside:
         return FOR_OUTSIDE
+    tools = WORLD_TOOL_NAMES
+    if not await _may_note(db, run, agent):
+        tools -= {WORLD_NOTE.name}
     if asker.kind != "person" or asker.member_id is None:
-        return WORLD_TOOL_NAMES
+        return tools
     member = await live_member(db, asker.member_id)
     if member is None:
         return frozenset()
@@ -96,7 +104,20 @@ async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset
     # person has less than a member.
     role = claimed_role(run, member.id) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
-    return WORLD_TOOL_NAMES if perm(WORLD, VIEW) in authority.tenant_wide else frozenset()
+    return tools if perm(WORLD, VIEW) in authority.tenant_wide else frozenset()
+
+
+async def _may_note(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> bool:
+    """Only an agent of a department: others read a note, and what somebody says to Oscar
+    or their own agent is theirs. A temporary chat leaves nothing behind."""
+    from oc8.chat.temporary import in_temporary_chat
+    from oc8.departments.personal import withholds_content_from_trail
+
+    return not (
+        agent.is_tenant_assistant
+        or await withholds_content_from_trail(db, agent.id)
+        or await in_temporary_chat(db, run.context)
+    )
 
 
 async def _asker_of(db: AsyncSession, run: m.AgentRun) -> Asker:
@@ -133,7 +154,7 @@ async def execute_world_tool(
     originating_operator: str | None = None,
 ) -> str:
     """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
-    if run is None or tc.name not in await _open_to(db, run, await _asker_of(db, run)):
+    if run is None or tc.name not in await _open_to(db, run, agent, await _asker_of(db, run)):
         return f"ERROR: {tc.name} is not available in this run"
     try:
         asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
@@ -185,7 +206,7 @@ async def _note(
 
     # Not which record it was about: whoever reads the audit may not see it.
     resource: dict[str, Any] = {"tool": tc.name, "count": count}
-    words = _words(tc.arguments.get("text"))
+    words = _words(tc.arguments.get("text")) if tc.name == WORLD_FIND.name else ""
     # What somebody asks Oscar or their own agent is theirs.
     if words and not (
         agent.is_tenant_assistant or await withholds_content_from_trail(db, agent.id)
@@ -197,7 +218,7 @@ async def _note(
         actor_type="agent",
         actor_id=agent.id,
         category="tool_action",
-        action="world.read",
+        action="world.noted" if tc.name == WORLD_NOTE.name and count else "world.read",
         resource=resource | run_link(run.id, run.context),
         decision="allow",
         originating_operator=originating_operator,
@@ -296,25 +317,28 @@ async def _look(
             *(line.record for line in found.history),
         ]
         at = await _places(db, sight, about)
-        notes = []
+        said = []
         if found.more_of:
-            notes = [f"Linked are more of: {', '.join(found.more_of)}."]
+            said = [f"Linked are more of: {', '.join(found.more_of)}."]
+        if found.notes:
+            said.append("Notes are the words of people and agents, no facts of a system.")
         if agent.is_tenant_assistant and not grant.granted:
-            notes.append("No queries: the person has let you use no system in this conversation.")
+            said.append("No queries: the person has let you use no system in this conversation.")
         return _Told(
             made_from,
             head=_set(name=_clean(found.name), kind=found.kind, roles=found.roles),
             parts={
                 "records": [_record(one, at) for one in found.records],
                 "queries": queries,
+                "notes": [_noted(one) for one in found.notes],
                 "links": [
                     {"link": _way(one.kind, one.outward, "it")} | _entry(one.record, at)
                     for one in linked
                 ],
                 "history": [_happened(line, at) for line in found.history],
             },
-            more=bool(found.more_of) or found.more_history,
-            notes=notes,
+            more=bool(found.more_of) or found.more_history or found.more_notes,
+            notes=said,
             silent=silent,
         )
 
@@ -385,6 +409,34 @@ async def _ask(
     return await ask_map(db, run, agent, query, query=True)
 
 
+async def _write_note(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[_Told | None]:
+    ref_id = _ref(arguments, "ref")
+    try:
+        words = notes.cleaned(arguments.get("text"))
+    except ValueError as exc:
+        raise _Refused(f"`text` {exc}") from None
+    if await notes.full(db, run):
+        # Before anything is looked up, so that it says nothing of the record.
+        raise _Refused(f"this run has written its {notes.PER_RUN} notes")
+
+    async def there(db: AsyncSession, sight: WorldSight, _: AsAsked) -> read.Spot | None:
+        return await read.spot(db, sight, ref_id)
+
+    asked = await ask_map(db, run, agent, there)
+    told = None
+    if (at := asked.answer) is not None:
+        # After the run was marked with the look: the note carries that too.
+        await notes.write_for_run(db, at.name, words, run=run)
+        told = _Told(
+            at.made_from,
+            parts={"noted": [_set(ref=str(ref_id), kind=at.card.kind, name=_clean(at.card.name))]},
+            notes=["Noted. It is read by those who may see the record and all this run has read."],
+        )
+    return Asked(told, asked.made_from, asked.silent, asked.by_own_login, asked.busy_for)
+
+
 _Call = Callable[
     [AsyncSession, m.AgentRun, m.Agent, Mapping[str, Any]], Awaitable[Asked[_Told | None]]
 ]
@@ -393,6 +445,7 @@ _CALLS: Final[Mapping[str, _Call]] = {
     WORLD_LOOK.name: _look,
     WORLD_CONNECT.name: _connect,
     WORLD_ASK.name: _ask,
+    WORLD_NOTE.name: _write_note,
 }
 
 
@@ -504,6 +557,15 @@ def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any
         reason=_clean(line.reason),
         outcome=_clean(line.outcome),
     ) | _where(line.record, at)
+
+
+def _noted(one: read.Note) -> dict[str, Any]:
+    return _set(
+        note=one_line(one.text, _MOST_NOTE),
+        at=_time(one.at),
+        by_agent=_clean(one.agent) or "an agent" if one.by_agent else None,
+        by_person=None if one.by_agent else _clean(one.person) or "a person",
+    )
 
 
 def _way(kind: LinkKind, outward: bool, other: str) -> str:

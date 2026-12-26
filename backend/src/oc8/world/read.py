@@ -48,7 +48,7 @@ from oc8 import models as m
 from oc8.data_rights.touched import entries_of, holds_only
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
-from oc8.world import joins
+from oc8.world import joins, notes
 from oc8.world.contract import WITHIN_A_THING, LinkKind
 from oc8.world.joins import Name
 from oc8.world.keys import RULES, normalise
@@ -85,6 +85,7 @@ MOST_LISTED: Final = 50
 MOST_LINKED: Final = 20
 MOST_OPEN: Final = 20
 MOST_EVENTS: Final = 50
+MOST_NOTES: Final = 20
 MOST_CHANGES: Final = 100
 MOST_SUGGESTED: Final = 50
 #: The longest connection looked for, in links.
@@ -177,6 +178,34 @@ class Line:
 
 
 @dataclass(frozen=True)
+class Note:
+    """What somebody wrote at a record of the thing. Of an agent it is the word of a
+    model, never a fact of the system."""
+
+    id: uuid.UUID
+    #: The record it is at.
+    ref_id: uuid.UUID
+    text: str
+    at: dt.datetime
+    by_agent: bool
+    #: Their name, if it is known and the asker may know it.
+    person: str | None
+    agent: str | None
+    #: The asker wrote it.
+    mine: bool
+
+
+@dataclass(frozen=True)
+class Spot:
+    """A record somebody wants to write at, which they see."""
+
+    ref: SeenRef
+    name: Name
+    card: Card
+    made_from: Marks
+
+
+@dataclass(frozen=True)
 class Correction:
     """What somebody said of a record of the thing and another one; it can be taken
     back (`joins.withdraw`), as both are on the map."""
@@ -205,6 +234,9 @@ class Thing:
     #: Of all that are linked the open ones, the soonest due first.
     open: list[Card]
     more_open: bool
+    #: The newest first.
+    notes: list[Note]
+    more_notes: bool
     corrections: list[Correction]
     #: What may be the same as the thing: `a` is the side of the thing.
     suggestions: list[Suggestion]
@@ -619,6 +651,7 @@ async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing 
     linked, next_links, roles, behind = await _linked(db, sight, records, theirs.ids)
     opened, more_open = await _open(db, sight, records, theirs.ids)
     history, next_history, read = await _history(db, sight, records, linked)
+    noted, more_notes, noted_from = await _notes(db, sight, records)
     corrections, others = await _corrections(db, sight, records)
     pairs = _best(_pairs_of(sight, around, of={one.id for one in records}))
     others += [*opened, *(other for _, _, other in pairs)]
@@ -636,12 +669,77 @@ async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing 
         next_history=next_history,
         open=[_card(sight, one) for one in opened],
         more_open=more_open or theirs.more_open,
+        notes=noted,
+        more_notes=more_notes,
         corrections=corrections,
         suggestions=[pair for pair, _, _ in pairs],
         silent=sorted(sight.silent),
         by_own_login=sight.by_own_login,
-        made_from=_marks(sight, [*records, *others]) | behind | read,
+        made_from=_marks(sight, [*records, *others]) | behind | read | noted_from,
     )
+
+
+async def spot(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Spot | None:
+    """The record. None: as in `view`."""
+    await looked(db, sight)
+    ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
+    if ref is None:
+        return None
+    return Spot(ref, _named(sight, ref), _card(sight, ref), _marks(sight, [ref]))
+
+
+async def as_note(db: AsyncSession, sight: WorldSight, row: m.WorldNote, at: Spot) -> Note:
+    """A note at this record, as the asker sees it. Asks no system."""
+    [told], _ = await _told_notes(db, sight, [row], [at.ref])
+    return told
+
+
+async def note(
+    db: AsyncSession, sight: WorldSight, note_id: uuid.UUID
+) -> tuple[m.WorldNote, Note] | None:
+    """A note and how the asker sees it. None: it is not there, or it or its record is
+    hidden."""
+    found = await notes.readable(db, sight, note_id)
+    refs = await _refs_named(db, sight, [notes.record_of(found)] if found is not None else [])
+    seen = await visible_refs(db, sight, {ref.id for ref in refs})
+    if found is None or not seen:
+        return None
+    [told], _ = await _told_notes(db, sight, [found], list(seen.values()))
+    return found, told
+
+
+async def _notes(
+    db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef]
+) -> tuple[list[Note], bool, Marks]:
+    """What was written at these, whether there is more that the asker may see, and what it
+    was made from."""
+    here = {_named(sight, one) for one in records}
+    rows = await notes.shown(db, sight, here, limit=MOST_NOTES + 1)
+    told, made_from = await _told_notes(db, sight, rows[:MOST_NOTES], records)
+    return told, len(rows) > MOST_NOTES, made_from
+
+
+async def _told_notes(
+    db: AsyncSession, sight: WorldSight, rows: Sequence[m.WorldNote], records: Sequence[SeenRef]
+) -> tuple[list[Note], Marks]:
+    # Two connections may read one record.
+    at = {_named(sight, one): one.id for one in reversed(records)}
+    people = {row.member_id for row in rows if row.member_id is not None}
+    names = await _names(db, sight, people, {row.agent_id for row in rows if row.agent_id})
+    told = [
+        Note(
+            id=row.id,
+            ref_id=at[notes.record_of(row)],
+            text=row.text,
+            at=row.created_at,
+            by_agent=row.by_agent,
+            person=names.get(row.member_id) if row.member_id is not None else None,
+            agent=names.get(row.agent_id) if row.agent_id is not None else None,
+            mine=row.member_id is not None and row.member_id == sight.member_id,
+        )
+        for row in rows
+    ]
+    return told, frozenset[str]().union(*(entries_of(row.data_rights) for row in rows))
 
 
 async def links(
@@ -1120,7 +1218,13 @@ async def _lines(
             break
         left.pop(0)
         beyond = end
-    names = await _names(db, sight, [happened for happened, _ in kept[:limit]])
+    events = [happened for happened, _ in kept[:limit]]
+    names = await _names(
+        db,
+        sight,
+        {one.member_id for one in events if one.member_id is not None},
+        {id_ for one in events if (id_ := uuid_or_none(one.params.get("agent_id")))},
+    )
     seen = {**await released(db, sight, [one for _, one in kept[:limit]]), **known}
     lines: list[Line] = []
     made_from: set[str] = set()
@@ -1227,14 +1331,15 @@ async def _told_twice(
 
 
 async def _names(
-    db: AsyncSession, sight: WorldSight, events: Iterable[m.WorldEvent]
+    db: AsyncSession,
+    sight: WorldSight,
+    people: Collection[uuid.UUID],
+    agents: Collection[uuid.UUID],
 ) -> dict[uuid.UUID, str]:
-    """The names of the people and agents in the events, by id, as far as the asker
-    may know them: a colleague's always, an agent's where they may look."""
+    """The names of these, by id, as far as the asker may know them: a colleague's always,
+    an agent's where they may look."""
     if not sight.inside:
         return {}
-    people = {event.member_id for event in events if event.member_id is not None}
-    agents = {id_ for event in events if (id_ := uuid_or_none(event.params.get("agent_id")))}
     names: dict[uuid.UUID, str] = {}
     member, agent = m.OrgMember, m.Agent
     if people:
@@ -1600,12 +1705,15 @@ __all__ = [
     "Suggestion",
     "Thing",
     "Way",
+    "as_note",
     "changes",
     "history",
     "links",
+    "note",
     "path",
     "readers",
     "search",
+    "spot",
     "suggestions",
     "things",
     "view",

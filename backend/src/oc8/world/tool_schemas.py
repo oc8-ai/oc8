@@ -9,6 +9,8 @@ from typing import Any, Final
 
 from oc8.modelrouter import NeutralTool
 
+#: The longest note, as the database has it (`models.world.WorldNote`).
+MOST_NOTE_CHARS: Final = 1000
 _REF: Final[dict[str, Any]] = {"type": "string", "description": "A `ref` from an answer."}
 
 WORLD_FIND = NeutralTool(
@@ -42,7 +44,7 @@ WORLD_FIND = NeutralTool(
 WORLD_LOOK = NeutralTool(
     name="world_look",
     description=(
-        "Everything the overview has on one thing: its records with facts, linked orders, "
+        "Everything the overview has on one thing: its records with facts, notes, linked orders, "
         "invoices and so on, history with decisions, the queries world_ask takes, and the tool "
         "that reads a record in its system."
     ),
@@ -75,7 +77,20 @@ WORLD_ASK = NeutralTool(
     },
 )
 
-WORLD_TOOLS: Final = (WORLD_FIND, WORLD_LOOK, WORLD_CONNECT, WORLD_ASK)
+WORLD_NOTE = NeutralTool(
+    name="world_note",
+    description=(
+        "Leave a short note at a thing of the overview for colleagues and other agents, such "
+        "as what was agreed. Not for what its system holds."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {"ref": _REF, "text": {"type": "string", "maxLength": MOST_NOTE_CHARS}},
+        "required": ["ref", "text"],
+    },
+)
+
+WORLD_TOOLS: Final = (WORLD_FIND, WORLD_LOOK, WORLD_CONNECT, WORLD_ASK, WORLD_NOTE)
 WORLD_TOOL_NAMES: Final = frozenset(tool.name for tool in WORLD_TOOLS)
 #: What an agent may use for somebody outside the organisation.
 FOR_OUTSIDE: Final = frozenset({WORLD_FIND.name, WORLD_LOOK.name})
