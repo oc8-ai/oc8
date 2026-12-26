@@ -87,7 +87,8 @@ def holds_run_row(db: AsyncSession) -> bool:
     """Whether the current transaction wrote a run's context here, and so holds
     that run's row until it ends."""
     written_in = db.info.get(_WRITTEN_IN)
-    return written_in is not None and written_in() is db.sync_session.get_transaction()
+    transaction = written_in() if written_in is not None else None
+    return transaction is not None and transaction is db.sync_session.get_transaction()
 
 
 #: Only onto the same event of the same login: the trigger may have been changed

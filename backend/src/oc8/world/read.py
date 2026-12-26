@@ -387,13 +387,18 @@ def _hits(
         told |= {ref.id for ref in thing}
         made_from += thing if len(hits) < limit else ()
         hits.append(Hit(_card(sight, one), sorted({_system(sight, ref) for ref in thing})))
-    return hits, _marks(sight, made_from)
+    return hits, _marks(sight, made_from) if hits else everything(sight)
 
 
 def _marks(sight: WorldSight, refs: Iterable[SeenRef]) -> Marks:
     """Where an own login may decide it is in every answer, also in that there is
     nothing."""
     return sight.own_marks | {ref.mark for ref in refs}
+
+
+def everything(sight: WorldSight) -> Marks:
+    """What an answer rests on that says what there is not."""
+    return sight.own_marks.union(*sight.entries.values())
 
 
 def _fits(
@@ -989,7 +994,7 @@ async def changes(
         lines, next_, read = await _lines(
             db, sight, or_(*ways), about, limit=limit, since=since, free=free if many else None
         )
-    made_from = sight.own_marks | read
+    made_from = sight.own_marks | read if lines else everything(sight)
     more = beside or next_ is not None
     return Changes(lines, more, sorted(sight.silent), sight.by_own_login, made_from)
 
@@ -1406,6 +1411,7 @@ async def suggestions(db: AsyncSession, sight: WorldSight) -> Suggested:
         found = await _suggested(db, sight, list(rows))
     best = _best(found)
     made_from = _marks(sight, (ref for _, *both in best for ref in both))
+    made_from = made_from if best else everything(sight)
     return Suggested(
         [pair for pair, _, _ in best], sorted(sight.silent), sight.by_own_login, made_from
     )

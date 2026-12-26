@@ -186,6 +186,12 @@ def _pending(session: Session) -> list[_Staged]:
     return pending
 
 
+def has_staged_events(session: AsyncSession) -> bool:
+    """Whether a commit of ``session`` now would write events, which its transaction does
+    not show."""
+    return bool(session.sync_session.info.get(_PENDING_KEY))
+
+
 def _write_tenant(session: Session, tenant_id: uuid.UUID, staged: list[_Staged]) -> None:
     """Lock ``tenant_id``'s chain and append ``staged`` to it, in order.
 

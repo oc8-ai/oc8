@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections import deque
 from collections.abc import AsyncIterator, Collection, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from typing import Annotated, Any, Final
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AfterValidator, AwareDatetime
@@ -31,7 +30,6 @@ from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.authz.scope import APPROVAL_VIEW
 from oc8.data_rights.asker import Asker, subject_asker
-from oc8.guardrails.setup_audit import at_once, take_within
 from oc8.schemas.dto import (
     ApprovalDTO,
     NamedDTO,
@@ -62,6 +60,11 @@ from oc8.schemas.requests import (
     SwitchOnWorldSourceRequest,
 )
 from oc8.world import read
+from oc8.world.asking import (
+    SOON_S,
+    question_place,
+    take_query,
+)
 from oc8.world.joins import MapBusy, correct, withdraw
 from oc8.world.paging import Place, sealed, unsealed
 from oc8.world.preview import preview
@@ -83,18 +86,6 @@ from oc8.world.sources import (
 )
 from oc8.world.touches import waiting_at
 from oc8.world.ways import Nothing, offered, run_query, system_map
-
-#: How many queries one person may send, each of which asks a system.
-QUERIES_PER_WINDOW: Final = 20
-QUERY_WINDOW_S: Final = 60.0
-_queries: dict[uuid.UUID, deque[float]] = {}
-#: How many questions that ask a system with a person's own login they may have open at
-#: the same time.
-QUESTIONS_AT_ONCE: Final = 3
-#: Longer than any takes. After that the place of one whose process died is free.
-QUESTION_LASTS_S: Final = 60.0
-#: What a refused one is told to wait: most are answered by then.
-_SOON_S: Final = 2
 
 router = APIRouter(prefix="/world")
 _MANAGE = [Depends(require_permission(perm(WORLD, MANAGE)))]
@@ -297,17 +288,11 @@ async def _sight(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
 
 @asynccontextmanager
 async def _question(db: AsyncSession, principal: CurrentPrincipal) -> AsyncIterator[WorldSight]:
-    """What the person sees, for one question. If it may ask a system with their own
-    login it takes one of their places; there being none tells nothing of the map."""
+    """What the person sees, for one question."""
     sight = await _sight(db, principal)
-    if not sight.own:
-        yield sight
-        return
-    key = f"oc8:world_questions:{sight.member_id}"
-    places = at_once(key, name="map-question", most=QUESTIONS_AT_ONCE, lasts_s=QUESTION_LASTS_S)
-    async with places as taken:
+    async with question_place(sight, agent_id=None) as taken:
         if not taken:
-            raise _too_many(_SOON_S)
+            raise _too_many(SOON_S)
         yield sight
 
 
@@ -568,7 +553,9 @@ async def ask_query(
     async with _question(db, principal):
         # The connection goes back to the pool: the count and the system may take their time.
         await db.commit()
-        await _take_query(asker)
+        wait = await take_query(asker, agent_id=None)
+        if wait is not None:
+            raise _too_many(wait)
         found = await run_query(
             principal.tenant_id,
             asker=asker,
@@ -582,23 +569,6 @@ async def ask_query(
     if isinstance(found, Nothing):
         raise _nothing(found.silent)
     return WorldAnswerDTO.model_validate(found)
-
-
-async def _take_query(asker: Asker) -> None:
-    """Count a query of the person, before anything is looked up: 429 tells nothing of
-    what they asked about."""
-    if asker.member_id is None:
-        return  # who sees nothing asks no system
-    wait = await take_within(
-        f"oc8:world_queries:{asker.member_id}",
-        _queries,
-        asker.member_id,
-        name="map-query",
-        most=QUERIES_PER_WINDOW,
-        window_s=QUERY_WINDOW_S,
-    )
-    if wait is not None:
-        raise _too_many(wait)
 
 
 @router.post("/corrections", status_code=status.HTTP_204_NO_CONTENT, dependencies=_CORRECT)
