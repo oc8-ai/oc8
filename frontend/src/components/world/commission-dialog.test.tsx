@@ -40,6 +40,8 @@ const THING = {
   moreOpen: false,
   waiting: [],
   moreWaiting: false,
+  notes: [],
+  moreNotes: false,
   corrections: [],
   suggestions: [],
   silent: [],
@@ -52,7 +54,6 @@ const agent = (id: string, name: string, over: object = {}) => ({
   status: "active",
   departmentId: "d1",
   departmentName: "Finance",
-  isAssistant: false,
   ...over,
 });
 
@@ -161,7 +162,6 @@ describe("commissioning an agent", () => {
     ["en", "Commission an agent", "The agent gets this entry as context, but only what both"],
     ["de", "Agenten beauftragen", "Der Agent bekommt diesen Eintrag als Kontext, aber nur"],
   ] as const)("says what the agent gets, and who can be asked (%s)", async (lang, open, text) => {
-    agents = [...(agents as object[]), agent("a3", "Oscar", { isAssistant: true })];
     await show(lang);
     expect(get).not.toHaveBeenCalledWith("/agents/startable");
     fireEvent.click(await screen.findByRole("button", { name: open }));
@@ -169,7 +169,6 @@ describe("commissioning an agent", () => {
     const names = (await screen.findAllByRole("option")).map((one) => one.textContent);
     expect(names).toContain("Mia · Dunning · Finance");
     expect(names.join()).toMatch(lang === "de" ? /Tom.*Pausiert/ : /Tom.*Paused/);
-    expect(names.join()).not.toContain("Oscar");
   });
 
   it("starts it with the thing, once, and leads to the run", async () => {
@@ -356,7 +355,7 @@ describe("commissioning an agent", () => {
     ["en", "Commission an agent", "There is no agent you may start.", "To the agents"],
     ["de", "Agenten beauftragen", "Es gibt keinen Agenten, den du starten", "Zu den Agenten"],
   ] as const)("says why there is none and what to do (%s)", async (lang, open, text, way) => {
-    agents = [agent("a3", "Oscar", { isAssistant: true })];
+    agents = [];
     await show(lang);
     fireEvent.click(await screen.findByRole("button", { name: open }));
     expect(await screen.findByText(new RegExp(text))).toBeInTheDocument();

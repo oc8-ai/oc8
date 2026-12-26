@@ -2516,8 +2516,6 @@ export interface AgentToStartDTO {
   status: string;
   departmentId: string;
   departmentName: string;
-  /** Oscar, where the server still lists him. */
-  isAssistant?: boolean;
 }
 
 export function useStartableAgents(enabled: boolean) {

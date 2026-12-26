@@ -80,8 +80,7 @@ export function CommissionDialog({
 }) {
   const t = useT();
   const agents = useStartableAgents(open);
-  // Oscar is asked in a chat.
-  const choice = agents.data?.filter((agent) => !agent.isAssistant);
+  const choice = agents.data;
   // null: never chosen. After that only the person changes it: a run acts in
   // real systems, so no other agent may slip in when the list is read anew.
   const [picked, setPicked] = useState<string | null>(null);
