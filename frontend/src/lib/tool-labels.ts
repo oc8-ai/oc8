@@ -151,6 +151,22 @@ function controlToolLabel(tool: string, running: boolean, t: Translate): string 
       return running
         ? t("Searching the knowledge base", "Durchsucht die Wissensdatenbank")
         : t("Searched the knowledge base", "Wissensdatenbank durchsucht");
+    case "world_find":
+      return running
+        ? t("Searching the company overview", "Durchsucht die Firmenübersicht")
+        : t("Searched the company overview", "Firmenübersicht durchsucht");
+    case "world_look":
+      return running
+        ? t("Opening an entry in the company overview", "Öffnet einen Eintrag der Firmenübersicht")
+        : t("Read an entry in the company overview", "Eintrag der Firmenübersicht gelesen");
+    case "world_connect":
+      return running
+        ? t("Checking how two things are connected", "Prüft, wie zwei Dinge zusammenhängen")
+        : t("Checked how two things are connected", "Geprüft, wie zwei Dinge zusammenhängen");
+    case "world_ask":
+      return running
+        ? t("Asking a connected system", "Fragt ein verbundenes System")
+        : t("Asked a connected system", "Verbundenes System gefragt");
     case "fetch_url":
       return running
         ? t("Opening a web page", "Öffnet eine Webseite")

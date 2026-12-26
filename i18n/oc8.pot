@@ -1400,6 +1400,9 @@ msgstr ""
 msgid "Ask your admin to install it under Capas."
 msgstr ""
 
+msgid "Asked a connected system"
+msgstr ""
+
 msgid "Asked for a decision"
 msgstr ""
 
@@ -1410,6 +1413,9 @@ msgid "Asked you"
 msgstr ""
 
 msgid "Asking a colleague …"
+msgstr ""
+
+msgid "Asking a connected system"
 msgstr ""
 
 msgid "Asking a question"
@@ -2012,6 +2018,9 @@ msgstr ""
 msgid "Checked before each run. If the check is unsure or fails, the run starts anyway."
 msgstr ""
 
+msgid "Checked how two things are connected"
+msgstr ""
+
 msgid "Checked oc8 and the plan"
 msgstr ""
 
@@ -2031,6 +2040,9 @@ msgid "Checked what needs a decision"
 msgstr ""
 
 msgid "Checking a colleague"
+msgstr ""
+
+msgid "Checking how two things are connected"
 msgstr ""
 
 msgid "Checking oc8 and the plan"
@@ -6929,6 +6941,9 @@ msgstr ""
 msgid "Opening a web page"
 msgstr ""
 
+msgid "Opening an entry in the company overview"
+msgstr ""
+
 msgid "Operator"
 msgstr ""
 
@@ -7674,6 +7689,9 @@ msgid "Read aloud"
 msgstr ""
 
 msgid "Read aloud is not available for restricted answers with this speech model."
+msgstr ""
+
+msgid "Read an entry in the company overview"
 msgstr ""
 
 msgid "Read example"
@@ -8540,6 +8558,9 @@ msgstr ""
 msgid "Search…"
 msgstr ""
 
+msgid "Searched the company overview"
+msgstr ""
+
 msgid "Searched the knowledge base"
 msgstr ""
 
@@ -8547,6 +8568,9 @@ msgid "Searches go to the organisation's search provider; never used once a run 
 msgstr ""
 
 msgid "Searches the web"
+msgstr ""
+
+msgid "Searching the company overview"
 msgstr ""
 
 msgid "Searching the knowledge base"

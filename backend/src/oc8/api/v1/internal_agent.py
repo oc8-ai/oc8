@@ -2579,6 +2579,7 @@ async def _step(
         ctx["has_knowledge"] = preamble.has_knowledge
         ctx["produces_board"] = preamble.produces_board
         ctx["has_web_search"] = preamble.has_web_search
+        ctx["world_tools"] = sorted(preamble.world_tools)
         ctx["has_instruction_files"] = preamble.has_instruction_files
         # Persisted like has_knowledge: the chat's base exists from the first
         # large upload, before the turn is sent.
@@ -2731,6 +2732,7 @@ async def _step(
         has_chat_files=bool(ctx.get("has_chat_files", False)),
         submit_result=submit_result_tool(result_request_of(ctx)),
         offer_web_search=bool(ctx.get("has_web_search", False)),
+        world_tools=frozenset(ctx.get("world_tools", [])),
         offer_write_output_file=offer_write_output_file,
         offer_run_shell=offer_run_shell,
         offer_run_program=caps.code_mode,

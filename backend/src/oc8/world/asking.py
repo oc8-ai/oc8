@@ -23,10 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit.chain import has_staged_events
 from oc8.data_rights.touched import read_by, store_notes, take_over
-from oc8.db.session import NotLendable, lendable, lent, tenant_session
+from oc8.db.session import NotLendable, bind_when_next_used, lendable, tenant_session
 from oc8.guardrails.setup_audit import at_once, take_within
 from oc8.world.read import Marks, everything
 from oc8.world.sight import WorldSight, world_sight
+from oc8.world.ways import UNCOUNTED
 
 if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
@@ -126,7 +127,11 @@ async def ask_map[T](
     yet to commit.
 
     `query`: `read` is `ways.run_query`, which is counted and has sessions of its own. The
-    one `read` gets is bound to no organisation then, and finds nothing."""
+    one `read` gets is bound to no organisation then, and finds nothing. Without it
+    `run_query` raises.
+
+    Put no time limit around this and go on with `db`: a cancel may cut `db` off in the
+    statement that marks the run."""
     return await _cancelled_once(_ask_and_mark(db, run, agent, read, query))
 
 
@@ -153,20 +158,27 @@ async def _ask_and_mark[T](
     read: Callable[[AsyncSession, WorldSight, AsAsked], Awaitable[T]],
     query: bool,
 ) -> Asked[T]:
-    async with _connection_given_back(db):
-        try:
+    try:
+        async with _connection_given_back(db):
             asker, asked = await _ask(run, agent, read, query)
-        except NoFreeConnection:
-            return _busy(SOON_S)
+    except NoFreeConnection:
+        return _busy(SOON_S)
     if asked.busy_for is None:
-        await mark_run(db, run, asker, asked.made_from)
+        try:
+            await mark_run(db, run, asker, asked.made_from)
+        except NoFreeConnection:
+            # `db` has none, as its transaction had ended: before the mark, which is
+            # missing then, or with it. The answer is not handed out.
+            bind_when_next_used(db, run.tenant_id)
+            return _busy(SOON_S)
     return asked
 
 
 @asynccontextmanager
 async def _connection_given_back(db: AsyncSession) -> AsyncIterator[None]:
-    """Meanwhile `db` holds no connection, unless something would be stored too early or
-    lost: also an event of the audit or a lock, which `lendable` does not notice. The
+    """While the question is asked `db` holds no connection, unless something would be
+    stored too early or lost by that: also an event of the audit or a lock, which
+    `lendable` does not notice. The mark ends the transaction afterwards. The
     session of the in-process engine is not even asked: a forced stop would cut it off
     in a statement, and its transaction with it."""
     from oc8.runtime.agent_status import holds_run_slot
@@ -175,17 +187,11 @@ async def _connection_given_back(db: AsyncSession) -> AsyncIterator[None]:
     if not holds_run_slot(db) and not has_staged_events(db):
         with contextlib.suppress(NotLendable):
             bound = await lendable(db)
-    if bound is None or await db.scalar(_HOLDS_A_LOCK):
-        yield
-        return
-    failed: Exception | None = None
-    async with lent(db, bound):
-        try:
-            yield
-        except Exception as exc:
-            failed = exc  # the caller goes on with a session that is bound
-    if failed is not None:
-        raise failed
+    if bound is not None and not await db.scalar(_HOLDS_A_LOCK):
+        await db.commit()
+        # Whatever comes of the question, the caller goes on with a session that is bound.
+        bind_when_next_used(db, bound)
+    yield
 
 
 async def _ask[T](
@@ -212,7 +218,11 @@ async def _ask[T](
                 if (wait := await take_query(asker, agent_id=run.agent_id)) is not None:
                     return asker, _busy(wait)
             who = AsAsked(asker=asker, agent=agent, run=run, own_login=own_login)
-            answer: Any = await read(db, sight, who)
+            uncounted = UNCOUNTED.set(not query)
+            try:
+                answer: Any = await read(db, sight, who)
+            finally:
+                UNCOUNTED.reset(uncounted)
     made_from: Marks = frozenset()
     if answer is not None:
         if not hasattr(answer, "made_from"):
@@ -229,6 +239,31 @@ async def _ask[T](
 
 def _busy(wait_s: int) -> Asked[Any]:
     return Asked(None, frozenset(), busy_for=wait_s)
+
+
+async def ask_as_member[T](
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    read: Callable[[AsyncSession, WorldSight], Awaitable[T]],
+) -> Asked[T]:
+    """What `read` finds for a member who asks themselves, for a request whose session may
+    have written already. `read` gets another session, and `db` holds no connection
+    meanwhile where it can do without."""
+    from oc8.data_rights.asker import Asker
+
+    async with _connection_given_back(db):
+        try:
+            async with tenant_session(tenant_id) as own:
+                asker = Asker("person", member_id)
+                sight = await world_sight(own, asker=asker, agent=None, own_login=True)
+                async with question_place(sight, agent_id=None) as taken:
+                    if not taken:
+                        return _busy(SOON_S)
+                    answer: Any = await read(own, sight)
+        except NoFreeConnection:
+            return _busy(SOON_S)
+    return Asked(answer, answer.made_from, sorted(sight.silent), sight.by_own_login)
 
 
 async def mark_run(db: AsyncSession, run: m.AgentRun, asker: Asker, made_from: Marks) -> None:

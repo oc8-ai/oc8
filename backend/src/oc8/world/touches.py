@@ -108,6 +108,10 @@ from oc8.world.sources import mapped, place_of
 
 logger = logging.getLogger(__name__)
 
+#: How many held calls at a thing are looked at: where those of a run go costs a few
+#: statements for each run.
+MOST_WAITING: Final = 20
+
 #: `WorldEvent.what` of what agents and people did, beside the codes a source
 #: declares (`contract.EventCode`).
 WorkCode = Literal[
@@ -1029,15 +1033,30 @@ async def _place_now(
     return await _place(db, conn, login_key(conn, login))
 
 
+@dataclass(frozen=True)
+class Waiting:
+    """A held call at a record, without anything of what it was called with: that may name
+    records whoever sees this one does not see."""
+
+    approval_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str
+    asks: Literal["read", "change"]
+    #: By its name in the manifest of the capa, not as the model wrote it.
+    tool: str
+    system: str
+    since: dt.datetime
+
+
 async def waiting_at(
     db: AsyncSession, refs: Collection[uuid.UUID], *, actor: DecisionActor
-) -> list[m.ApprovalRequest]:
-    """The cards whose held call names one of `refs`, all of them visible to the actor, the
-    one that waits longest first. Only what the actor may see today and read: which record a
-    card is about is in its words. And only where the call goes to the place the record is
-    from: elsewhere the same id is another one."""
+) -> tuple[list[Waiting], bool]:
+    """The held calls that name one of `refs`, all of them visible to the actor, the one that
+    waits longest first, and whether there may be more than the `MOST_WAITING` that are looked
+    at. Only what the actor may see today and read, and only where the call goes to the place
+    the record is from: elsewhere the same id is another one."""
     from oc8.approvals.content import hidden_cards
-    from oc8.runtime.approval_resume import run_of_approval
+    from oc8.runtime.approval_resume import runs_of_approvals
 
     rows = await db.execute(
         select(m.McpConnection, m.WorldSource.target, m.WorldRef.entity, m.WorldRef.record_id)
@@ -1048,7 +1067,7 @@ async def waiting_at(
     there: dict[m.McpConnection, dict[Record, set[str]]] = {}
     for conn, place, *record in rows.tuples():
         there.setdefault(conn, {}).setdefault((record[0], record[1]), set()).add(place)
-    named: list[tuple[m.ApprovalRequest, m.McpConnection, str, set[str]]] = []
+    named: list[tuple[m.ApprovalRequest, m.McpConnection, _System, str, set[str]]] = []
     for conn, records in there.items():
         if (system := _System.of(conn)) is None:
             continue
@@ -1066,15 +1085,43 @@ async def waiting_at(
             tool = system.real(str(card.payload.get("tool") or ""))
             of = [records[one] for one in system.named(tool, arguments) if one in records]
             if of:
-                named.append((card, conn, tool, set().union(*of)))
+                named.append((card, conn, system, tool, set().union(*of)))
     hidden = await hidden_cards(db, [card for card, *_ in named], reader=actor)
-    waiting: list[m.ApprovalRequest] = []
-    for card, conn, tool, places in named:
-        if card.id in hidden or (run := await run_of_approval(db, card)) is None:
+    named = [one for one in named if one[0].id not in hidden]
+    named.sort(key=lambda one: (one[0].created_at, one[0].id))
+    first = named[:MOST_WAITING]
+    run_ids = await runs_of_approvals(db, [card for card, *_ in first])
+    raised = await db.scalars(
+        select(m.AgentRun)
+        .where(one_of(m.AgentRun.id, set(run_ids.values())))
+        .options(defer(m.AgentRun.messages))
+    )
+    runs = {run.id: run for run in raised}
+    names = await db.execute(
+        select(m.Agent.id, m.Agent.name).where(one_of(m.Agent.id, {c.agent_id for c, *_ in first}))
+    )
+    agents = dict(names.tuples().all())
+    goes_to: dict[tuple[uuid.UUID, uuid.UUID, str], str | None] = {}
+    waiting: list[Waiting] = []
+    for card, conn, system, tool, places in first:
+        run = runs.get(run_ids[card.id]) if card.id in run_ids else None
+        if run is None or card.agent_id is None or card.agent_id not in agents:
             continue
-        if await _place_now(db, run, conn, tool) in places:
-            waiting.append(card)
-    return sorted(waiting, key=lambda card: (card.created_at, card.id))
+        if (call := (run.id, conn.id, tool)) not in goes_to:
+            goes_to[call] = await _place_now(db, run, conn, tool)
+        if goes_to[call] in places:
+            waiting.append(
+                Waiting(
+                    approval_id=card.id,
+                    agent_id=card.agent_id,
+                    agent_name=agents[card.agent_id],
+                    asks="read" if system.reads(tool) else "change",
+                    tool=tool,
+                    system=conn.name,
+                    since=card.created_at,
+                )
+            )
+    return waiting, len(named) > MOST_WAITING
 
 
 async def _decisions(

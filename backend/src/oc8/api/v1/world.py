@@ -26,12 +26,10 @@ from oc8.api.deps import (
     require_permission,
     require_permission_or_heading,
 )
-from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.authz.scope import APPROVAL_VIEW
-from oc8.data_rights.asker import Asker, subject_asker
+from oc8.data_rights.asker import subject_asker
 from oc8.schemas.dto import (
-    ApprovalDTO,
     NamedDTO,
     WorldAnswerDTO,
     WorldAreaPreviewDTO,
@@ -52,6 +50,7 @@ from oc8.schemas.dto import (
     WorldSuggestedDTO,
     WorldSystemsDTO,
     WorldThingDTO,
+    WorldWaitingDTO,
     WorldWayDTO,
 )
 from oc8.schemas.requests import (
@@ -333,10 +332,11 @@ async def search_things(
     principal: CurrentPrincipal,
     q: Annotated[Text, Query(min_length=1, max_length=200)],
     kinds: Kinds = [],  # noqa: B006
+    is_open: Annotated[bool | None, Query(alias="open")] = None,
     limit: Annotated[int, Query(ge=1, le=read.MOST_FOUND)] = 20,
 ) -> WorldFoundDTO:
     async with _question(db, principal) as sight:
-        found = await read.search(db, sight, q, kinds=kinds, limit=limit)
+        found = await read.search(db, sight, q, kinds=kinds, is_open=is_open, limit=limit)
     return WorldFoundDTO.model_validate(found)
 
 
@@ -399,8 +399,14 @@ async def view_thing(
     }
     history = _history_of(principal, ref_id).cursor(thing.next_history)
     answer = WorldThingDTO.model_validate(thing)
-    waiting = await _waiting(request, db, principal, [record.ref_id for record in thing.records])
-    more = {"link_cursors": cursors, "history_cursor": history, "waiting": waiting}
+    refs = [record.ref_id for record in thing.records]
+    waiting, more_waiting = await _waiting(request, db, principal, refs)
+    more = {
+        "link_cursors": cursors,
+        "history_cursor": history,
+        "waiting": waiting,
+        "more_waiting": more_waiting,
+    }
     return answer.model_copy(update=more)
 
 
@@ -409,14 +415,13 @@ async def _waiting(
     db: AsyncSession,
     principal: CurrentPrincipal,
     refs: Collection[uuid.UUID],
-) -> list[ApprovalDTO]:
+) -> tuple[list[WorldWaitingDTO], bool]:
     """The approvals at records the person sees, by the rules of `GET /approvals`."""
     actor = await actor_with(request, db, principal, APPROVAL_VIEW)
     if actor is None:
-        return []
-    cards = await waiting_at(db, refs, actor=actor)
-    names = await resolve_approval_names(db, cards, reader=actor)
-    return [approval_to_dto(card, names) for card in cards]
+        return [], False
+    waiting, more = await waiting_at(db, refs, actor=actor)
+    return [WorldWaitingDTO.model_validate(one) for one in waiting], more
 
 
 @router.get("/things/{ref_id}/readers", response_model=WorldReadersDTO, dependencies=_READERS)

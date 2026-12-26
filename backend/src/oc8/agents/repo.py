@@ -576,6 +576,20 @@ def runnable_agent_clause(reach: RunReach) -> ColumnElement[bool]:
     return and_(*terms)
 
 
+async def startable_agents(
+    db: AsyncSession, *, reach: RunReach, tenant_id: uuid.UUID
+) -> list[tuple[Agent, str]]:
+    """Every agent `POST /agents/{agent_id}/run` would start for the caller, with the name
+    of its department, by name."""
+    rows = await db.execute(
+        select(Agent, func.coalesce(Department.name, ""))
+        .outerjoin(Department, Department.id == Agent.department_id)
+        .where(Agent.tenant_id == tenant_id, runnable_agent_clause(reach))
+        .order_by(func.lower(Agent.name), Agent.name, Agent.id)
+    )
+    return list(rows.tuples())
+
+
 async def resolve_run_reach(
     request: Request, db: AsyncSession, actor: HumanActor, permission: str
 ) -> RunReach:

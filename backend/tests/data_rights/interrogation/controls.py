@@ -22,6 +22,7 @@ from tests.data_rights.interrogation.deciding import (
 from tests.data_rights.interrogation.entering import READ, _hands_on
 from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG, holds_marker
 from tests.data_rights.interrogation.map_reading import drawn, in_run
+from tests.data_rights.interrogation.map_tools import CHANGED, FIND, _look, _owed
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.reading import DECIDE, quotes
 from tests.data_rights.interrogation.world import INVOICES, Org
@@ -304,9 +305,38 @@ async def map_query_released(o: Org) -> None:
     assert len(r.json()["records"]) == 1 and r.json()["problem"] is None, r.text
 
 
+async def tool_released(o: Org) -> None:
+    invoice = await (await drawn(o, "accounting")).secret("INV1")
+    await o.asks("ben", [*FIND, *_look(invoice)])
+
+
+async def tool_own(o: Org) -> None:
+    """Nora finds what the login shows of the one who asks."""
+    await o.seat_anna()
+    chart = await drawn(o)
+    await chart.shows(ANNA, await chart.secret("INV1"))
+    await o.asks("anna", [*FIND, *CHANGED])
+
+
+async def tool_query_released(o: Org) -> None:
+    _, owed = await _owed(o, await drawn(o, "contacts", "accounting"))
+    await o.asks("ben", [("world_ask", owed)])
+
+
+async def tool_by_delegation(o: Org) -> None:
+    await (await drawn(o, "accounting")).secret("INV1")
+    o.model.will(o.nora.id, FIND)
+    await o.asks("ben", _hands_on(o.nora), agent=o.oscar)
+    await o.every_run("ben")
+
+
 #: With the login every record must have come through; None: a page only.
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
+    tool_released: None,
+    tool_own: ANNA,
+    tool_query_released: ORG,
+    tool_by_delegation: None,
     direct_own: ANNA,
     direct_released_and_renamed_mid_run: ORG,
     _in_bulk("create", "create_records", {"records": [{"name": "x"}, {"name": "y"}]}): ORG,

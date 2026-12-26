@@ -124,6 +124,9 @@ class _Asking:
     #: None: `WITHIN_S`.
     within_s: float | None = None
     ends: float | None = None
+    #: By when the systems have to be done with the whole question, the opening of their
+    #: sessions included, whatever the other limits say; by the clock of `monotonic`.
+    until: float | None = None
     #: How many more steps it has at most, unless what it finds leads further.
     steps: int = 1
     said: dict[_Name, _Told] = field(default_factory=dict)
@@ -805,7 +808,9 @@ async def released_to(
                 departments[department] = (await releases.to(frozenset({department.id}))).kinds
         for agent, _, teams, outside in holders.agents:
             before, beside = agents.get(agent, ({}, False))
-            agents[agent] = (before | dict.fromkeys(teams), beside or outside)
+            # None is released to a personal department; a row of old may still say so.
+            shared = [team for team in teams if team.kind == DEPARTMENT_KIND_STANDARD]
+            agents[agent] = (before | dict.fromkeys(shared), beside or outside)
     #: By agent, whom it may tell of which kinds; None: outside people.
     told: dict[m.Agent, dict[m.Department | None, frozenset[tuple[uuid.UUID, str]]]] = {}
     for agent, (teams_of, outside) in agents.items():
@@ -1106,10 +1111,13 @@ async def searched(
     words: Sequence[str],
     keys: Sequence[tuple[str, Sequence[str]]],
     kinds: Collection[str],
+    *,
+    open_only: bool = False,
 ) -> tuple[set[uuid.UUID], bool]:
     """The newest records of the person's own whose name holds all `words`, or that have
     one of `keys` (a rule, and how it may be written), and whether there are more. A
-    login that may not read a key still finds the names (`Question.where`)."""
+    login that may not read a key still finds the names (`Question.where`). `open_only`:
+    as for `newest`."""
     questions = []
     for own in sight.own.values():
         contains = own.world.page.contains
@@ -1121,8 +1129,22 @@ async def searched(
             for rule, written in keys:
                 if (name := decl.keys.get(typing.cast(Any, rule))) is not None:
                     tests += [[[name, contains, one]] for one in written]
-            questions.append(_newest_of(own, entity, tests or [NOTHING]))
+            if open_only:
+                if decl.open_when is None:
+                    continue
+                is_open = [[list(test)] for test in decl.open_when]
+                tests = [all_of([one, *is_open]) for one in tests]
+            questions.append(replace(_newest_of(own, entity, tests or [NOTHING]), exact=open_only))
     return await _theirs(db, sight, questions)
+
+
+def tells_open(sight: WorldSight, ref: SeenRef) -> bool:
+    """Whether the asker may know if it is open, wherever that can be said of its kind."""
+    own = sight.own.get(ref.source_id)
+    if own is None or ref.entity not in own.world.entities:
+        return True
+    fields = own.world.entities[ref.entity].open_fields
+    return not fields or not (ref.bare or fields & ref.lacks)
 
 
 async def newest(
@@ -1485,7 +1507,7 @@ async def _answers(
     asking = sight.asking
     if asking.ends is None:
         await _open(db, sight)
-        asking.ends = time.monotonic() + (asking.within_s or WITHIN_S)
+        asking.ends = _no_later(time.monotonic() + (asking.within_s or WITHIN_S), asking)
     now = time.monotonic()
     left = max(asking.ends - now, 0)
     # One more than planned: what is found may lead further.
@@ -1506,11 +1528,15 @@ async def _answers(
     return answers
 
 
+def _no_later(at: float, asking: _Asking) -> float:
+    return at if asking.until is None else min(at, asking.until)
+
+
 async def _open(db: AsyncSession, sight: WorldSight) -> None:
     """Once in a question, for all systems, whatever is asked: starting a bridge and
     signing in may take longer than the answers."""
     logins = {id_: (own.source, own.login, own.kinds[0]) for id_, own in sight.own.items()}
-    until = time.monotonic() + OPENS_WITHIN_S
+    until = _no_later(time.monotonic() + OPENS_WITHIN_S, sight.asking)
     for source_id in await open_sessions(db, logins, deadline=until):
         sight.asking.silent.add(source_id)
         sight.asking.closed |= {(source_id, kind) for kind in sight.own[source_id].kinds}

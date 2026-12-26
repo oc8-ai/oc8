@@ -261,6 +261,14 @@ async def runs_of_decided_approvals(
             )
         )
     )
+    return await runs_of_approvals(db, cards)
+
+
+async def runs_of_approvals(
+    db: AsyncSession, cards: Collection[ApprovalRequest]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """`run_of_approval` for many cards: by card, the id of its run. One whose run nobody
+    can tell is left out. Whether anybody may read the cards is the caller's to ask."""
     named = {c.id: run_id for c in cards if (run_id := uuid_or_none(_run_named(c))) is not None}
     rows = await db.execute(
         select(AgentRun.id, AgentRun.task_id).where(one_of(AgentRun.id, named.values()))

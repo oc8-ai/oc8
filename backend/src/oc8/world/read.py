@@ -70,6 +70,7 @@ from oc8.world.sight import (
     released,
     released_to,
     searched,
+    tells_open,
     visible,
     with_keys,
 )
@@ -213,6 +214,16 @@ class Thing:
 
 
 @dataclass(frozen=True)
+class Records:
+    """Those that were asked for and are to be seen."""
+
+    records: list[Record]
+    silent: list[str]
+    by_own_login: bool
+    made_from: Marks
+
+
+@dataclass(frozen=True)
 class Hit:
     """A thing found, by the record that fits best."""
 
@@ -319,11 +330,13 @@ async def search(
     text: str,
     *,
     kinds: Collection[str] = (),
+    is_open: bool | None = None,
     limit: int = MOST_FOUND,
 ) -> Found:
     """Things by their name, a part of it, or a mail address, VAT id or web address
-    they have. What only the person's own login shows, its systems search for: a list of
-    the map with hidden ones in it would count them by what is missing."""
+    they have. `is_open`: only these; where a login may not read it, there may be more.
+    What only the person's own login shows, its systems search for: a list of the map with
+    hidden ones in it would count them by what is missing."""
     sight.asking.steps = 2 + STEPS
     await looked(db, sight)
     limit = max(1, min(limit, MOST_FOUND))
@@ -342,15 +355,18 @@ async def search(
         .where(fits)
         .order_by(first, ref.archived, func.lower(ref.name), ref.id)
     )
-    rows = list(
-        (await db.execute(ranked.where(visible(sight, looked_up=False)).limit(MOST_ASKED))).tuples()
-    )
+    meant = ref.is_open.is_(is_open) if is_open is not None else true()
+    released = ranked.where(meant, visible(sight, looked_up=False)).limit(MOST_ASKED)
+    rows = list((await db.execute(released)).tuples())
     beside = False
     if sight.own:
         # As it is written there, which may be as it was asked for.
         written = [(rule, sorted({value, wanted})) for rule, value in keys]
-        theirs, beside = await searched(db, sight, wanted.split(), written, kinds)
+        theirs, beside = await searched(
+            db, sight, wanted.split(), written, kinds, open_only=is_open is True
+        )
         theirs |= await persons_named(db, sight)
+        # Not by `is_open`: which the login may not read.
         rows += (await db.execute(ranked.where(one_of(ref.id, theirs)))).tuples()
     fit = {one.id: (name, key) for one, name, key in rows}
     seen, doubtful = await known(db, sight, [one for one, _, _ in rows])
@@ -360,7 +376,11 @@ async def search(
         name, key = fit[one.id]
         # That it has the address or number is told by a field of it.
         by_key = key and all(one.tells(rule) for rule, _ in keys)
-        if (rank := 0 if by_key else name) is not None:
+        if (rank := 0 if by_key else name) is None:
+            continue
+        if is_open is not None and one.is_open is not is_open:
+            beside = beside or not tells_open(sight, one)
+        else:
             found[one.id] = (rank, one.archived, one.name.lower(), one.id), one
     best = [one for _, one in sorted(found.values(), key=_first)]
     hits, made_from = _hits(sight, around, best, limit)
@@ -573,6 +593,18 @@ async def visible_refs(
     )
     seen = await confirmed(db, sight, list(rows))
     return {ref.id: ref for ref in seen}
+
+
+async def records(db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]) -> Records:
+    """These records alone, without what else belongs to the things they are of: one step
+    for all of them."""
+    await looked(db, sight)
+    seen = await visible_refs(db, sight, ref_ids)
+    found = [seen[id_] for id_ in ref_ids if id_ in seen]
+    # What is missing is said by everything the asker may see.
+    made_from = _marks(sight, found) if len(found) == len(ref_ids) else everything(sight)
+    shown = [_record(sight, one) for one in found]
+    return Records(shown, sorted(sight.silent), sight.by_own_login, made_from)
 
 
 async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing | None:

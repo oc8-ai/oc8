@@ -29,6 +29,7 @@ from oc8.authz.permissions import AGENT, COPILOT_USE, KNOWLEDGE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.chat.context.base import Viewer
 from oc8.chat.context.registry import RESOLVERS, resolve_ref
+from oc8.chat.context.things import Things, look_up
 from oc8.chat.projects import (
     PinRefused,
     authorise_pins,
@@ -90,7 +91,11 @@ async def _authorised(
     except PinRefused as exc:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            {"message": "not available to you", "refused": exc.refused},
+            {
+                "message": "not available to you",
+                "refused": exc.refused,
+                **({"notRead": True} if exc.not_read else {}),
+            },
         ) from exc
 
 
@@ -137,12 +142,14 @@ async def put_pinned(
     return await _session_reply(db, await actor_viewer(db, actor), session)
 
 
-async def _project_dto(db: DbSession, viewer: Viewer, project: m.ChatProject) -> ChatProjectDTO:
+async def _project_dto(
+    db: DbSession, viewer: Viewer, project: m.ChatProject, things: Things | None = None
+) -> ChatProjectDTO:
     return ChatProjectDTO(
         id=str(project.id),
         name=project.name,
         instructions=project.instructions,
-        pinned_refs=await ref_views(db, viewer, list(project.pinned_refs or [])),
+        pinned_refs=await ref_views(db, viewer, list(project.pinned_refs or []), things),
         created_at=project.created_at.isoformat(),
     )
 
@@ -189,7 +196,11 @@ def _refuse_secret_instructions(instructions: str | None) -> None:
 async def get_projects(db: DbSession, actor: _Actor) -> list[ChatProjectDTO]:
     rows = await list_projects(db, tenant_id=actor.principal.tenant_id, member_id=actor.member.id)
     viewer = await actor_viewer(db, actor)
-    return [await _project_dto(db, viewer, p) for p in rows]
+    # One question for all projects: each may wait for a system.
+    refs = [ref for p in rows for ref in p.pinned_refs or [] if isinstance(ref, Mapping)]
+    named = [(str(ref.get("kind") or ""), str(ref.get("id") or "")) for ref in refs]
+    things = await look_up(db, viewer, named)
+    return [await _project_dto(db, viewer, p, things) for p in rows]
 
 
 @router.post("/chat/projects", response_model=ChatProjectDTO, status_code=status.HTTP_201_CREATED)

@@ -1815,10 +1815,27 @@ class TodoDTO(CamelModel):
     status: str
 
 
+class AgentToStartDTO(CamelModel):
+    """An agent the caller may start (`POST /agents/{id}/run`)."""
+
+    id: uuid.UUID
+    name: str
+    role_title: str
+    status: str
+    department_id: uuid.UUID
+    department_name: str
+    is_assistant: bool
+
+
 class RunDTO(CamelModel):
     id: str
     agent_id: str
     state: str
+    #: Of a run started from a thing of the company overview, what the agent got of it when
+    #: it last began to work: `nothing` where it is hidden from the person or the agent, or
+    #: gone, which is not told apart; `not_read` where a system did not answer. None before
+    #: that, and for every other run.
+    thing: Literal["given", "nothing", "not_read"] | None = None
     phase: str | None = None
     output: str | None = None
     #: Why a `failed` run failed, in words an operator can act on (see
@@ -1956,12 +1973,15 @@ class ActiveRunDTO(CamelModel):
 
 class ContextRefViewDTO(CamelModel):
     """A pinned ref as the caller sees it now. `available` is False when the
-    caller can no longer see it; the label is then the one stored at pin time."""
+    caller can no longer see it; the label is then the one stored at pin time.
+    Of a `thing` none is stored, so it is empty then; `not_read` says that it
+    could not be looked up just now, and may be there all the same."""
 
     kind: str
     id: str
     label: str
     available: bool
+    not_read: bool = False
 
 
 class ChatSessionDTO(CamelModel):
@@ -4058,6 +4078,20 @@ class WorldSuggestionDTO(CamelModel):
     reason: Literal["vat", "mail", "domain", "person"]
 
 
+class WorldWaitingDTO(CamelModel):
+    """Only that something waits: what is to be done is on the approval's own page, as it
+    may be about records the person does not see here."""
+
+    approval_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str
+    asks: Literal["read", "change"]
+    #: The tool by its own name, as `GET /mcp/connections/{name}/tool-labels` has it.
+    tool: str
+    system: str
+    since: datetime
+
+
 class WorldThingDTO(CamelModel):
     ref_id: uuid.UUID
     kind: str
@@ -4079,9 +4113,11 @@ class WorldThingDTO(CamelModel):
     #: There may be more open ones: more than twenty, more than the person's own login was
     #: asked for, or it may not read what is open.
     more_open: bool
-    #: What waits for a yes at the thing, the longest first, as `GET /approvals` has it.
-    #: Only what the person may see there and read.
-    waiting: list[ApprovalDTO] = []
+    #: What waits for a yes at the thing, the longest first: at most twenty, of those that
+    #: `GET /approvals` shows the person.
+    waiting: list[WorldWaitingDTO] = []
+    #: There may be more that waits.
+    more_waiting: bool = False
     corrections: list[WorldCorrectionDTO]
     #: What may be the same thing: `a` is a record of this one, `b` the other.
     suggestions: list[WorldSuggestionDTO]
