@@ -82,5 +82,3 @@ WORLD_ASK = NeutralTool(
 
 WORLD_TOOLS: Final = (WORLD_FIND, WORLD_LOOK, WORLD_CONNECT, WORLD_ASK)
 WORLD_TOOL_NAMES: Final = frozenset(tool.name for tool in WORLD_TOOLS)
-#: What an agent may use for somebody outside the organisation.
-FOR_OUTSIDE: Final = frozenset({WORLD_FIND.name, WORLD_LOOK.name})

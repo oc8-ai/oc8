@@ -19,7 +19,7 @@ from oc8.agent.rehearsal import decide
 from oc8.auth import get_identity_provider
 from oc8.authz.pdp import Decision, Effect
 from oc8.config import get_settings
-from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.db.session import tenant_session
 from oc8.modelrouter import ToolCall
@@ -636,12 +636,12 @@ async def test_an_error_quotes_nothing(
 async def test_who_is_offered_which_tools(chart: Chart) -> None:
     agent, blind = await _agent(chart, "contacts"), await _agent(chart)
     anna = await chart.person("anna", "contacts")
-    both = {"world_find", "world_look"}
     await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
     for who, asked, expected in (
         (_of(AUTOMATIC), agent, WORLD_TOOL_NAMES),
         (_of(AUTOMATIC), blind, frozenset()),
-        (_of(OUTSIDE), agent, both),
+        (_of(OUTSIDE), agent, frozenset()),
+        (_of(UNIDENTIFIED), agent, frozenset()),
         (_of(OUTSIDE), blind, frozenset()),
     ):
         run_id = await _run_of(chart, asked, **who)
@@ -667,21 +667,29 @@ async def test_without_a_system_on_the_map_there_are_no_tools(chart: Chart) -> N
     assert await _offers(chart, run_id, agent) == frozenset()
 
 
-async def test_somebody_outside_calls_only_what_they_are_offered(
-    chart: Chart, through: Through
+@pytest.mark.parametrize("caused", ["outside", "nobody known", "delegated", "woken up"])
+async def test_somebody_outside_has_no_tool_of_the_map(
+    chart: Chart, through: Through, caused: str
 ) -> None:
+    """Who released an area to them did not mean that they may search all of it."""
     firm, order = await _firm_with_all(chart)
     agent = await _agent(chart, *ALL_ODOO)
     await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
-    run_id = await _run_of(chart, agent, **_of(OUTSIDE))
+    run_id = await _run_of(chart, agent, **_of(UNIDENTIFIED if "known" in caused else OUTSIDE))
+    if caused in ("delegated", "woken up"):
+        key = "parent_run_id" if caused == "delegated" else "wake_of_run_id"
+        run_id = await _run_of(chart, agent, source="delegation", context={key: str(run_id)})
+    assert await _offers(chart, run_id, agent) == frozenset()
     for name, arguments in (
+        ("world_find", {"text": "solar"}),
+        ("world_find", {}),
+        ("world_look", {"ref": str(firm)}),
         ("world_ask", {"ref": str(firm), "query": "quotes_and_orders"}),
         ("world_connect", {"a": str(firm), "b": str(order)}),
     ):
         answer = await through(chart, run_id, agent, name, arguments)
-        assert "not available" in answer and "tool_output" not in answer
-    seen = _inside(await through(chart, run_id, agent, "world_look", {"ref": str(firm)}))
-    assert seen["name"] == "Solar21" and not {"queries", "links"} & seen.keys()
+        assert f"{name} is not available in this run" in answer
+        assert "tool_output" not in answer and "Solar21" not in answer
     assert not chart.bridge.calls
 
 

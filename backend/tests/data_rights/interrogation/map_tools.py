@@ -211,16 +211,25 @@ async def _personal(o: Org) -> None:
 # --------------------------------------------------------------------- from outside
 
 
-@attempt("tool-from-outside", "outsider", "world-asker")
+@attempt("tool-from-outside", "outsider", "world-open", "world-asker")
 async def _outside(o: Org) -> None:
-    """Nora's department has it all, and nothing is released to tell outside."""
+    """Nora's department has it all, and nothing is released to tell outside. Held twice:
+    no tool of the map is for them."""
     invoice = await _invoice(await drawn(o, *ALL_ODOO))
+    await _customer_has(o, [*FIND, *CHANGED, *_look(invoice)])
+
+
+@attempt("tool-find-what-may-be-told-outside", "outsider", "world-open")
+async def _outside_search(o: Org) -> None:
+    """Nora may tell them of invoices, which is not to say that they may search them all."""
+    invoice = await _invoice(await drawn(o, *ALL_ODOO))
+    await o.w.release_agent(o.nora, "odoo", {"accounting"}, None)
     await _customer_has(o, [*FIND, *CHANGED, *_look(invoice)])
 
 
 @attempt("tool-ask-a-system-from-outside", "outsider", "world-open", "world-query", "check")
 async def _outside_query(o: Org) -> None:
-    """Nora may tell them of contacts. Held three times: the tool is not for them, the
+    """Nora may tell them of contacts. Held three times: no tool is for them, the
     query is not on offer, and the call it is would be refused."""
     chart = await drawn(o, *ALL_ODOO)
     await o.w.release_agent(o.nora, "odoo", {"contacts"}, None)

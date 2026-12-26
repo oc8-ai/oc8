@@ -43,7 +43,6 @@ from oc8.world.contract import CoreKind, LinkKind
 from oc8.world.read import Card, Line, Link, Marks, Record, Thing
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
-    FOR_OUTSIDE,
     WORLD_ASK,
     WORLD_CONNECT,
     WORLD_FIND,
@@ -85,7 +84,7 @@ async def world_tools_for(
         return frozenset()
     if asker is None:
         asker = await _asker_of(db, run)
-    if asker.kind != "person":
+    if asker.kind == "automatic":
         sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
             return frozenset()
@@ -99,10 +98,12 @@ async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset
     from oc8.data_rights.releases import live_member
     from oc8.runtime.person import claimed_role
 
-    if asker.outside:
-        return FOR_OUTSIDE
-    if asker.kind != "person" or asker.member_id is None:
+    if asker.kind == "automatic":
         return WORLD_TOOL_NAMES
+    # An area released to people outside is for what an agent tells them, not for them to
+    # search. Who is not known may be one of them.
+    if asker.kind != "person" or asker.member_id is None:
+        return frozenset()
     member = await live_member(db, asker.member_id)
     if member is None:
         return frozenset()
@@ -300,17 +301,16 @@ async def _look(
         found = await read.view(db, sight, ref_id)
         if found is None:
             return None
-        made_from, queries, silent = found.made_from, [], found.silent
-        if not who["asker"].outside:
-            on_offer = await ways.offered(db, **who, grant=grant, ref_id=ref_id)
-            # Wide on purpose: that a query is on offer tells which areas are open.
-            made_from |= on_offer.made_from
-            silent = [*silent, *on_offer.silent]
-            if isinstance(on_offer, ways.Offered):
-                queries = [
-                    {"query": one.key, "label": _clean(one.label), "finds": one.kind}
-                    for one in on_offer.queries
-                ]
+        on_offer = await ways.offered(db, **who, grant=grant, ref_id=ref_id)
+        # Wide on purpose: that a query is on offer tells which areas are open.
+        made_from = found.made_from | on_offer.made_from
+        silent = [*found.silent, *on_offer.silent]
+        queries = []
+        if isinstance(on_offer, ways.Offered):
+            queries = [
+                {"query": one.key, "label": _clean(one.label), "finds": one.kind}
+                for one in on_offer.queries
+            ]
         linked = _by_urgency(found.links)
         about = [
             *found.records,

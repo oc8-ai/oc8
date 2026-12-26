@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 #: record is from, which is looked at once more as it is sent (`sent-place`). `systems`: the
 #: list of the systems names only what is open too. `list`: an own login's records are asked
 #: for, not picked among all. `steps`: as much is asked for nothing as for something. `now`:
-#: rights are looked up anew. `open`: somebody outside has two of the tools. `mark`: a run
+#: rights are looked up anew. `open`: somebody outside has none of the tools. `mark`: a run
 #: notes what the map told it, so that what it leaves is judged by that. `along`: what is
 #: told along with a record is of the areas the run has read, as nobody notes more.
 MapGuard = Literal[
