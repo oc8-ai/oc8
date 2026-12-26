@@ -1235,6 +1235,32 @@ async def test_who_may_see_a_thing_by_a_release(chart: Chart) -> None:
     assert ([row["name"] for row in only["departments"]], only["agents"]) == (["Sales"], [])
 
 
+async def test_nobody_is_told_of_a_personal_department(chart: Chart) -> None:
+    """The releases refuse one; a row of old may name it all the same."""
+    firm = await chart.ref("Solar21")
+    sales = await chart.acme.team("Sales", **REACH)
+    await chart.acme.release(sales, "odoo", {"contacts"})
+    anna = await chart.acme.person(ANNA, sales)
+    nora = await _agent(chart, sales)
+    await chart.acme.release_agent(nora, "odoo", {"contacts"}, sales)
+    before = await _get(chart, f"/things/{firm}/readers")
+    [record] = before["records"]
+    assert [row["name"] for row in record["agents"][0]["departments"]] == ["Sales"]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        own = m.Department(
+            tenant_id=chart.acme.tenant,
+            name="Anna alone",
+            kind="personal",
+            owner_member_id=anna,
+            frame={"closed": True, **REACH["frame"]},
+        )
+        db.add(own)
+        await db.flush()
+    await chart.acme.release(own.id, "odoo", {"contacts"})
+    await chart.acme.release_agent(nora, "odoo", {"contacts"}, own.id)
+    assert await _get(chart, f"/things/{firm}/readers") == before
+
+
 async def test_only_who_manages_releases_or_the_map_is_told_who_sees_it(chart: Chart) -> None:
     firm = await chart.ref("Solar21")
     hidden = await chart.ref("S1", "sale.order")

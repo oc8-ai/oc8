@@ -808,7 +808,9 @@ async def released_to(
                 departments[department] = (await releases.to(frozenset({department.id}))).kinds
         for agent, _, teams, outside in holders.agents:
             before, beside = agents.get(agent, ({}, False))
-            agents[agent] = (before | dict.fromkeys(teams), beside or outside)
+            # None is released to a personal department; a row of old may still say so.
+            shared = [team for team in teams if team.kind == DEPARTMENT_KIND_STANDARD]
+            agents[agent] = (before | dict.fromkeys(shared), beside or outside)
     #: By agent, whom it may tell of which kinds; None: outside people.
     told: dict[m.Agent, dict[m.Department | None, frozenset[tuple[uuid.UUID, str]]]] = {}
     for agent, (teams_of, outside) in agents.items():
