@@ -4083,8 +4083,11 @@ class WorldSuggestedDTO(CamelModel):
 
 class WorldSystemDTO(CamelModel):
     system: str
+    #: Empty where the system says no more of its data than the areas.
     kinds: list[str]
     areas: list[str]
+    #: The kinds whose records the map has for whoever asks.
+    on_map: list[str]
 
 
 class WorldSystemsDTO(CamelModel):

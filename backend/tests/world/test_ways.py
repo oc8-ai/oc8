@@ -14,15 +14,22 @@ from sqlalchemy import func, select
 
 import oc8
 from oc8 import models as m
+from oc8.agent import mcp_pool
+from oc8.agent.harness.stages.b_direct_access import DirectAccessView
 from oc8.agent.mcp_client import McpToolError
+from oc8.agents.versioning import snapshot_agent
+from oc8.capas.claude_hooks.runner import register_claude_hooks_for_capa
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
-from oc8.data_rights.touched import OUTSIDE_WORDS
+from oc8.data_rights.touched import OUTSIDE_WORDS, system_key
+from oc8.db.engine import get_engine
+from oc8.secrets.service import SecretNotFound
 from oc8.world import ways
 from oc8.world.read import visible_refs
 from oc8.world.sources import mapped, place_of
 from oc8.world.ways import Nothing, Offered, QueryResult, offered, pointer, run_query, system_map
-from tests.data_rights.rights import ALL_ODOO, in_days
+from tests.connections.helpers import enable_plugin_row
+from tests.data_rights.rights import ALL_ODOO, in_days, odoo
 from tests.world.chart import Chart
 from tests.world.source import MARKER
 from tests.world.test_read import _call
@@ -60,17 +67,27 @@ async def _holds(chart: Chart, *firms: uuid.UUID, **more: Any) -> None:
     chart.bridge.records |= records
 
 
+def _granted(who: Asker | uuid.UUID, *systems: str) -> DirectAccessView:
+    """What a conversation of theirs with Oscar was granted."""
+    member = who.member_id if isinstance(who, Asker) else who
+    return DirectAccessView(member, {system: () for system in systems})
+
+
 async def _offered(
     chart: Chart,
     who: Asker | uuid.UUID,
     ref: uuid.UUID,
     agent: m.Agent | None = None,
     own_login: bool = True,
+    grant: DirectAccessView | None = None,
+    run: m.AgentRun | None = None,
 ) -> list[str] | None:
-    """The keys of the queries on offer. None: there is no such record."""
+    """The keys of the queries on offer. None: there is no such record. `grant`: of a
+    conversation with Oscar; without one, that of the system asked about."""
     asker = who if isinstance(who, Asker) else Asker("person", who)
+    asking: dict[str, Any] = {"agent": agent, "run": run, "grant": grant or _granted(who, "odoo")}
     async with chart.acme.app_session(chart.acme.tenant) as db:
-        found = await offered(db, asker=asker, agent=agent, own_login=own_login, ref_id=ref)
+        found = await offered(db, asker=asker, own_login=own_login, ref_id=ref, **asking)
     return [query.key for query in found.queries] if isinstance(found, Offered) else None
 
 
@@ -81,12 +98,14 @@ async def _run(
     key: str = "quotes_and_orders",
     agent: m.Agent | None = None,
     own_login: bool = True,
+    grant: DirectAccessView | None = None,
+    run: m.AgentRun | None = None,
 ) -> QueryResult | Nothing:
     asker = who if isinstance(who, Asker) else Asker("person", who)
-    async with chart.acme.app_session(chart.acme.tenant) as db:
-        return await run_query(
-            db, asker=asker, agent=agent, own_login=own_login, ref_id=ref, key=key
-        )
+    asking: dict[str, Any] = {"agent": agent, "run": run, "grant": grant or _granted(who, "odoo")}
+    return await run_query(
+        chart.acme.tenant, asker=asker, own_login=own_login, ref_id=ref, key=key, **asking
+    )
 
 
 async def _names(*asked: Any, **more: Any) -> list[str] | None:
@@ -312,6 +331,73 @@ async def test_oscar_asks_as_the_person_and_never_without_one(chart: Chart) -> N
     assert await _offered(chart, anna, firm, oscar) == []
 
 
+async def test_oscar_needs_the_grant_of_the_conversation(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    anna, ben = await _person(chart, "anna", *ALL_ODOO), await _person(chart, "ben", *ALL_ODOO)
+    oscar = await _agent(chart, is_tenant_assistant=True)
+    assert await _offered(chart, anna, firm, oscar) == EVERY
+    unknown = await _run(chart, anna, firm, "no_such_query", oscar)
+    chart.bridge.calls.clear()
+    for grant in (_granted(anna), _granted(anna, "desk"), _granted(ben, "odoo")):
+        assert await _offered(chart, anna, firm, oscar, grant=grant) == []
+        assert await _run(chart, anna, firm, agent=oscar, grant=grant) == unknown
+    assert not chart.bridge.calls
+    # The person themselves needs none.
+    assert await _names(chart, anna, firm, grant=_granted(anna)) == ["S1"]
+
+
+async def test_a_run_is_held_to_the_rules_it_began_with(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    agent = await _agent(chart, *ALL_ODOO, narrowing=REACH["frame"])
+    await _rule(chart, agent, _rules(_when("model", "account.move", "never")))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        payload = await snapshot_agent(db, await db.get_one(m.Agent, agent.id))
+        fields = {"tenant_id": chart.acme.tenant, "agent_id": agent.id}
+        began = m.AgentVersion(version_no=1, payload=payload, payload_hash=b"x", **fields)
+        db.add(began)
+        await db.flush()
+        run = m.AgentRun(agent_version_id=began.id, context={}, **fields)
+    await chart.acme.change(m.Agent, agent.id, guardrails={})
+    left = ["open_tickets", "quotes_and_orders"]
+    assert await _offered(chart, AUTOMATIC, firm, agent) == EVERY
+    assert await _offered(chart, AUTOMATIC, firm, agent, run=run) == left
+    chart.bridge.calls.clear()
+    assert isinstance(await _run(chart, AUTOMATIC, firm, "open_invoices", agent, run=run), Nothing)
+    assert not chart.bridge.calls
+
+
+async def test_where_a_capa_checks_the_call_there_is_no_query(chart: Chart) -> None:
+    """Nobody asks it here, so what it would block must not run."""
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    anna = await chart.acme.person("anna@acme.test", agent.department_id)
+
+    def checks(matcher: str) -> None:
+        action = {"type": "http", "url": "https://hooks.example/vet"}
+        register_claude_hooks_for_capa(
+            chart.acme.tenant,
+            capa_id=matcher,
+            plugin_name="vet",
+            capa_path="/nowhere",
+            trust_level="community",
+            granted_permissions=["hooks:claude:http"],
+            claude_hooks={"events": {"PreToolUse": [{"matcher": matcher, "hooks": [action]}]}},
+        )
+
+    checks("create_record")
+    for asked in (None, agent):
+        assert await _offered(chart, anna, firm, asked) == EVERY
+    checks("search_records")
+    chart.bridge.calls.clear()
+    for asked in (None, agent):
+        assert await _offered(chart, anna, firm, asked) == []
+        assert await _names(chart, anna, firm, agent=asked) is None
+    assert not chart.bridge.calls
+
+
 # ------------------------------------------------------------------- through an agent
 
 _ORDERS = {"scope": {"connection": "odoo", "tool": "search_records"}}
@@ -380,6 +466,42 @@ async def test_a_call_that_is_counted_counts(chart: Chart, monkeypatch: pytest.M
     monkeypatch.setattr(ways._Asking, "full", not_full)
     chart.bridge.calls.clear()
     assert await _names(chart, AUTOMATIC, firm, agent=agent) is None and not chart.bridge.calls
+
+
+async def _counted(chart: Chart, most: int) -> m.Agent:
+    limit = {"tools": ["search_records"], "max": most, "per": "day"}
+    tool = {**REACH["frame"]["tools"]["odoo"], "limits": [limit]}
+    agent = await _agent(chart, *ALL_ODOO)
+    await chart.acme.change(m.Department, agent.department_id, frame={"tools": {"odoo": tool}})
+    return agent
+
+
+async def test_a_call_that_never_went_out_is_not_counted(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    agent = await _counted(chart, 1)
+
+    async def gone(*_: Any, **__: Any) -> str:
+        raise SecretNotFound("gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("oc8.agent.mcp_env.resolve_secret", gone)
+        found = await _run(chart, AUTOMATIC, firm, agent=agent)
+    assert isinstance(found, QueryResult) and found.problem == "login_incomplete"
+    assert not chart.bridge.calls
+    # Held back before it was sent, or no session came about.
+    for fails in (mcp_pool.McpThrottled("odoo", 9.0), RuntimeError()):
+        chart.bridge.fails = mcp_pool.mark_not_reached(fails)
+        found = await _run(chart, AUTOMATIC, firm, agent=agent)
+        assert isinstance(found, QueryResult) and found.problem in ("busy", "unreachable")
+    # One that failed there may have been answered: it counts.
+    chart.bridge.fails = TimeoutError()
+    assert await _offered(chart, AUTOMATIC, firm, agent) == EVERY
+    found = await _run(chart, AUTOMATIC, firm, agent=agent)
+    assert isinstance(found, QueryResult) and found.problem == "no_answer"
+    assert await _offered(chart, AUTOMATIC, firm, agent) == []
 
 
 async def test_the_review_of_an_agent_runs_no_query(chart: Chart) -> None:
@@ -530,6 +652,35 @@ async def test_a_long_list_is_capped_and_says_so(
     assert isinstance(whole, QueryResult) and not whole.capped and len(_ids(chart)) == 2
 
 
+async def test_a_list_the_system_cuts_is_capped_too(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its newest may be such as the map has not read yet: some that the person sees
+    were then not asked about."""
+    monkeypatch.setattr(ways, "MOST_IDS", 2)
+    anna = await _person(chart, "anna")
+    await chart.acme.credential(owner=anna)
+    told = []
+    for many, hidden in ((1, 0), (600, 0), (600, 3)):
+        await chart.forget()
+        firm, employee = await chart.ref("Solar21"), await chart.ref("employee", kind="person")
+        await chart.link(employee, firm, "works_at")
+        for n in range(hidden):
+            someone = await chart.ref(f"hidden {n}", kind="person")
+            await chart.link(someone, firm, "works_at")
+        await chart.opens(firm, employee)
+        [_, known] = chart.bridge.records["res.partner"]
+        chart.bridge.records["res.partner"] += [
+            {**known, "id": 10_000 + n, "write_date": "2099-01-01T00:00:00+00:00"}
+            for n in range(many)
+        ]
+        await _holds(chart, firm)
+        found = await _run(chart, anna, firm)
+        assert isinstance(found, QueryResult)
+        told.append((found.capped, len(_ids(chart))))
+    assert told == [(False, 2), (True, 1), (True, 1)]
+
+
 async def test_what_the_kind_leaves_out_is_left_out_of_a_query(chart: Chart) -> None:
     """And nothing else is added to what the capa declares."""
     firm = await chart.ref("Solar21")
@@ -635,10 +786,93 @@ async def test_nothing_of_an_answer_is_kept_or_logged(
     before = await rows()
     found = await _run(chart, anna, firm)
     assert isinstance(found, QueryResult) and found.records[0]["commitment_date"] == MARKER
-    assert await rows() == before and MARKER not in caplog.text
+    # But for the one event that it was asked.
+    assert await rows() == before | {"audit_event": before["audit_event"] + 1}
+    assert MARKER not in caplog.text
     # Asked anew each time.
     await _run(chart, anna, firm)
     assert len(chart.bridge.calls) == 2
+
+
+async def _audited(chart: Chart) -> list[m.AuditEvent]:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        return list(await db.scalars(select(m.AuditEvent).order_by(m.AuditEvent.seq)))
+
+
+async def test_a_query_leaves_one_event_that_names_no_record(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm, commitment_date=MARKER)
+    agent = await _agent(chart, *ALL_ODOO)
+    anna = await chart.acme.person("anna@acme.test", agent.department_id)
+    oscar = await chart.acme.agent(agent.department_id, is_tenant_assistant=True)
+    told = {
+        "tool": "search_records",
+        "connection": "odoo",
+        "query": "quotes_and_orders",
+        "outcome": "ok",
+    }
+    ours, hers = {**told, "login": "organisation"}, {**told, "login": "own"}
+    # What is only listed or refused is no call.
+    await _offered(chart, anna, firm)
+    await _run(chart, anna, firm, "no_such_query")
+    assert await _audited(chart) == []
+    await _run(chart, anna, firm)
+    await _run(chart, AUTOMATIC, firm, agent=agent)
+    await _run(chart, anna, firm, agent=agent)
+    await chart.acme.credential(owner=anna)
+    await _run(chart, anna, firm, agent=oscar)
+    chart.bridge.fails = RuntimeError(MARKER)
+    await _run(chart, anna, firm)
+    events = await _audited(chart)
+    assert {(e.category, e.action, e.decision) for e in events} == {
+        ("tool_action", "world.query", "allow")
+    }
+    member = {"on_behalf_of": str(anna)}
+    assert [(e.actor_type, e.actor_id, e.resource) for e in events] == [
+        ("operator", anna, ours),
+        ("agent", agent.id, ours),
+        ("agent", agent.id, ours | member),
+        ("agent", oscar.id, hers | member),
+        ("operator", anna, {**hers, "outcome": "unreachable"}),
+    ]
+    assert {e.responsible_id for e in events if e.actor_type == "operator"} == {"anna@acme.test"}
+    number = await _number(chart, firm)
+    kept = "".join(repr(vars(e)) for e in events)
+    assert not any(one in kept for one in (MARKER, "Solar21", "S1", str(firm), f"'{number}'"))
+
+
+async def test_no_session_is_held_while_the_system_is_asked(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    await _person(chart, "anna", *ALL_ODOO)
+    held = []
+
+    async def look() -> None:
+        held.append(get_engine().pool.checkedout())  # type: ignore[attr-defined]
+
+    chart.bridge.meanwhile = look
+    path = f"/things/{firm}/queries/quotes_and_orders"
+    answer = await _call(chart, "POST", path, "anna@acme.test")
+    assert answer.status_code == 200, answer.text
+    assert held == [0]
+
+
+async def test_how_often_a_person_asks_is_limited(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.api.v1.world.QUERIES_PER_WINDOW", 2, raising=False)
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    for name in ("anna", "ben"):
+        await _person(chart, name, *ALL_ODOO)
+    path = f"/things/{firm}/queries/quotes_and_orders"
+    # Also what there is not: the answer tells nothing of it.
+    nowhere = f"/things/{uuid.uuid4()}/queries/quotes_and_orders"
+    answers = [await _call(chart, "POST", p, "anna@acme.test") for p in (path, nowhere, path)]
+    assert [one.status_code for one in answers] == [200, 404, 429]
+    assert 1 <= int(answers[-1].headers["Retry-After"]) <= 60
+    assert (await _call(chart, "POST", nowhere, "anna@acme.test")).text == answers[-1].text
+    assert (await _call(chart, "POST", path, "ben@acme.test")).status_code == 200
 
 
 async def test_an_answer_says_what_it_was_made_from(chart: Chart) -> None:
@@ -667,37 +901,172 @@ async def test_an_answer_says_what_it_was_made_from(chart: Chart) -> None:
 
 
 async def _map(chart: Chart, who: Any, **asked: Any) -> dict[str, tuple[list[str], list[str]]]:
-    async with chart.asks(who, **asked) as (db, sight):
-        found = await system_map(db, sight)
+    found = await _whole_map(chart, who, **asked)
     return {one.system: (one.kinds, one.areas) for one in found.systems}
 
 
 async def test_the_system_map_has_only_what_the_asker_reaches(chart: Chart) -> None:
     await chart.on("desk")
-    anna = await chart.person("anna", "contacts", "accounting")
+    anna = await _person(chart, "anna", "contacts", "accounting")
     kinds = ["address", "company", "credit_note", "invoice", "person"]
     assert await _map(chart, anna) == {"odoo": (kinds, ["accounting", "contacts"])}
-    ben = await chart.person("ben", desk=True)
+    ben = await _in_team(chart, "ben", _switched_on("desk"), desk={"all"})
     assert (await _map(chart, ben)).keys() == {"desk"}
     assert await _map(chart, chart.acme.admin) == {}
 
 
 async def test_an_own_login_says_itself_which_kinds_it_opens(chart: Chart) -> None:
-    anna = await chart.person("anna", "contacts")
+    anna = await _person(chart, "anna", "contacts")
     await chart.acme.credential(owner=anna)
     chart.bridge.records = {"sale.order": []}
     kinds = ["address", "company", "order", "person"]
     assert await _map(chart, anna) == {"odoo": (kinds, ["contacts", "sales"])}
-    async with chart.asks(anna) as (db, sight):
-        found = await system_map(db, sight)
-        assert found.by_own_login and not found.silent
-        assert found.made_from == sight.own_marks | {chart.entry("contacts")}
+    found = await _whole_map(chart, anna)
+    assert found.by_own_login and not found.silent
+    hers = f"{chart.keys['odoo']}:member:{anna}"
+    assert found.made_from == {hers, chart.entry("contacts")}
     # Not without her word, and one that does not answer opens nothing.
-    assert (await _map(chart, anna, own_login=False))["odoo"][1] == ["contacts"]
+    assert await _map(chart, anna, own_login=False) == {}
     chart.bridge.fails = TimeoutError()
-    async with chart.asks(anna) as (db, sight):
-        found = await system_map(db, sight)
+    found = await _whole_map(chart, anna)
     assert [one.areas for one in found.systems] == [["contacts"]] and found.silent == ["odoo"]
+
+
+def _switched_on(*systems: str, **tool: Any) -> dict[str, Any]:
+    on = {"enabled": True, "read": True, **tool}
+    return {"tools": {system: on for system in systems}}
+
+
+async def _connected(chart: Chart, capa: str, login_type: str, **values: str) -> uuid.UUID:
+    """A system that is in use, and not switched on for the map."""
+    acme = chart.acme
+    await enable_plugin_row(acme.app_session, acme.tenant, capa)
+    conn = odoo(acme.tenant, capa)
+    conn.connected = True
+    await acme.system(conn)
+    login = await acme.credential(**values)
+    await acme.change(m.Credential, login, credential_type=login_type)
+    return conn.id
+
+
+async def _in_team(chart: Chart, name: str, frame: dict[str, Any], **areas: set[str]) -> uuid.UUID:
+    team = await chart.acme.team(f"Team of {name}", frame=frame)
+    for system, released in areas.items():
+        await chart.acme.release(team, system, released)
+    return await chart.acme.person(f"{name}@acme.test", team)
+
+
+async def _whole_map(chart: Chart, who: Any, **asked: Any) -> ways.SystemMap:
+    asker = who if isinstance(who, Asker) else Asker("person", who)
+    asked = {"agent": None, "run": None, "own_login": True, **asked}
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        return await system_map(db, asker=asker, **asked)
+
+
+async def test_a_system_the_map_does_not_know_is_listed_too(chart: Chart) -> None:
+    ids = [
+        await _connected(chart, "desk_mcp", "desk_login"),
+        await _connected(chart, "jira_mcp", "jira_login", url="https://acme.atlassian.net"),
+    ]
+    every = _switched_on("odoo", "desk", "jira")
+    anna = await _in_team(chart, "anna", every, odoo={"contacts"}, desk={"all"}, jira={"all"})
+    found = await _whole_map(chart, anna)
+    kinds = ["address", "company", "person"]
+    desk, jira, odoo_ = {one.system: one for one in found.systems}.values()
+    assert (desk.system, desk.areas, desk.on_map) == ("desk", ["all"], [])
+    assert {"company", "invoice", "order"} <= set(desk.kinds)
+    # Nothing but its areas is declared.
+    assert jira == ways.SystemEntry("jira", [], ["all"], [])
+    assert odoo_ == ways.SystemEntry("odoo", kinds, ["contacts"], kinds)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        keys = [system_key(await db.get_one(m.McpConnection, id_)) for id_ in ids]
+    assert found.made_from == {chart.entry("contacts"), *(f"{key}:all" for key in keys)}
+
+
+@pytest.mark.parametrize(
+    "why", ["not released", "switched off", "no right", "ask first", "off for all"]
+)
+async def test_a_system_out_of_reach_is_missing_without_a_word(chart: Chart, why: str) -> None:
+    frame = _switched_on("odoo", "desk")
+    if why == "switched off":
+        frame["tools"]["desk"] = {"enabled": False, "read": True}
+    if why == "no right":
+        frame["tools"]["desk"] = {"enabled": True, "modify": True}
+    if why == "ask first":
+        frame["tools"]["desk"] = {**frame["tools"]["desk"], **_ACTION}
+    areas = {"odoo": {"contacts"}, "desk": set() if why == "not released" else {"all"}}
+    anna = await _in_team(chart, "anna", frame, **areas)
+    before = await _whole_map(chart, anna)
+    assert [one.system for one in before.systems] == ["odoo"]
+    await _connected(chart, "desk_mcp", "desk_login")
+    if why == "off for all":
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            capa = await db.scalar(select(m.Capa.id).where(m.Capa.name == "desk_mcp"))
+            [row] = await db.scalars(
+                select(m.CapaInstallation).where(m.CapaInstallation.capa_id == capa)
+            )
+            row.status = "disabled"
+    assert await _whole_map(chart, anna) == before
+    # An administrator by role reaches nothing by that.
+    assert (await _whole_map(chart, chart.acme.admin)).systems == []
+
+
+async def test_a_mapped_system_switched_off_for_somebody_is_missing(chart: Chart) -> None:
+    anna = await _in_team(chart, "anna", {}, odoo={"contacts"})
+    assert (await _whole_map(chart, anna)).systems == []
+    # Nor is it said that it did not answer.
+    await chart.acme.credential(owner=anna)
+    chart.bridge.fails = TimeoutError()
+    found = await _whole_map(chart, anna)
+    assert (found.systems, found.silent) == ([], [])
+
+
+async def test_an_own_login_opens_a_system_nothing_is_released_of(chart: Chart) -> None:
+    await _connected(chart, "jira_mcp", "jira_login", url="https://acme.atlassian.net")
+    anna = await _in_team(chart, "anna", _switched_on("jira"))
+    ben = await _in_team(chart, "ben", _switched_on("jira"))
+    login = await chart.acme.credential(owner=anna, url="https://acme.atlassian.net")
+    await chart.acme.change(m.Credential, login, credential_type="jira_login")
+    found = await _whole_map(chart, anna)
+    assert [one.system for one in found.systems] == ["jira"] and found.by_own_login
+    assert f"jira_mcp/primary:member:{anna}" in found.made_from
+    assert "jira_mcp/primary:all" not in found.made_from
+    assert (await _whole_map(chart, ben)).systems == []
+    assert (await _whole_map(chart, anna, own_login=False)).systems == []
+
+
+async def test_the_system_map_of_an_agent_keeps_to_its_rules(chart: Chart) -> None:
+    await _connected(chart, "jira_mcp", "jira_login", url="https://acme.atlassian.net")
+    team = await chart.acme.team("Agents", frame=_switched_on("odoo", "jira"))
+    await chart.acme.release(team, "odoo", {"contacts", "accounting"})
+    await chart.acme.release(team, "jira", {"all"})
+    agent = await chart.acme.agent(team)
+    anna = await chart.acme.person("anna@acme.test", team)
+
+    async def areas(who: Any) -> dict[str, list[str]]:
+        found = await _whole_map(chart, who, agent=agent)
+        return {one.system: one.areas for one in found.systems}
+
+    assert await areas(anna) == {"odoo": ["accounting", "contacts"], "jira": ["all"]}
+    # What it answers outside people with was not released.
+    assert await areas(OUTSIDE) == {} == await areas(UNIDENTIFIED)
+    never = {"scope": {"connection": "jira"}, "conditions": [], "state": "never"}
+    await _rule(chart, agent, _rules(_when("model", "account.move", "never"), never))
+    assert await areas(anna) == {"odoo": ["contacts"]}
+
+
+async def test_somebodys_own_agent_tells_nobody_else_what_it_reaches(chart: Chart) -> None:
+    anna = await _in_team(chart, "anna", _switched_on("odoo"))
+    own = {"kind": "personal", "owner_member_id": chart.acme.admin}
+    closed = {"closed": True, **_switched_on("odoo")}
+    mine = await chart.acme.team("Mine", frame=closed, **own)
+    hers = await chart.acme.agent(mine)
+    await chart.acme.credential(owner=anna)
+    for who in (anna, AUTOMATIC):
+        assert (await _whole_map(chart, who, agent=hers)).systems == []
+    await chart.acme.change(m.Department, mine, owner_member_id=anna)
+    chart.bridge.records = {"res.partner": []}
+    assert [one.system for one in (await _whole_map(chart, anna, agent=hers)).systems] == ["odoo"]
 
 
 async def test_a_query_with_another_tool_is_not_offered(
@@ -740,7 +1109,7 @@ async def test_a_pointer_says_how_to_reach_a_record(chart: Chart) -> None:
     number = await _number(chart, bill)
     found = await _pointer(chart, anna, bill)
     assert (found.system, found.entity, found.record_id) == ("odoo", "account.move", str(number))
-    assert found.url == f"https://odoo.acme.test/odoo/account.move/{number}"
+    assert found.url == f"https://odoo.acme.test/web#id={number}&model=account.move&view_type=form"
     assert found.tool == "get_record"
     fields = found.arguments.pop("fields")
     assert found.arguments == {"model": "account.move", "record_id": number}
@@ -802,7 +1171,8 @@ async def test_the_endpoints_send_no_word_of_what_an_answer_was_made_from(chart:
     who = "anna@acme.test"
     systems = await _call(chart, "GET", "/systems", who)
     kinds = ["address", "company", "deal", "order", "person"]
-    listed = [{"system": "odoo", "kinds": kinds, "areas": ["contacts", "sales"]}]
+    areas = ["contacts", "sales"]
+    listed = [{"system": "odoo", "kinds": kinds, "areas": areas, "onMap": kinds}]
     assert systems.json() == {"systems": listed, "silent": [], "byOwnLogin": False}
     queries = await _call(chart, "GET", f"/things/{firm}/queries", who)
     [query] = queries.json()["queries"]

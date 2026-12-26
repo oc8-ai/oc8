@@ -4,7 +4,7 @@ it, and the few checked queries a capa declares about a kind of record.
 A query is a live call of the asker's. It is offered and run only where that very call
 would go through without anybody being asked, and with the login the call would have,
 their own first. Its text is the capa's, only the ids are filled in, and nothing of the
-answer is stored.
+answer is stored: the audit has that it was asked, by whom and with which login.
 
 What is hidden, what is not there and what may not be asked get one answer (`Nothing`).
 """
@@ -12,7 +12,7 @@ What is hidden, what is not there and what may not be asked get one answer (`Not
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
@@ -20,11 +20,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.mcp_pool import never_reached_the_tool
+from oc8.audit import append_event
 from oc8.data_rights.touched import system_key
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.world.contract import WITHIN_A_THING
-from oc8.world.fetch import query_arguments, run_declared
+from oc8.world.fetch import DeclaredCall, answer_to, prepared, query_arguments
 from oc8.world.problems import Problem, WorldProblem
 from oc8.world.read import Marks, visible_refs
 from oc8.world.sight import (
@@ -32,7 +35,7 @@ from oc8.world.sight import (
     SeenRef,
     WorldSight,
     confirmed,
-    naming,
+    parts_shown,
     visible,
     world_sight,
 )
@@ -40,6 +43,8 @@ from oc8.world.sources import Login, login_of, mapped, organisation_login, place
 from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
+    from oc8.agent.harness.stages.b_direct_access import DirectAccessView
+    from oc8.agent.harness.stages.b_usage_limit import UsageHold
     from oc8.authz.pdp import ToolPolicy, UsageLimit
     from oc8.capas.manifest import ToolPackConnection
     from oc8.connections.integrations import Integration
@@ -53,11 +58,15 @@ MOST_IDS: Final = MOST_ASKED
 
 @dataclass(frozen=True)
 class SystemEntry:
-    """A connected system, as far as the asker reaches it."""
+    """A connected system, as far as a live call of the asker's reaches."""
 
     system: str
+    #: Empty where the capa declares no more of its data than the areas.
     kinds: list[str]
     areas: list[str]
+    #: The kinds whose records the map has for the asker. Of a system that is not
+    #: switched on, or on for others only, none.
+    on_map: list[str]
 
 
 @dataclass(frozen=True)
@@ -106,7 +115,8 @@ class QueryResult:
     records: list[dict[str, Any]]
     #: There are more than these.
     more: bool
-    #: The record has more visible addresses and people than were asked about.
+    #: The record has more addresses and people, all of which the asker may see, than
+    #: were asked about.
     capped: bool
     #: Why there is no answer: then `records` says nothing.
     problem: Problem | None
@@ -125,31 +135,141 @@ class Nothing:
 # ------------------------------------------------------------------ the system map
 
 
-async def system_map(db: AsyncSession, sight: WorldSight) -> SystemMap:
-    """The systems the asker reaches, with the kinds of data and the areas. Of one they
-    have a login to, it says itself which kinds that opens."""
+async def system_map(
+    db: AsyncSession,
+    *,
+    asker: Asker,
+    agent: m.Agent | None,
+    run: m.AgentRun | None,
+    own_login: bool,
+) -> SystemMap:
+    """The systems the asker can read live without anybody being asked, whether the map
+    has them or not, by what the connected capas declare. `agent` and `own_login`: as
+    `world_sight`; `run`: the agent's, if there is one."""
+    from oc8.connections.integrations import integration_enabled, integration_of_row
+    from oc8.data_rights.areas import is_data_system
+
+    sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
     await confirmed(db, sight, [])
-    rows = await db.execute(
-        select(m.WorldSource.id, m.McpConnection)
-        .join(m.McpConnection, m.McpConnection.id == m.WorldSource.connection_id)
-        .where(m.WorldSource.tenant_id == sight.tenant_id, one_of(m.WorldSource.id, sight.kinds))
-    )
-    kinds: dict[str, set[str]] = {}
-    areas: dict[str, set[str]] = {}
-    for source_id, conn in rows.tuples():
-        if (found := mapped(conn)) is None:
+    systems: list[SystemEntry] = []
+    names: set[str] = set()
+    marks: set[str] = set()
+    by_own = sight.by_own_login
+    for caller in await _callers(db, sight, asker, agent, run, own_login):
+        conn, integration = caller.conn, integration_of_row(caller.conn)
+        names.add(conn.name)
+        if (
+            integration is None
+            or not is_data_system(conn)
+            or not await integration_enabled(db, integration)
+        ):
             continue
+        login = await _login(db, sight, asker, own_login, caller, integration, None)
+        if login is None:
+            continue
+        own = login.owner_member_id is not None
+        place = system_key(conn), place_of(conn, login)
+        sources = [source_id for source_id, of in sight.places.items() if of == place]
+        there = {entity for source_id in sources for entity in _reached(sight, source_id)}
+        kinds: set[str] = set()
+        areas: set[str] = set()
+        on_map: set[str] = set()
+        seen: dict[str, bool] = {}
+        for read in _reads(conn):
+            # Their own login says itself which kinds it opens.
+            if own and sources and read.entity not in there:
+                continue
+            if not _decided(caller, read.tool, read.arguments):
+                continue
+            if read.area not in seen:
+                seen[read.area] = own or await _is_open(db, asker, caller, read)
+            if seen[read.area]:
+                areas.add(read.area)
+                kinds |= read.kinds
+                on_map |= read.kinds if read.entity in there else frozenset()
+        if areas:
+            systems.append(SystemEntry(conn.name, sorted(kinds), sorted(areas), sorted(on_map)))
+            marks |= {f"{place[0]}:{f'member:{sight.member_id}' if own else a}" for a in areas}
+            by_own = by_own or own
+    systems.sort(key=lambda entry: entry.system)
+    # Of a system that is switched off for them nothing is said, not that it is silent.
+    silent = sorted(sight.silent & names)
+    return SystemMap(systems, silent, by_own, _everything(sight) | marks)
+
+
+@dataclass(frozen=True)
+class _Read:
+    """A call that reads one area of a system."""
+
+    tool: str
+    arguments: dict[str, Any]
+    area: str
+    entity: str = ""
+    kinds: frozenset[str] = frozenset()
+
+
+def _reads(conn: m.McpConnection) -> Iterator[_Read]:
+    """The reads that stand for all of a system: for each kind of record the map knows
+    of it the list, else every tool that reads, for each area."""
+    from oc8.agent.mcp_auth import mcp_auth
+    from oc8.agent.tool_semantics import call_entity
+    from oc8.capas.discovery import resolve_tool_pack_connection
+
+    if (found := mapped(conn)) is not None:
         declared, world = found
-        for entity in _reached(sight, source_id):
-            name = sight.systems[source_id]
-            kinds.setdefault(name, set()).update(world.entities[entity].kinds)
-            areas.setdefault(name, set()).add(declared.data_areas[entity])
-    return SystemMap(
-        [SystemEntry(name, sorted(kinds[name]), sorted(areas[name])) for name in sorted(kinds)],
-        sorted(sight.silent),
-        sight.by_own_login,
-        _everything(sight),
+        for entity, decl in world.entities.items():
+            arguments = world.page.arguments(
+                entity,
+                fields=["id", *decl.fields],
+                where=decl.leave_out,
+                order="id",
+                limit=world.page.size,
+            )
+            area = declared.data_areas[entity]
+            yield _Read(world.list_tool, arguments, area, entity, frozenset(decl.kinds))
+        return
+    config = conn.config or {}
+    pack = resolve_tool_pack_connection(
+        str(config.get("_plugin_name", "")), str(config.get("_connection_key", ""))
     )
+    # These return no records.
+    nothing = pack.metadata_tools if pack is not None else ()
+    tools = [t for t in (mcp_auth(conn).tool_scopes or {}).get("read") or () if t not in nothing]
+    if pack is None or not pack.data_areas:
+        yield from (_Read(tool, {}, "all") for tool in tools)
+        return
+    spec = pack.config.get("focus_spec") or {}
+    for entity, area in pack.data_areas.items():
+        arguments = {str(spec["entity_field"]): entity} if spec.get("entity_field") else {}
+        for tool in tools:
+            if call_entity(tool, arguments, spec) == entity:
+                yield _Read(tool, arguments, area, entity)
+
+
+async def _is_open(db: AsyncSession, asker: Asker, caller: _Caller, read: _Read) -> bool:
+    """Whether the data rights let the asker see the area on the organisation's login."""
+    from oc8.data_rights.decide import decide_data
+    from oc8.data_rights.releases import live_member, release_for, team_departments
+
+    conn, areas = caller.conn, frozenset({read.area})
+    if caller.agent is not None:
+        verdict = await decide_data(
+            db,
+            asker=asker,
+            agent=caller.agent,
+            conn=conn,
+            tool=read.tool,
+            arguments=read.arguments,
+            own_account=False,
+            areas=areas,
+        )
+        return verdict.allowed
+    member = await live_member(db, caller.member_id) if caller.member_id else None
+    if member is None:
+        return False
+    theirs = await team_departments(db, member)
+    found = await release_for(db, conn=conn, departments=theirs, outside=False, areas=areas)
+    return found is not None
 
 
 def _reached(sight: WorldSight, source_id: uuid.UUID) -> frozenset[str]:
@@ -238,15 +358,24 @@ def _leads_to(conn: m.McpConnection, login: Login, source: m.WorldSource) -> boo
 
 
 async def offered(
-    db: AsyncSession, *, asker: Asker, agent: m.Agent | None, own_login: bool, ref_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    asker: Asker,
+    agent: m.Agent | None,
+    run: m.AgentRun | None,
+    own_login: bool,
+    grant: DirectAccessView | None,
+    ref_id: uuid.UUID,
 ) -> Offered | Nothing:
     """The queries about a record that the asker may run. `agent` and `own_login`: as
-    `world_sight`."""
+    `world_sight`; `run`: the agent's, whose version has the rules; `grant`: what the
+    conversation granted Oscar, as loaded now (`load_direct_access`). He asks nothing
+    without it, and nobody else needs one."""
     sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
     ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
     if ref is None:
         return Nothing(_everything(sight))
-    asking = await _asking(db, sight, asker, agent, own_login, ref)
+    asking = await _asking(db, sight, asker, agent, run, own_login, grant, ref)
     queries = (
         [
             Query(query.key, query.label, asking.translations(query.label), asking.kind_of(query))
@@ -260,37 +389,61 @@ async def offered(
 
 
 async def run_query(
-    db: AsyncSession,
+    tenant_id: uuid.UUID,
     *,
     asker: Asker,
     agent: m.Agent | None,
+    run: m.AgentRun | None,
     own_login: bool,
+    grant: DirectAccessView | None,
     ref_id: uuid.UUID,
     key: str,
 ) -> QueryResult | Nothing:
     """What a query on offer (`offered`) finds for the record now, and for a company its
-    addresses and people as far as the asker sees them."""
-    sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
-    ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
-    if ref is None:
-        return Nothing(_everything(sight))
-    asking = await _asking(db, sight, asker, agent, own_login, ref)
-    query = asking.queries.get(key) if asking else None
-    if asking is None or query is None:
-        return Nothing(_everything(sight))
-    about = [ref, *await _parts(db, sight, ref)]
-    capped, about = len(about) > MOST_IDS, about[:MOST_IDS]
-    ids = [as_id(one.record_id) for one in about]
-    # The rules see the ids too.
-    if not await asking.allows(query, ids) or not await asking.counts(query, ids):
-        return Nothing(_everything(sight))
+    addresses and people as far as the asker sees them. On sessions of its own: none is
+    open while the system answers, and that it was asked stays in the audit."""
+    from oc8.db.session import tenant_session
+
+    call: DeclaredCall | None = None
+    problem: Problem | None = None
+    async with tenant_session(tenant_id) as db:
+        sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
+        ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
+        if ref is None:
+            return Nothing(_everything(sight))
+        asking = await _asking(db, sight, asker, agent, run, own_login, grant, ref)
+        query = asking.queries.get(key) if asking else None
+        if asking is None or query is None:
+            return Nothing(_everything(sight))
+        parts, capped = await _parts(db, sight, ref)
+        about = [ref, *parts]
+        capped, about = capped or len(about) > MOST_IDS, about[:MOST_IDS]
+        ids = [as_id(one.record_id) for one in about]
+        # The rules see the ids too.
+        if not await asking.allows(query, ids):
+            return Nothing(_everything(sight))
+        try:
+            call = await prepared(db, asking.source, query, login=asking.login, record_ids=ids)
+        except WorldProblem as exc:
+            # A sign-in that was renewed is stored all the same.
+            problem = exc.code
     records: list[dict[str, Any]] = []
-    more, problem = False, None
+    more = False
+    # Counted last: a call that cannot be made is none.
+    if call is not None and not await asking.counts(query, ids):
+        return Nothing(_everything(sight))
+    outcome: str = problem or "aborted"
     try:
-        page = await run_declared(db, asking.source, query, login=asking.login, record_ids=ids)
-        records, more = page.records, page.total > len(page.records)
+        if call is not None:
+            page = await answer_to(call)
+            records, more, outcome = page.records, page.total > len(page.records), "ok"
     except WorldProblem as exc:
-        problem = exc.code
+        outcome = problem = exc.code
+        if asking.hold is not None:
+            await asking.hold.settle(succeeded=not never_reached_the_tool(exc))
+    finally:
+        async with tenant_session(tenant_id) as db:
+            await _note(db, sight.member_id, asking, query, run, outcome)
     own = asking.login.owner_member_id is not None
     area = asking.declared.data_areas[query.entity]
     owner = f"member:{sight.member_id}" if own else area
@@ -308,10 +461,49 @@ async def run_query(
     )
 
 
-async def _parts(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> list[SeenRef]:
+async def _note(
+    db: AsyncSession,
+    member_id: uuid.UUID | None,
+    asking: _Asking,
+    query: QueryDecl,
+    run: m.AgentRun | None,
+    outcome: str,
+) -> None:
+    """The query in the audit, as any call of a tool."""
+    from oc8.audit.tool_calls import run_link
+
+    agent = asking.caller.agent
+    member = await db.get(m.OrgMember, member_id) if member_id is not None else None
+    # Not which record it was about: whoever reads the audit may not see it.
+    resource = {
+        "tool": query.tool,
+        "connection": asking.caller.conn.name,
+        "query": query.key,
+        "login": "own" if asking.login.owner_member_id is not None else "organisation",
+        "outcome": outcome,
+    }
+    if run is not None:
+        resource |= run_link(run.id, run.context)
+    if agent is not None and member_id is not None:
+        resource["on_behalf_of"] = str(member_id)
+    await append_event(
+        db,
+        tenant_id=asking.source.tenant_id,
+        actor_type="operator" if agent is None else "agent",
+        actor_id=member_id if agent is None else agent.id,
+        category="tool_action",
+        action="world.query",
+        resource=resource,
+        decision="allow",
+        originating_operator=member.subject if member is not None else None,
+    )
+
+
+async def _parts(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> tuple[list[SeenRef], bool]:
     """The addresses and people of a company that the asker sees, the newest first; one
     more than are asked about, if there are. Those that only their own login shows the
-    system names: how many a list of the map holds would tell of hidden ones."""
+    system names, and whether it has more of them: how many a list of the map holds
+    would tell of hidden ones."""
     link, part = m.WorldLink, m.WorldRef
     of_it = (
         select(part)
@@ -322,12 +514,13 @@ async def _parts(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> list[Seen
         .distinct()
     )
     rows = {row.id: row for row in await db.scalars(of_it.where(visible(sight)).limit(MOST_IDS))}
+    more = False
     if sight.own:
-        theirs = await naming(db, sight, [ref], most=MOST_IDS)
+        theirs, more = await parts_shown(db, sight, ref, most=MOST_IDS)
         rows |= {row.id: row for row in await db.scalars(of_it.where(one_of(part.id, theirs)))}
     seen = await confirmed(db, sight, list(rows.values()))
     # Whose it is, a bare one does not tell.
-    return sorted((one for one in seen if not one.bare), key=_newest)
+    return sorted((one for one in seen if not one.bare), key=_newest), more
 
 
 def _newest(ref: SeenRef) -> tuple[float, uuid.UUID]:
@@ -365,6 +558,8 @@ class _Asking:
     caller: _Caller
     login: Login
     queries: dict[str, QueryDecl] = field(default_factory=dict)
+    #: What the call took of the limits.
+    hold: UsageHold | None = None
 
     def kind_of(self, query: QueryDecl) -> str:
         return self.world.entities[query.entity].kind
@@ -378,10 +573,19 @@ class _Asking:
 
     async def allows(self, query: QueryDecl, ids: Sequence[int | str]) -> bool:
         """Whether the call would go through without anybody being asked."""
+        from oc8.agent.tool_routing import qualified
+        from oc8.capas.claude_hooks.runner import has_claude_hook
         from oc8.data_rights.areas import declared_call_areas
         from oc8.data_rights.decide import decide_data
 
         caller, arguments = self.caller, query_arguments(self.world, query, ids)
+        # No hook runs here, so one that could block the call must not be passed over.
+        # A run may know the tool by either name.
+        if any(
+            has_claude_hook(self.source.tenant_id, "PreToolUse", tool_name=name)
+            for name in (query.tool, qualified(caller.conn.name, query.tool))
+        ):
+            return False
         if not _decided(caller, query.tool, arguments):
             return False
         own = self.login.owner_member_id is not None
@@ -427,10 +631,10 @@ class _Asking:
         if agent is None:
             return not limits
         name = self.caller.conn.name
-        hold = await reserve_usage(
+        self.hold = await reserve_usage(
             tenant_id=agent.tenant_id, agent_id=agent.id, tool_key=name, limits=limits
         )
-        return hold.refusal is None
+        return self.hold.refusal is None
 
     def _limits(self, query: QueryDecl, ids: Sequence[int | str]) -> tuple[UsageLimit, ...]:
         from oc8.agent.bulk_calls import counted_limits
@@ -452,7 +656,9 @@ async def _asking(
     sight: WorldSight,
     asker: Asker,
     agent: m.Agent | None,
+    run: m.AgentRun | None,
     own_login: bool,
+    grant: DirectAccessView | None,
     ref: SeenRef,
 ) -> _Asking | None:
     from oc8.connections.integrations import integration_of_row
@@ -463,9 +669,14 @@ async def _asking(
     if found is None or integration is None:
         return None
     declared, world = found
-    caller = await _caller(db, sight, agent, own_login, conn.name)
+    callers = await _callers(db, sight, asker, agent, run, own_login, conn.name)
+    caller = callers[0] if callers else None
     if caller is None or mapped(caller.conn) != found:
         return None
+    if caller.agent is not None and caller.agent.is_tenant_assistant:
+        # Of this conversation: that the person may use the system is not enough.
+        if grant is None or grant.member_id != sight.member_id or conn.name not in grant.granted:
+            return None
     login = await _login(db, sight, asker, own_login, caller, integration, source)
     if login is None:
         return None
@@ -487,49 +698,69 @@ async def _asking(
     return asking
 
 
-async def _caller(
-    db: AsyncSession, sight: WorldSight, agent: m.Agent | None, own_login: bool, name: str
-) -> _Caller | None:
-    """None: a call through the system `name` would not get as far as its rules."""
+async def _callers(
+    db: AsyncSession,
+    sight: WorldSight,
+    asker: Asker,
+    agent: m.Agent | None,
+    run: m.AgentRun | None,
+    own_login: bool,
+    name: str | None = None,
+) -> list[_Caller]:
+    """Who would make a call through each system, or that of `name`. A system is missing
+    where a call through it would not get as far as its rules."""
     from oc8.agents.versioning import resolve_version
-    from oc8.connections.usable import agent_connections, direct_connection, member_departments_for
+    from oc8.connections.usable import (
+        agent_connections,
+        direct_connection,
+        member_departments_for,
+        member_usable_tool_keys,
+    )
     from oc8.guardrails.runtime import load_guardrail_context, threshold_of
 
+    if asker.kind == "person" and sight.member_id is None:
+        return []  # gone
     payload: dict[str, Any] = {}
     if agent is not None:
         # As stored now: a run holds its agent for as long as it works.
         agent = await db.get(m.Agent, agent.id, populate_existing=True)
         if agent is None or agent.deleted_at is not None:
-            return None
-        payload = await resolve_version(db, None, agent)
+            return []
+        payload = await resolve_version(db, run, agent)
     if agent is None or agent.is_tenant_assistant:
         # What Oscar may do for a person who is there is what they may do themselves.
         if sight.member_id is None or not own_login:
-            return None
-        departments = await member_departments_for(db, member_id=sight.member_id, tool_key=name)
-        conn = await direct_connection(
-            db,
-            tenant_id=sight.tenant_id,
-            tool_key=name,
-            departments=departments,
-            right="read",
-            store=False,
-        )
-        if conn is None:
-            return None
-        return _Caller(
-            conn,
-            agent,
-            departments=departments,
-            member_id=sight.member_id,
-            narrowing=payload.get("narrowing") or {},
-            threshold=threshold_of(payload.get("presentation")),
-        )
+            return []
+        callers = []
+        for key in [name] if name else await member_usable_tool_keys(db, member_id=sight.member_id):
+            departments = await member_departments_for(db, member_id=sight.member_id, tool_key=key)
+            conn = await direct_connection(
+                db,
+                tenant_id=sight.tenant_id,
+                tool_key=key,
+                departments=departments,
+                right="read",
+                store=False,
+            )
+            if conn is not None:
+                caller = _Caller(
+                    conn,
+                    agent,
+                    departments=departments,
+                    member_id=sight.member_id,
+                    narrowing=payload.get("narrowing") or {},
+                    threshold=threshold_of(payload.get("presentation")),
+                )
+                callers.append(caller)
+        return callers
     department = await db.get_one(m.Department, agent.department_id)
-    conns = await agent_connections(db, agent, names={name})
-    conn = next((one for one in conns if one.name == name), None)
-    if conn is None:
-        return None
+    if department.kind == DEPARTMENT_KIND_PERSONAL and (
+        sight.member_id is None or department.owner_member_id != sight.member_id
+    ):
+        return []  # it answers its owner only
+    conns = await agent_connections(db, agent, names={name} if name else None)
+    if not conns:
+        return []
     rules = await load_guardrail_context(
         db,
         tenant_id=agent.tenant_id,
@@ -538,7 +769,7 @@ async def _caller(
         frame=department.frame or {},
         agent_threshold_eur=threshold_of(payload.get("presentation")),
     )
-    return _Caller(conn, agent, rules)
+    return [_Caller(conn, agent, rules) for conn in conns]
 
 
 async def _login(
@@ -548,10 +779,11 @@ async def _login(
     own_login: bool,
     caller: _Caller,
     integration: Integration,
-    source: m.WorldSource,
+    source: m.WorldSource | None,
 ) -> Login | None:
     """The person's own login, else the one of the organisation that the call would run
-    with. None where that leads to other records: their ids would mean others there."""
+    with. None where that leads to other records than those of `source`: their ids would
+    mean others there."""
     from oc8.connections import login as logins
     from oc8.connections.access import (
         ConnectionRequired,
@@ -565,7 +797,7 @@ async def _login(
     if sight.member_id is not None and own_login:
         choice = await logins.own_login(db, integration, sight.member_id)
         own = choice and (choice.credential or choice.oauth_connection)
-        if own and _leads_to(conn, own, source):
+        if own and (source is None or _leads_to(conn, own, source)):
             return own
     try:
         if caller.rules is None or caller.agent is None:
@@ -590,9 +822,9 @@ async def _login(
             )
     except (ConnectionRequired, PermissionError, WorldProblem):
         return None
-    if login.owner_member_id is not None or not _leads_to(conn, login, source):
+    if login.owner_member_id is not None:
         return None
-    return login
+    return login if source is None or _leads_to(conn, login, source) else None
 
 
 def _view(caller: _Caller) -> Any:

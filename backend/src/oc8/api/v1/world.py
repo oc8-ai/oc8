@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import AfterValidator, AwareDatetime
@@ -24,7 +25,8 @@ from oc8.api.deps import (
     require_permission_or_heading,
 )
 from oc8.authz.permissions import MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
-from oc8.data_rights.asker import subject_asker
+from oc8.data_rights.asker import Asker, subject_asker
+from oc8.guardrails.setup_audit import take_within
 from oc8.schemas.dto import (
     NamedDTO,
     WorldAnswerDTO,
@@ -65,6 +67,11 @@ from oc8.world.sources import (
     switch_on,
 )
 from oc8.world.ways import Nothing, offered, run_query, system_map
+
+#: How many queries one person may send, each of which asks a system.
+QUERIES_PER_WINDOW: Final = 20
+QUERY_WINDOW_S: Final = 60.0
+_queries: dict[uuid.UUID, deque[float]] = {}
 
 router = APIRouter(prefix="/world")
 _MANAGE = [Depends(require_permission(perm(WORLD, MANAGE)))]
@@ -320,7 +327,9 @@ async def list_suggestions(db: DbSession, principal: CurrentPrincipal) -> WorldS
 
 @router.get("/systems", response_model=WorldSystemsDTO, dependencies=_VIEW)
 async def list_systems(db: DbSession, principal: CurrentPrincipal) -> WorldSystemsDTO:
-    return WorldSystemsDTO.model_validate(await system_map(db, await _sight(db, principal)))
+    asker = await subject_asker(db, principal.tenant_id, principal.subject)
+    found = await system_map(db, asker=asker, agent=None, run=None, own_login=True)
+    return WorldSystemsDTO.model_validate(found)
 
 
 @router.get("/things/{ref_id}/queries", response_model=WorldQueriesDTO, dependencies=_VIEW)
@@ -328,7 +337,9 @@ async def list_queries(
     ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
 ) -> WorldQueriesDTO:
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
-    found = await offered(db, asker=asker, agent=None, own_login=True, ref_id=ref_id)
+    found = await offered(
+        db, asker=asker, agent=None, run=None, own_login=True, grant=None, ref_id=ref_id
+    )
     if isinstance(found, Nothing):
         raise _nothing()
     return WorldQueriesDTO.model_validate(found)
@@ -339,10 +350,43 @@ async def ask_query(
     ref_id: uuid.UUID, key: str, db: DbSession, principal: CurrentPrincipal
 ) -> WorldAnswerDTO:
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
-    found = await run_query(db, asker=asker, agent=None, own_login=True, ref_id=ref_id, key=key)
+    await _take_query(asker)
+    # The connection goes back to the pool: the system may take its time.
+    await db.commit()
+    found = await run_query(
+        principal.tenant_id,
+        asker=asker,
+        agent=None,
+        run=None,
+        own_login=True,
+        grant=None,
+        ref_id=ref_id,
+        key=key,
+    )
     if isinstance(found, Nothing):
         raise _nothing()
     return WorldAnswerDTO.model_validate(found)
+
+
+async def _take_query(asker: Asker) -> None:
+    """Count a query of the person, before anything is looked up: 429 tells nothing of
+    what they asked about."""
+    if asker.member_id is None:
+        return  # who sees nothing asks no system
+    wait = await take_within(
+        f"oc8:world_queries:{asker.member_id}",
+        _queries,
+        asker.member_id,
+        name="map-query",
+        most=QUERIES_PER_WINDOW,
+        window_s=QUERY_WINDOW_S,
+    )
+    if wait is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            {"code": "too_many_queries"},
+            headers={"Retry-After": str(wait)},
+        )
 
 
 @router.post("/corrections", status_code=status.HTTP_204_NO_CONTENT, dependencies=_CORRECT)

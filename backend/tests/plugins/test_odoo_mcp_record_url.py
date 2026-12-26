@@ -55,8 +55,15 @@ def test_it_resolves_against_this_packs_own_config() -> None:
     conn = _connection()
     assert (
         resolve_record_url(conn.record_url, config=conn.config, entity="sale.order", ref="42")
-        == "http://host.docker.internal:1000/odoo/sale.order/42"
+        == "http://host.docker.internal:1000/web#id=42&model=sale.order&view_type=form"
     )
+
+
+def test_an_entry_of_the_books_is_not_called_an_invoice() -> None:
+    """Vendor bills, credit notes and plain entries are of the same model, and a
+    label knows no more than the model."""
+    labels = _connection().config["focus_spec"]["labels"]
+    assert labels["account.move"] == "Buchungsbeleg"
 
 
 def test_an_entity_it_does_not_declare_gets_no_link() -> None:
