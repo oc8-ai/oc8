@@ -267,7 +267,7 @@ def without_query(world: Org) -> None:
 
 def without_query_place(world: Org) -> None:
     """A checked query is offered with whatever login a call would have."""
-    world.monkeypatch.setattr("oc8.world.ways._leads_to", lambda *_: True)
+    world.monkeypatch.setattr("oc8.world.ways.leads_to", lambda *_: True)
 
 
 def without_sent_place(world: Org) -> None:
@@ -300,7 +300,7 @@ def without_list(world: Org) -> None:
     shows: hidden ones take places."""
 
     async def picked(
-        db: AsyncSession, _sight: WorldSight, words: Sequence[str], *_: Any
+        db: AsyncSession, _sight: WorldSight, words: Sequence[str], *_: Any, **__: Any
     ) -> tuple[set[uuid.UUID], bool]:
         ref = m.WorldRef
         fits = [func.lower(ref.name).contains(word, autoescape=True) for word in words]
