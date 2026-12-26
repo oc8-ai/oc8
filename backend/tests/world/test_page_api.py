@@ -499,8 +499,12 @@ async def test_it_is_said_where_a_login_cannot_tell_what_is_open(chart: Chart) -
 
 
 @pytest.mark.parametrize("own_login", [False, True])
-async def test_a_search_finds_only_open_or_only_closed_ones(chart: Chart, own_login: bool) -> None:
-    """Among all that fit, not among the first fifty: older open ones stand behind them."""
+async def test_a_search_finds_only_open_or_only_closed_ones(
+    chart: Chart, own_login: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Among all that fit, not among the first that are looked at: older open ones stand
+    behind them."""
+    monkeypatch.setattr(read, "MOST_ASKED", 60)
     closed = await _many(chart, [f"Solar C{n:03}" for n in range(110)], "sale.order")
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(update(m.WorldRef).where(m.WorldRef.id.in_(closed)).values(is_open=False))
