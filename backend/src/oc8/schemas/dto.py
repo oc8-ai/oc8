@@ -1973,12 +1973,15 @@ class ActiveRunDTO(CamelModel):
 
 class ContextRefViewDTO(CamelModel):
     """A pinned ref as the caller sees it now. `available` is False when the
-    caller can no longer see it; the label is then the one stored at pin time."""
+    caller can no longer see it; the label is then the one stored at pin time.
+    Of a `thing` none is stored, so it is empty then; `not_read` says that it
+    could not be looked up just now, and may be there all the same."""
 
     kind: str
     id: str
     label: str
     available: bool
+    not_read: bool = False
 
 
 class ChatSessionDTO(CamelModel):

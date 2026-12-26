@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat.context.base import ContextPage, Viewer
 from oc8.chat.context.registry import RESOLVERS, resolve_ref
+from oc8.chat.context.things import THING, thing_entry
 from oc8.models.knowledge import KB_KIND_SHARED
 from oc8.runtime.fencing import fence as shared_fence
 from oc8.runtime.fencing import one_line
@@ -115,7 +116,9 @@ async def build_manifest(
     session: m.ChatSession,
 ) -> Manifest:
     """This turn's context, message refs first, then the chat's pins, then its
-    project's. Whatever `viewer` may not see is dropped by `resolve_ref`.
+    project's. Whatever `viewer` may not see is dropped by `resolve_ref`. A
+    thing of the company overview is only named here, by its id: what the run
+    is told of it is looked up when it begins (`oc8.world.given`).
 
     A knowledge base pinned to the chat or its project (directly, or through a
     data source that feeds it) is RELEASED into this turn's `search_knowledge`
@@ -150,6 +153,12 @@ async def build_manifest(
     seen: set[str] = set()
     for scope, ref in layered:
         kind = str(ref.get("kind") or "")
+        if kind == THING:
+            entry = thing_entry(ref, scope)
+            if entry is not None and entry["ref_id"] not in seen:
+                seen.add(entry["ref_id"])
+                entries.append(entry)
+            continue
         resolved = await resolve_ref(db, viewer=viewer, kind=kind, ref_id=str(ref.get("id") or ""))
         if resolved is None:
             continue

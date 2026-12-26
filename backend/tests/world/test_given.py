@@ -4,24 +4,26 @@ it is kept beside the run."""
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from oc8 import models as m
 from oc8.agent.mcp_client import McpToolError
-from oc8.agent.preamble import run_context
+from oc8.agent.preamble import build_run_preamble, run_context
 from oc8.data_rights.touched import entries_of, readers_of
 from oc8.runtime.intake import enqueue_run
 from oc8.world import given
+from oc8.world.asking import QUESTIONS_AT_ONCE
 from tests.api.test_internal_agent import _agent_token
 from tests.data_rights.interrogation.fakes import DORA, MARKER, sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.test_interrogation import world  # noqa: F401
-from tests.world.source import Bridge
+from tests.world.source import Bridge, Pace
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
 
@@ -311,3 +313,199 @@ async def test_a_system_that_does_not_answer_is_no_missing_thing(o: Org) -> None
     refused = await _start(o, "dora", order, status=404)
     assert refused.json()["detail"]["code"] == "nothing_to_see"
     assert refused.json()["detail"]["silent"] == ["odoo"]
+
+
+# ------------------------------------------------------------------------------- a pin
+
+
+async def test_a_pin_is_looked_up_with_every_turn(o: Org) -> None:
+    chart, firm = await _customer(o, "contacts")
+    chat = await o.chat("ben", o.oscar)
+    pinned = (await _pin(o, "ben", chat, firm)).json()["pinnedRefs"]
+    ref = {"kind": "thing", "id": str(firm)}
+    assert pinned == [{**ref, "label": "Solar21", "available": True, "notRead": False}]
+    o.model.will(o.oscar.id, "Fine.", "Fine.")
+    run = await _turn(o, "ben", chat)
+    assert "Solar21" in _read_by_the_model(o)
+    assert entries_of(run.context)
+    await chart.acme.change(m.WorldRef, firm, name="Solar22")
+    await _turn(o, "ben", chat)
+    seen = _read_by_the_model(o)
+    assert "Solar22" in seen and "Solar21" not in seen
+
+
+async def test_nothing_of_a_pinned_thing_is_kept_in_the_chat(o: Org) -> None:
+    _, firm = await _customer(o, "contacts")
+    chat = await o.chat("ben", o.oscar)
+    await _pin(o, "ben", chat, firm)
+    o.model.will(o.oscar.id, "Fine.")
+    await _turn(o, "ben", chat)
+    async with o.db() as db:
+        for table in ("chat_session", "chat_message", "agent_run", "task"):
+            rows = (await db.execute(text(f"SELECT t::text FROM {table} t"))).scalars().all()
+            assert rows and not [row for row in rows if "Solar21" in row], table
+
+
+async def test_a_pin_shows_nothing_after_a_withdrawal(o: Org) -> None:
+    _, firm = await _customer(o, "contacts")
+    chat = await o.chat("ben", o.oscar)
+    await _pin(o, "ben", chat, firm)
+    await o.withdraw()
+    o.begin()
+    [pin] = (await o.get("ben", f"/chat/sessions/{chat}")).json()["pinnedRefs"]
+    assert (pin["label"], pin["available"], pin["notRead"]) == ("", False, False)
+    # Kept, when another one is written.
+    [pin] = (await _pin(o, "ben", chat, firm)).json()["pinnedRefs"]
+    assert (pin["label"], pin["available"]) == ("", False)
+    await _turn(o, "ben", chat)
+    assert "Solar21" not in o.everything_the_model_saw() + o.everything_the_person_saw()
+
+
+async def test_what_is_hidden_cannot_be_pinned(o: Org) -> None:
+    chart, firm = await _customer(o, "contacts")
+    chat = await o.chat("ben", o.oscar)
+    hidden, unknown = await chart.secret("INV9"), uuid.uuid4()
+    refused = [await _pin(o, "ben", chat, one, status=422) for one in (hidden, unknown, "x")]
+    asked = [str(hidden), str(unknown), "x"]
+    assert [r.json()["detail"].pop("refused")[0]["id"] for r in refused] == asked
+    rest = [{**r.json()["detail"], "refused": None} for r in refused]
+    assert rest[0] == rest[1] == rest[2]
+    project = {"name": "P", "pinnedRefs": [{"kind": "thing", "id": str(hidden)}]}
+    await o.post("ben", "/chat/projects", project, status=422)
+    project["pinnedRefs"][0]["id"] = str(firm)  # type: ignore[index]
+    made = (await o.post("ben", "/chat/projects", project)).json()
+    assert made["pinnedRefs"][0]["label"] == "Solar21"
+
+
+async def test_all_projects_ask_once(o: Org) -> None:
+    _, _, order = await _doras(o)
+    pins = [{"kind": "thing", "id": str(order)}]
+    for name in ("A", "B", "C"):
+        await o.post("dora", "/chat/projects", {"name": name, "pinnedRefs": pins})
+    o.begin()
+    listed = (await o.get("dora", "/chat/projects")).json()
+    assert [one["pinnedRefs"][0]["label"] for one in listed] == ["S1"] * 3
+    assert o.map_asked == 1
+
+
+async def test_a_pin_in_a_chat_with_an_agent_is_the_smaller_of_both(o: Org) -> None:
+    chart, _ = await _customer(o, "contacts")
+    invoice = await chart.ref("INV2", "account.move")
+    seat = {"member_id": o.people["ben"], "department_id": o.finance, "seat_role": "dept_viewer"}
+    async with o.db() as db:
+        db.add(m.OrgMemberDepartment(tenant_id=o.tenant, **seat))
+    for agent, sees in ((o.oscar, True), (o.nora, False)):
+        chat = await o.chat("ben", agent)
+        [pin] = (await _pin(o, "ben", chat, invoice)).json()["pinnedRefs"]
+        assert pin["label"] == "INV2"
+        await _turn(o, "ben", chat)
+        assert ("INV2" in _read_by_the_model(o)) is sees
+
+
+async def test_a_system_that_is_down_breaks_no_chat(o: Org) -> None:
+    chart, bridge, order = await _doras(o)
+    chat = await o.chat("dora", o.oscar)
+    [pin] = (await _pin(o, "dora", chat, order)).json()["pinnedRefs"]
+    assert pin["label"] == "S1"
+    await chart.forget()
+    bridge.fails = McpToolError("down", refused=False)
+    [pin] = (await o.get("dora", f"/chat/sessions/{chat}")).json()["pinnedRefs"]
+    assert (pin["label"], pin["available"], pin["notRead"]) == ("", False, True)
+    await _turn(o, "dora", chat)
+    seen = _read_by_the_model(o)
+    assert NOT_READ in seen and NOTHING not in seen
+    # And one that cannot be looked up is not pinned, which is said.
+    other = await o.chat("dora", o.oscar)
+    refused = (await _pin(o, "dora", other, order, status=422)).json()["detail"]
+    assert refused["notRead"] is True
+
+
+@pytest.mark.parametrize("pace", [Pace(opens_s=30), Pace(opens_s=0, call_s=30)])
+async def test_a_turn_loses_no_more_than_the_limit(
+    o: Org, monkeypatch: pytest.MonkeyPatch, pace: Pace
+) -> None:
+    chart, bridge, order = await _doras(o)
+    others = [await chart.ref(f"S{n}", "sale.order") for n in range(2, 5)]
+    bridge = await chart.shows(DORA, order, *others)
+    chat = await o.chat("dora", o.oscar)
+    await _pin(o, "dora", chat, order, *others)
+    await chart.forget()
+    bridge.pace = pace
+    monkeypatch.setattr(given, "READ_WITHIN_S", 1.0)
+    monkeypatch.setattr(given, "NAMED_WITHIN_S", 1.0)
+    began = time.monotonic()
+    await o.get("dora", f"/chat/sessions/{chat}")
+    assert time.monotonic() - began < 6
+    began = time.monotonic()
+    await _turn(o, "dora", chat)
+    assert time.monotonic() - began < 8
+    assert NOT_READ in _read_by_the_model(o)
+
+
+async def test_too_many_questions_are_no_missing_thing(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, order = await _doras(o)
+    chat = await o.chat("dora", o.oscar)
+    await _pin(o, "dora", chat, order)
+    monkeypatch.setattr("oc8.world.asking.QUESTIONS_AT_ONCE", 0)
+    assert QUESTIONS_AT_ONCE == 3
+    [pin] = (await o.get("dora", f"/chat/sessions/{chat}")).json()["pinnedRefs"]
+    assert (pin["available"], pin["notRead"]) == (False, True)
+    await _turn(o, "dora", chat)
+    assert NOT_READ in _read_by_the_model(o)
+    await _start(o, "dora", order, status=429)
+
+
+async def test_many_pins_share_the_room(o: Org) -> None:
+    chart = await drawn(o, "contacts")
+    facts = {f"field_{n}": "x" * 150 for n in range(40)}
+    firms = [await chart.ref(f"Firm{n} {'y' * 90}", facts=facts) for n in range(20)]
+    chat = await o.chat("ben", o.oscar)
+    await _pin(o, "ben", chat, *firms)
+    run = await _turn(o, "ben", chat)
+    async with o.db() as db:
+        told = await given.given_text(db, await db.get_one(m.AgentRun, run.id))
+    assert told is not None and len(told) <= given.MOST_CHARS
+    seen = [n for n in range(len(firms)) if f"Firm{n} " in told]
+    assert len(seen) > 5 and "There may be more" in told
+
+
+async def test_a_thing_is_pinned_and_not_attached_to_a_message(o: Org) -> None:
+    """The picker asks no system with every letter."""
+    _, bridge, order = await _doras(o)
+    found = await o.get("dora", "/chat/context/search?q=s1&kinds=thing")
+    assert found.json() == [] and not bridge.calls
+    chat = await o.chat("dora", o.oscar)
+    await o.says("dora", chat, "Hi", contextRefs=[{"kind": "thing", "id": str(order)}])
+    async with o.db() as db:
+        [message] = await db.scalars(select(m.ChatMessage).where(m.ChatMessage.role == "user"))
+    assert message.context_refs == []
+
+
+async def test_a_thing_is_put_right_before_the_task(o: Org) -> None:
+    """Behind the part of the prompt that a provider keeps."""
+    _, firm = await _customer(o, "contacts")
+    run = await _worked(o, "ben", firm)
+    async with o.db() as db:
+        made = await build_run_preamble(
+            db,
+            agent=await db.get_one(m.Agent, o.nora.id),
+            tenant_id=o.tenant,
+            task_text="Write to them.",
+            frame={},
+            model_locality="cloud",
+            caps=o_caps(),
+            max_steps=5,
+            run_id=run.id,
+        )
+    last = made.messages[-1]
+    assert last.role == "user" and "Solar21" in str(last.content)
+    assert str(last.content).endswith("Write to them.")
+    assert all("Solar21" not in str(one.content) for one in made.messages[:-1])
+
+
+def o_caps() -> Any:
+    from oc8.agent.harness.caps import ModelCaps
+
+    return ModelCaps()
