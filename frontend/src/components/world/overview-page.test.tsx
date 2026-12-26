@@ -153,7 +153,9 @@ describe("a word somebody else searched for in this tab", () => {
     await screen.findByRole("link", { name: /Company a/ });
     // Whose it is, is in the entry, but not readable there.
     await waitFor(() => expect(router.state.location.state).toHaveProperty("searchedBy"));
-    expect(JSON.stringify(router.state.location.state)).not.toMatch(/m1|anna/);
+    // The router's own keys are random, and now and then read "m1".
+    const { key: _key, __TSR_key: _other, ...entry } = router.state.location.state;
+    expect(JSON.stringify(entry)).not.toMatch(/m1|anna/);
     await act(async () => void (await router.navigate({ to: "/connections" } as never)));
     cleanup();
     get.mockClear();
