@@ -1865,6 +1865,54 @@ async def test_the_routes_answer_by_the_persons_own_rights(chart: Chart) -> None
     assert answers["/changes"]["lines"][0]["what"] == "created"
 
 
+async def test_the_right_alone_shows_nothing(chart: Chart) -> None:
+    """`world:view`, which every member holds, without a release and without a login of
+    one's own: at every reading endpoint, of what is there and of what is not."""
+    from oc8.api.v1.world import _VIEW, router
+
+    firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
+    await chart.link(order, firm)
+    await chart.event(firm, "created")
+    await chart.on("desk")
+    await chart.join(firm, await chart.ref("Solar 21", system="desk"), "likely")
+    # The organisation has a login, and somebody else their own.
+    ben = await chart.person("ben", *ALL_ODOO)
+    await chart.acme.credential(owner=ben)
+    await chart.acme.person("anna@acme.test", await chart.acme.team("Without a release"))
+    unknown = str(uuid.uuid4())
+    asked: dict[str, tuple[dict[str, str], Any]] = {
+        "/search": ({"q": "solar"}, "hits"),
+        "/changes": ({"since": ago(days=9).isoformat()}, "lines"),
+        "/suggestions": ({}, "pairs"),
+        "/systems": ({}, "systems"),
+        "/path": ({"a": str(firm), "b": str(order)}, None),
+        "/things/{ref_id}": ({}, None),
+        "/things/{ref_id}/queries": ({}, None),
+    }
+    routes: list[Any] = [r for r in router.routes if r.dependencies == _VIEW]  # type: ignore[attr-defined]
+    reading = {r.path.removeprefix("/world") for r in routes if "GET" in r.methods}
+    assert reading == asked.keys()
+    # Neither whom a department has, nor whom nobody has seen before.
+    for who in ("anna@acme.test", "new@acme.test"):
+        for path_, (params, holds) in asked.items():
+            told = []
+            for one in (str(firm), unknown):
+                of = {**params, "a": one} if "a" in params else params
+                r = await _call(chart, "GET", path_.format(ref_id=one), who, "member", params=of)
+                told.append((r.status_code, r.json()))
+            assert told[0] == told[1], path_
+            if holds is None:
+                assert told[0] == (404, {"detail": {"code": "nothing_to_see"}}), path_
+            else:
+                assert told[0][0] == 200, path_
+                # Not even that there is something they do not see.
+                assert not any(told[0][1].values()), path_
+        for one in (str(firm), unknown):
+            r = await _call(chart, "POST", f"/things/{one}/queries/open_invoices", who, "member")
+            assert (r.status_code, r.json()) == (404, {"detail": {"code": "nothing_to_see"}})
+    assert chart.bridge.calls == []
+
+
 # ------------------------------------------------------------------------ the only door
 
 #: What may name the map's tables, and why. Whatever else reads them passes over the

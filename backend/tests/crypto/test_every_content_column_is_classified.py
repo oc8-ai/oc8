@@ -102,6 +102,8 @@ EXEMPT: dict[str, str] = {
     "world_source.target": "a SHA-256 digest of the server and database the records come from, compared for equality only -- not content, design spec §6c",
     "world_source.state": "structural enum-like column, CHECK-constrained, not content, design spec §6c",
     "world_source.problem": "a problem code of oc8's own, never a text of the system -- structural enum-like column, not content, design spec §6c",
+    "world_source.stopped_from": "the state it had before it stopped, same rationale as world_source.state, design spec §6c",
+    "world_source.without_optional": "for a kind of record (world_cursor.entity) the time until which its optional fields are not asked for -- structural, no text of the system, design spec §6c",
     "world_cursor.entity": "the system's own name for a kind of record -- structural/identifier column, not customer free text, design spec §6c",
     "world_cursor.phase": "structural enum-like column, CHECK-constrained, not content, design spec §6c",
     "world_cursor.token": "where fetching left off: change times and record ids -- structural/runtime state, not content, design spec §6c",
