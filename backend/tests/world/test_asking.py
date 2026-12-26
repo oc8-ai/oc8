@@ -4,13 +4,15 @@ for, and with what it was made from noted on the run."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -21,7 +23,6 @@ from oc8.data_rights.asker import (
     UNIDENTIFIED,
     Asker,
     asker_stamp,
-    resolve_asker,
 )
 from oc8.data_rights.touched import (
     AREAS_KEY,
@@ -31,12 +32,14 @@ from oc8.data_rights.touched import (
     entries_of,
 )
 from oc8.db.session import NotLendable, tenant_session
-from oc8.runtime.agent_status import take_run_slot
+from oc8.guardrails.setup_audit import at_once
+from oc8.runtime.agent_status import holds_run_slot, take_run_slot
 from oc8.runtime.run_context import append_tool_call, holds_run_row
 from oc8.world import read
 from oc8.world.asking import (
     QUERIES_PER_WINDOW,
     QUESTIONS_AT_ONCE,
+    AsAsked,
     Asked,
     ask_map,
     mark_run,
@@ -44,21 +47,21 @@ from oc8.world.asking import (
     take_query,
 )
 from oc8.world.sight import WorldSight, world_sight
-from oc8.world.ways import QueryResult, run_query
+from oc8.world.ways import Nothing, QueryResult, run_query
 from tests.connections.helpers import api
-from tests.data_rights.rights import turn_in
-from tests.world.chart import Chart
+from tests.data_rights.rights import ALL_ODOO, turn_in
+from tests.world.chart import Chart, ago
 from tests.world.test_lent import _asker, _firm, _get, _hanging, _pool_of
 from tests.world.test_sight import _agent
-from tests.world.test_ways import _counted, _holds
+from tests.world.test_ways import _counted, _holds, _person
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
-Read = Callable[[AsyncSession, WorldSight], Awaitable[Any]]
+Read = Callable[[AsyncSession, WorldSight, AsAsked], Awaitable[Any]]
 
 
 def _search(words: str) -> Read:
-    return lambda db, sight: read.search(db, sight, words)
+    return lambda db, sight, _: read.search(db, sight, words)
 
 
 async def _run_of(
@@ -93,21 +96,31 @@ async def _engine(
         await take_run_slot(db, run.agent_id)
         run = await db.get_one(m.AgentRun, run_id, with_for_update=True, populate_existing=True)
         await append_tool_call(db, run, {"name": "unsaved"})
-        await append_event(
-            db,
-            tenant_id=run.tenant_id,
-            actor_type="agent",
-            actor_id=run.agent_id,
-            category="tool_action",
-            action="test",
-        )
+        await _event(db, run)
         yield db, run
+
+
+async def _event(db: AsyncSession, run: m.AgentRun) -> None:
+    await append_event(
+        db,
+        tenant_id=run.tenant_id,
+        actor_type="agent",
+        actor_id=run.agent_id,
+        category="tool_action",
+        action="test",
+    )
 
 
 async def _ask(chart: Chart, run_id: uuid.UUID, agent: m.Agent, words: Read) -> Asked[Any]:
     async with tenant_session(chart.acme.tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
-        return await ask_map(run, agent, words)
+        return await ask_map(db, run, agent, words)
+
+
+def _orders_of(firm: uuid.UUID) -> Read:
+    """A tool's query, with who asks as `ask_map` says it."""
+    of = {"ref_id": firm, "key": "quotes_and_orders"}
+    return lambda _, sight, who: run_query(sight.tenant_id, **who, grant=None, **of)  # type: ignore[arg-type]
 
 
 async def _context(chart: Chart, run_id: uuid.UUID) -> dict[str, Any]:
@@ -127,7 +140,7 @@ async def test_a_run_that_has_written_asks_with_the_persons_own_login(chart: Cha
         sight = await world_sight(db, asker=Asker("person", anna), agent=agent, own_login=True)
         with pytest.raises(NotLendable):
             await read.search(db, sight, "klein")
-        found = await asyncio.wait_for(ask_map(run, agent, _search("klein")), 20)
+        found = await asyncio.wait_for(ask_map(db, run, agent, _search("klein")), 20)
         assert found.answer is not None
         assert [hit.record.name for hit in found.answer.hits] == ["Klein Bau"]
         assert found.by_own_login and found.silent == [] and found.busy_for is None
@@ -158,22 +171,9 @@ async def test_a_query_and_the_transaction_of_the_engine_do_not_wait_for_each_ot
     await _holds(chart, firm)
     agent = await _counted(chart, 2)
     run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
-    async with _engine(chart, run_id) as (_, run):
-
-        async def asks(db: AsyncSession, sight: WorldSight) -> Any:
-            await db.commit()
-            return await run_query(
-                sight.tenant_id,
-                asker=AUTOMATIC,
-                agent=agent,
-                run=run,
-                own_login=False,
-                grant=None,
-                ref_id=firm,
-                key="quotes_and_orders",
-            )
-
-        found = await asyncio.wait_for(ask_map(run, agent, asks), 20)
+    async with _engine(chart, run_id) as (db, run):
+        asked = ask_map(db, run, agent, _orders_of(firm), query=True)
+        found = await asyncio.wait_for(asked, 20)
         assert isinstance(found.answer, QueryResult) and found.answer.problem is None
         assert found.made_from == found.answer.made_from
     assert "toolCalls" in await _context(chart, run_id)
@@ -232,6 +232,125 @@ async def test_without_a_person_the_agent_is_limited(asker: Asker) -> None:
     assert await take_query(asker, agent_id=None) is None
 
 
+async def test_outside_people_do_not_use_up_what_the_agent_has(chart: Chart) -> None:
+    agent = await _agent(chart, "contacts")
+    outside, own = [await _run_of(chart, agent, **_of(one)) for one in (OUTSIDE, AUTOMATIC)]
+    for _ in range(QUERIES_PER_WINDOW):
+        assert await take_query(OUTSIDE, agent_id=agent.id) is None
+    assert (await take_query(OUTSIDE, agent_id=agent.id) or 0) >= 1
+    assert await take_query(AUTOMATIC, agent_id=agent.id) is None
+    async with AsyncExitStack() as places:
+        for _ in range(QUESTIONS_AT_ONCE):
+            place = question_place(WorldSight(chart.acme.tenant), agent_id=agent.id, outside=True)
+            assert await places.enter_async_context(place)
+        assert (await _ask(chart, outside, agent, _search("x"))).busy_for is not None
+        assert (await _ask(chart, own, agent, _search("x"))).busy_for is None
+
+
+async def test_who_can_use_no_login_of_their_own_takes_no_place(chart: Chart) -> None:
+    await chart.ref("Solar21")
+    anna = await chart.person("anna", "contacts")
+    agent = await _agent(chart, "contacts")
+    run_id = await _run_of(chart, agent, anna)
+    async with AsyncExitStack() as places:
+        for _ in range(QUESTIONS_AT_ONCE):
+            key = f"oc8:world_questions:{anna}"
+            taken = at_once(key, name="test", most=QUESTIONS_AT_ONCE, lasts_s=60)
+            assert await places.enter_async_context(taken)
+        assert (await _ask(chart, run_id, agent, _search("solar"))).busy_for is None
+
+
+async def test_a_query_is_counted_before_it_is_asked(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        # Only what is one is counted.
+        await ask_map(db, run, agent, _search("solar"))
+        for _ in range(QUERIES_PER_WINDOW - 1):
+            assert await take_query(AUTOMATIC, agent_id=agent.id) is None
+        found = await ask_map(db, run, agent, _orders_of(firm), query=True)
+        assert isinstance(found.answer, QueryResult)
+        chart.bridge.calls.clear()
+        busy = await ask_map(db, run, agent, _orders_of(firm), query=True)
+        assert busy.answer is None and busy.busy_for is not None and busy.busy_for > 2
+        assert not chart.bridge.calls
+
+
+async def test_no_free_connection_is_a_reason_to_wait(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _agent(chart, "contacts")
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    async with _pool_of(1, monkeypatch), _engine(chart, run_id) as (db, run):
+        busy = await ask_map(db, run, agent, _search("solar"))
+        assert busy.answer is None and busy.busy_for is not None
+        assert AREAS_KEY not in run.context and holds_run_row(db)
+
+
+async def test_a_request_holds_no_connection_while_a_system_is_asked(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await _firm(chart)
+    anna = await _asker(chart, "anna")
+    agent = await _agent(chart)
+    run_id = await _run_of(chart, agent, anna)
+    async with _pool_of(1, monkeypatch) as pool:
+        held: list[int] = []
+
+        async def look() -> None:
+            held.append(pool.checkedout())
+
+        chart.bridge.meanwhile = look
+        async with tenant_session(chart.acme.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            found = await ask_map(db, run, agent, _search("klein"))
+            assert found.answer is not None and len(found.answer.hits) == 1
+            assert held and set(held) == {0}
+            # It is bound as before, also after an error.
+            with pytest.raises(TypeError):
+                await ask_map(
+                    db, run, agent, lambda db, sight, _: read.visible_refs(db, sight, [firm])
+                )
+            assert await db.scalar(select(m.AgentRun.id).where(m.AgentRun.id == run_id))
+
+
+async def test_nothing_of_the_caller_is_given_up_or_stored_early(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock and an event of the audit, of which the transaction shows nothing."""
+    agent = await _agent(chart)
+    run_id = await _run_of(chart, agent, **_of(UNIDENTIFIED))
+    held = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+    )
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        await db.execute(text("SELECT pg_advisory_xact_lock(4711)"))
+        await ask_map(db, run, agent, _search("solar"))
+        assert await db.scalar(held) == 1
+        await db.rollback()
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        await _event(db, run)
+        await ask_map(db, run, agent, _search("solar"))
+        await db.rollback()
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        assert not await db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "test"))
+
+    # A statement on the engine's session could be cut off by a forced stop.
+    async def never(_: AsyncSession) -> str:
+        raise AssertionError
+
+    monkeypatch.setattr("oc8.world.asking.lendable", never)
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        await take_run_slot(db, agent.id)
+        await ask_map(db, run, agent, _search("solar"))
+
+
 @pytest.mark.parametrize("asker", [AUTOMATIC, OUTSIDE])
 async def test_a_run_without_a_person_takes_a_place_of_its_agent(
     chart: Chart, asker: Asker
@@ -239,10 +358,11 @@ async def test_a_run_without_a_person_takes_a_place_of_its_agent(
     agent = await _agent(chart, "contacts")
     run_id = await _run_of(chart, agent, **_of(asker))
     sight = WorldSight(chart.acme.tenant)
+    its = partial(question_place, sight, agent_id=agent.id, outside=asker.outside)
     async with (
-        question_place(sight, agent_id=agent.id) as one,
-        question_place(sight, agent_id=agent.id) as two,
-        question_place(sight, agent_id=agent.id) as three,
+        its() as one,
+        its() as two,
+        its() as three,
         question_place(sight, agent_id=uuid.uuid4()) as of_another,
         question_place(sight, agent_id=None) as nobodys,
     ):
@@ -255,11 +375,11 @@ async def test_a_run_without_a_person_takes_a_place_of_its_agent(
 
 
 async def _marked(chart: Chart, run_id: uuid.UUID, agent: m.Agent, asks: Read) -> Asked[Any]:
-    """As a tool does it: ask, mark, and only then hand on the answer."""
+    """The answer; it was not handed out before the run was marked."""
     async with tenant_session(chart.acme.tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
-        found = await ask_map(run, agent, asks)
-        await mark_run(db, run, await resolve_asker(db, run), found.made_from)
+        found = await ask_map(db, run, agent, asks)
+        assert found.made_from <= entries_of(run.context)
         assert not entries_of(run.context) or not holds_run_row(db)
     return found
 
@@ -273,8 +393,8 @@ async def test_a_run_is_marked_for_a_hit_and_for_nothing(chart: Chart) -> None:
         (_search("solar"), True, {contacts}),
         # That there is nothing is an answer from all that may be seen.
         (_search("nobody"), False, {contacts, sales}),
-        (lambda db, sight: read.view(db, sight, nowhere), False, {contacts, sales}),
-        (lambda db, sight: read.path(db, sight, nowhere, nowhere), False, {contacts, sales}),
+        (lambda db, sight, _: read.view(db, sight, nowhere), False, {contacts, sales}),
+        (lambda db, sight, _: read.path(db, sight, nowhere, nowhere), False, {contacts, sales}),
     ]
     for asks, is_hit, entries in asked:
         run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
@@ -292,7 +412,7 @@ async def test_a_run_is_marked_when_a_system_is_silent(chart: Chart) -> None:
     agent = await _agent(chart)
     hers = f"{chart.keys['odoo']}:member:{anna}"
     chart.bridge.fails = TimeoutError()
-    for asks in (_search("klein"), lambda db, sight: read.view(db, sight, uuid.uuid4())):
+    for asks in (_search("klein"), lambda db, sight, _: read.view(db, sight, uuid.uuid4())):
         await chart.forget()
         run_id = await _run_of(chart, agent, anna)
         found = await _marked(chart, run_id, agent, asks)
@@ -300,6 +420,84 @@ async def test_a_run_is_marked_when_a_system_is_silent(chart: Chart) -> None:
         context = await _context(chart, run_id)
         assert context[AREAS_KEY] == [hers]
         assert READ_BY_KEY not in context and UNASKED_KEY not in context
+
+
+async def test_a_miss_is_marked_with_all_that_may_be_seen(chart: Chart) -> None:
+    """Also beside an own login: that there is nothing says it of the released areas too."""
+    await _firm(chart)
+    ben = await chart.person("ben", "contacts")
+    await chart.acme.credential(owner=ben)
+    agent = await _agent(chart, "contacts")
+    his = {chart.entry("contacts"), f"{chart.keys['odoo']}:member:{ben}"}
+    asked: list[Read] = [
+        _search("nobody"),
+        lambda db, sight, _: read.changes(db, sight, ago(hours=1)),
+        lambda db, sight, _: read.suggestions(db, sight),
+        lambda db, sight, _: read.view(db, sight, uuid.uuid4()),
+    ]
+    for asks in asked:
+        run_id = await _run_of(chart, agent, ben)
+        await _marked(chart, run_id, agent, asks)
+        assert set((await _context(chart, run_id))[AREAS_KEY]) == his
+
+
+async def test_no_answer_comes_back_without_the_mark(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await chart.ref("Solar21")
+    agent = await _agent(chart, "contacts")
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    asked = 0
+
+    async def asks(db: AsyncSession, sight: WorldSight, _: AsAsked) -> Any:
+        nonlocal asked
+        asked += 1
+        return await read.search(db, sight, "solar")
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("not marked")
+
+    monkeypatch.setattr("oc8.world.asking.take_over", fails)
+    with pytest.raises(RuntimeError, match="not marked"):
+        await _ask(chart, run_id, agent, asks)
+    assert asked == 1
+
+
+async def test_what_only_the_query_knows_is_said(chart: Chart) -> None:
+    """It looks for itself, and may use a login that no reader of the map needs."""
+    firm = await _firm(chart)
+    await _holds(chart, firm)
+    anna = await _person(chart, "anna", *ALL_ODOO)
+    agent = await _agent(chart, *ALL_ODOO)
+    await chart.acme.credential(owner=anna)
+    run_id = await _run_of(chart, agent, anna)
+
+    async def asks(db: AsyncSession, sight: WorldSight, who: AsAsked) -> Any:
+        assert not sight.by_own_login
+        return await _orders_of(firm)(db, sight, who)
+
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        found = await ask_map(db, run, agent, asks, query=True)
+    assert isinstance(found.answer, QueryResult) and found.by_own_login
+    # Only their own login shows it to Ben, and the system is away.
+    ben = await _asker(chart, "ben")
+    run_id = await _run_of(chart, agent, ben)
+    chart.bridge.fails = TimeoutError()
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        found = await ask_map(db, run, agent, _orders_of(firm), query=True)
+    assert isinstance(found.answer, Nothing) and found.silent == ["odoo"]
+
+
+async def test_after_the_commit_nothing_is_held(chart: Chart) -> None:
+    agent = await _agent(chart)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    async with _engine(chart, run_id) as (db, _):
+        assert holds_run_slot(db) and holds_run_row(db)
+        await db.commit()
+        gc.collect()
+        assert not holds_run_slot(db) and not holds_run_row(db)
 
 
 async def test_who_may_see_nothing_marks_nothing(chart: Chart) -> None:
@@ -316,7 +514,7 @@ async def test_an_answer_that_does_not_say_what_it_was_made_from_is_none(chart: 
     agent = await _agent(chart, "contacts")
     run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
     with pytest.raises(TypeError):
-        await _ask(chart, run_id, agent, lambda db, sight: read.visible_refs(db, sight, [firm]))
+        await _ask(chart, run_id, agent, lambda db, sight, _: read.visible_refs(db, sight, [firm]))
 
 
 async def test_the_engine_keeps_its_transaction_and_a_request_ends_it(chart: Chart) -> None:
@@ -346,20 +544,19 @@ async def test_a_question_given_up_leaves_no_connection_taken(
     how the pool takes back a connection it was about to hand out."""
     agent = await _agent(chart, "contacts")
     run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
-    async with tenant_session(chart.acme.tenant) as db:
-        run = await db.get_one(m.AgentRun, run_id)
     async with _pool_of(1, monkeypatch) as pool:
         # As in the app: a connection is tried before it is handed out.
         monkeypatch.setattr(pool, "_pre_ping", True)
         given_up = 0
         for turn in range(40):
             async with tenant_session(chart.acme.tenant) as db:
-                await db.execute(text("SELECT 1"))
-            asked = asyncio.ensure_future(ask_map(run, agent, _search("solar")))
-            await asyncio.sleep(turn * 0.002)
-            while not asked.done():
-                asked.cancel()
-                await asyncio.sleep(0)
+                run = await db.get_one(m.AgentRun, run_id)
+                asked = asyncio.ensure_future(ask_map(db, run, agent, _search("solar")))
+                await asyncio.sleep(turn * 0.002)
+                while not asked.done():
+                    asked.cancel()
+                    await asyncio.sleep(0)
+                await db.rollback()  # it may have been cut off in a statement
             given_up += asked.cancelled()
             assert pool.checkedout() == 0, turn
         assert given_up > 5

@@ -25,7 +25,6 @@ from oc8.api.deps import (
 )
 from oc8.authz.permissions import MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.data_rights.asker import subject_asker
-from oc8.guardrails.setup_audit import take_within
 from oc8.schemas.dto import (
     NamedDTO,
     WorldAnswerDTO,
@@ -48,8 +47,6 @@ from oc8.schemas.requests import (
 )
 from oc8.world import read
 from oc8.world.asking import (
-    QUERIES_PER_WINDOW,
-    QUESTIONS_AT_ONCE,
     SOON_S,
     question_place,
     take_query,
@@ -269,7 +266,7 @@ async def _sight(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
 async def _question(db: AsyncSession, principal: CurrentPrincipal) -> AsyncIterator[WorldSight]:
     """What the person sees, for one question."""
     sight = await _sight(db, principal)
-    async with question_place(sight, agent_id=None, most=QUESTIONS_AT_ONCE) as taken:
+    async with question_place(sight, agent_id=None) as taken:
         if not taken:
             raise _too_many(SOON_S)
         yield sight
@@ -384,7 +381,7 @@ async def ask_query(
     async with _question(db, principal):
         # The connection goes back to the pool: the count and the system may take their time.
         await db.commit()
-        wait = await take_query(asker, agent_id=None, most=QUERIES_PER_WINDOW, count=take_within)
+        wait = await take_query(asker, agent_id=None)
         if wait is not None:
             raise _too_many(wait)
         found = await run_query(

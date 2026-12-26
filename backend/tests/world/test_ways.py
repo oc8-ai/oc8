@@ -880,7 +880,7 @@ async def test_no_session_is_held_while_a_query_is_counted_or_a_login_checked(
 
         return validate
 
-    monkeypatch.setattr("oc8.api.v1.world.take_within", count)
+    monkeypatch.setattr("oc8.world.asking.take_within", count)
     monkeypatch.setattr("oc8.credentials.service._load_validator", validator)
     monkeypatch.setattr("oc8.credentials.service._guard_url_fields", lambda *_: look("address"))
     chart.bridge.fails = McpToolError(MARKER)
@@ -909,7 +909,7 @@ async def test_a_validator_that_does_not_load_is_no_refused_login(
 async def test_how_often_a_person_asks_is_limited(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("oc8.api.v1.world.QUERIES_PER_WINDOW", 2, raising=False)
+    monkeypatch.setattr("oc8.world.asking.QUERIES_PER_WINDOW", 2, raising=False)
     firm = await chart.ref("Solar21")
     await _holds(chart, firm)
     for name in ("anna", "ben"):

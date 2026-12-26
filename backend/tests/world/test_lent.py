@@ -275,7 +275,7 @@ async def test_who_has_no_login_of_their_own_is_not_counted(
 ) -> None:
     await _firm(chart)
     await chart.person("carl", "contacts")
-    monkeypatch.setattr("oc8.api.v1.world.QUESTIONS_AT_ONCE", 0)
+    monkeypatch.setattr("oc8.world.asking.QUESTIONS_AT_ONCE", 0)
     async with api() as client:
         assert (await _get(chart, client, "/search", "carl", q="klein")).status_code == 200
 
