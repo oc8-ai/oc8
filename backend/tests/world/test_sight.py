@@ -894,6 +894,7 @@ async def test_a_kind_that_fails_takes_no_other_with_it(chart: Chart) -> None:
     assert [hit.record.name for hit in answers[0].hits] == ["Solar S1", "Solar21"]
     # Nor in what the same question asks afterwards.
     await chart.link(order, firm)
+    await chart.opens(firm, order)
     await chart.forget()
     async with chart.asks(anna) as (db, sight):
         thing = await view(db, sight, firm)

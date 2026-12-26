@@ -12,17 +12,25 @@ import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import (
     ARRAY,
     ColumnElement,
+    CompoundSelect,
+    Select,
     Text,
+    and_,
+    case,
+    exists,
     func,
     literal,
+    not_,
     select,
     text,
+    union_all,
 )
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -42,6 +50,8 @@ from oc8.world.sight import (
 )
 
 _COMPANY: Final = "company"
+#: What shares a key with something, and the family of these.
+_LEAST_STEPS: Final = 2
 
 #: What people said of the given records, and the references of the other side of a
 #: "same". `OFFSET 0`: looked up record by record, as in `joins`.
@@ -104,11 +114,12 @@ class Judged:
 
     async def look(self, db: AsyncSession) -> Judged:
         """How many steps it takes hangs on what is visible alone; with an own login it
-        is one also for nothing."""
+        is as many for nothing as for most."""
         follow, relate = set(self.seen), set[uuid.UUID]()
-        first = bool(self.sight.own)
-        while follow or relate or first:
-            first = False
+        least = _LEAST_STEPS if self.sight.own else 0
+        mates = False
+        while follow or relate or least > 0:
+            least -= 1
             self.followed |= follow
             new_keys = await self._new_keys(db, follow)
             # What only a login shows, its systems name: a list with hidden ones in it
@@ -132,11 +143,15 @@ class Judged:
                 once = max(_counted(some).values()) == 1
                 if len(some) < 2 or len(some) > joins.MOST_HELD:
                     continue
-                # Else it joins nothing: see `joins._certainty`.
+                # Else it joins nothing: see `joins.certainty`.
                 if once and key[0] != "domain":
                     beside |= {ref.id for ref in some}
                 if once or self.by_domain:
                     relate |= {ref.id for ref in some}
+                # Of two that only something of the person's own makes a suggestion.
+                if self.by_domain and self.sight.own and key in new_keys and not mates:
+                    beside |= {ref.id for ref in some}
+            mates = True
             follow = (beside & self.seen.keys()) - self.followed
             relate -= self._family.keys()
         self._judge()
@@ -345,6 +360,122 @@ class Judged:
             self._things |= {ref.id: some for ref in some}
 
 
+async def maybe_alike(
+    db: AsyncSession, sight: WorldSight
+) -> list[tuple[uuid.UUID, str, uuid.UUID]]:
+    """The stored suggestions between two that releases show, with the name of the first.
+    Left out are those where nothing else that may be seen has to do with either, and by
+    what the two have in common they are sure to be the same: a hidden record made them a
+    suggestion. There may be thousands of these, and `judged` takes long for so many."""
+    join, a, b = m.WorldJoin, aliased(m.WorldRef), aliased(m.WorldRef)
+    family = _in_a_family(sight).cte("family").prefix_with("MATERIALIZED")
+    # Of a list with a NULL in it nobody is known not to be in it.
+    related = select(family.c.id).where(family.c.id.is_not(None))
+    said = select(_said_of(sight).cte("said").prefix_with("MATERIALIZED").c.id)
+    alone = and_(
+        join.rule != "domain",
+        a.source_id != b.source_id,
+        a.kind == b.kind,
+        not_(_others_have_a_key_of(sight, a, b)),
+        *(not_(ref.id.in_(some)) for some in (said, related) for ref in (a, b)),
+    )
+    key, same = aliased(m.WorldKey), aliased(m.WorldKey)
+    value = (
+        select(key.value)
+        .join(same, and_(same.rule == key.rule, same.value == key.value))
+        .where(key.ref_id == a.id, same.ref_id == b.id, key.rule == join.rule)
+        .limit(1)
+        .scalar_subquery()
+    )
+    asked = [
+        *(a.id, a.name, _firms_of(sight, a), b.id, b.name, _firms_of(sight, b)),
+        *(a.kind, a.source_id, b.source_id, join.rule),
+    ]
+    rows = await db.execute(
+        select(*asked, case((alone, value)))
+        .select_from(join)
+        .join(a, a.id == join.ref_a_id)
+        .join(b, b.id == join.ref_b_id)
+        .where(join.tenant_id == sight.tenant_id, join.certainty == "likely")
+        .where(visible(sight, a), visible(sight, b))
+    )
+    found = []
+    for id_, name, firms, other, other_name, other_firms, kind, here, there, rule, shared in rows:
+        if shared is not None:
+            sides = ((id_, here, name, firms), (other, there, other_name, other_firms))
+            one, two = (
+                Ref(ref_id, *sight.places[of], ("", ""), kind, None, title, at or "", True, True)
+                for ref_id, of, title, at in sides
+            )
+            if joins.certainty(rule, shared, one, two, once=True) == "sure":
+                continue
+        found.append((id_, name, other))
+    return found
+
+
+def _others_have_a_key_of(sight: WorldSight, *refs: Any) -> ColumnElement[bool]:
+    """Another visible record has a key of one of these. A web address makes nothing sure."""
+    own, same, holder = aliased(m.WorldKey), aliased(m.WorldKey), aliased(m.WorldRef)
+    return exists().where(
+        own.ref_id.in_([ref.id for ref in refs]),
+        own.rule != "domain",
+        same.tenant_id == sight.tenant_id,
+        same.rule == own.rule,
+        same.value == own.value,
+        same.ref_id.not_in([ref.id for ref in refs]),
+        holder.id == same.ref_id,
+        visible(sight, holder),
+    )
+
+
+def _said_of(sight: WorldSight) -> CompoundSelect[Any]:
+    """The records somebody said something of. All at once: these are few, the pairs many."""
+    said, source, ref = m.WorldCorrection, aliased(m.WorldSource), aliased(m.WorldRef)
+    sides = (
+        (said.a_system_key, said.a_target, said.a_entity, said.a_record_id),
+        (said.b_system_key, said.b_target, said.b_entity, said.b_record_id),
+    )
+    return union_all(
+        *(
+            select(ref.id)
+            .select_from(said)
+            .join(source, and_(source.system_key == system, source.target == target))
+            .join(
+                ref,
+                and_(ref.source_id == source.id, ref.entity == entity, ref.record_id == record_id),
+            )
+            .where(said.tenant_id == sight.tenant_id)
+            for system, target, entity, record_id in sides
+        )
+    )
+
+
+def _in_a_family(sight: WorldSight) -> Select[Any]:
+    """The companies that have a parent or, visible or not, a daughter. All at once too:
+    a company may have thousands of orders, which belong to it as a daughter does."""
+    link, daughter = m.WorldLink, aliased(m.WorldRef)
+    return (
+        select(func.unnest(array([link.from_ref_id, link.to_ref_id])).label("id"))
+        .join(daughter, daughter.id == link.from_ref_id)
+        .where(link.tenant_id == sight.tenant_id, link.kind == "belongs_to")
+        .where(daughter.kind == _COMPANY)
+    )
+
+
+def _firms_of(sight: WorldSight, ref: Any) -> ColumnElement[str | None]:
+    """The names of those a person works at, as far as visible."""
+    link, firm = aliased(m.WorldLink), aliased(m.WorldRef)
+    return case(
+        (
+            ref.kind != _COMPANY,
+            select(func.string_agg(firm.name, " "))
+            .where(link.from_ref_id == ref.id, link.kind == "works_at")
+            .where(firm.id == link.to_ref_id, visible(sight, firm))
+            .scalar_subquery(),
+        )
+    )
+
+
 def _counted(some: Iterable[Ref]) -> dict[str, int]:
     """On how many records of each place."""
     records: dict[str, set[tuple[str, str]]] = defaultdict(set)
@@ -369,4 +500,4 @@ async def judged(
     return await Judged(sight, refs, by_domain=by_domain).look(db)
 
 
-__all__ = ["Judged", "judged"]
+__all__ = ["Judged", "judged", "maybe_alike"]

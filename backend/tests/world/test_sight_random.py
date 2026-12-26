@@ -12,7 +12,9 @@ hidden around everything than any limit lets through."""
 from __future__ import annotations
 
 import datetime as dt
+import inspect
 import random
+import re
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -25,12 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, Asker
 from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS
-from oc8.world import joins, read
+from oc8.world import fetch, joins, read
 from oc8.world import sight as sight_module
 from oc8.world import things as things_module
 from oc8.world.contract import WITHIN_A_THING
 from oc8.world.read import changes, path, search, suggestions, view, visible_refs
 from oc8.world.sight import world_sight
+from oc8.world.sources import mapped
+from oc8.world.things import maybe_alike
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import ENTITIES, NOW, Chart
 from tests.world.test_sight import REACH
@@ -39,6 +43,25 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
 SEEDS = range(4)
 CROWDED = range(4, 6)
+#: Crowded too, with every limit so low that a place a hidden record takes is missed.
+NARROW = range(6, 9)
+LOW: dict[Any, dict[str, Any]] = {
+    read: {
+        "MOST_FOUND": 3,
+        "MOST_LINKED": 2,
+        "MOST_EVENTS": 2,
+        "MOST_CHANGES": 3,
+        "MOST_SUGGESTED": 3,
+        "MOST_ASKED": 3,
+        "_MOST_NEXT": 3,
+        "_MOST_NEXT_ASKED": 2,
+        "_FEW": 2,
+        "_BACK": (2, 3, 3),
+    },
+    sight_module: {"MOST_ASKED": 3, "_MOST_TOLD": 3, "_MOST_KEYS": 2},
+    things_module: {"MOST_ASKED": 3},
+    joins: {"MOST_HELD": 3, "MOST_ALIKE": 2},
+}
 #: Of the ten askers so many play on each map, another part of them every time.
 EACH = 4
 NAMES = ("Solar21", "Solar21 GmbH", "Solar Nord", "Eva Klein", "Klein Bau", "Nord Bau AG")
@@ -389,6 +412,13 @@ async def _everything(
     return said
 
 
+async def _all_stored(db: AsyncSession, _: Any) -> list[tuple[uuid.UUID, str, uuid.UUID]]:
+    """What `things.maybe_alike` leaves out has to be for nothing: this leaves out none."""
+    join, ref = m.WorldJoin, m.WorldRef
+    rows = select(ref.id, ref.name, join.ref_b_id).join(join, join.ref_a_id == ref.id)
+    return list((await db.execute(rows.where(join.certainty == "likely"))).tuples())
+
+
 async def _askers(chart: Chart, dice: random.Random) -> tuple[list[Eyes], list[m.Agent]]:
     def some(least: int = 0) -> list[str]:
         return dice.sample(sorted(ALL_ODOO), dice.randint(least, len(ALL_ODOO)))
@@ -437,7 +467,34 @@ def _made_from(eyes: Eyes, world: World) -> set[str]:
     return eyes.marks | {f"{world.chart.keys['odoo']}:member:{eyes.asker.member_id}"}
 
 
-@pytest.mark.parametrize("seed", [*SEEDS, *CROWDED])
+def _small_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a system is asked for ends with a page: of a hundred, no limit is met."""
+
+    def small(conn: m.McpConnection) -> Any:
+        if (found := mapped(conn)) is None:
+            return None
+        declared, world = found
+        page = world.page.model_copy(update={"size": 3})
+        return declared, world.model_copy(update={"page": page})
+
+    for module in (sight_module, fetch):
+        monkeypatch.setattr(module, "mapped", small)
+
+
+def test_every_limit_is_among_the_low_ones() -> None:
+    """A new one has to be tried with the others, or named here."""
+    # Steps are links, not places. The pairs of a key: `joins.MOST_HELD` is lower.
+    # One transaction's share of a rejoin decides nothing.
+    left = {"MOST_STEPS", "MOST_PAIRS", "_LEAST_STEPS"}
+    for module, low in LOW.items():
+        there = {
+            name for name in vars(module) if re.fullmatch(r"_?(MOST|LEAST)_\w+|_FEW|_BACK", name)
+        }
+        own = {name for name in there if f"\n{name}: Final" in inspect.getsource(module)}
+        assert own - left <= low.keys(), module.__name__
+
+
+@pytest.mark.parametrize("seed", [*SEEDS, *CROWDED, *NARROW])
 async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     chart: Chart, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -455,6 +512,12 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     persons = [f"{chart.keys['odoo']}:member:{eyes.asker.member_id}" for eyes in askers[2:]]
     world.marks = [*entries, chart.entry("all", "desk"), OUTSIDE_WORDS, *sorted({*persons})]
     await world.fill(agents)
+    if seed in NARROW:
+        for of, lows in LOW.items():
+            for limit, low in lows.items():
+                monkeypatch.setattr(of, limit, low)
+        _small_pages(monkeypatch)
+        await world.crowd(8)
     if seed in CROWDED:
         for of, limit, low in (
             # Also the pairs that may be one: more than are shown, as it is with them.
@@ -474,7 +537,7 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     for eyes in playing:
         chart.bridge.unknown_fields = set()
         await chart.opens()
-        if seed % 2:
+        if seed % 2 and seed not in NARROW:
             monkeypatch.setattr(read, "_BACK", (3, 7, 11))
         if eyes.has_login:
             records = sorted({row.record for row in world.rows.values()})
@@ -496,7 +559,11 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
             sight = await world_sight(
                 db, asker=eyes.asker, agent=eyes.agent, own_login=eyes.has_login
             )
-            assert (await visible_refs(db, sight, ids)).keys() == seen.keys(), eyes.called
+            with monkeypatch.context() as patch:
+                # More than one question ever has: what is asked for has a place in it.
+                patch.setattr(sight_module, "_MOST_TOLD", 2000)
+                shown = await visible_refs(db, sight, ids)
+            assert shown.keys() == seen.keys(), eyes.called
             await chart.forget()
             before = await _everything(db, eyes, asked_for, pairs)
             for asked, answer in before.items():
@@ -516,3 +583,85 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
             await db.rollback()
     # Something was there to tell.
     assert told
+
+
+@pytest.mark.parametrize("seed", range(3))
+async def test_what_is_left_out_unjudged_is_no_suggestion(
+    chart: Chart, seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Many records of two and three to a key, seen or not, in families, at firms, read
+    twice and spoken of."""
+    dice = random.Random(seed)
+    monkeypatch.setattr(read, "MOST_ASKED", 4)
+    await chart.on("desk")
+    await chart.on("shop")
+    if seed == 2:
+        await chart.on("odoo2", of="odoo")
+    systems = ("odoo", "desk", "shop")
+    firms = [await chart.ref(f"Firm {n}", system=systems[n % 3]) for n in range(6)]
+    links: list[tuple[uuid.UUID, uuid.UUID, str]] = []
+    for n in range(60):
+        kind = dice.choice(("company", "company", "company", "person"))
+        rule = "vat" if kind == "company" else "mail"
+        value = f"key {n}" if rule == "vat" else f"eva.klein{n}@solar21.de"
+        holders: list[uuid.UUID] = []
+        first, *others = dice.sample(systems, dice.choice((2, 2, 3)))
+        for system in (first, *others):
+            hidden = len(holders) == 2 and dice.random() < 0.6
+            fields = {"entry": chart.entry(NOBODYS, system)} if hidden else {}
+            name = dice.choice(("Eva Klein", "Solar", "Nord Bau"))
+            if seed == 2 and system == "odoo" and not holders:
+                # Read twice, and only one of the two has all keys.
+                fields["record_id"] = f"9{n}"
+                twin = await chart.ref(name, system="odoo2", kind=kind, record_id=f"9{n}")
+                if kind == "company":
+                    # Which has another one at the desk for its own.
+                    other = await chart.ref("Z Other", system="desk")
+                    for id_ in (twin, other):
+                        await chart.key(id_, "vat", f"other {n}")
+            holders.append(await chart.ref(name, system=system, kind=kind, **fields))
+        if len(holders) == 2 or dice.random() < 0.5:
+            # What makes a suggestion of two that are the same, and nobody sees it.
+            entry = chart.entry(NOBODYS, "desk")
+            holders.append(await chart.ref("Hidden", system="desk", kind=kind, entry=entry))
+        if kind == "company" and seed != 2 and dice.random() < 0.5:
+            # A daughter of another one: with neither is it a suggestion, but it has the key.
+            holders.append(await chart.ref("Z Daughter", system=first))
+            links.append((holders[-1], await chart.ref("Above", system=first), "belongs_to"))
+        await chart.add(
+            *(
+                m.WorldKey(tenant_id=chart.acme.tenant, ref_id=id_, rule=rule, value=value)
+                for id_ in holders
+            )
+        )
+        turn = dice.randrange(6)
+        if turn == 0:
+            links.append((holders[0], firms[0], "belongs_to" if rule == "vat" else "works_at"))
+        elif turn == 1 and rule == "vat":
+            links.append((await chart.ref("Below"), holders[0], "belongs_to"))
+        elif turn == 2:
+            await chart.said(*holders[:2], "different")
+        elif turn == 3:
+            await chart.said(holders[1], firms[2], "same" if n % 2 else "different")
+    for link in links:
+        await chart.link(*link)
+    await chart.rejoin()
+    team = await chart.acme.team("Team")
+    for system in systems:
+        await chart.acme.release(team, system, {"contacts" if system == "odoo" else "all"})
+    anna = await chart.acme.person("anna@acme.test", team)
+    async with chart.asks(anna) as (db, sight):
+        few, every = await maybe_alike(db, sight), await _all_stored(db, sight)
+        assert few
+        assert len(few) < len(every)
+        told = []
+        for look in (maybe_alike, _all_stored):
+            monkeypatch.setattr(read, "maybe_alike", look)
+            for most in (*range(1, 12), 1000):
+                monkeypatch.setattr(read, "MOST_SUGGESTED", most)
+                told.append((await suggestions(db, sight)).pairs)
+        half = len(told) // 2
+        assert told[:half] == told[half:]
+        # Of all of them the first, however few are shown.
+        assert [len(some) for some in told[:4]] == [1, 2, 3, 4]
+        assert all(some == told[-1][: len(some)] for some in told)

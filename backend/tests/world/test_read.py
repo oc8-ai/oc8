@@ -33,6 +33,7 @@ from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import ENTITIES, NOW, Chart, ago
 from tests.world.hard_cases import VAT
 from tests.world.source import ADMIN
+from tests.world.source import _found as _found_there
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -559,6 +560,56 @@ async def test_what_names_a_thing_is_asked_of_the_system_itself(
     assert asked and all(one["offset"] == 0 for one in asked)
 
 
+async def test_hidden_addresses_make_no_question_longer(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a private person whom more records of the same kind name than one step is told
+    of."""
+    monkeypatch.setattr(sight_module, "_MOST_TOLD", 100)
+    # It asks about calls, not about time.
+    monkeypatch.setattr(sight_module, "WITHIN_S", 60)
+    tenant = chart.acme.tenant
+    eva = await chart.ref("Eva", kind="person", only_when_named=True)
+    async with chart.acme.app_session(tenant) as db:
+        number = (await db.get_one(m.WorldRef, eva)).record_id
+    there = {"tenant_id": tenant, "to_entity": "res.partner", "to_record_id": number}
+    firms = await _many(chart, [f"S{n}" for n in range(450)], "res.partner")
+    named = {**there, "to_ref_id": eva, "kind": "belongs_to"}
+    await chart.add(*(m.WorldLink(from_ref_id=id_, **named) for id_ in firms))
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(eva, *firms)
+    calls = []
+    for hidden in (0, 250):
+        part = {**named, "kind": "part_of"}
+        for id_ in await _many(chart, ["Hidden"] * hidden, "res.partner"):
+            await chart.add(m.WorldLink(from_ref_id=id_, **part))
+        await chart.forget()
+        chart.bridge.calls.clear()
+        thing = await _thing(chart, anna, eva)
+        assert thing and not thing.silent
+        calls.append(len(chart.bridge.calls))
+    assert calls[0] == calls[1]
+
+
+async def test_no_list_of_ids_asks_for_records_that_name_nobody(chart: Chart) -> None:
+    """The lists are filled up, and a system may take 0 for "none", as this one does:
+    newer orders of nobody would take the page."""
+    assert _found_there({"id": 1, "partner_id": False}, [["partner_id", "in", [7, 0]]])
+    firm, hers = await chart.ref("Solar21"), await chart.ref("Hers", "sale.order")
+    await chart.link(hers, firm)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(update(m.WorldRef).values(changed_there=ago(days=900)))
+    of_nobody = await _many(chart, [f"S{n}" for n in range(120)], "sale.order")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, hers, *of_nobody)
+    assert _links(await _thing(chart, anna, firm)) == {"Hers"}
+    for call in chart.bridge.calls:
+        for test in call.arguments["domain"]:
+            assert test[1:2] != ["in"] or all(test[2]), test
+
+
 async def _many(chart: Chart, names: list[str], entity: str) -> list[uuid.UUID]:
     """At once, as there are hundreds."""
     kind, area = ENTITIES[entity]
@@ -815,6 +866,135 @@ async def test_the_calls_for_suggestions_do_not_grow_with_the_pairs(
             assert (await suggestions(db, sight)).pairs
         calls.append(len(chart.bridge.calls))
     assert len(set(calls)) == 1, calls
+
+
+async def _same(chart: Chart, name: str, *hidden: str, spoken_of: bool = False) -> None:
+    """Two that are sure to be the same, but for a third nobody here sees."""
+    refs = [await chart.ref(name), await chart.ref(name, system="desk")]
+    refs += [await chart.ref(one, entry=chart.entry("elsewhere")) for one in hidden]
+    for ref in refs:
+        await chart.key(ref, "vat", f"VAT of {name}")
+    if spoken_of:
+        await chart.said(refs[0], await chart.ref("Another"), "different")
+    await chart.rejoin(*refs)
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_no_suggestion_goes_missing_for_one_only_hidden_records_make(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, own_login: bool
+) -> None:
+    """Such a pair is stored like the others and comes before them by its name: those that
+    go missing would count the hidden records."""
+    monkeypatch.setattr(read, "MOST_ASKED", 8)
+    await chart.on("desk")
+    for n in range(3):
+        await chart.join(await chart.ref(f"Z {n}"), await chart.ref(f"Z {n} GmbH"), "likely")
+    anna = await chart.person("anna", "contacts", desk=True)
+    await chart.opens()
+    if own_login:
+        await chart.acme.credential(owner=anna)
+    told = []
+    for hidden in (0, 1, 3, 4, 9):
+        for n in range(hidden):
+            # One that somebody spoke of is not sorted out before it was judged.
+            await _same(chart, f"A {hidden} {n}", "Hidden", spoken_of=bool(n % 2) or hidden == 9)
+        await chart.forget()
+        chart.bridge.calls.clear()
+        async with chart.asks(anna) as (db, sight):
+            told.append((await suggestions(db, sight), chart.bridge.sent()))
+    assert len(told[0][0].pairs) == 3
+    assert told == [told[0]] * 5
+
+
+async def test_two_that_an_own_record_splits_are_a_suggestion(chart: Chart) -> None:
+    """Releases alone show two that are sure to be the same. All pairs are told."""
+    await chart.on("desk")
+    await chart.on("shop")
+    a, b = [await chart.ref("Solar21", system=system) for system in ("desk", "shop")]
+    third = await chart.ref("Solar21 Nord")
+    above = await chart.ref("Solar21 Holding")
+    for ref in (a, b, third, above):
+        await chart.key(ref, "vat", VAT)
+    await chart.rejoin()
+    team = await chart.acme.team("Team")
+    for system in ("desk", "shop"):
+        await chart.acme.release(team, system, {"all"})
+    anna = await chart.acme.person("anna@acme.test", team)
+    await chart.acme.credential(owner=anna)
+    for opened, pairs in (((), 0), ((third, above), 6)):
+        await chart.opens(*opened)
+        await chart.forget()
+        async with chart.asks(anna) as (db, sight):
+            assert len((await suggestions(db, sight)).pairs) == pairs
+
+
+async def test_which_suggestions_are_shown_hangs_on_nothing_hidden(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With more of them than are shown: the first by name, wherever each is found."""
+    monkeypatch.setattr(read, "MOST_ASKED", 4)
+    monkeypatch.setattr(read, "MOST_SUGGESTED", 3)
+    for n in range(8):
+        await chart.join(await chart.ref(f"S {n}"), await chart.ref(f"S {n} GmbH"), "likely")
+    anna = await chart.person("anna", "contacts")
+
+    async def told() -> list[str]:
+        async with chart.asks(anna) as (db, sight):
+            pairs = (await suggestions(db, sight)).pairs
+        return [one.a.name[:3] for one in pairs]
+
+    assert await told() == ["S 0", "S 1", "S 2"]
+    # The web address of the last ones is now on too many to be stored as a pair.
+    keys = select(m.WorldKey.value).join(m.WorldRef).where(m.WorldRef.name.in_(["S 1", "S 7"]))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        crowded = list(await db.scalars(keys))
+    for value in crowded:
+        for _ in range(12):
+            hidden = await chart.ref("Hidden", entry=chart.entry("elsewhere"))
+            await chart.key(hidden, "domain", value)
+    await chart.rejoin()
+    assert await told() == ["S 0", "S 1", "S 2"]
+    # And what somebody joined to hidden ones is looked at before all others.
+    for n in range(4):
+        one = await chart.ref(f"T {n}")
+        await chart.join(one, await chart.ref(f"T {n} GmbH"), "likely")
+        await chart.said(one, await chart.ref("Hidden", entry=chart.entry("elsewhere")))
+    await chart.rejoin()
+    assert await told() == ["S 0", "S 1", "S 2"]
+
+
+async def test_every_question_for_suggestions_takes_as_many_calls(chart: Chart) -> None:
+    await chart.on("desk")
+    anna = await chart.person("anna", "contacts", desk=True)
+    await chart.acme.credential(owner=anna)
+    await chart.opens()
+    calls: dict[str, int] = {}
+
+    async def ask(when: str, pairs: int) -> None:
+        await chart.forget()
+        chart.bridge.calls.clear()
+        async with chart.asks(anna) as (db, sight):
+            assert len((await suggestions(db, sight)).pairs) == pairs
+        calls[when] = len(chart.bridge.calls)
+
+    await ask("nothing", 0)
+    await _same(chart, "Solar")
+    await ask("two that are the same", 0)
+    await _same(chart, "Nord", "Hidden")
+    await ask("two that a hidden one splits", 0)
+    # A family with one web address, which is on too many for a pair.
+    above, below = await chart.ref("Klein"), await chart.ref("Klein Bau")
+    await chart.link(below, above)
+    for n in range(12):
+        ref = await chart.ref(f"Hidden {n}", entry=chart.entry("elsewhere"))
+        await chart.key(ref, "domain", "klein.de")
+    for ref in (above, below):
+        await chart.key(ref, "domain", "klein.de")
+    await chart.rejoin()
+    await ask("a family among hidden ones", 0)
+    await chart.join(await chart.ref("Bau"), await chart.ref("Bau GmbH"), "likely")
+    await ask("a suggestion", 1)
+    assert len(set(calls.values())) == 1, calls
 
 
 async def test_who_is_only_named_names_nobody(chart: Chart) -> None:

@@ -229,8 +229,11 @@ class Chart:
             links = list(await db.scalars(select(m.WorldLink)))
             keys = list(await db.scalars(select(m.WorldKey)))
         named: dict[tuple[uuid.UUID, str], list[int]] = {}
+        partners = {row.id for row in rows if row.entity == "res.partner"}
         for one in links:
-            name = "parent_id" if one.kind in WITHIN_A_THING else "partner_id"
+            # A partner has one field for all it is below.
+            within = one.kind in WITHIN_A_THING or one.from_ref_id in partners
+            name = "parent_id" if within else "partner_id"
             named.setdefault((one.from_ref_id, name), []).append(int(one.to_record_id))
         fields = {"vat": "vat", "mail": "email", "domain": "website"}
         has: dict[uuid.UUID, dict[str, str]] = {}
