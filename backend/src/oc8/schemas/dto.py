@@ -4065,8 +4065,9 @@ class WorldThingDTO(CamelModel):
     roles: list[str]
     records: list[WorldRecordDTO]
     links: list[WorldLinkDTO]
-    #: The kinds of which there are more records than `links` has, and for each the
-    #: cursor that `GET /world/things/{refId}/links` goes on with.
+    #: The kinds of which there are more records than `links` has, or may be, and the
+    #: cursors that `GET /world/things/{refId}/links` goes on with. A kind without one has
+    #: more only in its system (`WorldLinksDTO.more`).
     more_of: list[str]
     link_cursors: dict[str, str] = {}
     history: list[WorldLineDTO]
@@ -4075,6 +4076,9 @@ class WorldThingDTO(CamelModel):
     history_cursor: str | None = None
     #: The open ones of all that is linked, the soonest due first: at most twenty.
     open: list[WorldCardDTO]
+    #: There may be more open ones: more than twenty, more than the person's own login was
+    #: asked for, or it may not read what is open.
+    more_open: bool
     #: What waits for a yes at the thing, the longest first, as `GET /approvals` has it.
     #: Only what the person may see there and read.
     waiting: list[ApprovalDTO] = []
@@ -4108,7 +4112,7 @@ class WorldListedDTO(CamelModel):
     hits: list[WorldHitDTO]
     cursor: str | None = None
     #: There may be more. Also at the end: an own login is asked for the records that
-    #: changed last, and no further.
+    #: changed last (of open ones for the open ones), and no further.
     more: bool
     silent: list[str]
     by_own_login: bool
@@ -4117,6 +4121,8 @@ class WorldListedDTO(CamelModel):
 class WorldLinksDTO(CamelModel):
     links: list[WorldLinkDTO]
     cursor: str | None = None
+    #: As in `WorldListedDTO`. The open ones are asked for apart, so that these are here.
+    more: bool
     silent: list[str]
     by_own_login: bool
 

@@ -24,7 +24,7 @@ import typing
 import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -1039,13 +1039,51 @@ async def naming(
     """The newest records that name one of `refs`, a page of each kind or `most`, as the
     systems show them to the person's own login. Like all below only such as are on the
     map, and one step as `confirmed`: every system is asked about every kind."""
+    return (await _theirs(db, sight, _naming(sight, refs, most)))[0]
+
+
+@dataclass(frozen=True)
+class AllNaming:
+    """What the systems name that names a thing."""
+
+    ids: set[uuid.UUID]
+    #: The kinds of which there may be more, and whether there may be more open ones.
+    more: frozenset[str]
+    more_open: bool
+
+
+async def all_naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenRef]) -> AllNaming:
+    """As `naming`, and of a kind of which there are more than a page the newest open ones
+    too: these may be older. Only that takes one more step."""
+    questions = _naming(sight, refs)
+    answers = await _told_by(db, sight, questions)
+    ids, _ = await _listed(db, sight, zip(questions, answers, strict=True))
+    full = [one for one, shown in zip(questions, answers, strict=True) if shown and shown.more]
+    more: set[str] = set()
+    of_open: list[Question] = []
+    for one in full:
+        decl = sight.own[one.source.id].world.entities[one.entity]
+        more |= decl.kinds
+        if decl.open_when is not None:
+            is_open = [[list(test)] for test in decl.open_when]
+            tests = [all_of([pointing, *is_open]) for pointing in one.any_of]
+            of_open.append(replace(one, any_of=tests, exact=True))
+    if not of_open:
+        return AllNaming(ids, frozenset(more), False)
+    opened, more_open = await _theirs(db, sight, of_open)
+    return AllNaming(ids | opened, frozenset(more), more_open)
+
+
+def _naming(
+    sight: WorldSight, refs: Collection[SeenRef], most: int | None = None
+) -> list[Question]:
     questions = []
     for own in sight.own.values():
         for entity in own.kinds:
             pointing = _pointing_at(sight, own, entity, refs)
             if pointing and (own.source.id, entity) not in sight.asking.closed:
                 questions.append(_newest_of(own, entity, pointing, most))
-    return (await _theirs(db, sight, questions))[0]
+    return questions
 
 
 async def parts_shown(
@@ -1088,10 +1126,15 @@ async def searched(
 
 
 async def newest(
-    db: AsyncSession, sight: WorldSight, since: dt.datetime, kinds: Collection[str]
+    db: AsyncSession,
+    sight: WorldSight,
+    since: dt.datetime,
+    kinds: Collection[str],
+    *,
+    open_only: bool = False,
 ) -> tuple[set[uuid.UUID], bool]:
     """The records of the person's own changed last, none before `since`, and whether
-    there are more."""
+    there are more. `open_only`: where a login may not read what says so, there may be."""
     questions = []
     since = max(since, dt.datetime(1970, 1, 1, tzinfo=dt.UTC)).astimezone(dt.UTC)
     for own in sight.own.values():
@@ -1099,11 +1142,14 @@ async def newest(
             decl = own.world.entities[entity]
             if kinds and decl.kinds.isdisjoint(kinds):
                 continue
+            if open_only and decl.open_when is None:
+                continue
             after = [decl.changed, ">=", since.strftime(own.world.page.time_format)]
+            always = [after, *(map(list, decl.open_when or ()) if open_only else ())]
             # Else the records of another kind would take the places on the page.
             of_kinds = [one for kind in sorted(set(kinds)) for one in decl.filters_for(kind)]
-            tests = [all_of([[test] for test in (after, *one)]) for one in of_kinds or [[]]]
-            questions.append(_newest_of(own, entity, tests))
+            tests = [all_of([[test] for test in (*always, *one)]) for one in of_kinds or [[]]]
+            questions.append(replace(_newest_of(own, entity, tests), exact=open_only))
     return await _theirs(db, sight, questions)
 
 
@@ -1271,9 +1317,16 @@ async def _theirs(
     also those of which the login shows no more than which they are."""
     if not sight.own:
         return set(), False
+    answers = await _told_by(db, sight, questions)
+    return await _listed(db, sight, zip(questions, answers, strict=True), bare_too=bare_too)
+
+
+async def _told_by(
+    db: AsyncSession, sight: WorldSight, questions: Sequence[Question]
+) -> list[Shown | None]:
     answers = await _answers(db, sight, questions)
     sight.asking.waiting |= {key for shown in answers if shown for key in shown.waiting}
-    return await _listed(db, sight, zip(questions, answers, strict=True), bare_too=bare_too)
+    return answers
 
 
 async def _listed(
@@ -1525,9 +1578,11 @@ async def _keep(sight: WorldSight, said: Mapping[_Name, _Told]) -> None:
 
 __all__ = [
     "MOST_ASKED",
+    "AllNaming",
     "Readers",
     "SeenRef",
     "WorldSight",
+    "all_naming",
     "as_told",
     "askable",
     "confirmed",

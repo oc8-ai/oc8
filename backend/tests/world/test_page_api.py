@@ -464,6 +464,36 @@ async def test_people_are_not_crowded_out_by_addresses(chart: Chart) -> None:
     assert (_names([found], "hits"), found["more"]) == (["Eva"], False)
 
 
+async def test_the_open_ones_are_asked_for_in_the_system(chart: Chart) -> None:
+    """Else older open orders behind a hundred closed ones would be in no list."""
+    closed = await _many(chart, [f"C{n:03}" for n in range(110)], "sale.order")
+    opened = [
+        await chart.ref(f"O{n}", "sale.order", is_open=True, changed_there=ago(days=9, hours=n))
+        for n in range(5)
+    ]
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(*closed, *opened)
+    pages = await _pages(chart, "/things", "hits", kind="order", open="true", limit=2)
+    assert _names(pages, "hits") == [f"O{n}" for n in range(5)]
+    assert [page["more"] for page in pages] == [True, True, False]
+    # What is neither open nor closed is never asked for as open.
+    assert (await _get(chart, "/things", kind="company", open="true"))["hits"] == []
+
+
+async def test_it_is_said_where_a_login_cannot_tell_what_is_open(chart: Chart) -> None:
+    task = await chart.ref("T1", "project.task", is_open=True)
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(task)
+    found = await _get(chart, "/things", kind="task", open="true")
+    assert (_names([found], "hits"), found["more"]) == (["T1"], False)
+    await chart.forget()
+    chart.bridge.unknown_fields = {"state"}
+    found = await _get(chart, "/things", kind="task", open="true")
+    assert (found["hits"], found["more"]) == ([], True)
+
+
 async def test_a_silent_system_is_named_in_a_list(chart: Chart) -> None:
     await chart.ref("S1", "sale.order")
     anna = await chart.person("anna")
@@ -514,6 +544,64 @@ async def test_the_links_go_on_where_the_thing_stops(chart: Chart, own_login: bo
     # Without a cursor they begin where the thing does.
     again = await _get(chart, f"/things/{firm}/links", kind="order")
     assert [link["record"] for link in again["links"]] == first
+
+
+@pytest.mark.parametrize("many", [100, 130])
+async def test_what_is_behind_the_page_of_ones_own_is_said(chart: Chart, many: int) -> None:
+    """The system names a hundred of each kind. The oldest, still open, are asked for."""
+    firm = await chart.ref("Solar21")
+    orders = await _many(chart, [f"C{n:03}" for n in range(many - 25)], "sale.order")
+    for n in range(25):
+        due = (NOW + dt.timedelta(days=n)).date()
+        fields = {"is_open": True, "due_on": due, "changed_there": ago(days=30 + n)}
+        orders.append(await chart.ref(f"O{n:02}", "sale.order", **fields))
+    for order in orders:
+        await chart.link(order, firm)
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await _opens_all(chart)
+    chart.bridge.calls.clear()
+    thing = await _get(chart, f"/things/{firm}")
+    sent = chart.bridge.sent()
+    asked = [call for call in chart.bridge.calls if call.arguments["model"] == "sale.order"]
+    more = many > 100
+    # One question more, and only where the first came back full.
+    assert len([call for call in asked if "draft" in str(call.arguments["domain"])]) == more
+    assert [one["name"] for one in thing["open"]] == [f"O{n:02}" for n in range(20)]
+    assert (thing["moreOpen"], thing["moreOf"]) == (True, ["order"])
+    pages = await _pages(chart, f"/things/{firm}/links", "links", kind="order")
+    names = _names(pages, "links")
+    assert names[:25] == [f"O{n:02}" for n in range(25)]
+    assert len(names) == len(set(names)) == (125 if more else 100)
+    assert [page["more"] for page in pages] == [True] * (len(pages) - 1) + [more]
+    # Open ones that are hidden from her change nothing of it, nor what is asked.
+    for n in range(3):
+        soon = {"is_open": True, "due_on": ago(days=9).date(), "changed_there": ago(minutes=n)}
+        await chart.link(await chart.ref(f"Hidden {n}", "sale.order", **soon), firm)
+    await chart.forget()
+    chart.bridge.calls.clear()
+    assert (await _get(chart, f"/things/{firm}"), chart.bridge.sent()) == (thing, sent)
+    assert await _pages(chart, f"/things/{firm}/links", "links", kind="order") == pages
+
+
+async def test_more_open_ones_than_are_named_are_said(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    for n in range(20):
+        await chart.link(await chart.ref(f"T{n}", "project.task", is_open=True), firm)
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await _opens_all(chart)
+    thing = await _get(chart, f"/things/{firm}")
+    assert (len(thing["open"]), thing["moreOpen"]) == (20, False)
+    closed = await _many(chart, [f"C{n}" for n in range(90)], "project.task")
+    for one in closed:
+        await chart.link(one, firm)
+    await _opens_all(chart)
+    chart.bridge.unknown_fields = {"state"}
+    await chart.forget()
+    # Which are open the login cannot tell of so many.
+    thing = await _get(chart, f"/things/{firm}")
+    assert (thing["open"], thing["moreOpen"]) == ([], True)
 
 
 async def test_ones_own_wait_behind_the_last_of_the_released_ones(chart: Chart) -> None:

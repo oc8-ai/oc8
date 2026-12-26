@@ -268,14 +268,22 @@ class Question:
     any_of: Sequence[Sequence[Any]]
     order: str = "id"
     most: int = 1000
+    #: Whether there is more (`Shown.more`) is said also where something was left out.
+    exact: bool = False
 
     def where(self, decl: EntityDecl, fields: Collection[str]) -> list[Any]:
         """The filter for a login that may read `fields`. With nothing left to ask for it
         finds no record: that it is asked at all must tell nothing."""
+        return either(self._left(decl, fields) or [NOTHING])
+
+    def lacks(self, decl: EntityDecl, fields: Collection[str]) -> bool:
+        """Whether it leaves something out that it has to say."""
+        return self.exact and len(self._left(decl, fields)) < len(self.any_of)
+
+    def _left(self, decl: EntityDecl, fields: Collection[str]) -> list[Sequence[Any]]:
         closed = set(decl.fields) - set(fields)
         tested = [{test[0] for test in one if isinstance(test, list)} for one in self.any_of]
-        left = [one for one, names in zip(self.any_of, tested, strict=True) if not names & closed]
-        return either(left or [NOTHING])
+        return [one for one, names in zip(self.any_of, tested, strict=True) if not names & closed]
 
 
 #: How much of a record a login may read: every field the map has, all but the
@@ -290,7 +298,7 @@ class Shown:
     ids: frozenset[str] = frozenset()
     #: False: there are more, which nobody could be asked about in time.
     complete: bool = True
-    #: There are more than `most`.
+    #: There are more than `most`, or there may be (`Question.exact`).
     more: bool = False
     #: The keys of those that come into the map only when another names them.
     waiting: frozenset[Key] = frozenset()
@@ -400,7 +408,7 @@ async def look(
             shown += [str(record["id"]) for record in page.records]
             waiting |= {key for record in page.records for key in keys_of_waiting(decl, record)}
             if len(shown) >= min(page.total, question.most):
-                more = page.total > len(shown)
+                more = page.total > len(shown) or question.lacks(decl, fields)
                 return Shown(level, frozenset(shown), more=more, waiting=frozenset(waiting))
 
     def entity_of(n: int) -> EntityDecl:
