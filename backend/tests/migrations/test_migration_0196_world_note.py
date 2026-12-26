@@ -6,9 +6,14 @@ import importlib.util
 from pathlib import Path
 from typing import Any
 
+import psycopg
+import pytest
 import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
+from sqlalchemy.exc import OperationalError
 
 from oc8 import models as m
 
@@ -54,3 +59,24 @@ def test_the_table_comes_and_goes(pg_url: str) -> None:
         assert there == {str(index.name) for index in m.WorldNote.__table__.indexes}  # type: ignore[attr-defined]
         conn.rollback()
     engine.dispose()
+
+
+def test_a_try_that_met_a_lock_leaves_nothing_and_the_next_one_works(pg_url: str) -> None:
+    """Somebody is writing a run for longer than the migration waits."""
+    dsn = pg_url.replace("+psycopg", "")
+    cfg = Config(str(_PATH.parents[2] / "alembic.ini"))
+    command.upgrade(cfg, "head")
+    state = "SELECT (SELECT version_num FROM alembic_version), to_regclass('world_note')::text"
+    try:
+        command.downgrade(cfg, "0195")
+        with psycopg.connect(dsn) as busy, psycopg.connect(dsn, autocommit=True) as conn:
+            busy.execute("LOCK TABLE agent_run IN ROW EXCLUSIVE MODE")
+            with pytest.raises(OperationalError) as failed:
+                command.upgrade(cfg, "0196")
+            assert isinstance(failed.value.orig, psycopg.errors.LockNotAvailable)
+            assert conn.execute(state).fetchone() == ("0195", None)
+            busy.rollback()
+            command.upgrade(cfg, "0196")
+            assert conn.execute(state).fetchone() == ("0196", "world_note")
+    finally:
+        command.upgrade(cfg, "head")
