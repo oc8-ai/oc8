@@ -7,13 +7,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FlowEditor } from "@/components/flows/flow-editor";
 import { flowDraftKey, writeFlowDraft } from "@/components/flows/flow-local-draft";
 import { editorDraftFromSpec, type EditorDraft } from "@/components/flows/use-flow-editor";
 import { FREE_VERSION_TRIES, LOCAL_DRAFT_DELAY_MS } from "@/components/flows/use-flow-publish";
-import { api, ApiError, endLocalSession } from "@/lib/api";
+import {
+  api,
+  ApiError,
+  COMMUNITY_TOKEN_KEY,
+  SIGNED_OUT_KEY,
+  endLocalSession,
+  whenAnotherPersonSignsIn,
+} from "@/lib/api";
 import { allowFlowDrafts } from "@/lib/flow-draft-storage";
 import { EVERY_FIELD } from "@/test/flow-every-field-spec";
 
@@ -572,6 +579,77 @@ describe("Signing out with the editor open", () => {
     await pickDepartment("d-ops");
     await waitForSave();
     expect(Object.keys(localStorage).filter((k) => k.startsWith("oc8-flow-draft-"))).toEqual([]);
+  });
+});
+
+describe("Another tab ends the session with the editor open", () => {
+  const token = (sub: string) =>
+    `x.${btoa(JSON.stringify({ sub, tenant_id: "t1", iat: 1, exp: 2 }))}.y`;
+  const drafts = () => Object.keys(localStorage).filter((key) => key.startsWith("oc8-flow-draft-"));
+  /** The other tab has written `next` in the place of u1's token. */
+  const otherTab = (next: string | null) => {
+    if (next) localStorage.setItem(COMMUNITY_TOKEN_KEY, next);
+    else localStorage.removeItem(COMMUNITY_TOKEN_KEY);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: COMMUNITY_TOKEN_KEY,
+        oldValue: token("u1"),
+        newValue: next,
+        storageArea: localStorage,
+      }),
+    );
+  };
+  let stop = () => {};
+  afterEach(() => stop());
+
+  it.each([
+    ["signs out", null],
+    ["signs in as somebody else", token("u2")],
+  ])("%s: writes no draft back and lets the page go", async (_, next) => {
+    const ended = vi.fn();
+    stop = whenAnotherPersonSignsIn(ended);
+    const { unmount } = edit();
+    await node("order");
+    await pickDepartment("d-finance");
+    await waitForSave();
+    expect(drafts()).toEqual([KEY]);
+
+    otherTab(next);
+    expect(ended).toHaveBeenCalledTimes(1);
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    unmount();
+    expect(drafts()).toEqual([]);
+    // The other tab's session is not this one's to end.
+    expect(localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBe(next);
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBeNull();
+  });
+
+  it("keeps the draft and the warning when the same person's token was renewed", async () => {
+    const ended = vi.fn();
+    stop = whenAnotherPersonSignsIn(ended);
+    edit();
+    await node("order");
+    await pickDepartment("d-finance");
+    await waitForSave();
+    otherTab(`${token("u1")}2`);
+    expect(ended).not.toHaveBeenCalled();
+    expect(field("From department").value).toBe("d-finance");
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(drafts()).toEqual([KEY]);
+  });
+
+  it("keeps what the new person has already drafted", async () => {
+    stop = whenAnotherPersonSignsIn(vi.fn());
+    const theirs = flowDraftKey("t1", "u2", "f1")!;
+    localStorage.setItem(theirs, "{}");
+    localStorage.setItem(flowDraftKey("t2", "u2", "f1")!, "{}");
+    localStorage.setItem(KEY, "{}");
+    otherTab(token("u2"));
+    expect(drafts()).toEqual([theirs]);
   });
 });
 

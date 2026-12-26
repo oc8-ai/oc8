@@ -29,6 +29,24 @@ function written(key: string | null, oldValue: string | null, newValue: string |
   );
 }
 
+const { resetPython, stopSpeech, purgeAppCaches } = vi.hoisted(() => ({
+  resetPython: vi.fn(),
+  stopSpeech: vi.fn(),
+  purgeAppCaches: vi.fn(),
+}));
+vi.mock("./python-reset", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./python-reset")>()),
+  resetPython,
+}));
+vi.mock("@/components/conversation/voice/speech-player", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/conversation/voice/speech-player")>()),
+  stopSpeech,
+}));
+vi.mock("./app-worker", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./app-worker")>()),
+  purgeAppCaches,
+}));
+
 const changed = vi.fn();
 let stop: () => void;
 
@@ -97,6 +115,19 @@ describe("whenAnotherPersonSignsIn", () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it("clears up like a sign-out here, before it tells", () => {
+    const cleared = [resetPython, stopSpeech, purgeAppCaches];
+    for (const one of cleared) one.mockReset();
+    written(COMMUNITY_TOKEN_KEY, token("anna"), token("anna", { iat: 1800 }));
+    for (const one of cleared) expect(one).not.toHaveBeenCalled();
+    let before: number[] = [];
+    changed.mockImplementation(() => {
+      before = cleared.map((one) => one.mock.calls.length);
+    });
+    written(COMMUNITY_TOKEN_KEY, token("anna"), token("ben"));
+    expect(before).toEqual([1, 1, 1]);
+  });
+
   it("stops when told to", () => {
     stop();
     written(COMMUNITY_TOKEN_KEY, token("anna"), token("ben"));
@@ -125,7 +156,12 @@ describe("the app", () => {
     const { getRouter } = await import("../router");
     const router = getRouter();
     await router.load();
-    render(<RouterProvider router={router} />);
+    const { container } = render(<RouterProvider router={router} />);
+    const { queryClient } = router.options.context;
+    queryClient.setQueryData(["secret"], "anna's");
+    const page = container.innerHTML;
+    expect(page).not.toBe("");
+    // As if the reload were held up: nothing happens after it.
     const reload = vi.fn();
     Object.defineProperty(window, "location", {
       configurable: true,
@@ -134,7 +170,12 @@ describe("the app", () => {
 
     await act(async () => written(COMMUNITY_TOKEN_KEY, token("anna"), token("anna", { iat: 9 })));
     expect(reload).not.toHaveBeenCalled();
+    expect(container.innerHTML).toBe(page);
+    expect(queryClient.getQueryData(["secret"])).toBe("anna's");
+
     await act(async () => written(COMMUNITY_TOKEN_KEY, token("anna"), token("ben")));
     expect(reload).toHaveBeenCalledTimes(1);
-  });
+    expect(queryClient.getQueryCache().getAll()).toEqual([]);
+    expect(container.textContent).toBe("The sign-in changed in another tab.Reload");
+  }, 30_000);
 });

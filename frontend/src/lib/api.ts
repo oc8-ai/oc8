@@ -76,6 +76,23 @@ export function hasCommunitySession(): boolean {
   return tokenStore.get() !== null;
 }
 
+/** Lets go of what this page and device hold of whoever was signed in, the
+ *  token aside: a chat's Python sandbox (with any file it was given), an answer
+ *  being read aloud (or kept for the next tap), the app's cached files and the
+ *  flow editor's unpublished drafts. Every end of a session comes through here.
+ *  `next`: whose drafts stay, where another tab has somebody signed in. */
+function forgetPerson(next: string | null = null): void {
+  resetPython();
+  stopSpeech();
+  purgeAppCaches();
+  const claims = next === null ? null : tokenClaims(next);
+  forgetFlowDrafts(
+    typeof claims?.sub === "string" && typeof claims.tenant_id === "string"
+      ? { tenantId: claims.tenant_id, userId: claims.sub }
+      : undefined,
+  );
+}
+
 /** The local half of a community sign-out, without the reload: marks this
  *  device signed out (so the remember cookie is not used to sign back in, even
  *  if the tab closes right now or the server was never told) and drops the
@@ -86,10 +103,7 @@ export function endLocalSession(): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(SIGNED_OUT_KEY, "1");
   tokenStore.clear();
-  resetPython();
-  stopSpeech();
-  purgeAppCaches();
-  forgetFlowDrafts();
+  forgetPerson();
 }
 
 /** Clears the local session and, if the identity provider has an external SSO
@@ -153,13 +167,7 @@ export function hasDevSession(): boolean {
 export function logoutDev(): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(TOKEN_KEY);
-  // A chat's Python sandbox (with any file it was given), an answer being
-  // read aloud (or kept for the next tap), the app's cached files and the
-  // flow editor's unpublished drafts go with the session.
-  resetPython();
-  stopSpeech();
-  purgeAppCaches();
-  forgetFlowDrafts();
+  forgetPerson();
 }
 
 export async function loginDev(opts: {
@@ -330,12 +338,16 @@ function endsThisSession(event: StorageEvent): boolean {
   return before !== null && person(event.newValue) !== before;
 }
 
-/** Calls back when another tab signs in as somebody else or signs out. This
- *  tab's requests go out under the new token from then on, so what it shows and
- *  keeps would be the one person's and the other's. Returns how to stop. */
+/** Calls back when another tab signs in as somebody else or signs out, once
+ *  what this tab holds of the person before is let go. Its requests go out
+ *  under the new token from then on, so the caller takes everything off the
+ *  screen. The new session is the other tab's: neither its token nor the
+ *  sign-out mark is touched. Returns how to stop. */
 export function whenAnotherPersonSignsIn(callback: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (endsThisSession(event)) callback();
+    if (!endsThisSession(event)) return;
+    forgetPerson(tokenStore.get() ?? window.localStorage.getItem(TOKEN_KEY));
+    callback();
   };
   window.addEventListener("storage", onStorage);
   return () => window.removeEventListener("storage", onStorage);

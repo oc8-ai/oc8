@@ -9992,6 +9992,9 @@ msgstr ""
 msgid "The setting could not be saved. Please try again."
 msgstr ""
 
+msgid "The sign-in changed in another tab."
+msgstr ""
+
 msgid "The skill needs a system this agent does not have. Add the system or leave the skill out."
 msgstr ""
 
