@@ -784,6 +784,23 @@ async def test_what_is_open_has_the_soonest_due_first(chart: Chart, own_login: b
     assert [one["name"] for one in (await _get(chart, f"/things/{task}"))["open"]] == ["Solar21"]
 
 
+async def test_ones_own_and_the_released_are_in_one_order_by_their_due_date(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    names = []
+    for n in range(8):
+        entity = ("sale.order", "project.task")[n % 2]
+        # The later due the later changed, so that no other order gives the same.
+        fields = {"due_on": ago(days=-n).date(), "changed_there": ago(days=9 - n)}
+        ref = await chart.ref(f"due {n}", entity, is_open=True, **fields)
+        await chart.link(ref, firm)
+        names.append(f"due {n}")
+    anna = await chart.person("anna", "contacts", "sales")
+    await chart.acme.credential(owner=anna)
+    await _opens_all(chart)
+    opened = (await _get(chart, f"/things/{firm}"))["open"]
+    assert [one["name"] for one in opened] == names
+
+
 async def test_what_the_login_may_not_read_is_not_said_to_be_open(chart: Chart) -> None:
     firm = await chart.ref("Solar21")
     order = await chart.ref("T1", "project.task", is_open=True, due_on=NOW.date())
