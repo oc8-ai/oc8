@@ -42,7 +42,6 @@ from sqlalchemy import (
     or_,
     select,
     text,
-    union,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -62,7 +61,7 @@ from oc8.data_rights.touched import OUTSIDE_WORDS, UNPLACED, system_key, systems
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
-from oc8.world.contract import WITHIN_A_THING
+from oc8.world.contract import WITHIN_A_THING, either
 from oc8.world.fetch import Level, Question, Shown, look
 from oc8.world.sources import Login, SourceRefused, mapped, organisation_login, place_of
 from oc8.world.translate import as_id
@@ -80,13 +79,18 @@ logger = logging.getLogger(__name__)
 WITHIN_S: Final = 3.0
 #: How long the answer of a system for a person's login holds.
 KEPT_S: Final = 300
-#: The most records one step of a question asks the systems about.
+#: The most visible records one step of a question looks at.
 MOST_ASKED: Final = 300
 #: What one step may take of the time that is left: a system that hangs must not use
 #: up the time of the steps after it.
 _STEP: Final = 2 / 3
 #: A cache that hangs is asked once in a question.
 _REDIS_WITHIN_S: Final = 0.2
+#: The most records that a step may find to name private persons.
+_MOST_NAMING: Final = 1000
+#: The most keys of each rule that a system is asked for in one step. It looks through
+#: all its records for each.
+_MOST_KEYS: Final = 20
 #: The id of no record, asked about where there is nothing to ask.
 _NO_RECORD: Final = "0"
 
@@ -94,7 +98,8 @@ _NO_RECORD: Final = "0"
 _Name = tuple[uuid.UUID, str, str]
 #: What a login is shown of a record.
 _Told = Level | Literal["nothing"]
-_TOLD: Final = frozenset({"whole", "required", "bare", "nothing"})
+#: The most first.
+_TOLD: Final = ("whole", "required", "bare", "nothing")
 
 
 @dataclass
@@ -109,6 +114,10 @@ class _Asking:
     #: The systems that left a step without its whole answer. How many steps a question
     #: takes, and what each asks for, hangs on nothing hidden: nor does this.
     silent: set[uuid.UUID] = field(default_factory=set)
+    #: Private persons, and whether something visible names them.
+    named: dict[uuid.UUID, bool] = field(default_factory=dict)
+    #: Those the newest records of the person's own name; None: not asked yet.
+    persons: set[uuid.UUID] | None = None
     no_cache: bool = False
 
 
@@ -782,7 +791,7 @@ def askable(sight: WorldSight, ref: Any = m.WorldRef) -> ColumnElement[bool]:
 
 def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
     """A record that may be seen names the reference, or an address or employee of it
-    that may be seen too. As `_named_by`."""
+    that may be seen too. As `_find_named`."""
 
     def by_another(named: Any) -> ColumnElement[bool]:
         link, namer = aliased(m.WorldLink), aliased(m.WorldRef)
@@ -815,20 +824,19 @@ async def confirmed(
     if not sight.own:
         return [free[ref.id] for ref in refs if ref.id in free]
     rest = [ref for ref in refs if ref.id not in free and ref.source_id in sight.own]
-    by = await _named_by(db, sight, [ref.id for ref in rest if ref.only_when_named])
-    behind = [one for _, *some in by for one in some if one is not None]
-    await _ask(db, sight, [ref for ref in [*rest, *behind] if not sight.opens(ref)])
-    named = {
-        id_
-        for id_, middle, namer in by
-        # A bare one does not tell whom it names.
-        if all(_told(sight, one) in ("whole", "required") for one in (middle, namer) if one)
-    }
+    named = sight.asking.named
+    persons = {ref.id: ref for ref in rest if ref.only_when_named and ref.id not in named}
+    parts = await _parts_of(db, persons)
+    ask_about = [ref for ref in [*rest, *(part for _, part in parts)] if not sight.opens(ref)]
+    whose = [*persons.values(), *(part for _, part in parts)]
+    told = await _ask(db, sight, ask_about, whose)
+    found = await _find_named(db, sight, persons, parts, told)
+    named |= {id_: id_ in found for id_ in persons}
     shown = []
     for ref in refs:
         if ref.id in free:
             shown.append(free[ref.id])
-        elif ref.source_id in sight.own and (not ref.only_when_named or ref.id in named):
+        elif ref.source_id in sight.own and (not ref.only_when_named or named[ref.id]):
             if (seen := _as_told(sight, ref)) is not None:
                 shown.append(seen)
     return shown
@@ -885,104 +893,276 @@ def _whole(ref: m.WorldRef, mark: str) -> SeenRef:
     return SeenRef(**_which(ref), mark=mark, **{name: getattr(ref, name) for name in told})
 
 
-async def naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenRef]) -> set[uuid.UUID]:
-    """The newest records that name one of `refs`, as the systems show them to the
-    person's own login, which knows them better than any choice of the map's. Only such
-    as are on the map. A step as `confirmed`: every system is asked about every kind."""
-    if not sight.own:
-        return set()
-    questions: list[Question] = []
-    for source_id, own in sight.own.items():
-        there: dict[str, list[int | str]] = defaultdict(list)
-        for ref in refs:
-            if sight.places[ref.source_id] == sight.places[source_id]:
-                there[ref.entity].append(as_id(ref.record_id))
+# ------------------------------------------------- what the systems name themselves
+
+
+async def naming(
+    db: AsyncSession, sight: WorldSight, refs: Collection[SeenRef], *, most: int | None = None
+) -> set[uuid.UUID]:
+    """The newest records that name one of `refs`, a page of each kind or `most`, as the
+    systems show them to the person's own login. Like all below only such as are on the
+    map, and one step as `confirmed`: every system is asked about every kind."""
+    questions = []
+    for own in sight.own.values():
+        for entity in own.kinds:
+            pointing = _pointing_at(sight, own, entity, refs)
+            if pointing and (own.source.id, entity) not in sight.asking.closed:
+                questions.append(_newest_of(own, entity, pointing, most))
+    return (await _theirs(db, sight, questions))[0]
+
+
+async def searched(
+    db: AsyncSession,
+    sight: WorldSight,
+    words: Sequence[str],
+    keys: Sequence[tuple[str, Sequence[str]]],
+    kinds: Collection[str],
+) -> tuple[set[uuid.UUID], bool]:
+    """The newest records of the person's own whose name holds all `words`, or that have
+    one of `keys` (a rule, and how it may be written), and whether there are more. For a
+    key each kind is asked apart: a login that may not read it still finds the names."""
+    questions = []
+    for own in sight.own.values():
+        contains = own.world.page.contains
+        for entity in own.kinds if contains else ():
+            decl = own.world.entities[entity]
+            if kinds and decl.kinds.isdisjoint(kinds):
+                continue
+            if words:
+                questions.append(_newest_of(own, entity, decl.named(words, contains)))
+            for rule, written in keys:
+                if (name := decl.keys.get(typing.cast(Any, rule))) is not None:
+                    tests = either([[[name, contains, one]] for one in written])
+                    questions.append(_newest_of(own, entity, tests))
+    return await _theirs(db, sight, questions)
+
+
+async def newest(
+    db: AsyncSession, sight: WorldSight, since: dt.datetime, kinds: Collection[str]
+) -> tuple[set[uuid.UUID], bool]:
+    """The records of the person's own changed last, none before `since`, and whether
+    there are more."""
+    questions = []
+    since = max(since, dt.datetime(1970, 1, 1, tzinfo=dt.UTC)).astimezone(dt.UTC)
+    for own in sight.own.values():
         for entity in own.kinds:
             decl = own.world.entities[entity]
-            pointing = {link.field: link.entity for link in decl.links}
-            if decl.part_of is not None:
-                pointing[decl.part_of.field] = decl.part_of.entity
-            if not pointing or (source_id, entity) in sight.asking.closed:
+            if kinds and decl.kinds.isdisjoint(kinds):
                 continue
-            nobody = [as_id(_NO_RECORD)]
-            tests = [[name, "in", there[to] or nobody] for name, to in pointing.items()]
-            where = [*["|"] * (len(tests) - 1), *tests]
-            newest = f"{decl.changed} desc,id desc"
-            questions.append(
-                Question(own.source, own.login, entity, where, newest, own.world.page.size)
-            )
+            after = [[decl.changed, ">=", since.strftime(own.world.page.time_format)]]
+            questions.append(_newest_of(own, entity, after))
+    return await _theirs(db, sight, questions)
+
+
+async def with_keys(db: AsyncSession, sight: WorldSight, most: int) -> set[uuid.UUID]:
+    """The newest records of the person's own that have something others may be the same
+    by, `most` for each kind and rule."""
+    questions = [
+        _newest_of(own, entity, [[name, "!=", False]], most)
+        for own in sight.own.values()
+        for entity in own.kinds
+        for name in own.world.entities[entity].keys.values()
+    ]
+    return (await _theirs(db, sight, questions))[0]
+
+
+async def near(
+    db: AsyncSession,
+    sight: WorldSight,
+    keys: Collection[tuple[str, str]],
+    parents: Collection[SeenRef],
+) -> set[uuid.UUID]:
+    """The newest records of the person's own that have one of `keys`, or are a part of
+    one of `parents`. One step, also for nothing."""
+    questions = []
+    for own in sight.own.values():
+        contains = own.world.page.contains
+        for entity in own.kinds:
+            decl = own.world.entities[entity]
+            for rule, name in decl.keys.items() if contains else ():
+                values = sorted(value for of, value in keys if of == rule)[:_MOST_KEYS]
+                tests = [[[name, contains, value]] for value in values]
+                where = either(tests or [[["id", "in", _filled_up(own, [])]]])
+                questions.append(_newest_of(own, entity, where, MOST_ASKED))
+            if decl.part_of is not None:
+                there = _pointing_at(sight, own, entity, parents, parts_only=True)
+                questions.append(_newest_of(own, entity, there, MOST_ASKED))
+    return (await _theirs(db, sight, questions))[0]
+
+
+async def persons_named(db: AsyncSession, sight: WorldSight) -> set[uuid.UUID]:
+    """The private persons of released areas that the newest records of the person's own
+    name, `MOST_ASKED` of each kind. Asked once in a question, and not where nobody is
+    released only by half."""
+    asking = sight.asking
+    half = any(
+        own.world.entities[kind].only_when_linked
+        for source_id, own in sight.own.items()
+        for kind in sight.kinds[source_id]
+    )
+    if asking.persons is not None or not half:
+        return asking.persons or set()
+    questions = []
+    for own in sight.own.values():
+        for entity in own.kinds:
+            if links := own.world.entities[entity].links:
+                some = either([[[link.field, "!=", False]] for link in links])
+                questions.append(_newest_of(own, entity, some, MOST_ASKED))
+    namers, _ = await _theirs(db, sight, questions, bare_too=False)
+    link, ref, namer = m.WorldLink, m.WorldRef, aliased(m.WorldRef)
+    named = (
+        select(link.to_ref_id)
+        .join(namer, namer.id == link.from_ref_id)
+        .where(one_of(namer.id, namers), not_(namer.only_when_named))
+        .where(link.kind.not_in(WITHIN_A_THING))
+    )
+    # What names an address or an employee of somebody, names them.
+    part = aliased(ref)
+    whose = (
+        select(link.to_ref_id)
+        .join(part, part.id == link.from_ref_id)
+        .where(part.id.in_(named), link.kind.in_(WITHIN_A_THING), _opened(sight, part))
+    )
+    persons = select(ref.id).where(
+        ref.only_when_named, _opened(sight, ref), or_(ref.id.in_(named), ref.id.in_(whose))
+    )
+    asking.persons = set(await db.scalars(persons))
+    asking.named |= dict.fromkeys(asking.persons, True)
+    return asking.persons
+
+
+def _newest_of(own: Own, entity: str, where: Sequence[Any], most: int | None = None) -> Question:
+    order = f"{own.world.entities[entity].changed} desc,id desc"
+    return Question(own.source, own.login, entity, where, order, most or own.world.page.size)
+
+
+def _pointing_at(
+    sight: WorldSight,
+    own: Own,
+    entity: str,
+    refs: Iterable[m.WorldRef | SeenRef],
+    *,
+    parts_only: bool = False,
+) -> list[Any]:
+    """The filter for the records of a kind that name one of `refs`, or are a part of
+    it. Of none it is about no record; empty where the kind names nothing."""
+    there: dict[str, list[int | str]] = defaultdict(list)
+    for ref in refs:
+        if sight.places[ref.source_id] == sight.places[own.source.id]:
+            there[ref.entity].append(as_id(ref.record_id))
+    decl = own.world.entities[entity]
+    pointing = {} if parts_only else {link.field: link.entity for link in decl.links}
+    if decl.part_of is not None:
+        pointing[decl.part_of.field] = decl.part_of.entity
+    return either([[[name, "in", _filled_up(own, there[to])]] for name, to in pointing.items()])
+
+
+def _filled_up(own: Own, ids: Collection[int | str]) -> list[int | str]:
+    """With no record behind, to a whole number of pages: how long a list is would tell
+    of hidden ones in it."""
+    size = own.world.page.size
+    many = max(1, -(-len(ids) // size)) * size
+    return [*ids, *[as_id(_NO_RECORD)] * (many - len(ids))]
+
+
+async def _theirs(
+    db: AsyncSession, sight: WorldSight, questions: Sequence[Question], *, bare_too: bool = True
+) -> tuple[set[uuid.UUID], bool]:
+    """The references of what the systems answer, and whether there is more. `bare_too`:
+    also those of which the login shows no more than which they are."""
+    if not sight.own:
+        return set(), False
     said: dict[_Name, _Told] = {}
+    listed: set[_Name] = set()
+    more = False
     for question, shown in zip(questions, await _answers(db, sight, questions), strict=True):
         if shown is not None and shown.level is not None:
             kind = question.source.id, question.entity
-            said |= {(*kind, id_): shown.level for id_ in shown.ids}
+            level: _Told = shown.level
+            for id_ in shown.ids:
+                # Two questions about one kind may be answered with more and with less.
+                if _TOLD.index(level) < _TOLD.index(said.get((*kind, id_), "nothing")):
+                    said[*kind, id_] = level
+            if bare_too or level != "bare":
+                listed |= {(*kind, id_) for id_ in shown.ids}
+            more = more or shown.more
     sight.asking.said |= said
     await _keep(sight, said)
+    return set(await db.scalars(select(m.WorldRef.id).where(_is_one_of(listed)))), more
+
+
+def _is_one_of(names: Collection[_Name]) -> ColumnElement[bool]:
     # A list for each part: a tuple would send a parameter for every value.
-    parts = [[str(name[n]) for name in said] for n in range(3)]
+    ref = m.WorldRef
+    parts = [[str(name[n]) for name in names] for n in range(3)]
     columns = func.unnest(*(literal(part, ARRAY(Text)) for part in parts))
     listed = columns.table_valued("s", "e", "r").render_derived()
-    row = m.WorldRef
-    rows = await db.scalars(
-        select(row.id).join(
+    return ref.id.in_(
+        select(ref.id).join(
             listed,
             and_(
-                row.source_id == cast(listed.c.s, row.source_id.type),
-                row.entity == listed.c.e,
-                row.record_id == listed.c.r,
+                ref.source_id == cast(listed.c.s, ref.source_id.type),
+                ref.entity == listed.c.e,
+                ref.record_id == listed.c.r,
             ),
         )
     )
-    return set(rows)
 
 
-async def _named_by(
-    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
-) -> list[tuple[uuid.UUID, m.WorldRef | None, m.WorldRef]]:
-    """For each of `ids` records that name it, those a release shows first, and the
-    address or employee of it they name (None: itself). Each has to be seen too."""
-    link, part = aliased(m.WorldLink), aliased(m.WorldLink)
-    namer, middle = aliased(m.WorldRef), aliased(m.WorldRef)
-    nobody = literal(None, m.WorldRef.id.type)
-    by = union(
-        select(link.to_ref_id.label("named"), nobody.label("middle"), link.from_ref_id).where(
-            one_of(link.to_ref_id, ids), link.kind.not_in(WITHIN_A_THING)
-        ),
-        select(part.to_ref_id, part.from_ref_id, link.from_ref_id)
-        .join(link, link.to_ref_id == part.from_ref_id)
-        .where(
-            one_of(part.to_ref_id, ids),
-            part.kind.in_(WITHIN_A_THING),
-            link.kind.not_in(WITHIN_A_THING),
-        ),
-    ).subquery()
-    order = (_opened(sight, namer).desc(), namer.changed_there.desc(), namer.id, by.c.middle)
-    # One with many must not take the place of another's only one.
-    nth = func.row_number().over(partition_by=by.c.named, order_by=order).label("nth")
-    some = (
-        select(by.c.named, by.c.middle, by.c.from_ref_id, nth)
-        .join(namer, namer.id == by.c.from_ref_id)
-        .where(or_(_opened(sight, namer), one_of(namer.source_id, sight.own)))
-        .where(not_(namer.only_when_named))
-        .subquery()
-    )
+# ----------------------------------------------------------- who names whom
+
+
+async def _parts_of(
+    db: AsyncSession, persons: Collection[uuid.UUID]
+) -> list[tuple[uuid.UUID, m.WorldRef]]:
+    """The addresses and employees of these: what names one of them, names the person."""
+    link, part = m.WorldLink, m.WorldRef
     rows = await db.execute(
-        select(some.c.named, middle, namer)
-        .join(namer, namer.id == some.c.from_ref_id)
-        .outerjoin(middle, middle.id == some.c.middle)
-        .order_by(some.c.nth, some.c.named)
-        .limit(MOST_ASKED)
+        select(link.to_ref_id, part)
+        .join(part, part.id == link.from_ref_id)
+        .where(one_of(link.to_ref_id, persons), link.kind.in_(WITHIN_A_THING))
     )
-    return list(rows.tuples())
+    return [(to, row) for to, row in rows.tuples() if to is not None]
+
+
+async def _find_named(
+    db: AsyncSession,
+    sight: WorldSight,
+    persons: Collection[uuid.UUID],
+    parts: Sequence[tuple[uuid.UUID, m.WorldRef]],
+    told: Collection[_Name],
+) -> set[uuid.UUID]:
+    """Which of `persons` something visible names: a record that a release shows, or one
+    of `told`, themselves or a visible one of `parts`."""
+    link, namer = m.WorldLink, m.WorldRef
+    theirs = set(await db.scalars(select(namer.id).where(_is_one_of(told))))
+    # A bare one does not tell whom it names.
+    seen = [(of, part.id) for of, part in parts if _told(sight, part) in ("whole", "required")]
+    rows = await db.scalars(
+        select(link.to_ref_id)
+        .join(namer, namer.id == link.from_ref_id)
+        .where(one_of(link.to_ref_id, {*persons, *(id_ for _, id_ in seen)}))
+        .where(link.kind.not_in(WITHIN_A_THING), not_(namer.only_when_named))
+        .where(or_(_opened(sight, namer), one_of(namer.id, theirs)))
+        .distinct()
+    )
+    named = set(rows)
+    return {id_ for id_ in persons if id_ in named} | {of for of, id_ in seen if id_ in named}
 
 
 # --------------------------------------------------- asking with a person's login
 
 
-async def _ask(db: AsyncSession, sight: WorldSight, refs: Iterable[m.WorldRef]) -> None:
-    """Find out which of `refs` the systems show to the person's own login. Asks about
-    every kind of record that is not released, about no record where there is nothing
-    to ask, and always the cache."""
+async def _ask(
+    db: AsyncSession,
+    sight: WorldSight,
+    refs: Iterable[m.WorldRef],
+    whose: Collection[m.WorldRef],
+) -> list[_Name]:
+    """Find out which of `refs` the systems show to the person's own login, and which
+    records that name one of `whose` (returned: those that tell it). Asks about every
+    kind of record that is not released, about no record where there is nothing to ask,
+    and always the cache."""
     asking = sight.asking
     names = {(ref.source_id, ref.entity, ref.record_id) for ref in refs} - asking.said.keys()
     names = {name for name in names if name[1] in sight.own[name[0]].kinds}
@@ -996,27 +1176,33 @@ async def _ask(db: AsyncSession, sight: WorldSight, refs: Iterable[m.WorldRef]) 
     for source_id, entity, record_id in sorted(names - asking.said.keys()):
         if (source_id, entity) in waiting:
             waiting[source_id, entity].append(record_id)
-    questions = [
-        Question(
-            sight.own[source_id].source,
-            sight.own[source_id].login,
-            entity,
-            [["id", "in", [as_id(id_) for id_ in ids or [_NO_RECORD]]]],
-        )
-        for (source_id, entity), ids in waiting.items()
-    ]
-    said: dict[_Name, _Told] = {}
+    questions = []
+    for (source_id, entity), ids in waiting.items():
+        own = sight.own[source_id]
+        these = [["id", "in", _filled_up(own, [as_id(id_) for id_ in ids])]]
+        pointing = _pointing_at(sight, own, entity, whose)
+        where = either([these, pointing]) if pointing else these
+        most = _MOST_NAMING + len(ids)
+        questions.append(Question(own.source, own.login, entity, where, most=most, bare=these))
+    said = dict[_Name, _Told]()
+    telling: list[_Name] = []
     for kind, shown in zip(waiting, await _answers(db, sight, questions), strict=True):
         if shown is None:
             continue
         if shown.level is None:
             asking.closed.add(kind)
-        told = {id_: shown.level for id_ in shown.ids if shown.level is not None}
+            told = {}
+        else:
+            told = {id_: shown.level for id_ in shown.ids}
+            telling += [(*kind, id_) for id_ in told if shown.level != "bare"]
         # Of those after a page that did not come nothing is known.
-        asked = [id_ for id_ in waiting[kind] if shown.complete or id_ in told]
-        said |= {(*kind, id_): told.get(id_, "nothing") for id_ in asked}
+        whole = shown.complete and not shown.more
+        asked = [id_ for id_ in waiting[kind] if whole or id_ in told]
+        said.update({(*kind, id_): "nothing" for id_ in asked})
+        said.update({(*kind, id_): level for id_, level in told.items()})
     asking.said |= said
     await _keep(sight, said)
+    return telling
 
 
 async def _answers(
@@ -1104,7 +1290,12 @@ __all__ = [
     "confirmed",
     "departments_shown",
     "naming",
+    "near",
+    "newest",
+    "persons_named",
     "released",
+    "searched",
     "visible",
+    "with_keys",
     "world_sight",
 ]

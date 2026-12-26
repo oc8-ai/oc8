@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -103,7 +104,15 @@ class Bridge:
     def asked(self, entity: str) -> list[list[Any]]:
         """The ids it was asked about, call by call."""
         calls = [call.arguments for call in self.calls if call.arguments["model"] == entity]
-        return [call["domain"][0][2] for call in calls]
+        tests = [[test for test in call["domain"] if test[:2] == ["id", "in"]] for call in calls]
+        return [[id_ for id_ in found[0][2] if id_] for found in tests if found]
+
+    def sent(self) -> list[str]:
+        """The calls there were, with the number of the ids in place of these."""
+        return sorted(
+            re.sub(r"\[[0-9, ]+\]", lambda ids: f"{ids[0].count(',') + 1} ids", one)
+            for one in (json.dumps(call.arguments) for call in self.calls)
+        )
 
     async def _validate(self, _: Any) -> None:
         """The login type's own validator."""
@@ -143,14 +152,17 @@ def _found(row: dict[str, Any], domain: list[Any]) -> bool:
             return all(both) if item == "&" else any(both)
         field_, operator, to = item
         value = row.get(field_, False)
+        if operator in ("in", "not in"):
+            some = value if isinstance(value, list) else [value]
+            return any(one in to for one in some) == (operator == "in")
         if isinstance(value, list):
             value = value[0]
-        if operator in ("in", "not in"):
-            return (value in to) == (operator == "in")
         if operator in ("=", "!="):
             return ((value or False) == to) == (operator == "=")
         if value is False:
             return False
+        if operator == "ilike":
+            return str(to).lower() in str(value).lower()
         if isinstance(value, str) and "T" in value:
             value = dt.datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M:%S")
         return {"<": value < to, "<=": value <= to, ">": value > to, ">=": value >= to}[operator]

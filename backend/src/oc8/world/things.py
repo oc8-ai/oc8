@@ -18,10 +18,8 @@ from sqlalchemy import (
     ARRAY,
     ColumnElement,
     Text,
-    and_,
     func,
     literal,
-    not_,
     select,
     text,
 )
@@ -32,7 +30,16 @@ from oc8 import models as m
 from oc8.db.lists import one_of
 from oc8.world import joins
 from oc8.world.joins import Join, Key, Name, Pair, Ref, Sets, alike, corrected, pair_of
-from oc8.world.sight import MOST_ASKED, SeenRef, WorldSight, askable, confirmed, visible
+from oc8.world.sight import (
+    MOST_ASKED,
+    SeenRef,
+    WorldSight,
+    askable,
+    confirmed,
+    near,
+    persons_named,
+    visible,
+)
 
 _COMPANY: Final = "company"
 
@@ -103,11 +110,17 @@ class Judged:
         while follow or relate or first:
             first = False
             self.followed |= follow
-            near = await self._keyed(db, follow)
-            near |= await self._read_twice(db, follow)
+            new_keys = await self._new_keys(db, follow)
+            # What only a login shows, its systems name: a list with hidden ones in it
+            # would tell of them by its length.
+            theirs = set[uuid.UUID]()
+            if self.sight.own:
+                theirs = await self._theirs(db, new_keys, relate)
+            found = await self._keyed(db, new_keys, theirs)
+            found |= await self._read_twice(db, follow)
             others = await self._told(db, follow)
-            near |= others | await self._related(db, relate)
-            new = near - self._asked
+            found |= others | await self._related(db, relate, theirs)
+            new = found - self._asked
             self._asked |= new
             rows = await db.scalars(
                 select(m.WorldRef).where(one_of(m.WorldRef.id, new), askable(self.sight))
@@ -129,19 +142,32 @@ class Judged:
         self._judge()
         return self
 
-    async def _keyed(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
-        """Look for all that have a key of these."""
+    async def _theirs(
+        self, db: AsyncSession, keys: Collection[Key], ids: Collection[uuid.UUID]
+    ) -> set[uuid.UUID]:
+        theirs = await near(db, self.sight, keys, [self.seen[id_] for id_ in ids])
+        return theirs | await persons_named(db, self.sight)
+
+    async def _new_keys(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> set[Key]:
+        """The keys of these that nobody met so far had."""
         key = m.WorldKey
         rows = await db.execute(
             select(key.ref_id, key.rule, key.value).where(one_of(key.ref_id, ids))
         )
-        new = set()
+        new = set[Key]()
         for ref_id, rule, value in rows.tuples():
             if self.seen[ref_id].tells(rule) and (self.by_domain or rule != "domain"):
                 if (rule, value) not in self._holders:
                     new.add((rule, value))
                 # One that is known already takes no luck to be among the first below.
                 self._holders.setdefault((rule, value), set()).add(ref_id)
+        return new
+
+    async def _keyed(
+        self, db: AsyncSession, new: Collection[Key], theirs: Collection[uuid.UUID]
+    ) -> set[uuid.UUID]:
+        """Look for all that have one of these keys."""
+        key = m.WorldKey
         listed = sorted(new)
         asked = (
             func.unnest(
@@ -151,7 +177,7 @@ class Judged:
             .table_valued("rule", "value")
             .render_derived()
         )
-        for where in _each(self.sight, m.WorldRef):
+        for where, most in _each(self.sight, m.WorldRef, theirs, joins.MOST_HELD + 1):
             some = (
                 select(m.WorldRef.id)
                 .join(key, key.ref_id == m.WorldRef.id)
@@ -161,7 +187,7 @@ class Judged:
                     key.value == asked.c.value,
                     where,
                 )
-                .limit(joins.MOST_HELD + 1)
+                .limit(most)
                 .lateral()
             )
             found = await db.execute(
@@ -209,7 +235,9 @@ class Judged:
                 found.add(other)
         return found
 
-    async def _related(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
+    async def _related(
+        self, db: AsyncSession, ids: Collection[uuid.UUID], theirs: Collection[uuid.UUID]
+    ) -> set[uuid.UUID]:
         """The parents, daughters and firms of these."""
         self._family |= {id_: _Family() for id_ in ids}
         link = m.WorldLink
@@ -234,13 +262,13 @@ class Judged:
             .render_derived()
         )
         daughter = m.WorldRef
-        for where in _each(self.sight, daughter):
+        for where, most in _each(self.sight, daughter, theirs, MOST_ASKED):
             some = (
                 select(daughter.id)
                 .join(link, link.from_ref_id == daughter.id)
                 .where(link.to_ref_id == asked.c.id, link.kind == "belongs_to")
                 .where(daughter.kind == _COMPANY, where)
-                .limit(MOST_ASKED)
+                .limit(most)
                 .lateral()
             )
             down = await db.execute(select(asked.c.id, some.c.id).join(some, literal(True)))
@@ -325,12 +353,12 @@ def _counted(some: Iterable[Ref]) -> dict[str, int]:
     return {place: len(there) for place, there in records.items()}
 
 
-def _each(sight: WorldSight, ref: type[m.WorldRef]) -> list[ColumnElement[bool]]:
-    """What may be seen, and apart from it what a login has to say: the hidden ones
-    may not take the place of the others in a limit."""
-    if not sight.own:
-        return [visible(sight, ref)]
-    return [visible(sight, ref), and_(askable(sight, ref), not_(visible(sight, ref)))]
+def _each(
+    sight: WorldSight, ref: type[m.WorldRef], theirs: Collection[uuid.UUID], most: int
+) -> list[tuple[ColumnElement[bool], int | None]]:
+    """What may be seen, at most so many, and apart from it what an own login adds."""
+    ways: list[tuple[ColumnElement[bool], int | None]] = [(visible(sight, ref), most)]
+    return [*ways, (one_of(ref.id, theirs), None)] if sight.own else ways
 
 
 async def judged(

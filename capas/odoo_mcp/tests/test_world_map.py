@@ -116,6 +116,14 @@ def test_an_address_or_a_colleague_brings_no_private_customer_in() -> None:
     assert [(link.entity, link.names_another) for link in order.links] == [(PARTNER, True)]
 
 
+def test_a_name_is_searched_where_every_version_can_search() -> None:
+    """Odoo 17 leaves a condition on `display_name` out, and finds everything."""
+    for model, entity in WORLD.entities.items():
+        searched = {test[0] for test in entity.named(["a", "b"], "ilike") if len(test) == 3}
+        assert "display_name" not in searched, model
+        assert searched == ({"name", "ref"} if model == "account.move" else {"name"})
+
+
 def test_the_queries_are_those_of_a_customer() -> None:
     found = {query.key: (query.of, query.entity) for query in WORLD.queries}
     assert found == {
@@ -260,6 +268,7 @@ class Partners:
         kinds["employee"] = "boolean"
         kinds |= {"type": "selection", "name": "char", "write_date": "datetime"}
         fields = {n: {"type": k, "string": n, "store": True} for n, k in kinds.items()}
+        fields |= {n: {"type": "char", "string": n, "store": True} for n in ("vat", "email")}
         fields["parent_id"] = {"type": "many2one", "relation": PARTNER, "store": True}
         return fields | {"id": {"type": "integer", "store": True}}
 
@@ -339,6 +348,29 @@ async def fetch(
     yield call, partners
     await mcp_pool.close_all()
     await fake.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_system_finds_by_name_and_by_key(
+    fetch: tuple[Fetch, Partners], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the map asks it with a person's own login."""
+    call, _ = fetch
+    rows = {
+        1: _partner(name="Solar Werke Bonn", vat="DE811234565", email="Info@solar.de"),
+        2: _partner(name="Werke Bonn", vat=False, email="a@b.de"),
+        3: _partner(name="Bonner SOLAR-Werke", vat="DE1", email=False),
+    }
+    monkeypatch.setitem(globals(), "ROWS", rows)
+    contains = WORLD.page.contains
+    named = WORLD.entities[PARTNER].named(["werke", "solar"], contains)
+    for where, found in (
+        (named, [1, 3]),
+        ([["vat", contains, "de811234565"]], [1]),
+        ([["email", contains, "info@solar.de"]], [1]),
+        ([["vat", "!=", False]], [1, 3]),
+    ):
+        assert await call(where, WORLD.page.fixed) == {"ids": found, "total": len(found)}
 
 
 @pytest.mark.asyncio

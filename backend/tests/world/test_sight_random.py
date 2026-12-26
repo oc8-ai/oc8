@@ -5,8 +5,9 @@ Among the random records are some that are put together (`World.hard`), as chanc
 rarely makes them. It finds only what an answer says: not how long it took or how many
 calls it needed (`test_read`, `test_sight`), nor what comes of rules and logins of agents,
 as every agent here reaches the system and all logins lead to one place (`test_sight`).
-Two people of one mailbox, more holders of a key than may be alike and a limit that cuts
-off what is hidden are too rare here to rely on: `test_read` has a test for each."""
+Two people of one mailbox and more holders of a key than may be alike are too rare here to
+rely on: `test_read` has a test for each. On the crowded maps (`World.crowd`) there is more
+hidden around everything than any limit lets through."""
 
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, Asker
 from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS
 from oc8.world import joins, read
+from oc8.world import sight as sight_module
+from oc8.world import things as things_module
 from oc8.world.contract import WITHIN_A_THING
 from oc8.world.read import changes, path, search, suggestions, view, visible_refs
 from oc8.world.sight import world_sight
@@ -35,6 +38,7 @@ from tests.world.test_sight import REACH
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
 SEEDS = range(4)
+CROWDED = range(4, 6)
 #: Of the ten askers so many play on each map, another part of them every time.
 EACH = 4
 NAMES = ("Solar21", "Solar21 GmbH", "Solar Nord", "Eva Klein", "Klein Bau", "Nord Bau AG")
@@ -208,6 +212,12 @@ class World:
             "odoo", "project.task", facts={"priority": "1", "state": "done"}
         )
         await chart.event(self.task, "done", params={"field": "state", "to": "done"})
+        # And what a run read with somebody's own login: theirs, but not by an agent.
+        for mark in self.marks:
+            if ":member:" in mark:
+                await chart.event(
+                    self.task, "task_done", params={"reason": f"<{mark}>"}, read={mark}
+                )
         # One of two is sure to be the other, but for a third that nobody sees.
         a, a2 = await self._ref("odoo"), await self._ref("odoo")
         b, hidden = await self._ref("desk"), await self._ref("desk", area=NOBODYS)
@@ -215,6 +225,35 @@ class World:
             await chart.key(id_, "vat", "held")
         for pair in ((b, a2), (a, hidden), (a2, hidden)):
             await chart.said(*pair)
+
+    async def crowd(self, many: int) -> None:
+        """Hidden records before all others: by name, by time, at every key and at every
+        partner."""
+        chart = self.chart
+        partners = [
+            row
+            for row in self.rows.values()
+            if row.entity == "res.partner" and row.system == "odoo"
+        ]
+        around: list[Any] = []
+        tenant = chart.acme.tenant
+        newest: dict[str, Any] = {"area": NOBODYS, "changed_there": NOW}
+        for n in range(many):
+            name = "A Klein Solar"
+            firm = await self._ref("odoo", kind="company", name=name, **newest)
+            for rule, value in (*KEYS, *(("vat", f"rare {i}") for i in range(3))):
+                key = {"rule": rule, "value": value}
+                around.append(m.WorldKey(tenant_id=tenant, ref_id=firm, **key))
+            order = await self._ref("odoo", "sale.order", name=name, **newest)
+            for id_ in (firm, order):
+                await chart.event(id_, "created", NOW - dt.timedelta(seconds=n))
+                for to in partners:
+                    there = {"to_entity": to.entity, "to_record_id": to.record[2]}
+                    there |= {"kind": "belongs_to", "to_ref_id": to.id}
+                    around.append(m.WorldLink(tenant_id=tenant, from_ref_id=id_, **there))
+                    self.links.append((id_, to.id, "belongs_to"))
+        await chart.add(*around)
+        await chart.rejoin()
 
     async def _connect(self) -> None:
         chart, dice = self.chart, self.dice
@@ -398,12 +437,14 @@ def _made_from(eyes: Eyes, world: World) -> set[str]:
     return eyes.marks | {f"{world.chart.keys['odoo']}:member:{eyes.asker.member_id}"}
 
 
-@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("seed", [*SEEDS, *CROWDED])
 async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     chart: Chart, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for limit, low in (("MOST_LINKED", 2), ("MOST_CHANGES", 200)):
         monkeypatch.setattr(read, limit, low)
+    # How long it may take is not what is asked here.
+    monkeypatch.setattr(sight_module, "WITHIN_S", 60)
     if seed % 2:
         # As with thousands of records: back over the events step by step.
         monkeypatch.setattr(read, "_FEW", 0)
@@ -416,15 +457,27 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     persons = [f"{chart.keys['odoo']}:member:{eyes.asker.member_id}" for eyes in askers[2:]]
     world.marks = [*entries, chart.entry("all", "desk"), OUTSIDE_WORDS, *sorted({*persons})]
     await world.fill(agents)
+    if seed in CROWDED:
+        for of, limit, low in (
+            # Also the pairs that may be one: more than are shown, as it is with them.
+            (read, "MOST_ASKED", 24),
+            (read, "MOST_SUGGESTED", 3),
+            (read, "_MOST_NEXT_ASKED", 6),
+            (sight_module, "MOST_ASKED", 6),
+            (things_module, "MOST_ASKED", 6),
+        ):
+            monkeypatch.setattr(of, limit, low)
+        await world.crowd(25)
     ids, told = list(world.rows), 0
     start = seed * EACH % len(askers)
-    for eyes in (askers * 2)[start : start + EACH]:
+    playing = (askers * 2)[start : start + EACH]
+    # Who asks with their own login through an agent, always.
+    playing += [one for one in askers if one.has_login and one.agent and one not in playing]
+    for eyes in playing:
         chart.bridge.unknown_fields = set()
         await chart.opens()
         if seed % 2:
-            # A login is asked of what is found in two steps, and what is left out the
-            # mark says: here they reach everything.
-            monkeypatch.setattr(read, "_BACK", (3, 7, 500 if eyes.has_login else 11))
+            monkeypatch.setattr(read, "_BACK", (3, 7, 11))
         if eyes.has_login:
             records = sorted({row.record for row in world.rows.values()})
             open_ = {record for record in records if world.dice.random() < 0.6}

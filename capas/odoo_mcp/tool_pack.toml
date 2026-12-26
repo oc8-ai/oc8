@@ -953,6 +953,7 @@ offset = "offset"
 size = 100
 # Odoo compares times without a zone, in UTC.
 time_format = "%Y-%m-%d %H:%M:%S"
+contains = "ilike"
 records = "records"
 total = "total"
 # The bridge says here what it cut or could not read.
@@ -1040,8 +1041,10 @@ events = [
 [connections.world.entities."account.move"]
 kind = "invoice"
 kind_when = { move_type = { out_refund = "credit_note", in_refund = "credit_note" } }
-# A draft has no number, but this always says what it is.
+# A draft has no number, but this always says what it is. Before 18 Odoo cannot search by
+# it (17 leaves the condition out, and finds everything): it is made of these.
 name = "display_name"
+found_by = ["name", "ref"]
 changed = "write_date"
 created = "create_date"
 status = "state"

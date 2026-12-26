@@ -25,6 +25,7 @@ from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
 from oc8.data_rights.touched import OUTSIDE_WORDS, entries_of, note_areas, system_key
 from oc8.world import joins, read
 from oc8.world import sight as sight_module
+from oc8.world import things as things_module
 from oc8.world.read import Line, Thing, changes, path, search, suggestions, view, visible_refs
 from oc8.world.sync import INTERVAL
 from tests.connections.helpers import api, headers
@@ -131,7 +132,7 @@ async def test_what_the_login_does_not_show_is_in_no_part_of_a_thing(chart: Char
     order = await chart.ref("S1", "sale.order", roles=["customer"])
     apart = await chart.ref("Solar Nord")
     await chart.join(firm, same)
-    await chart.link(order, firm)
+    await chart.link(order, same)
     await chart.event(order, "confirmed")
     async with chart.acme.app_session(chart.acme.tenant) as db:
         actor = (await chart.acme.actor(chart.acme.admin)).principal
@@ -322,20 +323,17 @@ async def test_a_search_with_an_own_login_counts_only_what_was_confirmed(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(read, "MOST_ASKED", 4)
-    mine = await chart.ref("Solar 3")
-    for n in range(3):
-        await chart.ref(f"Solar {n}")
-    for n in range(4, 9):
+    mine = await chart.ref("Solar 7")
+    for n in (0, 1, 2, 3, 4, 5, 6, 8):
         await chart.ref(f"Solar {n}")
     anna = await chart.person("anna")
     await chart.acme.credential(owner=anna)
     await chart.opens(mine)
     async with chart.asks(anna) as (db, sight):
         found = await search(db, sight, "solar", limit=1)
-    # Nine fit, four were asked about: neither number is told.
-    assert ([hit.record.name for hit in found.hits], found.more) == (["Solar 3"], False)
-    [asked, *_] = chart.bridge.asked("res.partner")
-    assert len(asked) == 4
+    # Nine fit, and the system hears of none that it does not show itself.
+    assert ([hit.record.name for hit in found.hits], found.more) == (["Solar 7"], False)
+    assert not any(chart.bridge.asked("res.partner"))
 
 
 # ------------------------------------------------------------------ how two connect
@@ -561,7 +559,7 @@ async def test_what_names_a_thing_is_asked_of_the_system_itself(
     assert asked and all(one["offset"] == 0 for one in asked)
 
 
-async def _many(chart: Chart, names: list[str], entity: str) -> None:
+async def _many(chart: Chart, names: list[str], entity: str) -> list[uuid.UUID]:
     """At once, as there are hundreds."""
     kind, area = ENTITIES[entity]
     chart._last += len(names)
@@ -579,76 +577,291 @@ async def _many(chart: Chart, names: list[str], entity: str) -> None:
         )
         for n, name in enumerate(names)
     ]
+    ids = [row.id for row in rows]
+    await chart.add(*rows)
+    return ids
+
+
+async def _hide(chart: Chart, first: int, many: int) -> None:
+    """Orders of a customer and pairs of companies that may be one, each before what the
+    tests show by name, by time and by key."""
+    orders = await _many(chart, [f"Solar a{first + n}" for n in range(many)], "sale.order")
+    names = [f"Solar a{first + n}" for n in range(min(many, 800)) for _ in "ab"]
+    firms = await _many(chart, names, "res.partner")
+    tenant, rows = chart.acme.tenant, list[Any]()
+    for id_ in orders:
+        origin = f"source:{chart.sources['odoo']}:{id_}"
+        event = {"what": "created", "happened_at": ago(minutes=5), "origin": origin}
+        rows.append(m.WorldEvent(tenant_id=tenant, ref_id=id_, params={}, **event))
+    for a, b in zip(firms[::2], firms[1::2], strict=True):
+        key = {"rule": "domain", "value": f"a{a}.de"}
+        rows += [m.WorldKey(tenant_id=tenant, ref_id=id_, **key) for id_ in (a, b)]
+        pair = {"ref_a_id": min(a, b), "ref_b_id": max(a, b)}
+        rows.append(m.WorldJoin(tenant_id=tenant, rule="domain", certainty="likely", **pair))
     await chart.add(*rows)
 
 
-async def test_the_calls_of_a_search_tell_no_number_of_hidden_records(chart: Chart) -> None:
-    hers = [await chart.ref(f"Solar z{n}", "sale.order") for n in range(3)]
+async def test_nothing_in_an_answer_tells_how_many_are_hidden(chart: Chart) -> None:
+    """She knows her own from the system itself: those missing here would count the
+    others."""
+    hers = []
+    for n in range(30):
+        hers.append(await chart.ref(f"Solar z{n:02}", "sale.order", changed_there=ago(hours=2)))
+        await chart.event(hers[-1], "created", ago(hours=2))
+    for n in range(4):
+        pair = await chart.ref(f"Nord {n}"), await chart.ref(f"Nord {n} GmbH")
+        await chart.join(*pair, "likely")
+        hers += pair
     anna = await chart.person("anna")
     await chart.acme.credential(owner=anna)
     await chart.opens(*hers)
-    calls, found = set(), []
-    # 0, 299, 300 and 600, each sorted before hers: then hers are beyond what is asked.
-    for more in (0, 299, 1, 300):
-        await _many(chart, [f"Solar a{n}" for n in range(more)], "sale.order")
-        for limit in (1, 2, 3, 20):
-            for text in ("solar", "nothing at all"):
-                await chart.forget()
-                chart.bridge.calls.clear()
-                async with chart.asks(anna) as (db, sight):
-                    hits = (await search(db, sight, text, limit=limit)).hits
-                calls.add(len(chart.bridge.calls))
-                found.append(len(hits))
-    assert len(calls) == 1, calls
-    assert found == [1, 0, 2, 0, 3, 0, 3, 0] * 3 + [0] * 8
-
-
-async def test_no_question_takes_more_rounds_for_what_is_hidden(
-    chart: Chart, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(read, "MOST_ASKED", 5)
-    await chart.on("desk")
-    firm, order = await chart.ref("Solar21"), await chart.ref("Solar S1", "sale.order")
-    nord = await chart.ref("Nord")
-    await chart.link(order, firm)
-    await chart.event(order, "created")
-    await chart.join(firm, nord, "likely")
-    anna = await chart.person("anna", desk=True)
-    await chart.acme.credential(owner=anna)
-    await chart.opens(firm, order, nord)
-
-    async def asked() -> list[Any]:
-        told = []
-        for ask in (
-            lambda db, sight: search(db, sight, "solar"),
-            lambda db, sight: changes(db, sight, ago(days=2)),
-            lambda db, sight: view(db, sight, firm),
-            lambda db, sight: path(db, sight, firm, order),
-            lambda db, sight: path(db, sight, nord, order),
-            suggestions,
-        ):
+    asks: dict[str, Any] = {
+        "search": lambda db, sight: search(db, sight, "solar"),
+        "search 5": lambda db, sight: search(db, sight, "solar", limit=5),
+        "search 30": lambda db, sight: search(db, sight, "solar", kinds=["order"], limit=30),
+        "search nothing": lambda db, sight: search(db, sight, "nothing at all"),
+        "changes": lambda db, sight: changes(db, sight, ago(days=2)),
+        "changes 7": lambda db, sight: changes(db, sight, ago(days=2), limit=7),
+        "suggestions": suggestions,
+    }
+    first: dict[str, Any] = {}
+    there = 0
+    for many in (0, 299, 575, 600, 3000):
+        await _hide(chart, there, many - there)
+        there = many
+        for name, ask in asks.items():
             await chart.forget()
             chart.bridge.calls.clear()
             async with chart.asks(anna) as (db, sight):
-                answer = await ask(db, sight)
-            told.append((answer, len(chart.bridge.calls)))
-        return told
+                told = await ask(db, sight), chart.bridge.sent()
+            assert told == first.setdefault(name, told), (name, many)
+    sizes = {name: (len(first[name][0].hits), first[name][0].more) for name in [*asks][:4]}
+    assert sizes == {
+        "search": (30, False),
+        "search 5": (5, True),
+        "search 30": (30, False),
+        "search nothing": (0, False),
+    }
+    lines = [(len(first[name][0].lines), first[name][0].more) for name in ("changes", "changes 7")]
+    assert lines == [(30, False), (7, True)]
+    assert len(first["suggestions"][0].pairs) == 4
 
-    first = await asked()
-    assert len(first[0][0].hits) == 2 and len(first[-1][0].pairs) == 1
-    # One round full of them, then two, and then hers are not reached any more.
-    for more in (3, 2, 3, 9):
-        for _ in range(more):
-            hidden = await chart.ref("Solar hidden", "sale.order", changed_there=ago(days=3))
-            await chart.link(hidden, firm)
-            await chart.event(hidden, "created", ago(days=1))
-            a, b = await chart.ref("Solar zz"), await chart.ref("Solar zz")
-            await chart.join(a, b, "likely")
-        now = await asked()
-        assert [calls for _, calls in now] == [calls for _, calls in first]
-        if more < 9:
-            assert now == first
-    assert [hit.record.name for hit in now[0][0].hits] == ["Solar21"]
+
+async def test_no_list_is_shared_with_what_is_hidden(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With every limit lower than what is hidden: around a thing, on a way, and who
+    names a private person."""
+    for of, name in (
+        (read, "MOST_ASKED"),
+        (things_module, "MOST_ASKED"),
+        (sight_module, "MOST_ASKED"),
+        (joins, "MOST_HELD"),
+        (read, "_MOST_NEXT_ASKED"),
+    ):
+        monkeypatch.setattr(of, name, 5)
+    await chart.on("desk")
+    firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
+    twin, daughter = await chart.ref("Nord GmbH", system="desk"), await chart.ref("Solar Nord")
+    nord = await chart.ref("Nord")
+    eva = await chart.ref("Eva", kind="person", only_when_named=True)
+    of_eva = await chart.ref("S2", "sale.order", changed_there=ago(days=300))
+    for a, b in ((order, firm), (daughter, firm), (of_eva, eva)):
+        await chart.link(a, b)
+    for ref in (nord, twin):
+        await chart.key(ref, "vat", VAT)
+    said = await chart.ref("Not this one")
+    await chart.said(firm, said, "different")
+    anna = await chart.person("anna", desk=True)
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, order, daughter, eva, of_eva, said, nord)
+
+    async def told() -> list[Any]:
+        await chart.forget()
+        answers: list[Any] = []
+        for ask in (
+            lambda db, sight: view(db, sight, firm),
+            lambda db, sight: view(db, sight, eva),
+            lambda db, sight: path(db, sight, daughter, order),
+            lambda db, sight: search(db, sight, "eva"),
+            lambda db, sight: view(db, sight, nord),
+        ):
+            chart.bridge.calls.clear()
+            async with chart.asks(anna) as (db, sight):
+                answers.append((await ask(db, sight), chart.bridge.sent()))
+        return answers
+
+    first = await told()
+    assert {one.record.name for one in first[0][0].links} == {"S1", "Solar Nord"}
+    assert len(first[4][0].records) == 2 and len(first[0][0].corrections) == 1
+    assert [len(first[2][0].steps), len(first[3][0].hits)] == [3, 1]
+    # More than go on a page, too: that would be a longer call.
+    tenant, rows = chart.acme.tenant, list[Any]()
+    async with chart.acme.app_session(tenant) as db:
+        numbers = {to: (await db.get_one(m.WorldRef, to)).record_id for to in (firm, eva)}
+    for to, entity in ((firm, "sale.order"), (eva, "sale.order"), (firm, "res.partner")):
+        there = {"kind": "belongs_to", "to_entity": "res.partner", "to_record_id": numbers[to]}
+        for id_ in await _many(chart, ["A hidden one"] * 101, entity):
+            rows.append(m.WorldLink(tenant_id=tenant, from_ref_id=id_, to_ref_id=to, **there))
+            if entity == "res.partner":
+                rows.append(m.WorldKey(tenant_id=tenant, ref_id=id_, rule="vat", value=VAT))
+    await chart.add(*rows)
+    for _ in range(12):
+        await chart.said(firm, await chart.ref("Told apart"), "different")
+    now = await told()
+    for before, after in zip(first, now, strict=True):
+        assert after[1] == before[1]
+        assert repr(after[0]) == repr(before[0])
+
+
+async def test_the_system_searches_as_the_map_does(chart: Chart) -> None:
+    """The words in any order, and by a number or an address, but only where the map
+    says so too."""
+    firm = await chart.ref("Solar Werke Bonn")
+    office = await chart.ref("Solar Werke Bonn, Lager", kind="address")
+    invoice = await chart.ref("INV/2026/7 (PO-4711)", "account.move")
+    for rule, value in (("vat", VAT), ("mail", "anna@solar21.de"), ("domain", "solar21.de")):
+        await chart.key(firm, rule, value)
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, office, invoice)
+    [row] = chart.bridge.records["account.move"]
+    # What the map calls these the system puts together, and cannot look for.
+    row |= {"name": "INV/2026/7", "ref": "PO-4711", "display_name": False}
+    chart.bridge.records["res.partner"][1]["name"] = "Lager"
+    for text, fits in {
+        "bonn solar": ["Solar Werke Bonn"],
+        "lager": ["Solar Werke Bonn, Lager"],
+        "4711 inv": ["INV/2026/7 (PO-4711)"],
+        VAT: ["Solar Werke Bonn"],
+        "Anna@Solar21.de": ["Solar Werke Bonn"],
+        "solar21.de": ["Solar Werke Bonn"],
+        "solar köln": [],
+        "": [],
+    }.items():
+        assert sorted(await _found(chart, anna, text)) == fits, text
+    # The system has another name by now: the map's is what is shown and what counts.
+    chart.bridge.records["res.partner"][0]["name"] = "Solar Neu"
+    assert await _found(chart, anna, "neu") == []
+    # A number the login may not read finds nothing, and takes no name with it.
+    chart.bridge.records["res.partner"][0]["name"] = "Solar Werke Bonn"
+    await chart.forget()
+    chart.bridge.unknown_fields = {"vat"}
+    assert await _found(chart, anna, VAT) == []
+    assert "Solar Werke Bonn" in await _found(chart, anna, "werke")
+
+
+async def test_more_of_her_own_than_a_page_is_said(chart: Chart) -> None:
+    hers = await _many(chart, [f"Solar {n}" for n in range(101)], "sale.order")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    for shown, more in ((49, False), (51, True), (101, True)):
+        await chart.forget()
+        await chart.opens(*hers[:shown])
+        async with chart.asks(anna) as (db, sight):
+            found = await search(db, sight, "solar")
+        assert (len(found.hits), found.more) == (min(shown, 50), more)
+
+
+async def test_more_there_is_said_also_where_the_map_has_none_of_it(chart: Chart) -> None:
+    """She has them, so it tells her nothing. What the map does not know is not shown."""
+    order = await chart.ref("Solar", "sale.order")
+    await chart.event(order, "created")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    for others, more in ((99, False), (100, True)):
+        await chart.forget()
+        await chart.opens(order)
+        [row] = chart.bridge.records["sale.order"]
+        chart.bridge.records["sale.order"] += [{**row, "id": 90000 + n} for n in range(others)]
+        chart.bridge.records["sale.order"][0]["write_date"] = NOW.isoformat()
+        async with chart.asks(anna) as (db, sight):
+            found = await search(db, sight, "solar")
+            news = await changes(db, sight, ago(days=9))
+        assert (len(found.hits), found.more, len(news.lines), news.more) == (1, more, 1, more)
+
+
+async def test_an_order_shown_by_its_name_names_no_private_person(chart: Chart) -> None:
+    """The system answers with it, but not whom it names."""
+    eva = await chart.ref("Eva Solar", kind="person", only_when_named=True)
+    order = await chart.ref("S1", "sale.order")
+    await chart.link(order, eva)
+    await chart.event(eva, "created")
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(order)
+    for closed, found in ((set(), ["Eva Solar"]), ({"amount_total"}, [])):
+        await chart.forget()
+        chart.bridge.unknown_fields = closed
+        assert await _found(chart, anna, "eva") == found
+        assert [line.record.name for line in await _history(chart, anna)] == found
+
+
+async def test_the_calls_for_suggestions_do_not_grow_with_the_pairs(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How many are stored as such, hidden holders of a key decide too."""
+    monkeypatch.setattr(read, "MOST_ASKED", 4)
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    await chart.opens()
+    calls = []
+    for n in range(5):
+        a, b = await chart.ref(f"Solar {n}"), await chart.ref(f"Solar {n} GmbH")
+        await chart.join(a, b, "likely")
+        await chart.forget()
+        chart.bridge.calls.clear()
+        async with chart.asks(anna) as (db, sight):
+            assert (await suggestions(db, sight)).pairs
+        calls.append(len(chart.bridge.calls))
+    assert len(set(calls)) == 1, calls
+
+
+async def test_who_is_only_named_names_nobody(chart: Chart) -> None:
+    """Else one private person would bring in another."""
+    eva = await chart.ref("Eva Solar", kind="person", only_when_named=True)
+    order = await chart.ref("S1", "sale.order", only_when_named=True)
+    await chart.link(order, eva)
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(order)
+    assert await _found(chart, anna, "eva") == []
+
+
+async def test_a_system_that_cannot_look_for_a_text_is_not_searched(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The map does not take its place: what it lacks, the mark of the own login covers."""
+    order = await chart.ref("Solar S1", "sale.order")
+    await chart.event(order, "created")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(order)
+    async with chart.asks(anna) as (db, sight):
+        for own in sight.own.values():
+            monkeypatch.setattr(own.world.page, "contains", "")
+        found = await search(db, sight, "solar")
+        assert (found.hits, found.more, found.by_own_login) == ([], False, True)
+        assert (await changes(db, sight, ago(days=9))).lines
+
+
+async def test_released_private_persons_are_found_by_what_the_login_shows(chart: Chart) -> None:
+    """Contacts are released, orders are not: which persons an own order names, the
+    system says."""
+    eva = await chart.ref("Eva Solar", kind="person", only_when_named=True)
+    tom = await chart.ref("Tom Solar", kind="person", only_when_named=True)
+    hers = await chart.ref("S1", "sale.order", changed_there=ago(days=300))
+    await chart.link(hers, eva)
+    await chart.link(await chart.ref("S2", "sale.order"), tom)
+    for who in (eva, tom):
+        await chart.event(who, "created")
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(hers)
+    assert await _found(chart, anna, "solar") == ["Eva Solar"]
+    assert [line.record.name for line in await _history(chart, anna)] == ["Eva Solar"]
+    thing = await _thing(chart, anna, eva)
+    assert _links(thing) == {"S1"}
 
 
 async def test_running_out_of_time_is_said_the_same_way_to_everybody(
@@ -675,26 +888,6 @@ async def test_running_out_of_time_is_said_the_same_way_to_everybody(
     assert answers[0] == answers[1]
     assert answers[0][0].silent == ["odoo"]
     assert [hit.record.name for hit in answers[0][0].hits] == ["Solar21"]
-
-
-async def test_a_search_goes_on_after_the_first_candidates(
-    chart: Chart, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Once, whatever it found: what comes after that the constant word of the own login
-    covers."""
-    monkeypatch.setattr(read, "MOST_ASKED", 5)
-    names = [await chart.ref(f"Solar {n:02}") for n in range(23)]
-    anna = await chart.person("anna")
-    await chart.acme.credential(owner=anna)
-    await chart.opens(names[3], names[7], names[9], names[10])
-    assert await _found(chart, anna, "solar") == ["Solar 03", "Solar 07", "Solar 09"]
-    await chart.forget()
-    async with chart.asks(anna) as (db, sight):
-        few = await search(db, sight, "solar", limit=2)
-        assert ([hit.record.name for hit in few.hits], few.more) == (["Solar 03", "Solar 07"], True)
-    async with chart.asks(anna) as (db, sight):
-        # As many as were found: that others fit is not said.
-        assert not (await search(db, sight, "solar", limit=3)).more
 
 
 async def test_a_path_goes_around_what_the_login_does_not_show(chart: Chart) -> None:

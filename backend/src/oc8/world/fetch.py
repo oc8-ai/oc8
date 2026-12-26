@@ -235,7 +235,8 @@ async def fetch_page(
 @dataclass(frozen=True)
 class Question:
     """Which records of one kind a person's own login shows: those `where` holds for,
-    the first `most` in `order`."""
+    the first `most` in `order`. `bare`: asked instead where the login may read no more
+    of them than which they are."""
 
     source: m.WorldSource
     login: Login
@@ -243,6 +244,7 @@ class Question:
     where: Sequence[Any]
     order: str = "id"
     most: int = 1000
+    bare: Sequence[Any] | None = None
 
 
 #: How much of a record a login may read: every field the map has, all but the
@@ -257,6 +259,8 @@ class Shown:
     ids: frozenset[str] = frozenset()
     #: False: there are more, which nobody could be asked about in time.
     complete: bool = True
+    #: There are more than `most`.
+    more: bool = False
 
 
 async def look(
@@ -290,12 +294,15 @@ async def look(
             "required": decl.required_fields,
             "bare": decl.name_fields,
         }[level]
+        where = question.where
+        if level == "bare" and question.bare is not None:
+            where = question.bare
         shown: list[str] = []
         while True:
             arguments = world.page.arguments(
                 question.entity,
                 fields=["id", *fields],
-                where=[*question.where, *decl.leave_out],
+                where=[*where, *decl.leave_out],
                 order=question.order,
                 limit=size,
                 offset=len(shown),
@@ -309,7 +316,7 @@ async def look(
                 return Shown(level, frozenset(shown), complete=False) if shown else exc
             shown += [str(record["id"]) for record in page.records]
             if len(shown) >= min(page.total, question.most):
-                return Shown(level, frozenset(shown))
+                return Shown(level, frozenset(shown), more=page.total > len(shown))
 
     def entity_of(n: int) -> EntityDecl:
         return ready[questions[n].source.id][1].entities[questions[n].entity]

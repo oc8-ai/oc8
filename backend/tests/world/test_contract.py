@@ -252,6 +252,18 @@ REFUSED: dict[str, tuple[Change, str]] = {
         ),
         r"\['margin'\]",
     ),
+    "a searched field that is not released": (
+        _entity(BILL, found_by=["title", "margin"]),
+        r"found by fields missing in data_fields: \['margin'\]",
+    ),
+    "a searched field of another area": (
+        _entity(BILL, found_by=["payer_mail"]),
+        r"another data area: \['payer_mail'\]",
+    ),
+    "a link that is searched": (
+        _entity(BILL, found_by=["payer"]),
+        r"links as plain values: \['payer'\]",
+    ),
     "a field that needs a further area": (
         _entity(BILL, facts=["payer_mail"]),
         r"another data area: \['payer_mail'\]",
@@ -574,6 +586,17 @@ def test_a_link_within_one_thing_does_not_bring_the_other_record_in() -> None:
         "belongs_to": True,
         "concerns": True,
     }
+
+
+def test_a_name_is_found_by_every_word_in_any_of_its_fields() -> None:
+    world = _parsed(_entity(BILL, found_by=["title", "state"])).world
+    assert world.entities[BILL].named(["a", "b"], "has") == [
+        "&",
+        *("|", ["title", "has", "a"], ["state", "has", "a"]),
+        *("|", ["title", "has", "b"], ["state", "has", "b"]),
+    ]
+    assert world.entities[PARTY].named(["a"], "has") == [["title", "has", "a"]]
+    assert world.entities[PARTY].kinds == {"company", "person", "address"}
 
 
 def test_leave_out_alone_may_name_what_is_not_released() -> None:

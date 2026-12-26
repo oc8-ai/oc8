@@ -96,6 +96,20 @@ def complete_filter(filter_: Sequence[Any]) -> list[tuple[list[Any], bool]]:
     return found
 
 
+def either(filters: Sequence[Sequence[Any]]) -> list[Any]:
+    """The filter that holds where one of these does; each is one joined condition."""
+    return [*["|"] * (len(filters) - 1), *(item for one in filters for item in one)]
+
+
+def all_of(filters: Sequence[Sequence[Any]]) -> list[Any]:
+    """The filter that holds where all of these do, as one joined condition."""
+    return [*["&"] * (len(filters) - 1), *(item for one in filters for item in one)]
+
+
+def any_of(fields: Sequence[str], operator: str, value: Any) -> list[Any]:
+    return either([[[field, operator, value]] for field in fields])
+
+
 def _is_condition(item: Any) -> bool:
     if not isinstance(item, list) or len(item) != 3 or not (item[0] and item[1]):
         return False
@@ -218,6 +232,9 @@ class EntityDecl(_Declared):
     name: Name
     changed: Name
     created: Name
+    #: Where the source can look for the name. Empty: in `name` itself. Fields of the
+    #: same data area, for a name that the source puts together and cannot filter by.
+    found_by: list[Name] = []
     status: Name | None = None
     #: None: this kind of record is neither open nor closed.
     open_when: Condition | None = None
@@ -277,6 +294,18 @@ class EntityDecl(_Declared):
         if self.part_of is not None:
             named |= {self.part_of.name or self.name} | _fields_of(self.part_of.when)
         return sorted(named)
+
+    @property
+    def kinds(self) -> frozenset[str]:
+        """What its records may be."""
+        some = {self.kind, *(kind for by in self.kind_when.values() for kind in by.values())}
+        return frozenset(some | ({self.part_of.kind} if self.part_of else set()))
+
+    def named(self, words: Sequence[str], contains: str) -> list[Any]:
+        """The filter for the records whose name holds every one of `words`, by the
+        operator `contains`. An address's other name is not looked at: the system puts it
+        together."""
+        return all_of([any_of(self.found_by or [self.name], contains, word) for word in words])
 
     @property
     def optional_keys(self) -> frozenset[str]:
@@ -369,6 +398,9 @@ class PageDecl(_Declared):
     size: Annotated[int, Field(ge=1)]
     #: How a filter writes a time (`strftime`, in UTC).
     time_format: Name
+    #: The operator of a filter for a text that holds another one, in whatever case.
+    #: Empty: nothing can be searched for with a person's own login.
+    contains: str = ""
     #: Where the answer holds the records and how many there are in all.
     records: Name
     total: Name
@@ -470,9 +502,13 @@ class WorldDecl(_Declared):
             raise ValueError(f"{where} has no data area")
         if unlisted := sorted(set(entity.fields) - set(connection.data_fields.get(name, ()))):
             raise ValueError(f"{where} reads fields missing in data_fields: {unlisted}")
+        released = set(connection.data_fields.get(name, ()))
+        if closed := sorted(set(entity.found_by) - released):
+            raise ValueError(f"{where} is found by fields missing in data_fields: {closed}")
         # A record has one area. What needs a further one would be shown without it.
         further = connection.field_areas.get(name, {})
-        if others := sorted(f for f in entity.fields if further.get(f, area) != area):
+        asked = [*entity.fields, *entity.found_by]
+        if others := sorted(f for f in asked if further.get(f, area) != area):
             raise ValueError(f"{where} reads fields of another data area: {others}")
         targets = {link.entity for link in entity.links}
         targets |= {entity.part_of.entity} if entity.part_of else set()
@@ -481,11 +517,16 @@ class WorldDecl(_Declared):
         self._check_linked_texts(where, name, entity, connection)
         # The pages core will ask for, judged like anybody's call. This finds a
         # misspelt argument and a link compared with anything but ids.
-        for condition in (entity.open_when, entity.archived_when, entity.only_when_linked, []):
+        found_by = entity.named(["a"], self.page.contains) if self.page.contains else None
+        conditions = (entity.open_when, entity.archived_when, entity.only_when_linked, found_by)
+        for condition in (*conditions, []):
             page = self.page.arguments(
                 name,
                 fields=["id", *entity.fields],
-                where=[[entity.changed, ">=", ""], *map(list, condition or [])],
+                where=[
+                    [entity.changed, ">=", ""],
+                    *(c if isinstance(c, str) else list(c) for c in condition or []),
+                ],
                 order=f"{entity.changed},id",
                 limit=self.page.size,
             )
@@ -504,7 +545,7 @@ class WorldDecl(_Declared):
         relations = links | set(connection.relation_fields.get(name, ()))
         plain = {entity.name, entity.changed, entity.created, *entity.kind_when}
         plain |= {entity.due or "", entity.part_of.name if entity.part_of else ""}
-        plain |= set(entity.keys.values())
+        plain |= {*entity.keys.values(), *entity.found_by}
         if bad := sorted(plain & relations):
             raise ValueError(f"{where} reads links as plain values: {bad}")
         kept = {entity.status or "", *entity.facts}

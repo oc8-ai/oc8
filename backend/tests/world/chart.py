@@ -227,21 +227,27 @@ class Chart:
         async with self.acme.app_session(self.acme.tenant) as db:
             rows = [await db.get_one(m.WorldRef, ref) for ref in refs]
             links = list(await db.scalars(select(m.WorldLink)))
-        named = {
-            (one.from_ref_id, "parent_id" if one.kind in WITHIN_A_THING else "partner_id"): int(
-                one.to_record_id
-            )
-            for one in links
-        }
+            keys = list(await db.scalars(select(m.WorldKey)))
+        named: dict[tuple[uuid.UUID, str], list[int]] = {}
+        for one in links:
+            name = "parent_id" if one.kind in WITHIN_A_THING else "partner_id"
+            named.setdefault((one.from_ref_id, name), []).append(int(one.to_record_id))
+        fields = {"vat": "vat", "mail": "email", "domain": "website"}
+        has: dict[uuid.UUID, dict[str, str]] = {}
+        for key in keys:
+            has.setdefault(key.ref_id, {})[fields[key.rule]] = key.value
         self.bridge.records = {entity: [] for entity in ENTITIES}
         for row in rows:
             self.bridge.records[row.entity].append(
                 {
                     "id": int(row.record_id),
-                    "write_date": NOW.isoformat(),
+                    "name": row.name,
+                    "display_name": row.name,
+                    **has.get(row.id, {}),
+                    "write_date": row.changed_there.isoformat(),
                     "partner_share": True,
                     "employee": False,
-                    "type": "contact",
+                    "type": "other" if row.kind == "address" else "contact",
                     "move_type": "out_invoice",
                     "project_id": 1,
                     "partner_id": named.get((row.id, "partner_id"), False),
