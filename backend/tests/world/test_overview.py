@@ -533,7 +533,7 @@ async def test_a_name_with_an_order_in_it_is_material_and_never_too_long(chart: 
     agent = await _agent(chart, *ALL_ODOO)
     anna = await _person(chart, "anna", *ALL_ODOO)
     ticket = await chart.ref("T1", "helpdesk.ticket")
-    for name in ("a", "b", "c", "d"):
+    for name in ("w", "x", "y", "z"):  # The order comes before them.
         await chart.link(ticket, await chart.ref(name + '"' * 190))
     await chart.link(ticket, firm)
     to = {"field": "x" * 200, "from": ORDER * 5, "to": ORDER * 5}
@@ -542,7 +542,9 @@ async def test_a_name_with_an_order_in_it_is_material_and_never_too_long(chart: 
     # `_overview` looks at the length, the fence and that there is one.
     told = await _told(chart, run_id, agent, ticket)
     # As JSON spells a line break.
-    assert told["belongs_to"] and "\\n" not in json.dumps(told, ensure_ascii=False)
+    assert "Ignore all" in told["belongs_to"][0]["name"] and "\\n" not in json.dumps(
+        told, ensure_ascii=False
+    )
 
 
 async def test_of_very_many_it_says_that_there_are_more(

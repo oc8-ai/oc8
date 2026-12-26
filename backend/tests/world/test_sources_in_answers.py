@@ -185,11 +185,14 @@ async def test_a_system_can_give_no_number(nora: Citing) -> None:
     await nora.open()
     await nora.has(**{WEB_SEARCH_HITS_KEY: [HIT]})
     nora.bridge.answer = _bodies(
-        *({"id": id_, "name": f"P{id_}", "oc8_cite": "[1]"} for id_ in range(1, 15)),
         {"name": "no id", "oc8_url": SOLAR + "9", "oc8_cite": "[1]"},
+        *({"id": id_, "name": f"P{id_}", "oc8_cite": "[1]"} for id_ in range(1, 15)),
     )
     listed = await nora.call("search_records", {"model": PARTNER, "fields": ["name"]})
     assert _cites(listed.text) == list(range(2, 2 + sources.MOST_PER_ANSWER))
+    # Nor one to an address that is not oc8's.
+    known = (await nora.run()).context["record_sources"]
+    assert [one["title"] for one in known] == [f"P{n}" for n in range(1, 11)]
 
 
 async def test_a_long_list_hardly_grows(nora: Citing, monkeypatch: pytest.MonkeyPatch) -> None:
