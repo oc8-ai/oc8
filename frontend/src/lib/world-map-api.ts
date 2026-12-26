@@ -178,11 +178,18 @@ export interface WorldQueries extends Told {
 export interface WorldAnswer extends Told {
   system: string;
   kind: string;
-  /** By the system's own field names. */
-  records: ({ id: unknown } & Record<string, unknown>)[];
+  /** `label` is the field's own name where the capa has no word for it. */
+  columns: Pick<WorldFact, "key" | "label" | "labelTranslations" | "type">[];
+  rows: {
+    /** Its id in the system. */
+    record: string;
+    url: string | null;
+    /** One for each column, in their order. */
+    cells: Pick<WorldFact, "value" | "valueLabel" | "valueLabelTranslations" | "currency">[];
+  }[];
   more: boolean;
   capped: boolean;
-  /** Set: `records` says nothing. */
+  /** Set: `rows` says nothing. */
   problem: WorldProblem | null;
 }
 

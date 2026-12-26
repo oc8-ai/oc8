@@ -556,11 +556,48 @@ describe("the history", () => {
 
 describe("live questions", () => {
   const PATH = `/world/things/${R1}/queries/open_invoices`;
+  type Type = "text" | "date" | "money" | "number";
+  const column = (key: string, type: Type = "text", over: object = {}) => ({
+    key,
+    label: key,
+    labelTranslations: {},
+    type,
+    ...over,
+  });
+  const cell = (value: unknown, over: object = {}) => ({
+    value,
+    valueLabel: null,
+    valueLabelTranslations: {},
+    currency: null,
+    ...over,
+  });
+  const row = (
+    n: number,
+    cells: object[],
+    url: string | null = `https://erp.example.com/${n}`,
+  ) => ({
+    record: String(n),
+    url,
+    cells,
+  });
   const answer = (over: object = {}) => ({
     system: "erp",
     kind: "invoice",
-    records: [
-      { id: 7, name: "INV 7", due_date: "2026-12-01", partner_id: [3, "Solar21"], paid: false },
+    columns: [
+      column("name", "text", { label: "Number", labelTranslations: { de: "Nummer" } }),
+      column("due", "date", { label: "Due date", labelTranslations: { de: "Fällig am" } }),
+      column("total", "money", { label: "Total", labelTranslations: { de: "Summe" } }),
+      column("state", "text", { label: "Status" }),
+      column("partner_id"),
+    ],
+    rows: [
+      row(7, [
+        cell("INV 7"),
+        cell("2026-12-01"),
+        cell(1234.5, { currency: "EUR" }),
+        cell("no", { valueLabel: "Not paid", valueLabelTranslations: { de: "Unbezahlt" } }),
+        cell("Solar21"),
+      ]),
     ],
     more: false,
     capped: false,
@@ -585,9 +622,19 @@ describe("live questions", () => {
   });
 
   it.each([
-    ["en", "Open invoices", /Asked in erp at/, "1 Dec 2026"],
-    ["de", "Offene Rechnungen", /In erp gefragt um/, "01.12.2026"],
-  ] as const)("are asked on a click, every time (%s)", async (lang, label, caption, day) => {
+    [
+      "en",
+      "Open invoices",
+      /Asked in erp at/,
+      ["Number", "Due date", "Total", "1 Dec 2026", "€1,234.50", "Not paid"],
+    ],
+    [
+      "de",
+      "Offene Rechnungen",
+      /In erp gefragt um/,
+      ["Nummer", "Fällig am", "Summe", "01.12.2026", "1.234,50", "Unbezahlt"],
+    ],
+  ] as const)("are asked on a click, every time (%s)", async (lang, label, caption, words) => {
     post.mockResolvedValue(answer());
     await show(lang);
     const button = await screen.findByRole("button", { name: label });
@@ -595,8 +642,9 @@ describe("live questions", () => {
     fireEvent.click(button);
     const table = await screen.findByRole("table");
     expect(within(table).getByText(caption)).toBeInTheDocument();
-    for (const text of ["INV 7", day, "Solar21", "due date"]) expect(table).toHaveTextContent(text);
-    expect(table).not.toHaveTextContent("due_date");
+    for (const text of ["INV 7", "Solar21", ...words]) expect(table).toHaveTextContent(text);
+    // Without a word of the capa, the field's own name, readable.
+    expect(within(table).getByRole("columnheader", { name: "partner" })).toBeInTheDocument();
     fireEvent.click(button);
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
     expect(post).toHaveBeenLastCalledWith(PATH);
@@ -656,22 +704,56 @@ describe("live questions", () => {
     });
   });
 
-  it("show no word for an empty field, and a list whole", async () => {
+  const cells = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
+    return within(await screen.findByRole("table")).getAllByRole("cell");
+  };
+
+  it("show a value by the type of its column", async () => {
+    const values: [Type, unknown, string][] = [
+      ["text", null, "–"],
+      ["text", false, "No"],
+      ["text", 2026, "2026"],
+      ["text", 1234.5, "1234.5"],
+      ["number", 12500, "12,500"],
+      ["money", 0, "0"],
+      ["text", "2026-12-01", "2026-12-01"],
+      ["text", "2026-12-01T10:00:00", "2026-12-01T10:00:00"],
+      ["date", "2026-12-01", "1 Dec 2026"],
+    ];
     post.mockResolvedValue(
-      answer({ records: [{ id: 7, due: false, tags: ["VIP", "New"], to: [3, "Solar21"] }] }),
+      answer({
+        columns: values.map(([type], n) => column(`c${n}`, type)),
+        rows: [
+          row(
+            7,
+            values.map(([, value]) => cell(value)),
+            null,
+          ),
+        ],
+      }),
     );
     await show();
-    fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
-    const cells = within(await screen.findByRole("table")).getAllByRole("cell");
-    expect(cells.map((one) => one.textContent)).toEqual(["–", "VIP, New", "Solar21"]);
+    expect((await cells()).map((one) => one.textContent)).toEqual(values.map((one) => one[2]));
   });
 
-  it("call a column what the thing calls the field", async () => {
-    post.mockResolvedValue(answer({ kind: "company", records: [{ id: 1, vat: "DE1" }] }));
-    thing = aThing({ records: [record(1, { facts: [fact("vat", { label: "VAT number" })] })] });
+  it("lead from each row to its record, and only to a web address", async () => {
+    const name = [cell("x")];
+    post.mockResolvedValue(
+      answer({
+        columns: [column("name")],
+        rows: [row(7, name), row(8, name, null), row(9, name, "javascript:alert(1)")],
+      }),
+    );
     await show();
-    fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
-    expect(await screen.findByRole("columnheader", { name: "VAT number" })).toBeInTheDocument();
+    await cells();
+    const table = within(screen.getByRole("table"));
+    const links = table.getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAccessibleName("Open in erp 7 (new tab)");
+    expect(links[0]).toHaveAttribute("href", "https://erp.example.com/7");
+    expect(links[0].getAttribute("rel")).toContain("noopener");
+    for (const text of ["erp 8", "erp 9"]) expect(table.getByText(text)).toBeInTheDocument();
   });
 
   it.each([
@@ -686,7 +768,7 @@ describe("live questions", () => {
   });
 
   it("say why there is no answer, and never show that as an empty one", async () => {
-    post.mockResolvedValue(answer({ records: [], problem: "no_answer" }));
+    post.mockResolvedValue(answer({ columns: [], rows: [], problem: "no_answer" }));
     await show();
     fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
     expect(await screen.findByText(/did not answer in time/)).toBeInTheDocument();
@@ -694,7 +776,7 @@ describe("live questions", () => {
   });
 
   it("find nothing, or not all", async () => {
-    post.mockResolvedValue(answer({ records: [] }));
+    post.mockResolvedValue(answer({ rows: [] }));
     await show();
     fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
     expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();

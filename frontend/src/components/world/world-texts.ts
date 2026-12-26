@@ -412,12 +412,21 @@ export function valueText(value: unknown, t: T, lang: string): string | null {
   return JSON.stringify(value);
 }
 
-export function factText(fact: WorldFact, t: T, lang: string): string | null {
+export function factText(
+  fact: Pick<WorldFact, "type" | "value" | "valueLabel" | "valueLabelTranslations" | "currency">,
+  t: T,
+  lang: string,
+): string | null {
   if (fact.valueLabel !== null) {
     return resolveTranslation(fact.valueLabel, fact.valueLabelTranslations, lang);
   }
   // A text stays as it is, also one that looks like a date.
-  if (fact.type === "text" && typeof fact.value === "string") return fact.value;
+  if (fact.type === "text" && typeof fact.value === "string") return fact.value || null;
+  // Nor is a number an amount there: it may be a year.
+  if (fact.type === "text" && typeof fact.value === "number") {
+    const digits = { useGrouping: false, maximumFractionDigits: 20 } as const;
+    return new Intl.NumberFormat(locale(lang), digits).format(fact.value);
+  }
   if (fact.type !== "money" || typeof fact.value !== "number") {
     return valueText(fact.value, t, lang);
   }

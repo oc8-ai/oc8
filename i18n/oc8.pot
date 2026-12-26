@@ -479,7 +479,7 @@ msgstr ""
 msgid "A personal department cannot share a login. Connect it for this agent only."
 msgstr ""
 
-msgid "A pinned entry from the company overview is no longer available to you."
+msgid "A pinned entry from the company overview is not available to you."
 msgstr ""
 
 msgid "A published flow keeps its id. To use another, save it as a new flow."
@@ -4836,6 +4836,9 @@ msgid "In archive"
 msgstr ""
 
 msgid "In Progress"
+msgstr ""
+
+msgid "In the system"
 msgstr ""
 
 msgid "In the user's context"
@@ -9788,6 +9791,9 @@ msgstr ""
 msgid "The agent worked without the entry from the company overview. It only gets what both it and the person who started the run may see."
 msgstr ""
 
+msgid "The agent you chose can no longer be started. Choose another one."
+msgstr ""
+
 msgid "The agent's basic setting asks for approval for this kind of action."
 msgstr ""
 
@@ -10410,6 +10416,9 @@ msgid "Then two repeats would run the same stage again; repeats must not share s
 msgstr ""
 
 msgid "There is no agent you may start. Create one under Agents, or ask whoever looks after the agents."
+msgstr ""
+
+msgid "There is no connection. Nothing was started. Try again once it is back."
 msgstr ""
 
 msgid "There is no department here to connect it for."

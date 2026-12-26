@@ -13,14 +13,14 @@ import {
   type WorldAnswer,
   type WorldThing,
 } from "@/lib/world-map-api";
-import { BUTTON, Note, Section } from "./thing-parts";
+import { BUTTON, Note, Section, SystemLink } from "./thing-parts";
 import {
+  factText,
   formatCount,
   formatTime,
   nothingText,
   problemText,
   silentText,
-  valueText,
 } from "./world-texts";
 
 /** An answer belongs to the records it was asked about: it goes as soon as the
@@ -74,7 +74,6 @@ export function QueriesSection({ thing, isReading }: { thing: WorldThing; isRead
       <Answer
         answer={isReading ? undefined : ask.data}
         at={ask.submittedAt}
-        thing={thing}
         isPending={ask.isPending}
       />
     </Section>
@@ -100,18 +99,16 @@ function Refused({ error }: { error: unknown }) {
 function Answer({
   answer,
   at,
-  thing,
   isPending,
 }: {
   answer: WorldAnswer | undefined;
   at: number;
-  thing: WorldThing;
   isPending: boolean;
 }) {
   const t = useT();
   const { lang } = useLang();
   const system = answer?.system ?? "";
-  const shown = answer?.problem === null ? answer.records.length : null;
+  const shown = answer?.problem === null ? answer.rows.length : null;
   const asked = fill(t("Asked in {system} at {time}", "In {system} gefragt um {time}"), {
     system,
     time: formatTime(at, lang),
@@ -137,9 +134,7 @@ function Answer({
   }
   return (
     <>
-      {answer && shown !== null && shown > 0 && (
-        <Records answer={answer} caption={asked} thing={thing} />
-      )}
+      {answer && shown !== null && shown > 0 && <Rows answer={answer} caption={asked} />}
       <div role="status" className="space-y-2">
         {isPending && <Note>{t("Asking the system…", "Das System wird gefragt…")}</Note>}
         {answer && answer.problem !== null && (
@@ -162,55 +157,46 @@ function Answer({
   );
 }
 
-function Records({
-  answer,
-  caption,
-  thing,
-}: {
-  answer: WorldAnswer;
-  caption: string;
-  thing: WorldThing;
-}) {
+function Rows({ answer, caption }: { answer: WorldAnswer; caption: string }) {
   const t = useT();
   const { lang } = useLang();
-  const { records } = answer;
-  // Only a record of the same kind and system calls a field the same.
-  const facts = thing.records
-    .filter((record) => record.kind === answer.kind && record.system === answer.system)
-    .flatMap((record) => record.facts);
-  const columns = [...new Set(records.flatMap((record) => Object.keys(record)))]
-    .filter((key) => key !== "id")
-    .map((key) => {
-      const fact = facts.find((one) => one.key === key);
-      return {
-        key,
-        label: fact
-          ? resolveTranslation(fact.label, fact.labelTranslations, lang)
-          : key.replace(/_id$/, "").replaceAll("_", " "),
-      };
-    });
+  const { system, columns, rows } = answer;
+  // Only where one of them leads somewhere.
+  const hasLinks = rows.some(({ url }) => url !== null);
+  const cell = "max-w-72 py-1.5 pr-4 align-top [overflow-wrap:break-word]";
   return (
     <div className="overflow-x-auto" tabIndex={0} role="group" aria-label={caption}>
       <table className="w-full text-left text-xs">
         <caption className="caption-top pb-2 text-left text-muted-foreground">{caption}</caption>
         <thead>
           <tr className="border-b border-border text-muted-foreground">
-            {columns.map(({ key, label }) => (
+            {columns.map(({ key, label, labelTranslations }) => (
               <th key={key} scope="col" className="whitespace-nowrap py-1.5 pr-4 font-medium">
-                {label}
+                {label === key
+                  ? key.replace(/_id$/, "").replaceAll("_", " ")
+                  : resolveTranslation(label, labelTranslations, lang)}
               </th>
             ))}
+            {hasLinks && (
+              <th scope="col">
+                <span className="sr-only">{t("In the system", "Im System")}</span>
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
-          {records.map((record, at) => (
-            <tr key={at} className="border-b border-border/60 last:border-none">
-              {columns.map(({ key }) => (
-                <td key={key} className="max-w-72 py-1.5 pr-4 align-top [overflow-wrap:break-word]">
-                  {/* Systems say false for an empty field, too, and which it is, is not known. */}
-                  {(record[key] === false ? null : valueText(record[key], t, lang)) ?? "–"}
+          {rows.map(({ record, url, cells }) => (
+            <tr key={record} className="border-b border-border/60 last:border-none">
+              {columns.map(({ key, type }, n) => (
+                <td key={key} className={cell}>
+                  {factText({ type, ...cells[n] }, t, lang) ?? "–"}
                 </td>
               ))}
+              {hasLinks && (
+                <td className={cell}>
+                  <SystemLink card={{ system, record, url }} exact />
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

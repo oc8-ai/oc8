@@ -29,7 +29,13 @@ export function Note({ children }: { children: ReactNode }) {
 
 /** The way to the record in its system, or what to look for there. `exact`: the
  *  system alone would not say which of several records it is. */
-export function SystemLink({ card, exact = false }: { card: WorldCard; exact?: boolean }) {
+export function SystemLink({
+  card,
+  exact = false,
+}: {
+  card: Pick<WorldCard, "system" | "record" | "url">;
+  exact?: boolean;
+}) {
   const t = useT();
   // The address comes from a system: nothing but a web address is followed.
   if (!card.url || !/^https?:\/\//i.test(card.url)) {
