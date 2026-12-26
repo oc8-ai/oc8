@@ -1,5 +1,5 @@
 // Whom releases show a thing to, for who manages them.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
@@ -7,12 +7,18 @@ import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import { useWorldReaders, type WorldReaders } from "@/lib/world-map-api";
 import { BUTTON, Note, Section } from "./thing-parts";
+import { heldUpText } from "./world-texts";
 
 export function ReadersSection({ refId }: { refId: string }) {
   const t = useT();
   const may = useMay();
   const [asked, setAsked] = useState(false);
   const query = useWorldReaders(refId, asked);
+  // The button that had the focus gives way to the section.
+  const place = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (asked) place.current?.focus({ preventScroll: true });
+  }, [asked]);
   if (!may("world:manage") && !may("department:manage")) return null;
   const title = t("Who sees this?", "Wer sieht das?");
   if (!asked) {
@@ -23,25 +29,27 @@ export function ReadersSection({ refId }: { refId: string }) {
     );
   }
   return (
-    <Section title={title}>
-      {query.data ? (
-        <>
-          {query.data.records.map((one) => (
-            <Readers key={one.record.refId} of={one} named={query.data.records.length > 1} />
-          ))}
-          <Note>
-            {t(
-              "People with their own login to the system may see it too.",
-              "Wer einen eigenen Zugang zum System hat, sieht es vielleicht auch.",
-            )}
-          </Note>
-        </>
-      ) : query.isError && !query.isFetching ? (
-        <LoadFailed onRetry={() => void query.refetch()} />
-      ) : (
-        <LoadingLine />
-      )}
-    </Section>
+    <div ref={place} tabIndex={-1} className="w-full">
+      <Section title={title}>
+        {query.data ? (
+          <>
+            {query.data.records.map((one) => (
+              <Readers key={one.record.refId} of={one} named={query.data.records.length > 1} />
+            ))}
+            <Note>
+              {t(
+                "People with their own login to the system may see it too.",
+                "Wer einen eigenen Zugang zum System hat, sieht es vielleicht auch.",
+              )}
+            </Note>
+          </>
+        ) : query.isError && !query.isFetching ? (
+          <LoadFailed onRetry={() => void query.refetch()} />
+        ) : (
+          <LoadingLine text={heldUpText(query, t) ?? undefined} />
+        )}
+      </Section>
+    </div>
   );
 }
 

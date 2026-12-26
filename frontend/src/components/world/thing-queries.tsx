@@ -1,6 +1,6 @@
 // Questions a system answers live about a thing. An answer is asked for on
 // every click and kept nowhere.
-import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { LoadFailed } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
 import { ApiError } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
@@ -12,7 +12,14 @@ import {
   type WorldThing,
 } from "@/lib/world-map-api";
 import { BUTTON, Note, Section } from "./thing-parts";
-import { formatTime, nothingText, problemText, silentText, valueText } from "./world-texts";
+import {
+  formatCount,
+  formatTime,
+  nothingText,
+  problemText,
+  silentText,
+  valueText,
+} from "./world-texts";
 
 export function QueriesSection({ thing }: { thing: WorldThing }) {
   const t = useT();
@@ -38,22 +45,22 @@ export function QueriesSection({ thing }: { thing: WorldThing }) {
           <button
             key={query.key}
             type="button"
-            disabled={ask.isPending}
+            // Not `disabled`: that would take the focus away.
+            aria-disabled={ask.isPending}
             aria-pressed={ask.variables === query.key}
-            onClick={() => ask.mutate(query.key)}
+            onClick={() => !ask.isPending && ask.mutate(query.key)}
             className={BUTTON}
           >
             {resolveTranslation(query.label, query.labelTranslations, lang)}
           </button>
         ))}
       </div>
-      {ask.isPending && <LoadingLine text={t("Asking the system…", "Das System wird gefragt…")} />}
       {ask.isError && (
         <p role="alert" className="text-sm">
           <Refused error={ask.error} />
         </p>
       )}
-      {ask.data && <Answer answer={ask.data} at={ask.submittedAt} thing={thing} />}
+      <Answer answer={ask.data} at={ask.submittedAt} thing={thing} isPending={ask.isPending} />
     </Section>
   );
 }
@@ -72,47 +79,70 @@ function Refused({ error }: { error: unknown }) {
   return refusalCode(error) === "nothing_to_see" ? nothingText(t) : problemText(null, t);
 }
 
-function Answer({ answer, at, thing }: { answer: WorldAnswer; at: number; thing: WorldThing }) {
+/** What there is to say about the answer stands in a place that is always there:
+ *  a screen reader announces only what changes in one it knows. */
+function Answer({
+  answer,
+  at,
+  thing,
+  isPending,
+}: {
+  answer: WorldAnswer | undefined;
+  at: number;
+  thing: WorldThing;
+  isPending: boolean;
+}) {
   const t = useT();
   const { lang } = useLang();
-  const { system, records } = answer;
+  const system = answer?.system ?? "";
+  const shown = answer?.problem === null ? answer.records.length : null;
   const asked = fill(t("Asked in {system} at {time}", "In {system} gefragt um {time}"), {
     system,
     time: formatTime(at, lang),
   });
   const notes: string[] = [];
-  if (answer.more) {
-    notes.push(fill(t("There is more in {system}.", "In {system} gibt es noch mehr."), { system }));
-  }
-  if (answer.capped) {
-    notes.push(
-      t(
-        "Not all addresses and people were asked about.",
-        "Es wurde nicht nach allen Adressen und Personen gefragt.",
-      ),
-    );
-  }
-  if (answer.silent.length > 0) notes.push(silentText(answer.silent, t));
-
-  if (answer.problem !== null) {
-    return (
-      <p role="alert" className="text-sm">
-        {problemText(answer.problem, t, { system })}
-      </p>
-    );
+  if (answer && shown !== null) {
+    if (answer.more) {
+      notes.push(
+        fill(t("There may be more in {system}.", "In {system} kann es noch mehr geben."), {
+          system,
+        }),
+      );
+    }
+    if (answer.capped) {
+      notes.push(
+        t(
+          "Not all addresses and people were asked about.",
+          "Es wurde nicht nach allen Adressen und Personen gefragt.",
+        ),
+      );
+    }
+    if (answer.silent.length > 0) notes.push(silentText(answer.silent, t));
   }
   return (
-    <div className="space-y-2">
-      {records.length > 0 ? (
+    <>
+      {answer && shown !== null && shown > 0 && (
         <Records answer={answer} caption={asked} thing={thing} />
-      ) : (
-        <>
-          <p className="text-sm">{nothingText(t)}</p>
-          <Note>{asked}</Note>
-        </>
       )}
-      {notes.length > 0 && <Note>{notes.join(" ")}</Note>}
-    </div>
+      <div role="status" className="space-y-2">
+        {isPending && <Note>{t("Asking the system…", "Das System wird gefragt…")}</Note>}
+        {answer && answer.problem !== null && (
+          <p className="text-sm">{problemText(answer.problem, t, { system })}</p>
+        )}
+        {shown === 0 && (
+          <>
+            <p className="text-sm">{nothingText(t)}</p>
+            <Note>{asked}</Note>
+          </>
+        )}
+        {shown !== null && shown > 0 && (
+          <p className="sr-only">
+            {fill(t("{n} shown", "{n} angezeigt"), { n: formatCount(shown, lang) })}
+          </p>
+        )}
+        {notes.length > 0 && <Note>{notes.join(" ")}</Note>}
+      </div>
+    </>
   );
 }
 

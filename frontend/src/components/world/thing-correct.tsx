@@ -22,7 +22,6 @@ import { useConfirm } from "@/hooks/use-confirm";
 import { refusalCode } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
 import {
-  isWaiting,
   useCorrectWorld,
   useWithdrawCorrection,
   useWorldSearch,
@@ -33,12 +32,12 @@ import {
 import { SearchBox } from "./search-box";
 import { BUTTON, LIST, Note, Section, SystemLink } from "./thing-parts";
 import {
+  heldUpText,
   nothingText,
   problemText,
   reasonText,
   recordName,
   silentText,
-  waitingText,
 } from "./world-texts";
 
 export interface Correcting {
@@ -343,7 +342,7 @@ function Others({ thing, onChoose }: { thing: WorldThing; onChoose: (other: Worl
         <LoadFailed onRetry={() => void query.refetch()} />
       )}
       {word && !found && !(query.isError && !query.isFetching) && (
-        <LoadingLine text={isWaiting(query) ? waitingText(t) : undefined} />
+        <LoadingLine text={heldUpText(query, t) ?? undefined} />
       )}
       {found?.length === 0 && <p className="text-sm">{nothingText(t)}</p>}
       {found && found.length > 0 && (

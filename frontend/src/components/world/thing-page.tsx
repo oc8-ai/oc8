@@ -10,7 +10,7 @@ import { refusalCode } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
 import { isUuid } from "@/lib/ids";
 import { cn } from "@/lib/utils";
-import { isWaiting, useRefreshThing, useWorldThing, type WorldThing } from "@/lib/world-map-api";
+import { useRefreshThing, useWorldThing, type WorldThing } from "@/lib/world-map-api";
 import { Notice, OverviewGate } from "./overview-gate";
 import {
   BelongsTogether,
@@ -24,13 +24,13 @@ import { QueriesSection } from "./thing-queries";
 import { ReadersSection } from "./thing-readers";
 import { DetailsSection, HistorySection, LinkedSection, OpenSection } from "./thing-sections";
 import {
+  heldUpText,
   inOrder,
   kindName,
   nothingText,
   ownLoginText,
   roleName,
   silentText,
-  waitingText,
 } from "./world-texts";
 
 export function ThingPage({ refId }: { refId: string }) {
@@ -99,6 +99,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
   // Also when it was here a moment ago: what was read then is not theirs to see now.
   const gone = refusalCode(query.error) === "nothing_to_see";
   const failed = query.isError && !query.isFetching;
+  const heldUp = heldUpText(query, t);
   const retry = () => void query.refetch();
   return (
     <>
@@ -107,6 +108,11 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
       ) : query.data ? (
         <>
           {failed && <LoadFailed outdated onRetry={retry} />}
+          {heldUp && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {heldUp}
+            </p>
+          )}
           <Thing
             thing={query.data}
             refId={refId}
@@ -116,11 +122,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
         </>
       ) : (
         <Notice>
-          {failed ? (
-            <LoadFailed onRetry={retry} />
-          ) : (
-            <LoadingLine text={isWaiting(query) ? waitingText(t) : undefined} />
-          )}
+          {failed ? <LoadFailed onRetry={retry} /> : <LoadingLine text={heldUp ?? undefined} />}
         </Notice>
       )}
       {/* Here, so that a question outlives a thing that is read anew. */}
@@ -181,7 +183,7 @@ function Thing({
           {correcting && <CorrectionsSection thing={thing} correcting={correcting} />}
         </div>
       </div>
-      <div className="flex flex-wrap items-start gap-2 [&>section]:w-full">
+      <div className="flex flex-wrap items-start gap-2">
         {correcting && <BelongsTogether thing={thing} correcting={correcting} />}
         <ReadersSection refId={refId} />
       </div>
@@ -218,11 +220,12 @@ function Head({
           <h2 className="min-w-0 font-serif text-xl [overflow-wrap:anywhere]">{thing.name}</h2>
           <button
             type="button"
-            onClick={() => void refresh()}
-            disabled={isFetching}
+            onClick={() => !isFetching && void refresh()}
+            // Not `disabled`: that would take the focus away.
+            aria-disabled={isFetching}
             aria-label={t("Refresh", "Aktualisieren")}
             title={t("Refresh", "Aktualisieren")}
-            className="grid size-9 shrink-0 place-items-center rounded-md border border-border text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+            className="grid size-9 shrink-0 place-items-center rounded-md border border-border text-muted-foreground transition hover:text-foreground aria-disabled:opacity-50"
           >
             <RefreshCw className={cn("size-4", isFetching && "animate-spin")} aria-hidden />
           </button>

@@ -10340,9 +10340,6 @@ msgstr ""
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
 msgstr ""
 
-msgid "There is more in {system}."
-msgstr ""
-
 msgid "There is no department here to connect it for."
 msgstr ""
 
@@ -10355,6 +10352,9 @@ msgstr ""
 msgid "There is no system to connect here."
 msgstr ""
 
+msgid "There may be more in {system}."
+msgstr ""
+
 msgid "There may be more in the system than is shown here. Search for it."
 msgstr ""
 
@@ -10365,6 +10365,9 @@ msgid "There may be more than is shown here. Type more of the name."
 msgstr ""
 
 msgid "There may be more that is open."
+msgstr ""
+
+msgid "There may be more that waits for approval."
 msgstr ""
 
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
@@ -11673,6 +11676,9 @@ msgid "Waits for approval"
 msgstr ""
 
 msgid "Wants to change something in {connection}"
+msgstr ""
+
+msgid "Wants to read something in {connection}"
 msgstr ""
 
 msgid "Warn when publishing"

@@ -9,13 +9,7 @@ import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
 import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import {
-  hitsOf,
-  openOnly,
-  useWorldSearch,
-  useWorldThings,
-  type WorldHit,
-} from "@/lib/world-map-api";
+import { hitsOf, useWorldSearch, useWorldThings, type WorldHit } from "@/lib/world-map-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { Notice, OverviewGate } from "./overview-gate";
 import type { OverviewSearch } from "./overview-search";
@@ -217,13 +211,13 @@ function Found({
   say: Say;
 }) {
   const t = useT();
-  const query = useWorldSearch(word, { kind });
+  const query = useWorldSearch(word, { kind, onlyOpen });
   const { data } = query;
   return (
     <Hits
       say={say}
       query={query}
-      hits={data && (onlyOpen ? openOnly(data.hits) : data.hits)}
+      hits={data?.hits}
       silent={data?.silent ?? []}
       byOwnLogin={data?.byOwnLogin ?? false}
       more={

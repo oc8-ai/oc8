@@ -10,6 +10,7 @@ import {
   type WorldCard,
   type WorldFact,
   type WorldSuggestion,
+  type WorldWaiting,
 } from "@/lib/world-map-api";
 
 type T = (en: string, de: string) => string;
@@ -303,6 +304,15 @@ export function heldUpText(
     );
   }
   return waiting ? waitingText(t) : null;
+}
+
+/** What an agent asks a yes for. */
+export function waitsText({ asks, system }: WorldWaiting, t: T): string {
+  const text =
+    asks === "change"
+      ? t("Wants to change something in {connection}", "Will etwas in {connection} ändern")
+      : t("Wants to read something in {connection}", "Will etwas in {connection} lesen");
+  return fill(text, { connection: system });
 }
 
 /** What a customer or supplier is called. */

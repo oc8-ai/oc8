@@ -1,5 +1,5 @@
 // The page of a thing: what it is and what is going on first, the rest below.
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import {
   Outlet,
   RouterProvider,
@@ -117,6 +117,7 @@ const aThing = (over: Partial<WorldThing> = {}): WorldThing => ({
   open: [],
   moreOpen: false,
   waiting: [],
+  moreWaiting: false,
   corrections: [],
   suggestions: [],
   silent: [],
@@ -261,35 +262,52 @@ describe("an empty thing", () => {
 
 describe("what is going on", () => {
   it.each([
-    ["en", "What is open", "Due 1 Dec 2026", "Support-Bot", "There may be more that is open."],
-    ["de", "Offen", "Fällig 01.12.2026", "Support-Bot", "Es kann noch mehr offen sein."],
+    [
+      "en",
+      "What is open",
+      "Due 1 Dec 2026",
+      "Wants to change something in desk",
+      "Support-Bot",
+      "There may be more that is open.",
+      "There may be more that waits for approval.",
+    ],
+    [
+      "de",
+      "Offen",
+      "Fällig 01.12.2026",
+      "Will etwas in desk ändern",
+      "Support-Bot",
+      "Es kann noch mehr offen sein.",
+      "Es kann noch mehr auf Freigabe warten.",
+    ],
   ] as const)("shows open records and what waits for a yes (%s)", async (lang, ...texts) => {
     const [title, ...inside] = texts;
     thing = aThing({
       open: [card(5, { kind: "ticket", name: "Import fails", isOpen: true, dueOn: "2026-12-01" })],
       moreOpen: true,
+      moreWaiting: true,
       waiting: [
         {
-          id: "ap1",
+          approvalId: "ap1",
           agentId: "a1",
-          title: "Send the answer",
-          detail: "",
-          amount: null,
-          time: "",
-          status: "pending",
           agentName: "Support-Bot",
-          createdAt: "2026-12-02T10:00:00Z",
+          asks: "change",
+          tool: "write_record",
+          system: "desk",
+          since: "2026-12-02T10:00:00Z",
         },
       ],
     });
     await show(lang);
     const open = await section(title);
     for (const text of inside) expect(open).toHaveTextContent(text);
+    // The tool's own name says nothing to a person.
+    expect(open).not.toHaveTextContent("write_record");
     expect(within(open).getByRole("link", { name: /Import fails/ })).toHaveAttribute(
       "href",
       `/overview/${id(5)}`,
     );
-    expect(within(open).getByRole("link", { name: /Send the answer/ })).toHaveAttribute(
+    expect(within(open).getByRole("link", { name: /Support-Bot/ })).toHaveAttribute(
       "href",
       "/approvals?approval=ap1",
     );
@@ -395,6 +413,53 @@ describe("what is linked", () => {
     const orders = await section("Orders");
     expect(orders).toHaveTextContent("There may be more in the system.");
     expect(within(orders).queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
+describe("with the keyboard", () => {
+  it("goes on at the first new row after the button is gone", async () => {
+    thing = aThing({
+      links: Array.from({ length: 7 }, (_, n) => link(card(20 + n, { kind: "order" }))),
+    });
+    await show();
+    const orders = await section("Orders");
+    const all = within(orders).getByRole("button", { name: "Show all" });
+    all.focus();
+    fireEvent.click(all);
+    expect(within(orders).getAllByRole("listitem")[5]).toHaveFocus();
+  });
+
+  it("goes into what the button for the readers opened", async () => {
+    permissions = ["world:view", "world:manage"];
+    answers[`/world/things/${R1}/readers`] = { records: [], also: "own_logins" };
+    await show();
+    const button = await screen.findByRole("button", { name: "Who sees this?" });
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toContainElement(await section("Who sees this?"));
+    expect(document.body).not.toHaveFocus();
+  });
+});
+
+describe("without a connection", () => {
+  afterEach(() => onlineManager.setOnline(true));
+
+  it("says so, and asks no live question later than it was clicked", async () => {
+    answers[`/world/things/${R1}/queries`] = {
+      queries: [{ key: "q", label: "Orders now", labelTranslations: {}, kind: "order" }],
+      silent: [],
+      byOwnLogin: false,
+    };
+    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    await show();
+    const button = await screen.findByRole("button", { name: "Orders now" });
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("That did not work.");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("No connection. This goes on by itself.")).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
   });
 });
 
@@ -536,7 +601,7 @@ describe("live questions", () => {
     expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();
     post.mockResolvedValue(answer({ more: true }));
     fireEvent.click(screen.getByRole("button", { name: "Open invoices" }));
-    expect(await screen.findByText("There is more in erp.")).toBeInTheDocument();
+    expect(await screen.findByText("There may be more in erp.")).toBeInTheDocument();
   });
 });
 

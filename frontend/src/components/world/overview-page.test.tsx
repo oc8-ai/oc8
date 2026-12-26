@@ -392,17 +392,12 @@ describe("with a word", () => {
   });
 
   it("searches one kind, only open ones, and says what each hit is", async () => {
-    answer = () =>
-      page([
-        card("a", { kind: "ticket", name: "Import fails", isOpen: true }),
-        card("b", { kind: "ticket", name: "Import slow", isOpen: false }),
-      ]);
+    answer = () => page([card("a", { kind: "ticket", name: "Import fails", isOpen: true })]);
     await show("/overview?q=import&kind=ticket&open=true");
     expect(await screen.findByRole("link", { name: /Import fails/ })).toHaveTextContent(
       "Support ticket",
     );
-    expect(screen.queryByText("Import slow")).not.toBeInTheDocument();
-    expect(asked()).toEqual(["/world/search?q=import&kinds=ticket&limit=50"]);
+    expect(asked()).toEqual(["/world/search?q=import&kinds=ticket&open=true&limit=50"]);
   });
 
   it("goes back to the list when the word is taken away", async () => {

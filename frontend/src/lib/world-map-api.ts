@@ -15,7 +15,7 @@ import {
 import { ApiError, api, retryUnlessRefused } from "@/lib/api";
 import { refusalCode, type Named } from "@/lib/data-rights-api";
 import { useMay } from "@/lib/governance-hooks";
-import { useAuth, type Approval } from "@/lib/hooks";
+import { useAuth } from "@/lib/hooks";
 import type { WorldProblem } from "@/lib/world-api";
 
 type Translations = Record<string, string>;
@@ -111,6 +111,16 @@ interface Told {
   byOwnLogin: boolean;
 }
 
+export interface WorldWaiting {
+  approvalId: string;
+  agentId: string;
+  agentName: string;
+  asks: "read" | "change";
+  tool: string;
+  system: string;
+  since: string;
+}
+
 export interface WorldThing extends Told {
   refId: string;
   kind: string;
@@ -127,7 +137,9 @@ export interface WorldThing extends Told {
   historyCursor: string | null;
   open: WorldCard[];
   moreOpen: boolean;
-  waiting: Approval[];
+  /** What waits for a yes: only that it does. The rest is on the approval's page. */
+  waiting: WorldWaiting[];
+  moreWaiting: boolean;
   corrections: { refId: string; other: WorldCard; verdict: WorldVerdict }[];
   suggestions: WorldSuggestion[];
 }
@@ -278,13 +290,20 @@ export function useWorldThings(kind: string | null, onlyOpen: boolean) {
 /** The best fits first. An empty `word` asks nothing. */
 export function useWorldSearch(
   word: string,
-  { kind, limit = 50 }: { kind?: string; limit?: number } = {},
+  {
+    kind,
+    onlyOpen = false,
+    limit = 50,
+  }: { kind?: string; onlyOpen?: boolean; limit?: number } = {},
 ) {
   const person = usePerson();
   return useQuery({
     ...ANSWER,
-    queryKey: [...WORLD_MAP, person, "search", word, kind ?? null, limit],
-    queryFn: () => api.get<WorldFound>(pathWith("/world/search", { q: word, kinds: kind, limit })),
+    queryKey: [...WORLD_MAP, person, "search", word, kind ?? null, onlyOpen, limit],
+    queryFn: () =>
+      api.get<WorldFound>(
+        pathWith("/world/search", { q: word, kinds: kind, open: onlyOpen ? "true" : null, limit }),
+      ),
     enabled: person !== null && word !== "",
   });
 }
@@ -349,27 +368,6 @@ export function useRefreshThing(refId: string) {
   const qc = useQueryClient();
   return () => qc.invalidateQueries({ queryKey: thingKey(person, refId) });
 }
-
-/** What waits for somebody's yes at a thing: enough to go there. */
-export interface WorldWaiting {
-  id: string;
-  asks: string;
-  asksTranslations: Translations | undefined;
-  agent: string | null;
-  since: string | null;
-}
-
-export const waitingAt = (thing: WorldThing): WorldWaiting[] =>
-  thing.waiting.map((one) => ({
-    id: one.id,
-    asks: one.title,
-    asksTranslations: one.titleTranslations,
-    agent: one.agentName || null,
-    since: one.createdAt ?? null,
-  }));
-
-/** Of what a search found, the open ones: the search itself knows no such question. */
-export const openOnly = (hits: WorldHit[]) => hits.filter((hit) => hit.record.isOpen === true);
 
 /** The questions the systems answer live about a thing. */
 export function useWorldQueries(refId: string) {

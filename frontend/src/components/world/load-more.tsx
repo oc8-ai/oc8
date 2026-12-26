@@ -42,7 +42,7 @@ export function LoadMore({
       // Not `disabled`: that would take the focus away.
       aria-disabled={loading}
       onClick={(event) => !loading && onClick(event.currentTarget)}
-      className={cn(className, loading && "opacity-50")}
+      className={cn(className, "aria-disabled:opacity-50")}
     >
       {loading ? t("Loading…", "Wird geladen…") : t("Load more", "Mehr laden")}
     </button>

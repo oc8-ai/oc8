@@ -6,26 +6,26 @@ import { Link } from "@tanstack/react-router";
 import { LoadFailed } from "@/components/data-rights/states";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import {
-  isWaiting,
   useWorldHistory,
   useWorldLinks,
-  waitingAt,
   type WorldCard,
   type WorldLine,
   type WorldRecord,
   type WorldThing,
 } from "@/lib/world-map-api";
+import { LoadMore, useFocusAfterMore } from "./load-more";
 import { BUTTON, CardRow, LIST, Note, Section, SystemLink } from "./thing-parts";
 import {
   eventText,
   factText,
   formatDay,
   formatWhen,
+  heldUpText,
   kindName,
   kindsLabel,
   silentText,
   valueText,
-  waitingText,
+  waitsText,
 } from "./world-texts";
 
 const FEW_LINKS = 5;
@@ -35,30 +35,27 @@ const FEW_LINES = 8;
 export function OpenSection({ thing }: { thing: WorldThing }) {
   const t = useT();
   const { lang } = useLang();
-  const waiting = waitingAt(thing);
-  if (waiting.length === 0 && thing.open.length === 0 && !thing.moreOpen) return null;
+  const { waiting } = thing;
+  const more = thing.moreOpen || thing.moreWaiting;
+  if (waiting.length === 0 && thing.open.length === 0 && !more) return null;
   return (
     <Section title={t("What is open", "Offen")}>
       {waiting.length + thing.open.length > 0 && (
         <ul className={LIST}>
           {waiting.map((one) => (
-            <li key={one.id} className="py-2 first:pt-0 last:pb-0">
+            <li key={one.approvalId} className="py-2 first:pt-0 last:pb-0">
               <Link
                 to="/approvals"
-                search={{ approval: one.id }}
+                search={{ approval: one.approvalId }}
                 className="block transition hover:text-primary"
               >
-                <span className="block text-sm [overflow-wrap:anywhere]">
-                  {resolveTranslation(one.asks, one.asksTranslations, lang)}
-                </span>
+                <span className="block text-sm [overflow-wrap:anywhere]">{waitsText(one, t)}</span>
                 <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
                   {[
                     t("Waits for approval", "Wartet auf Freigabe"),
-                    one.agent,
-                    one.since && formatWhen(one.since, lang),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                    one.agentName,
+                    formatWhen(one.since, lang),
+                  ].join(" · ")}
                 </span>
               </Link>
             </li>
@@ -67,6 +64,14 @@ export function OpenSection({ thing }: { thing: WorldThing }) {
             <CardRow key={card.refId} card={card} kind={kindName(card.kind, t)} />
           ))}
         </ul>
+      )}
+      {thing.moreWaiting && (
+        <Note>
+          {t(
+            "There may be more that waits for approval.",
+            "Es kann noch mehr auf Freigabe warten.",
+          )}
+        </Note>
       )}
       {thing.moreOpen && (
         <Note>{t("There may be more that is open.", "Es kann noch mehr offen sein.")}</Note>
@@ -140,6 +145,7 @@ const once = (cards: WorldCard[]) => [...new Map(cards.map((card) => [card.refId
 export function LinkedSection({ thing, kind }: { thing: WorldThing; kind: string }) {
   const t = useT();
   const [all, setAll] = useState(false);
+  const { list, leaving } = useFocusAfterMore<HTMLUListElement>();
   const cursor = thing.linkCursors[kind];
   const query = useWorldLinks(thing.refId, kind, cursor ?? "", all && cursor !== undefined);
   const pages = (cursor !== undefined && query.data?.pages) || [];
@@ -153,7 +159,7 @@ export function LinkedSection({ thing, kind }: { thing: WorldThing; kind: string
   return (
     <Section title={kindsLabel(kind, t)}>
       {cards.length > 0 && (
-        <ul className={LIST}>
+        <ul ref={list} className={LIST}>
           {(all ? cards : cards.slice(0, FEW_LINKS)).map((card) => (
             <CardRow key={card.refId} card={card} />
           ))}
@@ -163,6 +169,7 @@ export function LinkedSection({ thing, kind }: { thing: WorldThing; kind: string
         all={all}
         hidden={cards.length > FEW_LINKS || cursor !== undefined}
         onAll={() => setAll(true)}
+        leaving={leaving}
         query={cursor === undefined ? null : query}
         silent={pages.flatMap((page) => page.silent)}
         more={more === true}
@@ -174,6 +181,7 @@ export function LinkedSection({ thing, kind }: { thing: WorldThing; kind: string
 export function HistorySection({ thing }: { thing: WorldThing }) {
   const t = useT();
   const [all, setAll] = useState(false);
+  const { list, leaving } = useFocusAfterMore<HTMLOListElement>();
   const cursor = thing.historyCursor;
   const query = useWorldHistory(thing.refId, cursor ?? "", all && cursor !== null);
   const pages = (cursor !== null && query.data?.pages) || [];
@@ -182,7 +190,7 @@ export function HistorySection({ thing }: { thing: WorldThing }) {
   const own = new Set(thing.records.map((record) => record.refId));
   return (
     <Section title={t("History", "Verlauf")}>
-      <ol className={LIST}>
+      <ol ref={list} className={LIST}>
         {(all ? lines : lines.slice(0, FEW_LINES)).map((line, at) => (
           <Line key={at} line={line} own={own.has(line.record.refId)} named={own.size > 1} />
         ))}
@@ -191,6 +199,7 @@ export function HistorySection({ thing }: { thing: WorldThing }) {
         all={all}
         hidden={lines.length > FEW_LINES || cursor !== null}
         onAll={() => setAll(true)}
+        leaving={leaving}
         query={cursor === null ? null : query}
         silent={pages.flatMap((page) => page.silent)}
         more={false}
@@ -204,6 +213,7 @@ function Rest({
   all,
   hidden,
   onAll,
+  leaving,
   query,
   silent,
   more,
@@ -212,10 +222,13 @@ function Rest({
   /** There is something behind the button. */
   hidden: boolean;
   onAll: () => void;
+  /** Told of the button that is clicked: it may be gone afterwards. */
+  leaving: (button: HTMLElement) => void;
   /** The pages after what the thing came with; null: there are none. */
   query: {
     data: unknown;
     isFetching: boolean;
+    fetchStatus: string;
     isError: boolean;
     failureReason: unknown;
     hasNextPage: boolean;
@@ -228,11 +241,19 @@ function Rest({
   const t = useT();
   if (!all && hidden) {
     return (
-      <button type="button" onClick={onAll} className={BUTTON}>
+      <button
+        type="button"
+        onClick={(event) => {
+          leaving(event.currentTarget);
+          onAll();
+        }}
+        className={BUTTON}
+      >
         {t("Show all", "Alle zeigen")}
       </button>
     );
   }
+  const heldUp = query && heldUpText(query, t);
   const next = () => void (query?.data ? query.fetchNextPage() : query?.refetch());
   const goesOn = query !== null && (query.isFetching || query.hasNextPage);
   return (
@@ -241,12 +262,17 @@ function Rest({
         <LoadFailed onRetry={next} />
       ) : (
         goesOn && (
-          <button type="button" onClick={next} disabled={query.isFetching} className={BUTTON}>
-            {query.isFetching ? t("Loading…", "Wird geladen…") : t("Load more", "Mehr laden")}
-          </button>
+          <LoadMore
+            loading={query.isFetching}
+            onClick={(button) => {
+              leaving(button);
+              next();
+            }}
+            className={BUTTON}
+          />
         )
       )}
-      {query && isWaiting(query) && <Note>{waitingText(t)}</Note>}
+      {heldUp && <Note>{heldUp}</Note>}
       {silent.length > 0 && <Note>{silentText([...new Set(silent)].sort(), t)}</Note>}
       {more && !goesOn && (
         <Note>{t("There may be more in the system.", "Im System kann es noch mehr geben.")}</Note>

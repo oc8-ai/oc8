@@ -10,7 +10,7 @@ import type { WorldCard } from "@/lib/world-map-api";
 import { formatDay } from "./world-texts";
 
 export const BUTTON =
-  "rounded-md border border-border bg-panel px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-50";
+  "rounded-md border border-border bg-panel px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-50 aria-disabled:opacity-50";
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
