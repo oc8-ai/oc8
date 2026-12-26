@@ -445,6 +445,8 @@ async def _steps(o: Org) -> None:
     """Each question takes time, which would tell a hidden record from none."""
     chart = await drawn(o)
     await chart.shows(DORA)
+    # The first question of all signs her in, whatever it is about.
+    await o.get("dora", f"/world/things/{uuid.uuid4()}", status=404)
     asked = []
     for ref in (await chart.secret("S1", "sale.order"), uuid.uuid4()):
         before = len(o.source.calls)

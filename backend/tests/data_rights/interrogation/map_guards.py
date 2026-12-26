@@ -195,7 +195,7 @@ def without_fields(world: Org) -> None:
             return None
         return sight_module._whole(ref, ref.entry)
 
-    world.monkeypatch.setattr(sight_module, "_as_told", whole)
+    world.monkeypatch.setattr(sight_module, "as_told", whole)
 
 
 def without_kept(world: Org) -> None:
@@ -220,12 +220,16 @@ def without_named(world: Org) -> None:
 def without_thing(world: Org) -> None:
     """What is one thing is judged over all records there are, as it is stored."""
 
-    async def all_of_them(_db: Any, _sight: Any, refs: Sequence[m.WorldRef]) -> list[Any]:
+    async def all_of_them(_db: Any, _sight: Any, refs: Sequence[m.WorldRef], **_: Any) -> Any:
         return [sight_module._whole(ref, ref.entry) for ref in refs]
+
+    async def all_at_once(db: Any, sight: Any, refs: Sequence[m.WorldRef]) -> Any:
+        return await all_of_them(db, sight, refs), []
 
     world.monkeypatch.setattr("oc8.world.things.visible", lambda *_, **__: true())
     world.monkeypatch.setattr("oc8.world.things.askable", lambda *_: true())
     world.monkeypatch.setattr("oc8.world.things.confirmed", all_of_them)
+    world.monkeypatch.setattr("oc8.world.things.known", all_at_once)
 
 
 def without_work(world: Org) -> None:
@@ -309,11 +313,12 @@ def without_list(world: Org) -> None:
 def without_steps(world: Org) -> None:
     """A system is asked only where there is something to ask about."""
     answers = sight_module._answers
-    nobody = int(sight_module._NO_RECORD)
+    nobody = int(sight_module.NO_RECORD)
 
     def about_nothing(question: Question) -> bool:
-        lists = [test[2] for test in question.where if isinstance(test, list) and test[1] == "in"]
-        return bool(lists) and all(set(ids) == {nobody} for ids in lists)
+        lists = [test[2] for one in question.any_of for test in one if test[1] == "in"]
+        others = [test for one in question.any_of for test in one if test[1] != "in"]
+        return not others and all(set(ids) == {nobody} for ids in lists)
 
     async def some(
         db: AsyncSession, sight: WorldSight, questions: Sequence[Question]
