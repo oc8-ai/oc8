@@ -97,8 +97,8 @@ function GoneThing({ onRemove, busy }: { onRemove: (() => void) | null; busy: bo
     <li className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 px-1 text-xs text-muted-foreground">
       <span className="min-w-0">
         {t(
-          "A pinned entry from the company overview is no longer available to you.",
-          "Ein angehefteter Eintrag aus der Firmenübersicht ist für dich nicht mehr verfügbar.",
+          "A pinned entry from the company overview is not available to you.",
+          "Ein angehefteter Eintrag aus der Firmenübersicht ist für dich nicht verfügbar.",
         )}
       </span>
       {onRemove && (

@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   post: vi.fn(),
   put: vi.fn(),
+  remove: vi.fn(),
   may: true,
   linkedError: null as unknown,
 }));
@@ -16,7 +17,7 @@ vi.mock("@/lib/api", async (orig) => ({
     post: m.post,
     put: m.put,
     patch: vi.fn(),
-    delete: vi.fn(),
+    delete: m.remove,
   },
 }));
 vi.mock("@/lib/governance-hooks", () => ({
@@ -57,8 +58,20 @@ vi.mock("@/lib/hooks-copilot", () => ({
   }),
 }));
 vi.mock("@/components/conversation", () => ({
-  Conversation: (p: { sessionId: string | null; autoFocus?: boolean }) => (
-    <div data-testid="chat" data-session={p.sessionId ?? ""} data-focus={String(!!p.autoFocus)} />
+  Conversation: (p: {
+    sessionId: string | null;
+    autoFocus?: boolean;
+    opening?: boolean;
+    onSessionChange: (id: string | null) => void;
+  }) => (
+    <div
+      data-testid="chat"
+      data-session={p.sessionId ?? ""}
+      data-focus={String(!!p.autoFocus)}
+      data-opening={String(!!p.opening)}
+    >
+      <button onClick={() => p.onSessionChange("other")}>another chat</button>
+    </div>
   ),
 }));
 vi.mock("@/components/conversation/session-picker", () => ({ SessionPicker: () => null }));
@@ -87,6 +100,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   m.post.mockReset();
   m.put.mockReset();
+  m.remove.mockReset().mockResolvedValue(undefined);
   m.may = true;
   m.linkedError = null;
 });
@@ -249,6 +263,70 @@ describe("/oscar?pin=", () => {
     await act(async () => release({}));
     expect(screen.getByTestId("chat")).toHaveAttribute("data-focus", "true");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  function slowPin() {
+    let settle: { ok: (v: unknown) => void; no: (e: unknown) => void } | undefined;
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockReturnValue(new Promise((ok, no) => (settle = { ok, no })));
+    return () => settle!;
+  }
+
+  it("holds back what is sent until the pin is done, also when it fails", async () => {
+    const settle = slowPin();
+    render(page(`thing:${UUID}`));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-opening", "true");
+    await act(async () => settle().no(new ApiError("no", 500)));
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-opening", "false");
+  });
+
+  it("does not jump away from a chat opened since, and leaves no empty one behind", async () => {
+    const settle = slowPin();
+    const done = vi.fn();
+    render(page(`thing:${UUID}`, done));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    act(() => screen.getByRole("button", { name: "another chat" }).click());
+    const chat = screen.getByTestId("chat");
+    expect(chat).toHaveAttribute("data-opening", "false");
+    expect(screen.queryByRole("status")).toBeNull();
+    await act(async () => settle().ok({}));
+    expect(chat).toHaveAttribute("data-session", "other");
+    expect(chat).toHaveAttribute("data-focus", "false");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(done).not.toHaveBeenCalled();
+    expect(m.remove).toHaveBeenCalledTimes(1);
+    expect(m.remove).toHaveBeenCalledWith("/chat/sessions/s1");
+  });
+
+  it("leaves no empty chat behind when somebody leaves during the opening", async () => {
+    const settle = slowPin();
+    const { unmount } = render(page(`thing:${UUID}`));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    unmount();
+    await act(async () => settle().ok({}));
+    expect(m.remove).toHaveBeenCalledWith("/chat/sessions/s1");
+  });
+
+  it("neither removes nor announces the new chat where somebody opened it since", async () => {
+    const settle = slowPin();
+    m.post.mockResolvedValue({ id: "other", agentId: "assistant" });
+    const done = vi.fn();
+    render(page(`thing:${UUID}`, done));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    act(() => screen.getByRole("button", { name: "another chat" }).click());
+    await act(async () => settle().no(new ApiError("no", 500)));
+    expect(m.remove).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("never removes a chat that is shown", async () => {
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockRejectedValue(new ApiError("{}", 422, {}));
+    render(page(`thing:${UUID}`));
+    await waitFor(() => expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s1"));
+    expect(m.remove).not.toHaveBeenCalled();
   });
 
   it("does not select, note or navigate when the reply arrives after the page is gone", async () => {

@@ -71,6 +71,54 @@ it("takes the cursor when the page asks for it later, keeping what was typed", (
   expect(screen.getByRole("textbox", { name: /Message/ })).toHaveValue("What about");
 });
 
+describe("while the page opens the chat", () => {
+  const client = new QueryClient();
+  const chat = (over: { sessionId: string | null; opening: boolean }) => (
+    <QueryClientProvider client={client}>
+      <Conversation
+        agentId="a"
+        onSessionChange={vi.fn()}
+        variant="full"
+        promptStarters={[{ title: "Plan my day", subtitle: "", prompt: "Plan my day, please" }]}
+        {...over}
+      />
+    </QueryClientProvider>
+  );
+  const box = () => screen.getByRole("textbox", { name: /Message/ });
+
+  it("sends nothing and keeps the text", async () => {
+    create.mockReset();
+    const { rerender } = render(chat({ sessionId: null, opening: true }));
+    fireEvent.change(box(), { target: { value: "Are they late?" } });
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(box()).toHaveValue("Are they late?");
+    rerender(chat({ sessionId: "s1", opening: false }));
+    expect(box()).toHaveValue("Are they late?");
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("puts a suggestion into the field instead of sending it", async () => {
+    create.mockReset();
+    render(chat({ sessionId: null, opening: true }));
+    fireEvent.click(screen.getByRole("button", { name: /Plan my day/ }));
+    await waitFor(() => expect(box()).toHaveValue("Plan my day, please"));
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("lets a file wait for that chat instead of making one", async () => {
+    create.mockReset();
+    upload.mockReset().mockResolvedValue(attachment("f", "f.pdf"));
+    const { rerender } = render(chat({ sessionId: null, opening: true }));
+    const file = new File(["abc"], "f.pdf", { type: "application/pdf" });
+    fireEvent.drop(box(), { dataTransfer: { files: [file] } });
+    rerender(chat({ sessionId: "s1", opening: false }));
+    await waitFor(() => expect(upload).toHaveBeenCalledWith("s1", file));
+    expect(create).not.toHaveBeenCalled();
+  });
+});
+
 describe("Conversation session creation", () => {
   it("creates the chat once for two files dropped on a new chat", async () => {
     create.mockResolvedValue({ id: "new", agentId: "a" });

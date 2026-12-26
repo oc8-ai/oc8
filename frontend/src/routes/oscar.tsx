@@ -243,6 +243,18 @@ export function CopilotPage({
   const pinStarted = useRef<string | null>(null);
   // The cursor goes into the text field of a chat opened by such a link.
   const [pinOpened, setPinOpened] = useState(false);
+  // The opening somebody still waits for: until it is done, nothing is sent,
+  // as the question would go out without the thing it is about.
+  const opening = useRef<object | null>(null);
+  const [isOpening, setIsOpening] = useState(false);
+  const shown = useRef(sessionId);
+  shown.current = sessionId;
+  const leaveOpening = () => {
+    if (!opening.current) return;
+    opening.current = null;
+    setIsOpening(false);
+    setPinNote(null);
+  };
   const mayUse = may("copilot:use");
   // Once the member has left, a late reply must not select, note or navigate
   // (a navigate would pull them back here).
@@ -256,11 +268,14 @@ export function CopilotPage({
   useEffect(() => {
     if (!pin) {
       pinStarted.current = null;
+      // The address went elsewhere meanwhile.
+      leaveOpening();
       return;
     }
     if (!mayUse || pinStarted.current === pin) return;
     pinStarted.current = pin;
     const parsed = parsePin(pin);
+    leaveOpening();
     if (!parsed) {
       setPinNote(
         t(
@@ -271,6 +286,14 @@ export function CopilotPage({
       onPinHandled?.(null);
       return;
     }
+    const mine = {};
+    opening.current = mine;
+    const isMine = () => mounted.current && opening.current === mine;
+    const settle = () => {
+      opening.current = null;
+      setIsOpening(false);
+    };
+    setIsOpening(true);
     setPinOpened(false);
     // A thing may take a moment: it is looked up in its systems.
     setPinNote(
@@ -279,16 +302,19 @@ export function CopilotPage({
         "Einen Moment, ich öffne einen neuen Chat dazu.",
       ),
     );
-    openPinned(parsed).then(
-      ({ sessionId: opened, pinned }) => {
-        if (!mounted.current) return;
-        setSessionId(opened);
+    const isWanted = (id: string) => isMine() || (mounted.current && shown.current === id);
+    openPinned(parsed, isWanted).then(
+      (opened) => {
+        if (!opened || !isMine()) return;
+        settle();
+        setSessionId(opened.sessionId);
         setPinOpened(true);
-        setPinNote(notPinnedText(pinned, parsed.kind, t));
-        onPinHandled?.(opened);
+        setPinNote(notPinnedText(opened.pinned, parsed.kind, t));
+        onPinHandled?.(opened.sessionId);
       },
       () => {
-        if (!mounted.current) return;
+        if (!isMine()) return;
+        settle();
         setPinNote(
           t(
             "The new chat could not be created. Try again.",
@@ -309,6 +335,7 @@ export function CopilotPage({
   // another chat is opened; once created, the chat itself says so.
   const [temporaryNew, setTemporaryNew] = useState(false);
   const openSession = (id: string | null) => {
+    leaveOpening();
     setTemporaryNew(false);
     setSessionId(id);
     openedHere.current = id !== (initialSessionId ?? null) ? id : undefined;
@@ -372,6 +399,7 @@ export function CopilotPage({
       variant="full"
       agentMode
       autoFocus={pinOpened}
+      opening={isOpening}
       promptStarters={starters}
       emptyState={
         <CopilotGreeting

@@ -281,6 +281,9 @@ export interface ConversationProps {
   onStopOverride?: () => void;
   /** Focus the composer on mount (the dock, when it opens). */
   autoFocus?: boolean;
+  /** The page is just opening the chat this will be: what is typed stays, and
+   *  nothing is sent until it is there. */
+  opening?: boolean;
   /** Runs merged with the transcript by time (the Live tab). */
   extraRuns?: ExtraRunTurn[];
   /** A dated line wherever the local day changes. */
@@ -816,7 +819,16 @@ function ConversationBody(props: ConversationProps) {
     creating.current = null;
   }, [props.sessionId]);
 
+  // What needs a chat while the page opens one (a dropped file) takes that one.
+  const waiting = useRef<Array<(sessionId: Promise<string>) => void>>([]);
+  useEffect(() => {
+    if (props.opening) return;
+    for (const go of waiting.current.splice(0)) go(ensureSession());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once the opening is over
+  }, [props.opening]);
+
   function ensureSession(): Promise<string> {
+    if (props.opening) return new Promise((resolve) => waiting.current.push(resolve));
     if (props.sessionId) return Promise.resolve(props.sessionId);
     const target = props.temporary ? { agentId: props.agentId, temporary: true } : props.agentId;
     creating.current ??= createSession.mutateAsync(target).then(
@@ -1323,11 +1335,7 @@ function ConversationBody(props: ConversationProps) {
       ) : null;
     const chips =
       turn === lastTurn && suggestions.length > 0 ? (
-        <SuggestionChips
-          suggestions={suggestions}
-          onSend={sendText}
-          onInsert={(text) => setDraft(draft.trim() ? `${draft.trimEnd()} ${text}` : text)}
-        />
+        <SuggestionChips suggestions={suggestions} onSend={sendText} onInsert={insertText} />
       ) : null;
     return {
       cards:
@@ -1352,6 +1360,7 @@ function ConversationBody(props: ConversationProps) {
     };
   }
 
+  const insertText = (text: string) => setDraft(draft.trim() ? `${draft.trimEnd()} ${text}` : text);
   const sendText = (text: string) => {
     if (readOnly) return;
     // A chip's command can be a local one ("Budget is running low" opens
@@ -1362,6 +1371,10 @@ function ConversationBody(props: ConversationProps) {
       return;
     }
     if (busy) return;
+    if (props.opening) {
+      insertText(text);
+      return;
+    }
     void onSend({ text, attachmentIds: [], contextRefs: [] }, false);
   };
   sendTextRef.current = sendText;
@@ -1638,6 +1651,7 @@ function ConversationBody(props: ConversationProps) {
           onPinRef={props.sessionId && !readOnly ? pinRef : undefined}
           pinBusy={pinning.isPending}
           disabled={readOnly}
+          holdSend={props.opening}
           autoFocus={props.autoFocus}
         />
         {queueReply && replyRunId && <RunInputs runId={replyRunId} runState="running" queued />}
