@@ -21,9 +21,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.data_rights.releases import agents_in_review
-from oc8.data_rights.results import hidden_among, shared
-from oc8.data_rights.touched import AREAS_KEY, entries_of, runs_behind, seen_entries
+from oc8.data_rights.results import hidden_among, seen_of_a_record
+from oc8.data_rights.touched import AREAS_KEY, entries_of, runs_behind
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.records.sources import KIND, in_words, part_items
@@ -122,7 +121,6 @@ async def shown_parts(
         .where(one_of(m.AgentRun.id, runs))
     )
     agent_of = {run_id: agent for run_id, agent in rows.tuples()}
-    reviewed = await agents_in_review(db, {agent.id for agent in agent_of.values()})
     by_agent: dict[m.Agent | None, list[m.ChatMessage]] = {}
     for message in citing:
         agent = agent_of.get(message.run_id) if message.run_id is not None else None
@@ -134,9 +132,7 @@ async def shown_parts(
             for item in part_items(message.parts)
             for entry in entries_of(item)
         )
-        seen = await seen_entries(db, member_id=member_id, entries=entries, agent=agent)
-        if agent is not None and agent.id in reviewed:
-            seen |= shared(entries)
+        seen = await seen_of_a_record(db, member_id=member_id, entries=entries, agent=agent)
         for message in answers:
             shown[message.id] = _parts_with(message, seen.issuperset)
     return shown

@@ -1197,8 +1197,9 @@ async def _call_tool(
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
     # Before anything judges the call: it is this one that is sent.
-    arguments = sent_in_words(
-        run.context,
+    arguments = await sent_in_words(
+        db,
+        run,
         name,
         arguments,
         core=is_core_call(name, routed=routed),

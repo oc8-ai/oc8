@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.turn_context import NOTICE_PREFIX
+from oc8.records.sources import in_a_file
 
 type _Sources = Mapping[uuid.UUID, list[dict[str, Any]]]
 
@@ -83,8 +84,7 @@ def _speaker(message: m.ChatMessage, agent_name: str) -> tuple[str, str]:
 
 
 def _source_line(item: Mapping[str, Any]) -> str:
-    said = (item.get("system"), item.get("title"), item.get("url"))
-    return f"- [{item.get('n')}] {', '.join(_one_line(str(one)) for one in said if one)}"
+    return f"- [{item.get('n')}] {in_a_file(item)}"
 
 
 def export_markdown(

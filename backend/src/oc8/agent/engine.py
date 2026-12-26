@@ -299,7 +299,7 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
-from oc8.records.sources import in_words, number_records, run_sources, sent_in_words
+from oc8.records.sources import number_records, sent_in_words, without_sources
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
 from oc8.runtime.approval_resume import (
@@ -3602,14 +3602,13 @@ async def run_agent(
                     output_text = await vet_answer_links(
                         db, tenant_id=tenant_id, scope=links_scope, text=raw_output
                     )
-                    cited = run_sources(run_row.context if run_row is not None else None)
                     # Cut first, vet after: cutting a vetted text could shorten an
-                    # issued URL into a different, unissued one.
+                    # issued URL into a different, unissued one. The feed lists no sources.
                     activity_detail = await vet_answer_links(
                         db,
                         tenant_id=tenant_id,
                         scope=links_scope,
-                        text=in_words(raw_output[:500], cited),
+                        text=await without_sources(db, run_row, raw_output[:500]),
                     )
 
                     task.state = "done"
@@ -3911,8 +3910,9 @@ async def run_agent(
                         else connection_config
                     )
                     # Before anything judges the call: it is this one that is sent.
-                    tc.arguments = auth_tc.arguments = sent_in_words(
-                        run_row.context if run_row is not None else None,
+                    tc.arguments = auth_tc.arguments = await sent_in_words(
+                        db,
+                        run_row,
                         auth_tc.name,
                         tc.arguments,
                         core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),

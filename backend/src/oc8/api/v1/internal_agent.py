@@ -4708,7 +4708,7 @@ async def _dispatch_one_tool(
         run,
         ctx,
         body.name,
-        sent_in_words(ctx, tc.name, tc.arguments, core=is_control_call, config=cfg),
+        await sent_in_words(db, run, tc.name, tc.arguments, core=is_control_call, config=cfg),
         strict=not is_control_call,
         connection=conn.name if conn is not None and not is_control_call else None,
     )

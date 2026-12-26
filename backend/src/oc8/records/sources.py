@@ -7,8 +7,9 @@ one, on the chat message, each with the entries it was read under
 (`data_rights.touched`): `chat.told.shown_parts` judges by them who gets it. The model
 chooses a number and never an address.
 
-Only a chat message lists its sources. Everywhere else the number is put into words
-(`in_words`), so that a bare one leaves the chat nowhere.
+Only a chat message lists its sources. Everywhere else the number is put into words for
+whoever the run answers to, as far as they may see the record (`worded`), so that a bare
+one leaves the chat nowhere.
 """
 
 from __future__ import annotations
@@ -20,13 +21,13 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.data_rights.touched import AREAS_KEY, system_key
+from oc8.data_rights.touched import AREAS_KEY, entries_of, system_key
 from oc8.db.savepoints import contained
 from oc8.records.links import _item_ref, records_in, safe_url, without_replay_note
 from oc8.runtime.fencing import one_line
@@ -55,7 +56,7 @@ _NUMBERED: Final = re.compile(
 _CITATION: Final = re.compile(r"\[(\d{1,2})\](?!\()")
 #: Code and formulas, as the chat tells them apart: `[1]` in there cites nothing.
 _CODE: Final = re.compile(r"(```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$))")
-_MARKUP: Final = re.compile(r"(?i)https?://|www\.|[\[\]()<>`|\\]+")
+_MARKUP: Final = re.compile(r"(?i)\w+://|www\.|[\[\]()<>`|\\]+")
 
 
 @dataclass(frozen=True)
@@ -342,13 +343,26 @@ def _replaced(text: str, said: Mapping[int, str]) -> str:
 def _said(item: Mapping[str, Any], how: How) -> str:
     if how == "drop":
         return ""
-    url = safe_url(item.get("url")) or ""
+    url = _address(item)
     title, system = _plain(item.get("title")), _plain(item.get("system"))
     if how == "place":
         title = system or _plain(urlsplit(url).hostname)
     if url and how != "name" and title:
-        return f"[{title}]({f'<{url}>' if re.search(r'[()\s]', url) else url})"
+        return f"[{title}]({f'<{url}>' if re.search(r'[()]', url) else url})"
     return ", ".join(dict.fromkeys(one for one in (system, title) if one))
+
+
+def in_a_file(item: Mapping[str, Any]) -> str:
+    """A source as a line of Markdown: system, name and address, which is a link only where
+    it is one of the web."""
+    said = [_plain(item.get("system")), _plain(item.get("title"))]
+    url = re.sub(r"[\[\]()!`]", lambda one: f"%{ord(one[0]):02X}", _address(item))
+    return ", ".join(one for one in (*said, f"<{url}>" if url else "") if one)
+
+
+def _address(item: Mapping[str, Any]) -> str:
+    """Of the web or none, and without what could end a link in Markdown."""
+    return re.sub(r"[\s<>\\]", lambda one: quote(one[0]), safe_url(item.get("url")) or "")
 
 
 def _plain(name: object) -> str:
@@ -356,15 +370,68 @@ def _plain(name: object) -> str:
     return one_line(_MARKUP.sub(" ", str(name or "")), _NAME_CHARS)
 
 
-# ----------------------------------------------------------- what an agent sends elsewhere
+# ------------------------------------------------------- for whoever reads it elsewhere
 
-#: Core tools whose texts leave the chat, and what a number in them becomes.
+
+async def worded(db: AsyncSession, run: m.AgentRun | None, text: str, how: How = "link") -> str:
+    """`text` with the numbers of the run in words for whoever it answers to, of the
+    records they may see. Everybody else gets nothing in their place."""
+    return (await _worder(db, run, how))(text) if cited_numbers(text) else text
+
+
+async def without_sources(db: AsyncSession, run: m.AgentRun | None, text: str) -> str:
+    """`text` for readers nobody can name: with nothing in the place of its numbers."""
+    return await worded(db, run, text, "drop")
+
+
+async def _worder(db: AsyncSession, run: m.AgentRun | None, how: How) -> Callable[[str], str]:
+    items = await stored_sources(db, run.id) if run is not None else []
+    told = [] if run is None or how == "drop" else await _may_be_told(db, run, items)
+    return lambda text: in_words(in_words(text, told, how), items, "drop")
+
+
+async def _may_be_told(
+    db: AsyncSession, run: m.AgentRun, items: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Those of `items` that whoever the run answers to may see: nobody outside and nobody
+    unknown any, a member a record by its entries, as `chat.told.shown_parts` judges. What
+    nobody asked for is read by whoever may see all the run read (`data_rights.results`)."""
+    # Deferred: they reach modules that import this one.
+    from oc8.data_rights.asker import resolve_asker
+    from oc8.data_rights.results import seen_of_a_record
+
+    marked = [one for one in items if one.get("kind") != KIND or _is_marked(one)]
+    try:
+        async with contained(db):
+            asker = await resolve_asker(db, run)
+            if asker.kind == "unidentified":
+                return []
+            if asker.kind == "automatic":
+                return marked
+            entries = frozenset(entry for one in marked for entry in entries_of(one))
+            agent = await db.get(m.Agent, run.agent_id)
+            seen = await seen_of_a_record(
+                db, member_id=asker.member_id, entries=entries, agent=agent
+            )
+            return [one for one in marked if one.get("kind") != KIND or entries_of(one) <= seen]
+    except Exception as exc:
+        # By its class only: a message may quote the record.
+        logger.warning("nobody is told of the sources of a run: %s", type(exc).__name__)
+        return []
+
+
+def _is_marked(item: Mapping[str, Any]) -> bool:
+    return isinstance(item.get(AREAS_KEY), list)
+
+
+#: Core tools whose texts leave the chat, and what a number in them becomes. Not what
+#: colleagues read, whose rights nobody asks here.
 _ELSEWHERE: Final[Mapping[str, How]] = {
     "ask_user": "name",
     "delegate_task": "link",
     "memory_write": "drop",
-    "notify_owner": "name",
-    "request_decision": "name",
+    "notify_owner": "drop",
+    "request_decision": "drop",
     "responsibility_close": "name",
     "responsibility_open": "name",
     "responsibility_update": "name",
@@ -374,8 +441,9 @@ _ELSEWHERE: Final[Mapping[str, How]] = {
 }
 
 
-def sent_in_words(
-    context: Mapping[str, Any] | None,
+async def sent_in_words(
+    db: AsyncSession,
+    run: m.AgentRun | None,
     tool: str,
     arguments: dict[str, Any],
     *,
@@ -389,10 +457,17 @@ def sent_in_words(
     how = _ELSEWHERE.get(tool) if core else None
     if not core and _writes_to_people(tool, config or {}):
         how = "drop"
-    if how is None or not (items := run_sources(context)):
+    if how is None or not any(cited_numbers(text) for text in _texts(arguments)):
         return arguments
-    worded: dict[str, Any] = _each_text(arguments, lambda text: in_words(text, items, how))
-    return worded
+    changed: dict[str, Any] = _each_text(arguments, await _worder(db, run, how))
+    return changed
+
+
+def _texts(value: Any) -> Iterable[str]:
+    if isinstance(value, str):
+        return [value]
+    some = value.values() if isinstance(value, dict) else value
+    return [text for one in some for text in _texts(one)] if isinstance(value, dict | list) else []
 
 
 def _writes_to_people(tool: str, config: Mapping[str, Any]) -> bool:

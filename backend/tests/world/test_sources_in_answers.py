@@ -8,6 +8,7 @@ import json
 import re
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any, Final
 
 import pytest
@@ -36,6 +37,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "red
 
 CITE: Final = re.compile(r'"oc8_cite": ?"\[(\d+)\]"')
 HOST: Final = "https://odoo.acme.test"
+#: Of no connected system: a link to one is checked against the links oc8 gave out.
+PAGES: Final = "https://pages.test"
 SOLAR: Final = f"{HOST}/web#id=1&model=res.partner&view_type=form"
 HIT: Final = {"n": 1, "title": "Prices", "url": "https://prices.test/a", "snippet": "up"}
 INTERNAL: Final = ("data_areas", "record_sources", "odoo_mcp")
@@ -68,6 +71,13 @@ class Citing(Desk):
             await record_assistant_reply(db, run=run, output=text)
         [reply] = [row for row in await self.rows(m.ChatMessage) if row.run_id == self.run_id]
         return reply.id
+
+    async def leg_for(self, kind: str, **stamp: Any) -> None:
+        """The next leg is of a run with this asker."""
+        await self.world.change(m.AgentRun, self.run_id, state="done")
+        asker = {"kind": kind, "member_id": None, "outside": False, **stamp}
+        source = "cron" if kind == "automatic" else "webhook"
+        self.run_id = await self.new_run(source=source, context={"asker": asker})
 
     async def session(self) -> uuid.UUID:
         return uuid.UUID((await self.run()).context["chat_session_id"])
@@ -266,9 +276,11 @@ async def test_a_later_answer_of_the_run_gets_no_number_twice(desk: Citing) -> N
     await desk.reads()
     async with desk.world.app_session(desk.world.tenant) as db:
         run = await db.get_one(m.AgentRun, desk.run_id)
-        await merge_context(db, run, {WEB_SEARCH_HITS_KEY: [{**HIT, "n": 2}]})
         await give_numbers(db, run, [Source("b", "b", "", "odoo", frozenset())])
-        await record_assistant_reply(db, run=run, output="Up [2].")
+        # The answer takes the hits off the run.
+        hits = {WEB_SEARCH_HITS_KEY: [{**HIT, "n": 3}], "last_source_number": 3}
+        await merge_context(db, run, hits)
+        await record_assistant_reply(db, run=run, output="Up [3].")
         assert await give_numbers(db, run, [Source("c", "c", "", "odoo", frozenset())]) == {"c": 4}
 
 
@@ -380,26 +392,117 @@ async def test_what_nobody_can_place_has_no_number() -> None:
 # -------------------------------------------------------------- where there are no parts
 
 
+def _source(n: int, title: str, *entries: str) -> dict[str, Any]:
+    named = {"n": n, "key": title, "title": title, "url": f"{PAGES}/{title}", "system": "odoo"}
+    return {**named, "data_areas": list(entries)}
+
+
+@pytest.mark.parametrize("one_to_one", [True, False, None])
 async def test_a_run_and_a_messenger_get_the_link_behind_the_statement(
-    desk: Citing, monkeypatch: pytest.MonkeyPatch
+    desk: Citing, monkeypatch: pytest.MonkeyPatch, one_to_one: bool | None
 ) -> None:
+    """A messenger only where nobody but the person reads it."""
     sent: list[str] = []
 
     async def tell(*, text: str, **_: Any) -> None:
         sent.append(text)
 
+    async def channels(*_: Any, **__: Any) -> dict[str, Any]:
+        there = SimpleNamespace(one_to_one=one_to_one)
+        return {"telegram": SimpleNamespace() if one_to_one is None else there}
+
     monkeypatch.setattr("oc8.runtime.executor._tell_channel", tell)
+    monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", channels)
     await desk.open()
     await desk.has(chat_channel="telegram", chat_channel_external_id="7")
     desk.says = "It is a customer [1], they say [9]."
     call = ToolCall(id="c", name="get_record", arguments=dict(FIRM))
     assert await desk.executed([call]) == "done"
     worded = f"It is a customer ([Solar21]({SOLAR})), they say [9]."
-    assert sent == [worded] and (await desk.run()).context["output"] == worded
+    assert (await desk.run()).context["output"] == worded
+    assert sent == [worded if one_to_one else "It is a customer, they say [9]."]
     shown = await desk.shown()
     assert shown["content"] == desk.says and [one["n"] for one in _items(shown)] == [1]
     told = [row.message + str(row.detail) for row in await desk.rows(m.ActivityEvent)]
-    assert not any("[1]" in one for one in told)
+    assert not any("[1]" in one or "Solar21" in one for one in told)
+
+
+@pytest.mark.parametrize("who", ["outside", "nobody known"])
+async def test_somebody_outside_gets_neither_the_number_nor_what_it_stands_for(
+    desk: Citing, who: str
+) -> None:
+    await desk.open()
+    await desk.leg_for("unidentified", outside=who == "outside")
+    hits = [{**HIT, "n": 2}]
+    await desk.has(
+        record_sources=[_source(1, "Solar21", desk.entry("contacts"))], web_search_hits=hits
+    )
+    desk.says = "It is paid [1], and prices are up [2]."
+    assert await desk.executed() == "done"
+    assert (await desk.run()).context["output"] == "It is paid, and prices are up."
+
+
+async def test_a_member_gets_the_links_they_may_see(desk: Citing) -> None:
+    await desk.open()
+    unmarked = {name: v for name, v in _source(3, "P3").items() if name != "data_areas"}
+    given = [
+        _source(1, "P1", desk.entry("contacts")),
+        _source(2, "P2", desk.entry("accounting")),
+        unmarked,
+    ]
+    await desk.has(record_sources=given, web_search_hits=[{**HIT, "n": 4}])
+    await desk.releases_only("contacts")
+    desk.says = "One [1], two [2], three [3], four [4]."
+    assert await desk.executed() == "done"
+    output = (await desk.run()).context["output"]
+    worded = f"One ([P1]({PAGES}/P1)), two, three, four ([Prices](https://prices.test/a))."
+    assert output == worded
+
+
+async def test_where_that_cannot_be_told_nothing_is_named(
+    desk: Citing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await desk.open()
+    await desk.has(record_sources=[_source(1, "P1", desk.entry("contacts"))])
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("SECRET-1")
+
+    monkeypatch.setattr("oc8.data_rights.results.seen_entries", broken)
+    desk.says = "One [1]."
+    assert await desk.executed() == "done"
+    assert (await desk.run()).context["output"] == "One."
+
+
+async def test_what_nobody_asked_for_names_them_for_whoever_may_see_the_run(desk: Citing) -> None:
+    await desk.open()
+    await desk.leg_for("automatic")
+    await desk.has(record_sources=[_source(1, "P1", desk.entry("contacts"))])
+    desk.says = "One [1]."
+    assert await desk.executed() == "done"
+    assert (await desk.run()).context["output"] == f"One ([P1]({PAGES}/P1))."
+
+
+async def test_in_a_file_a_name_is_no_picture_and_no_link(desk: Citing) -> None:
+    await desk.open()
+    evil = "![x](https://evil.test/p.png) <img src=x> `c`"
+    given = [
+        _source(1, evil, desk.entry("contacts"))
+        | {"system": "[s](https://evil.test)", "url": SOLAR},
+        _source(2, "P2", desk.entry("contacts")) | {"url": "javascript:alert(1)"},
+        _source(3, "P3", desk.entry("contacts")) | {"url": f"{HOST}/a b>(c)![d](e)"},
+    ]
+    await desk.has(record_sources=given)
+    await desk.answers("One [1], two [2], three [3].")
+    text = await desk.exported("md")
+    lines = [line for line in text.splitlines() if re.match(r"- \[\d\]", line)]
+    assert len(lines) == 3 and "evil.test/p.png" in lines[0]
+    assert "javascript" not in text and "https://evil" not in text
+    for line in lines:
+        rest, _, address = line[len("- [1] ") :].partition("<")
+        assert not re.search(r"[\[\]()<>`]|://", rest), line
+        assert not address or re.fullmatch(r"https://[^\s<>\[\]()!`]+>", address), line
+    assert lines[1] == "- [2] odoo, P2"
 
 
 async def test_a_name_makes_no_link_and_no_markup() -> None:
@@ -426,20 +529,23 @@ async def test_what_an_agent_sends_out_has_no_bare_number(nora: Citing) -> None:
     assert sent["body"] == "Your order is on its way."
 
 
-async def test_a_draft_goes_out_as_it_is() -> None:
-    context = {"record_sources": [{"n": 1, "title": "Solar21", "url": SOLAR, "system": "odoo"}]}
+async def test_a_draft_goes_out_as_it_is(desk: Citing) -> None:
+    await desk.open()
+    await desk.has(record_sources=[_source(1, "Solar21", desk.entry("contacts"))])
     text = {"body": "Paid [1].", "ids": "[1]"}
 
-    def sent(tool: str, config: dict[str, Any], **core: bool) -> dict[str, Any]:
-        said = {"core": False, **core}
-        return sources.sent_in_words(context, tool, dict(text), config=config, **said)
+    async def sent(tool: str, config: dict[str, Any], core: bool = False) -> dict[str, Any]:
+        async with desk.world.app_session(desk.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, desk.run_id)
+            return await sources.sent_in_words(db, run, tool, dict(text), core=core, config=config)
 
     names = {"recipient_fields": {"draft": ["to"], "list": []}}
     worded = {"body": "Paid.", "ids": "[1]"}
-    assert sent("draft", names) == worded == sent("undeclared", names)
-    assert sent("list", names) == text == sent("push_file", {"outward_tools": ["comment"]})
+    assert await sent("draft", names) == worded == await sent("undeclared", names)
+    assert await sent("list", names) == text
+    assert await sent("push_file", {"outward_tools": ["comment"]}) == text
     # A core tool is what it is, whatever the run's connection says.
-    assert sent("read_run_file", names, core=True) == text
+    assert await sent("read_run_file", names, core=True) == text
 
 
 async def test_nor_has_a_notification(nora: Citing) -> None:
@@ -449,7 +555,8 @@ async def test_nor_has_a_notification(nora: Citing) -> None:
     said = await nora.call("notify_owner", {"title": "Paid [1]", "text": "All is paid [1]."})
     assert "ERROR" not in said.text, said.text
     [row] = await nora.rows(m.MemberNotification)
-    assert "All is paid (odoo, Solar21)." in repr(vars(row)) and "[1]" not in repr(vars(row))
+    # Others read it than whoever the run asks for.
+    assert "All is paid." in repr(vars(row)) and "[1]" not in repr(vars(row))
 
 
 async def test_nor_a_question(nora: Citing) -> None:
@@ -460,6 +567,19 @@ async def test_nor_a_question(nora: Citing) -> None:
     context = (await nora.run()).context
     kept = {k: v for k, v in context.items() if k not in ("record_sources", "transcript")}
     assert "write to them [1]" not in json.dumps(kept)
+    asked = [str(vars(one)) for one in await nora.rows(m.Clarification)]
+    assert all("write to them (odoo, Solar21)?" in one for one in asked), asked
+
+
+async def test_nobody_outside_is_asked_with_what_it_stands_for(nora: Citing) -> None:
+    await nora.open()
+    nora.run_id = await nora.outsider()
+    await nora.has(record_sources=[_source(1, "Solar21", nora.entry("contacts"))])
+    await nora.call("ask_user", {"question": "Shall we write to you [1]?"})
+    context = (await nora.run()).context
+    kept = {k: v for k, v in context.items() if k not in ("record_sources", "transcript")}
+    said = json.dumps(kept) + "".join(str(vars(one)) for one in await nora.rows(m.Clarification))
+    assert "write to you [1]" not in said and "Solar21" not in said
 
 
 # -------------------------------------------------------------------- the turns after it
