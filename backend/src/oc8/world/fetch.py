@@ -16,7 +16,7 @@ import logging
 import time
 import uuid
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -47,7 +47,7 @@ from oc8.world.sources import (
 )
 
 if TYPE_CHECKING:
-    from oc8.world.contract import EntityDecl, PageDecl, WorldDecl
+    from oc8.world.contract import EntityDecl, PageDecl, QueryDecl, WorldDecl
 
 logger = logging.getLogger(__name__)
 
@@ -91,18 +91,21 @@ class LoginCheck:
         self._done = False
         self._problem: SourceUnavailable | LoginRefused | None = None
 
-    async def require(self, db: AsyncSession, login: Login, *, deadline: float) -> None:
-        """Raise if the login is why the call was refused."""
+    async def require(
+        self, db: AsyncSession, login: Login, *, deadline: float, ends_session: bool = False
+    ) -> None:
+        """Raise if the login is why the call was refused. `ends_session`: see
+        `test_credential`."""
         if not self._done:
             # Not finished in time is no result: the next one asks again.
-            self._problem = await _problem_of(db, login, deadline)
+            self._problem = await _problem_of(db, login, deadline, ends_session)
             self._done = True
         if self._problem is not None:
             raise type(self._problem)(self._problem.code)
 
 
 async def _problem_of(
-    db: AsyncSession, login: Login, deadline: float
+    db: AsyncSession, login: Login, deadline: float, ends_session: bool
 ) -> SourceUnavailable | LoginRefused | None:
     if not isinstance(login, m.Credential):
         # A sign-in has just been renewed for the launch: that is all there is.
@@ -119,6 +122,7 @@ async def _problem_of(
             # It would hold the login's row until the caller is through.
             record=False,
             within_s=left,
+            ends_session=ends_session,
         )
     except TimeoutError:
         raise SourceUnavailable("no_answer") from None
@@ -412,6 +416,81 @@ async def look(
     return answers
 
 
+def query_arguments(
+    world: WorldDecl, query: QueryDecl, record_ids: Sequence[int | str]
+) -> dict[str, Any]:
+    """The call a declared query with the list tool is, before core narrows it: one
+    page, with the id of every record."""
+    page = world.page
+    arguments = query.call_arguments(record_ids)
+    fields = arguments.get(page.fields) or world.entities[query.entity].fields
+    limit = arguments.get(page.limit)
+    return arguments | {
+        page.fields: ["id", *(name for name in fields if name != "id")],
+        page.limit: min(limit, page.size) if type(limit) is int and limit > 0 else page.size,
+        page.offset: 0,
+    }
+
+
+@dataclass(frozen=True)
+class DeclaredCall:
+    """A declared query, ready to be sent."""
+
+    source: m.WorldSource
+    login: Login
+    conn: m.McpConnection
+    #: The login's secrets are in it.
+    launch: dict[str, Any] = field(repr=False)
+    page: PageDecl
+    tool: str
+    arguments: dict[str, Any]
+    ends: float
+
+
+async def prepared(
+    db: AsyncSession,
+    source: m.WorldSource,
+    query: QueryDecl,
+    *,
+    login: Login,
+    record_ids: Sequence[int | str],
+) -> DeclaredCall:
+    """The call that finds what a declared query asks of these records, with `login`,
+    for the one person who may use it. Not the `fixed` arguments of the map's own
+    pages: it finds what a call of theirs would. Raises as `fetch_page`."""
+    ends = time.monotonic() + PAGE_TIMEOUT_S
+    conn, world, integration = await _ready(db, source, login)
+    launch = await _launch(db, conn, integration, login)
+    page = world.page
+    arguments = query_arguments(world, query, record_ids)
+    # Last, so that it can only narrow.
+    where = [*arguments[page.filter], *world.entities[query.entity].leave_out]
+    asked = arguments | {page.filter: where}
+    return DeclaredCall(source, login, conn, launch, page, query.tool, asked, ends)
+
+
+async def answer_to(call: DeclaredCall) -> Page:
+    """What the system answers, without a database session meanwhile. Raises as
+    `fetch_page`, marked where the call never went out (`mcp_pool`); nothing is
+    stored."""
+    from oc8.db.session import tenant_session
+
+    source, login, page, asked = call.source, call.login, call.page, call.arguments
+    try:
+        text = await _call(call.conn, call.launch, call.tool, asked, deadline=call.ends)
+    except _Refused:
+        async with tenant_session(source.tenant_id) as db:
+            await LoginCheck().require(db, login, deadline=call.ends, ends_session=True)
+        raise LoginRefused("kind_not_readable") from None
+    async with tenant_session(source.tenant_id) as db:
+        # The address may have changed while the system answered. The login as it is
+        # now: the one of the call is of a session that is gone.
+        if (stored := await stored_login(db, source.tenant_id, login)) is None:
+            raise LoginRefused("login_missing")
+        await _ready(db, source, stored)
+    return _page(text, page, asked[page.fields], limit=asked[page.limit], offset=0)
+
+
 def lacks_optional(source: m.WorldSource, entity: str) -> bool:
     """Whether the kind is asked for without its optional fields for now."""
     refused_at = source.without_optional.get(entity)
@@ -485,7 +564,7 @@ async def _call(
     deadline: float,
 ) -> str:
     if time.monotonic() >= deadline:
-        raise SourceUnavailable("no_answer")
+        raise mcp_pool.mark_not_reached(SourceUnavailable("no_answer"))
     try:
         return await within_deadline(
             mcp_pool.call(
@@ -499,8 +578,8 @@ async def _call(
             ),
             deadline,
         )
-    except mcp_pool.McpThrottled:
-        raise SourceUnavailable("busy") from None
+    except mcp_pool.McpThrottled as exc:
+        raise _as_sent(exc, SourceUnavailable("busy")) from None
     except McpToolError:
         raise _Refused from None
     except (DeadlinePassed, TimeoutError):
@@ -508,7 +587,12 @@ async def _call(
         raise SourceUnavailable("no_answer") from None
     except Exception as exc:
         logger.warning("map: %s was not reached: %s", conn.id, type(exc).__name__)
-        raise SourceUnavailable("unreachable") from None
+        raise _as_sent(exc, SourceUnavailable("unreachable")) from None
+
+
+def _as_sent(exc: Exception, problem: WorldProblem) -> BaseException:
+    """`problem` for `exc`, which says whether the call went out."""
+    return mcp_pool.mark_not_reached(problem) if mcp_pool.never_reached_the_tool(exc) else problem
 
 
 def _page(text: Any, decl: PageDecl, asked: Sequence[str], *, limit: int, offset: int) -> Page:

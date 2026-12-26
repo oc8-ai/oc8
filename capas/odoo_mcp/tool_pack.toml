@@ -732,6 +732,8 @@ search_label = "Durchsucht"
 [connections.config.focus_spec.labels]
 "crm.lead" = "Lead"
 "sale.order" = "Angebot"
+# Not "Rechnung": bills, credit notes and plain entries are of it too.
+"account.move" = "Buchungsbeleg"
 "res.partner" = "Kontakt"
 "helpdesk.ticket" = "Ticket"
 "helpdesk.stage" = "Ticket-Stufe"
@@ -895,17 +897,14 @@ running = "Attaching a file"
 # the line below takes effect within the discovery cache's 5s TTL with no
 # re-install.
 #
-# `/odoo/<model>/<id>` is Odoo 17+'s web-client route. An older installation
-# wants the hash form instead:
-#   template = "{base_url}/web#id={id}&model={model}&view_type=form"
-# One line, one file, no core change -- which is the whole reason this lives
-# on the pack.
+# The hash form is the one every supported version takes: `/odoo/<model>/<id>`
+# exists from 18 on only, and those versions forward this one to it.
 #
 # base_url_path points at THIS connection's own env block below, which is what
 # `credential_env_fields.ODOO_URL = "url"` rewrites from an attached login --
 # so a customer's own host is used, never a literal from this file.
 [connections.record_url]
-template = "{base_url}/odoo/{model}/{id}"
+template = "{base_url}/web#id={id}&model={model}&view_type=form"
 base_url_path = ["env", "ODOO_URL"]
 
 # Which entities are linkable. Deliberately the SAME set focus_spec.labels
@@ -923,6 +922,7 @@ base_url_path = ["env", "ODOO_URL"]
 [connections.record_url.models]
 "crm.lead" = "crm.lead"
 "sale.order" = "sale.order"
+"account.move" = "account.move"
 "res.partner" = "res.partner"
 "helpdesk.ticket" = "helpdesk.ticket"
 "helpdesk.stage" = "helpdesk.stage"

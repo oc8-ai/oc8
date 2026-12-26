@@ -953,6 +953,20 @@ async def naming(
     return (await _theirs(db, sight, questions))[0]
 
 
+async def parts_shown(
+    db: AsyncSession, sight: WorldSight, of: SeenRef, *, most: int
+) -> tuple[set[uuid.UUID], bool]:
+    """The newest addresses and people of a visible record, as its system shows them to
+    the person's own login, and whether it shows more than these."""
+    own = sight.own.get(of.source_id)
+    if own is None or of.entity not in own.kinds:
+        return set(), False
+    there = _pointing_at(sight, own, of.entity, [of], parts_only=True)
+    if not there or (of.source_id, of.entity) in sight.asking.closed:
+        return set(), False
+    return await _theirs(db, sight, [_newest_of(own, of.entity, there, most)])
+
+
 async def searched(
     db: AsyncSession,
     sight: WorldSight,

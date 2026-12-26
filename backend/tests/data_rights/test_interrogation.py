@@ -21,6 +21,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     deciding,
     entering,
     mails,
+    map_reading,
     reading,
     steering,
     watching,
@@ -29,6 +30,7 @@ from tests.data_rights.interrogation.attempt import ATTEMPTS, Attempt, Leaked
 from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
 from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
+from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import odoo
@@ -82,6 +84,8 @@ async def _got_there(attempt: Attempt, world: Org) -> None:
             assert True in world.withheld, "nothing was withheld"
         elif held_by == "login":
             assert world.logins_asked, "no session was asked whose it is"
+        elif held_by in MAP_SWITCHES:
+            assert world.map_asked, "nobody asked the map"
         assert {call.login for call in world.source.calls} == attempt.logins
     except AssertionError as exc:
         exc.add_note(await world.story())
@@ -149,6 +153,7 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
 
 def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
+    assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 20
 
 
 # --------------------------------------------------------------- who may, does

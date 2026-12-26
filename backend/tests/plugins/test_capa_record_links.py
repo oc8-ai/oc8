@@ -51,6 +51,12 @@ _HUBSPOT = (
     {"results": [{"id": "77", "properties": {"dealname": "Big"}}]},
 )
 
+
+def _odoo_link(model: str, record_id: int) -> str:
+    """The form that Odoo 16 has and newer ones take too."""
+    return f"https://odoo.acme.de/web#id={record_id}&model={model}&view_type=form"
+
+
 CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
     (
         "jira_mcp",
@@ -103,7 +109,7 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
         {"model": "sale.order"},
         [{"id": 42, "name": "S00042"}],
         {"ODOO_URL": "https://odoo.acme.de"},
-        ["https://odoo.acme.de/odoo/sale.order/42"],
+        [_odoo_link("sale.order", 42)],
     ),
     # The four below copy the Odoo bridge's real result shapes (recorded in
     # capas/odoo_mcp/tests/fixtures/bridge_contract/). The record of
@@ -124,7 +130,7 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
             "model": "sale.order",
         },
         {"ODOO_URL": "https://odoo.acme.de"},
-        ["https://odoo.acme.de/odoo/sale.order/42", "https://odoo.acme.de/odoo/sale.order/43"],
+        [_odoo_link("sale.order", 42), _odoo_link("sale.order", 43)],
     ),
     (
         "odoo_mcp",
@@ -142,7 +148,7 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
             "skipped_fields": None,
         },
         {"ODOO_URL": "https://odoo.acme.de"},
-        ["https://odoo.acme.de/odoo/sale.order/42"],
+        [_odoo_link("sale.order", 42)],
     ),
     (
         "odoo_mcp",
@@ -155,7 +161,7 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
             "message": "Successfully created sale.order record with ID 43",
         },
         {"ODOO_URL": "https://odoo.acme.de"},
-        ["https://odoo.acme.de/odoo/sale.order/43"],
+        [_odoo_link("sale.order", 43)],
     ),
     (
         "odoo_mcp",
@@ -168,7 +174,7 @@ CASES: list[tuple[str, str, dict[str, Any], Any, dict[str, str], list[str]]] = [
             "message": "Successfully updated sale.order record with ID 42",
         },
         {"ODOO_URL": "https://odoo.acme.de"},
-        ["https://odoo.acme.de/odoo/sale.order/42"],
+        [_odoo_link("sale.order", 42)],
     ),
     (
         "moodle",
@@ -308,7 +314,7 @@ def test_odoo_related_partner_link() -> None:
     ctx = _ctx("odoo_mcp", {"ODOO_URL": "https://odoo.acme.de"})
     links = related_links(ctx, {"model": "sale.order", "values": {"partner_id": 7}})
     assert len(links) == 1
-    assert "/odoo/res.partner/7" in str(links[0])
+    assert links[0]["url"] == _odoo_link("res.partner", 7)
 
 
 def test_hubspot_defaults_to_the_us_address_when_the_login_leaves_it_blank() -> None:

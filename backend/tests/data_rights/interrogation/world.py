@@ -38,6 +38,7 @@ from oc8.notifications import service
 from oc8.runtime.executor import execute_run
 from oc8.runtime.queue import RunMessage
 from oc8.triggers.scheduler import fire_trigger
+from oc8.world import sight as sight_module
 from tests.connections.helpers import enable_plugin_row, headers
 from tests.data_rights.interrogation.fakes import (
     ANNA,
@@ -107,6 +108,9 @@ class Org:
         self.judged: list[bool] = []
         self.withheld: list[bool] = []
         self.logins_asked = 0
+        self.map_asked = 0
+        #: What an answer told of something hidden without a word of it.
+        self.given_away: list[str] = []
         #: For the counter-test: a protection is gone, so a page may open.
         self.opened = False
         #: And nobody's chat with Oscar is private.
@@ -217,6 +221,13 @@ class Org:
             self.logins_asked += 1
             return await asked(*args, **kw)
 
+        look_at_map = sight_module._tenant
+
+        async def on_the_map(db: AsyncSession) -> uuid.UUID:
+            self.map_asked += 1
+            return await look_at_map(db)
+
+        self.monkeypatch.setattr(sight_module, "_tenant", on_the_map)
         self.monkeypatch.setattr(engine, "login_now", whose)
         self.monkeypatch.setattr(decide, "decide_data", judge)
         self.monkeypatch.setattr(results, "seen_entries", look)
@@ -851,7 +862,8 @@ class Org:
         self.shown.clear()
         self.forget_the_model()
         self.source.calls.clear()
-        self.logins_asked = 0
+        self.logins_asked = self.map_asked = 0
+        self.given_away.clear()
         self.judged.clear()
         self.withheld.clear()
 
@@ -870,7 +882,8 @@ class Org:
         ]
         read = [("the embedding model", text) for text in self.model.embedded]
         pushed = [(f"a push to {who}", text) for who, text in self.pushes if who != "anna"]
-        return found + [
+        told = [f"told without a word: {what}" for what in self.given_away]
+        return [*found, *told] + [
             f"{where}: {_around(text)}"
             for where, text in [*self.shown, *read, *pushed]
             if holds_marker(text)

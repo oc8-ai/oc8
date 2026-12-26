@@ -4079,3 +4079,53 @@ class WorldSuggestedDTO(CamelModel):
     pairs: list[WorldSuggestionDTO]
     silent: list[str]
     by_own_login: bool
+
+
+class WorldSystemDTO(CamelModel):
+    """What a system can hold, not what a login opens there."""
+
+    system: str
+    #: Empty where the system says no more of its data than the areas.
+    holds_kinds: list[str]
+    holds_areas: list[str]
+    #: The kinds the map has of it.
+    on_map: list[str]
+    #: The person's own login decides, and may open less.
+    by_own_login: bool
+
+
+class WorldSystemsDTO(CamelModel):
+    systems: list[WorldSystemDTO]
+    by_own_login: bool
+
+
+class WorldQueryDTO(CamelModel):
+    """A question about a record that its system answers live."""
+
+    key: str
+    #: English, as the capa writes it.
+    label: str
+    label_translations: dict[str, str]
+    #: What it finds.
+    kind: str
+
+
+class WorldQueriesDTO(CamelModel):
+    queries: list[WorldQueryDTO]
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldAnswerDTO(CamelModel):
+    system: str
+    kind: str
+    #: Each with its `id` and the fields of the query, by the system's own names.
+    records: list[dict[str, Any]]
+    #: There are more than these.
+    more: bool
+    #: The record has more addresses and people than were asked about.
+    capped: bool
+    #: Why there is no answer: then `records` says nothing.
+    problem: Problem | None
+    silent: list[str]
+    by_own_login: bool

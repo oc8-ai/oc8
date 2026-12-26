@@ -59,6 +59,36 @@ def _odoo(env: dict[str, str] | None = None, config: dict[str, Any] | None = Non
     )
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://bot:s3cret@odoo.example.com/shop",
+        "https://s3cret@odoo.example.com/shop/",
+        "https://odoo.example.com/shop?api_key=s3cret",
+        "https://odoo.example.com/shop/#s3cret",
+        "https://bot:p@s3cret@odoo.example.com/shop",
+    ],
+)
+def test_no_login_in_the_address_gets_into_a_link(address: str) -> None:
+    ctx = link_context_from(ODOO, config={}, env={"ODOO_URL": address})
+    link = "https://odoo.example.com/shop/odoo/sale.order/42"
+    assert link_for(ctx, entity="sale.order", ref="42") == link
+
+
+def test_an_address_that_reads_two_ways_gives_no_link() -> None:
+    """A browser reads the backslash as a slash: another host than after the `@`."""
+    ctx = link_context_from(ODOO, config={}, env={"ODOO_URL": "https://evil.example\\@odoo.test"})
+    assert link_for(ctx, entity="sale.order", ref="42") is None
+
+
+def test_a_systems_own_link_loses_the_login_in_it() -> None:
+    spec = ODOO.model_copy(update={"native_url_fields": ["url"]})
+    ctx = link_context_from(spec, config={}, env={"ODOO_URL": "https://odoo.example.com:8443"})
+    item = {"url": "https://bot:s3cret@odoo.example.com:8443/x/1?tab=2#a"}
+    link = link_for(ctx, entity="sale.order", ref="42", item=item)
+    assert link == "https://odoo.example.com:8443/x/1?tab=2#a"
+
+
 def test_resolved_env_wins_over_config_env() -> None:
     assert (
         link_for(_odoo(), entity="sale.order", ref="42")
