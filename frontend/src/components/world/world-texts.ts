@@ -2,7 +2,9 @@
 // kinds of record, and how far the first reading is.
 import { fill } from "@/components/connections/texts";
 import { refusalCode } from "@/lib/data-rights-api";
+import { resolveTranslation } from "@/lib/i18n";
 import type { WorldProblem, WorldSource } from "@/lib/world-api";
+import type { WorldCard, WorldFact, WorldSuggestion } from "@/lib/world-map-api";
 
 type T = (en: string, de: string) => string;
 
@@ -277,6 +279,117 @@ export const formatDay = (iso: string, lang: string) =>
     dateStyle: "medium",
     ...(iso.length === 10 ? { timeZone: "UTC" } : {}),
   });
+
+export const formatTime = (at: number, lang: string) =>
+  new Date(at).toLocaleTimeString(locale(lang), { timeStyle: "short" });
+
+/** What a customer or supplier is called. */
+export const roleName = (role: string, t: T) =>
+  role === "customer"
+    ? t("Customer", "Kunde")
+    : role === "supplier"
+      ? t("Supplier", "Lieferant")
+      : null;
+
+/** Which record is meant, where names alone may be the same. */
+export const recordName = (card: WorldCard) => `${card.name} (${card.system} ${card.record})`;
+
+/** What happened. A code this app does not know says just that something did. */
+export function eventText(what: string, t: T): string {
+  switch (what) {
+    case "created":
+      return t("Created", "Angelegt");
+    case "status_changed":
+      return t("Status changed", "Status geändert");
+    case "confirmed":
+      return t("Confirmed", "Bestätigt");
+    case "won":
+      return t("Won", "Gewonnen");
+    case "paid":
+      return t("Paid", "Bezahlt");
+    case "done":
+      return t("Completed", "Abgeschlossen");
+    case "cancelled":
+      return t("Was cancelled", "Storniert");
+    case "closed":
+      return t("Closed", "Geschlossen");
+    case "agent_created":
+      return t("Created by an agent", "Von einem Agenten angelegt");
+    case "agent_changed":
+      return t("Changed by an agent", "Von einem Agenten geändert");
+    case "task_done":
+      return t("Task finished by an agent", "Aufgabe von einem Agenten erledigt");
+    case "task_failed":
+      return t("Task not finished by an agent", "Aufgabe von einem Agenten nicht zu Ende gebracht");
+    case "handed_over":
+      return t("Handed over", "Übergeben");
+    case "approved":
+      return t("Approved", "Zugestimmt");
+    case "rejected":
+      return t("Rejected", "Abgelehnt");
+    default:
+      return t("Something changed", "Etwas wurde geändert");
+  }
+}
+
+export function reasonText(reason: WorldSuggestion["reason"], t: T): string {
+  switch (reason) {
+    case "vat":
+      return t("Same VAT number", "Gleiche USt-IdNr.");
+    case "mail":
+      return t("Same email address", "Gleiche E-Mail-Adresse");
+    case "domain":
+      return t("Same web address", "Gleiche Internetadresse");
+    default:
+      return t("Same person in both", "Gleiche Person in beiden");
+  }
+}
+
+/** A value of a system as people read it; null where there is none. */
+export function valueText(value: unknown, t: T, lang: string): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "boolean") return value ? t("Yes", "Ja") : t("No", "Nein");
+  if (typeof value === "number") return formatCount(value, lang);
+  if (typeof value === "string") {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDay(value, lang);
+    // Only with its zone: without one it is not known which hour is meant.
+    return /^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:\d{2})$/.test(value)
+      ? formatWhen(value, lang)
+      : value;
+  }
+  // A record that is pointed to: its id and its name.
+  if (Array.isArray(value)) {
+    const shown = value.length === 2 && typeof value[1] === "string" ? [value[1]] : value;
+    return (
+      shown
+        .map((one) => valueText(one, t, lang))
+        .filter(Boolean)
+        .join(", ") || null
+    );
+  }
+  return JSON.stringify(value);
+}
+
+export function factText(fact: WorldFact, t: T, lang: string): string | null {
+  if (fact.valueLabel !== null) {
+    return resolveTranslation(fact.valueLabel, fact.valueLabelTranslations, lang);
+  }
+  // A text stays as it is, also one that looks like a date.
+  if (fact.type === "text" && typeof fact.value === "string") return fact.value;
+  if (fact.type !== "money" || typeof fact.value !== "number") {
+    return valueText(fact.value, t, lang);
+  }
+  const { currency } = fact;
+  if (currency) {
+    try {
+      const style = { style: "currency", currency } as const;
+      return new Intl.NumberFormat(locale(lang), style).format(fact.value);
+    } catch {
+      // The system's own name for it is no code.
+    }
+  }
+  return [formatCount(fact.value, lang), currency].filter(Boolean).join(" ");
+}
 
 /** How far the first reading is, in words. */
 export function progressText(source: WorldSource, t: T, lang: string): string {

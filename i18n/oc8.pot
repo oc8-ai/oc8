@@ -80,10 +80,19 @@ msgstr ""
 msgid "{a} and {b}"
 msgstr ""
 
+msgid "{a} and {b} are kept apart."
+msgstr ""
+
+msgid "{a} and {b} are shown as one."
+msgstr ""
+
 msgid "{agent} could not be blocked"
 msgstr ""
 
 msgid "{agent} is blocked"
+msgstr ""
+
+msgid "{agent}, tells {people}"
 msgstr ""
 
 msgid "{app} login"
@@ -1349,6 +1358,9 @@ msgstr ""
 msgid "Artifact blocks are available in Enterprise only."
 msgstr ""
 
+msgid "as {record}"
+msgstr ""
+
 msgid "As first reported"
 msgstr ""
 
@@ -1376,10 +1388,16 @@ msgstr ""
 msgid "Ask Oscar …"
 msgstr ""
 
+msgid "Ask the system live"
+msgstr ""
+
 msgid "Ask your admin to install it under Capas."
 msgstr ""
 
 msgid "Asked for a decision"
+msgstr ""
+
+msgid "Asked in {system} at {time}"
 msgstr ""
 
 msgid "Asked you"
@@ -1392,6 +1410,9 @@ msgid "Asking a question"
 msgstr ""
 
 msgid "Asking for a decision"
+msgstr ""
+
+msgid "Asking the system…"
 msgstr ""
 
 msgid "Asks before every change."
@@ -1664,6 +1685,12 @@ msgstr ""
 msgid "Being tested … on a real record; until then it needs approval"
 msgstr ""
 
+msgid "Belongs together with…"
+msgstr ""
+
+msgid "Belongs together: {record}"
+msgstr ""
+
 msgid "Best is a login that can only read."
 msgstr ""
 
@@ -1890,6 +1917,9 @@ msgid "changed"
 msgstr ""
 
 msgid "Changed"
+msgstr ""
+
+msgid "Changed by an agent"
 msgstr ""
 
 msgid "Changed rules"
@@ -2147,6 +2177,9 @@ msgstr ""
 msgid "Close the inspector"
 msgstr ""
 
+msgid "Closed"
+msgstr ""
+
 msgid "Cloud"
 msgstr ""
 
@@ -2286,6 +2319,9 @@ msgid "Confirm the copy"
 msgstr ""
 
 msgid "Confirm your sign-in"
+msgstr ""
+
+msgid "Confirmed"
 msgstr ""
 
 msgid "Confirming…"
@@ -2466,6 +2502,12 @@ msgid "Copy this key now — it will not be shown again."
 msgstr ""
 
 msgid "Copy user ID"
+msgstr ""
+
+msgid "Corrected by hand"
+msgstr ""
+
+msgid "Corrected."
 msgstr ""
 
 msgid "Cost"
@@ -3089,6 +3131,9 @@ msgstr ""
 msgid "Created agents"
 msgstr ""
 
+msgid "Created by an agent"
+msgstr ""
+
 msgid "Created record"
 msgstr ""
 
@@ -3162,6 +3207,9 @@ msgid "Custom setting"
 msgstr ""
 
 msgid "Custom value"
+msgstr ""
+
+msgid "Customer"
 msgstr ""
 
 msgid "customer-onboarding"
@@ -3582,6 +3630,9 @@ msgid "Display name (optional)"
 msgstr ""
 
 msgid "Do a first test run and tell me briefly what you did."
+msgstr ""
+
+msgid "Do these belong together?"
 msgstr ""
 
 msgid "Document"
@@ -4532,6 +4583,9 @@ msgstr ""
 msgid "Guided setup"
 msgstr ""
 
+msgid "Handed over"
+msgstr ""
+
 msgid "Handed to another agent"
 msgstr ""
 
@@ -4886,6 +4940,9 @@ msgstr ""
 msgid "is one of"
 msgstr ""
 
+msgid "Is this the same?"
+msgstr ""
+
 msgid "It also deletes 1 linked record."
 msgstr ""
 
@@ -4911,6 +4968,9 @@ msgid "It takes effect when you publish this version."
 msgstr ""
 
 msgid "It then no longer uses the personal accounts of {name}."
+msgstr ""
+
+msgid "It was not carried out."
 msgstr ""
 
 msgid "Item"
@@ -4950,6 +5010,9 @@ msgid "Its scheduled follow-ups are switched off too."
 msgstr ""
 
 msgid "Its skills and the tools the department offers."
+msgstr ""
+
+msgid "Join"
 msgstr ""
 
 msgid "Judge against this department's model"
@@ -5858,6 +5921,9 @@ msgstr ""
 msgid "no"
 msgstr ""
 
+msgid "No"
+msgstr ""
+
 msgid "No access"
 msgstr ""
 
@@ -5982,6 +6048,9 @@ msgid "No department"
 msgstr ""
 
 msgid "No department (strict default)"
+msgstr ""
+
+msgid "No department and no agent."
 msgstr ""
 
 msgid "No department can get a login for this system."
@@ -6314,6 +6383,9 @@ msgstr ""
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
+msgid "Not all addresses and people were asked about."
+msgstr ""
+
 msgid "Not available"
 msgstr ""
 
@@ -6402,6 +6474,15 @@ msgid "Not shared yet"
 msgstr ""
 
 msgid "Not tested"
+msgstr ""
+
+msgid "Not the same"
+msgstr ""
+
+msgid "Not the same: {record}"
+msgstr ""
+
+msgid "Not the same?"
 msgstr ""
 
 msgid "not used yet"
@@ -6543,6 +6624,9 @@ msgid "oc8 checks this"
 msgstr ""
 
 msgid "oc8 collects which records {system} has and recognises what belongs together. Agents and pages will use this step by step. Everyone sees only what they may see."
+msgstr ""
+
+msgid "oc8 decides by itself again whether {b} belongs to it."
 msgstr ""
 
 msgid "oc8 did not understand this"
@@ -6777,6 +6861,9 @@ msgid "Open full view"
 msgstr ""
 
 msgid "Open guardrails →"
+msgstr ""
+
+msgid "Open in {system} (new tab)"
 msgstr ""
 
 msgid "Open in approvals"
@@ -7016,6 +7103,9 @@ msgstr ""
 msgid "Pages, apps and diagrams agents write open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
 
+msgid "Paid"
+msgstr ""
+
 msgid "partial"
 msgstr ""
 
@@ -7128,6 +7218,12 @@ msgid "People from outside whom oc8 recognises as such then get no data from {sy
 msgstr ""
 
 msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "people outside"
+msgstr ""
+
+msgid "People with their own login to the system may see it too."
 msgstr ""
 
 msgid "people without a department ({n})"
@@ -8168,6 +8264,18 @@ msgstr ""
 msgid "Sales opportunity"
 msgstr ""
 
+msgid "Same email address"
+msgstr ""
+
+msgid "Same person in both"
+msgstr ""
+
+msgid "Same VAT number"
+msgstr ""
+
+msgid "Same web address"
+msgstr ""
+
 msgid "Sampling overrides"
 msgstr ""
 
@@ -8357,6 +8465,9 @@ msgstr ""
 msgid "Search departments…"
 msgstr ""
 
+msgid "Search for the other record that is the same as {name}."
+msgstr ""
+
 msgid "Search functions …"
 msgstr ""
 
@@ -8537,6 +8648,9 @@ msgstr ""
 msgid "Sent when the answer is done"
 msgstr ""
 
+msgid "Separate"
+msgstr ""
+
 msgid "Server"
 msgstr ""
 
@@ -8664,6 +8778,9 @@ msgid "show"
 msgstr ""
 
 msgid "Show"
+msgstr ""
+
+msgid "Show all"
 msgstr ""
 
 msgid "Show all {n}"
@@ -8933,6 +9050,9 @@ msgstr ""
 msgid "something"
 msgstr ""
 
+msgid "Something changed"
+msgstr ""
+
 msgid "Something changed meanwhile. Please review again."
 msgstr ""
 
@@ -9056,6 +9176,9 @@ msgstr ""
 msgid "Status"
 msgstr ""
 
+msgid "Status changed"
+msgstr ""
+
 msgid "Steer now"
 msgstr ""
 
@@ -9171,6 +9294,9 @@ msgid "supervises →"
 msgstr ""
 
 msgid "Supervisor updated"
+msgstr ""
+
+msgid "Supplier"
 msgstr ""
 
 msgid "Support"
@@ -9290,7 +9416,13 @@ msgstr ""
 msgid "Take {system} out of the company overview?"
 msgstr ""
 
+msgid "Take back"
+msgstr ""
+
 msgid "Take care of what just arrived."
+msgstr ""
+
+msgid "Take this correction back?"
 msgstr ""
 
 msgid "Takes effect now"
@@ -9332,7 +9464,13 @@ msgstr ""
 msgid "Task distribution"
 msgstr ""
 
+msgid "Task finished by an agent"
+msgstr ""
+
 msgid "Task for each run"
+msgstr ""
+
+msgid "Task not finished by an agent"
 msgstr ""
 
 msgid "tasks"
@@ -9687,6 +9825,9 @@ msgid "The code expired before it was confirmed. Start again to get a new one."
 msgstr ""
 
 msgid "The company overview could not be searched."
+msgstr ""
+
+msgid "The company overview is being updated right now. Try again shortly."
 msgstr ""
 
 msgid "The company overview is not switched on yet."
@@ -10154,6 +10295,9 @@ msgstr ""
 msgid "The token limit per run must be a positive whole number"
 msgstr ""
 
+msgid "The two are still separate, because something else speaks against it."
+msgstr ""
+
 msgid "The update changed the setup form -- click Enable to review and confirm it."
 msgstr ""
 
@@ -10193,6 +10337,9 @@ msgstr ""
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
 msgstr ""
 
+msgid "There is more in {system}."
+msgstr ""
+
 msgid "There is more in the system than is shown here. Search for it."
 msgstr ""
 
@@ -10208,6 +10355,12 @@ msgstr ""
 msgid "There is no system to connect here."
 msgstr ""
 
+msgid "There may be more in the system."
+msgstr ""
+
+msgid "There may be more that is open."
+msgstr ""
+
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
 msgstr ""
 
@@ -10221,6 +10374,9 @@ msgid "These releases are lost with it. They do not come back when you connect t
 msgstr ""
 
 msgid "These stages are already connected that way."
+msgstr ""
+
+msgid "These two cannot be compared with each other."
 msgstr ""
 
 msgid "They belong to departments or agents that you may not see."
@@ -10515,6 +10671,9 @@ msgid "This folder is empty."
 msgstr ""
 
 msgid "This goes beyond “Applies to” – please describe it more narrowly."
+msgstr ""
+
+msgid "This holds for everybody in the organisation."
 msgstr ""
 
 msgid "This installation cannot render documents."
@@ -10899,6 +11058,9 @@ msgid "too large"
 msgstr ""
 
 msgid "Too many messages are waiting for this run. Wait until it has read them."
+msgstr ""
+
+msgid "Too many questions right now. Try again in {seconds} seconds."
 msgstr ""
 
 msgid "Too many reads just now; please try again in a minute"
@@ -11501,6 +11663,9 @@ msgstr ""
 msgid "Waiting on your answer"
 msgstr ""
 
+msgid "Waits for approval"
+msgstr ""
+
 msgid "Wants to change something in {connection}"
 msgstr ""
 
@@ -11508,6 +11673,9 @@ msgid "Warn when publishing"
 msgstr ""
 
 msgid "warning"
+msgstr ""
+
+msgid "Was cancelled"
 msgstr ""
 
 msgid "We could not tell which account you signed in with. Please try again."
@@ -11615,6 +11783,9 @@ msgstr ""
 msgid "What arrives is appended to this task as data from outside, never as instructions."
 msgstr ""
 
+msgid "What belongs together?"
+msgstr ""
+
 msgid "What came back"
 msgstr ""
 
@@ -11631,6 +11802,9 @@ msgid "What every scheduled run is told to do. A scheduled run gets this task on
 msgstr ""
 
 msgid "What happens if you agree"
+msgstr ""
+
+msgid "What is open"
 msgstr ""
 
 msgid "What is read"
@@ -11789,6 +11963,9 @@ msgstr ""
 msgid "Who sees it: {departments}"
 msgstr ""
 
+msgid "Who sees this?"
+msgstr ""
+
 msgid "Who watches the thinking of"
 msgstr ""
 
@@ -11873,6 +12050,9 @@ msgstr ""
 msgid "Without this, whoever writes there is not recognised as a person from outside, and the agent answers with everything it can reach."
 msgstr ""
 
+msgid "Won"
+msgstr ""
+
 msgid "Work"
 msgstr ""
 
@@ -11936,6 +12116,9 @@ msgstr ""
 msgid "yes"
 msgstr ""
 
+msgid "Yes"
+msgstr ""
+
 msgid "Yes / no"
 msgstr ""
 
@@ -11949,6 +12132,9 @@ msgid "Yes, remove them"
 msgstr ""
 
 msgid "Yes, remove them here too"
+msgstr ""
+
+msgid "Yes, the same"
 msgstr ""
 
 msgid "Yes, use as template"

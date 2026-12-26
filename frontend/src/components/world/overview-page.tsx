@@ -1,27 +1,25 @@
 // The company overview: find a customer, a project or a ticket and open it.
 // Without a word it lists one kind, the last changed first; with one it
 // searches, the best fit first.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { Search } from "lucide-react";
 
 import { Panel } from "@/components/app-shell";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
-import { useGovernance, useMay } from "@/lib/governance-hooks";
-import { useAuth } from "@/lib/hooks";
-import { resolveTranslation, useLang, useT } from "@/lib/i18n";
-import { useDebouncedValue } from "@/lib/use-debounced-value";
+import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { useWorldSources } from "@/lib/world-api";
 import {
   hitsOf,
   isWaiting,
+  openOnly,
   useWorldSearch,
-  useWorldState,
   useWorldThings,
   type WorldHit,
 } from "@/lib/world-map-api";
-import { LONGEST_WORD, TYPING_MS, wordOf, type OverviewSearch } from "./overview-search";
+import { Notice, OverviewGate } from "./overview-gate";
+import type { OverviewSearch } from "./overview-search";
+import { SearchBox } from "./search-box";
+import { useStanding } from "./thing-parts";
 import {
   canBeOpen,
   formatDay,
@@ -37,85 +35,10 @@ import {
 type Change = (to: (now: OverviewSearch) => OverviewSearch) => void;
 
 export function OverviewPage({ search, onChange }: { search: OverviewSearch; onChange: Change }) {
-  const governance = useGovernance();
-  const me = useAuth();
-  const may = useMay();
-  const state = useWorldState();
-
-  const failed = [governance, me, state].find((one) => one.isError && !one.data);
-  if (failed) {
-    return (
-      <Notice>
-        <LoadFailed onRetry={() => void failed.refetch()} />
-      </Notice>
-    );
-  }
-  if (governance.data && !may("world:view")) return <NothingVisible />;
-  if (!governance.data || !state.data) {
-    return (
-      <Notice>
-        <LoadingLine />
-      </Notice>
-    );
-  }
-  if (!state.data.on) return may("world:manage") ? <NotOn /> : <NothingVisible />;
-  return <Things kinds={inOrder(state.data.kinds)} search={search} onChange={onChange} />;
-}
-
-function Notice({ children }: { children: ReactNode }) {
-  return <Panel className="space-y-2 p-6">{children}</Panel>;
-}
-
-/** Says the same whether there is a map or not. */
-function NothingVisible() {
-  const t = useT();
   return (
-    <Notice>
-      <p className="text-sm">{nothingText(t)}</p>
-      <p className="text-sm text-muted-foreground">
-        {t(
-          "An administrator can release data to your department. If you have your own login to a system, add it under Connections.",
-          "Wer oc8 verwaltet, kann deiner Abteilung Daten freigeben. Hast du einen eigenen Zugang zu einem System, füge ihn unter Verbindungen hinzu.",
-        )}
-      </p>
-    </Notice>
-  );
-}
-
-/** For who may switch it on. It may be on and only show them nothing. */
-function NotOn() {
-  const t = useT();
-  const sources = useWorldSources();
-  if (sources.data?.length) return <NothingVisible />;
-  if (!sources.data) {
-    return (
-      <Notice>
-        {sources.isError ? <LoadFailed onRetry={() => void sources.refetch()} /> : <LoadingLine />}
-      </Notice>
-    );
-  }
-  return (
-    <Notice>
-      <p className="text-sm">
-        {t(
-          "The company overview is not switched on yet.",
-          "Die Firmenübersicht ist noch nicht eingeschaltet.",
-        )}
-      </p>
-      <p className="text-sm text-muted-foreground">
-        {t(
-          "It brings customers, projects and tickets from your systems together in one place. Choose under Connections which systems belong in it.",
-          "Sie bringt Kunden, Projekte und Tickets aus deinen Systemen an einem Ort zusammen. Wähle unter Verbindungen, welche Systeme dazugehören.",
-        )}
-      </p>
-      <Link
-        to="/connections"
-        search={{ tab: "organisation" }}
-        className="inline-flex rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground transition hover:opacity-90"
-      >
-        {t("Go to Connections", "Zu den Verbindungen")}
-      </Link>
-    </Notice>
+    <OverviewGate>
+      {(state) => <Things kinds={inOrder(state.kinds)} search={search} onChange={onChange} />}
+    </OverviewGate>
   );
 }
 
@@ -176,65 +99,6 @@ function Things({
         kind !== undefined && <Listed kind={kind} onlyOpen={onlyOpen} />
       )}
     </div>
-  );
-}
-
-function SearchBox({
-  word,
-  onWord,
-}: {
-  word: string | undefined;
-  onWord: (word: string | undefined) => void;
-}) {
-  const t = useT();
-  const [typed, setTyped] = useState(word ?? "");
-  const settled = useDebouncedValue(typed, TYPING_MS);
-  // What this box last put into the address. Anything else there came from
-  // outside (the menu, a step back) and belongs into the box.
-  const sent = useRef(word);
-
-  const send = (text: string) => {
-    const next = wordOf(text);
-    if (next === sent.current) return;
-    sent.current = next;
-    onWord(next);
-  };
-  useEffect(() => {
-    send(settled);
-    // Only when typing has stopped.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settled]);
-  useEffect(() => {
-    if (word === sent.current) return;
-    sent.current = word;
-    setTyped(word ?? "");
-  }, [word]);
-
-  return (
-    <form
-      role="search"
-      className="relative"
-      onSubmit={(event) => {
-        event.preventDefault();
-        send(typed);
-      }}
-    >
-      <Search
-        className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-        aria-hidden
-      />
-      <input
-        type="search"
-        enterKeyHint="search"
-        autoComplete="off"
-        maxLength={LONGEST_WORD}
-        value={typed}
-        onChange={(event) => setTyped(event.target.value)}
-        aria-label={t("Search the company overview", "In der Firmenübersicht suchen")}
-        placeholder={t("Name, email or VAT number", "Name, E-Mail oder USt-IdNr.")}
-        className="w-full rounded-md border border-border bg-background/40 py-2 pl-9 pr-3 text-sm"
-      />
-    </form>
   );
 }
 
@@ -319,8 +183,7 @@ function Found({
   return (
     <Hits
       query={query}
-      // The search itself knows no "only open".
-      hits={data?.hits.filter((hit) => !onlyOpen || hit.record.isOpen === true)}
+      hits={data && (onlyOpen ? openOnly(data.hits) : data.hits)}
       silent={data?.silent ?? []}
       byOwnLogin={data?.byOwnLogin ?? false}
       more={
@@ -411,20 +274,13 @@ function Row({ hit, withKind }: { hit: WorldHit; withKind: boolean }) {
   const t = useT();
   const { lang } = useLang();
   const { record, systems } = hit;
-  const about: string[] = [];
-  if (withKind) about.push(kindName(record.kind, t));
-  if (record.statusLabel) {
-    about.push(resolveTranslation(record.statusLabel, record.statusLabelTranslations, lang));
-  }
-  // Once it is closed, the day says nothing any more.
-  if (record.dueOn && record.isOpen !== false) {
-    about.push(`${t("Due", "Fällig")} ${formatDay(record.dueOn, lang)}`);
-  }
-  if (record.archived) about.push(t("Archived", "Archiviert"));
+  const standing = useStanding();
+  const about = [...(withKind ? [kindName(record.kind, t)] : []), ...standing(record)];
   return (
     <li>
       <Link
-        to={`/overview/${record.refId}` as string}
+        to="/overview/$refId"
+        params={{ refId: record.refId }}
         className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3 transition hover:bg-primary/5"
       >
         <span className="min-w-0 flex-1 basis-60">

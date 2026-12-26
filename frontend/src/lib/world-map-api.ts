@@ -340,6 +340,34 @@ export function useWorldHistory(refId: string, after: string, enabled: boolean) 
   return query;
 }
 
+/** Reads the thing and all that belongs to it anew. */
+export function useRefreshThing(refId: string) {
+  const person = usePerson();
+  const qc = useQueryClient();
+  return () => qc.invalidateQueries({ queryKey: thingKey(person, refId) });
+}
+
+/** What waits for somebody's yes at a thing: enough to go there. */
+export interface WorldWaiting {
+  id: string;
+  asks: string;
+  asksTranslations: Translations | undefined;
+  agent: string | null;
+  since: string | null;
+}
+
+export const waitingAt = (thing: WorldThing): WorldWaiting[] =>
+  thing.waiting.map((one) => ({
+    id: one.id,
+    asks: one.title,
+    asksTranslations: one.titleTranslations,
+    agent: one.agentName || null,
+    since: one.createdAt ?? null,
+  }));
+
+/** Of what a search found, the open ones: the search itself knows no such question. */
+export const openOnly = (hits: WorldHit[]) => hits.filter((hit) => hit.record.isOpen === true);
+
 /** The questions the systems answer live about a thing. */
 export function useWorldQueries(refId: string) {
   const person = usePerson();
@@ -378,7 +406,8 @@ export function useCorrectWorld() {
   return useMutation({
     mutationFn: (pair: { a: string; b: string; verdict: WorldVerdict }) =>
       api.post<void>("/world/corrections", pair),
-    onSettled: () => qc.invalidateQueries({ queryKey: WORLD_MAP }),
+    // Not waited for: reading anew may take longer than saying that it worked.
+    onSettled: () => void qc.invalidateQueries({ queryKey: WORLD_MAP }),
   });
 }
 
@@ -387,6 +416,7 @@ export function useWithdrawCorrection() {
   return useMutation({
     mutationFn: ({ a, b }: { a: string; b: string }) =>
       api.delete<void>(pathWith("/world/corrections", { a, b })),
-    onSettled: () => qc.invalidateQueries({ queryKey: WORLD_MAP }),
+    // Not waited for: reading anew may take longer than saying that it worked.
+    onSettled: () => void qc.invalidateQueries({ queryKey: WORLD_MAP }),
   });
 }

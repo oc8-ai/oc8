@@ -46,6 +46,7 @@ import { Route as MembersIndexRouteImport } from './routes/members.index'
 import { Route as FlowsIndexRouteImport } from './routes/flows.index'
 import { Route as DepartmentsIndexRouteImport } from './routes/departments.index'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
+import { Route as OverviewRefIdRouteImport } from './routes/overview.$refId'
 import { Route as MembersMemberIdRouteImport } from './routes/members.$memberId'
 import { Route as FlowsNewRouteImport } from './routes/flows.new'
 import { Route as DepartmentsIdRouteImport } from './routes/departments.$id'
@@ -238,6 +239,11 @@ const AgentsIndexRoute = AgentsIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AgentsRoute,
 } as any)
+const OverviewRefIdRoute = OverviewRefIdRouteImport.update({
+  id: '/$refId',
+  path: '/$refId',
+  getParentRoute: () => OverviewRoute,
+} as any)
 const MembersMemberIdRoute = MembersMemberIdRouteImport.update({
   id: '/$memberId',
   path: '/$memberId',
@@ -307,6 +313,7 @@ export interface FileRoutesByFullPath {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/overview/$refId': typeof OverviewRefIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
   '/flows/': typeof FlowsIndexRoute
@@ -347,6 +354,7 @@ export interface FileRoutesByTo {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/overview/$refId': typeof OverviewRefIdRoute
   '/agents': typeof AgentsIndexRoute
   '/departments': typeof DepartmentsIndexRoute
   '/flows': typeof FlowsIndexRoute
@@ -393,6 +401,7 @@ export interface FileRoutesById {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/overview/$refId': typeof OverviewRefIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
   '/flows/': typeof FlowsIndexRoute
@@ -440,6 +449,7 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/overview/$refId'
     | '/agents/'
     | '/departments/'
     | '/flows/'
@@ -480,6 +490,7 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/overview/$refId'
     | '/agents'
     | '/departments'
     | '/flows'
@@ -525,6 +536,7 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/overview/$refId'
     | '/agents/'
     | '/departments/'
     | '/flows/'
@@ -831,6 +843,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AgentsIndexRouteImport
       parentRoute: typeof AgentsRoute
     }
+    '/overview/$refId': {
+      id: '/overview/$refId'
+      path: '/$refId'
+      fullPath: '/overview/$refId'
+      preLoaderRoute: typeof OverviewRefIdRouteImport
+      parentRoute: typeof OverviewRoute
+    }
     '/members/$memberId': {
       id: '/members/$memberId'
       path: '/$memberId'
@@ -931,10 +950,12 @@ const MembersRouteWithChildren =
   MembersRoute._addFileChildren(MembersRouteChildren)
 
 interface OverviewRouteChildren {
+  OverviewRefIdRoute: typeof OverviewRefIdRoute
   OverviewIndexRoute: typeof OverviewIndexRoute
 }
 
 const OverviewRouteChildren: OverviewRouteChildren = {
+  OverviewRefIdRoute: OverviewRefIdRoute,
   OverviewIndexRoute: OverviewIndexRoute,
 }
 

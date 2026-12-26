@@ -1,0 +1,250 @@
+// The page of a thing: what it is and what is going on first, everything else
+// below or beside. In one column on a phone, in the order of importance.
+import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
+import { ArrowLeft, RefreshCw } from "lucide-react";
+
+import { Panel } from "@/components/app-shell";
+import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { ApiError } from "@/lib/api";
+import { refusalCode } from "@/lib/data-rights-api";
+import { useT } from "@/lib/i18n";
+import { isUuid } from "@/lib/ids";
+import { cn } from "@/lib/utils";
+import { isWaiting, useRefreshThing, useWorldThing, type WorldThing } from "@/lib/world-map-api";
+import { Notice, OverviewGate } from "./overview-gate";
+import {
+  BelongsTogether,
+  CorrectionsSection,
+  NotTheSame,
+  SuggestionsSection,
+  useCorrecting,
+} from "./thing-correct";
+import { SystemLink, useStanding } from "./thing-parts";
+import { QueriesSection } from "./thing-queries";
+import { ReadersSection } from "./thing-readers";
+import { DetailsSection, HistorySection, LinkedSection, OpenSection } from "./thing-sections";
+import {
+  inOrder,
+  kindName,
+  nothingText,
+  ownLoginText,
+  roleName,
+  silentText,
+  waitingText,
+} from "./world-texts";
+
+export function ThingPage({ refId }: { refId: string }) {
+  return (
+    <div className="space-y-4">
+      <Back />
+      <OverviewGate>
+        {(state) =>
+          isUuid(refId) ? (
+            <Loaded refId={refId} mayCorrect={state.mayCorrect} />
+          ) : (
+            <NothingHere silent={[]} />
+          )
+        }
+      </OverviewGate>
+    </div>
+  );
+}
+
+/** To the list as it was, or wherever the person came from. */
+function Back() {
+  const t = useT();
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+  const look =
+    "inline-flex items-center gap-1.5 text-sm text-muted-foreground transition hover:text-foreground";
+  const inside = (
+    <>
+      <ArrowLeft className="size-4" aria-hidden /> {t("Back", "Zurück")}
+    </>
+  );
+  return canGoBack ? (
+    <button type="button" onClick={() => router.history.back()} className={look}>
+      {inside}
+    </button>
+  ) : (
+    <Link to="/overview" className={look}>
+      {inside}
+    </Link>
+  );
+}
+
+/** Hidden, gone or never there: which of them, is not said. */
+function NothingHere({ silent }: { silent: string[] }) {
+  const t = useT();
+  return (
+    <Notice>
+      <p className="text-sm">{nothingText(t)}</p>
+      {silent.length > 0 && (
+        <p className="text-xs text-muted-foreground">{silentText(silent, t)}</p>
+      )}
+    </Notice>
+  );
+}
+
+function silentIn(error: unknown): string[] {
+  const body = error instanceof ApiError ? (error.body as { detail?: { silent?: unknown } }) : null;
+  const silent = body?.detail?.silent;
+  return Array.isArray(silent) ? silent.filter((one) => typeof one === "string") : [];
+}
+
+function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
+  const t = useT();
+  const query = useWorldThing(refId);
+  const correcting = useCorrecting();
+  // Also when it was here a moment ago: what was read then is not theirs to see now.
+  const gone = refusalCode(query.error) === "nothing_to_see";
+  const failed = query.isError && !query.isFetching;
+  const retry = () => void query.refetch();
+  return (
+    <>
+      {gone ? (
+        <NothingHere silent={silentIn(query.error)} />
+      ) : query.data ? (
+        <>
+          {failed && <LoadFailed outdated onRetry={retry} />}
+          <Thing
+            thing={query.data}
+            refId={refId}
+            isFetching={query.isFetching}
+            correcting={mayCorrect ? correcting : null}
+          />
+        </>
+      ) : (
+        <Notice>
+          {failed ? (
+            <LoadFailed onRetry={retry} />
+          ) : (
+            <LoadingLine text={isWaiting(query) ? waitingText(t) : undefined} />
+          )}
+        </Notice>
+      )}
+      {/* Here, so that a question outlives a thing that is read anew. */}
+      {correcting.dialog}
+    </>
+  );
+}
+
+function Thing({
+  thing,
+  refId,
+  isFetching,
+  correcting,
+}: {
+  thing: WorldThing;
+  refId: string;
+  isFetching: boolean;
+  correcting: ReturnType<typeof useCorrecting> | null;
+}) {
+  const { records } = thing;
+  const kinds = inOrder([
+    ...new Set([...thing.links.map((link) => link.record.kind), ...thing.moreOf]),
+  ]);
+  const beside =
+    records.length > 1 || records.some((one) => one.facts.length > 0) || kinds.includes("person");
+  return (
+    <>
+      <Head thing={thing} refId={refId} isFetching={isFetching} />
+      <OpenSection thing={thing} />
+      <div
+        className={cn(
+          "grid items-start gap-4",
+          beside && "lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]",
+        )}
+      >
+        {beside && (
+          <div className="min-w-0 space-y-4">
+            <DetailsSection
+              records={records}
+              actions={(record) =>
+                correcting && (
+                  <NotTheSame record={record} records={records} correcting={correcting} />
+                )
+              }
+            />
+            {kinds.includes("person") && <LinkedSection thing={thing} kind="person" />}
+          </div>
+        )}
+        <div className="min-w-0 space-y-4">
+          {kinds
+            .filter((kind) => kind !== "person")
+            .map((kind) => (
+              <LinkedSection key={kind} thing={thing} kind={kind} />
+            ))}
+          <QueriesSection thing={thing} />
+          <HistorySection thing={thing} />
+          {correcting && <SuggestionsSection thing={thing} correcting={correcting} />}
+          {correcting && <CorrectionsSection thing={thing} correcting={correcting} />}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-start gap-2 [&>section]:w-full">
+        {correcting && <BelongsTogether thing={thing} correcting={correcting} />}
+        <ReadersSection refId={refId} />
+      </div>
+    </>
+  );
+}
+
+function Head({
+  thing,
+  refId,
+  isFetching,
+}: {
+  thing: WorldThing;
+  refId: string;
+  isFetching: boolean;
+}) {
+  const t = useT();
+  const standing = useStanding();
+  const refresh = useRefreshThing(refId);
+  const { records } = thing;
+  const about = [
+    kindName(thing.kind, t),
+    ...thing.roles.map((role) => roleName(role, t)),
+    ...records.flatMap(standing),
+  ].filter(Boolean);
+  const notes: string[] = [];
+  if (thing.silent.length > 0) notes.push(silentText(thing.silent, t));
+  if (thing.byOwnLogin) notes.push(ownLoginText(t));
+  const systems = records.map((record) => record.system);
+  return (
+    <Panel className="p-5">
+      <div data-testid="thing-head" className="space-y-2">
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="min-w-0 font-serif text-xl [overflow-wrap:anywhere]">{thing.name}</h2>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={isFetching}
+            aria-label={t("Refresh", "Aktualisieren")}
+            title={t("Refresh", "Aktualisieren")}
+            className="grid size-9 shrink-0 place-items-center rounded-md border border-border text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+          >
+            <RefreshCw className={cn("size-4", isFetching && "animate-spin")} aria-hidden />
+          </button>
+        </div>
+        <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+          {[...new Set(about)].join(" · ")}
+        </p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {records.map((record) => (
+            <SystemLink
+              key={record.refId}
+              card={record}
+              exact={systems.filter((system) => system === record.system).length > 1}
+            />
+          ))}
+        </div>
+        {notes.length > 0 && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {notes.join(" ")}
+          </p>
+        )}
+      </div>
+    </Panel>
+  );
+}

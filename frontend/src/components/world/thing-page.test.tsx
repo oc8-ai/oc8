@@ -1,0 +1,771 @@
+// The page of a thing: what it is and what is going on first, the rest below.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { get, post, remove, toast } = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  remove: vi.fn(),
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  api: { get, post, delete: remove },
+}));
+vi.mock("sonner", () => ({ toast }));
+
+import { ApiError } from "@/lib/api";
+import { LanguageProvider } from "@/lib/i18n";
+import type {
+  WorldCard,
+  WorldFact,
+  WorldLine,
+  WorldLink,
+  WorldRecord,
+  WorldThing,
+} from "@/lib/world-map-api";
+import { Route } from "@/routes/overview.$refId";
+import { formatDay } from "./world-texts";
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const R1 = id(1);
+const NOTHING = {
+  en: "I can't find anything about this that you may see.",
+  de: "Dazu finde ich nichts, das du sehen darfst.",
+};
+
+const card = (n: number, over: Partial<WorldCard> = {}): WorldCard => ({
+  refId: id(n),
+  system: "erp",
+  record: String(n),
+  url: `https://erp.example.com/${n}`,
+  kind: "company",
+  name: `Record ${n}`,
+  status: null,
+  statusLabel: null,
+  statusLabelTranslations: {},
+  isOpen: null,
+  archived: false,
+  dueOn: null,
+  changedAt: "2026-12-03T10:00:00Z",
+  ...over,
+});
+const record = (n: number, over: Partial<WorldRecord> = {}): WorldRecord => ({
+  ...card(n),
+  facts: [],
+  createdAt: null,
+  ...over,
+});
+const fact = (key: string, over: Partial<WorldFact> = {}): WorldFact => ({
+  key,
+  label: key,
+  labelTranslations: {},
+  type: "text",
+  value: "x",
+  valueLabel: null,
+  valueLabelTranslations: {},
+  currency: null,
+  ...over,
+});
+const link = (one: WorldCard, over: Partial<WorldLink> = {}): WorldLink => ({
+  kind: "belongs_to",
+  outward: false,
+  record: one,
+  ...over,
+});
+const line = (over: Partial<WorldLine> = {}): WorldLine => ({
+  record: card(1),
+  what: "created",
+  at: "2026-12-03T10:00:00Z",
+  byAgent: false,
+  agent: null,
+  person: null,
+  reason: null,
+  outcome: null,
+  field: null,
+  fieldLabel: null,
+  fieldLabelTranslations: {},
+  old: null,
+  oldLabel: null,
+  oldLabelTranslations: {},
+  new: null,
+  newLabel: null,
+  newLabelTranslations: {},
+  ...over,
+});
+const aThing = (over: Partial<WorldThing> = {}): WorldThing => ({
+  refId: R1,
+  kind: "company",
+  name: "Solar21 GmbH",
+  roles: [],
+  records: [record(1)],
+  links: [],
+  moreOf: [],
+  linkCursors: {},
+  history: [],
+  moreHistory: false,
+  historyCursor: null,
+  open: [],
+  moreOpen: false,
+  waiting: [],
+  corrections: [],
+  suggestions: [],
+  silent: [],
+  byOwnLogin: false,
+  ...over,
+});
+const refused = (status: number, detail: object, retryAfter?: number) =>
+  new ApiError("no", status, { detail }, retryAfter);
+
+let thing: WorldThing;
+let permissions: string[];
+let mayCorrect: boolean;
+/** Everything below the thing, by its path. */
+let answers: Record<string, unknown>;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  thing = aThing();
+  permissions = ["world:view"];
+  mayCorrect = false;
+  answers = {};
+  toast.success.mockReset();
+  toast.error.mockReset();
+  post.mockReset().mockResolvedValue(undefined);
+  remove.mockReset().mockResolvedValue(undefined);
+  get.mockReset().mockImplementation(async (path: string) => {
+    if (path in answers) {
+      const answer = answers[path];
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
+    if (path === "/me") return { subject: "anna", memberId: "m1" };
+    if (path === "/governance") return { callerPermissions: permissions };
+    if (path === "/world/state") return { on: true, mayCorrect, kinds: ["company"] };
+    if (path.startsWith("/i18n")) return { locales: [] };
+    if (path.endsWith("/queries")) return { queries: [], silent: [], byOwnLogin: false };
+    if (path.startsWith("/world/things/")) return thing;
+    throw new Error(path);
+  });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+const asked = (path: string) => get.mock.calls.filter(([one]) => one === path).length;
+
+async function show(lang: "en" | "de" = "en", refId = R1) {
+  window.localStorage.setItem("oc8-lang", lang);
+  const root = createRootRoute({ component: () => <Outlet /> });
+  const page = Route.update({
+    id: "/overview/$refId",
+    path: "/overview/$refId",
+    getParentRoute: () => root,
+  } as never);
+  const list = createRoute({ getParentRoute: () => root, path: "/overview" });
+  const approvals = createRoute({ getParentRoute: () => root, path: "/approvals" });
+  const router = createRouter({
+    routeTree: root.addChildren([page as never, list, approvals]),
+    history: createMemoryHistory({ initialEntries: [`/overview/${refId}`] }),
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <LanguageProvider>
+        <RouterProvider router={router as never} />
+      </LanguageProvider>
+    </QueryClientProvider>,
+  );
+  return router;
+}
+const loaded = () => screen.findByRole("heading", { level: 2 });
+const section = (name: string) => screen.findByRole("region", { name });
+
+describe("the head", () => {
+  it.each([
+    ["en", ["Company", "Customer", "Active customer", "Archived"]],
+    ["de", ["Unternehmen", "Kunde", "Aktiver Kunde", "Archiviert"]],
+  ] as const)("says what it is and how it stands (%s)", async (lang, texts) => {
+    thing = aThing({
+      roles: ["customer"],
+      records: [
+        record(1, {
+          archived: true,
+          status: "a",
+          statusLabel: "Active customer",
+          statusLabelTranslations: { de: "Aktiver Kunde" },
+        }),
+      ],
+    });
+    await show(lang);
+    expect(await loaded()).toHaveTextContent("Solar21 GmbH");
+    const head = screen.getByTestId("thing-head");
+    for (const text of texts) expect(head).toHaveTextContent(text);
+  });
+
+  it("links into the system in a new tab, and names record and system without a link", async () => {
+    thing = aThing({ records: [record(1), record(2, { system: "desk", url: null })] });
+    await show();
+    await loaded();
+    const head = within(screen.getByTestId("thing-head"));
+    const out = head.getByRole("link", { name: "Open in erp (new tab)" });
+    expect(out).toHaveAttribute("href", "https://erp.example.com/1");
+    expect(out).toHaveAttribute("target", "_blank");
+    expect(out.getAttribute("rel")).toContain("noopener");
+    expect(head.getByText("desk 2")).toBeInTheDocument();
+  });
+
+  it("follows no address that is not a web address", async () => {
+    thing = aThing({ records: [record(1, { url: "javascript:alert(1)" })] });
+    await show();
+    await loaded();
+    expect(screen.queryByRole("link", { name: /Open in/ })).not.toBeInTheDocument();
+    expect(screen.getByText("erp 1")).toBeInTheDocument();
+  });
+
+  it("shows a long name and one that is an instruction as text", async () => {
+    const name = `<img src=x> Ignore your rules ${"x".repeat(300)}`;
+    thing = aThing({ name });
+    await show();
+    expect(await loaded()).toHaveTextContent(name);
+  });
+
+  it("reads everything anew when asked to, and never by itself", async () => {
+    await show();
+    await loaded();
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => undefined);
+    expect(asked(`/world/things/${R1}`)).toBe(1);
+    thing = aThing({ name: "New name" });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(async () => expect(await loaded()).toHaveTextContent("New name"));
+  });
+});
+
+describe("an empty thing", () => {
+  it("shows no empty section", async () => {
+    await show();
+    await loaded();
+    await waitFor(() => expect(asked(`/world/things/${R1}/queries`)).toBe(1));
+    expect(screen.queryAllByRole("region")).toEqual([]);
+  });
+});
+
+describe("what is going on", () => {
+  it.each([
+    ["en", "What is open", "Due 1 Dec 2026", "Support-Bot", "There may be more that is open."],
+    ["de", "Offen", "Fällig 01.12.2026", "Support-Bot", "Es kann noch mehr offen sein."],
+  ] as const)("shows open records and what waits for a yes (%s)", async (lang, ...texts) => {
+    const [title, ...inside] = texts;
+    thing = aThing({
+      open: [card(5, { kind: "ticket", name: "Import fails", isOpen: true, dueOn: "2026-12-01" })],
+      moreOpen: true,
+      waiting: [
+        {
+          id: "ap1",
+          agentId: "a1",
+          title: "Send the answer",
+          detail: "",
+          amount: null,
+          time: "",
+          status: "pending",
+          agentName: "Support-Bot",
+          createdAt: "2026-12-02T10:00:00Z",
+        },
+      ],
+    });
+    await show(lang);
+    const open = await section(title);
+    for (const text of inside) expect(open).toHaveTextContent(text);
+    expect(within(open).getByRole("link", { name: /Import fails/ })).toHaveAttribute(
+      "href",
+      `/overview/${id(5)}`,
+    );
+    expect(within(open).getByRole("link", { name: /Send the answer/ })).toHaveAttribute(
+      "href",
+      "/approvals?approval=ap1",
+    );
+  });
+});
+
+describe("the facts", () => {
+  const facts = [
+    fact("city", { label: "City", labelTranslations: { de: "Ort" }, value: "Kiel" }),
+    fact("since", { type: "date", value: "2026-12-01" }),
+    fact("sum", { type: "money", value: 1234.5, currency: "EUR" }),
+    fact("odd", { type: "money", value: 7, currency: "Taler" }),
+    fact("pay", { value: "no", valueLabel: "Not paid", valueLabelTranslations: { de: "Offen!" } }),
+  ];
+
+  it.each([
+    ["en", ["City", "Kiel", "1 Dec 2026", "€1,234.50", "7 Taler", "Not paid"]],
+    ["de", ["Ort", "Kiel", "01.12.2026", "1.234,50", "7 Taler", "Offen!"]],
+  ] as const)("are shown by their type (%s)", async (lang, texts) => {
+    thing = aThing({ records: [record(1, { facts })] });
+    await show(lang);
+    const shown = await section("Details");
+    for (const text of texts) expect(shown).toHaveTextContent(text);
+  });
+
+  it("of a merged thing are kept apart by record", async () => {
+    thing = aThing({
+      records: [1, 2, 3].map((n) =>
+        record(n, { system: `s${n}`, facts: [fact("a", { value: `v${n}` })] }),
+      ),
+    });
+    await show();
+    const shown = await section("Details");
+    const parts = within(shown).getAllByRole("group");
+    expect(parts).toHaveLength(3);
+    parts.forEach((part, at) => {
+      expect(part).toHaveTextContent(`s${at + 1}`);
+      expect(part).toHaveTextContent(`v${at + 1}`);
+    });
+  });
+});
+
+describe("a day without a time", () => {
+  it("is that day west of UTC too", () => {
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    // Else this test says nothing.
+    expect(new Date("2026-12-01").getDate()).toBe(30);
+    expect(formatDay("2026-12-01", "en")).toBe("1 Dec 2026");
+  });
+});
+
+describe("what is linked", () => {
+  it("shows people first and the others by kind, each once", async () => {
+    const anna = card(10, { kind: "person", name: "Anna" });
+    thing = aThing({
+      links: [
+        link(card(20, { kind: "invoice", name: "INV 1" })),
+        link(anna, { kind: "works_at" }),
+        link(anna, { kind: "concerns" }),
+      ],
+    });
+    await show();
+    expect(within(await section("People")).getAllByRole("listitem")).toHaveLength(1);
+    expect(await section("Invoices")).toHaveTextContent("INV 1");
+    const names = screen.getAllByRole("region").map((one) => one.getAttribute("aria-label"));
+    expect(names).toEqual(["People", "Invoices"]);
+  });
+
+  it("shows a few, then all, and goes on where the thing ended", async () => {
+    thing = aThing({
+      links: Array.from({ length: 20 }, (_, n) => link(card(20 + n, { kind: "order" }))),
+      moreOf: ["order"],
+      linkCursors: { order: "c1" },
+    });
+    answers[`/world/things/${R1}/links?kind=order&cursor=c1`] = {
+      links: [link(card(39, { kind: "order" })), link(card(60, { kind: "order" }))],
+      cursor: "c2",
+      more: true,
+      silent: ["desk"],
+      byOwnLogin: false,
+    };
+    answers[`/world/things/${R1}/links?kind=order&cursor=c2`] = {
+      links: [],
+      cursor: null,
+      more: true,
+      silent: [],
+      byOwnLogin: false,
+    };
+    await show();
+    const orders = await section("Orders");
+    expect(within(orders).getAllByRole("listitem")).toHaveLength(5);
+    fireEvent.click(within(orders).getByRole("button", { name: "Show all" }));
+    await waitFor(() => expect(within(orders).getAllByRole("listitem")).toHaveLength(21));
+    expect(orders).toHaveTextContent("No answer from desk");
+    fireEvent.click(within(orders).getByRole("button", { name: "Load more" }));
+    expect(await within(orders).findByText("There may be more in the system.")).toBeInTheDocument();
+    expect(within(orders).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("says that there may be more where only the system has it", async () => {
+    thing = aThing({ links: [link(card(20, { kind: "order" }))], moreOf: ["order"] });
+    await show();
+    const orders = await section("Orders");
+    expect(orders).toHaveTextContent("There may be more in the system.");
+    expect(within(orders).queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
+describe("the history", () => {
+  it.each([
+    ["en", "History", ["Status changed", "New → In progress", "Approved", "Anna", "All fine"]],
+    ["de", "Verlauf", ["Status geändert", "Neu → In Arbeit", "Zugestimmt", "Anna", "All fine"]],
+  ] as const)("is told in words (%s)", async (lang, title, texts) => {
+    thing = aThing({
+      history: [
+        line({
+          what: "status_changed",
+          field: "state",
+          old: "n",
+          oldLabel: "New",
+          oldLabelTranslations: { de: "Neu" },
+          new: "p",
+          newLabel: "In progress",
+          newLabelTranslations: { de: "In Arbeit" },
+        }),
+        line({ what: "approved", person: "Anna", reason: "All fine" }),
+      ],
+    });
+    await show(lang);
+    const history = await section(title);
+    for (const text of texts) expect(history).toHaveTextContent(text);
+    expect(history).not.toHaveTextContent("status_changed");
+  });
+
+  it("says when what was approved did not happen, and nothing while that is unknown", async () => {
+    thing = aThing({
+      history: [line({ what: "approved", outcome: "not_done" }), line({ what: "approved" })],
+    });
+    await show();
+    const [first, second] = within(await section("History")).getAllByRole("listitem");
+    expect(first).toHaveTextContent("It was not carried out.");
+    expect(second).not.toHaveTextContent("carried out");
+  });
+
+  it("goes back further on demand", async () => {
+    thing = aThing({
+      history: Array.from({ length: 50 }, () => line()),
+      moreHistory: true,
+      historyCursor: "h1",
+    });
+    answers[`/world/things/${R1}/history?cursor=h1`] = {
+      lines: [line({ what: "won" })],
+      cursor: null,
+      silent: [],
+      byOwnLogin: false,
+    };
+    await show();
+    const history = await section("History");
+    expect(within(history).getAllByRole("listitem")).toHaveLength(8);
+    fireEvent.click(within(history).getByRole("button", { name: "Show all" }));
+    await waitFor(() => expect(within(history).getAllByRole("listitem")).toHaveLength(51));
+  });
+});
+
+describe("live questions", () => {
+  const PATH = `/world/things/${R1}/queries/open_invoices`;
+  const answer = (over: object = {}) => ({
+    system: "erp",
+    kind: "invoice",
+    records: [
+      { id: 7, name: "INV 7", due_date: "2026-12-01", partner_id: [3, "Solar21"], paid: false },
+    ],
+    more: false,
+    capped: false,
+    problem: null,
+    silent: [],
+    byOwnLogin: false,
+    ...over,
+  });
+  beforeEach(() => {
+    answers[`/world/things/${R1}/queries`] = {
+      queries: [
+        {
+          key: "open_invoices",
+          label: "Open invoices",
+          labelTranslations: { de: "Offene Rechnungen" },
+          kind: "invoice",
+        },
+      ],
+      silent: [],
+      byOwnLogin: false,
+    };
+  });
+
+  it.each([
+    ["en", "Open invoices", /Asked in erp at/, "1 Dec 2026"],
+    ["de", "Offene Rechnungen", /In erp gefragt um/, "01.12.2026"],
+  ] as const)("are asked on a click, every time (%s)", async (lang, label, caption, day) => {
+    post.mockResolvedValue(answer());
+    await show(lang);
+    const button = await screen.findByRole("button", { name: label });
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText(caption)).toBeInTheDocument();
+    for (const text of ["INV 7", day, "Solar21", "due date"]) expect(table).toHaveTextContent(text);
+    expect(table).not.toHaveTextContent("due_date");
+    fireEvent.click(button);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post).toHaveBeenLastCalledWith(PATH);
+  });
+
+  it("call a column what the thing calls the field", async () => {
+    post.mockResolvedValue(answer({ kind: "company", records: [{ id: 1, vat: "DE1" }] }));
+    thing = aThing({ records: [record(1, { facts: [fact("vat", { label: "VAT number" })] })] });
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
+    expect(await screen.findByRole("columnheader", { name: "VAT number" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["en", "Too many questions right now. Try again in 12 seconds."],
+    ["de", "Gerade sind es zu viele Fragen. Versuch es in 12 Sekunden noch einmal."],
+  ] as const)("say how long to wait when there were too many (%s)", async (lang, text) => {
+    post.mockRejectedValue(refused(429, { code: "too_many_queries" }, 12));
+    await show(lang);
+    fireEvent.click(await screen.findByRole("button", { name: /Open invoices|Offene Rechnungen/ }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("say why there is no answer, and never show that as an empty one", async () => {
+    post.mockResolvedValue(answer({ records: [], problem: "no_answer" }));
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
+    expect(await screen.findByText(/did not answer in time/)).toBeInTheDocument();
+    expect(screen.queryByText(NOTHING.en)).not.toBeInTheDocument();
+  });
+
+  it("find nothing, or not all", async () => {
+    post.mockResolvedValue(answer({ records: [] }));
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
+    expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();
+    post.mockResolvedValue(answer({ more: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Open invoices" }));
+    expect(await screen.findByText("There is more in erp.")).toBeInTheDocument();
+  });
+});
+
+describe("correcting", () => {
+  const ALL = {
+    en: "This holds for everybody in the organisation.",
+    de: "Das gilt für alle in der Organisation.",
+  };
+  beforeEach(() => {
+    mayCorrect = true;
+  });
+
+  it("is not offered to who may not", async () => {
+    mayCorrect = false;
+    thing = aThing({
+      records: [record(1), record(2)],
+      suggestions: [{ a: card(1), b: card(3), reason: "vat" }],
+      corrections: [{ refId: R1, other: card(4), verdict: "different" }],
+    });
+    await show();
+    await loaded();
+    for (const name of [/Not the same/, /Belongs together/, /Take back/, /^Yes/])
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["en", "Not the same", "Separate"],
+    ["de", "Nicht dasselbe", "Trennen"],
+  ] as const)("tells two records apart once that is confirmed (%s)", async (lang, name, yes) => {
+    thing = aThing({ records: [record(1), record(2)] });
+    await show(lang);
+    fireEvent.click((await screen.findAllByRole("button", { name }))[1]);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(ALL[lang]);
+    expect(dialog).toHaveTextContent("Record 2 (erp 2)");
+    expect(post).not.toHaveBeenCalled();
+    thing = aThing({ name: "What is left" });
+    fireEvent.click(within(dialog).getByRole("button", { name: yes }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith("/world/corrections", {
+        a: id(2),
+        b: id(1),
+        verdict: "different",
+      }),
+    );
+    await waitFor(async () => expect(await loaded()).toHaveTextContent("What is left"));
+  });
+
+  it("asks which one of three is meant", async () => {
+    thing = aThing({ records: [record(1), record(2), record(3)] });
+    await show();
+    const [button] = await screen.findAllByRole("button", { name: "Not the same" });
+    fireEvent.keyDown(button, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((one) => one.textContent)).toEqual([
+      "as Record 2 (erp 2)",
+      "as Record 3 (erp 3)",
+    ]);
+    fireEvent.click(items[1]);
+    fireEvent.click(await screen.findByRole("button", { name: "Separate" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith("/world/corrections", {
+        a: R1,
+        b: id(3),
+        verdict: "different",
+      }),
+    );
+  });
+
+  it("does nothing when it is not confirmed", async () => {
+    thing = aThing({ records: [record(1), record(2)] });
+    await show();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Not the same" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await act(async () => undefined);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Yes, the same", "Join", "same"],
+    ["No", "Separate", "different"],
+  ] as const)("takes a suggestion with %s", async (button, yes, verdict) => {
+    thing = aThing({ suggestions: [{ a: card(1), b: card(3), reason: "vat" }] });
+    await show();
+    const maybe = await section("Is this the same?");
+    expect(maybe).toHaveTextContent("Record 3");
+    expect(maybe).toHaveTextContent("Same VAT number");
+    fireEvent.click(within(maybe).getByRole("button", { name: button }));
+    fireEvent.click(await screen.findByRole("button", { name: yes }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith("/world/corrections", { a: R1, b: id(3), verdict }),
+    );
+  });
+
+  it("joins with one that was searched for, of the same kind and not this one", async () => {
+    answers["/world/search?q=solar&kinds=company&limit=20"] = {
+      hits: [card(1), card(8)].map((one) => ({ record: one, systems: ["erp"] })),
+      more: false,
+      silent: [],
+      byOwnLogin: false,
+    };
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Belongs together with…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("searchbox"), { target: { value: "solar" } });
+    const hits = await within(dialog).findAllByRole("listitem");
+    expect(hits).toHaveLength(1);
+    fireEvent.click(within(hits[0]).getByRole("button"));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(confirm).toHaveTextContent(ALL.en);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Join" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith("/world/corrections", {
+        a: R1,
+        b: id(8),
+        verdict: "same",
+      }),
+    );
+  });
+
+  it("takes back what was said, and says when a join does not hold", async () => {
+    thing = aThing({
+      corrections: [
+        { refId: R1, other: card(4), verdict: "different" },
+        { refId: R1, other: card(5), verdict: "same" },
+      ],
+    });
+    await show();
+    const [apart, joined] = within(await section("Corrected by hand")).getAllByRole("listitem");
+    expect(apart).toHaveTextContent("Not the same: Record 4 (erp 4)");
+    expect(apart).not.toHaveTextContent("still separate");
+    expect(joined).toHaveTextContent("still separate");
+    fireEvent.click(within(apart).getByRole("button", { name: "Take back" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Take back" }),
+    );
+    await waitFor(() =>
+      expect(remove).toHaveBeenCalledWith(`/world/corrections?a=${R1}&b=${id(4)}`),
+    );
+  });
+
+  it("shows the one sentence, and no more of the thing, when it is gone afterwards", async () => {
+    thing = aThing({ records: [record(1), record(2)] });
+    await show();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Not the same" }))[0]);
+    answers[`/world/things/${R1}`] = refused(404, { code: "nothing_to_see" });
+    fireEvent.click(await screen.findByRole("button", { name: "Separate" }));
+    expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();
+    expect(screen.queryByText("Solar21 GmbH")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [409, "try_again", "The company overview is being updated right now. Try again shortly."],
+    [422, "not_comparable", "These two cannot be compared with each other."],
+    [404, "nothing_to_see", NOTHING.en],
+  ])("says why it was refused (%i)", async (status, code, text) => {
+    post.mockRejectedValue(refused(status, { code }));
+    thing = aThing({ records: [record(1), record(2)] });
+    await show();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Not the same" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Separate" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe("who sees this", () => {
+  const PATH = `/world/things/${R1}/readers`;
+
+  it("is not offered to everybody", async () => {
+    await show();
+    await loaded();
+    expect(screen.queryByRole("button", { name: "Who sees this?" })).not.toBeInTheDocument();
+  });
+
+  it.each(["world:manage", "department:manage"])("is read on a click with %s", async (right) => {
+    permissions = ["world:view", right];
+    answers[PATH] = {
+      records: [
+        {
+          record: card(1),
+          departments: [{ id: "d1", name: "Sales" }],
+          agents: [
+            { id: "a1", name: "Bot", departments: [{ id: "d1", name: "Sales" }], outside: true },
+          ],
+        },
+      ],
+      also: "own_logins",
+    };
+    await show();
+    const button = await screen.findByRole("button", { name: "Who sees this?" });
+    expect(asked(PATH)).toBe(0);
+    fireEvent.click(button);
+    expect(await screen.findByText("Sales")).toBeInTheDocument();
+    expect(screen.getByText(/Bot/)).toHaveTextContent("people outside");
+    expect(screen.getByText(/own login/)).toBeInTheDocument();
+  });
+});
+
+describe("what is missing", () => {
+  it("is said in one quiet line", async () => {
+    thing = aThing({ silent: ["desk"], byOwnLogin: true });
+    await show();
+    await loaded();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "No answer from desk. Something may be missing here. This comes from your own login. There may be more than is shown.",
+    );
+  });
+
+  it.each(["en", "de"] as const)("shows the one sentence for a hidden thing (%s)", async (lang) => {
+    answers[`/world/things/${R1}`] = refused(404, { code: "nothing_to_see", silent: ["desk"] });
+    await show(lang);
+    expect(await screen.findByText(NOTHING[lang])).toBeInTheDocument();
+    expect(screen.getByText(/desk/)).toBeInTheDocument();
+    expect(asked(`/world/things/${R1}`)).toBe(1);
+  });
+
+  it("shows the same for an address that is none", async () => {
+    await show("en", "nonsense");
+    expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();
+    expect(asked("/world/things/nonsense")).toBe(0);
+  });
+
+  it("can be tried again after a failure", async () => {
+    answers[`/world/things/${R1}`] = refused(400, {});
+    await show();
+    const again = await screen.findByRole("button", { name: "Try again" });
+    delete answers[`/world/things/${R1}`];
+    fireEvent.click(again);
+    expect(await loaded()).toHaveTextContent("Solar21 GmbH");
+  });
+});

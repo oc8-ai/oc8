@@ -64,6 +64,84 @@ const WORLD_KINDS = [
   "ticket",
 ];
 
+/** A thing with a long name, joined of three records, with something in every section. */
+const WORLD_CARD = {
+  refId: "00000000-0000-4000-8000-0000000000f1",
+  system: "warenwirtschaft",
+  record: "7",
+  url: "https://erp.example.com/7",
+  kind: "company",
+  name: LONG,
+  status: "a",
+  statusLabel: LONG,
+  statusLabelTranslations: {},
+  isOpen: true,
+  archived: true,
+  dueOn: "2026-12-31",
+  changedAt: MINUTES_AGO,
+};
+const WORLD_THING = {
+  refId: WORLD_CARD.refId,
+  kind: "company",
+  name: LONG,
+  roles: ["customer"],
+  records: [1, 2, 3].map((n) => ({
+    ...WORLD_CARD,
+    refId: WORLD_CARD.refId.replace(/1$/, String(n)),
+    url: n === 1 ? WORLD_CARD.url : null,
+    createdAt: null,
+    facts: [
+      {
+        key: "web",
+        label: "Web address",
+        labelTranslations: {},
+        type: "text",
+        value: `https://example.com/${"x".repeat(80)}`,
+        valueLabel: null,
+        valueLabelTranslations: {},
+        currency: null,
+      },
+    ],
+  })),
+  links: ["person", "invoice"].map((kind, n) => ({
+    kind: "belongs_to",
+    outward: false,
+    record: { ...WORLD_CARD, kind, refId: WORLD_CARD.refId.replace(/1$/, String(n + 4)) },
+  })),
+  moreOf: ["invoice"],
+  linkCursors: {},
+  history: [
+    {
+      record: WORLD_CARD,
+      what: "approved",
+      at: MINUTES_AGO,
+      byAgent: true,
+      agent: LONG,
+      person: "Anna",
+      reason: LONG,
+      outcome: "not_done",
+      field: null,
+      fieldLabel: null,
+      fieldLabelTranslations: {},
+      old: null,
+      oldLabel: null,
+      oldLabelTranslations: {},
+      new: null,
+      newLabel: null,
+      newLabelTranslations: {},
+    },
+  ],
+  moreHistory: false,
+  historyCursor: null,
+  open: [{ ...WORLD_CARD, kind: "ticket" }],
+  moreOpen: true,
+  waiting: [],
+  corrections: [{ refId: WORLD_CARD.refId, other: WORLD_CARD, verdict: "different" }],
+  suggestions: [{ a: WORLD_CARD, b: WORLD_CARD, reason: "vat" }],
+  silent: ["zeiterfassung"],
+  byOwnLogin: true,
+};
+
 const page = <T>(items: T[]) => ({ items, totalCount: items.length });
 
 const AGENT = {
@@ -181,6 +259,17 @@ function pageFixtures(): Record<string, Fixture> {
       more: true,
       silent: ["zeiterfassung"],
       byOwnLogin: true,
+    },
+    "/world/things/*": WORLD_THING,
+    "/world/things/*/queries": {
+      queries: [1, 2].map((n) => ({
+        key: `q${n}`,
+        label: LONG,
+        labelTranslations: {},
+        kind: "invoice",
+      })),
+      silent: [],
+      byOwnLogin: false,
     },
     "/notifications/unread-count": { count: 0 },
     "/notifications": { items: [], totalCount: 0, nextCursor: null },
@@ -323,6 +412,15 @@ for (const [path, title] of PAGES) {
     expect(await overflowing(tab)).toEqual([]);
   });
 }
+
+test("the page of a thing in the company overview fits the phone", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await expect(tab.getByRole("heading", { level: 2, name: LONG })).toBeVisible();
+  await expect(tab.getByRole("region", { name: "Corrected by hand" })).toBeVisible();
+  await tab.waitForLoadState("networkidle");
+  expect(await overflowing(tab)).toEqual([]);
+});
 
 test("a plain text-sm field on another page is 16px, so iOS does not zoom", async ({
   page: tab,
