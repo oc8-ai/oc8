@@ -27,6 +27,7 @@ from oc8.runtime.fencing import fence, one_line
 from oc8.world import read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.contract import LinkKind
+from oc8.world.looks import Fact
 from oc8.world.read import Card, Line, Marks, Record
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
@@ -471,11 +472,17 @@ def _record(one: Record, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]
     found = at.get(one.ref_id)
     return _entry(one, at) | _set(
         created=_time(one.created_at) if one.created_at else None,
-        facts=_within(one.facts, _MOST_FACTS),
+        facts=_within({fact.label: _told(fact) for fact in one.facts}, _MOST_FACTS),
         read_with={"tool": found.tool, "arguments": found.arguments}
         if found and found.tool
         else None,
     )
+
+
+def _told(fact: Fact) -> Any:
+    if fact.value_label is not None:
+        return fact.value_label
+    return f"{fact.value} {fact.currency}" if fact.currency else fact.value
 
 
 def _live(record: Mapping[str, Any], urls: Mapping[str, str]) -> dict[str, Any]:

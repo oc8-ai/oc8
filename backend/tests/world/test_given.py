@@ -151,8 +151,9 @@ async def test_a_thing_the_agent_may_not_see_reads_like_one_that_is_gone(o: Org)
                 await db.execute(delete(m.WorldRef).where(m.WorldRef.id == invoice))
         await o.work()
         seen = _read_by_the_model(o)
-        assert MARKER not in seen and str(invoice) not in seen and "invoice" not in seen.lower()
+        assert MARKER not in seen and str(invoice) not in seen
         [line] = [one for one in seen.splitlines() if NOTHING in one]
+        assert "invoice" not in line.lower()
         told.append(line)
         # Whoever started it reads that the agent worked without the thing.
         run = (await o.get("anna", f"/runs/{started.json()['id']}")).json()

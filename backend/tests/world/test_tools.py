@@ -191,7 +191,7 @@ async def test_each_tool_answers_in_each_runtime(chart: Chart, through: Through)
     assert "order" in system["holds_kinds"]
 
     seen = await says("world_look", ref=str(firm))
-    assert seen["name"] == "Solar21" and seen["records"][0]["facts"] == {"city": "Solar21"}
+    assert seen["name"] == "Solar21" and seen["records"][0]["facts"] == {"City": "Solar21"}
     assert [one["ref"] for one in seen["links"]] == [str(order)]
     assert "quotes_and_orders" in {one["query"] for one in seen["queries"]}
     assert (await says("world_connect", a=str(firm), b=str(order)))["way"][-1]["ref"] == str(order)
