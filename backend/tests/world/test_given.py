@@ -435,7 +435,7 @@ async def test_a_turn_loses_no_more_than_the_limit(
     monkeypatch.setattr(given, "NAMED_WITHIN_S", 1.0)
     began = time.monotonic()
     await o.get("dora", f"/chat/sessions/{chat}")
-    assert time.monotonic() - began < 6
+    assert time.monotonic() - began < 4
     began = time.monotonic()
     await _turn(o, "dora", chat)
     assert time.monotonic() - began < 8
