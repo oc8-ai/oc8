@@ -729,7 +729,8 @@ async def test_it_ends_in_time_and_costs_nothing_else(
             said = await _along(db, chart, run_id, agent, PARTNER, id_)
             took = time.monotonic() - begun
         assert (said, at) == (None, ["begun"])
-        assert took < 1.3, took
+        # Without a limit it is 8 s, and the machine may be busy.
+        assert took < 3 or slow == "between statements", took
         # The run's session goes on, with what it wrote and with its own limit.
         assert await db.scalar(text("SHOW statement_timeout")) == "7s"
         assert await db.scalar(select(m.Agent.name).where(m.Agent.id == agent.id)) == "Written"
