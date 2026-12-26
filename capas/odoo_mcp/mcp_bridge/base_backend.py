@@ -218,5 +218,19 @@ def is_method_missing(reason: str, method: str) -> bool:
     )
 
 
+def is_model_missing(kind: str, reason: str, model: str) -> bool:
+    """The whole text has to match, as for a missing method."""
+    if kind == "KeyError":
+        return reason.strip("'\"") == model
+    name = re.escape(model)
+    return bool(
+        re.fullmatch(
+            rf"(?:the model|object) ['\"]?{name}['\"]? (?:doesn't|does not) exist\.?",
+            reason,
+            re.IGNORECASE,
+        )
+    )
+
+
 def is_id(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0

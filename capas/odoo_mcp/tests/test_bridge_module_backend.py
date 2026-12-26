@@ -1255,6 +1255,43 @@ async def test_a_missing_right_does_not_end_the_login(
     assert odoo.count("/mcp/auth/validate") == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "is_answer"),
+    [
+        ("Invalid field 'nope' on 'res.partner'", True),
+        ("Invalid field res.partner.nope in leaf ('nope', '=', 1)", True),
+        ("Object res.partner doesn't exist", True),
+        ("'res.partner'", True),
+        ("The method 'res.partner.read' does not exist", True),
+        ("Record does not exist or has been deleted.\n(Record: res.partner(5,), User: 7)", True),
+        ("You are not allowed to access 'Contact' (res.partner) records.", True),
+        ("Sorry, Jane Doe (id=7) doesn't have 'read' access to:\n- Country (res.country)", True),
+        ("Access Denied by record rules", True),
+        # In the language of the user.
+        ("Sie dürfen nicht auf „Kontakt“ (res.partner) zugreifen.", True),
+        ("Jane hat kein Leserecht für:\n- Kontakt (res.partner: 12)", True),
+        ("could not serialize access due to concurrent update", False),
+        ("canceling statement due to statement timeout", False),
+        ("The Connection Pool Is Full", False),
+        ("server closed the connection unexpectedly", False),
+        ("SSL SYSCALL error: EOF detected", False),
+        ("cursor already closed", False),
+        ('relation "res_partner" is locked', False),
+        ("MemoryError", False),
+        ("", False),
+    ],
+)
+async def test_only_what_odoo_is_known_to_say_is_an_answer(
+    odoo: FakeOdoo, backend: Any, text: str, is_answer: bool
+) -> None:
+    """The module gives a passing fault the same code as a missing right."""
+    odoo.execute = lambda r: fault(500, f"{_PREFIX}{text}")
+    with pytest.raises(OdooRefused) as caught:
+        await _read(backend)
+    assert caught.value.refused is is_answer
+
+
 # ---- settings ----------------------------------------------------------------
 
 

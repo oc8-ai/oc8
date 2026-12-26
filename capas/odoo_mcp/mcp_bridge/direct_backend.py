@@ -46,6 +46,7 @@ from mcp_bridge.base_backend import (
     check_model_name,
     is_id,
     is_method_missing,
+    is_model_missing,
     sendable,
 )
 from mcp_bridge.config import BridgeConfig
@@ -515,7 +516,7 @@ class DirectBackend(BaseBackend[_Login]):
         # turn the model into "[hidden].order".
         reason = stated_reason(raised.message).removeprefix("404 Not Found: ")
         reason = re.sub(r"^the method ", "The method ", reason)
-        if target is not None and _is_model_missing(kind, reason, target[0]):
+        if target is not None and is_model_missing(kind, reason, target[0]):
             return OdooRefused(f"Model '{target[0]}' not found in Odoo instance.")
         missing = target is not None and is_method_missing(reason, target[1])
         # Says whose words follow: the rest of the bridge's refusals are its own.
@@ -595,17 +596,3 @@ def _major(info: Any) -> int:
     if found is None:
         raise OdooUnreachable(_NOT_FOUND)
     return int(found[1])
-
-
-def _is_model_missing(kind: str, reason: str, model: str) -> bool:
-    """The whole text has to match, as for a missing method."""
-    if kind == "KeyError":
-        return reason.strip("'\"") == model
-    name = re.escape(model)
-    return bool(
-        re.fullmatch(
-            rf"(?:the model|object) ['\"]?{name}['\"]? (?:doesn't|does not) exist\.?",
-            reason,
-            re.IGNORECASE,
-        )
-    )
