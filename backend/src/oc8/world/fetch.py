@@ -47,7 +47,7 @@ from oc8.world.sources import (
 )
 
 if TYPE_CHECKING:
-    from oc8.world.contract import EntityDecl, PageDecl, WorldDecl
+    from oc8.world.contract import EntityDecl, PageDecl, QueryDecl, WorldDecl
 
 logger = logging.getLogger(__name__)
 
@@ -356,6 +356,51 @@ async def look(
             for n in by_source[source_id]:
                 answers[n] = None
     return answers
+
+
+def query_arguments(
+    world: WorldDecl, query: QueryDecl, record_ids: Sequence[int | str]
+) -> dict[str, Any]:
+    """The call a declared query with the list tool is, before core narrows it: one
+    page, with the id of every record."""
+    page = world.page
+    arguments = query.call_arguments(record_ids)
+    fields = arguments.get(page.fields) or world.entities[query.entity].fields
+    limit = arguments.get(page.limit)
+    return arguments | {
+        page.fields: ["id", *(name for name in fields if name != "id")],
+        page.limit: min(limit, page.size) if type(limit) is int and limit > 0 else page.size,
+        page.offset: 0,
+    }
+
+
+async def run_declared(
+    db: AsyncSession,
+    source: m.WorldSource,
+    query: QueryDecl,
+    *,
+    login: Login,
+    record_ids: Sequence[int | str],
+) -> Page:
+    """What a declared query finds for these records with `login`, for the one person
+    who may use it. Not the `fixed` arguments of the map's own pages: it finds what a
+    call of theirs would. Raises as `fetch_page`; nothing is stored."""
+    ends = time.monotonic() + PAGE_TIMEOUT_S
+    conn, world, integration = await _ready(db, source, login)
+    launch = await _launch(db, conn, integration, login)
+    page = world.page
+    arguments = query_arguments(world, query, record_ids)
+    # Last, so that it can only narrow.
+    where = [*arguments[page.filter], *world.entities[query.entity].leave_out]
+    asked = arguments | {page.filter: where}
+    try:
+        text = await _call(conn, launch, query.tool, asked, deadline=ends)
+    except _Refused:
+        await LoginCheck().require(db, login, deadline=ends)
+        raise LoginRefused("kind_not_readable") from None
+    # The address may have changed while the system answered.
+    await _ready(db, source, login)
+    return _page(text, page, asked[page.fields], limit=asked[page.limit], offset=0)
 
 
 def lacks_optional(source: m.WorldSource, entity: str) -> bool:

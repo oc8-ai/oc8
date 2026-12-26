@@ -732,6 +732,7 @@ search_label = "Durchsucht"
 [connections.config.focus_spec.labels]
 "crm.lead" = "Lead"
 "sale.order" = "Angebot"
+"account.move" = "Rechnung"
 "res.partner" = "Kontakt"
 "helpdesk.ticket" = "Ticket"
 "helpdesk.stage" = "Ticket-Stufe"
@@ -923,6 +924,7 @@ base_url_path = ["env", "ODOO_URL"]
 [connections.record_url.models]
 "crm.lead" = "crm.lead"
 "sale.order" = "sale.order"
+"account.move" = "account.move"
 "res.partner" = "res.partner"
 "helpdesk.ticket" = "helpdesk.ticket"
 "helpdesk.stage" = "helpdesk.stage"

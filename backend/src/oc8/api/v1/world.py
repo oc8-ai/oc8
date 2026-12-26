@@ -27,13 +27,16 @@ from oc8.authz.permissions import MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.data_rights.asker import subject_asker
 from oc8.schemas.dto import (
     NamedDTO,
+    WorldAnswerDTO,
     WorldAreaPreviewDTO,
     WorldChangesDTO,
     WorldFoundDTO,
     WorldKindPreviewDTO,
     WorldPreviewDTO,
+    WorldQueriesDTO,
     WorldSourceDTO,
     WorldSuggestedDTO,
+    WorldSystemsDTO,
     WorldThingDTO,
     WorldWayDTO,
 )
@@ -61,6 +64,7 @@ from oc8.world.sources import (
     switch_off,
     switch_on,
 )
+from oc8.world.ways import Nothing, offered, run_query, system_map
 
 router = APIRouter(prefix="/world")
 _MANAGE = [Depends(require_permission(perm(WORLD, MANAGE)))]
@@ -312,6 +316,33 @@ async def list_changes(
 async def list_suggestions(db: DbSession, principal: CurrentPrincipal) -> WorldSuggestedDTO:
     found = await read.suggestions(db, await _sight(db, principal))
     return WorldSuggestedDTO.model_validate(found)
+
+
+@router.get("/systems", response_model=WorldSystemsDTO, dependencies=_VIEW)
+async def list_systems(db: DbSession, principal: CurrentPrincipal) -> WorldSystemsDTO:
+    return WorldSystemsDTO.model_validate(await system_map(db, await _sight(db, principal)))
+
+
+@router.get("/things/{ref_id}/queries", response_model=WorldQueriesDTO, dependencies=_VIEW)
+async def list_queries(
+    ref_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+) -> WorldQueriesDTO:
+    asker = await subject_asker(db, principal.tenant_id, principal.subject)
+    found = await offered(db, asker=asker, agent=None, own_login=True, ref_id=ref_id)
+    if isinstance(found, Nothing):
+        raise _nothing()
+    return WorldQueriesDTO.model_validate(found)
+
+
+@router.post("/things/{ref_id}/queries/{key}", response_model=WorldAnswerDTO, dependencies=_VIEW)
+async def ask_query(
+    ref_id: uuid.UUID, key: str, db: DbSession, principal: CurrentPrincipal
+) -> WorldAnswerDTO:
+    asker = await subject_asker(db, principal.tenant_id, principal.subject)
+    found = await run_query(db, asker=asker, agent=None, own_login=True, ref_id=ref_id, key=key)
+    if isinstance(found, Nothing):
+        raise _nothing()
+    return WorldAnswerDTO.model_validate(found)
 
 
 @router.post("/corrections", status_code=status.HTTP_204_NO_CONTENT, dependencies=_CORRECT)
