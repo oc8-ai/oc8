@@ -4078,7 +4078,8 @@ class WorldNoteDTO(CamelModel):
     person: str | None
     agent: str | None
     mine: bool
-    #: `DELETE /world/notes/{id}`: whoever wrote it, or may correct the map.
+    #: `DELETE /world/notes/{id}`: whoever wrote it, whom the run that wrote it was for, or
+    #: who may correct the map.
     may_delete: bool = False
 
 

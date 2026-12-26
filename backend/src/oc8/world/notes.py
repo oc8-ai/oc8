@@ -1,6 +1,7 @@
 """Notes at a record of the map: what people and agents of departments want others to
 know of it. They are the organisation's own and no copy of a system, so nothing here is
-fetched again, and none goes with its source or with time.
+fetched again, and none goes with its source. Only what is no longer there loses its old
+notes (`retention`).
 
 Whoever sees the record sees a person's note. An agent's was made from what its run had
 read by then, so it also takes the rights to that, as an event of a run does. A model
@@ -11,6 +12,7 @@ Who may see the record is the caller's to ask (`read.spot`, `read.view`).
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections import deque
 from collections.abc import Collection
@@ -22,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
-from oc8.data_rights.touched import holds_only
+from oc8.data_rights.touched import entries_of, holds_only, member_of
 from oc8.guardrails.setup_audit import take_within
 from oc8.world.joins import Name
 from oc8.world.sight import WorldSight
@@ -32,6 +34,9 @@ from oc8.world.tool_schemas import MOST_NOTE_CHARS
 PER_WINDOW: Final = 10
 WINDOW_S: Final = 60.0
 PER_RUN: Final = 10
+#: How long the same words of a person at the same record are the same note: they press
+#: again when the answer did not reach them.
+SAME_FOR: Final = dt.timedelta(minutes=5)
 _written: dict[uuid.UUID, deque[float]] = {}
 
 
@@ -85,6 +90,47 @@ async def readable(db: AsyncSession, sight: WorldSight, note_id: uuid.UUID) -> m
     return found
 
 
+async def own(db: AsyncSession, sight: WorldSight, note_id: uuid.UUID) -> m.WorldNote | None:
+    """The note, if the asker wrote it, whether or not they still see its record."""
+    note = m.WorldNote
+    found: m.WorldNote | None = await db.scalar(
+        select(note).where(
+            note.tenant_id == sight.tenant_id,
+            note.id == note_id,
+            note.member_id == sight.member_id,
+            note.member_id.is_not(None),
+        )
+    )
+    return found
+
+
+async def for_member(
+    db: AsyncSession, note_ids: Collection[uuid.UUID], member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """Those of these notes that agents wrote in a run that was for the person. A note made
+    through their own login is, too: nobody else sees that it is there."""
+    from oc8.data_rights.asker import resolve_asker
+
+    if member_id is None or not note_ids:
+        return frozenset()
+    note = m.WorldNote
+    rows = list(await db.scalars(select(note).where(note.id.in_(note_ids), note.by_agent)))
+    runs = await db.scalars(
+        select(m.AgentRun).where(m.AgentRun.id.in_({row.run_id for row in rows} - {None}))
+    )
+    theirs = set[uuid.UUID]()
+    for run in runs:
+        asker = await resolve_asker(db, run)
+        if asker.kind == "person" and asker.member_id == member_id:
+            theirs.add(run.id)
+    return frozenset(
+        row.id
+        for row in rows
+        if row.run_id in theirs
+        or member_id in {member_of(entry) for entry in entries_of(row.data_rights)}
+    )
+
+
 def record_of(note: m.WorldNote) -> Name:
     return note.system_key, note.target, note.entity, note.record_id
 
@@ -111,10 +157,43 @@ async def full(db: AsyncSession, run: m.AgentRun) -> bool:
     return (await db.scalar(of_it) or 0) >= PER_RUN
 
 
+async def has_written(db: AsyncSession, run: m.AgentRun, words: str) -> bool:
+    """These words, wherever it was."""
+    note = m.WorldNote
+    of_it = note.tenant_id == run.tenant_id, note.run_id == run.id, note.text == words
+    return await db.scalar(select(note.id).where(*of_it).limit(1)) is not None
+
+
+async def _the_same(
+    db: AsyncSession, record: Name, words: str, by: uuid.UUID, *whose: ColumnElement[bool]
+) -> m.WorldNote | None:
+    """The note that says this there already. Whoever writes the same at the same time
+    waits here until the first one is stored."""
+    note = m.WorldNote
+    key = "\x1f".join(("world-note", str(by), *record, words))
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+    at = tuple_(note.system_key, note.target, note.entity, note.record_id)
+    found: m.WorldNote | None = await db.scalar(
+        select(note)
+        .where(at == record, note.text == words, *whose)
+        .order_by(note.created_at)
+        .limit(1)
+    )
+    return found
+
+
 async def write(
     db: AsyncSession, record: Name, words: str, *, actor: Principal, member_id: uuid.UUID | None
 ) -> m.WorldNote:
-    """A person's. `words`: `cleaned`."""
+    """A person's. `words`: `cleaned`. The first one, when they just wrote the same."""
+    if member_id is not None:
+        whose = (
+            m.WorldNote.tenant_id == actor.tenant_id,
+            m.WorldNote.member_id == member_id,
+            m.WorldNote.created_at > func.clock_timestamp() - SAME_FOR,
+        )
+        if (first := await _the_same(db, record, words, member_id, *whose)) is not None:
+            return first
     note = _note(actor.tenant_id, record, words, by_agent=False, member_id=member_id)
     db.add(note)
     await db.flush()
@@ -122,14 +201,21 @@ async def write(
     return note
 
 
-async def write_for_run(db: AsyncSession, record: Name, words: str, *, run: m.AgentRun) -> None:
-    """The agent's, with what its run has read up to now, the look at the record included."""
+async def write_for_run(db: AsyncSession, record: Name, words: str, *, run: m.AgentRun) -> bool:
+    """The agent's, with what its run has read up to now, the look at the record included.
+    What the run wrote there already stays as it is. False: it has written its last."""
     from oc8.world.touches import mark_now
 
+    whose = m.WorldNote.tenant_id == run.tenant_id, m.WorldNote.run_id == run.id
+    if await _the_same(db, record, words, run.id, *whose) is not None:
+        return True
+    if await full(db, run):
+        return False
     mark = await mark_now(db, run.id)
     of = {"agent_id": run.agent_id, "run_id": run.id, "data_rights": mark}
     db.add(_note(run.tenant_id, record, words, by_agent=True, **of))
     await db.flush()
+    return True
 
 
 def _note(tenant_id: uuid.UUID, record: Name, words: str, **of: Any) -> m.WorldNote:
@@ -169,8 +255,12 @@ async def _audit(db: AsyncSession, note: m.WorldNote, action: str, actor: Princi
 __all__ = [
     "PER_RUN",
     "PER_WINDOW",
+    "SAME_FOR",
     "cleaned",
+    "for_member",
     "full",
+    "has_written",
+    "own",
     "readable",
     "record_of",
     "remove",

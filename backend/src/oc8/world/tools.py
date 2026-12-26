@@ -415,9 +415,10 @@ async def _write_note(
         words = notes.cleaned(arguments.get("text"))
     except ValueError as exc:
         raise _Refused(f"`text` {exc}") from None
-    if await notes.full(db, run):
+    no_more = _Refused(f"this run has written its {notes.PER_RUN} notes")
+    if await notes.full(db, run) and not await notes.has_written(db, run, words):
         # Before anything is looked up, so that it says nothing of the record.
-        raise _Refused(f"this run has written its {notes.PER_RUN} notes")
+        raise no_more
 
     async def there(db: AsyncSession, sight: WorldSight, _: AsAsked) -> read.Spot | None:
         return await read.spot(db, sight, ref_id)
@@ -426,7 +427,8 @@ async def _write_note(
     told = None
     if (at := asked.answer) is not None:
         # After the run was marked with the look: the note carries that too.
-        await notes.write_for_run(db, at.name, words, run=run)
+        if not await notes.write_for_run(db, at.name, words, run=run):
+            raise no_more
         told = _Told(
             at.made_from,
             parts={"noted": [_set(ref=str(ref_id), kind=at.card.kind, name=_clean(at.card.name))]},
