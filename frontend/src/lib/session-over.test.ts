@@ -206,6 +206,176 @@ describe("a session another tab has ended", () => {
   });
 });
 
+describe("two tabs that renew the session at once", () => {
+  const NEWER = () => token("anna", NOW + 7);
+  let refreshed: (r: Response) => void;
+  /** `/one` is refused under the first token; the refresh waits for `refreshed`. */
+  const refusedOnce = (path: string, init: RequestInit) => {
+    if (path.endsWith("/refresh")) return new Promise<Response>((r) => (refreshed = r));
+    const { authorization } = init.headers as Record<string, string>;
+    return json(authorization === `Bearer ${window.localStorage.getItem("refused")}` ? 401 : 200);
+  };
+  beforeEach(() => {
+    window.localStorage.setItem("refused", token("anna"));
+    answer = refusedOnce;
+  });
+  const stillSignedIn = (as: string) => {
+    expect(window.localStorage.getItem(KEY)).toBe(as);
+    expect(window.localStorage.getItem(api.SIGNED_OUT_KEY)).toBeNull();
+  };
+
+  it.each([true, false])("goes on when the other one was faster (told: %s)", async (told) => {
+    const save = api.api.post("/one");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    const tell = stored(KEY, NEWER());
+    if (told) tell();
+    refreshed(json(200, { token: token("anna", NOW + 3) }));
+    await expect(save).resolves.toEqual({});
+    stillSignedIn(NEWER());
+  });
+
+  it("goes on when it was the faster one", async () => {
+    const save = api.api.post("/one");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    refreshed(json(200, { token: NEWER() }));
+    await expect(save).resolves.toEqual({});
+    stored(KEY, token("anna", NOW + 9))();
+    await api.api.get("/two");
+    stillSignedIn(token("anna", NOW + 9));
+  });
+
+  it.each([401, 404, 500])(
+    "keeps the newer token when its own refresh fails (%i)",
+    async (code) => {
+      const save = api.api.post("/one");
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      stored(KEY, NEWER());
+      refreshed(json(code));
+      await expect(save).resolves.toEqual({});
+      stillSignedIn(NEWER());
+    },
+  );
+
+  it("keeps the newer token where no refresh can be asked for", async () => {
+    answer = () => json(404);
+    await api.restoreSession();
+    let refuse: (r: Response) => void = () => undefined;
+    answer = () => new Promise((resolve) => (refuse = resolve));
+    const save = api.api.post("/one");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    answer = refusedOnce;
+    stored(KEY, NEWER());
+    refuse(json(401));
+    await expect(save).resolves.toEqual({});
+    stillSignedIn(NEWER());
+  });
+
+  it.each([200, 401])("does not sign out who has signed in since (refresh: %i)", async (code) => {
+    const save = api.api.post("/one");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    // The event has not arrived.
+    stored(KEY, token("ben"));
+    refreshed(json(code, { token: NEWER() }));
+    await expect(save).rejects.toThrow("another tab");
+    stillSignedIn(token("ben"));
+    expect(sent.filter((one) => one.endsWith("ben"))).toEqual([]);
+  });
+
+  it("does not end a session that came while the renewed token was refused", async () => {
+    let refuse: (r: Response) => void = () => undefined;
+    const save = api.api.post("/one");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    answer = () => new Promise((resolve) => (refuse = resolve));
+    refreshed(json(200, { token: NEWER() }));
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    stored(KEY, token("ben"));
+    refuse(json(401));
+    await expect(save).rejects.toThrow();
+    stillSignedIn(token("ben"));
+    // The device's session on the server is Ben's by now.
+    expect(sent).toHaveLength(3);
+  });
+
+  it("does not end one that came while the server was told of the sign-out", async () => {
+    let told: (r: Response) => void = () => undefined;
+    answer = (path) => {
+      if (path.endsWith("/refresh")) return json(200, { token: NEWER() });
+      if (path.endsWith("/sign-out")) return new Promise((resolve) => (told = resolve));
+      return json(401);
+    };
+    const save = api.api.post("/one");
+    await vi.waitFor(() => expect(sent.at(-1)).toContain("/sign-out"));
+    stored(KEY, token("ben"));
+    told(json(200));
+    await expect(save).rejects.toThrow();
+    stillSignedIn(token("ben"));
+  });
+
+  it("starts with the token another tab has fetched meanwhile", async () => {
+    window.localStorage.setItem(KEY, token("anna", NOW - 9000));
+    const restored = api.restoreSession();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    stored(KEY, NEWER());
+    refreshed(json(200, { token: token("anna", NOW + 3) }));
+    expect(await restored).toBe("restored");
+    stillSignedIn(NEWER());
+  });
+
+  it("still signs out when nothing newer is there", async () => {
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...original, reload },
+    });
+    const save = api.api.post("/one");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    refreshed(json(401));
+    await expect(save).rejects.toThrow("session expired");
+    expect(window.localStorage.getItem(KEY)).toBeNull();
+    expect(window.localStorage.getItem(api.SIGNED_OUT_KEY)).toBe("1");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops only the expired token it started with", async () => {
+    window.localStorage.setItem(KEY, token("anna", NOW - 9000));
+    const restored = api.restoreSession();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const other = token("anna", NOW - 8000);
+    stored(KEY, other);
+    refreshed(json(401));
+    await restored;
+    expect(window.localStorage.getItem(KEY)).toBe(other);
+  });
+
+  it("does not end the provider's session of who signs in while it asks for it", async () => {
+    const location = { ...original, reload, href: "here" };
+    Object.defineProperty(window, "location", { configurable: true, value: location });
+    let config: (r: Response) => void = () => undefined;
+    answer = () => new Promise((resolve) => (config = resolve));
+    const out = api.logoutCommunity();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    stored(KEY, token("ben"))();
+    config(json(200, { ssoLogoutUrl: "https://sso.example.com/logout" }));
+    await out;
+    expect(location.href).toBe("here");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves alone who signs in while the notice of a sign-out is read", async () => {
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...original, reload },
+    });
+    api.endLocalSession();
+    // Nobody was signed in, so this ends no session here.
+    window.localStorage.removeItem(api.SIGNED_OUT_KEY);
+    stored(KEY, token("ben"))();
+    await api.logoutCommunity({ ended: true });
+    stillSignedIn(token("ben"));
+    expect(sent).toEqual([]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the searched word", () => {
   const ends: [string, () => void][] = [
     ["another tab", () => stored(KEY, token("ben"))()],

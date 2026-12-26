@@ -58,7 +58,7 @@ async function run(t: (en: string, de: string) => string): Promise<void> {
     }
     // Owns its own reload/SSO-redirect -- see its doc comment in api.ts. A
     // reload here would race a pending SSO redirect and silently cancel it.
-    await logoutCommunity();
+    await logoutCommunity({ ended: true });
   } else {
     logoutDev();
     window.location.reload();

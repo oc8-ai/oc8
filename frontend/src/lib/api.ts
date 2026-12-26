@@ -136,16 +136,22 @@ export function endLocalSession(): void {
  *  session (e.g. Keycloak in oc8-saas), redirects to its logout endpoint --
  *  otherwise reloads in place, same as before this existed. Owns its own
  *  end-of-flow navigation: a caller-side reload right after would race the
- *  SSO redirect and win, silently cancelling it. */
-export async function logoutCommunity(): Promise<void> {
+ *  SSO redirect and win, silently cancelling it.
+ *  `ended`: the caller has cleared the local session already. */
+export async function logoutCommunity({ ended = false } = {}): Promise<void> {
   if (typeof window === "undefined" || over) return;
-  endLocalSession();
+  if (!ended) endLocalSession();
+  else if (hasCommunitySession()) {
+    // Somebody has signed in since, in another tab: theirs to keep.
+    window.location.reload();
+    return;
+  }
   // /auth/config is unguarded, so this works with the token already gone.
   try {
     const res = await fetch(`${API_URL}/auth/config`);
     // The provider's session may be the other person's by now.
     if (over) return;
-    if (res.ok) {
+    if (res.ok && !hasCommunitySession()) {
       const config = (await res.json()) as { ssoLogoutUrl?: string | null };
       if (config.ssoLogoutUrl) {
         // Without post_logout_redirect_uri, Keycloak shows its own logout
@@ -308,8 +314,13 @@ const refreshFromCookie: SessionRenewer = async () => {
     if (!res.ok) return false;
     const body = (await res.json()) as { token?: unknown };
     if (typeof body.token !== "string") return false;
-    // Only if nobody signed in or out meanwhile.
-    if (over || isMarkedSignedOut() || tokenStore.get() !== before) return false;
+    if (over || isMarkedSignedOut()) return false;
+    // Another tab was faster. Its token stays: whose it is, `request` looks.
+    const now = tokenStore.get();
+    if (now !== before) {
+      lastCookieOutcome = now === null ? "refused" : "restored";
+      return now !== null;
+    }
     tokenStore.set(body.token);
     lastCookieOutcome = "restored";
     return true;
@@ -497,12 +508,13 @@ function tokenExpired(token: string): boolean {
 export async function restoreSession(): Promise<RestoreOutcome> {
   if (sessionRenewer || over) return "refused";
   let outcome: RestoreOutcome = "refused";
+  const before = tokenStore.get();
   if (!cookieRefreshUnsupported && !isMarkedSignedOut()) {
     outcome = (await renewSession()) ? "restored" : lastCookieOutcome;
   }
   if (outcome === "refused" && !over) {
     const token = tokenStore.get();
-    if (token && tokenExpired(token)) tokenStore.clear();
+    if (token && token === before && tokenExpired(token)) tokenStore.clear();
   }
   return outcome;
 }
@@ -545,9 +557,14 @@ export async function revokeAllSessions(): Promise<void> {
   });
 }
 
-function signOutExpired(): Promise<never> {
-  // The token that would be dropped is the other person's.
+/** `refused`: the token nothing could renew. Only that one is dropped: another
+ *  tab may have stored a good one since, of the same person or the next. */
+function signOutExpired(refused: string): Promise<never> {
   assertNotOver();
+  const now = storedToken();
+  if (now !== null && now !== refused) {
+    return Promise.reject(new Error("the sign-in changed in another tab"));
+  }
   signingOut ??= (async (): Promise<never> => {
     // The token died (its TTL, or a role that stopped resolving) and nothing
     // could renew it. Drop it and reload: <DevSignIn>/<CommunitySignIn>
@@ -590,9 +607,6 @@ async function request<T>(
   let res = await send(token);
   if (res.status === 401) {
     assertNotOver();
-    if (!sessionRenewer && (cookieRefreshUnsupported || isMarkedSignedOut())) {
-      return signOutExpired();
-    }
     // One retry at most, and only with a token that differs from the one just
     // refused: either another request already renewed the session while this
     // one was in flight, or the renewer just did. A second 401 signs out --
@@ -600,16 +614,23 @@ async function request<T>(
     // still refuses cannot loop. A truly revoked token therefore costs one
     // renewal before the sign-out.
     let current = await getToken().catch(() => null);
-    let renewalFailed = false;
     if (current === token) {
-      if (await renewSession()) current = await getToken().catch(() => null);
-      else renewalFailed = true;
-    }
-    // The renewal could not ASK (a network error or a 5xx on the refresh): that
-    // is no answer, so the person is not signed out for it. The request fails
-    // like any other and works again when the server does.
-    if (renewalFailed && !sessionRenewer && lastCookieOutcome === "unreachable") {
-      throw await toError(res);
+      const renewed = await renewSession();
+      // Read again also after a failure: another tab may have done it meanwhile.
+      current = await getToken().catch(() => null);
+      // The renewal could not ASK (a network error or a 5xx on the refresh): that
+      // is no answer, so the person is not signed out for it. The request fails
+      // like any other and works again when the server does.
+      if (
+        !renewed &&
+        current === token &&
+        !sessionRenewer &&
+        lastCookieOutcome === "unreachable" &&
+        !cookieRefreshUnsupported &&
+        !isMarkedSignedOut()
+      ) {
+        throw await toError(res);
+      }
     }
     assertNotOver();
     // Stored already, though this tab has not been told yet: neither send this
@@ -617,15 +638,15 @@ async function request<T>(
     if (current !== null && areTwoPersons(token, current)) {
       throw new Error("the sign-in changed in another tab");
     }
-    if (current === null || current === token) return signOutExpired();
+    if (current === null || current === token) return signOutExpired(token);
     res = await send(current);
     if (res.status === 401) {
       // A renewed token the API still refuses. The sign-out marker keeps the
       // next start from restoring it; ending the device session on the server
       // too (best effort) closes that for every other tab and device.
       assertNotOver();
-      await signOutOnServer();
-      return signOutExpired();
+      if (storedToken() === current) await signOutOnServer();
+      return signOutExpired(current);
     }
   }
   if (!res.ok) throw await toError(res);
