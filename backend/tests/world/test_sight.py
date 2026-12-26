@@ -1038,6 +1038,31 @@ async def test_more_records_than_a_page_are_asked_for_in_pages(chart: Chart) -> 
     assert [len(ids) for ids in chart.bridge.asked("sale.order")] == [130, 130]
 
 
+async def test_through_an_agent_nobody_hears_what_runs_with_their_own_login_read(
+    chart: Chart,
+) -> None:
+    """What such a run said is for the person, not for an agent others ask as well."""
+    ref = await chart.ref("S1", "sale.order")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(ref)
+    await chart.event(ref, "task_done", read={f"{chart.keys['odoo']}:member:{anna}"})
+    mine = await chart.acme.team(
+        "Mine", kind="personal", owner_member_id=anna, frame={"closed": True, **REACH["frame"]}
+    )
+    told = []
+    for agent in (
+        None,
+        await chart.acme.agent(mine, narrowing=REACH["frame"]),
+        await _agent(chart),
+    ):
+        async with chart.asks(anna, agent) as (db, sight):
+            thing = await view(db, sight, ref)
+        assert thing is not None
+        told.append([line.what for line in thing.history])
+    assert told == [["task_done"], ["task_done"], []]
+
+
 async def test_an_own_login_counts_through_an_agent_that_reaches_the_system(
     chart: Chart,
 ) -> None:
