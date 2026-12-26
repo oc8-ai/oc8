@@ -1155,6 +1155,24 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.88.0:** the company overview gets its pages, notes, and
+  tools for Oscar and the agents. The guide is
+  [Company overview](user/company-overview.md). **One migration** (0196: one new
+  table, `world_note`, empty), no new environment variables.
+  - **The migration gives up after waiting five seconds for a lock**, for
+    instance while a transaction that changed a run is still open. Nothing is
+    changed then; run it again.
+  - **Update the app and the capas tree together** (`odoo_mcp` 1.17.0): the names
+    of fields and statuses on the pages come from the capa.
+  - **Where a system is switched on, Oscar and the agents use the overview at
+    once**, within the data rights of whoever they work for. Before the update,
+    look at what is released for **People from outside**: agents can now search
+    these areas for them.
+  - **Roles you built yourself** need `world:view` to open the pages.
+  - **Backups now contain the notes** people and agents write, with their text.
+  - **Going back to 0.87.0:** run `alembic downgrade 0195` first, with the new
+    version still in place, then roll back app **and** capas tree. **All notes are
+    lost.**
 - **Upgrading to 0.87.0:** the company overview, a map of the records in
   connected systems (Odoo for now). The guide is
   [Company overview](user/company-overview.md). **Six migrations** (0190 to
