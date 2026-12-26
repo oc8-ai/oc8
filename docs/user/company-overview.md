@@ -269,10 +269,8 @@ chat.
   rules allow. Other people's personal agents give you nothing.
 - **An agent that nobody asked**, for example on a schedule, sees what is released
   to its department.
-- **For people from outside** an agent can only search and open entries, and only
-  what was released to it for them. Such a release opens **the whole area, not
-  just the person's own records**: with Sales released, a customer could ask about
-  the orders of another. They get no notes, no live questions and no sources.
+- **For people from outside**, and when it is not clear who is asking, an agent
+  cannot use the overview at all, whatever is released to it for them.
 - When an agent reads or changes a single record, oc8 may add a short hint from
   the overview, such as "2 open invoices". It uses only areas the agent has already
   read in that work.

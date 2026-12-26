@@ -1165,9 +1165,8 @@ connections themselves.
   - **Update the app and the capas tree together** (`odoo_mcp` 1.17.0): the names
     of fields and statuses on the pages come from the capa.
   - **Where a system is switched on, Oscar and the agents use the overview at
-    once**, within the data rights of whoever they work for. Before the update,
-    look at what is released for **People from outside**: agents can now search
-    these areas for them.
+    once**, within the data rights of whoever they work for. For people from
+    outside they cannot use it.
   - **Roles you built yourself** need `world:view` to open the pages.
   - **Backups now contain the notes** people and agents write, with their text.
   - **Going back to 0.87.0:** run `alembic downgrade 0195` first, with the new
