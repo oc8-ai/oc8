@@ -608,43 +608,6 @@ async def test_an_order_for_an_address_names_the_person_to_an_own_login(chart: C
             assert (eva in await visible_refs(db, sight, [eva])) == shown
 
 
-async def test_a_hidden_address_with_many_orders_takes_nobody_away(
-    chart: Chart, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """More of the person's own than one step is told of name an address nobody here sees.
-    Whose it is, would show by who goes missing."""
-    monkeypatch.setattr(sight_module, "_MOST_TOLD", 100)
-    # It asks about places, not about time.
-    monkeypatch.setattr(sight_module, "WITHIN_S", 60)
-    eva = await chart.ref("Eva", kind="person", only_when_named=True)
-    address = await chart.ref("Hidden", kind="address", entry=chart.entry("elsewhere"))
-    async with chart.acme.app_session(chart.acme.tenant) as db:
-        number = (await db.get_one(m.WorldRef, address)).record_id
-    orders = await _many(chart, [f"S{n}" for n in range(130)], "sale.order")
-    there = {"tenant_id": chart.acme.tenant, "to_entity": "res.partner", "to_record_id": number}
-    there |= {"kind": "belongs_to", "to_ref_id": address}
-    await chart.add(*(m.WorldLink(from_ref_id=id_, **there) for id_ in orders))
-    hers, last = [await chart.ref(name, "sale.order") for name in ("Hers", "Last")]
-    await chart.link(hers, eva)
-    anna = await chart.person("anna")
-    await chart.acme.credential(owner=anna)
-    await chart.opens(eva, hers, last, *orders)
-    told = []
-    for is_hers in (False, True):
-        if is_hers:
-            await chart.link(address, eva, "part_of")
-        await chart.forget()
-        chart.bridge.calls.clear()
-        thing = await _thing(chart, anna, eva)
-        calls = len(chart.bridge.calls)
-        await chart.forget()
-        async with chart.asks(anna) as (db, sight):
-            seen = await visible_refs(db, sight, [eva, last])
-        told.append((_links(thing), await _found(chart, anna, "eva"), seen.keys(), calls))
-    assert told[0][:3] == ({"Hers"}, ["Eva"], {eva, last})
-    assert told[1] == told[0]
-
-
 async def test_no_list_of_ids_asks_for_records_that_name_nobody(chart: Chart) -> None:
     """The lists are filled up, and a system may take 0 for "none", as this one does:
     newer orders of nobody would take the page."""

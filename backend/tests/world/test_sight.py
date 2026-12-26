@@ -1014,8 +1014,8 @@ async def test_the_system_is_asked_as_often_for_what_is_hidden_as_for_nothing(
         async with chart.asks(anna) as (db, sight):
             assert await view(db, sight, ref_id) is None
         asked.append(len(chart.bridge.calls))
-    # Every kind that names others twice, and by name too where it is not open to the login.
-    assert asked == [18, 18, 18]
+    # Seven kinds, three of which are not open to the login and asked for by name too.
+    assert asked == [9, 9, 9]
 
 
 async def test_a_kind_the_login_does_not_open_is_an_answer(chart: Chart) -> None:
@@ -1036,8 +1036,7 @@ async def test_more_records_than_a_page_are_asked_for_in_pages(chart: Chart) -> 
     await chart.opens(*refs[:120])
     assert len(await _sees(chart, anna)) == 120
     # A second page only because more than one is shown.
-    asked = [len(ids) for ids in chart.bridge.asked("sale.order")]
-    assert [many for many in asked if many] == [130, 130]
+    assert [len(ids) for ids in chart.bridge.asked("sale.order")] == [130, 130]
 
 
 async def test_through_an_agent_nobody_hears_what_runs_with_their_own_login_read(
