@@ -43,6 +43,9 @@ Also reachable from the header badge and notification bell.
 6. Add, remove, resize, or drag other tiles (Chat, Budget, Reports,
    Activity) to shape the dashboard around what you check most.
 
+An approval about a customer or an order is also listed on its page in the
+[company overview](../company-overview.md#the-page-of-an-entry).
+
 ## Where work goes next
 
 | Your action | Next |

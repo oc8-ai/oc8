@@ -307,6 +307,8 @@ also to a department of their own, but every release is in the audit log.
 
 ## Known limits
 
+- **Two databases connected through the same capa are not kept apart** in what
+  agents have read: see [Company overview, Rights](company-overview.md#rights).
 - **Odoo's error messages can name another record**, also from an area you do
   not have.
 - **Selection lists can contain names**, if an extension in your Odoo puts them
@@ -341,6 +343,7 @@ tried an extra step. You can ignore it.
 
 ## Related
 
+- [Company overview](company-overview.md)
 - [Access & roles](ui/access-and-roles.md)
 - [Departments](ui/departments.md)
 - [Agents](ui/agents.md)
