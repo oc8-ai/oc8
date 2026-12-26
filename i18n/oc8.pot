@@ -12251,6 +12251,9 @@ msgstr ""
 msgid "Writing a file"
 msgstr ""
 
+msgid "Writing a note in the company overview"
+msgstr ""
+
 msgid "writing…"
 msgstr ""
 
@@ -12258,6 +12261,9 @@ msgid "Writing… the preview appears once it is complete."
 msgstr ""
 
 msgid "Wrote a file"
+msgstr ""
+
+msgid "Wrote a note in the company overview"
 msgstr ""
 
 msgid "Year to date"
