@@ -20,6 +20,8 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.tool_idempotency import record_invocation
 from oc8.agent.tool_semantics import record_ids
+from oc8.backup.archive import export_archive
+from oc8.backup.service import restore_from_archive
 from oc8.collab.flow_agent_stage import check_start_reach
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.collab.handoff import create_handoff, create_handoff_type
@@ -1703,6 +1705,35 @@ async def test_an_organisation_waits_for_its_first_mapped_system(
     monkeypatch.setattr(touches, "_LOOK_AGAIN", 0.0)
     await touches.backfill_touches()
     assert (await _backfilled(one), await one.touched()) == (True, {(INVOICE, "7", "changed")})
+
+
+async def test_after_a_restore_the_work_is_added_again(one: Office) -> None:
+    """The restore takes the connections and with them all touches."""
+    await one.open()
+    await one.organisation()
+    await _did_before(one)
+    await touches.backfill_touches()
+    tenant = one.world.tenant
+    async with one.world.app_session(tenant) as db:
+        _, archive = await export_archive(db, tenant_id=tenant, passphrase=None)
+    async with one.world.app_session(tenant) as db:
+        await restore_from_archive(
+            db,
+            tenant_id=tenant,
+            archive_bytes=archive,
+            passphrase=None,
+            actor_type="human",
+            actor_id=uuid.uuid4(),
+        )
+    assert (await _backfilled(one), await one.touched()) == (False, set())
+    [organisation] = await one.rows(m.Organization)
+    assert organisation.settings == {"kept": 1}
+    await one.on_the_map(one.conn, one.org_login, "7")
+    for _ in range(2):
+        await touches.backfill_touches()
+        assert (await _backfilled(one), len(await one.rows(m.WorldTouch))) == (True, 1)
+    assert await one.touched() == {(INVOICE, "7", "changed")}
+    assert await one.told() == [("agent_changed", "7")]
 
 
 # ------------------------------------------------------------ ids in an answer

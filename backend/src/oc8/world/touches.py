@@ -1403,6 +1403,19 @@ async def _backfill(tenant_id: uuid.UUID, left: int, until: float) -> int:
             return left
 
 
+async def forget_backfill(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """The touches are gone, as after a restore: `backfill_touches` begins anew. What the
+    runs of the last `BACKFILL` have a touch of is not added twice."""
+    settings = m.Organization.settings
+    without = settings.op("-")(BACKFILLED_KEY).op("-")(_BACKFILL_AFTER_KEY)
+    await db.execute(
+        update(m.Organization)
+        .where(m.Organization.id == tenant_id)
+        .values(settings=without)
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def _runs_before(
     db: AsyncSession, *, since: dt.datetime, after: uuid.UUID | None, limit: int
 ) -> list[m.AgentRun]:
@@ -1475,6 +1488,7 @@ async def _add_earlier(
 __all__ = [
     "attach_history",
     "backfill_touches",
+    "forget_backfill",
     "make_up_events",
     "note_decision",
     "note_handoff",
