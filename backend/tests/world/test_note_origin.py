@@ -14,6 +14,7 @@ from oc8 import models as m
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.data_rights.asker import AUTOMATIC, asker_stamp
+from oc8.data_rights.private_work import began_in_private
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import Chart
 from tests.world.test_notes import _stored
@@ -241,6 +242,33 @@ async def test_a_run_that_does_not_say_where_it_came_from(chart: Chart, source: 
     assert not await _may(chart, await _run_of(chart, agent, source=source, context=STAMP), agent)
 
 
+async def test_a_delegation_in_a_flow_whose_run_is_gone(chart: Chart) -> None:
+    """The flow is there, but what the agent was told came from that run."""
+    agent = await _agent(chart, *ALL_ODOO)
+    of = {**STAMP, FLOW_ROOT_KEY: str(await _flow(chart)), "parent_run_id": str(uuid.uuid4())}
+    assert not await _may(
+        chart, await _run_of(chart, agent, source="delegation", context=of), agent
+    )
+
+
+async def test_what_an_own_agent_does_without_a_chat_is_private_too(chart: Chart) -> None:
+    own = await _own_agent(chart, await chart.person("anna", *ALL_ODOO))
+    agent = await _agent(chart, *ALL_ODOO)
+    begun = await _run_of(chart, own, source="cron", context=STAMP)
+    assert not await _may(chart, await _delegated(chart, agent, begun), agent)
+
+
+@pytest.mark.parametrize(("where", "private"), [("oscar", True), ("department", False)])
+async def test_whose_chat_it_is_tells_it_without_a_chain(
+    chart: Chart, where: str, private: bool
+) -> None:
+    turn = await _run(chart, await _begins(chart, where))
+    of = {**STAMP, "chat_session_id": turn.context["chat_session_id"]}
+    run_id = await _run_of(chart, await _agent(chart, *ALL_ODOO), context=of)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        assert await began_in_private(db, await db.get_one(m.AgentRun, run_id)) is private
+
+
 async def test_a_flow_somebodys_own_agent_worked_in(chart: Chart) -> None:
     own = await _own_agent(chart, await chart.person("anna", *ALL_ODOO))
     agent = await _agent(chart, *ALL_ODOO)
@@ -263,3 +291,10 @@ async def test_a_handoff_somebody_raised_by_hand_is_no_secret(chart: Chart) -> N
     assert await _may(chart, await _handed(chart, agent, created_by=hers), agent)
     # By an agent, and nobody can tell in which run.
     assert not await _may(chart, await _handed(chart, agent), agent)
+    # By her, out of a task whose run is gone: what it was about cannot be told.
+    begun = await _run_of(chart, agent, source="cron", context=STAMP)
+    raised = await _handed(chart, agent, begun, created_by=hers)
+    assert await _may(chart, raised, agent)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.AgentRun).where(m.AgentRun.id == begun))
+    assert not await _may(chart, raised, agent)
