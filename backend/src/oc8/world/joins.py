@@ -433,9 +433,9 @@ def alike(
             continue
         once = max(in_place.values()) == 1
         for a, b in _comparable(some, in_place):
-            if (certainty := _certainty(rule, value, a, b, once=once)) is None:
+            if (how := certainty(rule, value, a, b, once=once)) is None:
                 continue
-            pair, said = pair_of(a.id, b.id), Join(rule, certainty)
+            pair, said = pair_of(a.id, b.id), Join(rule, how)
             if pair not in found or said.strength > found[pair].strength:
                 found[pair] = said
     return found
@@ -454,7 +454,7 @@ def _comparable(some: Sequence[Ref], in_place: Mapping[str, int]) -> Iterable[tu
             yield from combinations(here, 2)
 
 
-def _certainty(
+def certainty(
     rule: str, value: str, a: Ref, b: Ref, *, once: bool
 ) -> Literal["sure", "likely"] | None:
     """`once`: no system has the key on two records, of whatever kind."""
