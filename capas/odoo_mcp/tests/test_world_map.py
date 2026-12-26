@@ -85,6 +85,31 @@ def test_every_declared_field_is_a_released_one(model: str) -> None:
 
 
 @pytest.mark.parametrize("model", WORLD.entities)
+def test_every_field_and_state_has_a_word_in_both_languages(model: str) -> None:
+    entity = WORLD.entities[model]
+    named = {*entity.facts, *([entity.status] if entity.status else [])}
+    assert entity.shown_as.keys() == named
+    words = [one.label for one in entity.shown_as.values()]
+    words += [word for one in entity.shown_as.values() for word in one.values.values()]
+    assert not [word for word in words if not translations_for(FOUND.i18n, word).get("de")]
+    # An amount without its currency says nothing.
+    for name, one in entity.shown_as.items():
+        assert (one.type == "money") == name.startswith("amount_"), name
+        assert one.type != "money" or one.currency == "currency_id"
+
+
+def test_every_state_an_event_or_a_filter_names_has_a_word() -> None:
+    for model, entity in WORLD.entities.items():
+        for name, one in entity.shown_as.items():
+            tests = [test for test in entity.open_when or [] if test[0] == name]
+            said = {to for event in entity.events if event.field == name for to in event.to}
+            for _, _, to in tests:
+                said |= {*to} if isinstance(to, list) else {to}
+            # `false` is an empty field, which is not shown.
+            assert said - {False} <= one.values.keys(), (model, name)
+
+
+@pytest.mark.parametrize("model", WORLD.entities)
 def test_no_text_no_cost_and_no_bank_data(model: str) -> None:
     kept = set(WORLD.entities[model].fields)
     assert not {f for f in kept if any(w in f for w in ("description", "note", "comment"))}

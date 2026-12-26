@@ -233,6 +233,29 @@ class EventDecl(_Declared):
         return self
 
 
+#: `date`: a day or a time.
+FactType = Literal["text", "date", "money", "number"]
+
+
+class FieldDecl(_Declared):
+    """How a status or a fact reads to people."""
+
+    label: LocalizedText
+    type: FactType = "text"
+    #: Of an amount: the fact that holds its currency. It is shown with it, and no more
+    #: by itself.
+    currency: str = ""
+    #: What the values of a choice are called; a value as JSON writes it, as in
+    #: `EntityDecl.kind_when`. One that is missing is shown as it is.
+    values: dict[Name, LocalizedText] = {}
+
+    @model_validator(mode="after")
+    def _only_an_amount_has_a_currency(self) -> FieldDecl:
+        if self.currency and self.type != "money":
+            raise ValueError("only a field of the type 'money' has a currency")
+        return self
+
+
 class EntityDecl(_Declared):
     """One kind of record of the system. All names are fields of the record."""
 
@@ -256,6 +279,9 @@ class EntityDecl(_Declared):
     #: stage): its text is kept with this record, so it may be no record of the
     #: map and of no other data area.
     shows: dict[Name, Name] = {}
+    #: What people read for the status and the facts. One without a word is shown by
+    #: its own name.
+    shown_as: dict[Name, FieldDecl] = {}
     keys: dict[KeyRule, Name] = {}
     links: list[LinkDecl] = []
     roles: list[RoleDecl] = []
@@ -311,6 +337,21 @@ class EntityDecl(_Declared):
         """What its records may be."""
         some = {self.kind, *(kind for by in self.kind_when.values() for kind in by.values())}
         return frozenset(some | ({self.part_of.kind} if self.part_of else set()))
+
+    def filters_for(self, kind: str) -> list[list[Any]]:
+        """Conditions of which one holds for every record of the kind. It may hold for
+        others too: a part, for example, that would be one if it were none."""
+        by = [
+            (name, True if value == "true" else False if value == "false" else value, to)
+            for name, kinds in self.kind_when.items()
+            for value, to in kinds.items()
+        ]
+        found: list[list[Any]] = [[[name, "=", value]] for name, value, to in by if to == kind]
+        if kind == self.kind:
+            found.append([[name, "!=", value] for name, value, to in by if to != kind])
+        if self.part_of is not None and kind == self.part_of.kind:
+            found.append([list(test) for test in self.part_of.when])
+        return found
 
     def named(self, words: Sequence[str], contains: str) -> list[Any]:
         """The filter for the records whose name holds every one of `words`, by the
@@ -369,6 +410,11 @@ class EntityDecl(_Declared):
         kept = {self.status, *self.facts}
         if lost := sorted(e.field for e in self.events if e.field and e.field not in kept):
             raise ValueError(f"events of fields that are neither the status nor a fact: {lost}")
+        if stray := sorted(set(self.shown_as) - kept):
+            raise ValueError(f"shown_as names fields that are no status or fact: {stray}")
+        currencies = {one.currency for one in self.shown_as.values() if one.currency}
+        if stray := sorted(currencies - set(self.facts)):
+            raise ValueError(f"currencies that are no facts: {stray}")
         return self
 
 
