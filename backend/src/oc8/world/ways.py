@@ -316,6 +316,27 @@ def _reached(sight: WorldSight, source_id: uuid.UUID) -> frozenset[str]:
     return sight.kinds.get(source_id, frozenset()) | theirs
 
 
+def declared_kinds() -> frozenset[str]:
+    """The kinds the capas on this installation declare. It reads their files."""
+    from oc8.capas.discovery import discover_plugins, resolve_tool_pack_connection
+
+    kinds: set[str] = set()
+    for capa in discover_plugins():
+        pack = (capa.manifest or {}).get("tool_pack") or {}
+        for one in pack.get("connections", ()):
+            if "world" not in one:
+                continue
+            declared = resolve_tool_pack_connection(capa.plugin_id, one.get("key", "default"))
+            if declared is None or declared.world is None:
+                continue
+            for entity in declared.world.entities.values():
+                kinds.add(entity.kind)
+                kinds.update(kind for of in entity.kind_when.values() for kind in of.values())
+                if entity.part_of is not None:
+                    kinds.add(entity.part_of.kind)
+    return frozenset(kinds)
+
+
 async def has_systems(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
     """Whether the organisation has a system on the map at all."""
     of_it = exists().where(m.WorldSource.tenant_id == tenant_id)
