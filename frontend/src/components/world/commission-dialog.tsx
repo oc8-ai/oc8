@@ -1,6 +1,7 @@
 // Commissioning an agent about a thing. It stays mounted while it is closed, so
 // that a text somebody typed is lost neither by an error nor by a slip.
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { fill } from "@/components/connections/texts";
@@ -19,7 +20,7 @@ import { ApiError } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
 import { useRunAgent, useStartableAgents, type AgentToStartDTO, type RunDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
-import { nothingText, problemText, silentIn, silentText } from "./world-texts";
+import { heldUpText, nothingText, problemText, silentIn, silentText } from "./world-texts";
 
 type T = (en: string, de: string) => string;
 
@@ -58,6 +59,12 @@ function refusalText(error: unknown, t: T): string {
   }
 }
 
+/** It stands in the way of this agent, not of another one. */
+const isAboutAgent = (error: unknown) =>
+  error instanceof ApiError &&
+  [403, 404, 409].includes(error.status) &&
+  refusalCode(error) !== "nothing_to_see";
+
 export function CommissionDialog({
   refId,
   open,
@@ -71,18 +78,28 @@ export function CommissionDialog({
   const agents = useStartableAgents(open);
   // Oscar is asked in a chat.
   const choice = agents.data?.filter((agent) => !agent.isAssistant);
-  const [picked, setPicked] = useState("");
+  // null: never chosen. After that only the person changes it: a run acts in
+  // real systems, so no other agent may slip in when the list is read anew.
+  const [picked, setPicked] = useState<string | null>(null);
+  if (picked === null && choice?.length === 1) setPicked(choice[0].id);
   const [task, setTask] = useState("");
   const [started, setStarted] = useState<{ run: RunDTO; name: string } | null>(null);
   const start = useRunAgent();
-  const agent =
-    choice?.find((one) => one.id === picked) ?? (choice?.length === 1 ? choice[0] : undefined);
+  const agent = choice?.find((one) => one.id === picked);
+  const isGone = !!picked && !agent && !isAboutAgent(start.error);
+  const [isOffline, setIsOffline] = useState(false);
   // A click may come before the button knows that it is on its way.
   const isOnItsWay = useRef(false);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!agent || !task.trim() || isOnItsWay.current) return;
+    // Known before anything is sent, so there is no run to look for.
+    setIsOffline(!onlineManager.isOnline());
+    if (!onlineManager.isOnline()) {
+      start.reset();
+      return;
+    }
     isOnItsWay.current = true;
     try {
       const run = await start.mutateAsync({
@@ -91,7 +108,9 @@ export function CommissionDialog({
         thingRefId: refId,
       });
       setStarted({ run, name: agent.name });
-      setTask("");
+      setPicked(null);
+      // What was added since is not in the run.
+      setTask((now) => (now === task ? "" : now));
     } catch (error) {
       // Said below. The list may be out of date.
       if (error instanceof ApiError && error.status < 500) void agents.refetch();
@@ -107,6 +126,7 @@ export function CommissionDialog({
         onOpenChange(next);
         if (next || isOnItsWay.current) return;
         setStarted(null);
+        setIsOffline(false);
         start.reset();
       }}
     >
@@ -126,17 +146,37 @@ export function CommissionDialog({
           agents.isError && !agents.isFetching ? (
             <LoadFailed onRetry={() => void agents.refetch()} />
           ) : (
-            <LoadingLine />
+            <LoadingLine text={heldUpText(agents, t) ?? undefined} />
           )
         ) : choice.length === 0 ? (
           <NobodyToAsk />
         ) : (
           <form onSubmit={(event) => void submit(event)} className="min-w-0 space-y-4">
-            <WhichAgent choice={choice} value={agent?.id ?? ""} onChange={setPicked} />
+            <WhichAgent
+              choice={choice}
+              value={agent?.id ?? ""}
+              onChange={(id) => {
+                setPicked(id);
+                if (isAboutAgent(start.error)) start.reset();
+              }}
+            />
+            {isGone && (
+              <p role="status" className="text-sm">
+                {t(
+                  "The agent you chose can no longer be started. Choose another one.",
+                  "Der gewählte Agent lässt sich nicht mehr starten. Wähle einen anderen.",
+                )}
+              </p>
+            )}
             <WhatToDo value={task} onChange={setTask} />
-            {start.isError && (
+            {(isOffline || start.isError) && (
               <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
-                {refusalText(start.error, t)}
+                {isOffline
+                  ? t(
+                      "There is no connection. Nothing was started. Try again once it is back.",
+                      "Es gibt keine Verbindung. Es wurde nichts gestartet. Versuch es noch einmal, sobald sie wieder da ist.",
+                    )
+                  : refusalText(start.error, t)}
               </p>
             )}
             <DialogFooter>

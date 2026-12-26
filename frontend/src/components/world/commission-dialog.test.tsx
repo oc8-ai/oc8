@@ -1,5 +1,5 @@
 // The two ways on from a thing's page: asking Oscar, and commissioning an agent.
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import {
   Outlet,
   RouterProvider,
@@ -8,8 +8,8 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({
@@ -18,6 +18,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 }));
 
 import { ApiError } from "@/lib/api";
+import { useRunAgent } from "@/lib/hooks";
 import { LanguageProvider } from "@/lib/i18n";
 import { Route } from "@/routes/overview.$refId";
 
@@ -58,6 +59,7 @@ const agent = (id: string, name: string, over: object = {}) => ({
 let permissions: string[];
 let seats: object[];
 let agents: unknown;
+let client: QueryClient;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -80,6 +82,8 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => onlineManager.setOnline(true));
+
 async function show(lang: "en" | "de" = "en") {
   window.localStorage.setItem("oc8-lang", lang);
   const root = createRootRoute({ component: () => <Outlet /> });
@@ -95,8 +99,9 @@ async function show(lang: "en" | "de" = "en") {
     routeTree: root.addChildren([page as never, ...others]),
     history: createMemoryHistory({ initialEntries: [`/overview/${R1}`] }),
   });
+  client = new QueryClient();
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <LanguageProvider>
         <RouterProvider router={router as never} />
       </LanguageProvider>
@@ -104,6 +109,7 @@ async function show(lang: "en" | "de" = "en") {
   );
   await screen.findByRole("heading", { level: 2, name: "Solar21 GmbH" });
 }
+const refused = (status: number, detail: unknown) => new ApiError("raw code", status, { detail });
 const commission = () => screen.findByRole("button", { name: "Commission an agent" });
 const start = () => screen.getByRole("button", { name: "Start" });
 const task = () => screen.getByRole("textbox", { name: "What is to be done?" });
@@ -200,7 +206,6 @@ describe("commissioning an agent", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  const refused = (status: number, detail: unknown) => new ApiError("raw code", status, { detail });
   it.each([
     ["a waiting approval", refused(409, "agent awaiting hire approval"), /waits for approval/],
     [
@@ -229,6 +234,106 @@ describe("commissioning an agent", () => {
     expect(said).not.toHaveTextContent(/raw code|awaiting hire|nothing_to_see/);
     expect(task()).toHaveValue("Write the reminder");
     expect(screen.queryByRole("link", { name: "To the run" })).toBeNull();
+  });
+
+  const GONE = /The agent you chose can no longer be started/;
+  /** What coming back from another window does. */
+  const readAgain = () => act(() => client.invalidateQueries({ queryKey: ["startable-agents"] }));
+
+  it.each(["chosen", "the only one there was"])(
+    "never takes another agent for the one that was %s",
+    async (how) => {
+      if (how !== "chosen") agents = [agent("a1", "Mia")];
+      await show();
+      if (how === "chosen") await fillIn();
+      else {
+        fireEvent.click(await commission());
+        expect(await screen.findByRole("combobox")).toHaveValue("a1");
+        fireEvent.change(task(), { target: { value: "Write the reminder" } });
+      }
+      agents = [agent("a2", "Tom")];
+      await readAgain();
+      expect(await screen.findByText(GONE)).toBeInTheDocument();
+      expect(screen.getByRole("combobox")).toHaveValue("");
+      expect(start()).toBeDisabled();
+      expect(task()).toHaveValue("Write the reminder");
+      fireEvent.submit(task().closest("form")!);
+      expect(post).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "a2" } });
+      expect(screen.queryByText(GONE)).toBeNull();
+      fireEvent.click(start());
+      await waitFor(() => expect(post).toHaveBeenCalledWith("/agents/a2/run", expect.anything()));
+    },
+  );
+
+  it("takes no other agent after a refusal either, and reads who is left", async () => {
+    post.mockImplementation(async () => {
+      agents = [agent("a2", "Tom")];
+      throw refused(404, "agent not found");
+    });
+    await show();
+    await fillIn();
+    fireEvent.click(start());
+    expect(await screen.findByRole("alert")).toHaveTextContent(/can no longer start this agent/);
+    await waitFor(() => expect(screen.queryByRole("option", { name: /Mia/ })).toBeNull());
+    expect(screen.getByRole("combobox")).toHaveValue("");
+    // Said once.
+    expect(screen.queryByText(GONE)).toBeNull();
+    fireEvent.click(start());
+    expect(post).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "a2" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps what was typed while the start was under way", async () => {
+    let release: (run: object) => void = () => undefined;
+    post.mockReturnValue(new Promise((resolve) => (release = resolve)));
+    await show();
+    await fillIn();
+    fireEvent.click(start());
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    fireEvent.change(task(), { target: { value: "Write the reminder, and call" } });
+    await act(async () => release({ id: RUN, agentId: "a1", state: "queued" }));
+    await screen.findByRole("link", { name: "To the run" });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(await commission());
+    expect(await screen.findByRole("textbox")).toHaveValue("Write the reminder, and call");
+  });
+
+  it("sends nothing without a connection, and says just that", async () => {
+    await show();
+    await fillIn();
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(start());
+    const said = await screen.findByRole("alert");
+    expect(said).toHaveTextContent("There is no connection. Nothing was started.");
+    expect(said).not.toHaveTextContent("Activity");
+    expect(post).not.toHaveBeenCalled();
+    act(() => onlineManager.setOnline(true));
+    fireEvent.click(start());
+    expect(await screen.findByRole("link", { name: "To the run" })).toBeInTheDocument();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("says that the list waits for a connection", async () => {
+    await show();
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(await commission());
+    expect(await screen.findByText(/No connection/)).toBeInTheDocument();
+  });
+
+  it("starts no run later that was asked for without a connection", async () => {
+    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    onlineManager.setOnline(false);
+    const { result } = renderHook(() => useRunAgent(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+      ),
+    });
+    act(() => result.current.mutate({ agentId: "a1", task: "x" }));
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.isPaused).toBe(false);
   });
 
   it("keeps the text of a dialog that was closed, and starts afresh after a run", async () => {
