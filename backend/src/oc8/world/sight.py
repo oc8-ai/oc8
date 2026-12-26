@@ -35,7 +35,6 @@ from sqlalchemy import (
     Text,
     and_,
     cast,
-    exists,
     false,
     func,
     literal,
@@ -811,19 +810,21 @@ def _named(sight: WorldSight, ref: Any) -> ColumnElement[bool]:
 
     def by_another(named: Any) -> ColumnElement[bool]:
         link, namer = aliased(m.WorldLink), aliased(m.WorldRef)
-        return exists().where(
+        joined = select(link.id).join(namer, namer.id == link.from_ref_id)
+        return joined.exists().where(
             link.to_ref_id == named,
             link.kind.not_in(WITHIN_A_THING),
-            namer.id == link.from_ref_id,
             not_(namer.only_when_named),
             _opened(sight, namer, looked_up=True),
         )
 
     part, middle = aliased(m.WorldLink), aliased(m.WorldRef)
-    through = exists().where(
+    # A join in words: inside a lateral part SQLAlchemy takes one in the filter for none
+    # and warns of a cartesian product.
+    joined = select(part.id).join(middle, middle.id == part.from_ref_id)
+    through = joined.exists().where(
         part.to_ref_id == ref.id,
         part.kind.in_(WITHIN_A_THING),
-        middle.id == part.from_ref_id,
         _opened(sight, middle, looked_up=True),
         by_another(middle.id),
     )

@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+import warnings
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, literal, select, update
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.sql import compiler
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED, Asker
@@ -17,7 +20,7 @@ from oc8.guardrails.model import GuardrailSet, own_action_id, rule_hash
 from oc8.world import sight as sight_module
 from oc8.world.preview import preview
 from oc8.world.read import search, view, visible_refs
-from oc8.world.sight import confirmed, visible, world_sight
+from oc8.world.sight import WorldSight, confirmed, visible, world_sight
 from oc8.world.sources import place_of
 from tests.data_rights.rights import ALL_ODOO, custom, in_days, odoo
 from tests.world.chart import ENTITIES, NOW, Chart
@@ -1109,3 +1112,19 @@ async def test_a_login_that_shows_the_invoice_shows_its_private_person(chart: Ch
     await chart.acme.credential(owner=anna)
     await chart.opens(eva, invoice)
     assert await _sees(chart, anna) == {"Eva", "INV1"}
+
+
+async def test_a_filter_in_a_lateral_part_warns_of_no_cartesian_product() -> None:
+    """There is none, but SQLAlchemy does not see a join in a filter there, and a warning
+    that is always there hides a real one."""
+    source_id = uuid.uuid4()
+    entries, kinds = {source_id: frozenset({"a:b"})}, {source_id: frozenset({"res.partner"})}
+    sight = WorldSight(uuid.uuid4(), entries=entries, kinds=kinds)
+    ref, link = m.WorldRef, m.WorldLink
+    some = select(ref.id).where(ref.id == link.to_ref_id, visible(sight)).lateral()
+    lint = compiler.Linting.COLLECT_CARTESIAN_PRODUCTS | compiler.Linting.WARN_LINTING
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        select(link.id, some.c.id).join(some, literal(True)).compile(
+            dialect=postgresql.dialect(), linting=lint
+        )
