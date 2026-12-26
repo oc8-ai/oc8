@@ -58,21 +58,24 @@ MOST_IDS: Final = MOST_ASKED
 
 @dataclass(frozen=True)
 class SystemEntry:
-    """A connected system, as far as a live call of the asker's reaches."""
+    """A connected system the asker can read live, and what it can hold of that: the
+    areas released to them, or where their own login decides (`by_own_login`) all there
+    are. That login may open less."""
 
     system: str
     #: Empty where the capa declares no more of its data than the areas.
-    kinds: list[str]
-    areas: list[str]
-    #: The kinds whose records the map has for the asker. Of a system that is not
-    #: switched on, or on for others only, none.
+    holds_kinds: list[str]
+    holds_areas: list[str]
+    #: The kinds the map has of it. Of a system that is not switched on, or on for
+    #: others only, none.
     on_map: list[str]
+    #: Said of every system they have a login of their own to, whatever it opens.
+    by_own_login: bool
 
 
 @dataclass(frozen=True)
 class SystemMap:
     systems: list[SystemEntry]
-    silent: list[str]
     by_own_login: bool
     made_from: Marks
 
@@ -144,20 +147,16 @@ async def system_map(
     own_login: bool,
 ) -> SystemMap:
     """The systems the asker can read live without anybody being asked, whether the map
-    has them or not, by what the connected capas declare. `agent` and `own_login`: as
-    `world_sight`; `run`: the agent's, if there is one."""
+    has them or not, by what the connected capas declare. Asks no system. `agent` and
+    `own_login`: as `world_sight`; `run`: the agent's, if there is one."""
     from oc8.connections.integrations import integration_enabled, integration_of_row
     from oc8.data_rights.areas import is_data_system
 
     sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
-    await confirmed(db, sight, [])
     systems: list[SystemEntry] = []
-    names: set[str] = set()
-    marks: set[str] = set()
     by_own = sight.by_own_login
     for caller in await _callers(db, sight, asker, agent, run, own_login):
         conn, integration = caller.conn, integration_of_row(caller.conn)
-        names.add(conn.name)
         if (
             integration is None
             or not is_data_system(conn)
@@ -176,9 +175,6 @@ async def system_map(
         on_map: set[str] = set()
         seen: dict[str, bool] = {}
         for read in _reads(conn):
-            # Their own login says itself which kinds it opens.
-            if own and sources and read.entity not in there:
-                continue
             if not _decided(caller, read.tool, read.arguments):
                 continue
             if read.area not in seen:
@@ -188,13 +184,13 @@ async def system_map(
                 kinds |= read.kinds
                 on_map |= read.kinds if read.entity in there else frozenset()
         if areas:
-            systems.append(SystemEntry(conn.name, sorted(kinds), sorted(areas), sorted(on_map)))
-            marks |= {f"{place[0]}:{f'member:{sight.member_id}' if own else a}" for a in areas}
+            systems.append(
+                SystemEntry(conn.name, sorted(kinds), sorted(areas), sorted(on_map), own)
+            )
             by_own = by_own or own
     systems.sort(key=lambda entry: entry.system)
-    # Of a system that is switched off for them nothing is said, not that it is silent.
-    silent = sorted(sight.silent & names)
-    return SystemMap(systems, silent, by_own, _everything(sight) | marks)
+    # Not with the areas in it: of those nothing was read.
+    return SystemMap(systems, by_own, _everything(sight))
 
 
 @dataclass(frozen=True)
@@ -273,8 +269,8 @@ async def _is_open(db: AsyncSession, asker: Asker, caller: _Caller, read: _Read)
 
 
 def _reached(sight: WorldSight, source_id: uuid.UUID) -> frozenset[str]:
-    """The kinds that are released, or that the asker's own login opens. After a step
-    in which the systems were asked."""
+    """The kinds that are released, or that the asker's own login may open: once the
+    systems were asked, only those it does."""
     own = sight.own.get(source_id)
     theirs = {
         kind for kind in (own.kinds if own else ()) if (source_id, kind) not in sight.asking.closed

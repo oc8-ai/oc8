@@ -91,18 +91,21 @@ class LoginCheck:
         self._done = False
         self._problem: SourceUnavailable | LoginRefused | None = None
 
-    async def require(self, db: AsyncSession, login: Login, *, deadline: float) -> None:
-        """Raise if the login is why the call was refused."""
+    async def require(
+        self, db: AsyncSession, login: Login, *, deadline: float, ends_session: bool = False
+    ) -> None:
+        """Raise if the login is why the call was refused. `ends_session`: see
+        `test_credential`."""
         if not self._done:
             # Not finished in time is no result: the next one asks again.
-            self._problem = await _problem_of(db, login, deadline)
+            self._problem = await _problem_of(db, login, deadline, ends_session)
             self._done = True
         if self._problem is not None:
             raise type(self._problem)(self._problem.code)
 
 
 async def _problem_of(
-    db: AsyncSession, login: Login, deadline: float
+    db: AsyncSession, login: Login, deadline: float, ends_session: bool
 ) -> SourceUnavailable | LoginRefused | None:
     if not isinstance(login, m.Credential):
         # A sign-in has just been renewed for the launch: that is all there is.
@@ -119,6 +122,7 @@ async def _problem_of(
             # It would hold the login's row until the caller is through.
             record=False,
             within_s=left,
+            ends_session=ends_session,
         )
     except TimeoutError:
         raise SourceUnavailable("no_answer") from None
@@ -422,7 +426,7 @@ async def answer_to(call: DeclaredCall) -> Page:
         text = await _call(call.conn, call.launch, call.tool, asked, deadline=call.ends)
     except _Refused:
         async with tenant_session(source.tenant_id) as db:
-            await LoginCheck().require(db, login, deadline=call.ends)
+            await LoginCheck().require(db, login, deadline=call.ends, ends_session=True)
         raise LoginRefused("kind_not_readable") from None
     async with tenant_session(source.tenant_id) as db:
         # The address may have changed while the system answered. The login as it is

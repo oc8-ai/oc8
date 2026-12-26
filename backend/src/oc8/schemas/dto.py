@@ -4082,17 +4082,20 @@ class WorldSuggestedDTO(CamelModel):
 
 
 class WorldSystemDTO(CamelModel):
+    """What a system can hold, not what a login opens there."""
+
     system: str
     #: Empty where the system says no more of its data than the areas.
-    kinds: list[str]
-    areas: list[str]
-    #: The kinds whose records the map has for whoever asks.
+    holds_kinds: list[str]
+    holds_areas: list[str]
+    #: The kinds the map has of it.
     on_map: list[str]
+    #: The person's own login decides, and may open less.
+    by_own_login: bool
 
 
 class WorldSystemsDTO(CamelModel):
     systems: list[WorldSystemDTO]
-    silent: list[str]
     by_own_login: bool
 
 

@@ -327,6 +327,9 @@ async def list_suggestions(db: DbSession, principal: CurrentPrincipal) -> WorldS
 
 @router.get("/systems", response_model=WorldSystemsDTO, dependencies=_VIEW)
 async def list_systems(db: DbSession, principal: CurrentPrincipal) -> WorldSystemsDTO:
+    """The connected systems the person can read live, and what each can hold. Where
+    `byOwnLogin` is set their own login decides, and may open less than is listed: no
+    system is asked. One that is missing may exist all the same."""
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
     found = await system_map(db, asker=asker, agent=None, run=None, own_login=True)
     return WorldSystemsDTO.model_validate(found)
@@ -350,9 +353,9 @@ async def ask_query(
     ref_id: uuid.UUID, key: str, db: DbSession, principal: CurrentPrincipal
 ) -> WorldAnswerDTO:
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
-    await _take_query(asker)
-    # The connection goes back to the pool: the system may take its time.
+    # The connection goes back to the pool: the count and the system may take their time.
     await db.commit()
+    await _take_query(asker)
     found = await run_query(
         principal.tenant_id,
         asker=asker,

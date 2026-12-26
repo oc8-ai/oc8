@@ -766,6 +766,23 @@ async def _refusal_of(
     return refused
 
 
+async def _loaded(load: Callable[[], Awaitable[Any]]) -> Callable[[], Awaitable[Any]]:
+    """`load` done now, with its result or its error for later."""
+    found: Any = None
+    failed: Exception | None = None
+    try:
+        found = await load()
+    except Exception as exc:
+        failed = exc
+
+    async def again() -> Any:
+        if failed is not None:
+            raise failed
+        return found
+
+    return again
+
+
 async def _run_validate(
     db: AsyncSession,
     *,
@@ -776,6 +793,7 @@ async def _run_validate(
     owner: DiscoveredPlugin | None = None,
     log_text: bool = True,
     within_s: float | None = None,
+    ends_session: bool = False,
 ) -> str | None:
     """Run the type's validator (`owner`: the plugin on disk that declares the
     type, when it is not installed). Raises CredentialCheckFailed only. A
@@ -786,7 +804,7 @@ async def _run_validate(
     that declares `address_refused` words that refusal (`_refusal_of`).
     `log_text` False: an unexpected error is logged by its type alone.
     `within_s`: the most the far side may take; then TimeoutError, which says
-    nothing about the login."""
+    nothing about the login. `ends_session`: see `test_credential`."""
     if not cred_type.validate_entry_point:
         return None
 
@@ -799,17 +817,21 @@ async def _run_validate(
             db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
         )
 
+    loading: Callable[[], Awaitable[Any]] = load
+    if ends_session:
+        loading = await _loaded(load)
+        await db.commit()
     try:
         async with asyncio.timeout_at(until):
             await asyncio.to_thread(_guard_url_fields, cred_type, values)
     except CredentialCheckFailed as refused:
-        worded = await _refusal_of(load, values, refused)
+        worded = await _refusal_of(loading, values, refused)
         if worded is refused:
             raise
         raise worded from refused
     limit = asyncio.timeout_at(until)
     try:
-        validate = await load()
+        validate = await loading()
         whose = (
             {"tenant_id": tenant_id}
             if "tenant_id" in inspect.signature(validate).parameters
@@ -981,12 +1003,17 @@ async def test_credential(
     log_text: bool = True,
     within_s: float | None = None,
     record: bool = True,
+    ends_session: bool = False,
 ) -> str | None:
     """Raises on failure; on success, records last_tested_at/last_test_ok
     and returns the validator's label for the login, when it gave one.
     `log_text`, `within_s`: see `_run_validate`; a check that took too long is
     not recorded, nor any when `record` is False: writing it locks the row until
-    the caller's transaction ends."""
+    the caller's transaction ends. `ends_session`: commit before the far side is
+    asked, so that nothing is held meanwhile; for a session that is the check's own,
+    and only without `record`."""
+    if ends_session and record:
+        raise ValueError("a check that ends the session cannot record its result")
 
     async def note(ok: bool) -> None:
         if record:
@@ -1036,6 +1063,7 @@ async def test_credential(
             values=values,
             log_text=log_text,
             within_s=within_s,
+            ends_session=ends_session,
         )
     except CredentialCheckFailed:
         await note(False)
