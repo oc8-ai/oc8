@@ -384,6 +384,46 @@ async def test_a_kind_that_does_not_answer_is_silent_and_not_closed(
     assert again[0][0] is not None and again[1][0].links and again[2][0].hits
 
 
+@pytest.mark.parametrize("fails", ["first", "both", "then refused"])
+async def test_what_fails_unclearly_is_asked_once_more_with_fewer_fields(
+    chart: Chart, fails: str
+) -> None:
+    """The fault of one field looks like that of a system."""
+    firm = await chart.ref("Klein Bau")
+    task = await chart.ref("Klein plan", "project.task")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    calls: list[list[str]] = []
+
+    def broken(call: Any, _: list[Any]) -> None:
+        if call.arguments["model"] != "project.task":
+            return
+        fields = call.arguments["fields"]
+        calls.append(fields)
+        if "state" in fields or fails != "first":
+            raise McpToolError("Odoo error", refused="state" not in fields and fails != "both")
+
+    chart.bridge.race = broken
+    told = []
+    # Whether there is something hidden costs no call.
+    for shown in ((firm, task), (firm,)):
+        await chart.opens(*shown)
+        for kind in (*ENTITIES, "crm.lead", "project.project"):
+            chart.bridge.records.setdefault(kind, [])
+        await chart.forget()
+        calls.clear()
+        chart.bridge.calls.clear()
+        async with chart.asks(anna) as (db, sight):
+            seen = await view(db, sight, task)
+            told.append((seen is not None, sorted(sight.silent), chart.bridge.sent()))
+        assert ["state" in fields for fields in calls[:2]] == [True, False]
+        assert len(calls) == 2 or fails == "first"
+    silent = [] if fails == "first" else ["odoo"]
+    assert [one[:2] for one in told] == [(fails == "first", silent), (False, silent)]
+    if fails != "first":
+        assert told[0] == told[1]
+
+
 @pytest.mark.parametrize("by", ["said", "part"])
 async def test_what_hangs_on_a_private_person_nobody_names_is_not_kept(
     chart: Chart, by: str

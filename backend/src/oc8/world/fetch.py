@@ -408,17 +408,25 @@ async def look(
 
     answers: list[Shown | None] = [None] * len(questions)
     left = [n for source_id in ready for n in by_source[source_id]]
+    # What failed unclearly may be the fault of an optional field: tried once without.
+    retried: set[int] = set()
     levels: tuple[Level, ...] = ("whole", "required", "bare")
     async with lent(db, bound):
         for level in levels:
             # Without optional fields that would be the first question again.
             same = {n for n in left if level == "required" and not entity_of(n).optional}
+            left += retried if level == "required" else ()
             now = [n for n in left if n not in same]
             found = await asyncio.gather(*(ask(n, level) for n in now))
             refused = sorted(same)
             for n, answer in zip(now, found, strict=True):
                 if isinstance(answer, Shown):
                     answers[n] = answer
+                    continue
+                if level == "whole" and entity_of(n).optional and _is_unclear(answer):
+                    retried.add(n)
+                    continue
+                if n in retried:
                     continue
                 # Also where it was refused before with more fields: that this kind is not
                 # open is known only when the last try was refused.
@@ -436,6 +444,7 @@ async def look(
                         code = exc.code
                         logger.info("map: %s does not say what a login sees: %s", source_id, code)
                         refused = [n for n in refused if questions[n].source.id != source_id]
+                        retried.difference_update(by_source[source_id])
                         for n in by_source[source_id]:
                             answers[n] = None
             left = refused
@@ -447,6 +456,10 @@ async def look(
             for n in by_source[source_id]:
                 answers[n] = None
     return answers
+
+
+def _is_unclear(answer: _Refused | WorldProblem) -> bool:
+    return isinstance(answer, _Refused) and not answer.clearly
 
 
 def query_arguments(
