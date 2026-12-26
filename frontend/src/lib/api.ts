@@ -25,6 +25,15 @@ function isMarkedSignedOut(): boolean {
   return typeof window !== "undefined" && window.localStorage.getItem(SIGNED_OUT_KEY) === "1";
 }
 
+/** Set once another tab has ended the session this page shows, until its reload.
+ *  The stored token is somebody else's then: this page sends nothing under it
+ *  and neither writes nor clears it. */
+let over = false;
+
+function assertNotOver(): void {
+  if (over) throw new Error("the sign-in changed in another tab");
+}
+
 /** Where the access token is read, written and cleared. */
 export interface TokenStore {
   get(): string | null;
@@ -55,6 +64,7 @@ export function setTokenStore(store: TokenStore | null): void {
 
 /** Keeps a freshly issued access token in the current token store. */
 export function setCommunityToken(token: string): void {
+  if (over) return;
   // Only a sign-in stores a token this way (the password login, a second
   // factor, setup) -- a refresh writes through `tokenStore` directly.
   if (typeof window !== "undefined") window.localStorage.removeItem(SIGNED_OUT_KEY);
@@ -63,6 +73,7 @@ export function setCommunityToken(token: string): void {
 }
 
 async function getToken(): Promise<string> {
+  assertNotOver();
   // Check for community token first (single-instance auth)
   const communityToken = tokenStore.get();
   if (communityToken) return communityToken;
@@ -82,15 +93,26 @@ export function hasCommunitySession(): boolean {
  *  flow editor's unpublished drafts. Every end of a session comes through here.
  *  `next`: whose drafts stay, where another tab has somebody signed in. */
 function forgetPerson(next: string | null = null): void {
-  resetPython();
-  stopSpeech();
-  purgeAppCaches();
   const claims = next === null ? null : tokenClaims(next);
-  forgetFlowDrafts(
-    typeof claims?.sub === "string" && typeof claims.tenant_id === "string"
-      ? { tenantId: claims.tenant_id, userId: claims.sub }
-      : undefined,
-  );
+  const steps = [
+    resetPython,
+    stopSpeech,
+    purgeAppCaches,
+    () =>
+      forgetFlowDrafts(
+        typeof claims?.sub === "string" && typeof claims.tenant_id === "string"
+          ? { tenantId: claims.tenant_id, userId: claims.sub }
+          : undefined,
+      ),
+  ];
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error) {
+      // One that fails must keep neither the others nor the reload from happening.
+      console.error(error);
+    }
+  }
 }
 
 /** The local half of a community sign-out, without the reload: marks this
@@ -100,7 +122,7 @@ function forgetPerson(next: string | null = null): void {
  *  nothing could renew) runs it too, also when the refresh failed only because
  *  the server was unreachable: failing closed, the person signs in again. */
 export function endLocalSession(): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || over) return;
   window.localStorage.setItem(SIGNED_OUT_KEY, "1");
   tokenStore.clear();
   forgetPerson();
@@ -112,11 +134,13 @@ export function endLocalSession(): void {
  *  end-of-flow navigation: a caller-side reload right after would race the
  *  SSO redirect and win, silently cancelling it. */
 export async function logoutCommunity(): Promise<void> {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || over) return;
   endLocalSession();
   // /auth/config is unguarded, so this works with the token already gone.
   try {
     const res = await fetch(`${API_URL}/auth/config`);
+    // The provider's session may be the other person's by now.
+    if (over) return;
     if (res.ok) {
       const config = (await res.json()) as { ssoLogoutUrl?: string | null };
       if (config.ssoLogoutUrl) {
@@ -165,7 +189,7 @@ export function hasDevSession(): boolean {
 }
 
 export function logoutDev(): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || over) return;
   window.localStorage.removeItem(TOKEN_KEY);
   forgetPerson();
 }
@@ -175,6 +199,7 @@ export async function loginDev(opts: {
   subject?: string;
   role?: string;
 }): Promise<void> {
+  assertNotOver();
   const body: Record<string, string> = {};
   if (opts.tenantId) body.tenantId = opts.tenantId;
   if (opts.subject) body.subject = opts.subject;
@@ -186,6 +211,7 @@ export async function loginDev(opts: {
   });
   if (!res.ok) throw new Error(`dev-login failed: ${res.status}`);
   const data = (await res.json()) as { token: string };
+  assertNotOver();
   window.localStorage.setItem(TOKEN_KEY, data.token);
   allowFlowDrafts();
 }
@@ -252,13 +278,20 @@ type RestoreOutcome = "restored" | "refused" | "unreachable";
 // sign-out.
 let lastCookieOutcome: RestoreOutcome = "refused";
 
+// Stopped when the session is over: the answer would set the cookie of the
+// person before again.
+let cookieRefresh: AbortController | null = null;
+
 const refreshFromCookie: SessionRenewer = async () => {
   lastCookieOutcome = "refused";
+  const before = tokenStore.get();
+  cookieRefresh = new AbortController();
   try {
     const res = await fetch(`${API_URL}/auth/session/refresh`, {
       method: "POST",
       headers: { "x-oc8-auth": "1" },
       credentials: "include",
+      signal: cookieRefresh.signal,
     });
     if (res.status === 404) {
       cookieRefreshUnsupported = true;
@@ -271,6 +304,8 @@ const refreshFromCookie: SessionRenewer = async () => {
     if (!res.ok) return false;
     const body = (await res.json()) as { token?: unknown };
     if (typeof body.token !== "string") return false;
+    // Only if nobody signed in or out meanwhile.
+    if (over || isMarkedSignedOut() || tokenStore.get() !== before) return false;
     tokenStore.set(body.token);
     lastCookieOutcome = "restored";
     return true;
@@ -318,6 +353,11 @@ function personOf(token: string | null): string | null {
     : token;
 }
 
+/** Two tokens that both say whom they stand for, and it is not the same one. */
+function areTwoPersons(a: string, b: string): boolean {
+  return tokenClaims(a) !== null && tokenClaims(b) !== null && personOf(a) !== personOf(b);
+}
+
 /** Whether what another tab stored ends the session this tab shows. A renewed
  *  token of the same person does not. */
 function endsThisSession(event: StorageEvent): boolean {
@@ -338,19 +378,40 @@ function endsThisSession(event: StorageEvent): boolean {
   return before !== null && person(event.newValue) !== before;
 }
 
+/** The token this page would use, whoever's it is by now. */
+const storedToken = () => tokenStore.get() ?? window.localStorage.getItem(TOKEN_KEY);
+
 /** Calls back when another tab signs in as somebody else or signs out, once
- *  what this tab holds of the person before is let go. Its requests go out
- *  under the new token from then on, so the caller takes everything off the
- *  screen. The new session is the other tab's: neither its token nor the
+ *  what this tab holds of the person before is let go. From then on this page
+ *  sends nothing more (`over`); the caller takes everything off the screen and
+ *  reloads. The new session is the other tab's: neither its token nor the
  *  sign-out mark is touched. Returns how to stop. */
 export function whenAnotherPersonSignsIn(callback: () => void): () => void {
-  const onStorage = (event: StorageEvent) => {
-    if (!endsThisSession(event)) return;
-    forgetPerson(tokenStore.get() ?? window.localStorage.getItem(TOKEN_KEY));
+  const end = () => {
+    over = true;
+    cookieRefresh?.abort();
+    forgetPerson(storedToken());
     callback();
   };
+  const onStorage = (event: StorageEvent) => {
+    if (endsThisSession(event)) end();
+  };
+  // A page the browser keeps for a step back hears of no storage meanwhile.
+  let left: string | null = null;
+  const onHide = () => {
+    left = personOf(storedToken());
+  };
+  const onShow = (event: PageTransitionEvent) => {
+    if (event.persisted && left !== null && personOf(storedToken()) !== left) end();
+  };
   window.addEventListener("storage", onStorage);
-  return () => window.removeEventListener("storage", onStorage);
+  window.addEventListener("pagehide", onHide);
+  window.addEventListener("pageshow", onShow);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("pagehide", onHide);
+    window.removeEventListener("pageshow", onShow);
+  };
 }
 
 function renewAheadIfAging(token: string): void {
@@ -370,7 +431,7 @@ function renewAheadIfAging(token: string): void {
       if (!res.ok) return;
       const body = (await res.json()) as { token?: unknown };
       // Only if nothing else replaced or cleared the token meanwhile.
-      if (typeof body.token === "string" && tokenStore.get() === token) {
+      if (typeof body.token === "string" && !over && tokenStore.get() === token) {
         tokenStore.set(body.token);
       }
     } catch {
@@ -382,6 +443,7 @@ function renewAheadIfAging(token: string): void {
 }
 
 function renewSession(): Promise<boolean> {
+  if (over) return Promise.resolve(false);
   const renewer =
     sessionRenewer ?? (cookieRefreshUnsupported || isMarkedSignedOut() ? null : refreshFromCookie);
   if (!renewer) return Promise.resolve(false);
@@ -429,12 +491,12 @@ function tokenExpired(token: string): boolean {
  *  right. `unreachable`: a network error or a 5xx; the answer is unknown.
  *  Shares one attempt with any 401 renewing at once. */
 export async function restoreSession(): Promise<RestoreOutcome> {
-  if (sessionRenewer) return "refused";
+  if (sessionRenewer || over) return "refused";
   let outcome: RestoreOutcome = "refused";
   if (!cookieRefreshUnsupported && !isMarkedSignedOut()) {
     outcome = (await renewSession()) ? "restored" : lastCookieOutcome;
   }
-  if (outcome === "refused") {
+  if (outcome === "refused" && !over) {
     const token = tokenStore.get();
     if (token && tokenExpired(token)) tokenStore.clear();
   }
@@ -447,7 +509,7 @@ export async function restoreSession(): Promise<RestoreOutcome> {
  *  provider that keeps sessions itself), `false` when it could not be reached
  *  or refused: the caller still signs out locally, and says so. */
 export async function signOutOnServer(): Promise<boolean> {
-  if (sessionRenewer || cookieRefreshUnsupported) return true;
+  if (over || sessionRenewer || cookieRefreshUnsupported) return true;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
@@ -480,6 +542,8 @@ export async function revokeAllSessions(): Promise<void> {
 }
 
 function signOutExpired(): Promise<never> {
+  // The token that would be dropped is the other person's.
+  assertNotOver();
   signingOut ??= (async (): Promise<never> => {
     // The token died (its TTL, or a role that stopped resolving) and nothing
     // could renew it. Drop it and reload: <DevSignIn>/<CommunitySignIn>
@@ -521,6 +585,7 @@ async function request<T>(
   const token = await getToken();
   let res = await send(token);
   if (res.status === 401) {
+    assertNotOver();
     if (!sessionRenewer && (cookieRefreshUnsupported || isMarkedSignedOut())) {
       return signOutExpired();
     }
@@ -542,12 +607,19 @@ async function request<T>(
     if (renewalFailed && !sessionRenewer && lastCookieOutcome === "unreachable") {
       throw await toError(res);
     }
+    assertNotOver();
+    // Stored already, though this tab has not been told yet: neither send this
+    // in the other person's name nor sign them out.
+    if (current !== null && areTwoPersons(token, current)) {
+      throw new Error("the sign-in changed in another tab");
+    }
     if (current === null || current === token) return signOutExpired();
     res = await send(current);
     if (res.status === 401) {
       // A renewed token the API still refuses. The sign-out marker keeps the
       // next start from restoring it; ending the device session on the server
       // too (best effort) closes that for every other tab and device.
+      assertNotOver();
       await signOutOnServer();
       return signOutExpired();
     }

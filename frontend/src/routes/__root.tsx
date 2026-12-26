@@ -414,9 +414,12 @@ function RootComponent() {
   useEffect(
     () =>
       whenAnotherPersonSignsIn(() => {
-        flushSync(() => setEnded(true));
-        queryClient.clear();
-        window.location.reload();
+        try {
+          flushSync(() => setEnded(true));
+          queryClient.clear();
+        } finally {
+          window.location.reload();
+        }
       }),
     [queryClient],
   );
