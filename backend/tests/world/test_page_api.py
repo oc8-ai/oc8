@@ -901,7 +901,7 @@ def _on(record: str, entity: str = "sale.order") -> dict[str, Any]:
 async def _waiting(chart: Chart, ref: uuid.UUID, who: str = ANNA) -> list[str]:
     got = await _call(chart, "GET", f"/things/{ref}", who, "member")
     assert got.status_code == 200, got.text
-    return [card["id"] for card in got.json()["waiting"]]
+    return [card["approvalId"] for card in got.json()["waiting"]]
 
 
 async def test_what_waits_for_a_yes_is_shown_at_its_thing(chart: Chart) -> None:
@@ -920,12 +920,87 @@ async def test_what_waits_for_a_yes_is_shown_at_its_thing(chart: Chart) -> None:
     assert await _waiting(chart, order) == [str(first), str(second)]
     assert await _waiting(chart, other) == [str(second)]
     assert await _waiting(chart, task) == []
-    # As the list of approvals has it.
     [card, _] = (await _get(chart, f"/things/{order}"))["waiting"]
-    assert (card["status"], card["agentName"], card["toolName"]) == (
-        *("pending", "Nora", "update_record"),
-    )
-    assert card["toolArguments"] == _on("7") and card["createdAt"]
+    since = dt.datetime.fromisoformat(card.pop("since"))
+    assert abs(since - ago(hours=5)) < dt.timedelta(minutes=5)
+    assert card == {
+        "approvalId": str(first),
+        "agentId": str(nora.id),
+        "agentName": "Nora",
+        "asks": "change",
+        "tool": "update_record",
+        "system": "odoo",
+    }
+
+
+async def test_what_waits_says_nothing_of_the_other_records_it_names(chart: Chart) -> None:
+    """Whoever sees one of two learns neither the id nor the values of the other."""
+    order = await chart.ref("S1", "sale.order", record_id="7")
+    await chart.ref("S2", "sale.order", record_id="80008", entry=chart.entry("elsewhere"))
+    team = await chart.acme.team("Sales", **REACH)
+    await chart.acme.release(team, "odoo", ALL_ODOO)
+    await chart.acme.person(ANNA, team)
+    nora = await _agent(chart, team)
+
+    async def told(*updates: dict[str, Any], **said: str) -> str:
+        call = {"model": "sale.order", "updates": [{"id": 7, "values": {}}, *updates]}
+        card = await _waits(chart, nora, "update_records", call=call, created_at=NOW, **said)
+        got = await _call(chart, "GET", f"/things/{order}", ANNA, "member")
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            await db.execute(delete(m.ApprovalRequest))
+        assert str(card) in got.text
+        return got.text.replace(str(card), "")
+
+    alone = await told()
+    said = {"title": "Nora wants to change 80008", "detail": "80008: secret"}
+    assert await told({"id": 80008, "values": {"note": "secret"}}, **said) == alone
+
+
+async def test_of_what_waits_the_oldest_are_listed(chart: Chart) -> None:
+    """And more of them cost no more than these."""
+    order = await chart.ref("S1", "sale.order", record_id="7")
+    team = await chart.acme.team("Sales", **REACH)
+    await chart.acme.release(team, "odoo", ALL_ODOO)
+    await chart.acme.person(ANNA, team)
+    nora = await _agent(chart, team)
+    cards: list[str] = []
+    cost: list[int] = []
+
+    async def look(so_far: int) -> dict[str, Any]:
+        for n in range(len(cards), so_far):
+            at = ago(hours=100 - n)
+            cards.append(str(await _waits(chart, nora, call=_on("7"), created_at=at)))
+        with statements() as made:
+            thing: dict[str, Any] = await _get(chart, f"/things/{order}")
+        cost.append(len(made))
+        assert [one["approvalId"] for one in thing["waiting"]] == cards[:20]
+        return thing
+
+    assert (await look(1))["moreWaiting"] is False
+    assert (await look(20))["moreWaiting"] is False
+    assert (await look(21))["moreWaiting"] is True
+    assert (await look(45))["moreWaiting"] is True
+    assert cost[1] == cost[2] == cost[3] <= cost[0] + 19 * 8, cost
+
+
+async def test_the_calls_of_one_run_cost_as_much_as_one(chart: Chart) -> None:
+    order = await chart.ref("S1", "sale.order", record_id="7")
+    team = await chart.acme.team("Sales", **REACH)
+    await chart.acme.release(team, "odoo", ALL_ODOO)
+    await chart.acme.person(ANNA, team)
+    nora = await _agent(chart, team)
+    first = await _waits(chart, nora, call=_on("7"))
+    cost = []
+    for more in (0, 4):
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            card = await db.get_one(m.ApprovalRequest, first)
+            columns = ("agent_id", "department_id", "task_id", "action_type", "title", "payload")
+            same = {name: getattr(card, name) for name in columns}
+            db.add_all(m.ApprovalRequest(tenant_id=card.tenant_id, **same) for _ in range(more))
+        with statements() as made:
+            assert len(await _waiting(chart, order)) == 1 + more
+        cost.append(len(made))
+    assert cost[0] == cost[1]
 
 
 async def test_a_yes_to_another_database_is_not_for_this_record(chart: Chart) -> None:

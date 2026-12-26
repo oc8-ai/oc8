@@ -4078,6 +4078,20 @@ class WorldSuggestionDTO(CamelModel):
     reason: Literal["vat", "mail", "domain", "person"]
 
 
+class WorldWaitingDTO(CamelModel):
+    """Only that something waits: what is to be done is on the approval's own page, as it
+    may be about records the person does not see here."""
+
+    approval_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str
+    asks: Literal["read", "change"]
+    #: The tool by its own name, as `GET /mcp/connections/{name}/tool-labels` has it.
+    tool: str
+    system: str
+    since: datetime
+
+
 class WorldThingDTO(CamelModel):
     ref_id: uuid.UUID
     kind: str
@@ -4099,9 +4113,11 @@ class WorldThingDTO(CamelModel):
     #: There may be more open ones: more than twenty, more than the person's own login was
     #: asked for, or it may not read what is open.
     more_open: bool
-    #: What waits for a yes at the thing, the longest first, as `GET /approvals` has it.
-    #: Only what the person may see there and read.
-    waiting: list[ApprovalDTO] = []
+    #: What waits for a yes at the thing, the longest first: at most twenty, of those that
+    #: `GET /approvals` shows the person.
+    waiting: list[WorldWaitingDTO] = []
+    #: There may be more that waits.
+    more_waiting: bool = False
     corrections: list[WorldCorrectionDTO]
     #: What may be the same thing: `a` is a record of this one, `b` the other.
     suggestions: list[WorldSuggestionDTO]
