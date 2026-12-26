@@ -498,7 +498,7 @@ class DirectBackend(BaseBackend[_Login]):
         if source in _OTHER_DRIVERS or (source in _DRIVERS and kind in _DATABASE_LOST):
             return WriteOutcomeUnknown() if write else _DatabaseDown()
         if source in _DRIVERS:
-            return OdooRefused(_DATABASE_REFUSED)
+            return OdooRefused(_DATABASE_REFUSED, unclear=True)
         if kind == "AccessDenied":  # unlike AccessError, this is about the login
             if login is not None:
                 self._refuse(login)
@@ -520,7 +520,8 @@ class DirectBackend(BaseBackend[_Login]):
         missing = target is not None and is_method_missing(reason, target[1])
         # Says whose words follow: the rest of the bridge's refusals are its own.
         return (OdooMethodMissing if missing else OdooRefused)(
-            f"Odoo error: {message}" if message else None
+            f"Odoo error: {message}" if message else None,
+            unclear=not missing and message == _FAILED_INSIDE,
         )
 
 

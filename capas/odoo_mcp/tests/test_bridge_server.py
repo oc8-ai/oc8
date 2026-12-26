@@ -720,7 +720,7 @@ async def test_a_refused_write_does_not_count_as_one_that_left(
         {"model": PARTNER, "record_id": 900001, "name": "a", "data": "YQ=="},
     )
     assert answer.content[0].text.endswith("Odoo error: no")
-    assert answer.meta == {server.NOTHING_CHANGED: True}
+    assert answer.meta[server.NOTHING_CHANGED] is True
 
 
 @pytest.mark.asyncio
@@ -749,11 +749,38 @@ async def test_a_failed_create_says_whether_it_changed_nothing(
     given = {"model": PARTNER, "records": [{"name": "a"}]}
     answer = await bridge.call_tool("create_records", given)
     assert answer.is_error is True
-    assert answer.meta == ({server.NOTHING_CHANGED: True} if unchanged else None)
+    assert (server.NOTHING_CHANGED in (answer.meta or {})) is unchanged
     # Refused before anything is sent.
     given["records"] = [{"nope": 1}]
     answer = await bridge.call_tool("create_records", given)
-    assert answer.meta == {server.NOTHING_CHANGED: True}
+    assert answer.meta[server.NOTHING_CHANGED] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (errors.OdooRefused("no"), True),
+        (errors.OdooRefused("too slow", unclear=True), False),
+        (errors.OdooAccessDenied(), True),
+        (errors.OdooLoginRefused(), True),
+        (errors.OdooNotConfigured(), True),
+        (errors.OdooUnreachable("Odoo did not answer in time."), False),
+        (errors.OdooRateLimited(3), False),
+        (KeyError("x"), False),
+    ],
+    ids=lambda v: str(v),
+)
+async def test_a_failed_read_says_whether_it_was_refused(
+    bridge: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, refused: bool
+) -> None:
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(server.ModuleBackend, "call", failing)
+    answer = await bridge.call_tool("search_records", {"model": PARTNER})
+    assert answer.is_error is True
+    assert (server.REFUSED in answer.meta) is refused
 
 
 @pytest.mark.asyncio

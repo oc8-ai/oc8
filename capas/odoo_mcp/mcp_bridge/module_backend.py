@@ -191,7 +191,7 @@ class ModuleBackend(BaseBackend[_Login]):
             raise
         operations = data.get("operations")
         if data.get("model") != model or not isinstance(operations, dict):
-            raise OdooAccessDenied(f"Access to model '{model}' could not be checked.")
+            raise OdooAccessDenied(f"Access to model '{model}' could not be checked.", unclear=True)
         access = _Access(asked + ACCESS_SECONDS, data.get("enabled") is True, operations)
         self._access[model] = access
         return access

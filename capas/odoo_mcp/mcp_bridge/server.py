@@ -70,6 +70,9 @@ _trace: contextvars.ContextVar[_Trace | None] = contextvars.ContextVar(
 #: caller that counts changes can then take the call back out of its count. It
 #: is missing whenever that is not certain.
 NOTHING_CHANGED = "ai.oc8/nothing-changed"
+#: There too: the call was refused, and would be again. Without it nothing is known of
+#: what was asked for: Odoo was away, too slow, or failed.
+REFUSED = "ai.oc8/refused"
 
 
 def _traced[B: Backend](cls: type[B]) -> type[B]:
@@ -137,18 +140,19 @@ class Bridge:
         tool = BY_NAME.get(name)
         if tool is None:
             return _failed(f"Unknown tool: {name}", unchanged=True)
-        trace = _Trace()
+        trace, refused = _Trace(), False
         _trace.set(trace)
         try:
             given = checked_arguments(tool, arguments)
             return _answered(await tool.run(self.backend(), **given))
         except OdooError as exc:
-            message = str(exc)
+            message, refused = str(exc), exc.refused
         except Exception as exc:
             # Its text can hold anything, customer data included.
             logger.error("%s failed unexpectedly: %s", tool.name, type(exc).__name__)
             message = str(WriteOutcomeUnknown()) if trace.changed else _UNEXPECTED
-        return _failed(f"Error executing tool {tool.name}: {message}", unchanged=not trace.changed)
+        message = f"Error executing tool {tool.name}: {message}"
+        return _failed(message, unchanged=not trace.changed, refused=refused)
 
     async def read_resource(self, uri: str) -> resources.Content:
         try:
@@ -185,10 +189,11 @@ def _not_like_a_rate_limit(text: str) -> str:
     )
 
 
-def _failed(message: str, *, unchanged: bool) -> types.CallToolResult:
+def _failed(message: str, *, unchanged: bool, refused: bool = False) -> types.CallToolResult:
     content = types.TextContent(type="text", text=_whole(message))
-    meta: dict[str, Any] | None = {NOTHING_CHANGED: True} if unchanged else None
-    return types.CallToolResult(content=[content], is_error=True, _meta=meta)
+    said = {NOTHING_CHANGED: unchanged, REFUSED: refused}
+    meta: dict[str, Any] = {name: True for name, holds in said.items() if holds}
+    return types.CallToolResult(content=[content], is_error=True, _meta=meta or None)
 
 
 def _answered(answer: dict[str, Any] | FileAnswer) -> types.CallToolResult:
