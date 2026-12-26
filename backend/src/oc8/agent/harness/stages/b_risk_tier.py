@@ -80,6 +80,11 @@ _CONTROL_READ: frozenset[str] = frozenset(
         # Reads one agent's record schema with its own login, or reads words
         # with a model; changes nothing. The dispatch is the gate.
         "guardrail_setup",
+        # Read what the asker may see; a query of `world_ask` is judged as the call it is.
+        "world_ask",
+        "world_connect",
+        "world_find",
+        "world_look",
     }
 )
 

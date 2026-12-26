@@ -219,6 +219,8 @@ class RunPreamble:
     #: Assistant's turn asked for the web, or the agent's own switch is on,
     #: and the tenant has a provider.
     has_web_search: bool = False
+    #: The tools of the map that are offered (`oc8.world.tools.world_tools_for`).
+    world_tools: frozenset[str] = frozenset()
     #: The tenant's resolved timezone label (resolve_timezone's first return
     #: value) -- read back by engine.py/internal_agent.py after this call so
     #: C3's step stamp (format_step_stamp) uses the SAME resolved zone as A2's
@@ -913,6 +915,7 @@ async def build_run_preamble(
             _per_turn(block)
 
     from oc8.websearch.service import offered as web_search_offered
+    from oc8.world.tools import world_tools_for
 
     has_web_search = run is not None and await web_search_offered(
         db,
@@ -1016,5 +1019,6 @@ async def build_run_preamble(
         copilot_has_member=copilot_member is not None,
         produces_board=boards_text is not None,
         has_web_search=has_web_search,
+        world_tools=await world_tools_for(db, run=run, agent=agent, asker=asker),
         tz=tz_label,
     )

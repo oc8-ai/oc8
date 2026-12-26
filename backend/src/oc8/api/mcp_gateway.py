@@ -190,6 +190,8 @@ from oc8.skills.runtime import (
     skill_tool_schemas,
 )
 from oc8.world import touches
+from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
+from oc8.world.tools import world_tools_for
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -780,6 +782,9 @@ async def _list_tools(
     # (offered_tools' has_chat_files); who may use them is decided per call.
     if await chat_has_files(db, run.context):
         core.extend(CHAT_FILE_TOOLS)
+    # What the map has for whoever this run asks for (offered_tools' world_tools).
+    of_map = await world_tools_for(db, run=run, agent=agent)
+    core.extend(t for t in WORLD_TOOLS if t.name in of_map)
     # Withheld from the tenant Assistant specifically, mirroring
     # control_tools.offered_tools' own reasoning: a park only WORKS if
     # something can answer it, and Telegram free text -- one of the
@@ -1331,6 +1336,7 @@ async def _call_tool(
         READ_CONTEXT.name,
         SEARCH_CHAT_FILES.name,
         READ_CHAT_FILE.name,
+        *WORLD_TOOL_NAMES,
     ):
         task = await _run_task(
             db,

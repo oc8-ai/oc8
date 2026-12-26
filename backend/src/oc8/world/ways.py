@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import select
@@ -132,6 +132,8 @@ class QueryResult:
     silent: list[str]
     by_own_login: bool
     made_from: Marks
+    #: The links to the records, by id.
+    urls: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -451,6 +453,13 @@ async def run_query(
     finally:
         async with tenant_session(tenant_id) as db:
             await _note(db, sight.member_id, asking, query, run, outcome)
+    urls: dict[str, str] = {}
+    if records:
+        async with tenant_session(tenant_id) as db:
+            for id_ in {str(record["id"]) for record in records}:
+                there = replace(ref, entity=query.entity, record_id=id_)
+                if (url := (await pointer(db, sight, there)).url) is not None:
+                    urls[id_] = url
     own = asking.login.owner_member_id is not None
     area = asking.declared.data_areas[query.entity]
     owner = f"member:{sight.member_id}" if own else area
@@ -465,6 +474,7 @@ async def run_query(
         sorted(sight.silent),
         sight.by_own_login or own,
         sight.own_marks | made_from | (_everything(sight) if not records else frozenset()),
+        urls,
     )
 
 

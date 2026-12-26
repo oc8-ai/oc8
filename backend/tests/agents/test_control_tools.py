@@ -186,6 +186,10 @@ def test_without_an_active_skill_all_connection_tools_are_offered() -> None:
 
 def test_control_tool_names_matches_the_schemas() -> None:
     assert CONTROL_TOOL_NAMES == {
+        "world_ask",
+        "world_connect",
+        "world_find",
+        "world_look",
         "responsibility_open",
         "responsibility_update",
         "responsibility_close",
@@ -1632,6 +1636,8 @@ def test_each_control_tool_declares_its_required_arguments(name: str) -> None:
         "agent_status",
         "budget_overview",
         "kpi_overview",
+        # Without any it lists the systems.
+        "world_find",
         # Takes no arguments: it describes the installation and the plan.
         "platform_info",
         # `question` OR `questions` (spec §4.1) -- a JSON-schema "one of these"
