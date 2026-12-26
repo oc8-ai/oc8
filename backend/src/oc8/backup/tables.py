@@ -68,6 +68,18 @@ EXCLUDED_TABLES: frozenset[str] = frozenset(
         # usage-limit counts of the current day or hour: runtime state like
         # the cursor above; a restored agent starts its window from zero
         "tool_usage_counter",
+        # the map of the connected systems: rebuilt from the source; would show
+        # an administrator what their rights hide. After a restore an
+        # administrator switches the source on again. What people corrected
+        # (`world_correction`) is exported
+        "world_source",
+        "world_cursor",
+        "world_ref",
+        "world_key",
+        "world_link",
+        "world_join",
+        "world_event",
+        "world_touch",
     }
 )
 

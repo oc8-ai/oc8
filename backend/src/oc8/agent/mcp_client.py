@@ -221,15 +221,22 @@ class McpServerStartupError(RuntimeError):
 #: value true: the call provably changed nothing. Without it the outcome counts
 #: as unknown; what the error text says is never read for this.
 NOTHING_CHANGED_META = "ai.oc8/nothing-changed"
+#: Likewise: the call was refused, and would be again. Without it the server may just
+#: not have come to an answer.
+REFUSED_META = "ai.oc8/refused"
 
 
 class McpToolError(RuntimeError):
     """Protocol-level tool failure (`CallToolResult.is_error`).
-    `nothing_changed`: the call provably had no effect."""
+    `nothing_changed`: the call provably had no effect. `refused`: it is an answer, not
+    a system that was away or too slow."""
 
-    def __init__(self, message: str, *, nothing_changed: bool = False) -> None:
+    def __init__(
+        self, message: str, *, nothing_changed: bool = False, refused: bool = False
+    ) -> None:
         super().__init__(message)
         self.nothing_changed = nothing_changed
+        self.refused = refused
 
 
 #: `package.module.SomeError: message` -- a raised exception with its origin,
@@ -586,9 +593,11 @@ class McpSession:
         # avoid replaying the failing request. Live-observed 2026-08-26.
         if result.is_error:
             meta = getattr(result, "meta", None)
+            says = meta if isinstance(meta, dict) else {}
             raise McpToolError(
                 text,
-                nothing_changed=isinstance(meta, dict) and meta.get(NOTHING_CHANGED_META) is True,
+                nothing_changed=says.get(NOTHING_CHANGED_META) is True,
+                refused=says.get(REFUSED_META) is True,
             )
         return text
 

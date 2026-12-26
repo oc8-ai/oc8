@@ -36,6 +36,7 @@ from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
 from oc8.backup.tables import dependency_order, exported_tables, table_by_name
 from oc8.secrets.service import store_secret
+from oc8.world.touches import forget_backfill
 
 
 @dataclass
@@ -162,6 +163,9 @@ async def restore_from_archive(
         raise BackupError(f"no organization found for tenant {tenant_id}")
     organization.name = parsed.manifest["source"]["name"]
     organization.region = parsed.manifest["source"]["region"]
+
+    # They went with the connections, and are made from the restored runs again.
+    await forget_backfill(db, tenant_id)
 
     # Re-encrypt each decrypted secret under the TARGET tenant's own DEK.
     # An archive with no secrets leaves this loop empty, and `secret`/

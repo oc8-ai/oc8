@@ -1116,6 +1116,8 @@ async def test_only_known_errors_are_quoted(
         # A bare 4xx is not taken for Odoo's own answer on JSON-2.
         if expected is not WriteOutcomeUnknown and (name or not on_json2 or status == 500):
             assert "Something failed inside Odoo" in str(caught.value)
+        # Only a missing right would be told again.
+        assert caught.value.refused is (expected is OdooAccessDenied)
 
 
 @pytest.mark.asyncio
@@ -1178,7 +1180,7 @@ async def test_nothing_changed_is_reported_for_both_backends(
     given = {"model": PARTNER, "values": {"name": "x"}}
     failure = Raised("builtins.ValueError", "no", 500)
     answer = await bridge.call_tool("create_record", given)
-    assert answer.meta == {server.NOTHING_CHANGED: True}
+    assert answer.meta[server.NOTHING_CHANGED] is True
     assert answer.content[0].text == "Error executing tool create_record: Odoo error: no"
     for unclear in (Reply(502, b"<html></html>"), Drop()):
         failure = unclear

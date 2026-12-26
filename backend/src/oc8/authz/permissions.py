@@ -161,6 +161,11 @@ CONNECTION: Final = "connection"
 #: not the agent's behaviour, and is not part of the version payload.
 AGENT_TEST_GATE: Final = "agent_test_gate"
 
+#: The map of the records in connected systems (`oc8.world`). `world:view` opens
+#: the page and shows nothing by itself: every record on it is held to the data
+#: rights of the person who looks, an administrator's too.
+WORLD: Final = "world"
+
 
 def perm(resource: str, action: str) -> str:
     return f"{resource}:{action}"
@@ -200,6 +205,10 @@ AGENT_VERSION_PUBLISH: Final = perm(AGENT_VERSION, "publish")
 #: check that may refuse the publish. Held by whoever governs the agent's
 #: guardrails -- department managers and administrators.
 AGENT_TEST_GATE_MANAGE: Final = perm(AGENT_TEST_GATE, MANAGE)
+
+#: Say that two records are the same thing, or are not. For everybody, so not for
+#: whoever may look.
+WORLD_CORRECT: Final = perm(WORLD, "correct")
 
 #: Reading, and answering, a parked question. `clarification:view` is swept into
 #: `_VIEW_EVERYTHING` by ending in `:view`; `clarification:answer` is not a view
@@ -319,6 +328,9 @@ ALL_PERMISSIONS: Final[frozenset[str]] = frozenset(
         perm(AGENT_VERSION, VIEW),
         AGENT_VERSION_PUBLISH,
         AGENT_TEST_GATE_MANAGE,
+        perm(WORLD, VIEW),
+        perm(WORLD, MANAGE),
+        WORLD_CORRECT,
         BACKUP_EXPORT,
         BACKUP_RESTORE,
     }
@@ -402,6 +414,12 @@ DELEGATABLE_PERMISSIONS: Final[frozenset[str]] = frozenset(
         # a READ of configuration that is already visible on the agent's own
         # detail page -- the history of it, not a new surface.
         perm(AGENT_VERSION, VIEW),
+        # Neither shows its holder a record: `world.sight` holds every one on the
+        # map to the data rights of the person, and who corrects a pair has to
+        # see both sides. A correction holds for everybody, so it is a right of
+        # its own, not one of whoever may look.
+        perm(WORLD, VIEW),
+        WORLD_CORRECT,
     }
 )
 
@@ -552,6 +570,10 @@ NEVER_DELEGATABLE: Final[dict[str, str]] = {
         "gate the same way agent_version:publish could. EXIT: the same "
         "graduation every :manage is waiting on"
     ),
+    perm(WORLD, MANAGE): (
+        "takes a whole connected system into the map with a login of the "
+        "organisation, for every department at once"
+    ),
     # ---- the agent's vocabulary, which is not a human right at all
     TOOL_READ: (
         "tool rights are the AGENT's term in the tool decision; a person never "
@@ -674,6 +696,7 @@ _DEPT_MANAGER: Final[frozenset[str]] = _OPERATOR | {
     # Whoever configures the department's agents decides whether their tests
     # warn or block; an operator, who only runs them, does not.
     AGENT_TEST_GATE_MANAGE,
+    WORLD_CORRECT,
 }
 
 #: Read-only, and the only role that reaches the audit trail. Deliberately holds
@@ -714,7 +737,7 @@ BUILTIN_ROLE_PERMISSIONS: Final[dict[str, frozenset[str]]] = {
     # see COPILOT_USE's own docstring. This is the one thing that keeps
     # `member` from being the empty set: a bare member still holds nothing
     # that lets them see or change the OFFICE, but they can talk to it.
-    MEMBER_ROLE: frozenset({COPILOT_USE, CONNECTION_OWN, DEPARTMENT_OWN}),
+    MEMBER_ROLE: frozenset({COPILOT_USE, CONNECTION_OWN, DEPARTMENT_OWN, perm(WORLD, VIEW)}),
 }
 
 

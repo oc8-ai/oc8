@@ -26,6 +26,7 @@ from oc8.authz.permissions import (
     DELEGATABLE_PERMISSIONS,
     DEPARTMENT,
     MANAGE,
+    WORLD,
     perm,
     permissions_for,
 )
@@ -680,8 +681,12 @@ _REVIEW_REMINDER: Final = dt.timedelta(days=3)
 
 
 async def department_administrators(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
-    """The live members who hold `department:manage` tenant-wide, as the gate
-    of those routes decides it, by their stored row and last token."""
+    return await _holders(db, tenant_id, perm(DEPARTMENT, MANAGE))
+
+
+async def _holders(db: AsyncSession, tenant_id: uuid.UUID, permission: str) -> list[uuid.UUID]:
+    """The live members who hold `permission` tenant-wide, as the gate of its
+    routes decides it, by their stored row and last token."""
     from oc8.authz.authority import authority_for_member
 
     members = await db.scalars(
@@ -692,9 +697,40 @@ async def department_administrators(db: AsyncSession, tenant_id: uuid.UUID) -> l
     found = []
     for member in list(members):
         authority = await authority_for_member(db, member, token_role=member.last_token_role)
-        if perm(DEPARTMENT, MANAGE) in authority.tenant_wide:
+        if permission in authority.tenant_wide:
             found.append(member.id)
     return found
+
+
+async def on_source_stopped(db: AsyncSession, source: m.WorldSource) -> None:
+    """Tell those who may do something about it that the map no longer follows a
+    system. Called once, with the stop (`world.sync`)."""
+
+    async def _hook() -> None:
+        name = await db.scalar(
+            select(m.McpConnection.name).where(m.McpConnection.id == source.connection_id)
+        )
+        en, de = (
+            (
+                "Many records are missing there. Were they deleted?",
+                "Dort fehlen viele Datensätze. Wurden sie gelöscht?",
+            )
+            if source.problem == "many_gone"
+            else ("Its login has to be checked.", "Der Zugang muss geprüft werden.")
+        )
+        await notify(
+            db,
+            tenant_id=source.tenant_id,
+            member_ids=await _holders(db, source.tenant_id, perm(WORLD, MANAGE)),
+            kind="world.source_stopped",
+            subject_id=source.id,
+            title=("A system is no longer read", "Ein System wird nicht mehr gelesen"),
+            body=(f"{name}: {en}", f"{name}: {de}"),
+            link="/connections",
+            classification="internal",
+        )
+
+    await _guarded(db, f"stopped source {source.id}", _hook)
 
 
 async def on_agents_wait_for_a_decision(

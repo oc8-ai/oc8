@@ -86,6 +86,7 @@ from oc8.schemas.requests import (
     UpdateHttpToolsRequest,
     UpdateMcpConnectionRequest,
 )
+from oc8.world.sources import connection_removed
 
 router = APIRouter()
 
@@ -555,6 +556,7 @@ async def delete_connection(
     await _reread_locked(db, conn, name=name)
     was = await system_named(db, conn)
     retired = RETIRED_KEY in (conn.config or {})
+    await connection_removed(db, conn, principal=principal)
     await db.delete(conn)
     await db.flush()
     await withdraw_unless_kept(db, principal=principal, name=name, conn=conn, deleted=True)

@@ -1,7 +1,13 @@
+import { RouterProvider } from "@tanstack/react-router";
+import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { logoutCommunity, logoutDev } from "@/lib/api";
 import { registerAppWorker } from "@/lib/app-worker";
+// The whole app. Loaded here and not in the test, whose time it would take: on a busy
+// machine that alone is longer than a test may last.
+import { getRouter } from "../router";
+import "@/routes/login";
 
 function stubServiceWorker() {
   const registration = {
@@ -62,11 +68,6 @@ describe("app worker registration", () => {
         return { ok: true, status: 200, json: async () => body, text: async () => "[]" };
       }),
     );
-    const [{ render, screen }, { RouterProvider }, { getRouter }] = await Promise.all([
-      import("@testing-library/react"),
-      import("@tanstack/react-router"),
-      import("../router"),
-    ]);
     window.history.replaceState({}, "", "/login");
     const router = getRouter();
     await router.load();

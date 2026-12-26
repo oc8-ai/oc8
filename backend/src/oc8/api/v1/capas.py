@@ -133,6 +133,7 @@ from oc8.schemas.paging import Page
 from oc8.schemas.requests import SystemConnectItem
 from oc8.secrets.keyprovider import SecretStoreUnavailable
 from oc8.secrets.service import store_secret
+from oc8.world.sources import login_edited
 
 router = APIRouter()
 
@@ -1124,6 +1125,7 @@ async def apply_plugin_setup(
             submitted=set(body.values),
             tenant_id=principal.tenant_id,
         )
+        await login_edited(db, app_login)
         cfg["oauth_connection_id"] = str(app_login.id)
         # Stale-value safety, same discipline as the env/secret_env merge above:
         # drop any PREVIOUSLY-written delegated entries before adding this

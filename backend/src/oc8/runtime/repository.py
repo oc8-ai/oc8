@@ -295,6 +295,9 @@ class RunRepository:
             # And the task it was working, for the same reason and in the same
             # place. See _close_task_of.
             await _close_task_of(self._s, run=run, dst=dst)
+            from oc8.world.touches import note_run_ended
+
+            await note_run_ended(self._s, run)
             # Its saved state (a CLI home, a workspace) goes too, but only once
             # the terminal state is COMMITTED: a rolled-back transition leaves
             # a run that may still resume. Best-effort; see delete_run_state.

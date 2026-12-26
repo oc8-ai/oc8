@@ -32,7 +32,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -48,7 +48,11 @@ from oc8.connections.access import (
 )
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, ActingPerson, resolve_acting_person
 from oc8.connections.integrations import Integration
-from oc8.credentials.enablement import chosen_credentials, enabled_credentials
+from oc8.credentials.enablement import (
+    chosen_credentials,
+    credentials_in_use,
+    enabled_credentials,
+)
 
 if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
@@ -197,21 +201,8 @@ async def own_login(
 
 
 async def enabled_anywhere(db: AsyncSession, credential_type: str) -> bool:
-    """Whether any organisation login of the type is enabled for a department
-    (a row in `credential_department`, or `all_departments`) in this tenant."""
-    enabled = select(m.CredentialDepartment.id).where(
-        m.CredentialDepartment.credential_id == m.Credential.id
-    )
-    found = await db.scalar(
-        select(m.Credential.id)
-        .where(
-            m.Credential.credential_type == credential_type,
-            m.Credential.owner_member_id.is_(None),
-            or_(m.Credential.all_departments.is_(True), exists(enabled)),
-        )
-        .limit(1)
-    )
-    return found is not None
+    """Whether any organisation login of the type is enabled for a department."""
+    return bool(await credentials_in_use(db, credential_type))
 
 
 def _cfg(conn: m.McpConnection) -> dict[str, Any]:

@@ -451,6 +451,10 @@ async def update_credential(
             secret_refs[key] = ref
         cred.secret_refs = secret_refs
     await db.flush()
+    if field_values is not None:
+        from oc8.world.sources import login_edited
+
+        await login_edited(db, cred)
     return cred
 
 
@@ -525,6 +529,9 @@ async def delete_credential(
     from oc8.events.sources import LoginTarget, disable_triggers_on_login
 
     await disable_triggers_on_login(db, tenant_id, LoginTarget("credential", credential_id))
+    from oc8.world.sources import login_removed
+
+    await login_removed(db, cred)
     refs = [ref for ref in dict(cred.secret_refs or {}).values() if owns_ref(cred.id, ref)]
     from oc8.connections.revoke import close_sessions_after_commit
 
@@ -759,6 +766,23 @@ async def _refusal_of(
     return refused
 
 
+async def _loaded(load: Callable[[], Awaitable[Any]]) -> Callable[[], Awaitable[Any]]:
+    """`load` done now, with its result or its error for later."""
+    found: Any = None
+    failed: Exception | None = None
+    try:
+        found = await load()
+    except Exception as exc:
+        failed = exc
+
+    async def again() -> Any:
+        if failed is not None:
+            raise failed
+        return found
+
+    return again
+
+
 async def _run_validate(
     db: AsyncSession,
     *,
@@ -767,6 +791,9 @@ async def _run_validate(
     cred_type: Any,
     values: dict[str, str],
     owner: DiscoveredPlugin | None = None,
+    log_text: bool = True,
+    within_s: float | None = None,
+    ends_session: bool = False,
 ) -> str | None:
     """Run the type's validator (`owner`: the plugin on disk that declares the
     type, when it is not installed). Raises CredentialCheckFailed only. A
@@ -774,9 +801,14 @@ async def _run_validate(
     account's or bot's name, `check_label`); most return nothing. A
     validator that declares a `tenant_id` keyword is told whose login it
     checks, so it can compare it with the organisation's other logins. One
-    that declares `address_refused` words that refusal (`_refusal_of`)."""
+    that declares `address_refused` words that refusal (`_refusal_of`).
+    `log_text` False: an unexpected error is logged by its type alone.
+    `within_s`: the most the far side may take; then TimeoutError, which says
+    nothing about the login. `ends_session`: see `test_credential`."""
     if not cred_type.validate_entry_point:
         return None
+
+    until = None if within_s is None else asyncio.get_running_loop().time() + within_s
 
     async def load() -> Any:
         if owner is not None:
@@ -785,25 +817,38 @@ async def _run_validate(
             db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
         )
 
+    loading: Callable[[], Awaitable[Any]] = load
+    if ends_session:
+        loading = await _loaded(load)
+        await db.commit()
     try:
-        await asyncio.to_thread(_guard_url_fields, cred_type, values)
+        async with asyncio.timeout_at(until):
+            await asyncio.to_thread(_guard_url_fields, cred_type, values)
     except CredentialCheckFailed as refused:
-        worded = await _refusal_of(load, values, refused)
+        worded = await _refusal_of(loading, values, refused)
         if worded is refused:
             raise
         raise worded from refused
+    limit = asyncio.timeout_at(until)
     try:
-        validate = await load()
-        if "tenant_id" in inspect.signature(validate).parameters:
-            return check_label(await validate(values, tenant_id=tenant_id))
-        return check_label(await validate(values))
+        validate = await loading()
+        whose = (
+            {"tenant_id": tenant_id}
+            if "tenant_id" in inspect.signature(validate).parameters
+            else {}
+        )
+        async with limit:
+            return check_label(await validate(values, **whose))
     except CredentialCheckFailed:
         raise
     except Exception as exc:
+        if limit.expired():
+            raise
         # Anything the validator did not word itself (a plain ValueError
         # included) can carry upstream text or an internal address: log it,
         # show nothing but the class of failure.
-        logger.warning("credential check %s failed: %r", credential_type, exc)
+        said = repr(exc) if log_text else type(exc).__name__
+        logger.warning("credential check %s failed: %s", credential_type, said)
         raise CredentialCheckFailed(
             None, reason=reason_for_exception(exc), internal=f"{type(exc).__name__}: {exc}"
         ) from exc
@@ -955,15 +1000,31 @@ async def test_credential(
     tenant_id: uuid.UUID,
     credential_id: uuid.UUID,
     owner: OwnerFilter = "any",
+    log_text: bool = True,
+    within_s: float | None = None,
+    record: bool = True,
+    ends_session: bool = False,
 ) -> str | None:
     """Raises on failure; on success, records last_tested_at/last_test_ok
-    and returns the validator's label for the login, when it gave one."""
+    and returns the validator's label for the login, when it gave one.
+    `log_text`, `within_s`: see `_run_validate`; a check that took too long is
+    not recorded, nor any when `record` is False: writing it locks the row until
+    the caller's transaction ends. `ends_session`: commit before the far side is
+    asked, so that nothing is held meanwhile; for a session that is the check's own,
+    and only without `record`."""
+    if ends_session and record:
+        raise ValueError("a check that ends the session cannot record its result")
+
+    async def note(ok: bool) -> None:
+        if record:
+            cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
+            cred.last_test_ok = ok
+            await db.flush()
+
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id, owner=owner)
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=cred.credential_type)
     if not cred_type.validate_entry_point:
-        cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
-        cred.last_test_ok = True
-        await db.flush()
+        await note(True)
         return None
     values: dict[str, str] = {}
     for field in cred_type.fields:
@@ -1000,13 +1061,12 @@ async def test_credential(
             credential_type=cred.credential_type,
             cred_type=cred_type,
             values=values,
+            log_text=log_text,
+            within_s=within_s,
+            ends_session=ends_session,
         )
     except CredentialCheckFailed:
-        cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
-        cred.last_test_ok = False
-        await db.flush()
+        await note(False)
         raise
-    cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
-    cred.last_test_ok = True
-    await db.flush()
+    await note(True)
     return label

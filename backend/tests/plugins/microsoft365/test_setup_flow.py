@@ -11,6 +11,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
@@ -355,6 +356,58 @@ async def test_emptying_the_site_ids_stops_the_knowledge_source(
             assert source.connected is False
             assert source.config["siteIds"] == []
             assert source.deleted_at is None, "retired, not vaporised"
+    finally:
+        oauth_http.set_transport_override(None)
+
+
+async def test_nothing_is_asked_while_the_map_is_held(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The login reads the map: a setup that moves it asks Microsoft everything first,
+    the knowledge source's sites as well."""
+    from oc8.world import sources
+
+    done: list[str] = []
+    graph, held = _graph_transport(), sources.hold
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        done.append("asked")
+        return graph.handle_request(request)
+
+    async def holding(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+        done.append("map")
+        await held(db, tenant_id)
+
+    oauth_http.set_transport_override(httpx.MockTransport(handler))
+    monkeypatch.setattr(sources, "hold", holding)
+    tenant = uuid.uuid4()
+    try:
+        plugin_id = await _install_and_enable(app_session, tenant)
+        values = {"app": await _ms365_app_credential(app_session, tenant), "site_ids": "site1"}
+        first = await _submit(plugin_id, tenant, values)
+        assert first.status_code == 200, first.text
+        async with app_session(tenant) as db:
+            source = m.WorldSource(
+                tenant_id=tenant,
+                connection_id=uuid.UUID(first.json()["connectionId"]),
+                oauth_connection_id=(await db.scalars(select(m.OAuthConnection.id))).one(),
+                system_key="microsoft365/primary",
+                target="the first directory",
+                state="live",
+            )
+            db.add(source)
+            await db.flush()
+            source_id = source.id
+        done.clear()
+        moved = await _ms365_app_credential(
+            app_session, tenant, azure_tenant_id="another", name="Moved"
+        )
+        second = await _submit(plugin_id, tenant, {**values, "app": moved})
+        assert second.status_code == 200, second.text
+        asked = done.count("asked")
+        assert asked >= 2 and done[:asked] == ["asked"] * asked and "map" in done
+        async with app_session(tenant) as db:
+            assert (await db.get_one(m.WorldSource, source_id)).target != "the first directory"
     finally:
         oauth_http.set_transport_override(None)
 

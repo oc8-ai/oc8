@@ -36,7 +36,7 @@ from pathlib import Path
 import pytest
 
 from oc8.agent import mcp_pool
-from oc8.agent.mcp_client import NOTHING_CHANGED_META, McpSession, McpToolError
+from oc8.agent.mcp_client import NOTHING_CHANGED_META, REFUSED_META, McpSession, McpToolError
 
 pytestmark = pytest.mark.asyncio
 
@@ -104,6 +104,19 @@ async def test_a_tool_level_rejection_raises_instead_of_returning_as_success(
     async with McpSession(command, args) as session:
         with pytest.raises(RuntimeError, match="Invalid field 'sla_date'"):
             await session.call("search_records", {"model": "helpdesk.ticket"})
+
+
+async def test_only_the_structured_signal_says_that_it_was_refused(tmp_path: Path) -> None:
+    command, args = _server(tmp_path, _SAYS_WHAT_IT_CHANGED)
+    async with McpSession(command, args) as session:
+        for meta, refused in (
+            ({REFUSED_META: True}, True),
+            ({REFUSED_META: 1}, False),
+            (None, False),
+        ):
+            with pytest.raises(McpToolError) as caught:
+                await session.call("t", {"meta": meta})
+            assert caught.value.refused is refused, meta
 
 
 async def test_only_the_structured_signal_says_that_nothing_was_changed(tmp_path: Path) -> None:

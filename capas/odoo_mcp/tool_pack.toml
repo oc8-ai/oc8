@@ -732,6 +732,8 @@ search_label = "Durchsucht"
 [connections.config.focus_spec.labels]
 "crm.lead" = "Lead"
 "sale.order" = "Angebot"
+# Not "Rechnung": bills, credit notes and plain entries are of it too.
+"account.move" = "Buchungsbeleg"
 "res.partner" = "Kontakt"
 "helpdesk.ticket" = "Ticket"
 "helpdesk.stage" = "Ticket-Stufe"
@@ -895,17 +897,14 @@ running = "Attaching a file"
 # the line below takes effect within the discovery cache's 5s TTL with no
 # re-install.
 #
-# `/odoo/<model>/<id>` is Odoo 17+'s web-client route. An older installation
-# wants the hash form instead:
-#   template = "{base_url}/web#id={id}&model={model}&view_type=form"
-# One line, one file, no core change -- which is the whole reason this lives
-# on the pack.
+# The hash form is the one every supported version takes: `/odoo/<model>/<id>`
+# exists from 18 on only, and those versions forward this one to it.
 #
 # base_url_path points at THIS connection's own env block below, which is what
 # `credential_env_fields.ODOO_URL = "url"` rewrites from an attached login --
 # so a customer's own host is used, never a literal from this file.
 [connections.record_url]
-template = "{base_url}/odoo/{model}/{id}"
+template = "{base_url}/web#id={id}&model={model}&view_type=form"
 base_url_path = ["env", "ODOO_URL"]
 
 # Which entities are linkable. Deliberately the SAME set focus_spec.labels
@@ -923,6 +922,7 @@ base_url_path = ["env", "ODOO_URL"]
 [connections.record_url.models]
 "crm.lead" = "crm.lead"
 "sale.order" = "sale.order"
+"account.move" = "account.move"
 "res.partner" = "res.partner"
 "helpdesk.ticket" = "helpdesk.ticket"
 "helpdesk.stage" = "helpdesk.stage"
@@ -931,3 +931,243 @@ base_url_path = ["env", "ODOO_URL"]
 "project.task" = "project.task"
 "project.project" = "project.project"
 "res.users" = "res.users"
+
+# How Odoo's records translate to oc8's map of the connected systems
+# (oc8/world/contract.py has the meaning of every key). Read with the login of
+# the organisation and shown by the area of the model, so only fields of
+# `data_fields` that belong to no further area. A field that not every Odoo has
+# would end its whole model unless it is `optional`, which a link cannot be:
+# `opportunity_id` of an order needs the CRM and is left out for that, as is
+# `stage_id` of a project, which needs a setting.
+[connections.world]
+place = ["url", "database"]
+list_tool = "search_records"
+
+[connections.world.page]
+entity = "model"
+filter = "domain"
+fields = "fields"
+order = "order"
+limit = "limit"
+offset = "offset"
+size = 100
+# Odoo compares times without a zone, in UTC.
+time_format = "%Y-%m-%d %H:%M:%S"
+contains = "ilike"
+records = "records"
+total = "total"
+# The bridge says here what it cut or could not read.
+incomplete = ["note", "skipped_fields"]
+# Without it Odoo leaves archived records out, and they would look deleted.
+# Agents stay refused `context` (`refused_arguments`).
+fixed = { context = { active_test = false } }
+
+[connections.world.entities."res.partner"]
+kind = "person"
+kind_when = { is_company = { true = "company" } }
+name = "name"
+changed = "write_date"
+created = "create_date"
+archived_when = [["active", "=", false]]
+facts = ["function", "city", "country_id"]
+shows = { country_id = "res.country" }
+keys = { vat = "vat", mail = "email", domain = "website" }
+only_when_linked = [["is_company", "=", false], ["parent_id", "=", false]]
+# `partner_share` is false for the contact of an internal user. Of the types
+# only these: an employee's home address is of type "private" in Odoo 16.
+# `employee` holds back those whose user is archived or who never had one. Later versions
+# fill it from the employees; in 16 it is a box somebody has to tick.
+leave_out = [
+    ["partner_share", "=", true], ["employee", "=", false],
+    "|", ["type", "=", false], ["type", "in", ["contact", "invoice", "delivery", "other"]],
+]
+events = [{ what = "created" }]
+
+[[connections.world.entities."res.partner".links]]
+field = "parent_id"
+kind = "works_at"
+entity = "res.partner"
+when = [["is_company", "=", false]]
+
+[[connections.world.entities."res.partner".links]]
+field = "parent_id"
+kind = "belongs_to"
+entity = "res.partner"
+when = [["is_company", "=", true]]
+
+[connections.world.entities."res.partner".part_of]
+when = [["type", "in", ["invoice", "delivery", "other"]], ["parent_id", "!=", false]]
+kind = "address"
+field = "parent_id"
+entity = "res.partner"
+# An address often has no name of its own.
+name = "display_name"
+
+[connections.world.entities."crm.lead"]
+kind = "deal"
+name = "name"
+changed = "write_date"
+created = "create_date"
+status = "stage_id"
+# Odoo archives a lost one, and a won one has a probability of 100.
+open_when = [["active", "=", true], ["probability", "<", 100]]
+archived_when = [["active", "=", false]]
+due = "date_deadline"
+shows = { stage_id = "crm.stage" }
+links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
+events = [{ what = "created" }, { what = "status_changed", field = "stage_id" }]
+
+[connections.world.entities."sale.order"]
+kind = "order"
+name = "name"
+changed = "write_date"
+created = "create_date"
+status = "state"
+# Only a quote is called open: whether a confirmed order is finished tells what
+# was invoiced, and that is accounting's.
+open_when = [["state", "in", ["draft", "sent"]]]
+due = "commitment_date"
+facts = ["amount_untaxed", "amount_total", "currency_id", "date_order", "client_order_ref"]
+shows = { currency_id = "res.currency" }
+links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
+# "done" is a confirmed order somebody locked, in Odoo 16.
+roles = [{ role = "customer", field = "partner_id", when = [["state", "in", ["sale", "done"]]] }]
+events = [
+    { what = "created" },
+    { what = "confirmed", field = "state", to = ["sale", "done"] },
+    { what = "cancelled", field = "state", to = ["cancel"] },
+]
+
+[connections.world.entities."account.move"]
+kind = "invoice"
+kind_when = { move_type = { out_refund = "credit_note", in_refund = "credit_note" } }
+# A draft has no number, but this always says what it is. Before 18 Odoo cannot search by
+# it (17 leaves the condition out, and finds everything): it is made of these.
+name = "display_name"
+found_by = ["name", "ref"]
+changed = "write_date"
+created = "create_date"
+status = "state"
+# "blocked" is unpaid as well: somebody holds the payment back. Odoo 16 lacks it.
+open_when = [
+    ["state", "=", "posted"], ["payment_state", "in", ["not_paid", "partial", "blocked"]],
+]
+due = "invoice_date_due"
+facts = [
+    "move_type", "payment_state", "amount_untaxed", "amount_total", "amount_residual",
+    "currency_id", "invoice_date", "ref",
+]
+shows = { currency_id = "res.currency" }
+links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
+roles = [
+    { role = "customer", field = "partner_id", when = [["move_type", "in", ["out_invoice", "out_refund"]]] },
+    { role = "supplier", field = "partner_id", when = [["move_type", "in", ["in_invoice", "in_refund"]]] },
+]
+# Not the other journal entries: salaries and bank statements are among them.
+leave_out = [["move_type", "in", ["out_invoice", "out_refund", "in_invoice", "in_refund"]]]
+events = [
+    { what = "created" },
+    { what = "confirmed", field = "state", to = ["posted"] },
+    { what = "cancelled", field = "state", to = ["cancel"] },
+    { what = "paid", field = "payment_state", to = ["paid"] },
+]
+
+[connections.world.entities."helpdesk.ticket"]
+kind = "ticket"
+name = "name"
+changed = "write_date"
+created = "create_date"
+status = "stage_id"
+open_when = [["active", "=", true], ["close_date", "=", false]]
+archived_when = [["active", "=", false]]
+facts = ["ticket_ref", "priority", "close_date"]
+shows = { stage_id = "helpdesk.stage" }
+links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
+events = [{ what = "created" }, { what = "status_changed", field = "stage_id" }]
+
+[connections.world.entities."project.project"]
+kind = "project"
+name = "name"
+changed = "write_date"
+created = "create_date"
+open_when = [["active", "=", true]]
+archived_when = [["active", "=", false]]
+due = "date"
+facts = ["date_start"]
+links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
+events = [{ what = "created" }]
+
+[connections.world.entities."project.task"]
+kind = "task"
+name = "name"
+changed = "write_date"
+created = "create_date"
+status = "stage_id"
+open_when = [["active", "=", true], ["state", "not in", ["1_done", "1_canceled"]]]
+archived_when = [["active", "=", false]]
+due = "date_deadline"
+facts = ["priority", "state"]
+# Odoo 16 has no such field: a task there is neither open nor closed.
+optional = ["state"]
+shows = { stage_id = "project.task.type" }
+links = [
+    { field = "project_id", kind = "belongs_to", entity = "project.project" },
+    { field = "parent_id", kind = "belongs_to", entity = "project.task" },
+    { field = "partner_id", kind = "concerns", entity = "res.partner" },
+]
+# A task without a project is somebody's private to-do.
+leave_out = [["project_id", "!=", false]]
+events = [
+    { what = "created" },
+    { what = "status_changed", field = "stage_id" },
+    { what = "done", field = "state", to = ["1_done"] },
+    { what = "cancelled", field = "state", to = ["1_canceled"] },
+]
+
+[[connections.world.queries]]
+key = "open_invoices"
+label = "Open invoices"
+entity = "account.move"
+of = "res.partner"
+tool = "search_records"
+
+[connections.world.queries.arguments]
+model = "account.move"
+domain = [
+    ["partner_id", "in", "{record_ids}"], ["move_type", "=", "out_invoice"],
+    ["state", "=", "posted"], ["payment_state", "in", ["not_paid", "partial", "blocked"]],
+]
+fields = [
+    "display_name", "invoice_date", "invoice_date_due", "amount_total", "amount_residual",
+    "currency_id", "payment_state",
+]
+order = "invoice_date_due,id"
+limit = 100
+
+[[connections.world.queries]]
+key = "open_tickets"
+label = "Open tickets"
+entity = "helpdesk.ticket"
+of = "res.partner"
+tool = "search_records"
+
+[connections.world.queries.arguments]
+model = "helpdesk.ticket"
+domain = [["partner_id", "in", "{record_ids}"], ["close_date", "=", false]]
+fields = ["name", "ticket_ref", "stage_id", "priority", "create_date"]
+order = "create_date,id"
+limit = 100
+
+[[connections.world.queries]]
+key = "quotes_and_orders"
+label = "Quotes and orders"
+entity = "sale.order"
+of = "res.partner"
+tool = "search_records"
+
+[connections.world.queries.arguments]
+model = "sale.order"
+domain = [["partner_id", "in", "{record_ids}"], ["state", "!=", "cancel"]]
+fields = ["name", "state", "date_order", "commitment_date", "amount_total", "currency_id"]
+order = "date_order desc,id desc"
+limit = 100

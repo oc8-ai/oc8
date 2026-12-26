@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Any
 
@@ -123,9 +124,15 @@ async def create_handoff(
         gate=gate,
         created_by=created_by,
         status="pending",
+        # The database's now() is the start of the transaction, for a run its
+        # whole leg: older than what the run did before it handed over.
+        created_at=dt.datetime.now(dt.UTC),
     )
     db.add(handoff)
     await db.flush()
+    from oc8.world.touches import note_handoff
+
+    await note_handoff(db, handoff)
     return handoff
 
 

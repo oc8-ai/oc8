@@ -24,6 +24,7 @@ and the principal (or, for the Copilot, the person behind the turn as
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -109,46 +110,107 @@ RETESTED_AUDIT: Final = "agent.guardrail_rule.retested"
 async def take_setup_read(*, tenant_id: uuid.UUID, agent_id: uuid.UUID) -> int | None:
     """Count one setup read for the agent; when its budget for the window
     is used up, count nothing and return how many seconds to wait (at least
-    1). Shared by every process through Redis; without Redis, this
-    process's own window decides (`_take_locally`)."""
-    window_ms = max(1, math.ceil(SETUP_READ_WINDOW_S * 1000))
+    1)."""
     key = SETUP_READS_KEY.format(tenant_id=tenant_id, agent_id=agent_id)
+    return await take_within(
+        key,
+        _setup_reads,
+        agent_id,
+        name="setup-read",
+        most=SETUP_READS_PER_WINDOW,
+        window_s=SETUP_READ_WINDOW_S,
+    )
+
+
+async def take_within(
+    key: str,
+    here: dict[uuid.UUID, deque[float]],
+    whose: uuid.UUID,
+    *,
+    name: str,
+    most: int,
+    window_s: float,
+) -> int | None:
+    """Count one of the `most` that `whose` budget has in a sliding window, or
+    return the seconds to wait. Shared by every process through Redis (`key`);
+    without Redis, this process's own window decides (`here`)."""
+    window_ms = max(1, math.ceil(window_s * 1000))
     try:
         client = _budget_client()
         try:
             # EVALSHA, loading the script on a NOSCRIPT reply.
             take = client.register_script(_TAKE_SCRIPT)
-            wait_ms = int(
-                await take(keys=[key], args=[window_ms, SETUP_READS_PER_WINDOW, uuid.uuid4().hex])
-            )
+            wait_ms = int(await take(keys=[key], args=[window_ms, most, uuid.uuid4().hex]))
         finally:
             await client.aclose()
     except Exception:
         logger.warning(
-            "setup-read budget: Redis unavailable; counting in this process only",
+            "%s budget: Redis unavailable; counting in this process only",
+            name,
             exc_info=True,
         )
-        return _take_locally(agent_id)
+        return _take_locally(here, whose, most, window_s)
     if wait_ms <= 0:
         return None
     return max(1, math.ceil(wait_ms / 1000))
 
 
-def _take_locally(agent_id: uuid.UUID) -> int | None:
-    """`take_setup_read` in this process's memory alone: the fallback when
+@asynccontextmanager
+async def at_once(key: str, *, name: str, most: int, lasts_s: float) -> AsyncIterator[bool]:
+    """Take one of the `most` places of `key` for as long as this is entered; False: all
+    are taken. Shared by every process. A place that nobody gives back, as after a crash,
+    is free again after `lasts_s`. Without Redis there is no limit."""
+    place = uuid.uuid4().hex
+    try:
+        client = _budget_client()
+        try:
+            take = client.register_script(_TAKE_SCRIPT)
+            window_ms = max(1, math.ceil(lasts_s * 1000))
+            taken = int(await take(keys=[key], args=[window_ms, most, place])) <= 0
+        finally:
+            await client.aclose()
+    except Exception as exc:
+        logger.warning("%s: Redis unavailable, no limit: %s", name, type(exc).__name__)
+        yield True
+        return
+    try:
+        yield taken
+    finally:
+        if taken:
+            # Also when the request was given up.
+            await asyncio.shield(asyncio.ensure_future(_give_back_quietly(key, place, name)))
+
+
+async def _give_back_quietly(key: str, place: str, name: str) -> None:
+    try:
+        await _give_back(key, place)
+    except Exception as exc:
+        logger.warning("%s: a place was not given back: %s", name, type(exc).__name__)
+
+
+async def _give_back(key: str, place: str) -> None:
+    client = _budget_client()
+    try:
+        await client.zrem(key, place)
+    finally:
+        await client.aclose()
+
+
+def _take_locally(
+    here: dict[uuid.UUID, deque[float]], whose: uuid.UUID, most: int, window_s: float
+) -> int | None:
+    """`take_within` in this process's memory alone: the fallback when
     Redis fails."""
     now = time.monotonic()
-    if len(_setup_reads) > _MAX_TRACKED:
-        for key in [
-            k for k, q in _setup_reads.items() if not q or now - q[-1] >= SETUP_READ_WINDOW_S
-        ]:
-            del _setup_reads[key]
-    reads = _setup_reads.setdefault(agent_id, deque())
-    while reads and now - reads[0] >= SETUP_READ_WINDOW_S:
+    if len(here) > _MAX_TRACKED:
+        for key in [k for k, q in here.items() if not q or now - q[-1] >= window_s]:
+            del here[key]
+    reads = here.setdefault(whose, deque())
+    while reads and now - reads[0] >= window_s:
         reads.popleft()
-    if len(reads) >= SETUP_READS_PER_WINDOW:
+    if len(reads) >= most:
         oldest = reads[0] if reads else now
-        return max(1, math.ceil(SETUP_READ_WINDOW_S - (now - oldest)))
+        return max(1, math.ceil(window_s - (now - oldest)))
     reads.append(now)
     return None
 

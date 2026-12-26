@@ -850,3 +850,12 @@ msgstr "Dateien und Nachrichten"
 
 msgid "Attachments. Messages can only be read. Both only on records of an area that is open."
 msgstr "Anhänge. Nachrichten können nur gelesen werden. Beides nur an Datensätzen eines geöffneten Bereichs."
+
+msgid "Open invoices"
+msgstr "Offene Rechnungen"
+
+msgid "Open tickets"
+msgstr "Offene Tickets"
+
+msgid "Quotes and orders"
+msgstr "Angebote und Aufträge"

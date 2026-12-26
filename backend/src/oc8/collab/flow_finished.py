@@ -304,8 +304,20 @@ class Finished:
     run_department_id: uuid.UUID | None = None
 
     def key(self, trigger_id: uuid.UUID) -> str:
-        prefix = "agent_run" if self.event_type == AGENT_RUN_FINISHED else "flow_run"
-        return f"{prefix}:{self.run_id}:{trigger_id}"
+        return f"{_KEY_PREFIX[self.event_type]}:{self.run_id}:{trigger_id}"
+
+
+#: What `Finished.key` begins with.
+_KEY_PREFIX: Final = {AGENT_RUN_FINISHED: "agent_run", FLOW_RUN_FINISHED: "flow_run"}
+
+
+def run_behind(trigger_key: str | None) -> tuple[str, uuid.UUID] | None:
+    """The event and the run whose ending started a flow run, by its
+    `trigger_key`; None: something else did."""
+    prefix, _, rest = (trigger_key or "").partition(":")
+    run_id = uuid_or_none(rest.partition(":")[0])
+    event = next((event for event, own in _KEY_PREFIX.items() if own == prefix), None)
+    return (event, run_id) if event is not None and run_id is not None else None
 
 
 def _depth(context: Any) -> int:

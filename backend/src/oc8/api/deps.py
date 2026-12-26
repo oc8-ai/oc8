@@ -303,6 +303,35 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Principal]]:
     return _dep
 
 
+def require_permission_or_heading(permission: str) -> Callable[..., Awaitable[Principal]]:
+    """Admit a caller who holds `permission` tenant-wide, or who by a seat heads a
+    department (`DepartmentScope.heads_a_department`).
+
+    For what is one thing for the whole organisation, so that no department can narrow
+    it, and what the heads of departments may do all the same: a correction of the
+    world map. `permission` joins no seat by that (`SEAT_PERMISSIONS` stays closed): a
+    seat opens this door and no other. The route has to check what the caller sees."""
+    if permission not in ALL_PERMISSIONS:
+        raise ValueError(f"unknown permission {permission!r}; add it to oc8.authz.permissions")
+
+    async def _dep(request: Request, principal: CurrentPrincipal, db: DbSession) -> Principal:
+        authority = await _authority(request, db, principal)
+        if permission in authority.tenant_wide:
+            return principal
+        try:
+            _, scope = await scope_for_principal(db, principal)
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        if not scope.heads_a_department:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"requires permission: {permission}",
+            )
+        return principal
+
+    return _dep
+
+
 def require_departmental(
     permission: str,
     *,

@@ -21,7 +21,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from string import Formatter
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,6 +76,24 @@ def safe_url(value: object) -> str | None:
     if not url.startswith(("http://", "https://")) or len(url) > _MAX_URL_CHARS:
         return None
     return url
+
+
+def _without_login(url: str) -> str | None:
+    """The address without a user name or password in it: a link is shown to people
+    who do not have them. None where a browser may read another host out of it."""
+    if "\\" in url:
+        return None
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+def _base_address(url: str) -> str | None:
+    """What a link begins with. A query or a fragment is no part of that, and may be a
+    key."""
+    plain = _without_login(url)
+    if plain is None:
+        return None
+    return urlunsplit(urlsplit(plain)._replace(query="", fragment="")).rstrip("/")
 
 
 def link_context_from(
@@ -219,7 +237,7 @@ def link_for(
             for field_name in spec.native_url_fields:
                 native = safe_url(item.get(field_name))
                 if native and _host_allowed(native, ctx):
-                    return native
+                    return _without_login(native)
         template = spec.templates_for(entity) if entity else ""
         segment = spec.models.get(entity) if entity else None
         if not template or not segment or not ref:
@@ -227,10 +245,10 @@ def link_for(
         names = {n for _lit, n, _spec, _conv in Formatter().parse(template) if n}
         values: dict[str, str] = {"model": quote(segment, safe=""), "id": quote(ref, safe="")}
         if "base_url" in names:
-            base = config_path(ctx, list(spec.base_url_path))
+            base = _base_address(config_path(ctx, list(spec.base_url_path)))
             if not base:
                 return None
-            values["base_url"] = base.rstrip("/")
+            values["base_url"] = base
         for name in names - RECORD_URL_BUILTIN_PLACEHOLDERS:
             value = _placeholder(ctx, spec.placeholders.get(name, []), args or {}, item or {})
             if not value:
@@ -256,7 +274,8 @@ def _item_ref(item: Mapping[str, Any], focus_spec: dict[str, Any] | None) -> str
     return ""
 
 
-def _candidates(parsed: Any, focus_spec: dict[str, Any] | None) -> Iterator[dict[str, Any]]:
+def records_in(parsed: Any, focus_spec: dict[str, Any] | None) -> Iterator[dict[str, Any]]:
+    """The records a tool's parsed answer holds."""
     if isinstance(parsed, list):
         yield from (x for x in parsed if isinstance(x, dict))
         return
@@ -299,7 +318,7 @@ def enrich(
 
         entity = call_entity(tool_name, dict(arguments), ctx.focus_spec)
         issued: list[str] = []
-        for item in _candidates(parsed, ctx.focus_spec):
+        for item in records_in(parsed, ctx.focus_spec):
             if len(issued) >= MAX_LINKS_PER_RESULT:
                 break
             url = link_for(

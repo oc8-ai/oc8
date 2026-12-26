@@ -308,6 +308,12 @@ def chain_up(*where: ColumnElement[bool]) -> CTE:
     )
 
 
+def goes_on_from_none() -> ColumnElement[bool]:
+    """The queried run is the top of its chain. One without a top (`chain_up`)
+    is broken, or longer than anybody looks."""
+    return _link().is_(None)
+
+
 def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
     """The ids of the runs `where` admits whose work surely was not started by
     somebody outside, as the run at the top of their chain shows. Not one whose
@@ -319,7 +325,7 @@ def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
         select(up.c.owner)
         .join(m.AgentRun, m.AgentRun.id == up.c.at)
         .where(
-            _link().is_(None),
+            goes_on_from_none(),
             or_(
                 m.AgentRun.source.in_(_INSIDE_SOURCES),
                 and_(
@@ -773,7 +779,7 @@ async def _look(
             continue
         if departments is None:
             departments = await team_departments(db, member)
-            systems = await _systems(db, member.tenant_id)
+            systems = await systems_in_use(db, member.tenant_id)
             released = await released_by_name(
                 db,
                 tenant_id=member.tenant_id,
@@ -892,7 +898,9 @@ async def sight(
     return Sight(look.seen, {agent_id: frozenset(added) for agent_id, added in through.items()})
 
 
-async def _systems(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, list[m.McpConnection]]:
+async def systems_in_use(
+    db: AsyncSession, tenant_id: uuid.UUID
+) -> dict[str, list[m.McpConnection]]:
     """The connections in use by system, one for each name a system has."""
     from oc8.connections.tool_connection import not_retired
 

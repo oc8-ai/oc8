@@ -122,6 +122,7 @@ export function ToolConnectStep({
           system={target}
           context={context}
           defaultScope={agentId ? "agent" : "department"}
+          hiring
           onConnected={(result) => void connected(result)}
         />
       )}

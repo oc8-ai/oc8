@@ -34,14 +34,20 @@ class OdooError(RuntimeError):
     """Base of every failure the bridge reports."""
 
     default_message = "The request to Odoo failed."
+    #: Whether it is an answer: asked again, Odoo would say the same.
+    refused = False
 
-    def __init__(self, message: str | None = None) -> None:
+    def __init__(self, message: str | None = None, *, unclear: bool = False) -> None:
+        """`unclear`: something broke or took too long in Odoo, which is no answer."""
         super().__init__(message or self.default_message)
+        if unclear:
+            self.refused = False
 
 
 class OdooNotConfigured(OdooError):
     """The connection's settings are incomplete or unusable."""
 
+    refused = True
     default_message = "The Odoo connection is not set up completely."
 
 
@@ -50,6 +56,7 @@ class OdooRefused(OdooError):
     says why, so the agent can correct itself."""
 
     default_message = "Odoo refused the request without saying why."
+    refused = True
 
 
 class OdooRecordMissing(OdooRefused):

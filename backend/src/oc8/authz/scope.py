@@ -304,6 +304,13 @@ class DepartmentScope:
         return self._agent_manage
 
     @property
+    def heads_a_department(self) -> bool:
+        """Whether a seat lets this person decide in a department that is not their
+        own personal one. Of seats alone: who decides everywhere by role or by a mark
+        on their row heads none by that."""
+        return bool(self._decide - self._personal_owned)
+
+    @property
     def flow_manage_departments(self) -> frozenset[uuid.UUID]:
         """Every department where a live seat's `flow_manage` is TRUE. Empty for
         an unrestricted caller too, like `agent_manage_departments`: the

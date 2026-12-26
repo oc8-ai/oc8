@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -12,6 +12,7 @@ from pydantic import Field, PlainSerializer
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
 from oc8.schemas.paging import Page
+from oc8.world.problems import Problem
 
 
 class AgentDTO(CamelModel):
@@ -2691,6 +2692,8 @@ class SystemDTO(CamelModel):
     #: The login the asked-for context would use, and at which scope.
     connected_scope: str | None = None
     connected_credential_id: str | None = None
+    #: Its records can be taken into the map (`[connections.world]`).
+    world: bool = False
 
 
 class ConnectionDTO(CamelModel):
@@ -3225,6 +3228,7 @@ class NotificationSettingDTO(CamelModel):
         "agent_rule_suggested",
         "trigger.paused",
         "data_rights.review",
+        "world.source_stopped",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True
@@ -3903,3 +3907,225 @@ class SystemReleasesDTO(DataSystemDTO):
     #: Its setup may point it at another server, and then they go as well. Not
     #: a shipped capa's, which stays the system it is.
     target_may_change: bool
+
+
+# The map of connected systems (`oc8.world`), for administrators. None of these
+# carries a record or a text of the system.
+
+
+class WorldKindPreviewDTO(CamelModel):
+    #: The system's own name of the kind, and what it is to oc8.
+    entity: str
+    kind: str
+    fields: list[str]
+    #: At most so many. None: see `problem`.
+    count: int | None
+    #: `kind_not_readable`: the login does not open this kind. An administrator
+    #: can add it to the login; the others are read all the same. `no_answer`:
+    #: not in time, which says nothing about the kind.
+    problem: Problem | None
+
+
+class WorldAreaPreviewDTO(CamelModel):
+    area: str
+    kinds: list[WorldKindPreviewDTO]
+    #: Whose people see it now, without a login of their own.
+    departments: list[NamedDTO]
+
+
+class WorldPreviewDTO(CamelModel):
+    areas: list[WorldAreaPreviewDTO]
+    #: Several systems have the name, so no release under it applies.
+    name_shared: bool
+    #: The map holds records of the system from another address or database than
+    #: this login leads to: with it they are removed and read anew.
+    elsewhere: bool
+    #: The map only reads: a login that cannot do more is the better one.
+    advice: Literal["read_only_login"] = "read_only_login"
+
+
+class WorldSourceDTO(CamelModel):
+    id: uuid.UUID
+    connection_id: uuid.UUID
+    name: str
+    #: Exactly one, or neither once the login was removed.
+    credential_id: uuid.UUID | None
+    oauth_connection_id: uuid.UUID | None
+    login: str | None
+    state: Literal["filling", "live", "paused", "failed"]
+    problem: Problem | None
+    #: The first fill, over all kinds. `total` None: not known yet.
+    done: int
+    total: int | None
+    #: Everything is at least as new as this. None: not all was read yet.
+    updated_at: datetime | None
+
+
+# What a person sees of it (`oc8.world.read`): their own answer, never to be kept for
+# another one.
+
+
+class WorldCardDTO(CamelModel):
+    """A record of a system. `ref_id` is the address of the thing it is of."""
+
+    ref_id: uuid.UUID
+    system: str
+    kind: str
+    name: str
+    status: str | None
+    is_open: bool | None
+    archived: bool
+    due_on: date | None
+    changed_at: datetime
+
+
+class WorldRecordDTO(WorldCardDTO):
+    facts: dict[str, Any]
+    created_at: datetime | None
+
+
+class WorldLinkDTO(CamelModel):
+    kind: Literal["works_at", "part_of", "belongs_to", "concerns"]
+    #: The thing names the record; else the record names the thing.
+    outward: bool
+    record: WorldCardDTO
+
+
+class WorldLineDTO(CamelModel):
+    """Something that happened. The names are None where there is none, or none the
+    person may know."""
+
+    record: WorldCardDTO
+    what: str
+    at: datetime
+    by_agent: bool
+    agent: str | None
+    person: str | None
+    reason: str | None
+    #: Of a decision. None: what came of it is not known, and is to be left out.
+    outcome: str | None
+    field: str | None
+    old: Any
+    new: Any
+
+
+class WorldCorrectionDTO(CamelModel):
+    """Can be taken back: `DELETE /world/corrections` with `ref_id` and the other."""
+
+    ref_id: uuid.UUID
+    other: WorldCardDTO
+    verdict: Literal["same", "different"]
+
+
+class WorldThingDTO(CamelModel):
+    ref_id: uuid.UUID
+    kind: str
+    name: str
+    roles: list[str]
+    records: list[WorldRecordDTO]
+    links: list[WorldLinkDTO]
+    #: The kinds of which there are more records than `links` has.
+    more_of: list[str]
+    history: list[WorldLineDTO]
+    more_history: bool
+    corrections: list[WorldCorrectionDTO]
+    #: Systems the person has a login to that did not answer: something may be
+    #: missing. It says so whether anything is.
+    silent: list[str]
+    #: The person's own login decided what is here, and not everything there is may be
+    #: shown. Said with every answer to them alike: it tells nothing of this one.
+    by_own_login: bool
+
+
+class WorldHitDTO(CamelModel):
+    record: WorldCardDTO
+    systems: list[str]
+
+
+class WorldFoundDTO(CamelModel):
+    hits: list[WorldHitDTO]
+    more: bool
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldChangesDTO(CamelModel):
+    lines: list[WorldLineDTO]
+    more: bool
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldStepDTO(CamelModel):
+    record: WorldCardDTO
+    #: How the step before leads to it; None for the first.
+    link: Literal["works_at", "part_of", "belongs_to", "concerns"] | None
+    outward: bool | None
+
+
+class WorldWayDTO(CamelModel):
+    steps: list[WorldStepDTO]
+    by_own_login: bool
+
+
+class WorldSuggestionDTO(CamelModel):
+    a: WorldCardDTO
+    b: WorldCardDTO
+    #: What they have in common, not its value.
+    reason: Literal["vat", "mail", "domain", "person"]
+
+
+class WorldSuggestedDTO(CamelModel):
+    pairs: list[WorldSuggestionDTO]
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldSystemDTO(CamelModel):
+    """What a system can hold, not what a login opens there."""
+
+    system: str
+    #: Empty where the system says no more of its data than the areas.
+    holds_kinds: list[str]
+    holds_areas: list[str]
+    #: The kinds the map has of it.
+    on_map: list[str]
+    #: The person's own login decides, and may open less.
+    by_own_login: bool
+
+
+class WorldSystemsDTO(CamelModel):
+    systems: list[WorldSystemDTO]
+    by_own_login: bool
+
+
+class WorldQueryDTO(CamelModel):
+    """A question about a record that its system answers live."""
+
+    key: str
+    #: English, as the capa writes it.
+    label: str
+    label_translations: dict[str, str]
+    #: What it finds.
+    kind: str
+
+
+class WorldQueriesDTO(CamelModel):
+    queries: list[WorldQueryDTO]
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldAnswerDTO(CamelModel):
+    system: str
+    kind: str
+    #: Each with its `id` and the fields of the query, by the system's own names.
+    records: list[dict[str, Any]]
+    #: There are more than these.
+    more: bool
+    #: The record has more addresses and people than were asked about.
+    capped: bool
+    #: Why there is no answer: then `records` says nothing.
+    problem: Problem | None
+    silent: list[str]
+    by_own_login: bool

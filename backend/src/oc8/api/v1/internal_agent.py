@@ -288,7 +288,7 @@ from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_on_plugin, r
 from oc8.runtime.run_context import append_tool_call, append_workspace_file, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.states import TERMINAL, RunState
-from oc8.runtime.step_record import call_state_for, step_timing_dto
+from oc8.runtime.step_record import CHANGED_NOTHING_KEY, call_state_for, step_timing_dto
 from oc8.skills.files import SKILL_FILES_KEY
 from oc8.skills.runtime import LoadedSkill, instruction_block, load_assigned_skills
 from oc8.storage import s3
@@ -300,6 +300,7 @@ from oc8.storage.attachments import (
     store_attachment_bytes,
 )
 from oc8.tenants.activity import TenantInactive, tenant_may_run
+from oc8.world import touches
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -1963,6 +1964,7 @@ async def _finish_elicitation(
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
             held_reached = False
+            held_login: uuid.UUID | None = None
             created_nothing = False
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
@@ -1970,6 +1972,7 @@ async def _finish_elicitation(
                 if not held_check.covers(launch.identity.login):
                     raise PermissionError(no_access_text(conn, held_check.asker))
                 pool = pool_launch(conn, launch)
+                held_login = login_key(conn, launch.identity.login)
                 held_reached = True
                 with collect_kept_files() as held_kept:
                     output = await mcp_pool.call(
@@ -1996,7 +1999,7 @@ async def _finish_elicitation(
                     writes=held_writes,
                     output=output,
                     idempotent=held_idempotent,
-                    account=login_key(conn, launch.identity.login),
+                    account=held_login,
                 )
             except ElicitationNeeded as exc:
                 # Asked again: suspend for the operator, as the engine does and
@@ -2032,6 +2035,15 @@ async def _finish_elicitation(
             if held_hold is not None:
                 # Reached the tool: counts, even if it failed.
                 await held_hold.settle(succeeded=held_reached)
+            await touches.note_touch(
+                db,
+                run=run,
+                conn=conn,
+                login=held_login,
+                tool=tool,
+                arguments=arguments,
+                result=output,
+            )
         if not output.startswith("ERROR:"):
             # Linked like any tool result (the replay record above stays raw),
             # so the answered call's records carry oc8_url too.
@@ -2088,6 +2100,8 @@ async def _finish_elicitation(
         "connection": connection_name or None,
         "state": call_state_for(output, dispatched=dispatched),
     }
+    if dispatched and created_nothing:
+        held_entry[CHANGED_NOTHING_KEY] = True
     if held_sim is not None:
         held_entry = mark_simulated({**held_entry, "state": "done"}, held_sim)
     ctx["toolCalls"] = [*(ctx.get("toolCalls") or []), held_entry]
@@ -3780,6 +3794,8 @@ class _PrefetchedRead:
     #: The batch's one access decision and launch environment, in ms: shared
     #: by every read of the batch.
     access_ms: int
+    #: The login it ran on.
+    login: uuid.UUID
     #: How many reads the batch prefetched.
     reads: int = 1
     #: From the prefetch's start to this read's end, in ms: what its access
@@ -4048,6 +4064,7 @@ async def _precompute_leading_reads(
                 kept,
                 timing,
                 access_ms,
+                login_key(conn, launch.identity.login),
                 reads=len(leading),
                 wall_ms=int((time.monotonic() - prefetch_started) * 1000),
             )
@@ -5734,6 +5751,15 @@ async def _dispatch_one_tool(
                     idempotent=idempotent,
                     account=ran_on,
                 )
+                await touches.note_touch(
+                    db,
+                    run=run,
+                    conn=conn,
+                    login=ran_on if precomputed is None else precomputed.login,
+                    tool=tc.name,
+                    arguments=tc.arguments,
+                    result=output,
+                )
         # After the replay record (it stays raw) and before shaping (the fence
         # wraps the links too); a replay passes here as well, so a resume sees
         # the same links.
@@ -5928,6 +5954,8 @@ async def _dispatch_one_tool(
     if (sent_id := message_id_of(_tool_call_output_for_state)) is not None:
         # From the whole output: `result` is cut.
         live_call[MESSAGE_ID_KEY] = sent_id
+    if dispatched and created_nothing:
+        live_call[CHANGED_NOTHING_KEY] = True
     if dispatched:
         live_call["startedAt"] = started_at.isoformat()
         live_call["durationMs"] = duration_ms

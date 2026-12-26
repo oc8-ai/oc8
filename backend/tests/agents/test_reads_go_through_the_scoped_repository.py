@@ -54,6 +54,10 @@ ALLOWED: dict[str, str] = {
         "agent rows behind `authorize_agent_write` (_editable_agent; the inbox "
         "decoration only for agents `writable_agents` admits)"
     ),
+    "world/touches.py": (
+        "whether a run's agent is somebody's own, so that nothing of it is noted, and "
+        "which login the agent would get; nothing of either row is kept or shown"
+    ),
     "api/v1/catalog.py": "a different permission (catalog:view), id-only reads",
     "guardrails/card_rule.py": (
         "loads the agent of a card its caller already decided (load_for_actor) "

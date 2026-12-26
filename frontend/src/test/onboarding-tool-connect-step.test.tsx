@@ -43,6 +43,11 @@ vi.mock("@/lib/api", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/governance-hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/governance-hooks")>()),
+  useMay: () => () => true,
+}));
+
 import { ToolConnectStep } from "@/components/onboarding/tool-connect-step";
 import type { SystemEntry } from "@/lib/systems";
 
@@ -156,6 +161,17 @@ describe("ToolConnectStep", () => {
     expect(paths.some((p) => p.startsWith("/capas"))).toBe(false);
     expect(paths.some((p) => p.endsWith("/test"))).toBe(false);
     expect(onSkip).not.toHaveBeenCalled();
+  });
+
+  it("does not offer the company overview while hiring", async () => {
+    getSystems.mockResolvedValue([entry({ world: true })]);
+    const { onDone } = renderStep();
+    await pickAndTest();
+    fireEvent.click(screen.getByRole("radio", { name: "The whole organisation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("conn-1"));
+    expect(screen.queryByRole("heading", { name: "Add to the company overview" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("calls onSkip when no system can be connected here", async () => {

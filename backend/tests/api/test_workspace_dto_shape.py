@@ -300,6 +300,7 @@ async def test_governance_explains_a_refusal_without_minting_anybody(
             "connection:own",
             "copilot:use",
             "department:own",
+            "world:view",
         ], (
             "a seat is authority somewhere, not tenant-wide; callerPermissions is "
             "what the ROLE grants and must not quietly gain the seat's four"

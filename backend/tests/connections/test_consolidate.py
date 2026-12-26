@@ -5,6 +5,7 @@ Built on a throwaway tool pack and login type, so no vendor is involved."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from collections.abc import Iterator
@@ -30,8 +31,10 @@ from oc8.connections.consolidate import consolidate_tenant
 from oc8.credentials import registry
 from oc8.credentials.enablement import department_ids_by_credential, set_departments
 from oc8.credentials.service import delete_credential, missing_required, update_credential
+from oc8.data_rights.releases import lock_systems
 from oc8.runtime.executor import _resolve_mcp_connection
 from oc8.secrets.service import SecretNotFound, resolve_secret, store_secret
+from oc8.world.sources import connection_removed
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, enable_plugin_row, headers, member
 from tests.factories import _make_agent
@@ -243,6 +246,37 @@ async def test_two_departments_with_the_same_login_share_one_credential(
     assert tool_row.config["env"] == {"FOLD_MODE": "plain"}
     assert tool_row.config["secret_env"] == {}
     assert (report.created, report.enabled, report.collapsed) == (1, 2, 1)
+
+
+@pytest.mark.parametrize("has", ["name", "row"])
+async def test_a_row_deleted_meanwhile_blocks_nobody(
+    app_session: AppSessionFactory, has: str
+) -> None:
+    """Both are in the map: a deletion that has the name or the second row and goes on
+    to the map must not meet a pass that has the map and waits for the second row."""
+    agent = await _tenant(app_session)
+    tenant = agent.tenant_id
+    rows = [await _row(app_session, tenant, department_id=agent.department_id, age=30)]
+    for n in (1, 2):
+        sales = await _department(app_session, tenant, f"Sales {n}")
+        rows.append(await _row(app_session, tenant, department_id=sales, age=30 - n))
+    async with app_session(tenant) as db:
+        for id_ in rows[1:]:
+            source = {"system_key": "capa/x", "target": "place", "state": "live"}
+            db.add(m.WorldSource(tenant_id=tenant, connection_id=id_, **source))
+    async with app_session(tenant) as db:
+        last = await db.get_one(m.McpConnection, rows[2], with_for_update=has == "row")
+        if has == "name":
+            await lock_systems(db, tenant, {KEY})
+        consolidating = asyncio.create_task(_consolidate(app_session, tenant))
+        await asyncio.sleep(1)
+        assert not consolidating.done()
+        await asyncio.wait_for(connection_removed(db, last), 20)
+        await db.delete(last)
+    await asyncio.wait_for(consolidating, 20)
+    assert [row.id for row in await _rows(app_session, tenant)] == rows[:1]
+    async with app_session(tenant) as db:
+        assert (await db.scalars(select(m.WorldSource))).all() == []
 
 
 async def test_different_logins_become_two_credentials_each_enabled_once(
@@ -951,6 +985,78 @@ async def test_a_failing_tenant_does_not_stop_the_others(
     assert "secret detail" not in caplog.text
 
 
+@pytest.mark.parametrize("has", ["name", "row"])
+async def test_a_run_that_holds_a_system_keeps_no_worker_from_starting(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    has: str,
+) -> None:
+    from oc8.connections import consolidate
+    from oc8.runtime import housekeeping
+    from oc8.triggers import scheduler
+
+    assert consolidate.PATIENCE == "5s"
+    monkeypatch.setattr(consolidate, "PATIENCE", "300ms")
+
+    async def nothing() -> None: ...
+
+    for sweep in ("_reap_orphans", "recover_stranded_runs"):
+        monkeypatch.setattr(housekeeping, sweep, nothing)
+    busy, other = await _tenant(app_session), await _tenant(app_session)
+
+    async def tenants() -> list[uuid.UUID]:
+        return [busy.tenant_id, other.tenant_id]
+
+    monkeypatch.setattr(scheduler, "list_active_tenant_ids", tenants)
+    rows = [
+        await _row(app_session, agent.tenant_id, department_id=agent.department_id)
+        for agent in (busy, other)
+    ]
+    async with app_session(busy.tenant_id) as run:
+        await run.get_one(m.McpConnection, rows[0], with_for_update=has == "row")
+        if has == "name":
+            await lock_systems(run, busy.tenant_id, {KEY})
+        await asyncio.wait_for(housekeeping.run_worker_startup(), 10)
+        # Left as it is, and the others are done.
+        assert await _creds(app_session, busy.tenant_id) == []
+        assert (await _rows(app_session, busy.tenant_id))[0].department_id is not None
+        assert len(await _creds(app_session, other.tenant_id)) == 1
+        assert str(busy.tenant_id) in caplog.text
+    # The next start does it.
+    await housekeeping.run_worker_startup()
+    assert len(await _creds(app_session, busy.tenant_id)) == 1
+
+
+async def test_a_pass_with_nothing_to_do_waits_for_nobody(app_session: AppSessionFactory) -> None:
+    agent = await _tenant(app_session)
+    row = await _row(app_session, agent.tenant_id, department_id=agent.department_id)
+    await _consolidate(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as run:
+        await lock_systems(run, agent.tenant_id, {KEY})
+        await run.get_one(m.McpConnection, row, with_for_update=True)
+        report = await asyncio.wait_for(_consolidate(app_session, agent.tenant_id), 3)
+    assert not report.changed
+
+
+async def test_what_changed_until_the_locks_were_given_counts(
+    app_session: AppSessionFactory,
+) -> None:
+    agent = await _tenant(app_session)
+    tenant = agent.tenant_id
+    row = await _row(app_session, tenant, department_id=agent.department_id)
+    async with app_session(tenant) as db:
+        await lock_systems(db, tenant, {KEY})
+        passing = asyncio.create_task(_consolidate(app_session, tenant))
+        await asyncio.sleep(1)
+        assert not passing.done()
+        stored = await db.get_one(m.McpConnection, row)
+        stored.config = _config("https://new.acme.test", TOKEN_REF)
+    await asyncio.wait_for(passing, 20)
+    (cred,) = await _creds(app_session, tenant)
+    assert cred.field_values == {"url": "https://new.acme.test"}
+
+
 # ------------------------------------------------------------------ review fixes
 
 
@@ -1020,6 +1126,8 @@ async def test_a_waiting_run_survives_consolidation(app_session: AppSessionFacto
     sales = await _department(app_session, tenant, "Sales")
     keep = await _row(app_session, tenant, department_id=agent.department_id, age=10)
     named = await _row(app_session, tenant, department_id=sales, age=5)
+    # No run names this one: removed at once.
+    gone = await _row(app_session, tenant, department_id=sales, age=3)
     async with app_session(tenant) as db:
         run = m.AgentRun(
             tenant_id=tenant,
@@ -1029,13 +1137,21 @@ async def test_a_waiting_run_survives_consolidation(app_session: AppSessionFacto
             context={"mcp_connection_id": str(named)},
         )
         db.add(run)
+        for row in (named, gone):
+            db.add(m.WorldSource(tenant_id=tenant, connection_id=row, system_key="x", target="y"))
         await db.flush()
         run_id = run.id
 
     report = await _consolidate(app_session, tenant)
 
-    assert (report.collapsed, report.retired) == (0, 1)
+    assert (report.collapsed, report.retired) == (1, 1)
     async with app_session(tenant) as db:
+        events = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "world.source_removed")
+        )
+        assert {event.resource["connection_id"] for event in events} == {str(named), str(gone)}
+        # Nothing is fetched through it any more, so its map would only age.
+        assert await db.scalar(select(m.WorldSource.id)) is None
         retired = await db.get(m.McpConnection, named)
         assert retired is not None and not retired.connected
         assert retired.config[RETIRED_KEY] == str(keep)

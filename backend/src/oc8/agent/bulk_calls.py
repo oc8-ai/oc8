@@ -37,6 +37,7 @@ from oc8.agent.tool_semantics import (
     describes_a_record,
     extract_value,
     record_identity,
+    record_ids,
 )
 from oc8.authz.pdp import UsageLimit, merge_limits
 from oc8.capas.manifest import BULK_TOOLS, LINKED_DELETES, BulkTool, LinkedDeletes
@@ -319,6 +320,28 @@ def created_records(
         for index, call in enumerate(calls)
         if record_identity(name, call, focus_spec) is None
     )
+
+
+def created_in(
+    tool: str,
+    arguments: Mapping[str, Any],
+    focus_spec: dict[str, Any] | None,
+    config: Mapping[str, Any] | None,
+    *,
+    result: str,
+    stopped: bool = False,
+) -> tuple[Identity, ...]:
+    """The records a call that names none has created, by the ids in its result.
+    None unless there are as many as the call stands for: then nobody can tell
+    which of them are new. `stopped`: a bulk call that failed half way, whose
+    result names those it had made."""
+    name, calls = _calls(config, tool, arguments)
+    entities = {call_entity(name, call, focus_spec) for call in calls}
+    ids = record_ids(result, focus_spec)
+    as_many = len(ids) <= len(calls) if stopped else len(ids) == len(calls)
+    if not as_many or len(entities) != 1 or "" in entities:
+        return ()
+    return tuple((entity, ref) for entity in entities for ref in ids)
 
 
 def changed_records(

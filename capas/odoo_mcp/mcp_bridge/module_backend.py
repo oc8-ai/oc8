@@ -27,6 +27,7 @@ from mcp_bridge.base_backend import (
     check_model_name,
     is_id,
     is_method_missing,
+    is_model_missing,
     sendable,
 )
 from mcp_bridge.config import BridgeConfig
@@ -54,6 +55,16 @@ _OBJECT = "/mcp/xmlrpc/object"
 _SESSION = "/web/session/authenticate"
 
 _METHOD_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
+#: How Odoo 16 and later begin what is an answer: a missing right, field or record, or a
+#: call that is wrong.
+_KNOWN = re.compile(
+    r"Invalid (?:field|operator|aggregate method|\"order\" specified)\b"
+    r"|Access Denied by |Access denied by MCP for model "
+    r"|(?:Due to security restrictions, y|Y)ou are not allowed to access "
+    r"|You do not have enough rights to access |Sorry, |Uh-oh! Looks like you have stumbled "
+    r"|The requested operation can ?not be completed due to security restrictions"
+    r"|Record does not exist or has been deleted"
+)
 #: Python's XML-RPC encoder, which Odoo runs on the result: the method itself
 #: is done by then, so a write may well have been carried out.
 _ANSWER_NOT_SENDABLE = re.compile(
@@ -191,7 +202,7 @@ class ModuleBackend(BaseBackend[_Login]):
             raise
         operations = data.get("operations")
         if data.get("model") != model or not isinstance(operations, dict):
-            raise OdooAccessDenied(f"Access to model '{model}' could not be checked.")
+            raise OdooAccessDenied(f"Access to model '{model}' could not be checked.", unclear=True)
         access = _Access(asked + ACCESS_SECONDS, data.get("enabled") is True, operations)
         self._access[model] = access
         return access
@@ -349,8 +360,22 @@ class ModuleBackend(BaseBackend[_Login]):
         missing = target is not None and is_method_missing(reason, target[1])
         # Says whose words follow: the rest of the bridge's refusals are its own.
         return (OdooMethodMissing if missing else OdooRefused)(
-            f"Odoo error: {message}" if message else None
+            f"Odoo error: {message}" if message else None,
+            unclear=not missing and not _is_known(reason, target[0] if target else ""),
         )
+
+
+def _is_known(reason: str, model: str) -> bool:
+    """Whether it is an answer. The module sends whatever was raised with the same code,
+    a full pool or a lost database too, so only what Odoo is known to say counts. It
+    says who may not read a record in the user's language, but with the model's name."""
+    of = re.escape(model)
+    return bool(
+        _KNOWN.match(reason)
+        or is_model_missing("KeyError", reason, model)
+        or is_model_missing("", reason, model)
+        or (model and re.search(rf"\({of}(?:: [\d, ]+)?\)|\b{of}\([\d, ]*\)", reason))
+    )
 
 
 def _encode(method: str, params: tuple[Any, ...]) -> bytes:

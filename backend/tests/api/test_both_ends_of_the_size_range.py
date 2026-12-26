@@ -445,7 +445,8 @@ async def test_a_joiner_who_holds_nothing_is_not_locked_out_of_the_explanation(
     app_session: AppSessionFactory,
 ) -> None:
     """The 500-person tenant's default floor is `MEMBER_ROLE`, which holds only
-    the tenant-wide `copilot:use` default -- nothing else.
+    what every person holds: the Copilot, their own rows, and the map, which
+    shows them nothing without a data right.
 
     Between a person's first sign-in and being given a role and a seat, that
     person sees every screen empty. `/governance` is the one page that can tell
@@ -459,7 +460,12 @@ async def test_a_joiner_who_holds_nothing_is_not_locked_out_of_the_explanation(
         explained = await http.get("/api/v1/governance", headers=hers)
         assert explained.status_code == 200, explained.text
         body = explained.json()
-        assert body["callerPermissions"] == ["connection:own", "copilot:use", "department:own"]
+        assert body["callerPermissions"] == [
+            "connection:own",
+            "copilot:use",
+            "department:own",
+            "world:view",
+        ]
         assert body["seats"] == []
         assert body["callerRoleSource"] == "token"
         # Known, not a typo -- and those must be distinguishable, or the panel
@@ -470,6 +476,8 @@ async def test_a_joiner_who_holds_nothing_is_not_locked_out_of_the_explanation(
         assert (await http.get("/api/v1/capas", headers=hers)).status_code == 403
 
     # And nothing about the built-in ladder moved to make that possible.
-    assert permissions_for(MEMBER_ROLE) == frozenset({CONNECTION_OWN, COPILOT_USE, DEPARTMENT_OWN})
+    assert permissions_for(MEMBER_ROLE) == frozenset(
+        {CONNECTION_OWN, COPILOT_USE, DEPARTMENT_OWN, "world:view"}
+    )
     assert permissions_for(OPERATOR) < permissions_for(DEPT_MANAGER) < permissions_for(ORG_ADMIN)
     assert permissions_for(AUDITOR) < permissions_for(ORG_ADMIN)

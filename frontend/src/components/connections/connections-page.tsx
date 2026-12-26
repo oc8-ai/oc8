@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { CustomMcpWizard } from "@/components/custom-mcp-wizard";
 import { ConnectSystemButton } from "@/components/systems/connect-system-button";
+import { WorldSources } from "@/components/world/world-source-card";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -394,7 +395,8 @@ export function ConnectionsPage({
           <TabsContent value="mine" className="mt-3">
             <Panel className="px-4 py-1">{mineList}</Panel>
           </TabsContent>
-          <TabsContent value="organisation" className="mt-3">
+          <TabsContent value="organisation" className="mt-3 space-y-4">
+            <WorldSources />
             <Panel className="px-4 py-1">
               <ConnectionList
                 rows={orgRows.filter(matches)}

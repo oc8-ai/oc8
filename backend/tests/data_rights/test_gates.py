@@ -1320,7 +1320,7 @@ async def test_an_approval_is_kept_when_there_is_no_login(engine: Gate) -> None:
     assert left.available(HeldCall(sig, str(engine.conn.id), alone=True)) == 1
 
 
-async def _answer_held(gate: Gate, **pending: str) -> None:
+async def _answer_held(gate: Gate, **pending: Any) -> None:
     """A person answered what the bridge asked about the call."""
     held = {
         "pending_elicitation": {

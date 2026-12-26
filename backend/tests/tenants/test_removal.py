@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.backup.tables import table_by_name
 from oc8.config import get_settings
 from oc8.db.base import Base
 from oc8.models._mixins import TenantMixin
@@ -51,10 +52,24 @@ _PROBE_TABLE = "removal_probe_extra"
 _OVERRIDES: dict[tuple[str, str], Any] = {
     ("trigger", "kind"): "cron",
     ("trigger", "cron_expression"): "0 * * * *",
+    # An agent's trigger, not a flow's, and one that polls no login.
+    ("trigger", "agent_id"): uuid.uuid4(),
+    ("trigger", "task_text"): "x",
+    ("trigger", "event_target_credential_id"): None,
+    ("trigger", "event_target_oauth_connection_id"): None,
     ("agent_run", "state"): RunState.QUEUED.value,
     # mode "user" must carry neither a connection nor a credential.
     ("agent_tool_access", "oauth_connection_id"): None,
     ("agent_tool_access", "credential_id"): None,
+    ("agent_guardrail_rule_status", "check"): "pending",
+    ("agent_data_release", "audience"): "department",
+    ("approval_request", "agent_id"): uuid.uuid4(),
+    # Shared with a member or a department, not both.
+    ("data_board_share", "department_id"): None,
+    # One login at most, and the two sides in their order.
+    ("world_source", "oauth_connection_id"): None,
+    ("world_correction", "a_system_key"): "a",
+    ("world_correction", "b_system_key"): "b",
 }
 
 _ANY_ARRAY = re.compile(r"\(\(?(\w+)\)?(?:::text)? = ANY \(\(?ARRAY\['([^']*)'")
@@ -137,6 +152,17 @@ def _value_for(table: Table, column: Any, allowed: dict[tuple[str, str], str]) -
     raise AssertionError(f"no test value for {table.name}.{column.name} ({type_!r})")
 
 
+async def _another_ref(db: AsyncSession, ref_id: uuid.UUID) -> uuid.UUID:
+    """A join needs two references, and `_populate` makes one."""
+    ref = table_by_name("world_ref")
+    # Without what the database computes itself.
+    stored = [column for column in ref.c if column.computed is None]
+    row = dict((await db.execute(select(*stored).where(ref.c.id == ref_id))).one()._mapping)
+    other = uuid.uuid4()
+    await db.execute(insert(ref).values({**row, "id": other, "record_id": "another"}))
+    return other
+
+
 async def _populate(db: AsyncSession, tenant_id: uuid.UUID) -> None:
     """One row in every table that carries `TenantMixin`, parents first, each
     foreign key pointing at this tenant's own parent row."""
@@ -170,6 +196,10 @@ async def _populate(db: AsyncSession, tenant_id: uuid.UUID) -> None:
                 if column.default is not None:
                     continue
                 values[column.name] = _value_for(table, column, allowed)
+            if table.name == "world_join":
+                values["ref_a_id"], values["ref_b_id"] = sorted(
+                    [inserted["world_ref"], await _another_ref(db, inserted["world_ref"])]
+                )
             row_id = (
                 await db.execute(insert(table).values(**values).returning(table.c.id))
             ).scalar_one()

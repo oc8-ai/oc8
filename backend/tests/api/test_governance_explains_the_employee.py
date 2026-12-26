@@ -18,6 +18,11 @@ The half that was supposed to say the true thing was on the wire and rendered
 nowhere: `GovernanceDTO` gained `seats` and `seatRoles` for precisely this
 sentence (§5: "so the screen that explains a refusal can say 'you hold no
 seat'") and `grep seats src/routes/governance.tsx` returned nothing.
+
+`member` holds `world:view` too, which grants no data: it opens the company map, where a
+release for a department of theirs or a login of their own decides about every record.
+Without either every endpoint is empty
+(`tests/world/test_read.py::test_the_right_alone_shows_nothing`).
 """
 
 from __future__ import annotations
@@ -39,6 +44,9 @@ from oc8.authz.permissions import (
     DEPARTMENT_OWN,
     MEMBER_ROLE,
     SEAT_APPROVER,
+    VIEW,
+    WORLD,
+    perm,
     permissions_for,
     role_has,
 )
@@ -47,6 +55,10 @@ from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
+
+WORLD_VIEW = perm(WORLD, VIEW)
+#: What every human role holds.
+DEFAULTS = ["connection:own", "copilot:use", "department:own", "world:view"]
 
 
 def _headers(tenant: uuid.UUID, subject: str, role: str) -> dict[str, str]:
@@ -74,16 +86,18 @@ def test_member_is_a_role_the_deployment_admits_to_defining() -> None:
     )
 
 
-def test_defining_it_granted_nothing_beyond_the_universal_copilot_use_default() -> None:
+def test_defining_it_granted_nothing_beyond_the_universal_defaults() -> None:
     """The whole risk of the fix, in one assertion: `member` is a key now, and it
-    grants exactly the tenant-wide `copilot:use` default every human role gets --
-    nothing role-specific -- while an unmapped role name still grants nothing at
-    all. That asymmetry is deliberate; it is only the defined-and-empty-vs-absent
-    equivalence that no longer holds.
+    grants exactly the tenant-wide defaults every human role gets (`world:view` shows
+    no record by itself, see above) -- nothing role-specific -- while an unmapped role
+    name still grants nothing at all. That asymmetry is deliberate; it is only the
+    defined-and-empty-vs-absent equivalence that no longer holds.
     """
     from oc8.authz.permissions import tool_rights_for_role
 
-    assert permissions_for(MEMBER_ROLE) == frozenset({CONNECTION_OWN, COPILOT_USE, DEPARTMENT_OWN})
+    assert permissions_for(MEMBER_ROLE) == frozenset(
+        {CONNECTION_OWN, COPILOT_USE, DEPARTMENT_OWN, WORLD_VIEW}
+    )
     assert permissions_for("menber") == frozenset()
     assert tool_rights_for_role(MEMBER_ROLE) == frozenset()
     for permission in ("approval:decide", "run:view", "agent:manage", "member:manage"):
@@ -125,9 +139,9 @@ async def test_an_employee_is_told_where_he_stands_and_not_that_he_is_a_typo(
         "the screen leads with this flag and its false branch tells the caller to "
         "have his identity provider remapped onto a company-wide role"
     )
-    assert body["callerPermissions"] == ["connection:own", "copilot:use", "department:own"], (
+    assert body["callerPermissions"] == DEFAULTS, (
         "defining the role must not grant anything beyond the universal "
-        "copilot:use, connection:own and department:own defaults"
+        "copilot:use, connection:own, department:own and world:view defaults"
     )
     # The sentence the design promised the screen could say, with the data to
     # say it: which department, at which seat role, carrying which permissions.
@@ -155,7 +169,7 @@ async def test_an_employee_is_told_where_he_stands_and_not_that_he_is_a_typo(
     listed = [r for r in body["roles"] if r["name"] == MEMBER_ROLE]
     assert len(listed) == 1
     assert listed[0]["builtin"] is True
-    assert listed[0]["permissions"] == ["connection:own", "copilot:use", "department:own"]
+    assert listed[0]["permissions"] == DEFAULTS
     # It is in the HUMAN list, and that is the half of this worth pinning: the
     # employee's own role must not have been sorted into the agents' table.
     assert listed[0]["kind"] == "human"
@@ -191,5 +205,5 @@ async def test_a_seatless_employee_is_told_he_holds_no_seat(
             await http.get("/api/v1/governance", headers=_headers(tenant, "nobody", MEMBER_ROLE))
         ).json()
     assert body["callerRoleIsKnown"] is True
-    assert body["callerPermissions"] == ["connection:own", "copilot:use", "department:own"]
+    assert body["callerPermissions"] == DEFAULTS
     assert body["seats"] == []

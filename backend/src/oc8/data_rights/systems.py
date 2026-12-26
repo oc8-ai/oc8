@@ -123,6 +123,11 @@ async def withdraw_unless_kept(
     inherit what may have been the first one's. A `deleted` row is not missed
     when its capa makes it again on the next use. The caller holds the name
     (`lock_systems`) and has flushed its change."""
+    if not deleted:
+        from oc8.world.sources import follow
+
+        # Whoever keeps the releases: they are not of this connection's records.
+        await follow(db, conn, principal=principal, renamed=True)
     if not await _kept_without(db, conn, name, deleted=deleted):
         await withdraw(db, tenant_id=principal.tenant_id, name=name, principal=principal)
 
@@ -246,13 +251,20 @@ async def withdraw_if_new_target(
     """After a capa's connection was made or changed: withdraw what is released
     under its name unless its target is one the system had (`known`), or for a
     shipped capa the one on disk: a version that only used its name could be
-    installed once."""
-    new = target_of(conn) - known
-    if not new or (is_shipped(conn) and new <= on_disk(conn)):
-        return
-    # Mostly held already. A row made by a call takes it here.
+    installed once. The map is emptied when the records are at another place now,
+    whether or not the releases stay (`world.sources.place_of`)."""
+    from oc8.world.sources import follow
+
+    # Before the map. Mostly held already.
     await lock_systems(db, conn.tenant_id, {conn.name})
-    await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=principal)
+    await follow(db, conn, principal=principal)
+    if _is_new_target(conn, known):
+        await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=principal)
+
+
+def _is_new_target(conn: m.McpConnection, known: set[str]) -> bool:
+    new = target_of(conn) - known
+    return bool(new) and not (is_shipped(conn) and new <= on_disk(conn))
 
 
 async def add_made_by_a_call(db: AsyncSession, conn: m.McpConnection) -> None:
@@ -264,8 +276,11 @@ async def add_made_by_a_call(db: AsyncSession, conn: m.McpConnection) -> None:
     known = await known_targets(db, conn, conn.name)
     db.add(conn)
     await db.flush()
-    if known:
-        await withdraw_if_new_target(db, principal=None, conn=conn, known=known)
+    # Nothing of it is in the map yet. The name is held only for a withdrawal: a run may
+    # keep its transaction to its end.
+    if known and _is_new_target(conn, known):
+        await lock_systems(db, conn.tenant_id, {conn.name})
+        await withdraw(db, tenant_id=conn.tenant_id, name=conn.name, principal=None)
     await came_back(db, conn)
 
 

@@ -491,6 +491,9 @@ async def provision_oauth_connection(
 
     Raises ValueError for an unknown provider or missing fields, and OAuthError
     when the provider rejects the credential.
+
+    The caller then calls `world.sources.login_edited`, once it has nothing more to
+    ask of another service: that holds the organisation's map until the commit.
     """
     fn = PROVISIONERS.get(provider)
     if fn is None:

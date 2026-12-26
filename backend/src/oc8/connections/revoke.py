@@ -74,6 +74,9 @@ async def revoke_oauth_connection(db: AsyncSession, conn: m.OAuthConnection) -> 
     # A trigger polling this login stops; its target goes with the row (ON
     # DELETE SET NULL) and nothing would poll it again.
     await disable_triggers_on_login(db, conn.tenant_id, LoginTarget("oauth", conn.id))
+    from oc8.world.sources import login_removed
+
+    await login_removed(db, conn)
     close_sessions_after_commit(db, login_id=conn.id, member_id=conn.owner_member_id)
     await db.delete(conn)
     await db.flush()
@@ -81,6 +84,9 @@ async def revoke_oauth_connection(db: AsyncSession, conn: m.OAuthConnection) -> 
 
 async def delete_credential_with_secrets(db: AsyncSession, cred: m.Credential) -> None:
     """Delete the row and the secrets no other credential still refers to."""
+    from oc8.world.sources import login_removed
+
+    await login_removed(db, cred)
     refs = [ref for ref in dict(cred.secret_refs or {}).values() if owns_ref(cred.id, ref)]
     close_sessions_after_commit(db, login_id=cred.id, member_id=cred.owner_member_id)
     await db.delete(cred)

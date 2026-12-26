@@ -31,7 +31,7 @@ pytestmark = pytest.mark.asyncio
 
 #: tests/records/<this> -> tests -> backend -> repo root, where capas/ lives.
 _CAPAS = Path(__file__).resolve().parents[3] / "capas"
-URL = "https://odoo.example.com/odoo/sale.order/42"
+URL = "https://odoo.example.com/web#id=42&model=sale.order&view_type=form"
 OUTPUT = '[{"id": 42, "name": "S00042"}]'
 ARGS = {"model": "sale.order"}
 FOCUS: dict[str, Any] = {
@@ -220,7 +220,7 @@ async def test_the_engine_links_a_held_call_re_run_with_the_operator_s_answer(
 ) -> None:
     """A call that asked the operator a question finishes on the next leg,
     outside the step loop; its result is linked all the same."""
-    created = "https://odoo.example.com/odoo/sale.order/43"
+    created = "https://odoo.example.com/web#id=43&model=sale.order&view_type=form"
 
     class _Creating(_OdooSession):
         tools = [NeutralTool(name="create_record", description="", parameters={"type": "object"})]
@@ -315,7 +315,7 @@ async def test_a_gateway_replay_is_linked_without_touching_the_connection(
     text = body["result"]["content"][0]["text"]
     assert ran == []
     assert REPLAY_NOTE in text
-    link = '"oc8_url": "https://odoo.example.com/odoo/sale.order/43"'
+    link = '"oc8_url": "https://odoo.example.com/web#id=43&model=sale.order&view_type=form"'
     assert (link in text, "oc8_url" in text) == (known, known)
     async with app_session(tenant) as db:
         used = (
@@ -346,7 +346,7 @@ async def test_the_activity_log_does_not_carry_a_guessed_record_link(
     async def _open(*_a: Any, **_kw: Any) -> _OdooSession:
         return _OdooSession()
 
-    guessed = "https://odoo.example.com/odoo/sale.order/99"
+    guessed = "https://odoo.example.com/web#id=99&model=sale.order&view_type=form"
     stream = _SeeingStream(
         [
             _turn("", ToolCall(id="c1", name="search_records", arguments=ARGS)),
@@ -407,7 +407,7 @@ async def test_a_delegated_agent_s_link_stays_clickable_in_the_lead_s_answer(
         assert found in wake.context["task"]
         lead_task_id = uuid.UUID(wake.context["parent_task_id"])
 
-    guessed = "https://odoo.example.com/odoo/sale.order/99"
+    guessed = "https://odoo.example.com/web#id=99&model=sale.order&view_type=form"
 
     async def lead(db: Any, **kw: Any) -> RunResult:
         answer = f"Here: [S00042]({URL}) and [S00099]({guessed})"
