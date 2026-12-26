@@ -398,23 +398,23 @@ function withMath(text: string): string {
     .join("");
 }
 
-function withCitations(text: string, count: number): string {
-  if (count === 0) return text;
+function withCitations(text: string, cited: ReadonlySet<number>): string {
+  if (cited.size === 0) return text;
   return text
     .split(CODE_OR_MATH)
     .map((part, i) =>
       i % 2 === 1
         ? part
         : part.replace(CITATION, (whole, n: string) =>
-            Number(n) >= 1 && Number(n) <= count ? `[\\[${n}\\]](#cite-${n})` : whole,
+            cited.has(Number(n)) ? `[\\[${n}\\]](#cite-${n})` : whole,
           ),
     )
     .join("");
 }
 
 /** A block's markdown as it is parsed: math, then citations. */
-function prepare(block: string, count: number): string {
-  return withCitations(withMath(block), count);
+function prepare(block: string, cited: ReadonlySet<number>): string {
+  return withCitations(withMath(block), cited);
 }
 
 /** Holds a formula outside code (prepared markdown, where all math is `$$`). */
@@ -702,27 +702,29 @@ export function ChatMarkdown({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const artifacts = useMemo(() => artifactsNow, [artifactsKey]);
 
-  const count = sources.length;
+  const numbers = sources.map((s) => s.n).join();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `numbers` is what of them counts
+  const cited = useMemo(() => new Set(sources.map((s) => s.n)), [numbers]);
   const blocks = useMemo(() => splitBlocks(text), [text]);
   const last = blocks.length - 1;
   // Finished blocks are prepared once each, not again for every new word.
-  const prepared = useRef<{ count: number; byBlock: Map<string, string> }>({
-    count,
+  const prepared = useRef<{ cited: ReadonlySet<number>; byBlock: Map<string, string> }>({
+    cited,
     byBlock: new Map(),
   });
   const done = useMemo(() => {
-    const before = prepared.current.count === count ? prepared.current.byBlock : new Map();
+    const before = prepared.current.cited === cited ? prepared.current.byBlock : new Map();
     const byBlock = new Map<string, string>();
     const out = blocks.slice(0, -1).map((block) => {
-      const markdown = before.get(block) ?? prepare(block, count);
+      const markdown = before.get(block) ?? prepare(block, cited);
       byBlock.set(block, markdown);
       return markdown;
     });
-    prepared.current = { count, byBlock };
+    prepared.current = { cited, byBlock };
     return out;
-  }, [blocks, count]);
+  }, [blocks, cited]);
   const tail =
-    last >= 0 ? prepare(streaming ? stabilizeTail(blocks[last]) : blocks[last], count) : "";
+    last >= 0 ? prepare(streaming ? stabilizeTail(blocks[last]) : blocks[last], cited) : "";
   // A ```mermaid block still being written shows its source, not a diagram.
   const openFenceAt = streaming ? openCodeFenceAt(tail) : null;
   const math = useKatex(hasMath(tail) || done.some(hasMath));

@@ -289,6 +289,83 @@ describe("AssistantTurn", () => {
   });
 });
 
+describe("sources from the company overview", () => {
+  const record = {
+    n: 1,
+    title: "Invoice 2026/114",
+    url: "https://erp.example.com/114",
+    kind: "record",
+    system: "Bookkeeping",
+  };
+  const answer = (id: string, items: unknown[], content = "Not paid yet [1].") => (
+    <AssistantTurn
+      sessionId="s"
+      turn={{
+        kind: "assistant",
+        key: id,
+        replyToId: "u1",
+        variants: [{ ...base, id, content, parts: [{ type: "sources", items }] }],
+        liveRunId: null,
+      }}
+    />
+  );
+
+  it("name the system, and link to the record in a new tab", () => {
+    wrap(answer("a1", [record]));
+    const link = screen.getByRole("link", { name: "Invoice 2026/114 (opens in a new tab)" });
+    expect(link).toHaveAttribute("href", "https://erp.example.com/114");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(screen.getByText("Bookkeeping")).toBeInTheDocument();
+  });
+
+  it.each([null, undefined, "", "javascript:alert(1)"])(
+    "are system and record as text where the address is %s",
+    (url) => {
+      wrap(answer("a1", [{ ...record, url }]));
+      expect(screen.queryByRole("link")).toBeNull();
+      expect(screen.getByText("Invoice 2026/114")).toBeInTheDocument();
+      expect(screen.getByText("Bookkeeping")).toBeInTheDocument();
+    },
+  );
+
+  it("are where the number leads, in its own answer and not in the one before", () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    wrap(
+      <>
+        {answer("a1", [{ ...record, title: "Older" }])}
+        {answer("a2", [record])}
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Source 1: Invoice 2026/114" }));
+    expect(document.activeElement).toHaveTextContent("Invoice 2026/114");
+    expect(document.activeElement?.tagName).toBe("LI");
+  });
+
+  it("keep their numbers where one is missing", () => {
+    wrap(answer("a1", [record, { ...record, n: 4, title: "Ticket 9" }], "A [1], B [4], C [2]."));
+    expect(screen.getByRole("button", { name: "Source 4: Ticket 9" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Source / })).toHaveLength(2);
+  });
+
+  it("of a kind this app does not know, or without what they need, break no answer", () => {
+    wrap(
+      answer("a1", [
+        { n: 1, title: "From tomorrow", url: null, kind: "hologram" },
+        null,
+        "x",
+        { n: 2, title: { deep: 1 }, kind: "record" },
+        { n: "3", title: "No number", kind: "record" },
+        { n: 5, title: "Odd system", url: 7, kind: "record", system: { a: 1 } },
+      ]),
+    );
+    expect(screen.getByText(/Not paid yet/)).toBeInTheDocument();
+    expect(screen.getByText("From tomorrow")).toBeInTheDocument();
+    expect(screen.getByText("Odd system")).toBeInTheDocument();
+    expect(screen.getByText("Sources (2)")).toBeInTheDocument();
+  });
+});
+
 describe("turn view fixes", () => {
   const a1 = { ...base, id: "a1", content: "First answer" };
   const a2 = { ...base, id: "a2", content: "Second answer" };
