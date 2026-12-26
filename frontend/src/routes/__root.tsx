@@ -22,6 +22,7 @@ import {
   hasCommunitySession,
   needsSessionRestore,
   restoreSession,
+  whenAnotherPersonSignsIn,
 } from "../lib/api";
 import { DevSignIn } from "../components/dev-sign-in";
 import { listenForWorkerNavigation, registerAppWorker } from "../lib/app-worker";
@@ -384,6 +385,8 @@ function RootComponent() {
   // On every route, signed in or not: the installed app caches its build
   // files from the first visit. Push reuses this registration later.
   useEffect(() => registerAppWorker(), []);
+  // Everything read so far belongs to whoever was signed in until now.
+  useEffect(() => whenAnotherPersonSignsIn(() => window.location.reload()), []);
   // A tapped notification asks the open app to route itself, not reload.
   const appRouter = useRouter();
   useEffect(

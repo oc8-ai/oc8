@@ -284,20 +284,61 @@ const refreshFromCookie: SessionRenewer = async () => {
 let aheadRenewal: Promise<void> | null = null;
 let aheadRenewalUnsupported = false;
 
-function tokenTimes(token: string): { iat: number; exp: number } | null {
+function tokenClaims(token: string): Record<string, unknown> | null {
   try {
     const part = token.split(".")[1];
     if (!part) return null;
-    const claims = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as {
-      iat?: unknown;
-      exp?: unknown;
-    };
-    return typeof claims.iat === "number" && typeof claims.exp === "number"
-      ? { iat: claims.iat, exp: claims.exp }
-      : null;
+    return JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as Record<string, unknown>;
   } catch {
     return null;
   }
+}
+
+function tokenTimes(token: string): { iat: number; exp: number } | null {
+  const claims = tokenClaims(token);
+  return typeof claims?.iat === "number" && typeof claims.exp === "number"
+    ? { iat: claims.iat, exp: claims.exp }
+    : null;
+}
+
+/** Whom a token stands for. One that cannot be read stands for itself: whether
+ *  the next one is the same person's cannot be told then. */
+function personOf(token: string | null): string | null {
+  const claims = token === null ? null : tokenClaims(token);
+  return typeof claims?.sub === "string"
+    ? JSON.stringify([claims.tenant_id ?? null, claims.sub])
+    : token;
+}
+
+/** Whether what another tab stored ends the session this tab shows. A renewed
+ *  token of the same person does not. */
+function endsThisSession(event: StorageEvent): boolean {
+  if (event.storageArea !== window.localStorage) return false;
+  if (event.key === null) return true;
+  const elsewhere = tokenStore !== localStorageTokenStore;
+  // An edition may keep the token where no tab hears of it, not so this mark.
+  // Otherwise the token itself goes right after it.
+  if (event.key === SIGNED_OUT_KEY) return elsewhere && event.newValue === "1";
+  if (event.key !== TOKEN_KEY && (elsewhere || event.key !== COMMUNITY_TOKEN_KEY)) return false;
+  // In the order of `getToken`. The event's own values: by now more may have changed.
+  const person = (value: string | null) => {
+    const community = event.key === COMMUNITY_TOKEN_KEY ? value : tokenStore.get();
+    const dev = event.key === TOKEN_KEY ? value : window.localStorage.getItem(TOKEN_KEY);
+    return personOf(community ?? dev);
+  };
+  const before = person(event.oldValue);
+  return before !== null && person(event.newValue) !== before;
+}
+
+/** Calls back when another tab signs in as somebody else or signs out. This
+ *  tab's requests go out under the new token from then on, so what it shows and
+ *  keeps would be the one person's and the other's. Returns how to stop. */
+export function whenAnotherPersonSignsIn(callback: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (endsThisSession(event)) callback();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
 }
 
 function renewAheadIfAging(token: string): void {
