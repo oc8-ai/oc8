@@ -22,9 +22,9 @@ import {
   useActivity,
 } from "@/lib/hooks";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
-import { isWaiting, useWorldSearch, useWorldState } from "@/lib/world-map-api";
+import { useWorldSearch, useWorldState } from "@/lib/world-map-api";
 import { TYPING_MS, wordOf } from "@/components/world/overview-search";
-import { kindName, silentText, waitingText } from "@/components/world/world-texts";
+import { heldUpText, kindName, nothingText, silentText } from "@/components/world/world-texts";
 import type { Agent, Department, Integration, KnowledgeBase, ActivityItem } from "@/lib/mock-data";
 
 export function GlobalSearch() {
@@ -50,8 +50,8 @@ export function GlobalSearch() {
     query: string,
     limit = 5,
   ): T[] => {
-    if (!query) return items.slice(0, limit);
-    const q = query.toLowerCase();
+    const q = query.trim().toLowerCase();
+    if (!q) return items.slice(0, limit);
     return items.filter((item) => item.name.toLowerCase().includes(q)).slice(0, limit);
   };
 
@@ -62,8 +62,8 @@ export function GlobalSearch() {
 
   // For activities/runs, filter by message or detail
   const filteredActivities = (() => {
-    if (!search) return activities.slice(0, 5);
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return activities.slice(0, 5);
     return activities
       .filter(
         (item) => item.message.toLowerCase().includes(q) || item.detail?.toLowerCase().includes(q),
@@ -106,7 +106,7 @@ export function GlobalSearch() {
 
   let thingsNote: string | null = null;
   if (searching) {
-    thingsNote = isWaiting(things) ? waitingText(t) : t("Searching…", "Suche läuft…");
+    thingsNote = heldUpText(things, t) ?? t("Searching…", "Suche läuft…");
   } else if (isCurrent && things.isError) {
     thingsNote = t(
       "The company overview could not be searched.",
@@ -130,7 +130,8 @@ export function GlobalSearch() {
         <CommandShortcut className="ml-auto">⌘K</CommandShortcut>
       </button>
 
-      <CommandDialog open={open} onOpenChange={setOpen}>
+      {/* Every group is filtered here or by the server, in its own order. */}
+      <CommandDialog open={open} onOpenChange={setOpen} shouldFilter={false}>
         <CommandInput
           placeholder={
             world?.on
@@ -142,7 +143,9 @@ export function GlobalSearch() {
         />
         <CommandList>
           {!hasResults && !searching && (
-            <CommandEmpty>{t("No results", "Keine Ergebnisse")}</CommandEmpty>
+            <CommandEmpty>
+              {isCurrent && things.data ? nothingText(t) : t("No results", "Keine Ergebnisse")}
+            </CommandEmpty>
           )}
 
           {hits.length > 0 && (
@@ -151,11 +154,8 @@ export function GlobalSearch() {
                 <CommandItem
                   key={record.refId}
                   value={record.refId}
-                  // The server found it, maybe by a mail address: the box's own
-                  // filter must not drop it for its name.
-                  keywords={[search]}
                   onSelect={() => {
-                    navigate({ to: `/overview/${record.refId}` as string });
+                    navigate({ to: "/overview/$refId", params: { refId: record.refId } });
                     setOpen(false);
                   }}
                 >
@@ -168,14 +168,13 @@ export function GlobalSearch() {
               {things.data?.more && (
                 <CommandItem
                   value="world-more"
-                  keywords={[search]}
                   onSelect={() => {
                     navigate({ to: "/overview", search: { q: settled } });
                     setOpen(false);
                   }}
                 >
                   <span className="text-muted-foreground">
-                    {t("Show more in the company overview", "Mehr in der Firmenübersicht zeigen")}
+                    {t("Search on in the company overview", "In der Firmenübersicht weitersuchen")}
                   </span>
                 </CommandItem>
               )}
@@ -262,11 +261,10 @@ export function GlobalSearch() {
             </CommandGroup>
           )}
 
-          {thingsNote && (
-            <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
-              {thingsNote}
-            </p>
-          )}
+          {/* Always there: only then a screen reader tells of what changes in it. */}
+          <p role="status" className="px-3 py-2 text-xs text-muted-foreground empty:p-0">
+            {thingsNote}
+          </p>
         </CommandList>
       </CommandDialog>
     </>

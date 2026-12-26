@@ -1,6 +1,6 @@
 // Cmd-K also finds what is in the connected systems, as far as the person may
 // see it: asked of the server, unlike everything else in the box.
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -88,7 +88,7 @@ describe("GlobalSearch", () => {
     expect(screen.getByText(about)).toBeInTheDocument();
     expect(searches()).toEqual(["/world/search?q=solar&limit=5"]);
     fireEvent.click(hit);
-    expect(navigate).toHaveBeenCalledWith({ to: "/overview/r1" });
+    expect(navigate).toHaveBeenCalledWith({ to: "/overview/$refId", params: { refId: "r1" } });
   });
 
   it("shows a hit that was found by something else than its name", async () => {
@@ -131,7 +131,53 @@ describe("GlobalSearch", () => {
   it("leads on to the page when there is more", async () => {
     answer = () => found({ more: true });
     await search("solar");
-    fireEvent.click(await screen.findByText("Show more in the company overview"));
+    fireEvent.click(await screen.findByText("Search on in the company overview"));
     expect(navigate).toHaveBeenCalledWith({ to: "/overview", search: { q: "solar" } });
+  });
+
+  it("keeps the hits when a space is typed after the word", async () => {
+    await search("solar");
+    await screen.findByText("Solar21 GmbH");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "solar " } });
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(screen.getByText("Solar21 GmbH")).toBeInTheDocument();
+    expect(screen.getByText("Solar agent")).toBeInTheDocument();
+  });
+
+  it("shows the hits in the order of the server, the way on last", async () => {
+    const ids = ["99aa", "s0la", "solar1", "a0"];
+    answer = () =>
+      found({
+        more: true,
+        hits: ids.map((refId) => ({
+          record: { refId, system: "erp", kind: "company", name: `Name ${refId}` },
+          systems: ["erp"],
+        })),
+      });
+    await search("sola");
+    await screen.findByText("Name a0");
+    const shown = screen.getAllByRole("option").map((one) => one.textContent);
+    expect(shown.slice(0, 5)).toEqual([
+      ...ids.map((id) => `Name ${id}Company · erp`),
+      "Search on in the company overview",
+    ]);
+  });
+
+  it("does not say that something does not exist where it was only not shown", async () => {
+    answer = () => found({ hits: [] });
+    await search("zzz");
+    expect(
+      await screen.findByText("I can't find anything about this that you may see."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No results")).not.toBeInTheDocument();
+  });
+
+  it("says so when there is no connection", async () => {
+    await search("solar");
+    act(() => onlineManager.setOnline(false));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "wind" } });
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(screen.getByText("No connection. This goes on by itself.")).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
   });
 });
