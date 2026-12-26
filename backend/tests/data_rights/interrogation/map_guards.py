@@ -21,6 +21,7 @@ from oc8.world import sight as sight_module
 from oc8.world.fetch import Question, Shown
 from oc8.world.sight import WorldSight
 from oc8.world.sources import mapped
+from oc8.world.tool_schemas import WORLD_TOOL_NAMES
 
 if TYPE_CHECKING:
     from tests.data_rights.interrogation.world import Org
@@ -40,7 +41,8 @@ if TYPE_CHECKING:
 #: record is from, which is looked at once more as it is sent (`sent-place`). `systems`: the
 #: list of the systems names only what is open too. `list`: an own login's records are asked
 #: for, not picked among all. `steps`: as much is asked for nothing as for something. `now`:
-#: rights are looked up anew.
+#: rights are looked up anew. `open`: somebody outside has two of the tools. `mark`: a run
+#: notes what the map told it, so that what it leaves is judged by that.
 MapGuard = Literal[
     "world",
     "world-place",
@@ -66,6 +68,8 @@ MapGuard = Literal[
     "world-list",
     "world-steps",
     "world-now",
+    "world-open",
+    "world-mark",
 ]
 
 
@@ -349,6 +353,24 @@ def without_now(world: Org) -> None:
     remembering("_own_login")
 
 
+def without_open(world: Org) -> None:
+    """Whoever a run asks for, it may call every tool of the map."""
+
+    async def every_one(*_: Any) -> frozenset[str]:
+        return WORLD_TOOL_NAMES
+
+    world.monkeypatch.setattr("oc8.world.tools._open_to", every_one)
+
+
+def without_mark(world: Org) -> None:
+    """A run does not note what an answer of the map was made from."""
+
+    async def not_noted(*_: Any) -> None:
+        return None
+
+    world.monkeypatch.setattr("oc8.world.asking.mark_run", not_noted)
+
+
 MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world": without_world,
     "world-place": without_place,
@@ -374,4 +396,6 @@ MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world-list": without_list,
     "world-steps": without_steps,
     "world-now": without_now,
+    "world-open": without_open,
+    "world-mark": without_mark,
 }
