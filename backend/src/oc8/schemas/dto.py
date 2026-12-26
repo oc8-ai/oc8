@@ -4266,16 +4266,42 @@ class WorldQueriesDTO(CamelModel):
     by_own_login: bool
 
 
+class WorldColumnDTO(CamelModel):
+    """A field of what a query finds, as `WorldFactDTO` has one."""
+
+    key: str
+    label: str
+    label_translations: dict[str, str]
+    type: Literal["text", "date", "money", "number"]
+
+
+class WorldCellDTO(CamelModel):
+    """As in `WorldFactDTO`; an empty one has the value None."""
+
+    value: Any
+    value_label: str | None
+    value_label_translations: dict[str, str]
+    currency: str | None
+
+
+class WorldRowDTO(CamelModel):
+    #: Its id in the system.
+    record: str
+    url: str | None
+    #: One for each column, in their order.
+    cells: list[WorldCellDTO]
+
+
 class WorldAnswerDTO(CamelModel):
     system: str
     kind: str
-    #: Each with its `id` and the fields of the query, by the system's own names.
-    records: list[dict[str, Any]]
+    columns: list[WorldColumnDTO]
+    rows: list[WorldRowDTO]
     #: There are more than these.
     more: bool
     #: The record has more addresses and people than were asked about.
     capped: bool
-    #: Why there is no answer: then `records` says nothing.
+    #: Why there is no answer: then `rows` says nothing.
     problem: Problem | None
     silent: list[str]
     by_own_login: bool

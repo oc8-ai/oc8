@@ -283,8 +283,8 @@ class EntityDecl(_Declared):
     #: stage): its text is kept with this record, so it may be no record of the
     #: map and of no other data area.
     shows: dict[Name, Name] = {}
-    #: What people read for the status and the facts. One without a word is shown by
-    #: its own name.
+    #: What people read for the status, the facts and what queries read. One without a
+    #: word is shown by its own name.
     shown_as: dict[Name, FieldDecl] = {}
     keys: dict[KeyRule, Name] = {}
     links: list[LinkDecl] = []
@@ -427,8 +427,6 @@ class EntityDecl(_Declared):
         kept = {self.status, *self.facts}
         if lost := sorted(e.field for e in self.events if e.field and e.field not in kept):
             raise ValueError(f"events of fields that are neither the status nor a fact: {lost}")
-        if stray := sorted(set(self.shown_as) - kept):
-            raise ValueError(f"shown_as names fields that are no status or fact: {stray}")
         currencies = {one.currency for one in self.shown_as.values() if one.currency}
         if stray := sorted(currencies - set(self.facts)):
             raise ValueError(f"currencies that are no facts: {stray}")
@@ -543,8 +541,23 @@ class WorldDecl(_Declared):
         keys = [query.key for query in self.queries]
         if len(keys) != len(set(keys)):
             raise ValueError(f"{where}: two queries have one key")
+        self._check_words(where)
         for query in self.queries:
             self._check_query(f"{where} query '{query.key}'", query, connection)
+
+    def _check_words(self, where: str) -> None:
+        """A word for a field nobody is shown is a mistake."""
+        for name, entity in self.entities.items():
+            shown = {entity.status, *entity.facts}
+            for query in self.queries:
+                fields = query.arguments.get(self.page.fields)
+                if query.entity == name and isinstance(fields, list):
+                    shown |= set(fields)
+            if stray := sorted(set(entity.shown_as) - shown):
+                raise ValueError(
+                    f"{where} entity '{name}': shown_as names fields that are no status or fact, "
+                    f"and that no query reads: {stray}"
+                )
 
     def _check_fixed(self, where: str, connection: ToolPackConnection) -> None:
         """The pages below are judged without the fixed arguments, so none may

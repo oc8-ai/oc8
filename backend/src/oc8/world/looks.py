@@ -9,7 +9,7 @@ the answer has.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
@@ -20,7 +20,7 @@ from oc8 import models as m
 from oc8.db.lists import one_of
 from oc8.world.contract import EntityDecl, FactType, FieldDecl
 from oc8.world.sources import Login, leads_to, login_of, mapped
-from oc8.world.translate import as_date, as_written
+from oc8.world.translate import as_date, as_written, kept
 
 if TYPE_CHECKING:
     from oc8.capas.manifest import ToolPackConnection
@@ -53,6 +53,17 @@ class Fact:
     value_label_translations: Mapping[str, str] = field(default_factory=dict)
     #: Of `money`, as the system calls it.
     currency: str | None = None
+
+
+@dataclass(frozen=True)
+class Column:
+    """A field of what a query finds. `type`: as of a `Fact`, `text` where a value is
+    not of the declared one."""
+
+    key: str
+    label: str
+    label_translations: Mapping[str, str]
+    type: FactType
 
 
 @dataclass(frozen=True)
@@ -98,13 +109,36 @@ class Look:
         names = [name for name in decl.facts if name in ref.facts]
         names += [name for name in ref.facts if name not in decl.facts]
         return [
-            self._fact(decl, ref, name)
+            self._fact(decl, ref.facts, name)
             for name in names
             if ref.facts[name] is not None and name not in currencies
         ]
 
-    def _fact(self, decl: EntityDecl, ref: SeenRef, name: str) -> Fact:
-        declared, value = decl.shown_as.get(name), ref.facts[name]
+    def table(
+        self, entity: str, fields: Sequence[str], records: Sequence[Mapping[str, Any]]
+    ) -> tuple[list[Column], list[list[Fact]]]:
+        """These fields of live `records` as facts, for each record one of every column, in
+        the order of `fields`. A currency is told with its amounts."""
+        decl = self.entities.get(entity, _UNDECLARED)
+        shown = [decl.shown_as.get(name) for name in fields]
+        currencies = {one.currency for one in shown if one is not None}
+        names = [name for name in fields if name != "id" and name not in currencies]
+        rows = []
+        for record in records:
+            values = {name: kept(record.get(name)) for name in fields}
+            rows.append([self._fact(decl, values, name) for name in names])
+        columns = []
+        for n, name in enumerate(names):
+            declared = decl.shown_as.get(name)
+            label = self._word(declared.label) if declared is not None else Word(name)
+            type_: FactType = declared.type if declared is not None else "text"
+            if any(row[n].value is not None and row[n].type != type_ for row in rows):
+                type_ = "text"
+            columns.append(Column(name, label.text, label.translations, type_))
+        return columns, rows
+
+    def _fact(self, decl: EntityDecl, facts: Mapping[str, Any], name: str) -> Fact:
+        declared, value = decl.shown_as.get(name), facts[name]
         label = self._word(declared.label) if declared is not None else Word(name)
         is_number = isinstance(value, int | float) and not isinstance(value, bool)
         type_: FactType = declared.type if declared is not None else "text"
@@ -115,7 +149,8 @@ class Look:
             else:
                 value = day
         elif type_ in ("money", "number"):
-            if declared is not None and (held := ref.facts.get(declared.currency)) is not None:
+            held = facts.get(declared.currency) if declared is not None else None
+            if value is not None and held is not None:
                 currency = str(held)
             type_ = type_ if is_number else "text"
         called = self._value(declared, value)
@@ -197,4 +232,4 @@ def _leading_to(
     return link_context(conn, env)
 
 
-__all__ = ["NO_LOOK", "Fact", "Look", "Word", "looked"]
+__all__ = ["NO_LOOK", "Column", "Fact", "Look", "Word", "looked"]

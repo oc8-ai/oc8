@@ -29,7 +29,7 @@ from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.world.contract import WITHIN_A_THING
 from oc8.world.fetch import DeclaredCall, answer_to, prepared, query_arguments
-from oc8.world.looks import looked
+from oc8.world.looks import NO_LOOK, Column, Fact, looked
 from oc8.world.problems import Problem, WorldProblem
 from oc8.world.read import Marks, visible_refs
 from oc8.world.read import everything as _everything
@@ -120,6 +120,16 @@ class Offered:
 
 
 @dataclass(frozen=True)
+class Row:
+    """A record a query found, and the link to it."""
+
+    record: str
+    url: str | None
+    #: One for each column, in their order; an empty one has the value None.
+    cells: list[Fact]
+
+
+@dataclass(frozen=True)
 class QueryResult:
     system: str
     kind: str
@@ -135,8 +145,9 @@ class QueryResult:
     silent: list[str]
     by_own_login: bool
     made_from: Marks
-    #: The links to the records, by id.
-    urls: Mapping[str, str] = field(default_factory=dict)
+    #: `records` as they are shown.
+    columns: list[Column] = field(default_factory=list)
+    rows: list[Row] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -444,13 +455,15 @@ async def run_query(
     finally:
         async with tenant_session(tenant_id) as db:
             await _note(db, sight.member_id, asking, query, run, outcome)
-    urls: dict[str, str] = {}
-    if records:
+    columns, rows = list[Column](), list[Row]()
+    if problem is None and call is not None:
         async with tenant_session(tenant_id) as db:
-            for id_ in {str(record["id"]) for record in records}:
-                there = replace(ref, entity=query.entity, record_id=id_)
-                if (url := (await pointer(db, sight, there)).url) is not None:
-                    urls[id_] = url
+            await looked(db, sight)
+        look = sight.looks.get(ref.source_id, NO_LOOK)
+        columns, cells = look.table(query.entity, call.arguments[call.page.fields], records)
+        for record, of_it in zip(records, cells, strict=True):
+            there = replace(ref, entity=query.entity, record_id=str(record["id"]))
+            rows.append(Row(there.record_id, look.url(sight, there), of_it))
     own = asking.login.owner_member_id is not None
     area = asking.declared.data_areas[query.entity]
     owner = f"member:{sight.member_id}" if own else area
@@ -465,7 +478,8 @@ async def run_query(
         sorted(sight.silent),
         sight.by_own_login or own,
         sight.own_marks | made_from | (_everything(sight) if not records else frozenset()),
-        urls,
+        columns,
+        rows,
     )
 
 

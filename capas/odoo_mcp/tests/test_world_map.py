@@ -88,6 +88,8 @@ def test_every_declared_field_is_a_released_one(model: str) -> None:
 def test_every_field_and_state_has_a_word_in_both_languages(model: str) -> None:
     entity = WORLD.entities[model]
     named = {*entity.facts, *([entity.status] if entity.status else [])}
+    for query in WORLD.queries:
+        named |= set(query.arguments[WORLD.page.fields]) if query.entity == model else set()
     assert entity.shown_as.keys() == named
     words = [one.label for one in entity.shown_as.values()]
     words += [word for one in entity.shown_as.values() for word in one.values.values()]

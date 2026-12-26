@@ -391,8 +391,8 @@ REFUSED: dict[str, tuple[Change, str]] = {
         "neither the status nor a fact",
     ),
     "a word for a field that is not kept": (
-        _entity(BILL, shown_as={"title": {"label": "Title"}}),
-        "no status or fact",
+        _entity(BILL, shown_as={"born": {"label": "Born"}}),
+        "no status or fact, and that no query reads",
     ),
     "a currency that is not kept": (
         _entity(BILL, shown_as={"sum": {"label": "Sum", "type": "money", "currency": "unit"}}),

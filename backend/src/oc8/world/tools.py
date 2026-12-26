@@ -27,7 +27,7 @@ from oc8.runtime.fencing import fence, one_line
 from oc8.world import read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.contract import LinkKind
-from oc8.world.looks import Fact
+from oc8.world.looks import Column, Fact
 from oc8.world.read import Card, Line, Marks, Record
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
@@ -375,7 +375,7 @@ async def _ask(
                 kind=found.kind,
                 asked_at=_time(dt.datetime.now(dt.UTC)),
             ),
-            parts={"records": [_live(one, found.urls) for one in found.records]},
+            parts={"records": [_live(row, found.columns) for row in found.rows]},
             more=found.more,
             notes=notes,
             silent=[*found.silent, *([found.system] if found.problem is not None else [])],
@@ -485,11 +485,10 @@ def _told(fact: Fact) -> Any:
     return f"{fact.value} {fact.currency}" if fact.currency else fact.value
 
 
-def _live(record: Mapping[str, Any], urls: Mapping[str, str]) -> dict[str, Any]:
+def _live(row: ways.Row, columns: Sequence[Column]) -> dict[str, Any]:
     """A record of a query, as the system has it now."""
-    id_ = str(record.get("id", ""))
-    fields = {name: value for name, value in record.items() if name != "id"}
-    return _set(record=_clean(id_), oc8_url=urls.get(id_)) | _within(fields, _MOST_FACTS)
+    fields = {one.label: _told(cell) for one, cell in zip(columns, row.cells, strict=True)}
+    return _within(fields, _MOST_FACTS) | _set(record=_clean(row.record), oc8_url=row.url)
 
 
 def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
