@@ -1,5 +1,6 @@
 // The page of a thing: what it is and what is going on first, everything else
 // below or beside. In one column on a phone, in the order of importance.
+import { useEffect, useRef } from "react";
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 
@@ -19,7 +20,7 @@ import {
   SuggestionsSection,
   useCorrecting,
 } from "./thing-correct";
-import { SystemLink, useStanding } from "./thing-parts";
+import { BUTTON, SystemLink, useStanding } from "./thing-parts";
 import { QueriesSection } from "./thing-queries";
 import { ReadersSection } from "./thing-readers";
 import { DetailsSection, HistorySection, LinkedSection, OpenSection } from "./thing-sections";
@@ -39,11 +40,7 @@ export function ThingPage({ refId }: { refId: string }) {
       <Back />
       <OverviewGate>
         {(state) =>
-          isUuid(refId) ? (
-            <Loaded refId={refId} mayCorrect={state.mayCorrect} />
-          ) : (
-            <NothingHere silent={[]} />
-          )
+          isUuid(refId) ? <Loaded refId={refId} mayCorrect={state.mayCorrect} /> : <NothingHere />
         }
       </OverviewGate>
     </div>
@@ -74,13 +71,31 @@ function Back() {
 }
 
 /** Hidden, gone or never there: which of them, is not said. */
-function NothingHere({ silent }: { silent: string[] }) {
+function NothingHere({
+  silent = [],
+  isReading = false,
+  onRetry,
+}: {
+  silent?: string[];
+  isReading?: boolean;
+  onRetry?: () => void;
+}) {
   const t = useT();
   return (
     <Notice>
       <p className="text-sm">{nothingText(t)}</p>
       {silent.length > 0 && (
-        <p className="text-xs text-muted-foreground">{silentText(silent, t)}</p>
+        <>
+          <p className="text-xs text-muted-foreground">{silentText(silent, t)}</p>
+          <button
+            type="button"
+            aria-disabled={isReading}
+            onClick={() => !isReading && onRetry?.()}
+            className={BUTTON}
+          >
+            {t("Try again", "Erneut versuchen")}
+          </button>
+        </>
       )}
     </Notice>
   );
@@ -95,7 +110,9 @@ function silentIn(error: unknown): string[] {
 function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
   const t = useT();
   const query = useWorldThing(refId);
-  const correcting = useCorrecting();
+  // Also while it only waits to be read: there is no connection.
+  const isReading = query.fetchStatus !== "idle";
+  const correcting = useCorrecting(isReading);
   // Also when it was here a moment ago: what was read then is not theirs to see now.
   const gone = refusalCode(query.error) === "nothing_to_see";
   const failed = query.isError && !query.isFetching;
@@ -104,7 +121,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
   return (
     <>
       {gone ? (
-        <NothingHere silent={silentIn(query.error)} />
+        <NothingHere silent={silentIn(query.error)} isReading={isReading} onRetry={retry} />
       ) : query.data ? (
         <>
           {failed && <LoadFailed outdated onRetry={retry} />}
@@ -117,6 +134,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
             thing={query.data}
             refId={refId}
             isFetching={query.isFetching}
+            isReading={isReading}
             correcting={mayCorrect ? correcting : null}
           />
         </>
@@ -135,11 +153,13 @@ function Thing({
   thing,
   refId,
   isFetching,
+  isReading,
   correcting,
 }: {
   thing: WorldThing;
   refId: string;
   isFetching: boolean;
+  isReading: boolean;
   correcting: ReturnType<typeof useCorrecting> | null;
 }) {
   const { records } = thing;
@@ -177,7 +197,11 @@ function Thing({
             .map((kind) => (
               <LinkedSection key={kind} thing={thing} kind={kind} />
             ))}
-          <QueriesSection thing={thing} />
+          <QueriesSection
+            key={records.map((record) => record.refId).join()}
+            thing={thing}
+            isReading={isReading}
+          />
           <HistorySection thing={thing} />
           {correcting && <SuggestionsSection thing={thing} correcting={correcting} />}
           {correcting && <CorrectionsSection thing={thing} correcting={correcting} />}
@@ -203,6 +227,11 @@ function Head({
   const t = useT();
   const standing = useStanding();
   const refresh = useRefreshThing(refId);
+  // The link that led here is gone, and the focus with it.
+  const name = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (document.activeElement === document.body) name.current?.focus({ preventScroll: true });
+  }, []);
   const { records } = thing;
   const about = [
     kindName(thing.kind, t),
@@ -217,7 +246,13 @@ function Head({
     <Panel className="p-5">
       <div data-testid="thing-head" className="space-y-2">
         <div className="flex items-start justify-between gap-3">
-          <h2 className="min-w-0 font-serif text-xl [overflow-wrap:anywhere]">{thing.name}</h2>
+          <h2
+            ref={name}
+            tabIndex={-1}
+            className="min-w-0 font-serif text-xl outline-none [overflow-wrap:anywhere]"
+          >
+            {thing.name}
+          </h2>
           <button
             type="button"
             onClick={() => !isFetching && void refresh()}

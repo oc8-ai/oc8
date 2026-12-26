@@ -41,7 +41,8 @@ import {
 } from "./world-texts";
 
 export interface Correcting {
-  separate: (a: WorldCard, b: WorldCard) => void;
+  /** `others`: the thing has more records than these two. */
+  separate: (a: WorldCard, b: WorldCard, others?: boolean) => void;
   join: (a: WorldCard, b: WorldCard) => void;
   /** `a`: the address of the one record. */
   takeBack: (a: string, b: WorldCard) => void;
@@ -49,7 +50,9 @@ export interface Correcting {
   dialog: ReactNode;
 }
 
-export function useCorrecting(): Correcting {
+/** `isReading`: the thing is being read anew. What it shows may be settled by
+ *  the correction before, so none is taken until then. */
+export function useCorrecting(isReading: boolean): Correcting {
   const t = useT();
   const { confirm, ConfirmDialog } = useConfirm();
   const correct = useCorrectWorld();
@@ -101,24 +104,35 @@ export function useCorrecting(): Correcting {
     }
   };
 
+  const canBeUndone = t("This can be taken back.", "Das lässt sich zurücknehmen.");
   return {
-    separate: (a, b) =>
+    separate: (a, b, others = false) =>
       void run(
         t("Not the same?", "Nicht dasselbe?"),
-        fill(t("{a} and {b} are kept apart.", "{a} und {b} werden getrennt."), {
-          a: recordName(a),
-          b: recordName(b),
-        }),
+        [
+          fill(t("{a} and {b} are kept apart.", "{a} und {b} werden getrennt."), {
+            a: recordName(a),
+            b: recordName(b),
+          }),
+          others &&
+            t(
+              "oc8 decides anew where the others belong.",
+              "oc8 entscheidet neu, wohin die anderen gehören.",
+            ),
+          canBeUndone,
+        ]
+          .filter(Boolean)
+          .join(" "),
         t("Separate", "Trennen"),
         () => correct.mutateAsync({ a: a.refId, b: b.refId, verdict: "different" }),
       ),
     join: (a, b) =>
       void run(
         t("Do these belong together?", "Gehören die zusammen?"),
-        fill(t("{a} and {b} are shown as one.", "{a} und {b} werden als eins gezeigt."), {
+        `${fill(t("{a} and {b} are shown as one.", "{a} und {b} werden als eins gezeigt."), {
           a: recordName(a),
           b: recordName(b),
-        }),
+        })} ${canBeUndone}`,
         t("Join", "Zusammenlegen"),
         () => correct.mutateAsync({ a: a.refId, b: b.refId, verdict: "same" }),
       ),
@@ -135,7 +149,7 @@ export function useCorrecting(): Correcting {
         t("Take back", "Zurücknehmen"),
         () => withdraw.mutateAsync({ a, b: b.refId }),
       ),
-    busy: correct.isPending || withdraw.isPending,
+    busy: isReading || correct.isPending || withdraw.isPending,
     dialog: ConfirmDialog,
   };
 }
@@ -174,7 +188,7 @@ export function NotTheSame({
         {others.map((other) => (
           <DropdownMenuItem
             key={other.refId}
-            onSelect={() => correcting.separate(record, other)}
+            onSelect={() => correcting.separate(record, other, true)}
             className="[overflow-wrap:anywhere]"
           >
             {fill(t("as {record}", "wie {record}"), { record: recordName(other) })}

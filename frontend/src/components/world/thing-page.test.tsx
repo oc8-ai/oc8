@@ -399,7 +399,7 @@ describe("what is linked", () => {
     await show();
     const orders = await section("Orders");
     expect(within(orders).getAllByRole("listitem")).toHaveLength(5);
-    fireEvent.click(within(orders).getByRole("button", { name: "Show all" }));
+    fireEvent.click(within(orders).getByRole("button", { name: "Show more" }));
     await waitFor(() => expect(within(orders).getAllByRole("listitem")).toHaveLength(21));
     expect(orders).toHaveTextContent("No answer from desk");
     fireEvent.click(within(orders).getByRole("button", { name: "Load more" }));
@@ -423,7 +423,7 @@ describe("with the keyboard", () => {
     });
     await show();
     const orders = await section("Orders");
-    const all = within(orders).getByRole("button", { name: "Show all" });
+    const all = within(orders).getByRole("button", { name: "Show more" });
     all.focus();
     fireEvent.click(all);
     expect(within(orders).getAllByRole("listitem")[5]).toHaveFocus();
@@ -438,6 +438,37 @@ describe("with the keyboard", () => {
     fireEvent.click(button);
     expect(document.activeElement).toContainElement(await section("Who sees this?"));
     expect(document.body).not.toHaveFocus();
+  });
+});
+
+describe("going from thing to thing", () => {
+  it("puts the focus on the name, unless something else has it", async () => {
+    thing = aThing({ open: [card(5, { name: "Import fails" })] });
+    await show();
+    expect(await loaded()).toHaveFocus();
+    answers[`/world/things/${id(5)}`] = aThing({ refId: id(5), name: "Import fails" });
+    const link = screen.getByRole("link", { name: /Import fails/ });
+    link.focus();
+    fireEvent.click(link);
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveFocus());
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Import fails");
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    refresh.focus();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(asked(`/world/things/${id(5)}`)).toBe(2));
+    expect(refresh).toHaveFocus();
+  });
+
+  it("leaves the focus where the person has put it meanwhile", async () => {
+    let ready: (v: unknown) => void = () => undefined;
+    answers[`/world/things/${R1}`] = new Promise((resolve) => (ready = resolve));
+    await show();
+    const back = await screen.findByRole("link", { name: "Back" });
+    await waitFor(() => expect(asked(`/world/things/${R1}`)).toBe(1));
+    back.focus();
+    await act(async () => ready(thing));
+    await loaded();
+    expect(back).toHaveFocus();
   });
 });
 
@@ -465,8 +496,8 @@ describe("without a connection", () => {
 
 describe("the history", () => {
   it.each([
-    ["en", "History", ["Status changed", "New → In progress", "Approved", "Anna", "All fine"]],
-    ["de", "Verlauf", ["Status geändert", "Neu → In Arbeit", "Zugestimmt", "Anna", "All fine"]],
+    ["en", "History", ["Status changed", "New → In progress", "Released", "Anna", "All fine"]],
+    ["de", "Verlauf", ["Status geändert", "Neu → In Arbeit", "Freigegeben", "Anna", "All fine"]],
   ] as const)("is told in words (%s)", async (lang, title, texts) => {
     thing = aThing({
       history: [
@@ -514,7 +545,7 @@ describe("the history", () => {
     await show();
     const history = await section("History");
     expect(within(history).getAllByRole("listitem")).toHaveLength(8);
-    fireEvent.click(within(history).getByRole("button", { name: "Show all" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Show more" }));
     await waitFor(() => expect(within(history).getAllByRole("listitem")).toHaveLength(51));
   });
 });
@@ -565,6 +596,68 @@ describe("live questions", () => {
     fireEvent.click(button);
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
     expect(post).toHaveBeenLastCalledWith(PATH);
+  });
+
+  describe("answer for the records they were asked about", () => {
+    const rows = () => screen.queryByRole("table");
+    async function asked() {
+      post.mockImplementation(async (path: string) => (path === PATH ? answer() : undefined));
+      thing = aThing({ records: [record(1), record(2)] });
+      mayCorrect = true;
+      const router = await show();
+      fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
+      await screen.findByRole("table");
+      return router;
+    }
+    /** The thing is being read anew until this is called. */
+    function slowly() {
+      let ready: (v: unknown) => void = () => undefined;
+      answers[`/world/things/${R1}`] = new Promise((resolve) => (ready = resolve));
+      return (next: WorldThing) => {
+        answers[`/world/things/${R1}`] = next;
+        ready(next);
+      };
+    }
+
+    it("and are gone as soon as one of them is separated", async () => {
+      await asked();
+      const read = slowly();
+      fireEvent.click(screen.getAllByRole("button", { name: "Not the same" })[1]);
+      fireEvent.click(await screen.findByRole("button", { name: "Separate" }));
+      await waitFor(() => expect(rows()).not.toBeInTheDocument());
+      await act(async () => read(aThing({ name: "What is left" })));
+      expect(await loaded()).toHaveTextContent("What is left");
+      expect(rows()).not.toBeInTheDocument();
+    });
+
+    it("and are gone after a refresh, also one still to come", async () => {
+      await asked();
+      let late: (v: unknown) => void = () => undefined;
+      post.mockImplementation(() => new Promise((resolve) => (late = resolve)));
+      const read = slowly();
+      fireEvent.click(screen.getByRole("button", { name: "Open invoices" }));
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      const button = screen.getByRole("button", { name: "Open invoices" });
+      await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "true"));
+      await act(async () => late(answer()));
+      expect(rows()).not.toBeInTheDocument();
+      await act(async () => void fireEvent.click(button));
+      expect(post).toHaveBeenCalledTimes(2);
+      await act(async () => read(thing));
+      await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "false"));
+      expect(rows()).not.toBeInTheDocument();
+    });
+  });
+
+  it("show no word for an empty field, and a list whole", async () => {
+    post.mockResolvedValue(
+      answer({ records: [{ id: 7, due: false, tags: ["VIP", "New"], to: [3, "Solar21"] }] }),
+    );
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Open invoices" }));
+    const cells = within(await screen.findByRole("table")).getAllByRole("cell");
+    expect(cells.map((one) => one.textContent)).toEqual(["–", "VIP, New", "Solar21"]);
   });
 
   it("call a column what the thing calls the field", async () => {
@@ -669,6 +762,58 @@ describe("correcting", () => {
         verdict: "different",
       }),
     );
+  });
+
+  it("says that the others are sorted anew where there are more than two", async () => {
+    thing = aThing({ records: [record(1), record(2), record(3)] });
+    await show("de");
+    const [button] = await screen.findAllByRole("button", { name: "Nicht dasselbe" });
+    fireEvent.keyDown(button, { key: "Enter" });
+    fireEvent.click((await screen.findAllByRole("menuitem"))[0]);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("oc8 entscheidet neu, wohin die anderen gehören.");
+    expect(dialog).toHaveTextContent("Das lässt sich zurücknehmen.");
+  });
+
+  it("takes no second one before the thing is read anew", async () => {
+    let corrected: (v: unknown) => void = () => undefined;
+    let ready: (v: unknown) => void = () => undefined;
+    post.mockImplementation(() => new Promise((resolve) => (corrected = resolve)));
+    thing = aThing({
+      records: [record(1), record(2)],
+      suggestions: [{ a: card(1), b: card(3), reason: "vat" }],
+      corrections: [{ refId: R1, other: card(4), verdict: "different" }],
+    });
+    await show();
+    await loaded();
+    const names = ["Yes, the same", "No", "Take back", "Belongs together with…", "Not the same"];
+    const buttons = () => names.flatMap((name) => screen.getAllByRole("button", { name }));
+    for (const one of buttons()) expect(one).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, the same" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Join" }));
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    await waitFor(() => {
+      for (const one of buttons()) expect(one).toBeDisabled();
+    });
+    answers[`/world/things/${R1}`] = new Promise((resolve) => (ready = resolve));
+    await act(async () => corrected(undefined));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    for (const one of buttons()) expect(one).toBeDisabled();
+    await act(async () => ready(thing));
+    await waitFor(() => {
+      for (const one of buttons()) expect(one).toBeEnabled();
+    });
+  });
+
+  it("does not take a question along to another thing", async () => {
+    thing = aThing({ records: [record(1), record(2)] });
+    const router = await show();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Not the same" }))[0]);
+    await screen.findByRole("alertdialog");
+    answers[`/world/things/${id(9)}`] = aThing({ refId: id(9), name: "Another one" });
+    await act(async () => void (await router.navigate({ to: `/overview/${id(9)}` } as never)));
+    expect(await screen.findByText("Another one")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   it("does nothing when it is not confirmed", async () => {
@@ -796,7 +941,9 @@ describe("who sees this", () => {
     expect(asked(PATH)).toBe(0);
     fireEvent.click(button);
     expect(await screen.findByText("Sales")).toBeInTheDocument();
-    expect(screen.getByText(/Bot/)).toHaveTextContent("people outside");
+    expect(screen.getByText(/Bot/)).toHaveTextContent(
+      "Bot, may pass it on to: Sales, people outside",
+    );
     expect(screen.getByText(/own login/)).toBeInTheDocument();
   });
 });
@@ -817,6 +964,10 @@ describe("what is missing", () => {
     expect(await screen.findByText(NOTHING[lang])).toBeInTheDocument();
     expect(screen.getByText(/desk/)).toBeInTheDocument();
     expect(asked(`/world/things/${R1}`)).toBe(1);
+    // The system may answer the next time.
+    delete answers[`/world/things/${R1}`];
+    fireEvent.click(screen.getByRole("button", { name: /Try again|Erneut versuchen/ }));
+    expect(await loaded()).toHaveTextContent("Solar21 GmbH");
   });
 
   it("shows the same for an address that is none", async () => {

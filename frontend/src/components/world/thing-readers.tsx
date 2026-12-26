@@ -86,10 +86,16 @@ function Readers({ of, named }: { of: WorldReaders["records"][number]; named: bo
               return (
                 <li key={agent.id}>
                   {to.length > 0
-                    ? fill(t("{agent}, tells {people}", "{agent}, erzählt es: {people}"), {
-                        agent: agent.name,
-                        people: to.join(", "),
-                      })
+                    ? fill(
+                        t(
+                          "{agent}, may pass it on to: {people}",
+                          "{agent}, darf es weitergeben an: {people}",
+                        ),
+                        {
+                          agent: agent.name,
+                          people: to.join(", "),
+                        },
+                      )
                     : agent.name}
                 </li>
               );

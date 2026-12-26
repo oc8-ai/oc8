@@ -1,5 +1,7 @@
 // Questions a system answers live about a thing. An answer is asked for on
 // every click and kept nowhere.
+import { useEffect } from "react";
+
 import { LoadFailed } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
 import { ApiError } from "@/lib/api";
@@ -21,11 +23,20 @@ import {
   valueText,
 } from "./world-texts";
 
-export function QueriesSection({ thing }: { thing: WorldThing }) {
+/** An answer belongs to the records it was asked about: it goes as soon as the
+ *  thing is read anew (`isReading`), as that may be made of others then. The
+ *  caller's key does the same for other records. */
+export function QueriesSection({ thing, isReading }: { thing: WorldThing; isReading: boolean }) {
   const t = useT();
   const { lang } = useLang();
   const offered = useWorldQueries(thing.refId);
   const ask = useAskWorldQuery(thing.refId);
+  const { reset } = ask;
+  useEffect(() => {
+    // One still to come is not taken any more either.
+    if (isReading) reset();
+  }, [isReading, reset]);
+  const isBusy = ask.isPending || isReading;
   const title = t("Ask the system live", "Live im System nachsehen");
 
   if (!offered.data) {
@@ -46,9 +57,9 @@ export function QueriesSection({ thing }: { thing: WorldThing }) {
             key={query.key}
             type="button"
             // Not `disabled`: that would take the focus away.
-            aria-disabled={ask.isPending}
+            aria-disabled={isBusy}
             aria-pressed={ask.variables === query.key}
-            onClick={() => !ask.isPending && ask.mutate(query.key)}
+            onClick={() => !isBusy && ask.mutate(query.key)}
             className={BUTTON}
           >
             {resolveTranslation(query.label, query.labelTranslations, lang)}
@@ -60,7 +71,12 @@ export function QueriesSection({ thing }: { thing: WorldThing }) {
           <Refused error={ask.error} />
         </p>
       )}
-      <Answer answer={ask.data} at={ask.submittedAt} thing={thing} isPending={ask.isPending} />
+      <Answer
+        answer={isReading ? undefined : ask.data}
+        at={ask.submittedAt}
+        thing={thing}
+        isPending={ask.isPending}
+      />
     </Section>
   );
 }
@@ -166,14 +182,11 @@ function Records({
     .filter((key) => key !== "id")
     .map((key) => {
       const fact = facts.find((one) => one.key === key);
-      const values = records.map((record) => record[key]);
       return {
         key,
         label: fact
           ? resolveTranslation(fact.label, fact.labelTranslations, lang)
           : key.replace(/_id$/, "").replaceAll("_", " "),
-        // Systems say false for an empty field, too. Beside other values it is one.
-        falseIsNo: values.every((value) => value === null || typeof value === "boolean"),
       };
     });
   return (
@@ -192,10 +205,10 @@ function Records({
         <tbody>
           {records.map((record, at) => (
             <tr key={at} className="border-b border-border/60 last:border-none">
-              {columns.map(({ key, falseIsNo }) => (
+              {columns.map(({ key }) => (
                 <td key={key} className="max-w-72 py-1.5 pr-4 align-top [overflow-wrap:break-word]">
-                  {(record[key] === false && !falseIsNo ? null : valueText(record[key], t, lang)) ??
-                    "–"}
+                  {/* Systems say false for an empty field, too, and which it is, is not known. */}
+                  {(record[key] === false ? null : valueText(record[key], t, lang)) ?? "–"}
                 </td>
               ))}
             </tr>

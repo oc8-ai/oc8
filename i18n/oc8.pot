@@ -92,7 +92,7 @@ msgstr ""
 msgid "{agent} is blocked"
 msgstr ""
 
-msgid "{agent}, tells {people}"
+msgid "{agent}, may pass it on to: {people}"
 msgstr ""
 
 msgid "{app} login"
@@ -6632,6 +6632,9 @@ msgstr ""
 msgid "oc8 collects which records {system} has and recognises what belongs together. Agents and pages will use this step by step. Everyone sees only what they may see."
 msgstr ""
 
+msgid "oc8 decides anew where the others belong."
+msgstr ""
+
 msgid "oc8 decides by itself again whether {b} belongs to it."
 msgstr ""
 
@@ -7862,6 +7865,9 @@ msgstr ""
 msgid "Release on purpose"
 msgstr ""
 
+msgid "Released"
+msgstr ""
+
 msgid "Released already and still valid:"
 msgstr ""
 
@@ -8789,9 +8795,6 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
-msgid "Show all"
-msgstr ""
-
 msgid "Show all {n}"
 msgstr ""
 
@@ -8811,6 +8814,9 @@ msgid "Show earlier"
 msgstr ""
 
 msgid "Show fewer"
+msgstr ""
+
+msgid "Show more"
 msgstr ""
 
 msgid "Show older"
@@ -10557,6 +10563,9 @@ msgid "This browser kept changes you had not published yet. Open which one?"
 msgstr ""
 
 msgid "This call can change data in the API."
+msgstr ""
+
+msgid "This can be taken back."
 msgstr ""
 
 msgid "This cannot be undone."

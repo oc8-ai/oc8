@@ -356,7 +356,7 @@ export function eventText(what: string, t: T): string {
     case "handed_over":
       return t("Handed over", "Übergeben");
     case "approved":
-      return t("Approved", "Zugestimmt");
+      return t("Released", "Freigegeben");
     case "rejected":
       return t("Rejected", "Abgelehnt");
     default:
@@ -391,7 +391,9 @@ export function valueText(value: unknown, t: T, lang: string): string | null {
   }
   // A record that is pointed to: its id and its name.
   if (Array.isArray(value)) {
-    const shown = value.length === 2 && typeof value[1] === "string" ? [value[1]] : value;
+    const isPointer =
+      value.length === 2 && typeof value[0] === "number" && typeof value[1] === "string";
+    const shown = isPointer ? [value[1]] : value;
     return (
       shown
         .map((one) => valueText(one, t, lang))

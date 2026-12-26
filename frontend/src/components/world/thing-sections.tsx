@@ -249,7 +249,7 @@ function Rest({
         }}
         className={BUTTON}
       >
-        {t("Show all", "Alle zeigen")}
+        {t("Show more", "Mehr zeigen")}
       </button>
     );
   }
