@@ -29,7 +29,7 @@ import { DevSignIn } from "../components/dev-sign-in";
 import { listenForWorkerNavigation, registerAppWorker } from "../lib/app-worker";
 import { THEME_COLORS } from "../lib/theme-color";
 import { useKeyboardInset } from "../hooks/use-keyboard-inset";
-import { rememberReturnPath } from "../lib/return-path";
+import { dropSearchedWord, rememberReturnPath } from "../lib/return-path";
 
 const AUTH_CONFIG_URL =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8099/api/v1";
@@ -114,6 +114,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setRestore(outcome === "unreachable" ? "offline" : "idle"),
     );
   }, []);
+
+  // Signed out for good: a word searched for before must not wait for whoever
+  // signs in next, also where a step back has led to it.
+  const signedOut =
+    hydrated &&
+    authMode !== null &&
+    restore === "idle" &&
+    !hasDevSession() &&
+    !hasCommunitySession();
+  useEffect(() => {
+    if (signedOut) dropSearchedWord();
+  }, [signedOut]);
 
   useEffect(() => {
     setHydrated(true);

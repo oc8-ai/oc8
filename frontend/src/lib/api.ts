@@ -10,6 +10,7 @@ import { stopSpeech } from "@/components/conversation/voice/speech-player";
 import { purgeAppCaches } from "./app-worker";
 import { allowFlowDrafts, forgetFlowDrafts } from "./flow-draft-storage";
 import { resetPython } from "./python-reset";
+import { dropSearchedWord, forgetReturnPath } from "./return-path";
 
 const API_URL =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8099/api/v1";
@@ -89,8 +90,9 @@ export function hasCommunitySession(): boolean {
 
 /** Lets go of what this page and device hold of whoever was signed in, the
  *  token aside: a chat's Python sandbox (with any file it was given), an answer
- *  being read aloud (or kept for the next tap), the app's cached files and the
- *  flow editor's unpublished drafts. Every end of a session comes through here.
+ *  being read aloud (or kept for the next tap), the app's cached files, the
+ *  flow editor's unpublished drafts, the page to return to and a searched word
+ *  in the address. Every end of a session comes through here.
  *  `next`: whose drafts stay, where another tab has somebody signed in. */
 function forgetPerson(next: string | null = null): void {
   const claims = next === null ? null : tokenClaims(next);
@@ -104,6 +106,8 @@ function forgetPerson(next: string | null = null): void {
           ? { tenantId: claims.tenant_id, userId: claims.sub }
           : undefined,
       ),
+    forgetReturnPath,
+    dropSearchedWord,
   ];
   for (const step of steps) {
     try {

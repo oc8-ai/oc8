@@ -147,6 +147,34 @@ describe("the address", () => {
   });
 });
 
+describe("a word somebody else searched for in this tab", () => {
+  it("is neither shown nor asked nor kept when a step back leads to it", async () => {
+    const router = await show("/overview?q=Mueller");
+    await screen.findByRole("link", { name: /Company a/ });
+    // Whose it is, is in the entry, but not readable there.
+    await waitFor(() => expect(router.state.location.state).toHaveProperty("searchedBy"));
+    expect(JSON.stringify(router.state.location.state)).not.toMatch(/m1|anna/);
+    await act(async () => void (await router.navigate({ to: "/connections" } as never)));
+    cleanup();
+    get.mockClear();
+    me = { subject: "ben", memberId: "m2" };
+    renderRouter(router);
+    act(() => router.history.back());
+    expect(await box()).toHaveValue("");
+    await waitFor(() => expect(asked()).toEqual(["/world/things?kind=company"]));
+    expect(router.state.location.search).toEqual({});
+    expect(router.history.location.href).toBe("/overview");
+  });
+
+  it("does not count for a word typed since", async () => {
+    const router = await show();
+    await type("solar");
+    fireEvent.submit((await box()).closest("form")!);
+    await waitFor(() => expect(router.state.location.state).toHaveProperty("searchedBy"));
+    expect(router.state.location.search).toEqual({ q: "solar" });
+  });
+});
+
 describe("for a screen reader", () => {
   const said = () => document.querySelector("[data-results]")!;
 

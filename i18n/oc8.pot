@@ -185,6 +185,9 @@ msgstr ""
 msgid "{n} selected"
 msgstr ""
 
+msgid "{n} shown"
+msgstr ""
+
 msgid "{n} skipped: {reasons}"
 msgstr ""
 
@@ -6014,6 +6017,9 @@ msgstr ""
 msgid "No connection was created to test."
 msgstr ""
 
+msgid "No connection. This goes on by itself."
+msgstr ""
+
 msgid "No connections yet."
 msgstr ""
 
@@ -8480,6 +8486,9 @@ msgstr ""
 msgid "Search members…"
 msgstr ""
 
+msgid "Search on in the company overview"
+msgstr ""
+
 msgid "Search people"
 msgstr ""
 
@@ -8802,9 +8811,6 @@ msgid "Show earlier"
 msgstr ""
 
 msgid "Show fewer"
-msgstr ""
-
-msgid "Show more in the company overview"
 msgstr ""
 
 msgid "Show older"
@@ -9599,9 +9605,6 @@ msgstr ""
 msgid "That earlier version of the dashboard does not exist."
 msgstr ""
 
-msgid "That is everything."
-msgstr ""
-
 msgid "That link did not name an object I can pin, so this is a new chat."
 msgstr ""
 
@@ -10340,13 +10343,10 @@ msgstr ""
 msgid "There is more in {system}."
 msgstr ""
 
-msgid "There is more in the system than is shown here. Search for it."
-msgstr ""
-
-msgid "There is more than is shown here. Type more of the name."
-msgstr ""
-
 msgid "There is no department here to connect it for."
+msgstr ""
+
+msgid "There is no more I can show you here."
 msgstr ""
 
 msgid "There is no preview for this type of file."
@@ -10355,7 +10355,13 @@ msgstr ""
 msgid "There is no system to connect here."
 msgstr ""
 
+msgid "There may be more in the system than is shown here. Search for it."
+msgstr ""
+
 msgid "There may be more in the system."
+msgstr ""
+
+msgid "There may be more than is shown here. Type more of the name."
 msgstr ""
 
 msgid "There may be more that is open."

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Api = typeof import("./api");
+type Paths = typeof import("./return-path");
 
 const KEY = "oc8-community-token";
 const DEV_KEY = "oc8-dev-token";
@@ -16,6 +17,7 @@ const json = (status: number, body: unknown = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 let api: Api;
+let paths: Paths;
 let stop: () => void;
 /** What went to the server, and as whom. */
 let sent: string[];
@@ -58,6 +60,7 @@ beforeEach(async () => {
   reload.mockReset();
   vi.resetModules();
   api = await import("./api");
+  paths = await import("./return-path");
   window.localStorage.setItem(KEY, token("anna"));
   stop = api.whenAnotherPersonSignsIn(() => undefined);
 });
@@ -194,9 +197,40 @@ describe("a session another tab has ended", () => {
       },
     }));
     vi.resetModules();
+    window.history.replaceState(null, "", "/overview?q=Mueller");
     stop = (await import("./api")).whenAnotherPersonSignsIn(changed);
     stored(KEY, token("ben"))();
     vi.doUnmock("./python-reset");
     expect(changed).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("");
+  });
+});
+
+describe("the searched word", () => {
+  const ends: [string, () => void][] = [
+    ["another tab", () => stored(KEY, token("ben"))()],
+    ["a sign-out here", () => api.endLocalSession()],
+    ["a dev sign-out", () => api.logoutDev()],
+  ];
+  it.each(ends)("is gone after %s", (_, end) => {
+    window.history.replaceState({ key: "k" }, "", "/overview?q=Kuendigung+Mueller&kind=ticket");
+    paths.rememberReturnPath("/agents", "?q=Mueller");
+    end();
+    expect(window.location.pathname + window.location.search).toBe("/overview");
+    expect(window.history.state).toEqual({ key: "k" });
+    expect(paths.takeReturnPath()).toBe("/");
+  });
+
+  it("is not kept for the way back, the page is", () => {
+    paths.rememberReturnPath("/overview", "?q=Mueller");
+    expect(paths.takeReturnPath()).toBe("/overview");
+    paths.rememberReturnPath("/agents", "?tab=all");
+    expect(paths.takeReturnPath()).toBe("/agents?tab=all");
+  });
+
+  it("leaves the address of other pages alone", () => {
+    window.history.replaceState(null, "", "/agents?tab=all");
+    api.endLocalSession();
+    expect(window.location.search).toBe("?tab=all");
   });
 });
