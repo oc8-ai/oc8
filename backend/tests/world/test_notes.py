@@ -19,7 +19,7 @@ from oc8.agents.retire import delete_or_archive_agent
 from oc8.backup.archive import export_archive
 from oc8.chat.modes import MODES, mode_refusal
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
-from oc8.data_rights.touched import AREAS_KEY
+from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS
 from oc8.world import notes, read
 from oc8.world.retention import prune
 from tests.backup.test_oscar_chats_stay_out import _read
@@ -287,14 +287,19 @@ async def test_what_an_agent_reads_later_changes_no_note(chart: Chart) -> None:
 async def test_whoever_read_a_note_carries_what_it_was_made_from(chart: Chart) -> None:
     """Else what the second agent writes of it would be read by more people."""
     firm = await chart.ref("Solar21")
-    owed = chart.entry("accounting")
-    await _noted(chart, firm, read=[owed])
     agent = await _agent(chart, *ALL_ODOO)
-    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
-    await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
-    async with chart.acme.app_session(chart.acme.tenant) as db:
-        run = await db.get_one(m.AgentRun, run_id)
-        assert owed in run.context[AREAS_KEY]
+
+    async def looks() -> set[str]:
+        run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+        await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            return set((await db.get_one(m.AgentRun, run_id)).context[AREAS_KEY])
+
+    without = await looks()
+    assert OUTSIDE_WORDS not in without
+    mark = {AREAS_KEY: [OUTSIDE_WORDS]}
+    await _put(chart, firm, {"text": "x", "by_agent": True, "data_rights": mark})
+    assert await looks() == without | {OUTSIDE_WORDS}
 
 
 async def test_a_note_from_an_own_login_is_for_that_person(chart: Chart) -> None:

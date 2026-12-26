@@ -64,6 +64,7 @@ LOW: dict[Any, dict[str, Any]] = {
         "MOST_OPEN": 2,
         "MOST_EVENTS": 2,
         "MOST_CHANGES": 3,
+        "MOST_NOTES": 2,
         "MOST_SUGGESTED": 3,
         "MOST_ASKED": 3,
         "_MOST_NEXT": 3,
@@ -355,6 +356,35 @@ class World:
             params = {"field": "stage_id", "to": "y"}
             await chart.event(id_, "status_changed", at + dt.timedelta(minutes=1), params=params)
 
+    async def write_notes(self, agents: list[m.Agent]) -> None:
+        """At every record, hidden or not: of people, and of runs that had read something."""
+        # Dice of their own: the maps stay those they were.
+        dice = random.Random(len(self.rows))
+        # Two connections read one record, whose notes are the same.
+        for record in sorted({row.record for row in self.rows.values()}):
+            id_ = next(id_ for id_, row in self.rows.items() if row.record == record)
+            async with self.chart.acme.app_session(self.chart.acme.tenant) as db:
+                ref = await db.get_one(m.WorldRef, id_)
+                source = await db.get_one(m.WorldSource, ref.source_id)
+                for _ in range(dice.randrange(6)):
+                    mark = dice.choice(self.marks) if dice.random() < 0.6 else None
+                    of_run = {"agent_id": dice.choice(agents).id}
+                    of_run["data_rights"] = {AREAS_KEY: [mark]} if mark else None
+                    by_agent = mark is not None or dice.random() < 0.3
+                    db.add(
+                        m.WorldNote(
+                            tenant_id=ref.tenant_id,
+                            system_key=source.system_key,
+                            target=source.target,
+                            entity=ref.entity,
+                            record_id=ref.record_id,
+                            text=f"needs <{mark}>" if mark else "for all",
+                            created_at=NOW - dt.timedelta(minutes=dice.randrange(600)),
+                            by_agent=by_agent,
+                            **(of_run if by_agent else {}),
+                        )
+                    )
+
     async def delete_hidden(self, db: AsyncSession, eyes: Eyes, seen: dict[uuid.UUID, str]) -> None:
         """What the asker does not see is not there and never was."""
         sources = {row.id: row for row in await db.scalars(select(m.WorldSource))}
@@ -370,6 +400,12 @@ class World:
             ]
             if not there.issuperset(sides):
                 await db.delete(said)
+        await db.flush()
+        for note in await db.scalars(select(m.WorldNote)):
+            marks = (note.data_rights or {}).get(AREAS_KEY, ())
+            at = tuple(getattr(note, part) for part in _PARTS)
+            if at not in there or not {*marks} <= eyes.marks:
+                await db.delete(note)
         await db.flush()
         bare = [id_ for id_, level in seen.items() if level == "bare"]
         partly = [id_ for id_, level in seen.items() if level == "required"]
@@ -548,7 +584,7 @@ def test_every_limit_is_among_the_low_ones() -> None:
 async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     chart: Chart, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for limit, low in (("MOST_LINKED", 2), ("MOST_CHANGES", 200)):
+    for limit, low in (("MOST_LINKED", 2), ("MOST_CHANGES", 200), ("MOST_NOTES", 2)):
         monkeypatch.setattr(read, limit, low)
     if seed % 2:
         # As with thousands of records: back over the events step by step.
@@ -579,8 +615,9 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
         ):
             monkeypatch.setattr(of, limit, low)
         await world.crowd(25)
+    await world.write_notes(agents)
     in_one_transaction(monkeypatch)
-    ids, told = list(world.rows), 0
+    ids, told, noted = list(world.rows), 0, 0
     start = seed * EACH % len(askers)
     playing = (askers * 2)[start : start + EACH]
     # Who asks with their own login through an agent, always.
@@ -647,9 +684,10 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
                 assert answer == unlinked[asked], (eyes.called, asked)
             assert calls == calls_after == calls_unlinked, eyes.called
             told += len(before["changes 200"].lines) + len(before["suggestions"].pairs)
+            noted += sum(len(before[f"view {id_}"].notes) for id_ in asked_for if id_ in seen)
             await db.rollback()
     # Something was there to tell.
-    assert told
+    assert told and noted
 
 
 @pytest.mark.parametrize("seed", range(3))
