@@ -233,6 +233,47 @@ async def test_open_and_recent_records_come_first(erp: Erp) -> None:
     assert first[0] == 500 and 501 in order[:3]
 
 
+@pytest.mark.parametrize("changed_meanwhile", [False, True])
+async def test_the_progress_counts_a_record_once(
+    erp: Erp, changed_meanwhile: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that is open and old is read with the recent ones and again with the others,
+    and many of one second once more by their ids."""
+    monkeypatch.setattr(sync, "PASS_PAGES", 3)
+    monkeypatch.setattr(position, "MOST_SKIPPED_PAGES", 1)
+    old = dt.timedelta(days=200)
+    erp.bridge.records[ORDER] = [
+        *(thing(n, old, state="draft") for n in range(1, 251)),
+        *(thing(n, old + dt.timedelta(days=n), state="sale") for n in range(251, 401)),
+        *(thing(n, state="sale") for n in range(401, 451)),
+    ]
+    done = []
+    for n in range(60):
+        await erp.once(ORDER)
+        cursor = (await erp.cursors())[ORDER]
+        assert cursor.total is not None and cursor.done <= cursor.total
+        done.append(cursor.done)
+        if cursor.phase == "live":
+            break
+        if changed_meanwhile and n == 4:
+            erp.change(ORDER, 400, state="draft")
+    assert cursor.phase == "live"
+    missed = int(changed_meanwhile)
+    assert 450 - missed <= cursor.done == cursor.total <= 450
+    assert len({*done}) > 3
+    # A field is back: everything is read again, and counted from the start.
+    async with erp.acme.app_session(erp.acme.tenant) as db:
+        row = await db.get_one(m.WorldCursor, cursor.id)
+        row.token, row.phase = {**(row.token or {}), "fill": None}, "recent"
+    for _ in range(60):
+        await erp.once(ORDER)
+        cursor = (await erp.cursors())[ORDER]
+        assert cursor.total is not None and cursor.done <= cursor.total
+        if cursor.phase == "live":
+            break
+    assert (cursor.phase, cursor.done, cursor.total) == ("live", 450, 450)
+
+
 async def test_a_new_and_a_changed_record_are_taken(erp: Erp) -> None:
     erp.bridge.records[PARTNER] = [partner(1), partner(2)]
     await erp.quiet()

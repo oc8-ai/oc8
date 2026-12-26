@@ -558,8 +558,11 @@ class _Pass:
         asked_at: dt.datetime,
         token: dict[str, Any],
         phase: str | None = None,
+        *,
+        count: int = 0,
     ) -> None:
-        """The records and how far they bring the kind, together or not at all."""
+        """The records and how far they bring the kind, together or not at all. `count`:
+        how many more the fill has read."""
         phase = phase or kind.phase
         some = [(kind.entity, translate(kind.decl, record)) for record in records]
         if kind.decl.optional:
@@ -582,7 +585,7 @@ class _Pass:
             )
             await self._written(db, source, written)
             if kind.phase != "live":
-                cursor.done += len(records)
+                cursor.done += count
                 if phase == "live":
                     cursor.total = cursor.done
             cursor.token, cursor.phase = token, phase
@@ -733,9 +736,12 @@ class _Pass:
     async def _fill(self, kind: _Kind) -> None:
         token = dict(kind.token)
         if not token.get("fill"):
-            newest, _ = await self._newest(kind)
+            newest, total = await self._newest(kind)
             now = second(self.now())
-            await self._keep(kind, {**token, **self._new_fill(min(newest or now, now))})
+            token |= self._new_fill(min(newest or now, now))
+            async with self._writing(kind) as (_, _, cursor):
+                cursor.token, cursor.done, cursor.total = token, 0, total
+            kind.token = token
             return
         asked_at = self.now()
         cut = [kind.decl.changed, "<", self._written_time(token["cut"])]
@@ -746,13 +752,16 @@ class _Pass:
             opened = kind.decl.open_when
             if opened and may_test(self.asked, kind.entity, kind.decl, opened):
                 only = ["|", *only, *_all_of(opened)]
-        page, position = await self._stream(kind, Position.load(token["fill"]), only)
+        before = Position.load(token["fill"])
+        page, position = await self._stream(kind, before, only)
+        read = [(str(r["id"]), _changed(kind.decl, r)) for r in page.records]
+        count = _read_anew(read, before, position, token["cut"], older=kind.phase == "older")
         phase = kind.phase
         if position.settled:
             phase = "older" if phase == "recent" else "live"
             position = Position(limit=token["limit"])
         token["fill"] = position.dump() if phase != "live" else None
-        await self._store(kind, page.records, asked_at, token, phase)
+        await self._store(kind, page.records, asked_at, token, phase, count=count)
 
     async def _stream(
         self, kind: _Kind, position: Position, only: Sequence[Any]
@@ -1065,6 +1074,27 @@ def _targets(t: Translated, *, names_another: bool) -> set[Named]:
 
 def _batches(ids: list[str], size: int) -> Iterable[list[str]]:
     return (ids[start : start + size] for start in range(0, len(ids), size))
+
+
+def _read_anew(
+    page: Sequence[tuple[str, int]], before: Position, after: Position, cut: int, *, older: bool
+) -> int:
+    """How many records of a page of the fill count, each once in the whole of it: what is
+    open and old comes with the recent ones and again with the older ones. Fewer than none
+    where what was read of one second is about to be read again by its ids."""
+
+    def of_this_part(at: int) -> bool:
+        return older == (at < cut)
+
+    if after.at is None:
+        return 0
+    if before.walk is not None:
+        return sum(at == before.at and of_this_part(at) for _, at in page)
+    # Beyond the position it is read again.
+    count = sum(at <= after.at and of_this_part(at) for _, at in page)
+    if after.walk is not None:
+        count -= sum(at == after.at and of_this_part(at) for at in after.taken.values())
+    return count
 
 
 def _changed(decl: EntityDecl, record: dict[str, Any]) -> int:
