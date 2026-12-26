@@ -93,6 +93,7 @@ SIMULATED_CONTROL_TOOLS: frozenset[str] = frozenset(
         "run_shell",
         "schedule_followup",
         "web_search",
+        "world_note",
         "write_output_file",
     }
 )

@@ -6,7 +6,8 @@ listed facts, keys and links, never a text. Who may see what hangs on the single
 reference, by its `entry`, never on the thing it belongs to.
 
 Everything here can be fetched again and goes with its connection, except what
-people decided (`WorldCorrection`): only that is in the backup."""
+people decided and what they and agents noted (`WorldCorrection`, `WorldNote`): only
+that is in the backup."""
 
 from __future__ import annotations
 
@@ -29,6 +30,9 @@ from sqlalchemy import (
     Uuid,
     func,
     text,
+)
+from sqlalchemy import (
+    text as sql_text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -311,6 +315,64 @@ class WorldCorrection(Base, PkMixin, TenantMixin):
             "b_entity",
             "b_record_id",
         ),
+    )
+
+
+class WorldNote(Base, PkMixin, TenantMixin):
+    """What a person or an agent of a department wrote at a record, which it names as
+    a correction does (`world.notes`)."""
+
+    __tablename__ = "world_note"
+
+    system_key: Mapped[str] = mapped_column(Text, nullable=False)
+    target: Mapped[str] = mapped_column(Text, nullable=False)
+    entity: Mapped[str] = mapped_column(Text, nullable=False)
+    record_id: Mapped[str] = mapped_column(Text, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Still known when whoever wrote it is gone.
+    by_agent: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    member_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("org_member.id", ondelete="SET NULL")
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("agent.id", ondelete="SET NULL")
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("agent_run.id", ondelete="SET NULL")
+    )
+    #: What the run had read, as in `WorldEvent`. None for a person's.
+    data_rights: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()
+    )
+
+    __table_args__ = (
+        CheckConstraint("char_length(text) BETWEEN 1 AND 1000", name="ck_world_note_text"),
+        CheckConstraint(
+            "CASE WHEN by_agent THEN member_id IS NULL "
+            "ELSE agent_id IS NULL AND run_id IS NULL AND data_rights IS NULL END",
+            name="ck_world_note_author",
+        ),
+        Index(
+            "ix_world_note_record",
+            "tenant_id",
+            "system_key",
+            "target",
+            "entity",
+            "record_id",
+            sql_text("created_at DESC"),
+            sql_text("id DESC"),
+        ),
+        # Read when whoever or whatever it names is deleted.
+        Index(
+            "ix_world_note_member_id",
+            "member_id",
+            postgresql_where=sql_text("member_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_world_note_agent_id", "agent_id", postgresql_where=sql_text("agent_id IS NOT NULL")
+        ),
+        Index("ix_world_note_run_id", "run_id", postgresql_where=sql_text("run_id IS NOT NULL")),
     )
 
 

@@ -71,7 +71,8 @@ EXCLUDED_TABLES: frozenset[str] = frozenset(
         # the map of the connected systems: rebuilt from the source; would show
         # an administrator what their rights hide. After a restore an
         # administrator switches the source on again. What people corrected
-        # (`world_correction`) is exported
+        # and what they and agents noted (`world_correction`, `world_note`) is
+        # exported
         "world_source",
         "world_cursor",
         "world_ref",

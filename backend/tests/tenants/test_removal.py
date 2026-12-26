@@ -70,6 +70,9 @@ _OVERRIDES: dict[tuple[str, str], Any] = {
     ("world_source", "oauth_connection_id"): None,
     ("world_correction", "a_system_key"): "a",
     ("world_correction", "b_system_key"): "b",
+    # Of an agent, not of a person as well.
+    ("world_note", "by_agent"): True,
+    ("world_note", "member_id"): None,
 }
 
 _ANY_ARRAY = re.compile(r"\(\(?(\w+)\)?(?:::text)? = ANY \(\(?ARRAY\['([^']*)'")
