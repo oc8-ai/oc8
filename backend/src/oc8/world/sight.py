@@ -836,9 +836,7 @@ async def confirmed(
     named = sight.asking.named
     persons = {ref.id: ref for ref in rest if ref.only_when_named and ref.id not in named}
     parts = await _parts_of(db, persons)
-    ask_about = [ref for ref in [*rest, *(part for _, part in parts)] if not sight.opens(ref)]
-    whose = [*persons.values(), *(part for _, part in parts)]
-    told = await _ask(db, sight, ask_about, whose)
+    told = await _ask(db, sight, rest, [*persons.values()], [part for _, part in parts])
     found = await _find_named(db, sight, persons, parts, told)
     named |= {id_: id_ in found for id_ in persons}
     shown = []
@@ -1167,37 +1165,44 @@ async def _find_named(
 async def _ask(
     db: AsyncSession,
     sight: WorldSight,
-    refs: Iterable[m.WorldRef],
-    whose: Collection[m.WorldRef],
+    refs: Collection[m.WorldRef],
+    persons: Collection[m.WorldRef],
+    parts: Collection[m.WorldRef],
 ) -> list[_Name]:
-    """Find out which of `refs` the systems show to the person's own login, and which
-    records that name one of `whose` (returned: those that tell it). Asks about every
-    kind of record that is not released, about no record where there is nothing to ask,
-    and always the cache."""
+    """Find out which of `refs` and `parts` the systems show to the person's own login,
+    and which records that name one of `persons` or `parts` (returned: those that tell
+    it). Asks about every kind of record that is not released, about no record where there
+    is nothing to ask, and always the cache.
+
+    The `parts` of the persons and what names these have a question of their own: a hidden
+    link may say whose they are, and they would take the places of the others."""
     asking = sight.asking
-    names = {(ref.source_id, ref.entity, ref.record_id) for ref in refs} - asking.said.keys()
-    names = {name for name in names if name[1] in sight.own[name[0]].kinds}
+    first = _unsaid(sight, refs)
+    names = first | _unsaid(sight, parts)
     asking.said |= await _kept(sight, names)
-    waiting: dict[tuple[uuid.UUID, str], list[str]] = {
-        (source_id, entity): []
-        for source_id, own in sight.own.items()
-        for entity in own.kinds
-        if (source_id, entity) not in asking.closed
-    }
-    for source_id, entity, record_id in sorted(names - asking.said.keys()):
-        if (source_id, entity) in waiting:
-            waiting[source_id, entity].append(record_id)
+    names -= asking.said.keys()
+    waiting: list[tuple[tuple[uuid.UUID, str], list[str]]] = []
     questions = []
-    for (source_id, entity), ids in waiting.items():
-        own = sight.own[source_id]
-        these = [["id", "in", _filled_up(own, [as_id(id_) for id_ in ids])]]
-        pointing = _pointing_at(sight, own, entity, whose)
-        where = either([these, pointing]) if pointing else these
-        asked = Question(own.source, own.login, entity, where, most=_MOST_TOLD, bare=these)
-        questions.append(asked)
+    for some, whose in ((names & first, persons), (names - first, parts)):
+        ids_of: dict[tuple[uuid.UUID, str], list[str]] = defaultdict(list)
+        for source_id, entity, record_id in sorted(some):
+            ids_of[source_id, entity].append(record_id)
+        for source_id, own in sight.own.items():
+            for entity in own.kinds:
+                kind = source_id, entity
+                pointing = _pointing_at(sight, own, entity, whose)
+                # What names nothing is no part either.
+                if kind in asking.closed or (whose is parts and not pointing):
+                    continue
+                these = [["id", "in", _filled_up(own, [as_id(id_) for id_ in ids_of[kind]])]]
+                where = either([these, pointing]) if pointing else these
+                waiting.append((kind, ids_of[kind]))
+                questions.append(
+                    Question(own.source, own.login, entity, where, most=_MOST_TOLD, bare=these)
+                )
     said = dict[_Name, _Told]()
     telling: list[_Name] = []
-    for kind, shown in zip(waiting, await _answers(db, sight, questions), strict=True):
+    for (kind, ids), shown in zip(waiting, await _answers(db, sight, questions), strict=True):
         if shown is None:
             continue
         if shown.level is None:
@@ -1208,12 +1213,19 @@ async def _ask(
             telling += [(*kind, id_) for id_ in told if shown.level != "bare"]
         # Of those after a page that did not come nothing is known.
         whole = shown.complete and not shown.more
-        answered = [id_ for id_ in waiting[kind] if whole or id_ in told]
-        said.update({(*kind, id_): "nothing" for id_ in answered})
-        said.update({(*kind, id_): level for id_, level in told.items()})
+        # Nor is it kept of those that only name one: they may have come by a hidden link.
+        answered = [id_ for id_ in ids if whole or id_ in told]
+        said.update({(*kind, id_): told.get(id_, "nothing") for id_ in answered})
     asking.said |= said
     await _keep(sight, said)
     return telling
+
+
+def _unsaid(sight: WorldSight, refs: Iterable[m.WorldRef]) -> set[_Name]:
+    """Those of `refs` that their systems have to be asked about, and were not yet."""
+    names = {(ref.source_id, ref.entity, ref.record_id) for ref in refs if not sight.opens(ref)}
+    names = {name for name in names if name[1] in sight.own[name[0]].kinds}
+    return names - sight.asking.said.keys()
 
 
 async def _answers(
