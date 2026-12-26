@@ -33,6 +33,7 @@ from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import ENTITIES, NOW, Chart, ago
 from tests.world.hard_cases import VAT
 from tests.world.source import ADMIN
+from tests.world.source import _found as _found_there
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -557,6 +558,56 @@ async def test_what_names_a_thing_is_asked_of_the_system_itself(
     # One page of each kind that may name it, however many there are.
     asked = [c.arguments for c in chart.bridge.calls if "partner_id" in repr(c.arguments["domain"])]
     assert asked and all(one["offset"] == 0 for one in asked)
+
+
+async def test_hidden_addresses_make_no_question_longer(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a private person whom more records of the same kind name than one step is told
+    of."""
+    monkeypatch.setattr(sight_module, "_MOST_TOLD", 100)
+    # It asks about calls, not about time.
+    monkeypatch.setattr(sight_module, "WITHIN_S", 60)
+    tenant = chart.acme.tenant
+    eva = await chart.ref("Eva", kind="person", only_when_named=True)
+    async with chart.acme.app_session(tenant) as db:
+        number = (await db.get_one(m.WorldRef, eva)).record_id
+    there = {"tenant_id": tenant, "to_entity": "res.partner", "to_record_id": number}
+    firms = await _many(chart, [f"S{n}" for n in range(450)], "res.partner")
+    named = {**there, "to_ref_id": eva, "kind": "belongs_to"}
+    await chart.add(*(m.WorldLink(from_ref_id=id_, **named) for id_ in firms))
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(eva, *firms)
+    calls = []
+    for hidden in (0, 250):
+        part = {**named, "kind": "part_of"}
+        for id_ in await _many(chart, ["Hidden"] * hidden, "res.partner"):
+            await chart.add(m.WorldLink(from_ref_id=id_, **part))
+        await chart.forget()
+        chart.bridge.calls.clear()
+        thing = await _thing(chart, anna, eva)
+        assert thing and not thing.silent
+        calls.append(len(chart.bridge.calls))
+    assert calls[0] == calls[1]
+
+
+async def test_no_list_of_ids_asks_for_records_that_name_nobody(chart: Chart) -> None:
+    """The lists are filled up, and a system may take 0 for "none", as this one does:
+    newer orders of nobody would take the page."""
+    assert _found_there({"id": 1, "partner_id": False}, [["partner_id", "in", [7, 0]]])
+    firm, hers = await chart.ref("Solar21"), await chart.ref("Hers", "sale.order")
+    await chart.link(hers, firm)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(update(m.WorldRef).values(changed_there=ago(days=900)))
+    of_nobody = await _many(chart, [f"S{n}" for n in range(120)], "sale.order")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, hers, *of_nobody)
+    assert _links(await _thing(chart, anna, firm)) == {"Hers"}
+    for call in chart.bridge.calls:
+        for test in call.arguments["domain"]:
+            assert test[1:2] != ["in"] or all(test[2]), test
 
 
 async def _many(chart: Chart, names: list[str], entity: str) -> list[uuid.UUID]:

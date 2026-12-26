@@ -399,7 +399,9 @@ class PageDecl(_Declared):
     #: How a filter writes a time (`strftime`, in UTC).
     time_format: Name
     #: The operator of a filter for a text that holds another one, in whatever case.
-    #: Empty: nothing can be searched for with a person's own login.
+    #: Empty: nothing can be searched for with a person's own login. The system has to
+    #: refuse a condition on a field the login may not read: else that it finds something
+    #: tells what is in it.
     contains: str = ""
     #: Where the answer holds the records and how many there are in all.
     records: Name

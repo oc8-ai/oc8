@@ -20,6 +20,7 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.credentials import service as credentials
 from oc8.credentials.errors import CredentialCheckFailed
+from oc8.world.sight import _NO_RECORD
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row
 from tests.data_rights.rights import World, odoo
@@ -102,10 +103,11 @@ class Bridge:
         return sent if isinstance(sent, str) else json.dumps(sent)
 
     def asked(self, entity: str) -> list[list[Any]]:
-        """The ids it was asked about, call by call."""
+        """The ids it was asked about, call by call, without what a list is filled up with."""
         calls = [call.arguments for call in self.calls if call.arguments["model"] == entity]
         tests = [[test for test in call["domain"] if test[:2] == ["id", "in"]] for call in calls]
-        return [[id_ for id_ in found[0][2] if id_] for found in tests if found]
+        asked = [dict.fromkeys(found[0][2]) for found in tests if found]
+        return [[id_ for id_ in ids if id_ != int(_NO_RECORD)] for ids in asked]
 
     def sent(self) -> list[str]:
         """The calls there were, with the number of the ids in place of these."""

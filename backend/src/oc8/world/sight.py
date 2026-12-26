@@ -86,13 +86,15 @@ MOST_ASKED: Final = 300
 _STEP: Final = 2 / 3
 #: A cache that hangs is asked once in a question.
 _REDIS_WITHIN_S: Final = 0.2
-#: The most records that a step may find to name private persons.
-_MOST_NAMING: Final = 1000
+#: The most records of a kind that a step may be told of: those it asks about, and those
+#: that name private persons. Not more for more it asks about, as hidden ones are among
+#: these.
+_MOST_TOLD: Final = 2000
 #: The most keys of each rule that a system is asked for in one step. It looks through
 #: all its records for each.
 _MOST_KEYS: Final = 20
 #: The id of no record, asked about where there is nothing to ask.
-_NO_RECORD: Final = "0"
+_NO_RECORD: Final = str(2**31 - 1)
 
 #: Of a source, its kind of record and the record's id.
 _Name = tuple[uuid.UUID, str, str]
@@ -1066,11 +1068,12 @@ def _pointing_at(
 
 
 def _filled_up(own: Own, ids: Collection[int | str]) -> list[int | str]:
-    """With no record behind, to a whole number of pages: how long a list is would tell
-    of hidden ones in it."""
+    """To a whole number of pages, with an id again: how long a list is would tell of
+    hidden ones in it."""
     size = own.world.page.size
     many = max(1, -(-len(ids) // size)) * size
-    return [*ids, *[as_id(_NO_RECORD)] * (many - len(ids))]
+    last = [*ids][-1] if ids else as_id(_NO_RECORD)
+    return [*ids, *[last] * (many - len(ids))]
 
 
 async def _theirs(
@@ -1190,8 +1193,8 @@ async def _ask(
         these = [["id", "in", _filled_up(own, [as_id(id_) for id_ in ids])]]
         pointing = _pointing_at(sight, own, entity, whose)
         where = either([these, pointing]) if pointing else these
-        most = _MOST_NAMING + len(ids)
-        questions.append(Question(own.source, own.login, entity, where, most=most, bare=these))
+        asked = Question(own.source, own.login, entity, where, most=_MOST_TOLD, bare=these)
+        questions.append(asked)
     said = dict[_Name, _Told]()
     telling: list[_Name] = []
     for kind, shown in zip(waiting, await _answers(db, sight, questions), strict=True):
@@ -1205,8 +1208,8 @@ async def _ask(
             telling += [(*kind, id_) for id_ in told if shown.level != "bare"]
         # Of those after a page that did not come nothing is known.
         whole = shown.complete and not shown.more
-        asked = [id_ for id_ in waiting[kind] if whole or id_ in told]
-        said.update({(*kind, id_): "nothing" for id_ in asked})
+        answered = [id_ for id_ in waiting[kind] if whole or id_ in told]
+        said.update({(*kind, id_): "nothing" for id_ in answered})
         said.update({(*kind, id_): level for id_, level in told.items()})
     asking.said |= said
     await _keep(sight, said)
