@@ -141,8 +141,9 @@ some may be missing:
   only.
 
 Every answer to you carries the same mark that your own login decided, whether
-or not anything is missing. If Odoo does not answer within a few seconds, the
-answer says so. What Odoo said about your rights is remembered for up to five
+or not anything is missing. The first question after a while takes some seconds
+longer, as oc8 signs in to Odoo with your login. If Odoo does not answer within
+about ten seconds, the answer says so. What Odoo said about your rights is remembered for up to five
 minutes.
 
 ## The same thing, or not

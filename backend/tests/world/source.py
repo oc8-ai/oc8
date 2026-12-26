@@ -20,7 +20,7 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.credentials import service as credentials
 from oc8.credentials.errors import CredentialCheckFailed
-from oc8.world.sight import _NO_RECORD
+from oc8.world.fetch import NO_RECORD
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row
 from tests.data_rights.rights import World, odoo
@@ -39,6 +39,34 @@ class Call:
     env: dict[str, str]
     read: bool
     identity: mcp_pool.SessionIdentity
+
+
+@dataclass
+class Pace:
+    """A system on the other side of the internet, as one was measured: a login's first
+    call opens its session, and all others wait for that."""
+
+    opens_s: float = 2.0
+    call_s: float = 0.2
+    at_once: int = 4
+    is_open: bool = False
+    _opening: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _calls: asyncio.Semaphore | None = None
+
+    async def open(self) -> bool:
+        """Whether it had to be opened."""
+        async with self._opening:
+            if self.is_open:
+                return False
+            await asyncio.sleep(self.opens_s)
+            self.is_open = True
+            return True
+
+    async def take(self) -> None:
+        await self.open()
+        self._calls = self._calls or asyncio.Semaphore(self.at_once)
+        async with self._calls:
+            await asyncio.sleep(self.call_s)
 
 
 @dataclass
@@ -65,12 +93,16 @@ class Bridge:
     searches: bool = False
     #: Runs between finding a page and reading it: a system answers no page at once.
     race: Callable[[Call, list[dict[str, Any]]], None] | None = None
+    #: Off: it answers at once, and its session is open.
+    pace: Pace | None = None
 
     async def call(self, connection_id: uuid.UUID, **asked: Any) -> str:
         arguments = asked["arguments"]
         self.calls.append(
             Call(asked["tool"], arguments, asked["env"], asked["read"], asked["identity"])
         )
+        if self.pace is not None:
+            await self.pace.take()
         if self.meanwhile is not None:
             await self.meanwhile()
         if self.fails is not None:
@@ -102,12 +134,15 @@ class Bridge:
         sent = self.changes(answer) if self.changes is not None else answer
         return sent if isinstance(sent, str) else json.dumps(sent)
 
+    async def warm(self, connection_id: uuid.UUID, **launch: Any) -> bool:
+        return self.pace is not None and await self.pace.open()
+
     def asked(self, entity: str) -> list[list[Any]]:
         """The ids it was asked about, call by call, without what a list is filled up with."""
         calls = [call.arguments for call in self.calls if call.arguments["model"] == entity]
         tests = [[test for test in call["domain"] if test[:2] == ["id", "in"]] for call in calls]
         asked = [dict.fromkeys(found[0][2]) for found in tests if found]
-        return [[id_ for id_ in ids if id_ != int(_NO_RECORD)] for ids in asked]
+        return [[id_ for id_ in ids if id_ != int(NO_RECORD)] for ids in asked]
 
     def sent(self) -> list[str]:
         """The calls there were, with the number of the ids in place of these."""
@@ -128,6 +163,7 @@ class Bridge:
             return PASSWORD
 
         monkeypatch.setattr(mcp_pool, "call", self.call)
+        monkeypatch.setattr(mcp_pool, "warm", self.warm)
 
         async def validator(*_: Any, **__: Any) -> Any:
             return self._validate

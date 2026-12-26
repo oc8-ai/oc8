@@ -15,7 +15,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -34,7 +34,7 @@ from oc8.data_rights.touched import system_key
 from oc8.guardrails.lookup import DeadlinePassed, within_deadline
 from oc8.oauth.errors import OAuthReauthRequired
 from oc8.secrets.service import SecretNotFound
-from oc8.world.contract import complete_filter
+from oc8.world.contract import complete_filter, either
 from oc8.world.problems import WorldProblem
 from oc8.world.sources import (
     Login,
@@ -232,19 +232,32 @@ async def fetch_page(
     return page
 
 
+#: The id of no record, asked about where there is nothing to ask.
+NO_RECORD: Final = str(2**31 - 1)
+#: The filter that holds for no record.
+NOTHING: Final[Sequence[Any]] = (["id", "in", [int(NO_RECORD)]],)
+
+
 @dataclass(frozen=True)
 class Question:
-    """Which records of one kind a person's own login shows: those `where` holds for,
-    the first `most` in `order`. `bare`: asked instead where the login may read no more
-    of them than which they are."""
+    """Which records of one kind a person's own login shows: those that one of `any_of`
+    holds for, the first `most` in `order`. A filter on a field of the map that the login
+    may not read is left out for it: what it finds would tell of the field."""
 
     source: m.WorldSource
     login: Login
     entity: str
-    where: Sequence[Any]
+    any_of: Sequence[Sequence[Any]]
     order: str = "id"
     most: int = 1000
-    bare: Sequence[Any] | None = None
+
+    def where(self, decl: EntityDecl, fields: Collection[str]) -> list[Any]:
+        """The filter for a login that may read `fields`. With nothing left to ask for it
+        finds no record: that it is asked at all must tell nothing."""
+        closed = set(decl.fields) - set(fields)
+        tested = [{test[0] for test in one if isinstance(test, list)} for one in self.any_of]
+        left = [one for one, names in zip(self.any_of, tested, strict=True) if not names & closed]
+        return either(left or [NOTHING])
 
 
 #: How much of a record a login may read: every field the map has, all but the
@@ -261,6 +274,49 @@ class Shown:
     complete: bool = True
     #: There are more than `most`.
     more: bool = False
+
+
+async def open_sessions(
+    db: AsyncSession,
+    logins: Mapping[uuid.UUID, tuple[m.WorldSource, Login, str]],
+    *,
+    deadline: float,
+) -> set[uuid.UUID]:
+    """Open a session for each of these logins that has none, all at the same time, so
+    that no question pays for it. Returns the sources that did not come to one by
+    `deadline`. The kind of record named with a login is one it is asked about: a system
+    signs somebody in with their first call."""
+    failed: set[uuid.UUID] = set()
+    ready: dict[uuid.UUID, tuple[m.McpConnection, WorldDecl, dict[str, Any]]] = {}
+    for source_id, (source, login, _) in logins.items():
+        try:
+            conn, world, integration = await _ready(db, source, login)
+            ready[source_id] = conn, world, await _launch(db, conn, integration, login)
+        except WorldProblem as exc:
+            logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
+            failed.add(source_id)
+
+    async def one(source_id: uuid.UUID) -> None:
+        conn, world, launch = ready[source_id]
+        try:
+            if not await within_deadline(mcp_pool.warm(conn.id, **launch), deadline):
+                return
+            arguments = world.page.arguments(
+                logins[source_id][2], fields=["id"], where=NOTHING, order="id", limit=1
+            )
+            arguments |= world.page.fixed
+            await _call(conn, launch, world.list_tool, arguments, deadline=deadline)
+        except _Refused:
+            pass  # An answer: this kind is not open to the login.
+        except WorldProblem as exc:
+            logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
+            failed.add(source_id)
+        except Exception as exc:
+            logger.warning("map: no session for %s: %s", source_id, type(exc).__name__)
+            failed.add(source_id)
+
+    await asyncio.gather(*(one(source_id) for source_id in ready))
+    return failed
 
 
 async def look(
@@ -294,9 +350,7 @@ async def look(
             "required": decl.required_fields,
             "bare": decl.name_fields,
         }[level]
-        where = question.where
-        if level == "bare" and question.bare is not None:
-            where = question.bare
+        where = question.where(decl, fields)
         shown: list[str] = []
         while True:
             arguments = world.page.arguments(

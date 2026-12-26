@@ -49,6 +49,7 @@ from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.world import joins
 from oc8.world.contract import WITHIN_A_THING, LinkKind
+from oc8.world.joins import Name
 from oc8.world.keys import RULES, normalise
 from oc8.world.sight import (
     MOST_ASKED,
@@ -56,6 +57,7 @@ from oc8.world.sight import (
     WorldSight,
     askable,
     confirmed,
+    known,
     naming,
     newest,
     persons_named,
@@ -65,7 +67,7 @@ from oc8.world.sight import (
     with_keys,
 )
 from oc8.world.sync import INTERVAL
-from oc8.world.things import judged, maybe_alike
+from oc8.world.things import STEPS, Judged, judged, maybe_alike
 
 #: The most a search answers with.
 MOST_FOUND: Final = 50
@@ -252,6 +254,7 @@ async def search(
     """Things by their name, a part of it, or a mail address, VAT id or web address
     they have. What only the person's own login shows, its systems search for: a list of
     the map with hidden ones in it would count them by what is missing."""
+    sight.asking.steps = 2 + STEPS
     limit = max(1, min(limit, MOST_FOUND))
     wanted = text.strip().lower()
     ref = m.WorldRef
@@ -279,15 +282,17 @@ async def search(
         theirs |= await persons_named(db, sight)
         rows += (await db.execute(ranked.where(one_of(ref.id, theirs)))).tuples()
     fit = {one.id: (name, key) for one, name, key in rows}
+    seen, doubtful = await known(db, sight, [one for one, _, _ in rows])
+    around = await judged(db, sight, seen, doubtful=doubtful)
     found: dict[uuid.UUID, tuple[Any, SeenRef]] = {}
-    for one in await confirmed(db, sight, [one for one, _, _ in rows]):
+    for one in (around.seen[id_] for id_ in fit if id_ in around.seen):
         name, key = fit[one.id]
         # That it has the address or number is told by a field of it.
-        known = key and all(one.tells(rule) for rule, _ in keys)
-        if (rank := 0 if known else name) is not None:
+        by_key = key and all(one.tells(rule) for rule, _ in keys)
+        if (rank := 0 if by_key else name) is not None:
             found[one.id] = (rank, one.archived, one.name.lower(), one.id), one
     best = [one for _, one in sorted(found.values(), key=_first)]
-    hits, made_from = await _hits(db, sight, best, limit)
+    hits, made_from = _hits(sight, around, best, limit)
     more = beside or len(hits) > limit
     return Found(hits[:limit], more, sorted(sight.silent), sight.by_own_login, made_from)
 
@@ -296,12 +301,11 @@ def _first(row: tuple[Any, SeenRef]) -> Any:
     return row[0]
 
 
-async def _hits(
-    db: AsyncSession, sight: WorldSight, seen: Sequence[SeenRef], limit: int
+def _hits(
+    sight: WorldSight, around: Judged, seen: Sequence[SeenRef], limit: int
 ) -> tuple[list[Hit], Marks]:
     """`seen` as things, each by the first of its records, and what the first `limit`
     were made from."""
-    around = await judged(db, sight, seen)
     hits: list[Hit] = []
     made_from: list[SeenRef] = []
     told: set[uuid.UUID] = set()
@@ -397,10 +401,11 @@ async def visible_refs(
 
 async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing | None:
     """The thing the reference is of. None: it is not there, or hidden."""
+    sight.asking.steps = 3 + STEPS
     ref = (await visible_refs(db, sight, [ref_id])).get(ref_id)
     if ref is None:
         return None
-    records = (await judged(db, sight, [ref])).thing(ref.id)
+    records = (await judged(db, sight, [ref], also=_around)).thing(ref.id)
     records = [ref, *(one for one in records if one.id != ref.id)]
     linked, more_of, roles, behind = await _linked(db, sight, records)
     about = {one.id: one for one in [*records, *(other for _, _, other in linked)]}
@@ -425,6 +430,24 @@ async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing 
         by_own_login=sight.by_own_login,
         made_from=_marks(sight, [*records, *others]) | behind | read,
     )
+
+
+async def _what_they_name(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
+) -> list[m.WorldRef]:
+    """What names them the systems say (`naming`)."""
+    ref, link = m.WorldRef, m.WorldLink
+    to = select(link.to_ref_id).where(one_of(link.from_ref_id, ids))
+    return list(await db.scalars(select(ref).where(ref.id.in_(to), askable(sight))))
+
+
+async def _around(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
+) -> list[m.WorldRef]:
+    """What these name, and the other sides of what was said of them."""
+    here = list(await db.scalars(select(m.WorldRef).where(one_of(m.WorldRef.id, ids))))
+    sides = [other for _, other, _ in await _said_of(db, sight, here)]
+    return [*await _what_they_name(db, sight, ids), *await _refs_named(db, sight, sides)]
 
 
 _Linked = tuple[LinkKind, bool, SeenRef]
@@ -480,7 +503,9 @@ async def _linked(
         # know which are the person's.
         theirs = await naming(db, sight, records) | await persons_named(db, sight)
         rows += await of(true(), one_of(ref.id, theirs), None)
-    there = {one.id: one for one in await confirmed(db, sight, [other for _, _, other in rows])}
+    # A private person who names them is one only if something else was seen to name them.
+    seen, _ = await known(db, sight, [other for _, _, other in rows])
+    there = {one.id: one for one in seen}
     # Which record it names, a bare one does not tell.
     links = [
         (kind, outward, there[other.id])
@@ -529,43 +554,64 @@ async def _corrections(
 ) -> tuple[list[Correction], list[SeenRef]]:
     """What was said of the thing's records, and the other sides. Of one whose other side
     is hidden, or no longer on the map, nothing."""
-    said, ref, source = m.WorldCorrection, m.WorldRef, m.WorldSource
-    here = {(*sight.places[one.source_id], one.entity, one.record_id): one for one in records}
-    a = (said.a_system_key, said.a_target, said.a_entity, said.a_record_id)
-    b = (said.b_system_key, said.b_target, said.b_entity, said.b_record_id)
-    found: dict[tuple[Any, ...], tuple[SeenRef, str]] = {}
-    for mine, theirs in ((a, b), (b, a)):
-        rows = await db.execute(
-            select(*mine, *theirs, said.verdict)
-            .where(said.tenant_id == sight.tenant_id, tuple_(*mine).in_(list(here)))
-            .order_by(said.id)
-        )
-        for row in rows:
-            other = tuple(row[4:8])
-            # Within the thing both sides find it.
-            if (*other, *row[:4]) not in found:
-                found[(*row[:4], *other)] = here[tuple(row[:4])], row[8]
-    # Also with nothing found: one more statement would tell of a hidden side.
-    names = {name[4:] for name in found}
-    others = await db.scalars(
-        select(ref)
-        .join(source, source.id == ref.source_id)
-        .where(
-            tuple_(source.system_key, source.target, ref.entity, ref.record_id).in_(names),
-            askable(sight),
-        )
-        .order_by(ref.id)
-    )
-    seen = await confirmed(db, sight, list(others))
+    here = {_named(sight, one): one for one in records}
+    found = {(mine, other): verdict for mine, other, verdict in await _said_of(db, sight, records)}
+    others = await _refs_named(db, sight, [other for _, other in found])
+    # The step that found the records has asked about them (`_around`).
+    seen, _ = await known(db, sight, others)
     there: dict[tuple[Any, ...], SeenRef] = {}
     for one in seen:
         there.setdefault((*sight.places[one.source_id], one.entity, one.record_id), one)
     said_of = [
-        Correction(mine.id, _card(sight, there[name[4:]]), cast(Any, verdict))
-        for name, (mine, verdict) in found.items()
-        if name[4:] in there
+        Correction(here[mine].id, _card(sight, there[other]), cast(Any, verdict))
+        for (mine, other), verdict in found.items()
+        if other in there
     ]
     return said_of, list(there.values())
+
+
+def _named(sight: WorldSight, ref: m.WorldRef | SeenRef) -> Name:
+    return (*sight.places[ref.source_id], ref.entity, ref.record_id)
+
+
+async def _said_of(
+    db: AsyncSession, sight: WorldSight, records: Sequence[m.WorldRef | SeenRef]
+) -> list[tuple[Name, Name, str]]:
+    """What was said of these: which of them, the other side, and the verdict. Within
+    them both sides find it, and it is there once."""
+    said = m.WorldCorrection
+    here = {_named(sight, one) for one in records}
+    a = (said.a_system_key, said.a_target, said.a_entity, said.a_record_id)
+    b = (said.b_system_key, said.b_target, said.b_entity, said.b_record_id)
+    found: dict[tuple[Name, Name], str] = {}
+    for mine, theirs in ((a, b), (b, a)):
+        rows = await db.execute(
+            select(*mine, *theirs, said.verdict)
+            .where(said.tenant_id == sight.tenant_id, tuple_(*mine).in_(here))
+            .order_by(said.id)
+        )
+        for *sides, verdict in rows:
+            one, other = cast(Name, tuple(sides[:4])), cast(Name, tuple(sides[4:]))
+            if (other, one) not in found:
+                found[one, other] = verdict
+    return [(*sides, verdict) for sides, verdict in found.items()]
+
+
+async def _refs_named(
+    db: AsyncSession, sight: WorldSight, names: Collection[Name]
+) -> list[m.WorldRef]:
+    """Also of no names: one more statement would tell of a hidden side."""
+    ref, source = m.WorldRef, m.WorldSource
+    rows = await db.scalars(
+        select(ref)
+        .join(source, source.id == ref.source_id)
+        .where(
+            tuple_(source.system_key, source.target, ref.entity, ref.record_id).in_(set(names)),
+            askable(sight),
+        )
+        .order_by(ref.id)
+    )
+    return list(rows)
 
 
 # ---------------------------------------------------------------- what happened
@@ -580,6 +626,7 @@ async def changes(
     limit: int = MOST_CHANGES,
 ) -> Changes:
     """What happened after `since`, the newest first. `kinds`: of records."""
+    sight.asking.steps = 3
     limit = max(1, min(limit, MOST_CHANGES))
     ref = m.WorldRef
     of_kind = one_of(ref.kind, kinds) if kinds else true()
@@ -589,7 +636,7 @@ async def changes(
         theirs, beside = await newest(db, sight, since, kinds)
         theirs |= await persons_named(db, sight)
         rows = await db.scalars(select(ref).where(one_of(ref.id, theirs), of_kind))
-        about = {one.id: one for one in await confirmed(db, sight, list(rows))}
+        about = {one.id: one for one in await _confirmed_if_private(db, sight, list(rows))}
     ways = [and_(one_of(ref.id, about), _told_of(about.values()))] if about else []
     free = and_(visible(sight, looked_up=False), of_kind)
     # Few are looked up one by one: among all the events there is little of them.
@@ -605,6 +652,20 @@ async def changes(
         )
     made_from = sight.own_marks | read
     return Changes(lines, more or beside, sorted(sight.silent), sight.by_own_login, made_from)
+
+
+async def _confirmed_if_private(
+    db: AsyncSession, sight: WorldSight, theirs: Sequence[m.WorldRef]
+) -> list[SeenRef]:
+    """`confirmed`, of what the systems have just named. That is left to do only where a
+    kind the login decides about may have private persons."""
+    if any(
+        own.world.entities[kind].only_when_linked
+        for own in sight.own.values()
+        for kind in own.kinds
+    ):
+        return await confirmed(db, sight, theirs)
+    return (await known(db, sight, theirs))[0]
 
 
 #: Where an event is among all, by time.
@@ -861,13 +922,15 @@ async def path(
     """The shortest connection of two things over visible ones. None: there is none,
     or one of them is hidden or not there: which of these is not said, as a hidden
     record on the way is none. From both ends, the one with less to look at first."""
+    steps = max(0, min(steps, MOST_STEPS))
+    # The last link is no step: it only leads to what is known.
+    sight.asking.steps = 2 + STEPS + max(steps - 1, 0) * (1 + STEPS)
     ends = await visible_refs(db, sight, {a, b})
     if ends.keys() != {a, b}:
         return None
     one, other = _Side({a: None}, {a: ends[a]}), _Side({b: None}, {b: ends[b]})
-    for side in (one, other):
-        await _with_the_same(db, sight, side)
-    for left in range(max(0, min(steps, MOST_STEPS)), -1, -1):
+    await _with_the_same(db, sight, one, other)
+    for left in range(steps, -1, -1):
         if met := one.came.keys() & other.came.keys():
             middle = min(met)
             back = [
@@ -886,7 +949,9 @@ async def path(
         side, far = (one, other) if len(one.frontier) <= len(other.frontier) else (other, one)
         # The last link has to end at what the other side reached.
         await _further(db, sight, side, far.came.keys() if left == 1 else None)
-        await _with_the_same(db, sight, side)
+        if left > 1:
+            await _with_the_same(db, sight, side)
+        side.seen |= side.frontier
     return None
 
 
@@ -922,7 +987,9 @@ async def _further(
             moves += [(*row, outward) for row in (await db.execute(found)).tuples()]
     new = {to for _, to, _, _ in moves} - side.came.keys()
     rows = await db.scalars(select(ref).where(one_of(ref.id, new)))
-    seen = {one.id: one for one in await confirmed(db, sight, list(rows))}
+    # What the frontier names was asked about with it, and the last link leads to what the
+    # other side has seen.
+    seen = {one.id: one for one in (await known(db, sight, list(rows)))[0]}
     side.frontier = {}
     for before, to, kind, outward in moves:
         if to not in seen or to in side.came or (seen[to].bare and not outward):
@@ -931,15 +998,17 @@ async def _further(
         side.frontier[to] = seen[to]
 
 
-async def _with_the_same(db: AsyncSession, sight: WorldSight, side: _Side) -> None:
-    """Add what is one thing with the frontier: that is no step."""
-    around = await judged(db, sight, side.frontier.values())
-    for id_ in sorted(side.frontier):
-        for ref in around.thing(id_):
-            if ref.id not in side.came:
-                side.came[ref.id] = (id_, None, True)
-                side.frontier[ref.id] = ref
-    side.seen |= side.frontier
+async def _with_the_same(db: AsyncSession, sight: WorldSight, *sides: _Side) -> None:
+    """Add what is one thing with the frontiers: that is no step."""
+    refs = {id_: ref for side in sides for id_, ref in side.frontier.items()}
+    around = await judged(db, sight, refs.values(), also=_what_they_name)
+    for side in sides:
+        for id_ in sorted(side.frontier):
+            for ref in around.thing(id_):
+                if ref.id not in side.came:
+                    side.came[ref.id] = (id_, None, True)
+                    side.frontier[ref.id] = ref
+        side.seen |= side.frontier
 
 
 # ------------------------------------------------------------------- suggestions
@@ -948,6 +1017,7 @@ async def _with_the_same(db: AsyncSession, sight: WorldSight, side: _Side) -> No
 async def suggestions(db: AsyncSession, sight: WorldSight) -> Suggested:
     """Pairs that may be the same thing, for a person to say, unless somebody has. Both
     sides visible: one alone would tell that there is another."""
+    sight.asking.steps = 3 + STEPS
     found = await _released_suggestions(db, sight)
     if sight.own:
         # Which of the stored ones are the person's, could only be guessed. One pass, as

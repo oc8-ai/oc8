@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -42,8 +42,10 @@ from oc8.world.sight import (
     MOST_ASKED,
     SeenRef,
     WorldSight,
+    as_told,
     askable,
     confirmed,
+    known,
     near,
     persons_named,
     visible,
@@ -52,6 +54,11 @@ from oc8.world.sight import (
 _COMPANY: Final = "company"
 #: What shares a key with something, and the family of these.
 _LEAST_STEPS: Final = 2
+#: The steps that takes with an own login: these, and one that confirms.
+STEPS: Final = _LEAST_STEPS + 1
+
+#: What else of some records an answer needs, to be confirmed with them.
+Also = Callable[[AsyncSession, WorldSight, Collection[uuid.UUID]], Awaitable[Sequence[m.WorldRef]]]
 
 #: What people said of the given records, and the references of the other side of a
 #: "same". `OFFSET 0`: looked up record by record, as in `joins`.
@@ -85,15 +92,23 @@ class _Family:
     work. None: a parent that is not on the map."""
 
     parents: list[uuid.UUID | None] = field(default_factory=list)
-    firms: list[uuid.UUID] = field(default_factory=list)
+    firms: list[uuid.UUID | None] = field(default_factory=list)
     daughters: list[uuid.UUID] = field(default_factory=list)
 
 
 class Judged:
     """The visible surroundings of some references."""
 
-    def __init__(self, sight: WorldSight, refs: Iterable[SeenRef], *, by_domain: bool) -> None:
-        self.sight, self.by_domain = sight, by_domain
+    def __init__(
+        self,
+        sight: WorldSight,
+        refs: Iterable[SeenRef],
+        *,
+        by_domain: bool,
+        doubtful: Iterable[m.WorldRef] | None = None,
+        also: Also | None = None,
+    ) -> None:
+        self.sight, self.by_domain, self._also = sight, by_domain, also
         #: Every visible reference that was met.
         self.seen = {ref.id: ref for ref in refs}
         #: Those of which everything that may join them was looked at.
@@ -101,8 +116,16 @@ class Judged:
         self.joins: dict[Pair, Join] = {}
         #: The pairs people decided about, either way.
         self.decided: set[Pair] = set()
-        self._asked = set(self.seen)
+        #: Met, and whether they may be seen only `confirmed` can tell.
+        self._open = {ref.id: ref for ref in doubtful or ()}
+        self._doubts = doubtful is not None
+        self._asked = {*self.seen, *self._open}
+        #: Of once open ones everything but their keys was looked at.
+        self._ahead: set[uuid.UUID] = set()
+        #: What the systems named by a key of an open one.
+        self._beside: dict[Key, set[uuid.UUID]] = {}
         self._holders: dict[Key, set[uuid.UUID]] = {}
+        self._first: set[Key] = set()
         self._twins: set[Pair] = set()
         self._said: dict[uuid.UUID, Sequence[object]] = {}
         self._family: dict[uuid.UUID, _Family] = {}
@@ -115,53 +138,128 @@ class Judged:
     async def look(self, db: AsyncSession) -> Judged:
         """How many steps it takes hangs on what is visible alone; with an own login it
         is as many for nothing as for most."""
+        # To be followed for more than a key: those asked about, twins, and what
+        # somebody called the same.
+        linked = set(self._asked)
         follow, relate = set(self.seen), set[uuid.UUID]()
         least = _LEAST_STEPS if self.sight.own else 0
-        mates = False
         while follow or relate or least > 0:
             least -= 1
             self.followed |= follow
             new_keys = await self._new_keys(db, follow)
-            # What only a login shows, its systems name: a list with hidden ones in it
-            # would tell of them by its length.
-            theirs = set[uuid.UUID]()
+            if not self.followed - follow:
+                self._first = new_keys
+            twins, others = await self._read_twice(db, follow), await self._told(db, follow)
+            above = await self._above(db, relate)
+            linked |= twins | others
+            found = twins | others | above
+            theirs, asks = set[uuid.UUID](), False
             if self.sight.own:
-                theirs = await self._theirs(db, new_keys, relate)
-            found = await self._keyed(db, new_keys, theirs)
-            found |= await self._read_twice(db, follow)
-            others = await self._told(db, follow)
-            found |= others | await self._related(db, relate, theirs)
-            new = found - self._asked
-            self._asked |= new
-            rows = await db.scalars(
-                select(m.WorldRef).where(one_of(m.WorldRef.id, new), askable(self.sight))
-            )
-            self.seen |= {ref.id: ref for ref in await confirmed(db, self.sight, list(rows))}
-            beside = {id_ for pair in self._twins for id_ in pair} | others
-            relate = set()
-            for key, some in self._carriers().items():
-                once = max(_counted(some).values()) == 1
-                if len(some) < 2 or len(some) > joins.MOST_HELD:
-                    continue
-                # Else it joins nothing: see `joins.certainty`.
-                if once and key[0] != "domain":
-                    beside |= {ref.id for ref in some}
-                if once or self.by_domain:
-                    relate |= {ref.id for ref in some}
-                # Of two that only something of the person's own makes a suggestion.
-                if self.by_domain and self.sight.own and key in new_keys and not mates:
-                    beside |= {ref.id for ref in some}
-            mates = True
-            follow = (beside & self.seen.keys()) - self.followed
-            relate -= self._family.keys()
+                # What only a login shows, its systems name: a list with hidden ones in
+                # it would tell of them by its length.
+                for key in new_keys & self._beside.keys():
+                    theirs |= self._beside[key]
+                unasked = new_keys - self._beside.keys()
+                asks = least >= 0 or bool(unasked or follow - self._ahead)
+                asks = asks or any(self._leads_on(id_) for id_ in relate)
+                if asks:
+                    theirs |= await self._near(db, unasked, relate, found - self._asked)
+                theirs |= await persons_named(db, self.sight)
+            found |= await self._keyed(db, new_keys, theirs)
+            found |= await self._daughters(db, relate, theirs)
+            await self._meet(db, found - self._asked)
+            if asks and least <= 0:
+                await self._settle(db)
+            follow, relate = self._next(linked)
         self._judge()
         return self
 
-    async def _theirs(
-        self, db: AsyncSession, keys: Collection[Key], ids: Collection[uuid.UUID]
+    async def _near(
+        self,
+        db: AsyncSession,
+        keys: Collection[Key],
+        relate: Collection[uuid.UUID],
+        found: Collection[uuid.UUID],
     ) -> set[uuid.UUID]:
-        theirs = await near(db, self.sight, keys, [self.seen[id_] for id_ in ids])
-        return theirs | await persons_named(db, self.sight)
+        """What the systems name beside them, and `found` as far as they can say at once."""
+        others = await db.scalars(select(m.WorldRef).where(one_of(m.WorldRef.id, found)))
+        doubtful: set[Key] | None = None
+        if self._doubts:
+            doubtful = await self._keys_of_open(db) - self._holders.keys()
+        companies = [self.seen[id_] for id_ in relate if self.seen[id_].kind == _COMPANY]
+        near_ = await near(db, self.sight, keys, companies, list(others), doubtful)
+        if doubtful is not None:
+            # Of no use where hidden ones took the place of others: these are asked again.
+            self._beside = {} if near_.cut else dict.fromkeys(doubtful, near_.beside)
+            self._doubts = False
+        return near_.ids
+
+    async def _keys_of_open(self, db: AsyncSession) -> set[Key]:
+        shown = {id_: as_told(self.sight, ref) for id_, ref in self._open.items()}
+        key = m.WorldKey
+        rows = await db.execute(
+            select(key.ref_id, key.rule, key.value).where(one_of(key.ref_id, shown))
+        )
+        return {
+            (rule, value)
+            for id_, rule, value in rows.tuples()
+            if (ref := shown[id_]) and ref.tells(rule) and (self.by_domain or rule != "domain")
+        }
+
+    async def _meet(self, db: AsyncSession, new: Collection[uuid.UUID]) -> None:
+        self._asked |= set(new)
+        rows = await db.scalars(
+            select(m.WorldRef).where(one_of(m.WorldRef.id, new), askable(self.sight))
+        )
+        seen, open_ = await known(db, self.sight, list(rows))
+        self.seen |= {ref.id: ref for ref in seen}
+        self._open |= {ref.id: ref for ref in open_}
+
+    async def _settle(self, db: AsyncSession) -> None:
+        """Ask the systems about the open ones, and at once about what else hangs on them:
+        those that turn out visible take no further step for it. And about what the answer
+        needs of all of them."""
+        open_, self._open = self._open, {}
+        ahead = {id_ for some in self._beside.values() for id_ in some}
+        around = {*open_, *ahead}
+        ahead |= await self._read_twice(db, around, look_only=True)
+        ahead |= await self._told(db, around, look_only=True)
+        ahead |= await self._above(db, around, look_only=True)
+        rows = await db.scalars(
+            select(m.WorldRef).where(one_of(m.WorldRef.id, ahead), askable(self.sight))
+        )
+        beside = {ref.id: ref for ref in rows}
+        if self._also is not None:
+            also = await self._also(db, self.sight, {*self.seen, *around})
+            beside |= {ref.id: ref for ref in also}
+        shown = await confirmed(db, self.sight, [*(beside | open_).values()])
+        self.seen |= {ref.id: ref for ref in shown if ref.id in open_}
+        self._ahead |= around
+
+    def _leads_on(self, id_: uuid.UUID) -> bool:
+        """Whether only the systems can say more of its family."""
+        if self.seen[id_].kind == _COMPANY:
+            return True
+        family = self._family[id_]
+        return id_ not in self._ahead and bool(family.parents or family.firms)
+
+    def _next(self, linked: set[uuid.UUID]) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+        """Whom to follow, and of whom the family tells more."""
+        beside, relate = set(linked), set[uuid.UUID]()
+        for key, some in self._carriers().items():
+            once = max(_counted(some).values()) == 1
+            if len(some) < 2 or len(some) > joins.MOST_HELD:
+                continue
+            ids = {ref.id for ref in some}
+            # Else it joins nothing: see `joins.certainty`.
+            if once and key[0] != "domain":
+                beside |= ids
+            if once or self.by_domain:
+                relate |= ids
+            # Of two that only something of the person's own makes a suggestion.
+            if self.by_domain and self.sight.own and key in self._first:
+                beside |= ids
+        return (beside & self.seen.keys()) - self.followed, relate - self._family.keys()
 
     async def _new_keys(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> set[Key]:
         """The keys of these that nobody met so far had."""
@@ -212,7 +310,9 @@ class Judged:
                 self._holders[rule, value].add(ref_id)
         return {ref_id for name in new for ref_id in self._holders[name]}
 
-    async def _read_twice(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
+    async def _read_twice(
+        self, db: AsyncSession, ids: Collection[uuid.UUID], *, look_only: bool = False
+    ) -> set[uuid.UUID]:
         """The same records, read by other connections of their place."""
         by_place: dict[tuple[str, str], list[uuid.UUID]] = defaultdict(list)
         for source_id, place in self.sight.places.items():
@@ -233,50 +333,67 @@ class Judged:
                 )
             )
             for a, b in rows.tuples():
-                self._twins.add(pair_of(a, b))
+                if not look_only:
+                    self._twins.add(pair_of(a, b))
                 found.add(b)
         return found
 
-    async def _told(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
+    async def _told(
+        self, db: AsyncSession, ids: Collection[uuid.UUID], *, look_only: bool = False
+    ) -> set[uuid.UUID]:
         """What was said of these. The others that somebody called the same."""
-        names = [self._name(self.seen[id_]) for id_ in ids]
+        names = await self._names(db, ids)
         parts = [[name[n] for name in names] for n in range(4)]
         asked = dict(zip(("systems", "places", "entities", "records"), parts, strict=True))
         found: set[uuid.UUID] = set()
         rows = await db.execute(_SAID, {"tenant": self.sight.tenant_id, **asked})
         for id_, *said, other in rows.tuples():
-            self._said[id_] = said
+            if not look_only:
+                self._said[id_] = said
             if other is not None:
                 found.add(other)
         return found
 
-    async def _related(
-        self, db: AsyncSession, ids: Collection[uuid.UUID], theirs: Collection[uuid.UUID]
+    async def _names(self, db: AsyncSession, ids: Collection[uuid.UUID]) -> list[Name]:
+        ref = m.WorldRef
+        rows = await db.execute(
+            select(ref.source_id, ref.entity, ref.record_id).where(one_of(ref.id, ids))
+        )
+        return [(*self.sight.places[of], entity, id_) for of, entity, id_ in rows.tuples()]
+
+    async def _above(
+        self, db: AsyncSession, ids: Collection[uuid.UUID], *, look_only: bool = False
     ) -> set[uuid.UUID]:
-        """The parents, daughters and firms of these."""
-        self._family |= {id_: _Family() for id_ in ids}
+        """The parents and firms of these."""
+        if not look_only:
+            self._family |= {id_: _Family() for id_ in ids}
         link = m.WorldLink
         up = await db.execute(
             select(link.from_ref_id, link.kind, link.to_ref_id).where(
                 one_of(link.from_ref_id, ids), link.kind.in_(("belongs_to", "works_at"))
             )
         )
-        near: set[uuid.UUID] = set()
+        found: set[uuid.UUID] = set()
         for id_, kind, to in up.tuples():
-            family = self._family[id_]
-            if kind == "belongs_to":
-                family.parents.append(to)
-            elif to is not None:
-                family.firms.append(to)
+            if not look_only and kind == "belongs_to":
+                self._family[id_].parents.append(to)
+            elif not look_only:
+                self._family[id_].firms.append(to)
             if to is not None:
-                near.add(to)
+                found.add(to)
+        return found
+
+    async def _daughters(
+        self, db: AsyncSession, ids: Collection[uuid.UUID], theirs: Collection[uuid.UUID]
+    ) -> set[uuid.UUID]:
+        near_: set[uuid.UUID] = set()
+        link, daughter = m.WorldLink, m.WorldRef
         companies = [id_ for id_ in ids if self.seen[id_].kind == _COMPANY]
         asked = (
             func.unnest(literal(companies, ARRAY(m.WorldRef.id.type)))
             .table_valued("id")
             .render_derived()
         )
-        daughter = m.WorldRef
         for where, most in _each(self.sight, daughter, theirs, MOST_ASKED):
             some = (
                 select(daughter.id)
@@ -289,8 +406,8 @@ class Judged:
             down = await db.execute(select(asked.c.id, some.c.id).join(some, literal(True)))
             for id_, found in down.tuples():
                 self._family[id_].daughters.append(found)
-                near.add(found)
-        return near
+                near_.add(found)
+        return near_
 
     # ------------------------------------------------------------------ judging
 
@@ -309,7 +426,7 @@ class Judged:
         system, place, *_ = self._name(ref)
         family = self._family.get(ref.id, _Family())
         parents = [self.seen.get(id_) if id_ is not None else None for id_ in family.parents]
-        firms = [self.seen[id_].name for id_ in family.firms if id_ in self.seen]
+        firms = [self.seen[id_].name for id_ in family.firms if id_ and id_ in self.seen]
         daughters = [self.seen[id_] for id_ in family.daughters if id_ in self.seen]
         company = ref.kind == _COMPANY
         # One that is not here may be a company, and so may one that is hidden.
@@ -495,11 +612,20 @@ def _each(
 
 
 async def judged(
-    db: AsyncSession, sight: WorldSight, refs: Iterable[SeenRef], *, by_domain: bool = False
+    db: AsyncSession,
+    sight: WorldSight,
+    refs: Iterable[SeenRef],
+    *,
+    by_domain: bool = False,
+    doubtful: Iterable[m.WorldRef] | None = None,
+    also: Also | None = None,
 ) -> Judged:
     """What is one thing with each of `refs`. `by_domain`: also what only may be one,
-    in `joins` with the certainty "likely"."""
-    return await Judged(sight, refs, by_domain=by_domain).look(db)
+    in `joins` with the certainty "likely". `doubtful`: more of them, of which only
+    `confirmed` can tell; those that may be seen are in `seen` afterwards. `also`: what
+    else to ask about with the last step, so that `known` has it."""
+    around = Judged(sight, refs, by_domain=by_domain, doubtful=doubtful, also=also)
+    return await around.look(db)
 
 
-__all__ = ["Judged", "judged", "maybe_alike"]
+__all__ = ["STEPS", "Judged", "judged", "maybe_alike"]
