@@ -80,7 +80,8 @@ def holds_run_slot(db: AsyncSession) -> bool:
     """Whether the current transaction took a run slot: committing it would let a second
     run of the agent start. An executor's does, until it hands over to a container."""
     held_in = db.info.get(_SLOT_KEY)
-    return held_in is not None and held_in() is db.sync_session.get_transaction()
+    transaction = held_in() if held_in is not None else None
+    return transaction is not None and transaction is db.sync_session.get_transaction()
 
 
 def _expectations(db: AsyncSession) -> dict[uuid.UUID, str | None]:
