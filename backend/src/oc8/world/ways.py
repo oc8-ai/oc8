@@ -30,6 +30,7 @@ from oc8.world.contract import WITHIN_A_THING
 from oc8.world.fetch import DeclaredCall, answer_to, prepared, query_arguments
 from oc8.world.problems import Problem, WorldProblem
 from oc8.world.read import Marks, visible_refs
+from oc8.world.read import everything as _everything
 from oc8.world.sight import (
     MOST_ASKED,
     SeenRef,
@@ -282,11 +283,6 @@ def _reached(sight: WorldSight, source_id: uuid.UUID) -> frozenset[str]:
         kind for kind in (own.kinds if own else ()) if (source_id, kind) not in sight.asking.closed
     }
     return sight.kinds.get(source_id, frozenset()) | theirs
-
-
-def _everything(sight: WorldSight) -> Marks:
-    """What an answer rests on that says what there is not."""
-    return sight.own_marks.union(*sight.entries.values())
 
 
 # --------------------------------------------------------------------- the pointer

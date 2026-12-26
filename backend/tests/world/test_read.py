@@ -481,7 +481,8 @@ async def test_an_answer_carries_what_it_was_made_from(
     assert made == [
         {sales},
         {contacts, desk},
-        set(),
+        # From all that may be seen.
+        {*map(chart.entry, ALL_ODOO), desk},
         {support},
         {support, contacts, accounting},
         {contacts, desk},
@@ -529,8 +530,9 @@ async def test_what_an_own_login_decided_is_marked_as_its_persons(chart: Chart) 
         ]
         thing, way = await view(db, sight, firm), await path(db, sight, firm, order)
         shown = await visible_refs(db, sight, [firm, order])
-    assert len(hers) == 1 and [one.made_from for one in found] == [hers] * 4
     contacts = {chart.entry("contacts")}
+    # Where nothing was found, also of what is released.
+    assert len(hers) == 1 and [one.made_from for one in found] == [hers, *[hers | contacts] * 3]
     assert thing and way and thing.made_from == way.made_from == hers | contacts
     assert ({shown[order].mark}, {shown[firm].mark}) == (hers, contacts)
 
