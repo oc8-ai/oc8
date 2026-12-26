@@ -376,6 +376,11 @@ class EntityDecl(_Declared):
         """The rules whose value is in an optional field."""
         return frozenset(rule for rule, name in self.keys.items() if name in self.optional)
 
+    @property
+    def open_fields(self) -> frozenset[str]:
+        """What says whether a record is open."""
+        return frozenset(_fields_of(self.open_when))
+
     def without_optional(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """The status, facts, due date and so on of a stored `record` as somebody has
         them who may not read the optional fields."""

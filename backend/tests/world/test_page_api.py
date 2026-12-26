@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from oc8 import models as m
 from oc8.api.v1.world import _Paged
@@ -496,6 +496,82 @@ async def test_it_is_said_where_a_login_cannot_tell_what_is_open(chart: Chart) -
     chart.bridge.unknown_fields = {"state"}
     found = await _get(chart, "/things", kind="task", open="true")
     assert (found["hits"], found["more"]) == ([], True)
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+async def test_a_search_finds_only_open_or_only_closed_ones(chart: Chart, own_login: bool) -> None:
+    """Among all that fit, not among the first fifty: older open ones stand behind them."""
+    closed = await _many(chart, [f"Solar C{n:03}" for n in range(110)], "sale.order")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(update(m.WorldRef).where(m.WorldRef.id.in_(closed)).values(is_open=False))
+    fields = {"is_open": True, "changed_there": ago(days=9)}
+    opened = [await chart.ref(f"Solar O{n}", "sale.order", **fields) for n in range(3)]
+    other = await chart.ref("Lunar O", "sale.order", **fields)
+    firm = await chart.ref("Solar21")
+    anna = await chart.person("anna", *(() if own_login else ("contacts", "sales")))
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await chart.opens(*closed, *opened, other, firm)
+    found = await _get(chart, "/search", q="solar", open="true", limit=50)
+    assert _names([found], "hits") == [f"Solar O{n}" for n in range(3)]
+    assert found["more"] is False
+    found = await _get(chart, "/search", q="solar", open="false", limit=5)
+    if not own_login:
+        assert _names([found], "hits") == [f"Solar C{n:03}" for n in range(5)]
+    assert len(found["hits"]) == 5 and found["more"] is True
+    assert all(name.startswith("Solar C") for name in _names([found], "hits"))
+    # Without it as before, those that are neither too.
+    found = await _get(chart, "/search", q="solar21")
+    assert _names([found], "hits") == ["Solar21"]
+    for is_open in ("true", "false"):
+        found = await _get(chart, "/search", q="solar21", open=is_open)
+        assert (found["hits"], found["more"]) == ([], False)
+
+
+@pytest.mark.parametrize("is_open", ["true", "false"])
+async def test_a_search_says_where_a_login_cannot_tell_what_is_open(
+    chart: Chart, is_open: str
+) -> None:
+    task = await chart.ref("T1", "project.task", is_open=is_open == "true")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(task)
+    asked = {"q": "t1", "open": is_open}
+    found = await _get(chart, "/search", **asked)
+    assert (_names([found], "hits"), found["more"]) == (["T1"], False)
+    await chart.forget()
+    chart.bridge.unknown_fields = {"state"}
+    found = await _get(chart, "/search", **asked)
+    assert (found["hits"], found["more"]) == ([], True)
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+@pytest.mark.parametrize("is_open", ["true", "false"])
+async def test_hidden_records_change_no_search_for_what_is_open(
+    chart: Chart, own_login: bool, is_open: str
+) -> None:
+    fields = {"is_open": is_open == "true", "changed_there": ago(days=2)}
+    seen = [await chart.ref(f"Solar {n}", "sale.order", **fields) for n in range(3)]
+    anna = await chart.person("anna", *(() if own_login else ("sales",)))
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await chart.opens(*seen)
+
+    async def told() -> Any:
+        await chart.forget()
+        chart.bridge.calls.clear()
+        with statements() as made:
+            found = await _get(chart, "/search", q="solar", open=is_open, limit=5)
+        return found, chart.bridge.sent(), len(made)
+
+    before = await told()
+    assert len(before[0]["hits"]) == 3
+    for n in range(60):
+        entity = ("sale.order", "account.move")[n % 2]
+        entry = chart.entry("elsewhere")
+        hidden = {**fields, "changed_there": ago(hours=n), "is_open": n % 3 > 0}
+        await chart.ref(f"Solar 0{n}", entity, entry=entry, **hidden)
+    assert await told() == before
 
 
 async def test_a_silent_system_is_named_in_a_list(chart: Chart) -> None:

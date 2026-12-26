@@ -332,10 +332,11 @@ async def search_things(
     principal: CurrentPrincipal,
     q: Annotated[Text, Query(min_length=1, max_length=200)],
     kinds: Kinds = [],  # noqa: B006
+    is_open: Annotated[bool | None, Query(alias="open")] = None,
     limit: Annotated[int, Query(ge=1, le=read.MOST_FOUND)] = 20,
 ) -> WorldFoundDTO:
     async with _question(db, principal) as sight:
-        found = await read.search(db, sight, q, kinds=kinds, limit=limit)
+        found = await read.search(db, sight, q, kinds=kinds, is_open=is_open, limit=limit)
     return WorldFoundDTO.model_validate(found)
 
 

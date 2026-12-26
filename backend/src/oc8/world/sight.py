@@ -1111,10 +1111,13 @@ async def searched(
     words: Sequence[str],
     keys: Sequence[tuple[str, Sequence[str]]],
     kinds: Collection[str],
+    *,
+    open_only: bool = False,
 ) -> tuple[set[uuid.UUID], bool]:
     """The newest records of the person's own whose name holds all `words`, or that have
     one of `keys` (a rule, and how it may be written), and whether there are more. A
-    login that may not read a key still finds the names (`Question.where`)."""
+    login that may not read a key still finds the names (`Question.where`). `open_only`:
+    as for `newest`."""
     questions = []
     for own in sight.own.values():
         contains = own.world.page.contains
@@ -1126,8 +1129,22 @@ async def searched(
             for rule, written in keys:
                 if (name := decl.keys.get(typing.cast(Any, rule))) is not None:
                     tests += [[[name, contains, one]] for one in written]
-            questions.append(_newest_of(own, entity, tests or [NOTHING]))
+            if open_only:
+                if decl.open_when is None:
+                    continue
+                is_open = [[list(test)] for test in decl.open_when]
+                tests = [all_of([one, *is_open]) for one in tests]
+            questions.append(replace(_newest_of(own, entity, tests or [NOTHING]), exact=open_only))
     return await _theirs(db, sight, questions)
+
+
+def tells_open(sight: WorldSight, ref: SeenRef) -> bool:
+    """Whether the asker may know if it is open, wherever that can be said of its kind."""
+    own = sight.own.get(ref.source_id)
+    if own is None or ref.entity not in own.world.entities:
+        return True
+    fields = own.world.entities[ref.entity].open_fields
+    return not fields or not (ref.bare or fields & ref.lacks)
 
 
 async def newest(
