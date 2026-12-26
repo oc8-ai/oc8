@@ -1,0 +1,392 @@
+// The company overview as one person sees it (`/world`, without its switches:
+// those are in `world-api.ts`). Every answer is that person's own. It is kept
+// under their id, only while it is on the screen, and asked for again on the
+// next visit rather than on a timer: a question may go to the systems
+// themselves, and a person has three at a time.
+import { useEffect } from "react";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from "@tanstack/react-query";
+
+import { ApiError, api, retryUnlessRefused } from "@/lib/api";
+import { refusalCode, type Named } from "@/lib/data-rights-api";
+import { useMay } from "@/lib/governance-hooks";
+import { useAuth, type Approval } from "@/lib/hooks";
+import type { WorldProblem } from "@/lib/world-api";
+
+type Translations = Record<string, string>;
+
+export interface WorldState {
+  /** Off also where there is only what the person may not see. */
+  on: boolean;
+  mayCorrect: boolean;
+  /** The kinds they may see, not those there are any of. */
+  kinds: string[];
+}
+
+export interface WorldCard {
+  /** The address of the thing the record is of. */
+  refId: string;
+  system: string;
+  /** Its id in the system. */
+  record: string;
+  url: string | null;
+  kind: string;
+  name: string;
+  status: string | null;
+  statusLabel: string | null;
+  statusLabelTranslations: Translations;
+  isOpen: boolean | null;
+  archived: boolean;
+  /** A day, without a time. */
+  dueOn: string | null;
+  changedAt: string;
+}
+
+export interface WorldFact {
+  key: string;
+  label: string;
+  labelTranslations: Translations;
+  /** `date`: `value` is a day, or a time in UTC. */
+  type: "text" | "date" | "money" | "number";
+  value: unknown;
+  /** null: show `value`. */
+  valueLabel: string | null;
+  valueLabelTranslations: Translations;
+  currency: string | null;
+}
+
+export interface WorldRecord extends WorldCard {
+  facts: WorldFact[];
+  createdAt: string | null;
+}
+
+export interface WorldLink {
+  kind: "works_at" | "part_of" | "belongs_to" | "concerns";
+  /** The thing names the record; else the record names the thing. */
+  outward: boolean;
+  record: WorldCard;
+}
+
+export interface WorldLine {
+  record: WorldCard;
+  what: string;
+  at: string;
+  byAgent: boolean;
+  agent: string | null;
+  person: string | null;
+  reason: string | null;
+  /** null: what came of it is not known, and is left out. */
+  outcome: string | null;
+  field: string | null;
+  fieldLabel: string | null;
+  fieldLabelTranslations: Translations;
+  /** Without a label: show the value. */
+  old: unknown;
+  oldLabel: string | null;
+  oldLabelTranslations: Translations;
+  new: unknown;
+  newLabel: string | null;
+  newLabelTranslations: Translations;
+}
+
+export interface WorldSuggestion {
+  /** On a thing: a record of it. `b` is the other. */
+  a: WorldCard;
+  b: WorldCard;
+  reason: "vat" | "mail" | "domain" | "person";
+}
+
+export type WorldVerdict = "same" | "different";
+
+/** What every answer says about itself. */
+interface Told {
+  /** Systems that did not answer: something may be missing. */
+  silent: string[];
+  /** The person's own login decided what is here; not all may be shown. */
+  byOwnLogin: boolean;
+}
+
+export interface WorldThing extends Told {
+  refId: string;
+  kind: string;
+  name: string;
+  roles: string[];
+  records: WorldRecord[];
+  links: WorldLink[];
+  /** Kinds with more than `links` has. One without a cursor has more only in
+   *  its system. */
+  moreOf: string[];
+  linkCursors: Record<string, string>;
+  history: WorldLine[];
+  moreHistory: boolean;
+  historyCursor: string | null;
+  open: WorldCard[];
+  moreOpen: boolean;
+  waiting: Approval[];
+  corrections: { refId: string; other: WorldCard; verdict: WorldVerdict }[];
+  suggestions: WorldSuggestion[];
+}
+
+export interface WorldHit {
+  record: WorldCard;
+  systems: string[];
+}
+
+export interface WorldFound extends Told {
+  hits: WorldHit[];
+  more: boolean;
+}
+
+/** A page. The end is where there is no `cursor`, not a short or empty one.
+ *  `more` at the end: only the systems have the rest. */
+export interface WorldListed extends WorldFound {
+  cursor: string | null;
+}
+
+export interface WorldLinks extends Told {
+  links: WorldLink[];
+  cursor: string | null;
+  more: boolean;
+}
+
+export interface WorldHistory extends Told {
+  lines: WorldLine[];
+  cursor: string | null;
+}
+
+export interface WorldQueries extends Told {
+  queries: { key: string; label: string; labelTranslations: Translations; kind: string }[];
+}
+
+export interface WorldAnswer extends Told {
+  system: string;
+  kind: string;
+  /** By the system's own field names. */
+  records: ({ id: unknown } & Record<string, unknown>)[];
+  more: boolean;
+  capped: boolean;
+  /** Set: `records` says nothing. */
+  problem: WorldProblem | null;
+}
+
+export interface WorldReaders {
+  records: {
+    record: WorldCard;
+    departments: Named[];
+    agents: { id: string; name: string; departments: Named[]; outside: boolean }[];
+  }[];
+  also: "own_logins";
+}
+
+/** Everything read from the map, whoever read it. */
+export const WORLD_MAP = ["world-map"] as const;
+
+function usePerson(): string | null {
+  const { data } = useAuth();
+  return data ? (data.memberId ?? data.subject) : null;
+}
+
+const isBusy = (error: unknown): error is ApiError =>
+  error instanceof ApiError && error.status === 429;
+
+const MOST_WAITS = 5;
+
+const ANSWER = {
+  gcTime: 0,
+  staleTime: Number.POSITIVE_INFINITY,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+  // Too many questions at once passes by itself, unlike every other refusal.
+  retry: (failures: number, error: unknown) =>
+    isBusy(error) ? failures < MOST_WAITS : retryUnlessRefused(failures, error),
+  retryDelay: (failures: number, error: unknown) =>
+    isBusy(error)
+      ? Math.max(error.retryAfter ?? 2, 1) * 1000
+      : Math.min(1000 * 2 ** failures, 30_000),
+} as const;
+
+/** The question waits because there are too many, and goes on by itself. */
+export function isWaiting(query: { isFetching: boolean; failureReason: unknown }): boolean {
+  // Both read every time: a query only tells of changes to what was read of it.
+  const { isFetching, failureReason } = query;
+  return isFetching && isBusy(failureReason);
+}
+
+/** The things of all pages; one that changed meanwhile may be on two. */
+export function hitsOf(data: InfiniteData<WorldListed, unknown> | undefined): WorldHit[] {
+  const hits = data?.pages.flatMap((page) => page.hits) ?? [];
+  return [...new Map(hits.map((hit) => [hit.record.refId, hit])).values()];
+}
+
+function pathWith(path: string, params: Record<string, string | number | null | undefined>) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== null && value !== undefined) query.set(key, String(value));
+  }
+  return query.size > 0 ? `${path}?${query}` : path;
+}
+
+const thingPath = (refId: string) => `/world/things/${encodeURIComponent(refId)}`;
+
+/** Whether the person has the overview, and what of it. The menu asks, so it is
+ *  kept over every change of page. Not for long while it is off: somebody may
+ *  just be switching it on. */
+export function useWorldState() {
+  const person = usePerson();
+  const may = useMay()("world:view");
+  return useQuery({
+    queryKey: [...WORLD_MAP, person, "state"],
+    queryFn: () => api.get<WorldState>("/world/state"),
+    enabled: may && person !== null,
+    gcTime: 0,
+    staleTime: (query) => (query.state.data?.on ? 5 * 60_000 : 30_000),
+    retry: retryUnlessRefused,
+  });
+}
+
+/** The things of a kind, the last changed first. `kind` null asks nothing. */
+export function useWorldThings(kind: string | null, onlyOpen: boolean) {
+  const person = usePerson();
+  const qc = useQueryClient();
+  const query = useInfiniteQuery({
+    ...ANSWER,
+    queryKey: [...WORLD_MAP, person, "things", kind, onlyOpen],
+    queryFn: ({ pageParam }) =>
+      api.get<WorldListed>(
+        pathWith("/world/things", { kind, open: onlyOpen ? "true" : null, cursor: pageParam }),
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.cursor,
+    enabled: person !== null && kind !== null,
+  });
+  const { error } = query;
+  useEffect(() => {
+    if (refusalCode(error) !== "bad_cursor") return;
+    void qc.resetQueries({ queryKey: [...WORLD_MAP, person, "things", kind, onlyOpen] });
+  }, [error, qc, person, kind, onlyOpen]);
+  return query;
+}
+
+/** The best fits first. An empty `word` asks nothing. */
+export function useWorldSearch(
+  word: string,
+  { kind, limit = 50 }: { kind?: string; limit?: number } = {},
+) {
+  const person = usePerson();
+  return useQuery({
+    ...ANSWER,
+    queryKey: [...WORLD_MAP, person, "search", word, kind ?? null, limit],
+    queryFn: () => api.get<WorldFound>(pathWith("/world/search", { q: word, kinds: kind, limit })),
+    enabled: person !== null && word !== "",
+  });
+}
+
+const thingKey = (person: string | null, refId: string) =>
+  [...WORLD_MAP, person, "thing", refId] as const;
+
+export function useWorldThing(refId: string) {
+  const person = usePerson();
+  return useQuery({
+    ...ANSWER,
+    queryKey: thingKey(person, refId),
+    queryFn: () => api.get<WorldThing>(thingPath(refId)),
+    enabled: person !== null,
+  });
+}
+
+/** The thing gives the cursors, so one that is not taken needs a new thing. */
+function useNewCursors(error: unknown, person: string | null, refId: string) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (refusalCode(error) !== "bad_cursor") return;
+    void qc.invalidateQueries({ queryKey: thingKey(person, refId), exact: true });
+  }, [error, qc, person, refId]);
+}
+
+/** The links of a kind after those the thing came with (`linkCursors`). */
+export function useWorldLinks(refId: string, kind: string, after: string, enabled: boolean) {
+  const person = usePerson();
+  const query = useInfiniteQuery({
+    ...ANSWER,
+    queryKey: [...thingKey(person, refId), "links", kind, after],
+    queryFn: ({ pageParam }) =>
+      api.get<WorldLinks>(pathWith(`${thingPath(refId)}/links`, { kind, cursor: pageParam })),
+    initialPageParam: after,
+    getNextPageParam: (last) => last.cursor,
+    enabled: enabled && person !== null,
+  });
+  useNewCursors(query.error, person, refId);
+  return query;
+}
+
+/** The history before what the thing came with (`historyCursor`). */
+export function useWorldHistory(refId: string, after: string, enabled: boolean) {
+  const person = usePerson();
+  const query = useInfiniteQuery({
+    ...ANSWER,
+    queryKey: [...thingKey(person, refId), "history", after],
+    queryFn: ({ pageParam }) =>
+      api.get<WorldHistory>(pathWith(`${thingPath(refId)}/history`, { cursor: pageParam })),
+    initialPageParam: after,
+    getNextPageParam: (last) => last.cursor,
+    enabled: enabled && person !== null,
+  });
+  useNewCursors(query.error, person, refId);
+  return query;
+}
+
+/** The questions the systems answer live about a thing. */
+export function useWorldQueries(refId: string) {
+  const person = usePerson();
+  return useQuery({
+    ...ANSWER,
+    queryKey: [...thingKey(person, refId), "queries"],
+    queryFn: () => api.get<WorldQueries>(`${thingPath(refId)}/queries`),
+    enabled: person !== null,
+  });
+}
+
+/** Asks one of them, by its key. A mutation: every answer is asked for. */
+export function useAskWorldQuery(refId: string) {
+  return useMutation({
+    mutationFn: (key: string) =>
+      api.post<WorldAnswer>(`${thingPath(refId)}/queries/${encodeURIComponent(key)}`),
+    gcTime: 0,
+  });
+}
+
+/** Whom releases show the thing to. Only for who manages them: `enabled`. */
+export function useWorldReaders(refId: string, enabled: boolean) {
+  const person = usePerson();
+  return useQuery({
+    ...ANSWER,
+    queryKey: [...thingKey(person, refId), "readers"],
+    queryFn: () => api.get<WorldReaders>(`${thingPath(refId)}/readers`),
+    enabled: enabled && person !== null,
+  });
+}
+
+/** Two records are the same thing, or are not. Afterwards the thing at an
+ *  address may be made of other records, so everything is read anew. */
+export function useCorrectWorld() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (pair: { a: string; b: string; verdict: WorldVerdict }) =>
+      api.post<void>("/world/corrections", pair),
+    onSettled: () => qc.invalidateQueries({ queryKey: WORLD_MAP }),
+  });
+}
+
+export function useWithdrawCorrection() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ a, b }: { a: string; b: string }) =>
+      api.delete<void>(pathWith("/world/corrections", { a, b })),
+    onSettled: () => qc.invalidateQueries({ queryKey: WORLD_MAP }),
+  });
+}
