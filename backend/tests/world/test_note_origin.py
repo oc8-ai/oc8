@@ -1,0 +1,265 @@
+"""Others read a note. So no run writes one whose work began in a chat with Oscar, with
+somebody's own agent or in a temporary chat, however many steps lie between."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import pytest
+from sqlalchemy import delete
+
+from oc8 import models as m
+from oc8.collab.flow_context import FLOW_ROOT_KEY
+from oc8.connections.causal import DECISION_OF_KEY
+from oc8.data_rights.asker import AUTOMATIC, asker_stamp
+from tests.data_rights.rights import ALL_ODOO
+from tests.world.chart import Chart
+from tests.world.test_notes import _stored
+from tests.world.test_sight import _agent
+from tests.world.test_tools import _in_process, _inside, _offers, _run_of
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+STAMP = asker_stamp(AUTOMATIC)
+
+#: Starts a run of the agent from the run named, and returns it.
+Step = Callable[[Chart, m.Agent, uuid.UUID], Awaitable[uuid.UUID]]
+
+
+async def _run(chart: Chart, run_id: uuid.UUID) -> m.AgentRun:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        return await db.get_one(m.AgentRun, run_id)
+
+
+async def _delegated(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    return await _run_of(
+        chart, agent, source="delegation", context={**STAMP, "parent_run_id": str(by)}
+    )
+
+
+async def _woken(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    sub = await _delegated(chart, agent, by)
+    return await _run_of(
+        chart, agent, source="delegation", context={**STAMP, "wake_of_run_id": str(sub)}
+    )
+
+
+async def _decided(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    return await _run_of(
+        chart, agent, source="decision", context={**STAMP, DECISION_OF_KEY: str(by)}
+    )
+
+
+async def _handed(
+    chart: Chart, agent: m.Agent, by: uuid.UUID | None = None, **fields: Any
+) -> uuid.UUID:
+    """The run of a handoff the task of `by` led to, or what `fields` say."""
+    run_id = await _run_of(chart, agent, source="handoff", context=STAMP)
+    work = (await _run(chart, run_id)).task_id
+    behind = (await _run(chart, by)).task_id if by is not None else None
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        kind = m.HandoffType(
+            tenant_id=chart.acme.tenant, name=uuid.uuid4().hex, payload_schema={"type": "object"}
+        )
+        db.add(kind)
+        await db.flush()
+        row = {
+            "source_task_id": behind,
+            "target_task_id": work,
+            "created_by": agent.id,
+            "source_department_id": agent.department_id,
+            "target_department_id": agent.department_id,
+        }
+        db.add(
+            m.Handoff(
+                tenant_id=chart.acme.tenant,
+                handoff_type_id=kind.id,
+                payload={},
+                status="accepted",
+                **{**row, **fields},
+            )
+        )
+    return run_id
+
+
+async def _flow(chart: Chart, **fields: Any) -> uuid.UUID:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        flow = m.Flow(tenant_id=chart.acme.tenant, name=uuid.uuid4().hex)
+        db.add(flow)
+        await db.flush()
+        version = m.FlowVersion(
+            tenant_id=chart.acme.tenant,
+            flow_id=flow.id,
+            semver="1",
+            spec={},
+            artifact_hash=b"x",
+        )
+        db.add(version)
+        await db.flush()
+        run = m.FlowRun(
+            tenant_id=chart.acme.tenant,
+            flow_version_id=version.id,
+            **{"status": "running", "context": {}, **fields},
+        )
+        db.add(run)
+        await db.flush()
+        return run.id
+
+
+async def _stage(chart: Chart, agent: m.Agent, flow: uuid.UUID) -> uuid.UUID:
+    return await _run_of(chart, agent, source="flow", context={**STAMP, FLOW_ROOT_KEY: str(flow)})
+
+
+async def _set_off(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    """A flow that started because `by` had ended."""
+    return await _stage(chart, agent, await _flow(chart, trigger_key=f"agent_run:{by}:x"))
+
+
+async def _set_off_by_a_flow(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    first = await _flow(chart, trigger_key=f"agent_run:{by}:x")
+    return await _stage(chart, agent, await _flow(chart, trigger_key=f"flow_run:{first}:x"))
+
+
+async def _handed_by_a_flow(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    flow = await _flow(chart, trigger_key=f"agent_run:{by}:x")
+    return await _handed(chart, agent, flow_run_id=flow)
+
+
+async def _two_delegations(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    return await _delegated(chart, agent, await _delegated(chart, agent, by))
+
+
+async def _by_every_way(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
+    for step in (_delegated, _decided, _set_off, _woken, _handed):
+        by = await step(chart, agent, by)
+    return by
+
+
+STEPS = [
+    _delegated,
+    _woken,
+    _decided,
+    _handed,
+    _set_off,
+    _set_off_by_a_flow,
+    _handed_by_a_flow,
+    _two_delegations,
+    _by_every_way,
+]
+
+
+async def _own_agent(chart: Chart, anna: uuid.UUID) -> m.Agent:
+    own = await _agent(chart, *ALL_ODOO)
+    await chart.acme.change(
+        m.Department,
+        own.department_id,
+        kind="personal",
+        owner_member_id=anna,
+        frame={"closed": True},
+    )
+    return own
+
+
+async def _begins(chart: Chart, where: str) -> uuid.UUID:
+    """A turn of Anna's in such a chat, or else work of a department."""
+    anna = await chart.person("anna", *ALL_ODOO)
+    if where == "schedule":
+        agent = await _agent(chart, *ALL_ODOO)
+        return await _run_of(chart, agent, source="cron", context=STAMP)
+    if where == "oscar":
+        agent = await _agent(chart, *ALL_ODOO, is_tenant_assistant=True)
+    elif where == "own":
+        agent = await _own_agent(chart, anna)
+    else:
+        agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, anna)
+    if where == "temporary":
+        chat = uuid.UUID(str((await _run(chart, run_id)).context["chat_session_id"]))
+        await chart.acme.change(m.ChatSession, chat, temporary=True)
+    return run_id
+
+
+async def _may(chart: Chart, run_id: uuid.UUID, agent: m.Agent) -> bool:
+    """Whether the run may note: offered and carried out are one."""
+    firm = await chart.ref("Solar21")
+    before = len(await _stored(chart))
+    offered = await _offers(chart, run_id, agent)
+    call = {"ref": str(firm), "text": "They pay late"}
+    said = await _in_process(chart, run_id, agent, "world_note", call)
+    seen = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+    assert _inside(seen)["name"] == "Solar21"
+    may = "world_note" in offered
+    # The model hears of it in one sentence, before it promises a note and when it tries.
+    assert ("No note can be written" in seen.partition("<tool_output")[0]) is not may
+    assert said.startswith("Noted" if may else "ERROR: No note can be written"), said
+    assert len(await _stored(chart)) == before + may
+    return may
+
+
+@pytest.mark.parametrize("where", ["oscar", "own", "temporary"])
+@pytest.mark.parametrize("step", STEPS)
+async def test_what_began_in_private_becomes_no_note(chart: Chart, where: str, step: Step) -> None:
+    begun = await _begins(chart, where)
+    agent = await _agent(chart, *ALL_ODOO)
+    assert not await _may(chart, await step(chart, agent, begun), agent)
+
+
+@pytest.mark.parametrize("where", ["schedule", "department"])
+@pytest.mark.parametrize("step", STEPS)
+async def test_the_work_of_a_department_is_noted(chart: Chart, where: str, step: Step) -> None:
+    begun = await _begins(chart, where)
+    agent = await _agent(chart, *ALL_ODOO)
+    assert await _may(chart, await step(chart, agent, begun), agent)
+
+
+@pytest.mark.parametrize("step", STEPS)
+async def test_an_origin_nobody_can_tell_counts_as_private(chart: Chart, step: Step) -> None:
+    """The run it came from is gone."""
+    begun = await _begins(chart, "schedule")
+    agent = await _agent(chart, *ALL_ODOO)
+    # What `begun` itself came from: it is still there, and says so.
+    of = {**STAMP, "parent_run_id": str(uuid.uuid4())}
+    await chart.acme.change(m.AgentRun, begun, source="delegation", context=of)
+    assert not await _may(chart, await step(chart, agent, begun), agent)
+
+
+@pytest.mark.parametrize("step", [_delegated, _decided, _set_off])
+async def test_a_run_that_is_gone_tells_no_origin(chart: Chart, step: Step) -> None:
+    begun = await _begins(chart, "schedule")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await step(chart, agent, begun)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.AgentRun).where(m.AgentRun.id == begun))
+    assert not await _may(chart, run_id, agent)
+
+
+@pytest.mark.parametrize("source", ["delegation", "decision", "handoff", "chat"])
+async def test_a_run_that_does_not_say_where_it_came_from(chart: Chart, source: str) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    assert not await _may(chart, await _run_of(chart, agent, source=source, context=STAMP), agent)
+
+
+async def test_a_flow_somebodys_own_agent_worked_in(chart: Chart) -> None:
+    own = await _own_agent(chart, await chart.person("anna", *ALL_ODOO))
+    agent = await _agent(chart, *ALL_ODOO)
+    for asked, may in ((agent, True), (own, False)):
+        look = await _run_of(chart, asked, source="flow", context=STAMP)
+        flow = await _flow(chart, context={"stages": {"look": {"run_id": str(look)}}})
+        assert await _may(chart, await _stage(chart, agent, flow), agent) is may
+
+
+async def test_a_flow_that_is_gone(chart: Chart) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    assert not await _may(chart, await _stage(chart, agent, uuid.uuid4()), agent)
+
+
+async def test_a_handoff_somebody_raised_by_hand_is_no_secret(chart: Chart) -> None:
+    anna = await chart.person("anna", *ALL_ODOO)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        hers = (await db.get_one(m.OrgMember, anna)).subject_uuid
+    agent = await _agent(chart, *ALL_ODOO)
+    assert await _may(chart, await _handed(chart, agent, created_by=hers), agent)
+    # By an agent, and nobody can tell in which run.
+    assert not await _may(chart, await _handed(chart, agent), agent)

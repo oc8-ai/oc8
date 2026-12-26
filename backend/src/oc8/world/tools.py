@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
+from oc8.data_rights.private_work import began_in_private
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.runtime.fencing import fence, one_line
@@ -48,6 +49,11 @@ logger = logging.getLogger(__name__)
 
 #: For what is hidden, what is not there and what does not hang together.
 NOTHING: Final = "I can't find anything about this that you may see."
+#: Why `world_note` is not there: `began_in_private`, or nobody can tell.
+_NO_NOTES: Final = (
+    "No note can be written in this run: its work may come from a private conversation, and "
+    "others read notes."
+)
 
 #: The most characters of an answer, with all that is around it.
 MOST_CHARS: Final = 6000
@@ -93,7 +99,7 @@ async def _open_to(
     if asker.outside:
         return FOR_OUTSIDE
     tools = WORLD_TOOL_NAMES
-    if not await _may_note(db, run, agent):
+    if await began_in_private(db, run):
         tools -= {WORLD_NOTE.name}
     if asker.kind != "person" or asker.member_id is None:
         return tools
@@ -105,19 +111,6 @@ async def _open_to(
     role = claimed_role(run, member.id) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
     return tools if perm(WORLD, VIEW) in authority.tenant_wide else frozenset()
-
-
-async def _may_note(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> bool:
-    """Only an agent of a department: others read a note, and what somebody says to Oscar
-    or their own agent is theirs. A temporary chat leaves nothing behind."""
-    from oc8.chat.temporary import in_temporary_chat
-    from oc8.departments.personal import withholds_content_from_trail
-
-    return not (
-        agent.is_tenant_assistant
-        or await withholds_content_from_trail(db, agent.id)
-        or await in_temporary_chat(db, run.context)
-    )
 
 
 async def _asker_of(db: AsyncSession, run: m.AgentRun) -> Asker:
@@ -155,6 +148,8 @@ async def execute_world_tool(
 ) -> str:
     """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
     if run is None or tc.name not in await _open_to(db, run, agent, await _asker_of(db, run)):
+        if run is not None and tc.name == WORLD_NOTE.name and await began_in_private(db, run):
+            return f"ERROR: {_NO_NOTES}"
         return f"ERROR: {tc.name} is not available in this run"
     try:
         asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
@@ -293,6 +288,7 @@ async def _look(
 ) -> Asked[_Told | None]:
     ref_id = _ref(arguments, "ref")
     grant = await _grant(db, run, agent)
+    private = await began_in_private(db, run)
 
     async def thing(db: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told | None:
         found = await read.view(db, sight, ref_id)
@@ -322,6 +318,8 @@ async def _look(
             said = [f"Linked are more of: {', '.join(found.more_of)}."]
         if found.notes:
             said.append("Notes are the words of people and agents, no facts of a system.")
+        if private and not who["asker"].outside:
+            said.append(_NO_NOTES)
         if agent.is_tenant_assistant and not grant.granted:
             said.append("No queries: the person has let you use no system in this conversation.")
         return _Told(
