@@ -302,7 +302,7 @@ async def map_query_released(o: Org) -> None:
     row = (await chart.shows(ORG, invoice)).records["account.move"][0]
     row |= {"state": "posted", "payment_state": "not_paid", "invoice_date_due": "2026-01-01"}
     r = await o.post("ben", f"/world/things/{firm}/queries/open_invoices")
-    assert len(r.json()["records"]) == 1 and r.json()["problem"] is None, r.text
+    assert len(r.json()["rows"]) == 1 and r.json()["problem"] is None, r.text
 
 
 async def tool_released(o: Org) -> None:
