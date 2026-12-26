@@ -29,7 +29,7 @@ from oc8.chat.live import (
     trigger_names,
 )
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
-from oc8.chat.told import hidden_messages
+from oc8.chat.told import hidden_messages, shown_parts
 from oc8.data_rights.results import hidden_runs
 from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
 from oc8.runtime.person import whose_runs
@@ -177,6 +177,9 @@ async def get_live(
     withheld = await hidden_messages(
         db, [i.message for i in items if i.message is not None], member_id=actor.member.id
     )
+    parts = await shown_parts(
+        db, [i.message for i in items if i.message is not None], member_id=actor.member.id
+    )
     # A stop on its way (`Wird gestoppt …`), for the runs still going.
     stops = await stop_requests(
         db,
@@ -194,6 +197,7 @@ async def get_live(
                         db,
                         actor.principal.tenant_id,
                         hidden=item.message.id in withheld,
+                        parts=parts[item.message.id],
                     )
                     if item.message is not None
                     else None

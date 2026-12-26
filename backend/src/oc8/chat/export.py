@@ -1,7 +1,8 @@
 """A chat as a file (spec §5.5): Markdown for people, JSON for machines.
 
 Markdown is the conversation the person is looking at -- the current path
-only, who spoke and when, and the *names* of attached files. JSON is the whole
+only, who spoke and when, the sources an answer cites by number, and the *names*
+of attached files. JSON is the whole
 tree (every branch) so a later import can rebuild it. Neither carries file
 contents, the chat's knowledge base, or tool steps: an export is a transcript,
 not a data dump.
@@ -13,7 +14,7 @@ import datetime as dt
 import re
 import unicodedata
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from sqlalchemy import select
@@ -21,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.turn_context import NOTICE_PREFIX
+
+type _Sources = Mapping[uuid.UUID, list[dict[str, Any]]]
 
 _MAX_SLUG = 80
 #: In the Markdown, in place of an answer its reader may not see (`chat.told`).
@@ -79,6 +82,11 @@ def _speaker(message: m.ChatMessage, agent_name: str) -> tuple[str, str]:
     return agent_name or "Assistant", message.content
 
 
+def _source_line(item: Mapping[str, Any]) -> str:
+    said = (item.get("system"), item.get("title"), item.get("url"))
+    return f"- [{item.get('n')}] {', '.join(_one_line(str(one)) for one in said if one)}"
+
+
 def export_markdown(
     session: m.ChatSession,
     path: list[m.ChatMessage],
@@ -86,6 +94,7 @@ def export_markdown(
     *,
     agent_name: str = "",
     hidden: Collection[uuid.UUID] = (),
+    sources: _Sources | None = None,
     exported_at: dt.datetime | None = None,
 ) -> str:
     title = _one_line(session.title) or "Chat"
@@ -100,6 +109,9 @@ def export_markdown(
             lines += [f"_Mode: {_one_line(message.mode)}_", ""]
         if content.strip():
             lines += [content.strip(), ""]
+        cited = [] if message.id in hidden else (sources or {}).get(message.id, [])
+        if cited:
+            lines += ["Sources:", "", *map(_source_line, cited), ""]
         names = attachments.get(message.id, [])
         if names:
             lines += ["Attachments:", ""]
@@ -114,8 +126,12 @@ def export_json(
     attachments: dict[uuid.UUID, list[str]] | None = None,
     *,
     hidden: Collection[uuid.UUID] = (),
+    sources: _Sources | None = None,
 ) -> dict[str, Any]:
+    """`sources`: by message the items of its `sources` part, as its reader gets them
+    (`chat.told.shown_parts`)."""
     names = attachments or {}
+    cited = sources or {}
     return {
         "id": str(session.id),
         "title": session.title,
@@ -130,6 +146,7 @@ def export_json(
                 "createdAt": _stamp(msg.created_at),
                 "mode": msg.mode,
                 "attachments": names.get(msg.id, []),
+                "sources": [] if msg.id in hidden else cited.get(msg.id, []),
             }
             for msg in messages
         ],

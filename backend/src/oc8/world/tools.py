@@ -17,15 +17,25 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, get_args
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
+from oc8.data_rights.touched import system_in
+from oc8.db.savepoints import contained
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
+from oc8.records.sources import (
+    CITE_FIELD,
+    MOST_PER_ANSWER,
+    Source,
+    give_numbers,
+    how_to_cite,
+    record_key,
+)
 from oc8.runtime.fencing import fence, one_line
 from oc8.world import read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
@@ -152,9 +162,14 @@ async def execute_world_tool(
             "The company overview is busy and looked nothing up, which says nothing of what is "
             f"there. Try again in {asked.busy_for} seconds."
         )
-    text, told = _written(asked)
-    await _remember(db, run, [entry["oc8_url"] for entry in told if entry.get("oc8_url")])
-    await _note(db, run, agent, tc, len(told), originating_operator)
+    told = asked.answer or _Told(asked.made_from)
+    told = replace(told, parts=_citable(told.parts))
+    kept = _written(asked, told)
+    entries = [entry for some in kept.values() for entry in some]
+    # Before the numbers, which hold the run's row: a system's answer does it in this order.
+    await _remember(db, run, [entry["oc8_url"] for entry in entries if entry.get("oc8_url")])
+    text = _text(asked, told, await _numbered(db, run, kept))
+    await _note(db, run, agent, tc, len(entries), originating_operator)
     return text
 
 
@@ -401,7 +416,7 @@ async def _ask(
                 kind=found.kind,
                 asked_at=_time(dt.datetime.now(dt.UTC)),
             ),
-            parts={"records": [_live(one, found.urls) for one in found.records]},
+            parts={"records": [_live(one, found) for one in found.records]},
             more=found.more,
             rest=lambda _: "This query gives no more of them: the rest is in the system itself.",
             notes=notes,
@@ -496,6 +511,17 @@ def _where(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
         system=_clean(card.system),
         record=_clean(found.record_id) if found else None,
         oc8_url=found.url if found else None,
+        **{CITE_FIELD: _source(card, found) if found else None},
+    )
+
+
+def _source(card: Card, at: ways.Pointer) -> Source:
+    return Source(
+        record_key(system_in(at.mark), at.entity, at.record_id),
+        _clean(card.name) or f"{card.kind} #{_clean(at.record_id)}",
+        at.url or "",
+        _clean(card.system),
+        frozenset({at.mark}),
     )
 
 
@@ -520,11 +546,21 @@ def _record(one: Record, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]
     )
 
 
-def _live(record: Mapping[str, Any], urls: Mapping[str, str]) -> dict[str, Any]:
+def _live(record: Mapping[str, Any], found: ways.QueryResult) -> dict[str, Any]:
     """A record of a query, as the system has it now."""
     id_ = str(record.get("id", ""))
-    fields = {name: value for name, value in record.items() if name != "id"}
-    return _set(record=_clean(id_), oc8_url=urls.get(id_)) | _within(fields, _MOST_FACTS)
+    # The system may have a field named like oc8's own.
+    fields = {name: value for name, value in record.items() if name not in ("id", CITE_FIELD)}
+    name, url = record.get("name"), found.urls.get(id_)
+    source = Source(
+        record_key(system_in(found.mark), found.entity, id_),
+        _clean(name) if name and isinstance(name, str) else f"{found.kind} #{_clean(id_)}",
+        url or "",
+        _clean(found.system),
+        frozenset({found.mark}),
+    )
+    own = _set(record=_clean(id_), oc8_url=url, **{CITE_FIELD: source if id_ else None})
+    return own | _within(fields, _MOST_FACTS)
 
 
 def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
@@ -590,21 +626,55 @@ def _json(value: Any) -> str:
 # -------------------------------------------------------------------------- the answer
 
 
-def _written(asked: Asked[_Told | None]) -> tuple[str, list[Mapping[str, Any]]]:
-    """The text for the model, no longer than `MOST_CHARS`, and the entries in it."""
-    told = asked.answer or _Told(asked.made_from)
+_Parts = Mapping[str, Sequence[Mapping[str, Any]]]
+
+
+async def _numbered(db: AsyncSession, run: m.AgentRun, kept: _Parts) -> _Parts:
+    """The first records with the numbers they are cited by: only what is told gets one."""
+    sources = [entry[CITE_FIELD] for some in kept.values() for entry in some if CITE_FIELD in entry]
+    numbers: Mapping[str, int] = {}
+    try:
+        async with contained(db):
+            numbers = await give_numbers(db, run, sources)
+    except Exception as exc:
+        logger.warning("records of the map got no numbers: %s", type(exc).__name__)
+    return _cited(kept, {key: f"[{n}]" for key, n in numbers.items()})
+
+
+def _citable(parts: _Parts) -> _Parts:
+    """Only the first records with what makes them citable."""
+    found = [entry[CITE_FIELD] for some in parts.values() for entry in some if CITE_FIELD in entry]
+    keys = list(dict.fromkeys(source.key for source in found))[:MOST_PER_ANSWER]
+    return _cited(parts, {source.key: source for source in found if source.key in keys})
+
+
+def _cited(parts: _Parts, by_key: Mapping[str, Any]) -> _Parts:
+    """Each entry cited as `by_key` has it, or not at all."""
+    return {
+        part: [
+            {
+                name: by_key[value.key] if name == CITE_FIELD else value
+                for name, value in entry.items()
+                if name != CITE_FIELD or value.key in by_key
+            }
+            for entry in some
+        ]
+        for part, some in parts.items()
+    }
+
+
+def _written(asked: Asked[_Told | None], told: _Told) -> _Parts:
+    """The entries that have room in a text of `MOST_CHARS`."""
     room = MOST_CHARS
     while True:
         kept = _fitting(told.parts, room)
-        text = _text(asked, told, kept)
-        if len(text) <= MOST_CHARS or not any(kept.values()):
-            return text, [entry for some in kept.values() for entry in some]
-        room -= len(text) - MOST_CHARS
+        size = len(_text(asked, told, kept))
+        if size <= MOST_CHARS or not any(kept.values()):
+            return kept
+        room -= size - MOST_CHARS
 
 
-def _fitting(
-    parts: Mapping[str, Sequence[Mapping[str, Any]]], room: int
-) -> dict[str, Sequence[Mapping[str, Any]]]:
+def _fitting(parts: _Parts, room: int) -> dict[str, Sequence[Mapping[str, Any]]]:
     """The first entries of each part: as many as its share has room for, and then what
     the others left free."""
     sizes = {name: [len(_json(entry)) + 2 for entry in some] for name, some in parts.items()}
@@ -620,9 +690,7 @@ def _fitting(
     return {name: some[: count[name]] for name, some in parts.items()}
 
 
-def _text(
-    asked: Asked[_Told | None], told: _Told, kept: Mapping[str, Sequence[Mapping[str, Any]]]
-) -> str:
+def _text(asked: Asked[_Told | None], told: _Told, kept: _Parts) -> str:
     left_out = {
         name: all_[len(kept[name]) :]
         for name, all_ in told.parts.items()
@@ -648,6 +716,9 @@ def _text(
     lines += told.notes
     if asked.by_own_login:
         lines.append("Of some systems only what the person's own login opens is shown.")
+    cited = [entry[CITE_FIELD] for some in kept.values() for entry in some if CITE_FIELD in entry]
+    if cited:
+        lines.append(how_to_cite(str(cited[0])))
     chunks += [f"{_json(name)}:{_json(value)}" for name, value in told.head.items()]
     for name, some in kept.items():
         if some:

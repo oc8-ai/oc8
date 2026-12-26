@@ -33,7 +33,7 @@ from oc8.data_rights.releases import (
     release_for,
     team_departments,
 )
-from oc8.data_rights.touched import note_areas, system_key
+from oc8.data_rights.touched import entries_in, note_areas, system_key
 from oc8.db.savepoints import contained
 
 if TYPE_CHECKING:
@@ -493,6 +493,16 @@ async def apply_check(
     if check.refusal is None:
         return decision
     return Decision(Effect.DENY, check.refusal, reason_code=DATA_RIGHTS)
+
+
+def entries_read(conn: m.McpConnection, check: DataCheck) -> frozenset[str] | None:
+    """What `apply_check` notes of the checked call, for one thing it gave. None: it says
+    of no entry that it was read, so nobody can tell who may see it."""
+    if check.refusal is not None or check.no_login or check.conversation is not None:
+        return None
+    if check.reads_data:
+        return entries_in(system_key(conn), check.areas, check.login_owner)
+    return None if is_data_system(conn) else frozenset()
 
 
 def no_access_text(conn: m.McpConnection | None = None, asker: Asker | None = None) -> str:

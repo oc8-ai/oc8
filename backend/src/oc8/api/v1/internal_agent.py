@@ -264,6 +264,7 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
+from oc8.records.sources import number_records, sent_in_words
 from oc8.runtime.approval_resume import (
     Decisions,
     HeldCall,
@@ -1880,6 +1881,7 @@ async def _finish_elicitation(
     #: The files the held call's result kept (oc8.agent.run_files).
     held_kept: list[KeptFile] = []
     overview: str | None = None
+    cite: str | None = None
     if changed is not None:
         output = f"ERROR: {changed}"
     elif conn is None or not tool:
@@ -2072,6 +2074,17 @@ async def _finish_elicitation(
                 arguments=arguments,
                 output=output,
             )
+            output, cite = await number_records(
+                db,
+                run=run,
+                conn=conn,
+                check=held_check,
+                tool=tool,
+                arguments=arguments,
+                output=output,
+                issued=issued,
+                ctx=ctx,
+            )
             if issued and held_writes:
                 await note_approved_result(
                     db,
@@ -2103,7 +2116,7 @@ async def _finish_elicitation(
                 role="user",
                 content=(
                     f"The same call {tool} finished with the operator's answer:\n"
-                    f"{with_overview(output, overview)}"
+                    f"{with_overview(output, cite, overview)}"
                 ),
             )
         )
@@ -4695,7 +4708,7 @@ async def _dispatch_one_tool(
         run,
         ctx,
         body.name,
-        tc.arguments,
+        sent_in_words(ctx, tc.name, tc.arguments, core=is_control_call, config=cfg),
         strict=not is_control_call,
         connection=conn.name if conn is not None and not is_control_call else None,
     )
@@ -5335,6 +5348,7 @@ async def _dispatch_one_tool(
     dispatched = True
     tool_error: ToolError | None = None
     overview: str | None = None
+    cite: str | None = None
     #: A frame denial's PDP reason, for the call record (tool_error carries
     #: the model's sentence instead).
     denial_record_reason: str | None = None
@@ -5812,6 +5826,16 @@ async def _dispatch_one_tool(
                 arguments=tc.arguments,
                 output=output,
             )
+            output, cite = await number_records(
+                db,
+                run=run,
+                conn=conn,
+                check=data_check,
+                tool=tc.name,
+                arguments=tc.arguments,
+                output=output,
+                issued=issued,
+            )
             if issued and writes:
                 await note_approved_result(
                     db,
@@ -5941,7 +5965,7 @@ async def _dispatch_one_tool(
     # Append the tool result to the transcript. This must come directly after the
     # assistant message that requested the call -- anything inserted between the
     # two invalidates the request for a strict provider.
-    told = with_overview(output, overview)
+    told = with_overview(output, cite, overview)
     transcript.append(
         _from_message(NeutralMessage(role="tool", content=told, tool_call_id=tc.id, name=tc.name))
     )

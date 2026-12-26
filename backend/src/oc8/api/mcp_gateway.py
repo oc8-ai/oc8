@@ -170,6 +170,7 @@ from oc8.realtime.emit import (
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
+from oc8.records.sources import number_records, sent_in_words
 from oc8.runtime.approval_resume import (
     call_target,
     claim_approval,
@@ -1195,6 +1196,14 @@ async def _call_tool(
     value_spec = cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
+    # Before anything judges the call: it is this one that is sent.
+    arguments = sent_in_words(
+        run.context,
+        name,
+        arguments,
+        core=is_core_call(name, routed=routed),
+        config=cfg,
+    )
     scopes = _manifest_scopes(conn)
     if conn is not None and scopes is None:
         warn_unclassified_connection(conn.id, conn.name)
@@ -1958,7 +1967,7 @@ async def _call_tool(
                 arguments=tc.arguments,
                 result=replay,
             )
-            replay, _issued = await enrich_and_remember(
+            replay, issued = await enrich_and_remember(
                 db,
                 tenant_id=run.tenant_id,
                 scope=await link_scope(db, run=run),
@@ -1966,6 +1975,16 @@ async def _call_tool(
                 tool_name=tc.name,
                 arguments=tc.arguments,
                 output=replay,
+            )
+            replay, cite = await number_records(
+                db,
+                run=run,
+                conn=conn,
+                check=data_check,
+                tool=tc.name,
+                arguments=tc.arguments,
+                output=replay,
+                issued=issued,
             )
             await _audit_result(
                 db,
@@ -1976,7 +1995,7 @@ async def _call_tool(
                 ok=not replay.startswith("ERROR:"),
             )
             await db.commit()
-            return _tool_result(with_overview(replay, overview))
+            return _tool_result(with_overview(replay, cite, overview))
 
     # Before the call, never after: the point is that the recipient is not
     # reached a second time, and a check that ran afterwards would only be able
@@ -2220,6 +2239,16 @@ async def _call_tool(
         arguments=tc.arguments,
         output=output,
     )
+    output, cite = await number_records(
+        db,
+        run=run,
+        conn=conn,
+        check=data_check,
+        tool=tc.name,
+        arguments=tc.arguments,
+        output=output,
+        issued=issued,
+    )
     if issued and writes:
         await note_approved_result(
             db,
@@ -2242,7 +2271,7 @@ async def _call_tool(
     # oc8's own lines, after the fence: how the agent gets each fetched file
     # into its own workspace.
     told = "\n".join([fenced, *_fetch_lines(run.id, kept)])
-    return _tool_result(with_overview(told, overview))
+    return _tool_result(with_overview(told, cite, overview))
 
 
 def _fetch_lines(run_id: uuid.UUID, kept: list[KeptFile]) -> list[str]:

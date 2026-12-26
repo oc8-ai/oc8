@@ -68,6 +68,7 @@ from oc8.realtime.emit import (
     works_for_run,
 )
 from oc8.records.registry import link_scope
+from oc8.records.sources import in_words, stored_sources
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.adapter import RuntimeAdapter, runs_in_process
 from oc8.runtime.agent_status import (
@@ -2451,6 +2452,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 return bodies
 
             run_error: str | None = None
+            #: The answer with its numbers.
+            chat_answer = ""
             try:
                 # The pinned runtime_ref, so a runtime assignment not yet
                 # published cannot move a run already in flight (or resumed)
@@ -2554,11 +2557,17 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     # row gets it only further down). The context was read
                     # before the runtime ran: the isolated runtime's commit
                     # expires `run`.
-                    result.output = await vet_answer_links(
-                        db,
-                        tenant_id=tenant_id,
-                        scope=await link_scope(db, context=links_context, task_id=result.task_id),
-                        text=result.output,
+                    scope = await link_scope(db, context=links_context, task_id=result.task_id)
+                    chat_answer = await vet_answer_links(
+                        db, tenant_id=tenant_id, scope=scope, text=result.output
+                    )
+                    # Only the chat message lists what its numbers stand for. Checked
+                    # once more: a source has an address and a name of its own.
+                    worded = in_words(chat_answer, await stored_sources(db, run_id))
+                    result.output = (
+                        await vet_answer_links(db, tenant_id=tenant_id, scope=scope, text=worded)
+                        if worded != chat_answer
+                        else chat_answer
                     )
             except Exception as exc:  # persist failure, never crash the worker
                 run_error = repr(exc)
@@ -3015,7 +3024,9 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             load_responsibility_for_run,
                         )
 
-                        await record_assistant_reply(db, run=run, output=result.output)
+                        await record_assistant_reply(
+                            db, run=run, output=chat_answer or result.output
+                        )
                         done_sender = await _current_chat_sender(db, run)
                         if done_sender is not None and is_quiet_followup(
                             run, await load_responsibility_for_run(db, run=run)

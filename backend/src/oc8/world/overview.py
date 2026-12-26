@@ -80,8 +80,9 @@ async def overview_for(
         return None
 
 
-def with_overview(output: str, overview: str | None) -> str:
-    return output if overview is None else f"{output}\n{overview}"
+def with_overview(output: str, *told: str | None) -> str:
+    """`output` and what oc8 itself has to say along with it."""
+    return "\n".join([output, *(one for one in told if one is not None)])
 
 
 async def _overview(

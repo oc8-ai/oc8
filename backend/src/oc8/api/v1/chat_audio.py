@@ -62,6 +62,7 @@ from oc8.modelrouter.speech import (
     synthesize,
     transcribe_incoming,
 )
+from oc8.records.sources import in_words, part_items
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -380,7 +381,7 @@ async def speak_message(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
     if msg.role != "assistant":
         raise HTTPException(status.HTTP_409_CONFLICT, "only an answer can be read aloud")
-    content = msg.content or ""
+    content = in_words(msg.content or "", part_items(msg.parts), "drop")
     # Checked before stripping too, so no markdown pass sees an oversized text.
     if len(content) > _MAX_RAW_CHARS:
         raise _too_long()

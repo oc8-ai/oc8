@@ -299,6 +299,7 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
+from oc8.records.sources import in_words, number_records, run_sources, sent_in_words
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
 from oc8.runtime.approval_resume import (
@@ -2465,6 +2466,7 @@ async def run_agent(
                         )
                         held_nudge = False
                         held_overview: str | None = None
+                        held_cite: str | None = None
                         if held_direct and effect != "refuse":
                             checked = await _direct_right_check(
                                 held_decision,
@@ -2767,6 +2769,17 @@ async def run_agent(
                                 arguments=arguments,
                                 output=finished,
                             )
+                            finished, held_cite = await number_records(
+                                db,
+                                run=run_row,
+                                conn=_conn_named(held_route[0]),
+                                check=held_check,
+                                tool=held_route[6],
+                                arguments=arguments,
+                                output=finished,
+                                issued=held_issued,
+                                ctx=parked_ctx,
+                            )
                             if held_issued and held_writes:
                                 await note_approved_result(
                                     db,
@@ -2782,7 +2795,7 @@ async def run_agent(
                                 content=(
                                     f"The same call {tool_name} finished with the "
                                     f"operator's answer:\n"
-                                    f"{overviews.with_overview(finished, held_overview)}"
+                                    f"{overviews.with_overview(finished, held_cite, held_overview)}"
                                 ),
                             )
                         )
@@ -3589,10 +3602,14 @@ async def run_agent(
                     output_text = await vet_answer_links(
                         db, tenant_id=tenant_id, scope=links_scope, text=raw_output
                     )
+                    cited = run_sources(run_row.context if run_row is not None else None)
                     # Cut first, vet after: cutting a vetted text could shorten an
                     # issued URL into a different, unissued one.
                     activity_detail = await vet_answer_links(
-                        db, tenant_id=tenant_id, scope=links_scope, text=raw_output[:500]
+                        db,
+                        tenant_id=tenant_id,
+                        scope=links_scope,
+                        text=in_words(raw_output[:500], cited),
                     )
 
                     task.state = "done"
@@ -3874,8 +3891,8 @@ async def run_agent(
                     call_focus = focus_spec
                     call_outward = outward_tools
                     auth_tc = tc
+                    found = server.route(tc.name) if isinstance(server, RoutedToolset) else None
                     if isinstance(server, RoutedToolset):
-                        found = server.route(tc.name)
                         if found is not None:
                             bundle = server.auth_by_connection.get(found.connection)
                             if isinstance(bundle, _McpAuth):
@@ -3892,6 +3909,14 @@ async def run_agent(
                         owner.config
                         if owner is not None and isinstance(owner.config, dict)
                         else connection_config
+                    )
+                    # Before anything judges the call: it is this one that is sent.
+                    tc.arguments = auth_tc.arguments = sent_in_words(
+                        run_row.context if run_row is not None else None,
+                        auth_tc.name,
+                        tc.arguments,
+                        core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
+                        config=call_config,
                     )
                     call_value_spec: dict[str, Any] | None = per_value
                     if skill_metric_keys:
@@ -4730,6 +4755,7 @@ async def run_agent(
                             _tool_call_started_at = dt.datetime.now(dt.UTC)
                         tool_error: ToolError | None = None
                         overview: str | None = None
+                        cite: str | None = None
                         #: A frame denial's PDP reason, for the call record
                         #: (tool_error carries the model's sentence instead).
                         denial_record_reason: str | None = None
@@ -5330,6 +5356,16 @@ async def run_agent(
                                     arguments=tc.arguments,
                                     output=output,
                                 )
+                                output, cite = await number_records(
+                                    db,
+                                    run=run_row,
+                                    conn=_conn_named(call_key),
+                                    check=data_check,
+                                    tool=auth_tc.name,
+                                    arguments=tc.arguments,
+                                    output=output,
+                                    issued=issued,
+                                )
                                 if issued and writes:
                                     await note_approved_result(
                                         db,
@@ -5561,7 +5597,7 @@ async def run_agent(
                         messages.append(
                             NeutralMessage(
                                 role="tool",
-                                content=overviews.with_overview(output, overview),
+                                content=overviews.with_overview(output, cite, overview),
                                 tool_call_id=tc.id,
                                 name=tc.name,
                             )

@@ -121,6 +121,8 @@ class Pointer:
     tool: str | None
     arguments: dict[str, Any]
     url: str | None
+    #: As `SeenRef` has it.
+    mark: str
 
 
 @dataclass(frozen=True)
@@ -156,6 +158,9 @@ class QueryResult:
     silent: list[str]
     by_own_login: bool
     made_from: Marks
+    #: What the records are to their system, and the mark of what it said of them.
+    entity: str
+    mark: str
     #: The links to the records, by id.
     urls: Mapping[str, str] = field(default_factory=dict)
 
@@ -513,7 +518,8 @@ async def pointer(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Pointer:
         released = ref.entity in sight.kinds.get(source.id, ())
         login = own.login if own and not released else await login_of(db, source)
         url = _url(source, conn, declared, login, ref)
-    return Pointer(sight.systems[source.id], ref.entity, ref.record_id, tool, arguments, url)
+    system = sight.systems[source.id]
+    return Pointer(system, ref.entity, ref.record_id, tool, arguments, url, ref.mark)
 
 
 async def pointers(
@@ -681,7 +687,8 @@ async def run_query(
     own = asking.login.owner_member_id is not None
     area = asking.declared.data_areas[query.entity]
     owner = f"member:{sight.member_id}" if own else area
-    made_from = {f"{asking.source.system_key}:{owner}", *(one.mark for one in about)}
+    mark = f"{asking.source.system_key}:{owner}"
+    made_from = {mark, *(one.mark for one in about)}
     return QueryResult(
         sight.systems[ref.source_id],
         asking.kind_of(query),
@@ -692,6 +699,8 @@ async def run_query(
         sorted(sight.silent),
         sight.by_own_login or own,
         sight.own_marks | made_from | (_everything(sight) if not records else frozenset()),
+        query.entity,
+        mark,
         urls,
     )
 
