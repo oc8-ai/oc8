@@ -20,7 +20,8 @@ from oc8.world.sync import PassResult, sync_once, sync_source
 from tests.world.source import MARKER, Bridge, Call, Company
 from tests.world.test_sources import call
 
-NOW = dt.datetime.now(dt.UTC).replace(microsecond=0)
+#: Fixed: at the hour a night begins, the passes of a test would fall into two.
+NOW = dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.UTC)
 STEP = dt.timedelta(minutes=5)
 PARTNER, LEAD, ORDER = "res.partner", "crm.lead", "sale.order"
 INVOICE, TASK, PROJECT = "account.move", "project.task", "project.project"
@@ -357,6 +358,21 @@ async def test_it_goes_on_where_it_was_stopped(erp: Erp, monkeypatch: pytest.Mon
     erp.bridge.calls.clear()
     await erp.once()
     assert len(await erp.refs()) == 800
+
+
+async def test_it_goes_on_filling_when_a_night_begins(erp: Erp) -> None:
+    erp.bridge.records[PARTNER] = [
+        partner(n, dt.timedelta(minutes=5000 - n)) for n in range(1, 2501)
+    ]
+    erp.clock = NOW.replace(hour=1, minute=56)
+    await erp.once()
+    there = len(await erp.refs())
+    assert 0 < there < 2500
+    # The night's work of the other kinds takes some of the pages, not all.
+    await erp.once()
+    assert len(await erp.refs()) > there
+    await erp.quiet()
+    assert len(await erp.refs()) == 2500
 
 
 async def test_two_workers_fetch_once(erp: Erp) -> None:
@@ -736,6 +752,15 @@ async def test_a_private_customer_nobody_names_any_more_goes_at_night(erp: Erp) 
     erp.change(INVOICE, 1, partner_id=[1, "x"])
     await erp.once()
     assert set(await erp.refs()) == {1, 11, 20}
+
+
+async def test_a_night_that_begins_between_two_passes_only_puts_it_off(erp: Erp) -> None:
+    await nobody_names(erp)
+    # Two passes list for one night. The next would remove, but a new night has begun:
+    # first it is listed again.
+    erp.clock = NOW.replace(hour=1, minute=50) + dt.timedelta(days=2)
+    assert [(await erp.once()).removed for _ in range(5)] == [0, 0, 0, 0, 10]
+    assert set(await erp.refs()) == {11, 20}
 
 
 async def test_after_half_a_night_no_private_customer_goes(erp: Erp) -> None:
