@@ -9080,7 +9080,7 @@ msgstr ""
 msgid "Sign in again for {account}"
 msgstr ""
 
-msgid "Sign in again to add your chats. If that does not work, an administrator has to allow it first."
+msgid "Sign in again to add your chats."
 msgstr ""
 
 msgid "Sign in as…"
@@ -9114,6 +9114,9 @@ msgid "Sign-in identity updated"
 msgstr ""
 
 msgid "Signed-in devices"
+msgstr ""
+
+msgid "Signing in with this can fail if your company's Microsoft administrator does not allow it. Then sign in without the tick. Your mails and appointments go on as before."
 msgstr ""
 
 msgid "Signing in…"
@@ -12666,9 +12669,6 @@ msgid "Your changes to the instructions, tools and guardrails are replaced by th
 msgstr ""
 
 msgid "Your chats by date and project"
-msgstr ""
-
-msgid "Your chats cannot be added yet, not by signing in again either. An administrator has to allow it first."
 msgstr ""
 
 msgid "Your company"

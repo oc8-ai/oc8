@@ -268,6 +268,18 @@ describe("ConnectionsPage", () => {
     expect(screen.getByText("dialog:email")).toHaveAttribute("data-edits", "r2");
   });
 
+  it.each(["admin_consent_required", "access_denied", "provider_error"])(
+    "keeps the login there is when signing in again was refused (%s)",
+    (error) => {
+      mine.mockReturnValue({ data: [row({})], isLoading: false });
+      renderPage({ error, provider: "microsoft" });
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(screen.getByText("anna@acme.de")).toBeInTheDocument();
+      expect(complete).not.toHaveBeenCalled();
+      expect(disconnect).not.toHaveBeenCalled();
+    },
+  );
+
   it("opens a login with a password to change it", () => {
     mine.mockReturnValue({
       data: [row({ id: "r2", kind: "credential", integration: "odoo_mcp", provider: null })],

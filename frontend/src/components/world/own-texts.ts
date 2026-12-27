@@ -215,13 +215,9 @@ export function ownProblemText(source: OwnSource, button: boolean, t: T): string
       );
 }
 
-/** Not a problem: nobody has to give this permission. It is a choice of its
- *  own when signing in. Whether an administrator has allowed it is not known here. */
+/** Not a problem: nobody has to give this permission. */
 export const signInForChatsText = (t: T) =>
-  t(
-    "Sign in again to add your chats. If that does not work, an administrator has to allow it first.",
-    "Melde dich noch einmal an, um deine Chats hinzuzufügen. Klappt das nicht, muss es erst die Administration erlauben.",
-  );
+  t("Sign in again to add your chats.", "Melde dich noch einmal an, um deine Chats hinzuzufügen.");
 
 /** From when the chats are, of several accounts the oldest. The day is said unless it is
  *  `today`. */

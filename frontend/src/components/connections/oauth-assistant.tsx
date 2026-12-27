@@ -43,8 +43,6 @@ export function OAuthAssistant({
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const isOn = (option: ScopeOption) =>
     touched[option.key] ?? (option.key === preselect || heldAlready(option, mine, provider));
-  const isNotOffered =
-    owner === "me" && preselect !== undefined && !options.some(({ key }) => key === preselect);
   const toggle = (key: string, on: boolean) => setTouched((now) => ({ ...now, [key]: on }));
 
   // Only what is on screen: a box ticked before switching to the
@@ -85,14 +83,6 @@ export function OAuthAssistant({
           </li>
         ))}
       </ul>
-      {isNotOffered && (
-        <p className="text-sm text-muted-foreground">
-          {t(
-            "Your chats cannot be added yet, not by signing in again either. An administrator has to allow it first.",
-            "Deine Chats lassen sich noch nicht hinzufügen, auch nicht durch neues Anmelden. Das muss erst die Administration erlauben.",
-          )}
-        </p>
-      )}
       {options.length > 0 && (
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">{t("Optional", "Optional")}</legend>
@@ -116,6 +106,14 @@ export function OAuthAssistant({
               </span>
             </label>
           ))}
+          {preselect && (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "Signing in with this can fail if your company's Microsoft administrator does not allow it. Then sign in without the tick. Your mails and appointments go on as before.",
+                "Die Anmeldung damit kann fehlschlagen, wenn die Microsoft-Administration deiner Firma es nicht erlaubt. Melde dich dann ohne das Häkchen an. Deine Mails und Termine laufen weiter wie bisher.",
+              )}
+            </p>
+          )}
         </fieldset>
       )}
       <p className="text-xs text-muted-foreground">

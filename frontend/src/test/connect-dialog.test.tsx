@@ -211,7 +211,7 @@ describe("ConnectDialog", () => {
       integrations.mockReturnValue({ data: [{ ...MS, scopeOptions }], isLoading: false });
     const signIn = () =>
       fireEvent.click(screen.getByRole("button", { name: /^(Sign in with|Mit) Microsoft/ }));
-    const NOT_YET = /cannot be added yet|noch nicht hinzufügen/;
+    const REFUSED = /without the tick|ohne das Häkchen/;
 
     beforeEach(() => start.mockResolvedValue({ authorizationUrl: "https://x" }));
 
@@ -220,7 +220,6 @@ describe("ConnectDialog", () => {
       renderDialog("microsoft365", undefined, "teams_chats");
       expect(screen.getByRole("checkbox", { name: /Teams chats/ })).toBeChecked();
       expect(screen.getByRole("checkbox", { name: /Teams as me/ })).not.toBeChecked();
-      expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
       // The person goes on themselves.
       expect(start).not.toHaveBeenCalled();
       signIn();
@@ -248,28 +247,31 @@ describe("ConnectDialog", () => {
       offer(TEAMS, CHATS);
       renderDialog("microsoft365");
       for (const box of screen.getAllByRole("checkbox")) expect(box).not.toBeChecked();
-      expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
+      expect(screen.queryByText(REFUSED)).not.toBeInTheDocument();
     });
 
     it.each([
       [
         "en",
-        "Your chats cannot be added yet, not by signing in again either. An administrator has to allow it first.",
+        "Signing in with this can fail if your company's Microsoft administrator does not allow it. Then sign in without the tick. Your mails and appointments go on as before.",
       ],
       [
         "de",
-        "Deine Chats lassen sich noch nicht hinzufügen, auch nicht durch neues Anmelden. Das muss erst die Administration erlauben.",
+        "Die Anmeldung damit kann fehlschlagen, wenn die Microsoft-Administration deiner Firma es nicht erlaubt. Melde dich dann ohne das Häkchen an. Deine Mails und Termine laufen weiter wie bisher.",
       ],
-    ] as const)("says so when it is not offered (%s)", async (lang, text) => {
+    ] as const)("says what to do when Microsoft refuses it (%s)", async (lang, text) => {
       window.localStorage.setItem("oc8-lang", lang);
-      offer(TEAMS);
+      offer(CHATS);
       renderDialog("microsoft365", undefined, "teams_chats");
       expect(await screen.findByText(text)).toBeInTheDocument();
-      expect(screen.getByRole("checkbox")).not.toBeChecked();
-      signIn();
-      await waitFor(() =>
-        expect(start).toHaveBeenCalledWith({ provider: "microsoft", owner: "me" }),
-      );
+    });
+
+    it("says nothing of it at the organisation's sign-in", () => {
+      may.mockReturnValue(true);
+      offer(CHATS);
+      renderDialog("microsoft365", undefined, "teams_chats");
+      fireEvent.click(screen.getByLabelText("For the organisation"));
+      expect(screen.queryByText(REFUSED)).not.toBeInTheDocument();
     });
   });
 

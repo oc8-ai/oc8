@@ -253,14 +253,10 @@ describe("Teams chats", () => {
   });
 
   it.each([
-    [
-      "en",
-      "Sign in again to add your chats. If that does not work, an administrator has to allow it first.",
-      "Sign in again for Teams chats (anna@acme.de)",
-    ],
+    ["en", "Sign in again to add your chats.", "Sign in again for Teams chats (anna@acme.de)"],
     [
       "de",
-      "Melde dich noch einmal an, um deine Chats hinzuzufügen. Klappt das nicht, muss es erst die Administration erlauben.",
+      "Melde dich noch einmal an, um deine Chats hinzuzufügen.",
       "Neu anmelden für Teams-Chats (anna@acme.de)",
     ],
   ] as const)("without the permission are an offer, no warning (%s)", async (lang, text, name) => {
