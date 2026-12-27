@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, Asker
-from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS
+from oc8.data_rights.touched import AREAS_KEY, COLLEAGUES, OUTSIDE_WORDS
 from oc8.world import fetch, joins, read
 from oc8.world import sight as sight_module
 from oc8.world import things as things_module
@@ -544,7 +544,7 @@ async def _askers(chart: Chart, dice: random.Random) -> tuple[list[Eyes], list[m
     for one in eyes:
         one.marks = {chart.entry(area, of) for of, some in one.areas.items() for area in some}
         if one.asker is not OUTSIDE:
-            one.marks.add(OUTSIDE_WORDS)
+            one.marks |= {OUTSIDE_WORDS, COLLEAGUES}
         if one.has_login and one.agent is None:
             one.marks |= {f"{key}:member:{one.asker.member_id}" for key in chart.keys.values()}
     far = await chart.acme.agent(await chart.acme.team("Far"))
@@ -602,7 +602,13 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     askers, agents = await _askers(chart, world.dice)
     entries = [chart.entry(area) for area in sorted(ALL_ODOO)]
     persons = [f"{chart.keys['odoo']}:member:{eyes.asker.member_id}" for eyes in askers[2:]]
-    world.marks = [*entries, chart.entry("all", "desk"), OUTSIDE_WORDS, *sorted({*persons})]
+    world.marks = [
+        *entries,
+        chart.entry("all", "desk"),
+        OUTSIDE_WORDS,
+        COLLEAGUES,
+        *sorted({*persons}),
+    ]
     await world.fill(agents)
     if seed in NARROW:
         for of, lows in LOW.items():

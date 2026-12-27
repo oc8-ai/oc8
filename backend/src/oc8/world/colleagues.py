@@ -1,5 +1,6 @@
 """`colleague_find`: the directory for a run that works for a member. It is asked and fenced
-as the tools of the map are (`world.tools`), but marks no run: every member may see it.
+as the tools of the map are (`world.tools`). Every member may see it, so what it told marks
+the run as `COLLEAGUES` alone: that hides nothing inside, and keeps it from anybody outside.
 
 For whom is decided here alone (`who_asks`), for the offer of the tool and for its call."""
 
@@ -12,6 +13,7 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.data_rights.touched import COLLEAGUES
 from oc8.directory import read as directory
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.calls import Refused, Told, words_of
@@ -58,7 +60,7 @@ async def find(
             for one in found.items
         ]
         return Told(
-            frozenset(),
+            frozenset({COLLEAGUES}) if entries else frozenset(),
             parts={"colleagues": entries},
             more=found.next is not None,
             room=_ROOM,

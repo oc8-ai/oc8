@@ -57,7 +57,7 @@ from oc8.data_rights.releases import (
     shared_names,
     team_departments,
 )
-from oc8.data_rights.touched import OUTSIDE_WORDS, UNPLACED, system_key, systems_in_use
+from oc8.data_rights.touched import COLLEAGUES, OUTSIDE_WORDS, UNPLACED, system_key, systems_in_use
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
@@ -390,7 +390,7 @@ async def world_sight(
     inside = member is not None or asker.kind == "automatic"
     marks = set(granted.opened.marks)
     if inside:
-        marks.add(OUTSIDE_WORDS)
+        marks |= {OUTSIDE_WORDS, COLLEAGUES}
     if member is not None and granted.themselves and own_login:
         marks |= {f"{key}:member:{member.id}" for key in releases.systems}
     themselves = agent is None or agent.is_tenant_assistant
