@@ -23,6 +23,7 @@ from tests.connections.helpers import api
 from tests.data_rights.interrogation import (  # noqa: F401
     asking,
     bots,
+    chats,
     deciding,
     entering,
     mails,
@@ -348,3 +349,30 @@ async def test_a_backup_has_the_other_work_oscar_handed_on_and_can_be_restored(
         [question] = await db.scalars(select(m.Clarification))
         assert "ORDINARY-2" in question.question
         assert (await db.get_one(m.AgentRun, question.run_id)).task_id == task_there.id
+
+
+@pytest.mark.parametrize("path", ["/connections/members", "/oauth/connections", "/audit?limit=200"])
+async def test_no_administrator_is_told_that_a_member_has_their_chats_read(
+    world: Org, path: str
+) -> None:
+    """The same before she ticked the option and after."""
+    login = await chats.signs_in(world)
+    before = await world.get("adam", path)
+    await chats.ticks_the_option(world, login)
+    # Her own page needs it: the option stays ticked when she signs in again.
+    assert chats.TICKED in (await world.get("anna", "/connections/mine")).text
+    after = await world.get("adam", path)
+    assert chats.TICKED not in after.text, after.text
+    assert after.json() == before.json()
+
+
+async def test_nor_is_it_in_the_export_of_the_organisation(world: Org) -> None:
+    await chats.ticks_the_option(world, await chats.signs_in(world))
+    archive = (await world.post("adam", "/backup/export", {})).content
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        files = {i.name: tar.extractfile(i) for i in tar.getmembers()}
+        said = {name: raw.read().decode() for name, raw in files.items() if raw is not None}
+    assert "anna@acme.test" in said["tables/oauth_connection.ndjson"]
+    # What the capa asks for is in its manifest, for whomever.
+    told = [name for name, words in said.items() if chats.TICKED in words]
+    assert told == ["tables/capa_version.ndjson"], told
