@@ -9,21 +9,36 @@ import { useFocusAfterMore } from "@/components/world/load-more";
 import { Note, Section } from "@/components/world/thing-parts";
 import { formatCount, formatWhen } from "@/components/world/world-texts";
 import { refusalCode } from "@/lib/data-rights-api";
-import { useReadDirectoryAnew, useReadMicrosoft, type DirectorySource } from "@/lib/directory-api";
+import {
+  useLookAtDirectoryAgain,
+  useReadDirectoryAnew,
+  useReadMicrosoft,
+  type DirectorySource,
+} from "@/lib/directory-api";
 import { useLang, useT } from "@/lib/i18n";
-import { failedText, mayShowAgainText } from "./directory-texts";
+import { failedText } from "./directory-texts";
 
-export function Microsoft({ source }: { source: DirectorySource | null }) {
+/** `stopped`: it is no longer looked whether what is due was read. */
+export function Microsoft({
+  source,
+  stopped,
+  check,
+}: {
+  source: DirectorySource | null;
+  stopped: boolean;
+  /** The sentence that asks to check who is hidden. */
+  check: ReactNode;
+}) {
   const t = useT();
   return (
     <Section title="Microsoft">
       {source ? (
-        <Reading source={source} />
+        <Reading source={source} stopped={stopped} check={check} />
       ) : (
         <p className="text-sm text-muted-foreground">
           {t(
-            "Your organisation has no Microsoft login that could read the directory. You can type the entries.",
-            "Deine Organisation hat keine Microsoft-Anmeldung, die das Verzeichnis lesen könnte. Du kannst die Einträge eintippen.",
+            "Your organisation has no Microsoft login that could read the directory, or the Microsoft 365 capa is switched off. You can type the entries.",
+            "Deine Organisation hat keine Microsoft-Anmeldung, die das Verzeichnis lesen könnte, oder die Capa Microsoft 365 ist ausgeschaltet. Du kannst die Einträge eintippen.",
           )}
         </p>
       )}
@@ -37,11 +52,20 @@ export function Microsoft({ source }: { source: DirectorySource | null }) {
   );
 }
 
-function Reading({ source }: { source: DirectorySource }) {
+function Reading({
+  source,
+  stopped,
+  check,
+}: {
+  source: DirectorySource;
+  stopped: boolean;
+  check: ReactNode;
+}) {
   const t = useT();
   const { lang } = useLang();
   const { state, readAt, people, found } = source;
   const change = useReadMicrosoft();
+  const lookAgain = useLookAtDirectoryAgain();
   const { list, leaving } = useFocusAfterMore<HTMLDivElement>();
   const busy = change.isPending || state === "reading";
 
@@ -75,12 +99,13 @@ function Reading({ source }: { source: DirectorySource }) {
     n === 1
       ? t("1 person", "1 Person")
       : fill(t("{n} people", "{n} Personen"), { n: formatCount(n, lang) });
-  const asks = state === "asks" && found !== null;
+  // A company without anybody is not taken over.
+  const asks = state === "asks" && found !== null && found > 0;
   return (
     <div ref={list} className="space-y-3 outline-none">
       {/* Always there, so that what changes in it is read out. */}
       <div role="status" className="space-y-2 text-sm">
-        <State source={source} count={count} />
+        <State source={source} count={count} stopped={stopped} />
         {readAt && (
           <p className="text-xs text-muted-foreground">
             {fill(t("As of {time}", "Stand: {time}"), { time: formatWhen(readAt, lang) })}
@@ -88,7 +113,7 @@ function Reading({ source }: { source: DirectorySource }) {
         )}
       </div>
       {/* Not only before the first one: each can bring somebody oc8 does not know. */}
-      <p className="text-sm">{mayShowAgainText(t)}</p>
+      {check}
       <div className="flex flex-wrap gap-2">
         {asks && (
           <Button
@@ -103,16 +128,30 @@ function Reading({ source }: { source: DirectorySource }) {
             {fill(t("Take over {people}", "{people} übernehmen"), { people: count(found) })}
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="outline"
-          // Not `disabled`: that would take the focus away.
-          aria-disabled={busy}
-          className="aria-disabled:opacity-50"
-          onClick={() => void read(null)}
-        >
-          {t("Read now", "Jetzt lesen")}
-        </Button>
+        {stopped && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={(event) => {
+              leaving(event.currentTarget);
+              lookAgain();
+            }}
+          >
+            {t("Look again", "Noch einmal nachsehen")}
+          </Button>
+        )}
+        {state !== "not_enabled" && (
+          <Button
+            size="sm"
+            variant="outline"
+            // Not `disabled`: that would take the focus away.
+            aria-disabled={busy}
+            className="aria-disabled:opacity-50"
+            onClick={() => void read(null)}
+          >
+            {t("Read now", "Jetzt lesen")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -121,15 +160,35 @@ function Reading({ source }: { source: DirectorySource }) {
 function State({
   source: { state, people, found },
   count,
+  stopped,
 }: {
   source: DirectorySource;
   count: (n: number) => string;
+  stopped: boolean;
 }): ReactNode {
   const t = useT();
   const { lang } = useLang();
   const known = people > 0 && <p>{count(people)}</p>;
   switch (state) {
     case "waiting":
+      if (stopped) {
+        return (
+          <>
+            {known}
+            <p>
+              {known
+                ? t(
+                    "It was not read again yet, and this page has stopped looking.",
+                    "Es wurde noch nicht neu gelesen, und diese Seite sieht nicht mehr nach.",
+                  )
+                : t(
+                    "Nothing was read yet, and this page has stopped looking.",
+                    "Es wurde noch nichts gelesen, und diese Seite sieht nicht mehr nach.",
+                  )}
+            </p>
+          </>
+        );
+      }
       return known ? (
         <>
           {known}
@@ -179,7 +238,40 @@ function State({
           </Warning>
         </>
       );
+    case "not_enabled":
+      return (
+        <>
+          {known}
+          <p>
+            {t(
+              "The directory is not read any more: the Microsoft 365 capa is switched off. The list stays as it was read last.",
+              "Das Verzeichnis wird nicht mehr gelesen: Die Capa Microsoft 365 ist ausgeschaltet. Die Liste bleibt, wie sie zuletzt gelesen wurde.",
+            )}
+          </p>
+        </>
+      );
     case "asks":
+      if (found === 0) {
+        return (
+          <>
+            <p>
+              {fill(
+                t(
+                  "The last reading found nobody, {people} are known. So nothing was changed.",
+                  "Das letzte Lesen hat niemanden ergeben, bekannt sind {people}. Deshalb wurde nichts geändert.",
+                ),
+                { people: formatCount(people, lang) },
+              )}
+            </p>
+            <p className="text-muted-foreground">
+              {t(
+                "If nobody is left there, switch “Who's who” off.",
+                "Ist dort niemand mehr, schalte „Wer ist wer“ aus.",
+              )}
+            </p>
+          </>
+        );
+      }
       return (
         <>
           <p>

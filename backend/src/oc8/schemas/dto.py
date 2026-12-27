@@ -4437,8 +4437,11 @@ class DirectorySourceDTO(CamelModel):
     #: `waiting`: never read, or due. `ready`: the last reading was taken over.
     #: `needs_consent`: the organisation has to grant the right to read it. `asks`: it had
     #: fewer than half of the people known before, and is not taken over unless an
-    #: administrator says so. `failed`: it is tried again by itself.
-    state: Literal["waiting", "reading", "ready", "needs_consent", "asks", "failed"]
+    #: administrator says so. `failed`: it is tried again by itself. `not_enabled`: the
+    #: capa that read it is switched off; the list stays as it was read last.
+    state: Literal[
+        "waiting", "reading", "ready", "needs_consent", "asks", "failed", "not_enabled"
+    ]
     #: The last one that was taken over.
     read_at: datetime | None
     people: int

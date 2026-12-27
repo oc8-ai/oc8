@@ -186,12 +186,24 @@ async def test_a_token_that_does_not_say_of_which_company(graph: FakeUsers, sour
     assert graph.requests == []
 
 
-async def test_nothing_of_it_stays_in_the_way_of_other_capas() -> None:
+async def test_nothing_of_it_stays_in_the_way_of_other_capas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Another one has a package `own` too."""
-    before = set(sys.modules)
+    theirs = {"own", "connector", "directory"}
+
+    def there() -> set[str]:
+        return {name for name in sys.modules if name.partition(".")[0] in theirs}
+
+    # As in a process that has not loaded it: what the tests before this one left behind
+    # would count as somebody else's.
+    for name in there():
+        monkeypatch.delitem(sys.modules, name)
     import_entry_point(str(PLUGIN_ROOT), "directory:register")
-    names = {name.partition(".")[0] for name in set(sys.modules) - before}
-    assert not names & {"own", "connector", "directory"}
+    left = there()
+    for name in left:
+        del sys.modules[name]
+    assert left == set()
 
 
 async def test_the_form_says_in_german_what_to_grant(monkeypatch: pytest.MonkeyPatch) -> None:

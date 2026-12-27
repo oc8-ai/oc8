@@ -181,6 +181,8 @@ member. `credential_type` is the one your setup form asks for.
 - `subject` is what the login of that person says of them. Only by it a person is
   linked to a member of oc8, never by an address.
 - Hand over no e-mail address, and put no name into a log line or an error.
+- If the capa is disabled, what it said stays as it is, and a reading under way is
+  not stored.
 
 ## Rules that apply to every code-carrying capa
 

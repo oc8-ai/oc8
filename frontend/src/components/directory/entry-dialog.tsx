@@ -1,6 +1,6 @@
 // Types an entry, or changes one that was typed. What everybody will see comes first; the
 // member only says who it is, and nothing gives that out again.
-import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { fill } from "@/components/connections/texts";
@@ -84,6 +84,13 @@ export function EntryDialog({
   const [typed, setTyped] = useState<Record<Field, string>>(before);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string | null>(null);
+  /** A new entry may have been saved: once more, and it could be there twice. */
+  const [mayBeThere, setMayBeThere] = useState(false);
+  const leave = useRef<HTMLButtonElement>(null);
+  // The button that had the focus is gone.
+  useEffect(() => {
+    if (mayBeThere) leave.current?.focus();
+  }, [mayBeThere]);
 
   const idOf = (field: Field) => `${id}-${field}`;
   const set = (field: Field) => (event: { target: { value: string } }) => {
@@ -98,7 +105,7 @@ export function EntryDialog({
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving.current) return;
+    if (saving.current || mayBeThere) return;
     setFailure(null);
     if (!typed.name.trim()) return tell({ name: nameMissingText(t) });
     const now: TypedEntry = {
@@ -139,7 +146,11 @@ export function EntryDialog({
       }
       const wrong = fieldErrors(error, t);
       if (Object.keys(wrong).length > 0) tell(wrong);
-      else setFailure(isRefused(error) ? entryErrorText(error, t) : notKnownText(!entry, t));
+      else if (isRefused(error)) setFailure(entryErrorText(error, t));
+      else {
+        setFailure(notKnownText(!entry, t));
+        setMayBeThere(!entry);
+      }
     } finally {
       saving.current = false;
     }
@@ -250,17 +261,21 @@ export function EntryDialog({
             </p>
           )}
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" onClick={close}>
-              {t("Cancel", "Abbrechen")}
+            <Button ref={leave} type="button" variant="outline" onClick={close}>
+              {mayBeThere
+                ? t("Look in the list", "In der Liste nachsehen")
+                : t("Cancel", "Abbrechen")}
             </Button>
-            {/* Not `disabled`: that would take the focus away. */}
-            <Button
-              type="submit"
-              aria-disabled={change.isPending}
-              className="aria-disabled:opacity-50"
-            >
-              {t("Save", "Speichern")}
-            </Button>
+            {!mayBeThere && (
+              <Button
+                type="submit"
+                // Not `disabled`: that would take the focus away.
+                aria-disabled={change.isPending}
+                className="aria-disabled:opacity-50"
+              >
+                {t("Save", "Speichern")}
+              </Button>
+            )}
           </div>
         </form>
       </DialogContent>

@@ -17,6 +17,7 @@ from oc8.auth.principal import Principal
 from oc8.backup.service import restore_from_archive
 from oc8.capas.contributions import PluginContributions
 from oc8.connections.revoke import revoke_oauth_connection
+from oc8.db.engine import get_engine
 from oc8.directory import source, store, sync
 from oc8.directory.hiding import one_at_a_time
 from oc8.oauth.errors import OAuthExchangeFailed, OAuthReauthRequired
@@ -120,12 +121,14 @@ async def test_two_organisations(
 
 async def test_who_is_a_member_says_only_their_own_login(fetching: Fetching) -> None:
     acme = fetching.acme
-    anna, ben, carl, dora = [await acme.member(name) for name in ("A", "B", "C", "D")]
+    anna, ben, carl, dora, eve = [await acme.member(name) for name in "ABCDE"]
     await signed_in(acme, anna, f"{TID.upper()}:a")
-    # The same id in another company, at another provider, and a removed member.
+    # The same id in another company, at another provider, a removed member, and a login
+    # that was withdrawn.
     await signed_in(acme, ben, "22222222-2222-4222-8222-222222222222:b")
     await signed_in(acme, carl, f"{TID}:c", provider="google", azure_tenant_id=None)
     await signed_in(acme, dora, f"{TID}:d")
+    await signed_in(acme, eve, f"{TID}:e", status="revoked")
     async with acme.app_session(acme.tenant) as db:
         (await db.get_one(m.OrgMember, dora)).deleted_at = NOW
     fetching.there.people_ = [
@@ -133,6 +136,7 @@ async def test_who_is_a_member_says_only_their_own_login(fetching: Fetching) -> 
         person("b", "Ben Maier"),
         person("c", "Carl Bauer"),
         person("d", "Dora Wolf"),
+        person("e", "Eve Lang"),
     ]
     await fetching.read()
     async with acme.app_session(acme.tenant) as db:
@@ -141,7 +145,8 @@ async def test_who_is_a_member_says_only_their_own_login(fetching: Fetching) -> 
             .tuples()
             .all()
         )
-    assert linked == {"Anna Klein": anna, "Ben Maier": None, "Carl Bauer": None, "Dora Wolf": None}
+    others = ("Ben Maier", "Carl Bauer", "Dora Wolf", "Eve Lang")
+    assert linked == {"Anna Klein": anna, **dict.fromkeys(others)}
 
 
 @dataclass(frozen=True)
@@ -222,6 +227,41 @@ async def test_a_hidden_shared_account_hides_nobody_who_signs_in(shared: Shared)
     await shared.set_hidden("Mallory", True)
     await shared.set_hidden("Mallory", False)
     assert await shared.fetching.names() == ["Mallory"]
+
+
+async def test_signing_in_to_a_hidden_account_hides_nobody(shared: Shared) -> None:
+    """Though it is all they have, and theirs alone."""
+    await shared.fetching.acme.entry("Max", member_id=shared.mallory)
+    await shared.reads()
+    await shared.set_hidden("Reception", True)
+    login = await shared.signs_in("r")
+    for _ in range(2):
+        assert await shared.reads() == ["Mallory", "Max"]
+    assert await shared.linked() == {"Max": shared.mallory}
+    # Shown again it is theirs, and the two are one.
+    await shared.set_hidden("Reception", False)
+    assert await shared.reads() == BOTH
+    await shared.signs_out(login)
+    assert await shared.reads() == ["Mallory", "Max", "Reception"]
+
+
+async def test_nobody_hides_who_stays_signed_in_there(shared: Shared) -> None:
+    """The account is hidden because of the one who leaves it."""
+    acme = shared.fetching.acme
+    ann = await acme.member("Ann")
+    await acme.entry("Ann", member_id=ann)
+    await _hidden_member(shared)
+    hids = await shared.signs_in("sales")
+    anns = await shared.signs_in("sales", ann)
+    shared.fetching.there.people_.append(person("sales", "Sales desk"))
+    assert await shared.reads() == ["Ann", *BOTH]
+    await shared.signs_out(hids)
+    assert await shared.reads() == ["Ann", *BOTH]
+    await shared.signs_out(anns)
+    await shared.signs_in("m", ann)
+    # As one with her own account, which says the name.
+    assert await shared.reads() == BOTH
+    assert (await shared.linked())["Mallory"] == ann
 
 
 async def test_an_account_of_two_members_is_neithers(shared: Shared) -> None:
@@ -340,6 +380,32 @@ async def test_a_second_account_while_it_is_read(shared: Shared) -> None:
     assert await shared.linked() == {}
 
 
+async def _open_transactions(one: Fetching) -> list[str]:
+    """The last thing that each of them did."""
+    idle = "SELECT query FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'"
+    async with one.acme.app_session(one.acme.tenant) as db:
+        return list(await db.scalars(text(idle)))
+
+
+async def test_the_reading_has_none_open_while_it_gets_a_token(fetching: Fetching) -> None:
+    """Only the renewal itself has one, on a connection beside the pool, so that nobody
+    else renews it too."""
+    seen: list[list[str]] = []
+    held: list[int] = []
+
+    async def before_token() -> None:
+        seen.append(await _open_transactions(fetching))
+        held.append(get_engine().pool.checkedout())  # type: ignore[attr-defined]
+
+    fetching.there.before_token = before_token
+    fetching.there.people_ = _many(1)
+    assert await fetching.read() == "ready"
+    assert ([len(one) for one in seen], held) == ([1], [0])
+    # It is kept, for the next one.
+    assert await fetching.read(NOW + DAY) == "ready"
+    assert (fetching.there.tokens, fetching.there.readings) == (1, 2)
+
+
 async def test_nobody_reads_it_twice_at_once(fetching: Fetching) -> None:
     fetching.there.people_ = _many(3)
     inside, on = asyncio.Event(), asyncio.Event()
@@ -358,9 +424,7 @@ async def test_nobody_reads_it_twice_at_once(fetching: Fetching) -> None:
     assert await _ask(fetching)
     assert (await fetching.status()).state == "reading"
     # No transaction is open while the directory is asked.
-    async with fetching.acme.app_session(fetching.acme.tenant) as db:
-        idle = "SELECT count(*) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'"
-        assert await db.scalar(text(idle)) == 0
+    assert await _open_transactions(fetching) == []
     on.set()
     assert await first == "ready"
     assert fetching.there.readings == 1
@@ -517,12 +581,9 @@ async def test_accepting_what_was_seen(fetching: Fetching) -> None:
     assert await fetching.read() == "asks"
     assert (await fetching.status()).found == 3
     assert await _accept(fetching, 3)
-    # Kept over one that breaks off, but not over what comes after it.
-    fetching.there.fail(RuntimeError())
-    assert await fetching.read() == "failed"
-    fetching.there.before = None
+    # More are fine, and what comes after it is asked about again.
     fetching.there.people_ = _many(4)
-    assert await fetching.read(NOW + MINUTE) == "ready"
+    assert await fetching.read() == "ready"
     assert len(await fetching.names()) == 4
     fetching.there.people_ = _many(1)
     assert await fetching.read(NOW + 3 * DAY) == "asks"
@@ -535,6 +596,35 @@ async def test_accepting_what_was_seen(fetching: Fetching) -> None:
             select(m.AuditEvent.resource).where(m.AuditEvent.action == "directory.reading.accepted")
         )
         assert list(said) == [{"found": 4}, {"found": 3}]
+
+
+async def test_only_what_was_asked_about_is_accepted(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(10)
+    await fetching.read()
+    fetching.there.people_ = _many(4)
+    await fetching.read(NOW + DAY)
+    for other in (3, 5):
+        assert not await _accept(fetching, other)
+    fetching.there.people_ = []
+    assert await fetching.read(NOW + 2 * DAY) == "asks"
+    # That nobody works there any more is not to be said: it is switched off then.
+    assert not await _accept(fetching, 0)
+
+
+@pytest.mark.parametrize("exc", [RuntimeError(), ScopeMissing()])
+async def test_an_acceptance_ends_with_a_reading_that_fails(
+    fetching: Fetching, exc: Exception
+) -> None:
+    fetching.there.people_ = _many(10)
+    await fetching.read()
+    fetching.there.people_ = _many(4)
+    await fetching.read(NOW + DAY)
+    assert await _accept(fetching, 4)
+    fetching.there.fail(exc)
+    assert await fetching.read() in ("failed", "needs_consent")
+    fetching.there.before = None
+    assert await fetching.read(NOW + 2 * DAY) == "asks"
+    assert len(await fetching.names()) == 10
 
 
 async def test_asking_for_a_reading_accepts_nothing(fetching: Fetching) -> None:
@@ -550,14 +640,17 @@ async def test_asking_for_a_reading_accepts_nothing(fetching: Fetching) -> None:
 # ----------------------------------------------------------- hidden people (C13, C15)
 
 
-@pytest.mark.parametrize("hidden", ["the typed entry", "the fetched one"])
+@pytest.mark.parametrize(
+    "hidden", ["the typed entry", "the fetched one, linked", "the fetched one, not linked"]
+)
 async def test_somebody_is_hidden_while_it_is_read(fetching: Fetching, hidden: str) -> None:
-    """Only the link that this reading makes says that the two are one."""
+    """All of the person, as far as the last reading said that it is one."""
     acme = fetching.acme
     anna = await acme.member("Anna K.")
     entry = await acme.entry("Anna", member_id=anna)
-    if hidden == "the fetched one":
-        entry = await acme.fetched("Anna Klein", there=f"{TID}:a")
+    if hidden != "the typed entry":
+        link = anna if hidden == "the fetched one, linked" else None
+        entry = await acme.fetched("Anna Klein", there=f"{TID}:a", member_id=link)
     await signed_in(acme, anna, f"{TID}:a")
     fetching.there.people_ = [person("a", "Anna Klein"), person("b", "Ben")]
 
@@ -568,9 +661,14 @@ async def test_somebody_is_hidden_while_it_is_read(fetching: Fetching, hidden: s
 
     fetching.there.before = before
     assert await fetching.read() == "ready"
+    theirs = f"microsoft:{TID}:a"
+    if hidden == "the fetched one, not linked":
+        assert await fetching.names() == ["Anna", "Ben"]
+        assert await _kept(fetching) == {theirs}
+        return
     assert await fetching.names() == ["Ben"]
     # All of her is kept with the reading itself, not at the next change.
-    assert await _kept(fetching) == {f"microsoft:{TID}:a", f"member:{anna}", *await _typed(acme)}
+    assert await _kept(fetching) == {theirs, f"member:{anna}", *await _typed(acme)}
 
 
 async def test_a_hide_that_has_not_ended_is_waited_for(fetching: Fetching) -> None:
@@ -761,7 +859,12 @@ async def test_which_login_reads(fetching: Fetching) -> None:
     fetching.there.people_ = _many(4)
     await fetching.read()
     other = await app_login(acme, "other", "22222222-2222-4222-8222-222222222222")
-    same = await app_login(acme, "same", grant_type="client_credentials")
+    same = await app_login(
+        acme,
+        "same",
+        grant_type="client_certificate",
+        expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=1),
+    )
     async with acme.app_session(acme.tenant) as db:
         (await db.get_one(m.OAuthConnection, fetching.login)).status = "needs_reauth"
     # Another of the same company, and never the one of another.
@@ -793,11 +896,58 @@ async def test_no_login_that_could_read_it(acme: Any, there: There, fields: Any)
     assert await one.read() is None and there.readings == 0
 
 
+async def _capa(one: Fetching, status: str) -> None:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        await db.execute(update(m.CapaInstallation).values(status=status))
+
+
 async def test_only_of_a_capa_that_is_switched_on(fetching: Fetching) -> None:
+    await _capa(fetching, "installed")
     async with fetching.acme.app_session(fetching.acme.tenant) as db:
-        await db.execute(update(m.CapaInstallation).values(status="installed"))
         assert await source.status(db, fetching.acme.tenant, now=NOW) is None
     assert await fetching.read() is None
+
+
+async def test_with_the_capa_off_the_list_stays_as_it_is(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(10)
+    await fetching.read()
+    fetching.there.people_ = _many(4)
+    assert await fetching.read(NOW + DAY) == "asks"
+    await _capa(fetching, "installed")
+    now = await fetching.status()
+    assert (now.state, now.read_at, now.people, now.found) == ("not_enabled", NOW, 10, None)
+    # Neither is anything done that a page from before may still ask for.
+    assert not await _accept(fetching, 4) and not await _ask(fetching)
+    assert await fetching.read(NOW + 30 * DAY) is None
+    assert len(await fetching.names()) == 10 and fetching.there.readings == 2
+    await _capa(fetching, "enabled")
+    assert (await fetching.status()).state == "asks"
+    # The login gone, they go, whether it is on or not.
+    await _capa(fetching, "installed")
+    await _remove_login(fetching)
+    assert await _rows(fetching) == (0, 0)
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        assert await source.status(db, fetching.acme.tenant, now=NOW) is None
+
+
+async def test_the_capa_goes_off_while_it_is_read(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+    fetching.there.people_ = _many(9)
+
+    async def before(n: int) -> None:
+        if n == 1:
+            await _capa(fetching, "installed")
+
+    fetching.there.before = before
+    assert await fetching.read(NOW + DAY) is None
+    assert len(await fetching.names()) == 3
+    assert (await fetching.status()).state == "not_enabled"
+    # On again nobody waits for the one that was given up.
+    fetching.there.before = None
+    await _capa(fetching, "enabled")
+    assert await fetching.read(NOW + DAY) == "ready"
+    assert len(await fetching.names()) == 9
 
 
 async def _restore(one: Fetching, data: bytes) -> None:

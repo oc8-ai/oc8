@@ -8,11 +8,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.directory import source, sync
 from oc8.directory.contract import DirectoryLogin, Person
+from oc8.oauth.tokens import access_ref, refresh_ref
+from oc8.secrets.service import store_secret
 from tests.connections.helpers import enable_plugin_row
 from tests.directory.rows import Firm
 
@@ -34,6 +37,18 @@ class There:
     readings: int = 0
     logins: list[DirectoryLogin] = field(default_factory=list)
     no_token: Exception | None = None
+    #: Called when Microsoft is asked for a token.
+    before_token: Callable[[], Awaitable[None]] | None = None
+    tokens: int = 0
+
+    async def token(self, _: httpx.Request) -> httpx.Response:
+        """Where Microsoft gives out tokens."""
+        self.tokens += 1
+        if self.before_token is not None:
+            await self.before_token()
+        if self.no_token is not None:
+            raise self.no_token
+        return httpx.Response(200, json={"access_token": "access", "expires_in": 3600})
 
     async def people(self, login: DirectoryLogin) -> AsyncIterator[Person]:
         self.readings += 1
@@ -77,23 +92,31 @@ class Fetching:
 
 
 async def app_login(acme: Firm, account: str = "app", tid: str = TID, **fields: Any) -> uuid.UUID:
-    """The app registration of the organisation."""
+    """The app registration of the organisation. It has no token yet, if it has a secret."""
     async with acme.app_session(acme.tenant) as db:
+        id_ = uuid.uuid4()
         row = m.OAuthConnection(
             **{
+                "id": id_,
                 "tenant_id": acme.tenant,
                 "provider": "microsoft",
                 "account_label": account,
-                "access_secret_ref": "",
+                "access_secret_ref": access_ref(id_),
+                "refresh_secret_ref": refresh_ref(id_),
                 "client_source": "tenant",
-                "grant_type": "client_certificate",
+                "grant_type": "client_credentials",
                 "azure_tenant_id": tid,
                 **fields,
             }
         )
         db.add(row)
         await db.flush()
-        return row.id
+        if row.owner_member_id is None:
+            for ref in (access_ref(id_), refresh_ref(id_)):
+                await store_secret(
+                    db, tenant_id=acme.tenant, name=ref, value="access", kind="oauth_token"
+                )
+        return id_
 
 
 async def signed_in(acme: Firm, member: uuid.UUID, subject: str, **fields: Any) -> uuid.UUID:

@@ -4892,6 +4892,9 @@ msgstr ""
 msgid "If nobody decides in time, the approval counts as rejected."
 msgstr ""
 
+msgid "If nobody is left there, switch “Who's who” off."
+msgstr ""
+
 msgid "If people write there, switch on “Messages from people arrive through this webhook”:"
 msgstr ""
 
@@ -5123,6 +5126,9 @@ msgstr ""
 msgid "it is incomplete or contradicts itself; change it or describe it differently."
 msgstr ""
 
+msgid "It is not known whether that worked. Please look in the list how the entry stands now."
+msgstr ""
+
 msgid "It is not known whether the change was saved. Please look in the list whether the change is there."
 msgstr ""
 
@@ -5142,6 +5148,9 @@ msgid "It then no longer uses the personal accounts of {name}."
 msgstr ""
 
 msgid "It was not carried out."
+msgstr ""
+
+msgid "It was not read again yet, and this page has stopped looking."
 msgstr ""
 
 msgid "Item"
@@ -5571,6 +5580,12 @@ msgid "Logs"
 msgstr ""
 
 msgid "Look"
+msgstr ""
+
+msgid "Look again"
+msgstr ""
+
+msgid "Look in the list"
 msgstr ""
 
 msgid "Looked for a tool"
@@ -6605,6 +6620,9 @@ msgstr ""
 msgid "Nobody is asked for a second factor. Set-ups are kept."
 msgstr ""
 
+msgid "Nobody is hidden."
+msgstr ""
+
 msgid "Nobody is listed yet."
 msgstr ""
 
@@ -6837,6 +6855,9 @@ msgid "Nothing to fix"
 msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
+msgstr ""
+
+msgid "Nothing was read yet, and this page has stopped looking."
 msgstr ""
 
 msgid "Nothing was saved."
@@ -8912,6 +8933,9 @@ msgstr ""
 msgid "Security"
 msgstr ""
 
+msgid "See who is hidden"
+msgstr ""
+
 msgid "Sees and decides in every department, including ones created later. Data released to a department needs a seat there."
 msgstr ""
 
@@ -10301,6 +10325,9 @@ msgstr ""
 msgid "The department already has a login for this system. Its agents use it."
 msgstr ""
 
+msgid "The directory is not read any more: the Microsoft 365 capa is switched off. The list stays as it was read last."
+msgstr ""
+
 msgid "The edit was not sent. Try again."
 msgstr ""
 
@@ -10410,6 +10437,9 @@ msgid "the kind of record read is only known from each call: name one when you t
 msgstr ""
 
 msgid "the ladder"
+msgstr ""
+
+msgid "The last reading found nobody, {people} are known. So nothing was changed."
 msgstr ""
 
 msgid "The last reading found only {found}, {people} are known. So nothing was changed."
@@ -11855,6 +11885,9 @@ msgstr ""
 msgid "Until it is settled, {system} needs approval for everything"
 msgstr ""
 
+msgid "Until people were read from Microsoft, everybody with access to oc8 is listed by name."
+msgstr ""
+
 msgid "up to"
 msgstr ""
 
@@ -12470,6 +12503,9 @@ msgstr ""
 msgid "Which department?"
 msgstr ""
 
+msgid "Which entries"
+msgstr ""
+
 msgid "Which model should think?"
 msgstr ""
 
@@ -12941,7 +12977,7 @@ msgstr ""
 msgid "Your organisation asks for a second factor. Choose how you want to confirm it is you."
 msgstr ""
 
-msgid "Your organisation has no Microsoft login that could read the directory. You can type the entries."
+msgid "Your organisation has no Microsoft login that could read the directory, or the Microsoft 365 capa is switched off. You can type the entries."
 msgstr ""
 
 msgid "Your organisation has no skills yet."

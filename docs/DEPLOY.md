@@ -1172,10 +1172,10 @@ connections themselves.
   appointments and mails, and the company gets a list of who works there. The guides
   are [Teams chats](user/company-overview.md#teams-chats) and
   [Who's who](user/company-overview.md#whos-who). **Two migrations**, no new
-  environment variables.
+  environment variables, Helm chart 0.39.0.
   - **What they lock:** 0199 changes a check on `world_own_entry`, needs that table
-    for itself and reads all its rows once. 0200 creates new, empty tables, and holds
-    up changes to `org_member` for a moment. If one does not get its lock within
+    for itself and reads all its rows once. 0200 creates three new, empty tables, and
+    holds up changes to `org_member` for a moment. If one does not get its lock within
     five seconds, it gives up and changes nothing: run the upgrade again.
   - **Update the app and the capas tree together** (`microsoft365`).
   - **Nothing is read from Teams** until members sign in to Microsoft again with
@@ -1185,10 +1185,30 @@ connections themselves.
   - **Who's who is off** until an administrator switches it on. To read the people
     from Microsoft, the organisation's app registration needs the application
     permission `User.Read.All`.
-  - **Going back to 0.89.0:** run `alembic downgrade 0198` first, with the new
-    version still in place, then roll back app **and** capas tree. The stored chats,
-    the typed entries of Who's who and who was hidden there are lost, and Who's who is
-    switched off.
+  - **Going back to 0.89.0:** **stop the app first**, then run `alembic downgrade
+    0198` with the code of 0.90.0, then start 0.89.0. A 0.90.0 that still runs, or
+    starts again in between, puts the Teams accounts back, and 0.89.0 then shows
+    their members a fault that does not go away.
+    - **Compose:**
+      1. `docker compose stop backend worker ingestion-worker scheduler`
+      2. `docker compose run --rm migrate alembic downgrade 0198`
+      3. Check out 0.89.0, app **and** `capas/`, then `docker compose up -d --build`
+    - **Helm** (release and namespace `oc8`):
+      1. `kubectl -n oc8 scale --replicas=0 deploy/oc8-worker
+         deploy/oc8-ingestion-worker deploy/oc8-scheduler`. The backend stays for
+         now, as the next command needs its pod, but nobody may reach it:
+         `kubectl -n oc8 scale --replicas=0 deploy/oc8-caddy`, or with an Ingress
+         instead of Caddy `kubectl -n oc8 delete ingress oc8` (`helm upgrade` makes
+         it again). Wait until these pods are gone.
+      2. `kubectl -n oc8 exec deploy/oc8-backend -c backend -- alembic downgrade 0198`
+      3. At once `kubectl -n oc8 scale --replicas=0 deploy/oc8-backend`: a backend
+         pod of 0.90.0 that starts again would upgrade the database again.
+      4. Put the capas tree of 0.89.0 in place, then `helm upgrade` with chart and
+         images of 0.89.0. Check that all pods are back, and scale up those that
+         are not.
+    - **What is lost:** the Teams accounts with their stored chats, the typed entries
+      of Who's who and who was hidden there. Who's who is switched off. Members'
+      mails and appointments stay.
 - **Upgrading to 0.89.0:** members see their own appointments and mails beside the
   company overview, and Oscar searches them for their owner. The guide is
   [Your own appointments and mails](user/company-overview.md#your-own-appointments-and-mails).

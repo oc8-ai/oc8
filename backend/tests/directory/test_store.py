@@ -81,6 +81,29 @@ async def test_a_name_nobody_can_read_is_left_out(acme: Firm) -> None:
     assert (row.name, row.department, row.job_title) == ("Ben Maier", None, None)
 
 
+GONE = "\x01\x1b\x7f\x85\u200b\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+#: Persian and Hindi need these inside of words, and some emoji.
+KEPT = "\u0646\u0645\u06cc\u200c\u062e\u0648\u0627\u0647 \u0915\u094d\u200d\u0937"
+
+
+async def test_nothing_that_turns_a_name_around_is_kept(acme: Firm) -> None:
+    odd = f"{GONE}An{GONE}na{GONE} {GONE} Klein{GONE}"
+    await _read_in(acme, FetchedPerson("a", odd, f"{GONE}{KEPT}", odd))
+    [row] = (await _rows(acme)).values()
+    assert (row.name, row.department, row.job_title) == ("Anna Klein", KEPT, "Anna Klein")
+    # An address does not get through in pieces either.
+    await _read_in(acme, FetchedPerson("a", "Anna", f"anna{GONE}@{GONE}acme.test"))
+    assert await acme.shown() == [("Anna", None, None)]
+
+
+async def test_nor_told_of_what_came_by_another_way(acme: Firm) -> None:
+    """A member calls themselves what they like, and a backup may have it."""
+    await acme.member(f"{GONE}Ma{GONE}x")
+    await acme.entry(f"An{GONE}na", department=f"{GONE}{KEPT}", job_title=f"a{GONE}@{GONE}b")
+    assert await acme.shown() == [("Anna", KEPT, None), ("Max", None, None)]
+    assert await acme.shown("anna") == [("Anna", KEPT, None)]
+
+
 async def test_what_the_table_takes(acme: Firm) -> None:
     for wrong in (
         {"name": None},
