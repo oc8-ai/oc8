@@ -29,7 +29,11 @@ _renewals: tuple[AsyncEngine, async_sessionmaker[AsyncSession], asyncio.Semaphor
 
 def _create(**pool: Any) -> AsyncEngine:
     settings = get_settings()
-    engine = create_async_engine(settings.database_url, echo=settings.log_sql, **pool)
+    # An error of the database's has the parameters in its text otherwise, and with it the
+    # log and the traces: what somebody searched for, or what was to be stored.
+    engine = create_async_engine(
+        settings.database_url, echo=settings.log_sql, hide_parameters=True, **pool
+    )
     if settings.otel_enabled:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
