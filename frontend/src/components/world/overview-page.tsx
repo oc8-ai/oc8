@@ -68,11 +68,11 @@ function Overview({
   onChange: Change;
 }) {
   const t = useT();
-  const mayManage = useMay()("world:manage");
+  const may = useMay();
   const company = state.on ? (
     <Things kinds={inOrder(state.kinds)} search={search} onChange={onChange} />
   ) : (
-    mayManage && <NotOn />
+    may("world:view") && may("world:manage") && <NotOn />
   );
   if (!state.own) return company;
   if (!company) return <OwnDay />;

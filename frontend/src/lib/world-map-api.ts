@@ -290,7 +290,9 @@ export function useWorldState() {
   return useQuery({
     queryKey: [...WORLD_MAP, person, "state"],
     queryFn: () => api.get<WorldState>("/world/state"),
-    enabled: may && person !== null,
+    // What is their own needs no right; of the map they are told nothing without it.
+    select: (state) => (may ? state : { ...state, on: false, mayCorrect: false, kinds: [] }),
+    enabled: person !== null,
     gcTime: 0,
     staleTime: (query) => (query.state.data?.on ? 5 * 60_000 : 30_000),
     retry: retryUnlessRefused,

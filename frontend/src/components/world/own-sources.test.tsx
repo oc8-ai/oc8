@@ -27,16 +27,19 @@ const source = (id: string, over: Partial<OwnSource> = {}): OwnSource => ({
   account: "anna@acme.de",
   state: "live",
   problem: null,
-  filledTo: null,
+  connectionId: "c1",
+  integration: "microsoft365",
   ...over,
 });
 
 let sources: OwnSource[] | Error;
 let client: QueryClient;
+const reconnect = vi.fn();
 
 beforeEach(() => {
   sources = [];
   client = new QueryClient();
+  reconnect.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
   get.mockReset().mockImplementation(async (path: string) => {
@@ -60,7 +63,7 @@ function show(lang: "en" | "de" = "en", connections: Partial<Connection>[] = [])
   return render(
     <QueryClientProvider client={client}>
       <LanguageProvider>
-        <OwnSources connections={connections as Connection[]} />
+        <OwnSources connections={connections as Connection[]} onReconnect={reconnect} />
       </LanguageProvider>
     </QueryClientProvider>,
   );
@@ -163,9 +166,12 @@ describe("a problem", () => {
 
   it.each([
     ["login_refused", "paused", CONNECT],
-    ["scope_missing", "paused", CONNECT],
+    ["scope_missing", "paused", /again and agree/],
+    ["not_reachable", "live", WAIT],
+    ["failed", "filling", WAIT],
+    // Of one this page does not know, the state says enough.
     ["something_new", "paused", CONNECT],
-    ["unreachable", "live", WAIT],
+    ["something_new", "live", WAIT],
   ] as const)("%s says how to help oneself, never the code", async (problem, state, text) => {
     sources = [source("s1", { state, problem })];
     show();
@@ -173,8 +179,20 @@ describe("a problem", () => {
     expect(document.body).not.toHaveTextContent(problem);
   });
 
-  it("can be tried again once the account is connected anew", async () => {
-    sources = [source("s1", { state: "paused", problem: "login_refused" })];
+  it.each([
+    ["en", "login_refused", "Connect Calendar (anna@acme.de) again"],
+    ["de", "scope_missing", "Kalender (anna@acme.de) erneut verbinden"],
+  ] as const)("of a login leads to connecting it again (%s, %s)", async (lang, problem, name) => {
+    sources = [source("s1", { state: "paused", problem })];
+    show(lang);
+    fireEvent.click(await screen.findByRole("button", { name }));
+    expect(reconnect.mock.calls).toEqual([["microsoft365", "c1"]]);
+    expect(post).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /^Try|versuchen$/ })).not.toBeInTheDocument();
+  });
+
+  it("can be tried again where it is not known what to connect", async () => {
+    sources = [source("s1", { state: "paused", problem: "login_refused", integration: null })];
     show();
     fireEvent.click(await screen.findByRole("button", { name: /^Try .* again$/ }));
     await waitFor(() => expect(post).toHaveBeenCalledWith("/world/own/sources/s1/on"));

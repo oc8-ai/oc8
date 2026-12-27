@@ -7,7 +7,7 @@ import { Lock } from "lucide-react";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { useLang, useT } from "@/lib/i18n";
 import {
-  OWN_PROBLEMS,
+  helpFor,
   kindsRead,
   useOwnAppointments,
   useOwnMails,
@@ -42,9 +42,7 @@ export function OwnDay() {
   const { data: sources } = useOwnSources();
   const kinds = kindsRead(sources);
   const filling = sources?.some((one) => one.state === "filling");
-  const stopped = sources?.some(
-    (one) => one.state === "paused" && OWN_PROBLEMS[one.problem ?? ""] !== "wait",
-  );
+  const stopped = sources?.some((one) => one.state === "paused" && helpFor(one) !== "wait");
   return (
     <div className="space-y-4">
       <div className="space-y-1 px-1">
@@ -91,11 +89,11 @@ function Appointments() {
     today,
     localIso(midnight(today)),
     localIso(midnight(today, DAYS_AHEAD + 1)),
-    true,
   );
+  const { list, leaving } = useFocusAfterMore<HTMLDivElement>();
   const heldUp = heldUpText(query, t);
   const title = t("Today", "Heute");
-  if (!query.data) {
+  if (!query.entries) {
     return (
       <Section title={title}>
         {query.isError && !query.isFetching ? (
@@ -106,7 +104,7 @@ function Appointments() {
       </Section>
     );
   }
-  const days = byDay(query.data, today);
+  const days = byDay(query.entries, today);
   const now = days.get(today);
   const later = [...days].filter(([day]) => day !== today);
   return (
@@ -121,19 +119,36 @@ function Appointments() {
         )}
       </Section>
       <Section title={t("The next 7 days", "Die nächsten 7 Tage")}>
-        {later.length === 0 && (
+        {later.length === 0 && !query.hasNextPage && (
           <p className="text-sm text-muted-foreground">
             {t("Nothing planned yet.", "Noch steht nichts an.")}
           </p>
         )}
-        {later.map(([day, entries]) => (
-          <div key={day} className="space-y-2">
-            <h4 className="text-xs font-medium text-muted-foreground">
-              {dayName(day, today, t, lang)}
-            </h4>
-            <OwnRows entries={entries} under={day} withThings />
-          </div>
-        ))}
+        <div ref={list} className="space-y-3 outline-none empty:hidden">
+          {later.map(([day, entries]) => (
+            <div key={day} className="space-y-2">
+              <h4 className="text-xs font-medium text-muted-foreground">
+                {dayName(day, today, t, lang)}
+              </h4>
+              <OwnRows entries={entries} under={day} withThings />
+            </div>
+          ))}
+        </div>
+        {query.isError && !query.isFetching ? (
+          <LoadFailed onRetry={() => void query.fetchNextPage()} />
+        ) : (
+          query.hasNextPage && (
+            <LoadMore
+              loading={query.isFetching}
+              onClick={(button) => {
+                leaving(button);
+                void query.fetchNextPage();
+              }}
+              className={BUTTON}
+            />
+          )
+        )}
+        {heldUp && <Note>{heldUp}</Note>}
       </Section>
     </>
   );
@@ -141,7 +156,7 @@ function Appointments() {
 
 function Mails() {
   const t = useT();
-  const query = useOwnMails(true);
+  const query = useOwnMails();
   const { entries } = query;
   const { list, leaving } = useFocusAfterMore<HTMLUListElement>();
   const heldUp = heldUpText(query, t);

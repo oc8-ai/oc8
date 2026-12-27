@@ -474,7 +474,8 @@ const ownFixtures = (): Record<string, Fixture> => ({
     account: n === 0 ? `${LONG}@example.com` : "anna@acme.de",
     state,
     problem: state === "paused" ? "login_refused" : null,
-    filledTo: null,
+    connectionId: "c1",
+    integration: "microsoft365",
   })),
   "/world/own/entries": (url: URL) => ({
     entries: OWN_ENTRIES.filter(

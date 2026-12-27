@@ -271,6 +271,12 @@ describe("AppShell entry of the company overview", () => {
     expect(entry()).toBeInTheDocument();
   });
 
+  it("needs no right for what is somebody's own", () => {
+    m.denied.add("world:view");
+    m.world = { on: false, own: true };
+    expect(entry()).toBeInTheDocument();
+  });
+
   it("needs the right to see it, whatever else somebody may do", () => {
     m.denied.add("world:view");
     m.world = { on: true };

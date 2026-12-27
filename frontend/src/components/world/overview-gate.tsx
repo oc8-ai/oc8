@@ -19,6 +19,9 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
   const may = useMay();
   const state = useWorldState();
 
+  const mayView = may("world:view");
+  // Refused without the right: there is nothing of their own either.
+  if (governance.data && !mayView && state.isError && !state.data) return <NothingVisible />;
   const failed = [governance, me, state].find((one) => one.isError && !one.data);
   if (failed) {
     return (
@@ -27,7 +30,6 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
       </Notice>
     );
   }
-  if (governance.data && !may("world:view")) return <NothingVisible />;
   if (!governance.data || !state.data) {
     return (
       <Notice>
@@ -36,7 +38,7 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
     );
   }
   if (!state.data.on && !state.data.own) {
-    return may("world:manage") ? <NotOn /> : <NothingVisible />;
+    return mayView && may("world:manage") ? <NotOn /> : <NothingVisible />;
   }
   return <>{children(state.data)}</>;
 }

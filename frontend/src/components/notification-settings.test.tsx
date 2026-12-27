@@ -28,6 +28,7 @@ const settings = [
   { kind: "trigger.paused", pushEnabled: true, messengerEnabled: true },
   { kind: "data_rights.review", pushEnabled: true, messengerEnabled: true },
   { kind: "world.source_stopped", pushEnabled: true, messengerEnabled: true },
+  { kind: "world.own_stopped", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -89,6 +90,7 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("Systems that are no longer read: Push")).toBeTruthy();
+    expect(screen.getByLabelText("Your own logins that need checking: Push")).toBeTruthy();
   });
 
   it("lists the flow.finished kind", async () => {
@@ -142,6 +144,7 @@ describe("NotificationSettings", () => {
       settings[11],
       settings[12],
       settings[13],
+      settings[14],
     ]);
   });
 

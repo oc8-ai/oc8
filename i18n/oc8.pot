@@ -2393,6 +2393,9 @@ msgstr ""
 msgid "Connect"
 msgstr ""
 
+msgid "Connect {account} again"
+msgstr ""
+
 msgid "Connect {app} for this agent first"
 msgstr ""
 
@@ -2412,6 +2415,9 @@ msgid "Connect a system"
 msgstr ""
 
 msgid "Connect admin key for cost validation (optional)"
+msgstr ""
+
+msgid "Connect again"
 msgstr ""
 
 msgid "Connect an account to use it in oc8."
@@ -6743,6 +6749,9 @@ msgstr ""
 msgid "oc8 cannot read this right now. Connect the account again with “New connection”."
 msgstr ""
 
+msgid "oc8 cannot read this right now. Connect the account again."
+msgstr ""
+
 msgid "oc8 checks this"
 msgstr ""
 
@@ -6765,6 +6774,9 @@ msgid "oc8 does not connect to this address: it cannot be found, or it is intern
 msgstr ""
 
 msgid "oc8 keeps names, status, dates and a few details such as an email address or an amount. It does not keep notes, attachments or full texts. For the overview, oc8 only reads."
+msgstr ""
+
+msgid "oc8 may not read this yet. Connect the account again and agree when you are asked."
 msgstr ""
 
 msgid "oc8 object"
@@ -12645,6 +12657,9 @@ msgid "Your own"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."
+msgstr ""
+
+msgid "Your own logins that need checking"
 msgstr ""
 
 msgid "Your password"

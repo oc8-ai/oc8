@@ -19,7 +19,9 @@ export interface OwnSource {
   state: "offered" | "filling" | "live" | "paused" | "off";
   /** A short code: see `OWN_PROBLEMS`. */
   problem: string | null;
-  filledTo: string | null;
+  /** Its login, as Connections knows it, and what that is a login to. */
+  connectionId: string | null;
+  integration: string | null;
 }
 
 export type OwnKind = "appointment" | "mail";
@@ -30,17 +32,21 @@ export const OWN_FEEDS: Partial<Record<string, OwnKind>> = {
   mail: "mail",
 };
 
-/** What helps: to connect the account again, or only to wait as oc8 goes on trying.
- *  A code that is not here counts as the first. */
-export const OWN_PROBLEMS: Partial<Record<string, "connect" | "wait">> = {
-  login_incomplete: "connect",
+/** What helps: to connect the account again, to agree to more while doing so, or only
+ *  to wait, as oc8 goes on trying. */
+export type OwnHelp = "connect" | "agree" | "wait";
+
+export const OWN_PROBLEMS: Partial<Record<string, OwnHelp>> = {
   login_refused: "connect",
-  scope_missing: "connect",
-  busy: "wait",
-  no_answer: "wait",
-  not_enabled: "wait",
-  unreachable: "wait",
+  scope_missing: "agree",
+  not_reachable: "wait",
+  failed: "wait",
 };
+
+/** null: there is no problem. Of a code that is not in the table the state says enough:
+ *  one that is paused is not tried again by itself. */
+export const helpFor = ({ problem, state }: Pick<OwnSource, "problem" | "state">) =>
+  problem === null ? null : (OWN_PROBLEMS[problem] ?? (state === "paused" ? "connect" : "wait"));
 
 export interface OwnPerson {
   name: string | null;
@@ -67,7 +73,6 @@ export interface OwnEntry {
   things: { refId: string; name: string; kind: string }[];
 }
 
-/** The latest first. */
 interface OwnPage {
   entries: OwnEntry[];
   cursor: string | null;
@@ -79,30 +84,14 @@ interface Asked {
   /** With the offset of the person's clock: all-day ones go by the day there. */
   since?: string;
   until?: string;
-  cursor?: string | null;
+  /** By when they begin; without it the latest first. */
+  order?: "asc";
   limit?: number;
 }
 
-const readEntries = (asked: Asked) =>
-  api.get<OwnPage>(pathWith("/world/own/entries", { ...asked }));
-
-const FULL_PAGE = 50;
-/** Only so that a cursor that leads nowhere cannot go on for ever. */
-const MOST_PAGES = 20;
-const MAILS_AT_ONCE = 10;
-
-/** Everything there is: the latest come first, and it is the next that matter. */
-async function readAll(asked: Asked): Promise<OwnEntry[]> {
-  const found = new Map<string, OwnEntry>();
-  let cursor: string | null = null;
-  for (let n = 0; n < MOST_PAGES; n++) {
-    const page: OwnPage = await readEntries({ ...asked, cursor, limit: FULL_PAGE });
-    for (const one of page.entries) found.set(one.id, one);
-    cursor = page.cursor;
-    if (cursor === null) break;
-  }
-  return [...found.values()];
-}
+const AT_ONCE = 10;
+/** A week seldom has more. */
+const WEEK_AT_ONCE = 50;
 
 // Under the connections: a login that is added or removed changes these too.
 const sourcesKey = (person: string | null) => [...connectionKeys.all, "own", person] as const;
@@ -170,50 +159,23 @@ export function useSwitchOwn() {
   });
 }
 
-/** The appointments between two moments, whole. `day` names the time asked for. */
-export function useOwnAppointments(day: string, since: string, until: string, enabled: boolean) {
-  const person = usePerson();
-  return useQuery({
-    ...ANSWER,
-    queryKey: [...ownKey(person), "appointments", day],
-    queryFn: () => readAll({ kind: "appointment", since, until }),
-    enabled: enabled && person !== null,
-  });
-}
-
-/** The appointments with somebody of a thing that are not over yet. */
-export function useOwnAhead(refId: string, now: () => string) {
-  const person = usePerson();
-  return useQuery({
-    ...ANSWER,
-    // Under the thing: they are read anew with it.
-    queryKey: [...thingKey(person, refId), "own", "ahead"],
-    queryFn: () => readAll({ ref: refId, kind: "appointment", since: now() }),
-    enabled: person !== null,
-  });
-}
-
-/** A list page by page. A cursor counts only for the question it was given for, so the
- *  time asked for goes with it. */
-function useOwnPages(queryKey: readonly unknown[], asked: Asked, until?: () => string, on = true) {
+/** A list page by page. A cursor counts only for the question it was given for, so what
+ *  was asked goes with it: `ask` may name the time it is now. */
+function useOwnPages(queryKey: readonly unknown[], ask: () => Asked, enabled: boolean) {
   const qc = useQueryClient();
   const query = useInfiniteQuery({
     ...ANSWER,
     queryKey,
     queryFn: async ({ pageParam }) => {
-      const before = pageParam?.until ?? until?.();
-      const page = await readEntries({
-        ...asked,
-        until: before,
-        cursor: pageParam?.cursor,
-        limit: MAILS_AT_ONCE,
-      });
-      return { ...page, until: before };
+      const asked = pageParam?.asked ?? { limit: AT_ONCE, ...ask() };
+      const page = await api.get<OwnPage>(
+        pathWith("/world/own/entries", { ...asked, cursor: pageParam?.cursor }),
+      );
+      return { ...page, asked };
     },
-    initialPageParam: null as { cursor: string; until: string | undefined } | null,
-    getNextPageParam: ({ cursor, until: before }) =>
-      cursor === null ? null : { cursor, until: before },
-    enabled: on,
+    initialPageParam: null as { cursor: string; asked: Asked } | null,
+    getNextPageParam: ({ cursor, asked }) => (cursor === null ? null : { cursor, asked }),
+    enabled,
   });
   const { error } = query;
   const key = JSON.stringify(queryKey);
@@ -228,23 +190,40 @@ function useOwnPages(queryKey: readonly unknown[], asked: Asked, until?: () => s
   };
 }
 
-export function useOwnMails(enabled: boolean) {
+/** The appointments between two moments, the soonest first. `day` names the time asked for. */
+export function useOwnAppointments(day: string, since: string, until: string) {
   const person = usePerson();
   return useOwnPages(
-    [...ownKey(person), "mails"],
-    { kind: "mail" },
-    undefined,
-    enabled && person !== null,
+    [...ownKey(person), "appointments", day],
+    () => ({ kind: "appointment", since, until, order: "asc", limit: WEEK_AT_ONCE }),
+    person !== null,
   );
 }
 
-/** The mails and the appointments that began before now, with somebody of a thing. */
+/** The latest first. */
+export function useOwnMails() {
+  const person = usePerson();
+  return useOwnPages([...ownKey(person), "mails"], () => ({ kind: "mail" }), person !== null);
+}
+
+/** The appointments with somebody of a thing that are not over yet, the soonest first. */
+export function useOwnAhead(refId: string, now: () => string) {
+  const person = usePerson();
+  return useOwnPages(
+    // Under the thing: they are read anew with it.
+    [...thingKey(person, refId), "own", "ahead"],
+    () => ({ ref: refId, kind: "appointment", since: now(), order: "asc" }),
+    person !== null,
+  );
+}
+
+/** The mails and the appointments that began before now, with somebody of a thing, the
+ *  latest first. */
 export function useOwnBefore(refId: string, now: () => string) {
   const person = usePerson();
   return useOwnPages(
     [...thingKey(person, refId), "own", "before"],
-    { ref: refId },
-    now,
+    () => ({ ref: refId, until: now() }),
     person !== null,
   );
 }

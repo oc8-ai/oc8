@@ -1,7 +1,7 @@
 // When and with whom: the wording of a person's own appointments and mails.
 import { fill } from "@/components/connections/texts";
 import type { OwnEntry, OwnSource } from "@/lib/world-own-api";
-import { OWN_FEEDS, OWN_PROBLEMS } from "@/lib/world-own-api";
+import { OWN_FEEDS, helpFor } from "@/lib/world-own-api";
 import { formatDay, formatWhen, locale } from "./world-texts";
 
 type T = (en: string, de: string) => string;
@@ -136,14 +136,28 @@ export function feedName(feed: string, t: T): string | null {
   }
 }
 
-/** The state itself is said beside it, so an unknown code still helps. */
-export const ownProblemText = ({ problem }: Pick<OwnSource, "problem">, t: T) =>
-  problem !== null && OWN_PROBLEMS[problem] === "wait"
+/** `button`: the way to connect again stands beside it. */
+export function ownProblemText(source: OwnSource, button: boolean, t: T): string {
+  const help = helpFor(source);
+  if (help === "wait") {
+    return t(
+      "There is no answer right now. oc8 tries again by itself.",
+      "Gerade kommt keine Antwort. oc8 versucht es von selbst wieder.",
+    );
+  }
+  if (help === "agree") {
+    return t(
+      "oc8 may not read this yet. Connect the account again and agree when you are asked.",
+      "oc8 darf das noch nicht lesen. Verbinde das Konto noch einmal und stimme dabei zu.",
+    );
+  }
+  return button
     ? t(
-        "There is no answer right now. oc8 tries again by itself.",
-        "Gerade kommt keine Antwort. oc8 versucht es von selbst wieder.",
+        "oc8 cannot read this right now. Connect the account again.",
+        "oc8 kann das gerade nicht lesen. Verbinde das Konto noch einmal.",
       )
     : t(
         "oc8 cannot read this right now. Connect the account again with “New connection”.",
         "oc8 kann das gerade nicht lesen. Verbinde das Konto über „Neue Verbindung“ noch einmal.",
       );
+}

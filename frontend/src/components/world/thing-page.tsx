@@ -47,7 +47,8 @@ export function ThingPage({ refId }: { refId: string }) {
       <Back />
       <OverviewGate>
         {(state) =>
-          isUuid(refId) ? (
+          // Also open to who has only something of their own: no thing is theirs to see.
+          state.on && isUuid(refId) ? (
             <Loaded refId={refId} mayCorrect={state.mayCorrect} own={state.own} />
           ) : (
             <NothingHere />

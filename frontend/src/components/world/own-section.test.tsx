@@ -84,16 +84,18 @@ const thing = {
 };
 
 let own: boolean;
+let permissions: string[];
 let ahead: (asked: URLSearchParams) => unknown;
 let before: (asked: URLSearchParams) => unknown;
 
 beforeEach(() => {
   own = true;
+  permissions = ["world:view"];
   ahead = () => page([]);
   before = () => page([]);
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return { subject: "anna", memberId: "m1" };
-    if (path === "/governance") return { callerPermissions: ["world:view"] };
+    if (path === "/governance") return { callerPermissions: permissions };
     if (path === "/world/state") return { on: true, own, mayCorrect: false, kinds: ["company"] };
     if (path.startsWith("/world/own/entries?")) {
       const asked = new URLSearchParams(path.split("?")[1]);
@@ -112,7 +114,7 @@ const asked = () =>
     .filter((path) => path.includes("/own/entries"))
     .map((path) => new URLSearchParams(path.split("?")[1]));
 
-async function show(lang: "en" | "de" = "en") {
+async function show(lang: "en" | "de" = "en", there = true) {
   window.localStorage.setItem("oc8-lang", lang);
   const root = createRootRoute({ component: () => <Outlet /> });
   const route = Route.update({
@@ -131,7 +133,7 @@ async function show(lang: "en" | "de" = "en") {
       </LanguageProvider>
     </QueryClientProvider>,
   );
-  await screen.findByRole("heading", { level: 2, name: "Solar21 GmbH" });
+  if (there) await screen.findByRole("heading", { level: 2, name: "Solar21 GmbH" });
 }
 const section = async (name = "Only you see this") =>
   within(await screen.findByRole("region", { name }));
@@ -139,7 +141,7 @@ const titles = (inside: Awaited<ReturnType<typeof section>>) =>
   inside.getAllByRole("listitem").map((one) => one.querySelector("p")?.textContent);
 
 it("has what is ahead first, the soonest on top, then mails and past ones", async () => {
-  ahead = () => page([entry("later", 5 * day), entry("soon", day)]);
+  ahead = () => page([entry("soon", day), entry("later", 5 * day)]);
   before = () =>
     page([entry("mail", -day, { kind: "mail", endsAt: null }), entry("past", -2 * day)]);
   await show();
@@ -159,7 +161,7 @@ it("shows one that runs right now once", async () => {
 });
 
 it("shows a few that are ahead, and all on request", async () => {
-  ahead = () => page([5, 4, 3, 2, 1].map((n) => entry(`n${n}`, n * day)));
+  ahead = () => page([1, 2, 3, 4, 5].map((n) => entry(`n${n}`, n * day)));
   await show();
   const inside = await section();
   const more = await inside.findByRole("button", { name: "Show more" });
@@ -168,6 +170,29 @@ it("shows a few that are ahead, and all on request", async () => {
   fireEvent.click(more);
   expect(inside.getAllByRole("listitem")).toHaveLength(5);
   expect(inside.getAllByRole("listitem")[3]).toHaveFocus();
+});
+
+it("asks for what is next first, and for more only on request", async () => {
+  ahead = (q) =>
+    q.get("cursor") === "c1" ? page([entry("far", 9 * day)]) : page([entry("soon", day)], "c1");
+  await show();
+  const inside = await section();
+  await inside.findByText("Entry soon");
+  const about = () => asked().filter((one) => one.has("since"));
+  expect(about()).toHaveLength(1);
+  expect(about()[0].get("order")).toBe("asc");
+  fireEvent.click(await inside.findByRole("button", { name: "Show more" }));
+  fireEvent.click(await inside.findByRole("button", { name: "Load more" }));
+  expect(await inside.findByText("Entry far")).toBeInTheDocument();
+  expect(about()[1].get("since")).toBe(about()[0].get("since"));
+});
+
+it("does not ask for the thing without the right to it", async () => {
+  permissions = [];
+  await show(undefined, false);
+  expect(await screen.findByText(/can't find anything about this/)).toBeInTheDocument();
+  expect(get.mock.calls.some(([path]) => path.startsWith("/world/things"))).toBe(false);
+  expect(asked()).toEqual([]);
 });
 
 it("asks for the next page with the time of the first", async () => {
@@ -208,9 +233,6 @@ it.each([
   ["en", "Only you see this", "No appointments or mails of yours here."],
   ["de", "Nur für dich", "Hier hast du keine Termine oder Mails."],
 ] as const)("says so when there is nothing, hidden or not (%s)", async (lang, name, text) => {
-  before = () => {
-    throw new ApiError("no", 404, { detail: { code: "nothing_to_see" } });
-  };
   await show(lang);
   expect(await (await section(name)).findByText(text)).toBeInTheDocument();
 });

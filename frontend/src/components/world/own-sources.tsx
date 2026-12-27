@@ -10,11 +10,13 @@ import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
 import type { Connection } from "@/lib/connections";
 import { useT } from "@/lib/i18n";
-import { useOwnSources, useSwitchOwn, type OwnSource } from "@/lib/world-own-api";
+import { helpFor, useOwnSources, useSwitchOwn, type OwnSource } from "@/lib/world-own-api";
 import { useFocusAfterMore } from "./load-more";
 import { feedName, onlyYouText, ownProblemText } from "./own-texts";
 
 type T = (en: string, de: string) => string;
+/** Opens the way to sign in again. */
+type Reconnect = (integration: string, connectionId: string | null) => void;
 
 function stateText({ state }: OwnSource, t: T): string {
   switch (state) {
@@ -53,7 +55,13 @@ const isMailAccount = ({ provider, credentialType }: Connection) =>
   provider === "google" || credentialType === "mail_account";
 
 /** Shows nothing to who has no calendar or mailbox connected. */
-export function OwnSources({ connections }: { connections: Connection[] | undefined }) {
+export function OwnSources({
+  connections,
+  onReconnect,
+}: {
+  connections: Connection[] | undefined;
+  onReconnect: Reconnect;
+}) {
   const t = useT();
   const query = useOwnSources();
   const change = useSwitchOwn();
@@ -121,7 +129,13 @@ export function OwnSources({ connections }: { connections: Connection[] | undefi
         {sources.length > 0 && (
           <ul ref={list} className="divide-y divide-border/60 outline-none">
             {inRows(sources).map((row) => (
-              <Row key={row[0].id} row={row} busy={change.isPending} onSet={set} />
+              <Row
+                key={row[0].id}
+                row={row}
+                busy={change.isPending}
+                onSet={set}
+                onReconnect={onReconnect}
+              />
             ))}
           </ul>
         )}
@@ -149,10 +163,12 @@ function Row({
   row,
   busy,
   onSet,
+  onReconnect,
 }: {
   row: OwnSource[];
   busy: boolean;
   onSet: (button: HTMLElement, row: OwnSource[], on: boolean) => Promise<void>;
+  onReconnect: Reconnect;
 }) {
   const t = useT();
   const [source] = row;
@@ -160,6 +176,9 @@ function Row({
   const name = nameOf(row, t);
   const runs = state === "filling" || state === "live";
   const paused = state === "paused";
+  // Signing in again resumes it by itself.
+  const reconnect =
+    paused && ["connect", "agree"].includes(helpFor(source) ?? "") && source.integration;
   return (
     <li className="space-y-2 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -170,7 +189,18 @@ function Row({
           </p>
         </div>
         <div className="flex gap-2">
-          {!runs && (
+          {reconnect && (
+            <Button
+              size="sm"
+              aria-label={fill(t("Connect {account} again", "{account} erneut verbinden"), {
+                account: name,
+              })}
+              onClick={() => onReconnect(reconnect, source.connectionId)}
+            >
+              {t("Connect again", "Erneut verbinden")}
+            </Button>
+          )}
+          {!runs && !reconnect && (
             <Button
               size="sm"
               // Not `disabled`: that would take the focus away.
@@ -205,7 +235,7 @@ function Row({
       </div>
       {source.problem !== null && (runs || paused) && (
         <Warning>
-          <p>{ownProblemText(source, t)}</p>
+          <p>{ownProblemText(source, !!reconnect, t)}</p>
         </Warning>
       )}
     </li>

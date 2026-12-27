@@ -46,7 +46,8 @@ const source = (over: Partial<OwnSource> = {}): OwnSource => ({
   account: "anna@acme.de",
   state: "live",
   problem: null,
-  filledTo: null,
+  connectionId: "c1",
+  integration: "microsoft365",
   ...over,
 });
 type Page = { entries: OwnEntry[]; cursor: string | null };
@@ -155,6 +156,15 @@ describe("the tab", () => {
     expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   });
 
+  it("is all there is without the right to the company's, whatever that has", async () => {
+    permissions = ["world:manage"];
+    await show("/overview");
+    expect(await section("Today")).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(get.mock.calls.some(([path]) => path.startsWith("/world/things"))).toBe(false);
+    expect(get).not.toHaveBeenCalledWith("/world/sources");
+  });
+
   it("still leads an administrator to switch the company's on", async () => {
     permissions.push("world:manage");
     state = { on: false, own: true, mayCorrect: false, kinds: [] };
@@ -178,21 +188,18 @@ describe("the appointments", () => {
     expect(first.get("until")).toBe("2027-01-04T00:00:00+01:00");
   });
 
-  it("stand under their day, the soonest first, from every page of the answer", async () => {
-    appointments = (q) =>
-      q.get("cursor") === "c1"
-        ? page([entry("b"), entry("a", { startsAt: "2026-12-27T07:00:00Z" })])
-        : page(
-            [
-              entry("d", { startsAt: "2026-12-30T09:00:00Z", endsAt: null }),
-              entry("c", {
-                allDay: true,
-                startsAt: "2026-12-28T00:00:00Z",
-                endsAt: "2026-12-29T00:00:00Z",
-              }),
-            ],
-            "c1",
-          );
+  it("stand under their day, the soonest first", async () => {
+    appointments = () =>
+      page([
+        entry("a", { startsAt: "2026-12-27T07:00:00Z" }),
+        entry("b"),
+        entry("c", {
+          allDay: true,
+          startsAt: "2026-12-28T00:00:00Z",
+          endsAt: "2026-12-29T00:00:00Z",
+        }),
+        entry("d", { startsAt: "2026-12-30T09:00:00Z", endsAt: null }),
+      ]);
     await show();
     const today = within(await section("Today"));
     await waitFor(() => expect(today.getAllByRole("listitem")).toHaveLength(2));
@@ -206,6 +213,27 @@ describe("the appointments", () => {
       expect.stringMatching(/Wednesday,? 30 December/),
     ]);
     expect(next.getAllByRole("listitem")[0]).toHaveTextContent("All day");
+  });
+
+  it("come the soonest first, and the next page only on request", async () => {
+    appointments = (q) =>
+      q.get("cursor") === "c1"
+        ? page([entry("b", { startsAt: "2026-12-29T09:00:00Z", endsAt: null })])
+        : page([entry("a")], "c1");
+    await show();
+    const next = within(await section("The next 7 days"));
+    const more = await next.findByRole("button", { name: "Load more" });
+    // What is on the next page is not known yet.
+    expect(next.queryByText("Nothing planned yet.")).not.toBeInTheDocument();
+    const about = () => asked().filter((one) => one.includes("kind=appointment"));
+    expect(about()).toHaveLength(1);
+    expect(about()[0]).toContain("order=asc");
+    more.focus();
+    fireEvent.click(more);
+    expect(await next.findByText("Entry b")).toBeInTheDocument();
+    expect(screen.getByText("Entry a")).toBeInTheDocument();
+    expect(about()).toHaveLength(2);
+    expect(document.body).not.toHaveFocus();
   });
 
   it.each([
