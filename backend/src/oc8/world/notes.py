@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
+from oc8.data_rights.private_work import holds_private_words
 from oc8.data_rights.touched import entries_of, holds_only, member_of
 from oc8.guardrails.setup_audit import take_within
 from oc8.world.joins import Name
@@ -38,6 +39,10 @@ PER_RUN: Final = 10
 #: again when the answer did not reach them.
 SAME_FOR: Final = dt.timedelta(minutes=5)
 _written: dict[uuid.UUID, deque[float]] = {}
+
+
+class PrivateWords(Exception):
+    """The run was told words out of a private conversation, and others read notes."""
 
 
 def cleaned(words: Any) -> str:
@@ -203,7 +208,8 @@ async def write(
 
 async def write_for_run(db: AsyncSession, record: Name, words: str, *, run: m.AgentRun) -> bool:
     """The agent's, with what its run has read up to now, the look at the record included.
-    What the run wrote there already stays as it is. False: it has written its last."""
+    What the run wrote there already stays as it is. False: it has written its last.
+    Raises `PrivateWords`: they may have come since the tool was called."""
     from oc8.world.touches import mark_now
 
     whose = m.WorldNote.tenant_id == run.tenant_id, m.WorldNote.run_id == run.id
@@ -212,6 +218,8 @@ async def write_for_run(db: AsyncSession, record: Name, words: str, *, run: m.Ag
     if await full(db, run):
         return False
     mark = await mark_now(db, run.id)
+    if await holds_private_words(db, run):
+        raise PrivateWords
     of = {"agent_id": run.agent_id, "run_id": run.id, "data_rights": mark}
     db.add(_note(run.tenant_id, record, words, by_agent=True, **of))
     await db.flush()
@@ -256,6 +264,7 @@ __all__ = [
     "PER_RUN",
     "PER_WINDOW",
     "SAME_FOR",
+    "PrivateWords",
     "cleaned",
     "for_member",
     "full",

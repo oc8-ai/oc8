@@ -29,12 +29,12 @@ from oc8.world import ways
 from oc8.world.looks import NO_LOOK
 from oc8.world.read import visible_refs
 from oc8.world.sources import mapped, place_of
-from oc8.world.ways import Nothing, Offered, QueryResult, offered, pointer, run_query, system_map
+from oc8.world.ways import Nothing, Offered, QueryResult, offered, pointers, run_query, system_map
 from tests.connections.helpers import enable_plugin_row
 from tests.data_rights.rights import ALL_ODOO, in_days, odoo
 from tests.world.chart import ENTITIES, Chart
 from tests.world.source import MARKER
-from tests.world.test_read import _call
+from tests.world.test_read import _call, statements
 from tests.world.test_sight import REACH, _agent, _login_for, _rule, _rules, _team_of, _when
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
@@ -1161,7 +1161,8 @@ async def _yes(*_: Any) -> bool:
 
 async def _pointer(chart: Chart, who: uuid.UUID, ref: uuid.UUID) -> ways.Pointer:
     async with chart.asks(who) as (db, sight):
-        return await pointer(db, sight, (await visible_refs(db, sight, [ref]))[ref])
+        assert ref in await visible_refs(db, sight, [ref])
+        return (await pointers(db, sight, [ref]))[ref]
 
 
 async def test_a_pointer_says_how_to_reach_a_record(chart: Chart) -> None:
@@ -1185,6 +1186,19 @@ async def test_a_pointer_says_how_to_reach_a_record(chart: Chart) -> None:
     assert (await _pointer(chart, ben, bill)).url == found.url
     # And none by a guess where nobody can say the address.
     assert (await _pointer(chart, anna, bill)).url is None
+
+
+async def test_many_pointers_cost_what_one_does(chart: Chart) -> None:
+    refs = [await chart.ref(f"Firm {n}") for n in range(6)]
+    anna = await _person(chart, "anna", *ALL_ODOO)
+    async with chart.asks(anna) as (db, sight):
+        assert len(await pointers(db, sight, refs)) == 6
+        cost = []
+        for some in (refs[:1], refs):
+            with statements() as made:
+                assert len(await pointers(db, sight, some)) == len(some)
+            cost.append(len(made))
+    assert cost[0] == cost[1]
 
 
 async def test_a_pointer_takes_no_example_address(chart: Chart) -> None:

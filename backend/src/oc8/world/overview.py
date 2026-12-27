@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import json
 import logging
 import math
 import time
@@ -44,6 +43,7 @@ from oc8.data_rights.touched import (
 from oc8.db.savepoints import contained
 from oc8.runtime.fencing import fence, one_line
 from oc8.world import touches
+from oc8.world.telling import as_json, clean, filled
 
 if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
@@ -236,7 +236,7 @@ def _text(found: Glance) -> str | None:
         "belongs_to": names,
         "last": _happened(found.last) if found.last else None,
     }
-    while len(inside := _json(told)) > MOST_CHARS - len(said):
+    while len(inside := as_json(filled(**told))) > MOST_CHARS - len(said):
         # The least important first.
         if len(names) > 1:
             names.pop()
@@ -248,25 +248,15 @@ def _text(found: Glance) -> str | None:
 
 
 def _happened(last: Last) -> dict[str, Any]:
-    said = {
-        "at": last.at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%MZ"),
-        "what": last.what,
-        "kind": last.kind,
-        "name": last.name,
-        "field": last.field,
-        "new": last.new,
-        "by_agent": last.by_agent or None,
-    }
-    return {
-        name: value if isinstance(value, bool | int | float) else one_line(str(value), _NAME_CHARS)
-        for name, value in said.items()
-        if value not in (None, "")
-    }
-
-
-def _json(told: Mapping[str, Any]) -> str:
-    some = {name: value for name, value in told.items() if value}
-    return json.dumps(some, ensure_ascii=False, separators=(",", ":"), default=str)
+    return filled(
+        at=last.at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%MZ"),
+        what=clean(last.what, _NAME_CHARS),
+        kind=clean(last.kind, _NAME_CHARS),
+        name=clean(last.name, _NAME_CHARS),
+        field=clean(last.field, _NAME_CHARS),
+        new=clean(last.new, _NAME_CHARS),
+        by_agent=last.by_agent or None,
+    )
 
 
 __all__ = ["MOST_CHARS", "TOLD_KEY", "overview_for", "with_overview"]

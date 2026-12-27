@@ -188,8 +188,8 @@ async def test_the_timeline_says_it_as_the_page_of_the_run_does(o: Org) -> None:
     await o.work()
     nothing = uuid.UUID(started.json()["id"])
     assert await told("ben", nothing) == ("nothing", "nothing", False)
-    # A colleague who manages the agent, as on the page.
-    assert await told("mara", nothing) == ("nothing", "nothing", False)
+    # The timeline has no more than the steps and the answer of a colleague's run.
+    assert await told("mara", nothing) == (None, "nothing", False)
     # Another run says nothing of it, whatever it carries.
     async with o.db() as db:
         (await db.get_one(m.AgentRun, nothing)).source = "cron"

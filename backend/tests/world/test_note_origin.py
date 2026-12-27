@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.approvals.service import decide_approval
@@ -33,11 +34,13 @@ from oc8.data_rights.touched import (
     inherit_areas,
     inherit_from_files,
     runs_mark,
+    take_over_private_words,
 )
 from oc8.db.session import tenant_session
 from oc8.memory.router import retrieve_context, write_memory
 from oc8.modelrouter import ToolCall
 from oc8.world import read
+from oc8.world.asking import ask_map
 from oc8.world.tool_schemas import offered_of
 from oc8.world.tools import execute_world_tool, world_tools_for
 from tests.data_rights.rights import ALL_ODOO
@@ -516,6 +519,24 @@ async def test_a_reason_that_arrives_while_the_run_works_counts_at_its_next_call
         said = await execute_world_tool(
             db, run=run, agent=await db.get_one(m.Agent, agent.id), tc=call
         )
+    assert said.startswith("ERROR: No note can be written") and not await _stored(chart)
+
+
+async def test_private_words_that_arrive_while_the_record_is_looked_up(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await chart.ref("Solar21")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+
+    async def meanwhile(db: AsyncSession, run: m.AgentRun, *args: Any) -> Any:
+        asked = await ask_map(db, run, *args)
+        await take_over_private_words(db, run)
+        return asked
+
+    monkeypatch.setattr("oc8.world.tools.ask_map", meanwhile)
+    call = {"ref": str(firm), "text": "x"}
+    said = await _in_process(chart, run_id, agent, "world_note", call)
     assert said.startswith("ERROR: No note can be written") and not await _stored(chart)
 
 

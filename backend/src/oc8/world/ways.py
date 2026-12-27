@@ -542,31 +542,41 @@ async def _last(
 # --------------------------------------------------------------------- the pointer
 
 
-async def pointer(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Pointer:
-    """Where a record the asker sees is, and how to reach it. Asks no system."""
-    source = await db.get_one(m.WorldSource, ref.source_id)
-    conn = await db.get_one(m.McpConnection, source.connection_id)
-    tool, arguments, url = None, dict[str, Any](), None
-    if (found := mapped(conn)) is not None:
-        declared, world = found
-        tool, arguments = _reading(declared, world, ref)
-        await looked(db, sight)
-        if (look := sight.looks.get(source.id)) is not None:
-            url = look.url(sight, ref)
-    system = sight.systems[source.id]
-    return Pointer(system, ref.entity, ref.record_id, tool, arguments, url, ref.mark, source.target)
-
-
 async def pointers(
     db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, Pointer]:
-    """`pointer` for those of `ref_ids` that are known to be seen: of an answer that was
-    given in this sight, all of them. Asks no system."""
+    """Where records are and how to reach them, for those of `ref_ids` that are known to
+    be seen: of an answer that was given in this sight, all of them. Asks no system."""
     rows = await db.scalars(
         select(m.WorldRef).where(one_of(m.WorldRef.id, ref_ids), askable(sight))
     )
     seen, _ = await known(db, sight, list(rows))
-    return {ref.id: await pointer(db, sight, ref) for ref in seen}
+    if not seen:
+        return {}
+    await looked(db, sight)
+    source = m.WorldSource
+    found = await db.execute(
+        select(source, m.McpConnection)
+        .join(m.McpConnection, m.McpConnection.id == source.connection_id)
+        .where(one_of(source.id, {ref.source_id for ref in seen}))
+    )
+    at = {one.id: (one.target, mapped(conn)) for one, conn in found.tuples()}
+    return {ref.id: _pointer(sight, ref, *at[ref.source_id]) for ref in seen}
+
+
+def _pointer(
+    sight: WorldSight,
+    ref: SeenRef,
+    target: str,
+    found: tuple[ToolPackConnection, WorldDecl] | None,
+) -> Pointer:
+    tool, arguments, url = None, dict[str, Any](), None
+    if found is not None:
+        tool, arguments = _reading(*found, ref)
+        if (look := sight.looks.get(ref.source_id)) is not None:
+            url = look.url(sight, ref)
+    system = sight.systems[ref.source_id]
+    return Pointer(system, ref.entity, ref.record_id, tool, arguments, url, ref.mark, target)
 
 
 def _reading(
@@ -1154,7 +1164,7 @@ __all__ = [
     "SystemEntry",
     "SystemMap",
     "offered",
-    "pointer",
+    "pointers",
     "run_query",
     "system_map",
 ]

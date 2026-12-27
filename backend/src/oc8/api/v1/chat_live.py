@@ -106,7 +106,7 @@ def _run_dto(
         id=str(run.id),
         state=run.state,
         source=run.source,
-        thing=thing_of(run, hidden=hidden),
+        thing=thing_of(run, hidden=hidden or colleague),
         created_at=run.created_at.isoformat(),
         trigger=LiveTriggerDTO(
             kind=str(trigger["kind"]),

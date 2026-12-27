@@ -33,8 +33,9 @@ from oc8.world import asking, read, ways
 from oc8.world.asking import QUERIES_PER_WINDOW
 from oc8.world.looks import Column, Fact
 from oc8.world.sources import place_of
+from oc8.world.telling import NOTHING
 from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
-from oc8.world.tools import MOST_CHARS, MOST_CHARS_OF_KINDS, NOTHING, _live, world_tools_for
+from oc8.world.tools import MOST_CHARS, MOST_CHARS_OF_KINDS, _live, world_tools_for
 from tests.connections.helpers import api
 from tests.data_rights.interrogation.fakes import Model
 from tests.data_rights.rights import ALL_ODOO
@@ -796,7 +797,7 @@ async def test_oscar_sends_a_query_only_where_he_was_let_in(chart: Chart) -> Non
 # --------------------------------------------------------------------------- the trail
 
 
-async def test_the_audit_has_the_tool_and_how_much_it_found(chart: Chart) -> None:
+async def test_the_audit_says_only_that_the_overview_was_used(chart: Chart) -> None:
     await _firm_with_all(chart)
     agent = await _agent(chart, *ALL_ODOO)
     oscar = await _agent(chart, is_tenant_assistant=True)
@@ -812,18 +813,15 @@ async def test_the_audit_has_the_tool_and_how_much_it_found(chart: Chart) -> Non
             assert row is not None
             return dict(row.resource)
 
-    his = await noted(agent)
-    assert (his["tool"], his["count"], his["query"]) == ("world_find", 2, "solar")
-    # What somebody asks Oscar is theirs, and so is what they ask their own agent.
+    # Neither what for nor how much there was: whoever reads the audit may not see it.
+    assert set(await noted(agent)) <= {"run_id", "chat_session_id"}
     mine = await _agent(chart)
     frame = {"frame": {**REACH["frame"], "closed": True}}
     await chart.acme.change(
         m.Department, mine.department_id, kind="personal", owner_member_id=anna, **frame
     )
     for asked in (oscar, mine):
-        theirs = await noted(asked)
-        assert (theirs["tool"], theirs["count"]) == ("world_find", 2)
-        assert "solar" not in str(theirs)
+        assert set(await noted(asked)) <= {"run_id", "chat_session_id"}
 
 
 async def test_the_tools_read_and_run_in_a_rehearsal() -> None:

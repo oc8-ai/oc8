@@ -9,7 +9,6 @@ rights of that moment. The run is marked before the text exists.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 import uuid
@@ -28,6 +27,7 @@ from oc8.world import read
 from oc8.world.asking import AsAsked, Asked, ask_as_member, ask_map
 from oc8.world.read import Card, Marks
 from oc8.world.sight import WorldSight
+from oc8.world.telling import NOTHING, as_json, clean, filled
 
 if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
@@ -58,7 +58,6 @@ _MOST_LINES: Final = 5
 _MOST_NOTES: Final = 5
 _NOTE_CHARS: Final = 300
 
-_NOTHING: Final = "I can't find anything about this that you may see."
 _STARTED: Final = "This run was started from a thing of the company overview."
 _PINNED: Final = "Things of the company overview are pinned to this chat."
 _DATA: Final = (
@@ -259,23 +258,14 @@ def _facts(one: read.Record) -> dict[str, Any]:
         if fact.currency is not None:
             value = f"{value} {fact.currency}"
         more = kept | _set(**{one_line(fact.label, 60): value})
-        if len(_json(more)) > _MOST_FACTS:
+        if len(as_json(more)) > _MOST_FACTS:
             break
         kept = more
     return {"facts": kept} if kept else {}
 
 
 def _set(**fields: Any) -> dict[str, Any]:
-    """Without what is empty, each text on one line."""
-    return {
-        name: value if isinstance(value, bool | int | float) else one_line(str(value), 80)
-        for name, value in fields.items()
-        if value is not None and value != ""
-    }
-
-
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return filled(**{name: clean(value, 80) for name, value in fields.items()})
 
 
 def _text(asked: Asked[_Told | None] | None, *, started: bool) -> str:
@@ -285,9 +275,9 @@ def _text(asked: Asked[_Told | None] | None, *, started: bool) -> str:
     if asked is None or state == "not_read":
         return f"{what} {'It' if started else 'They'} {_NOT_READ}"
     if asked.answer is None or not asked.answer.lines:
-        return f"{what} {_NOTHING} {_GO_ON}"
+        return f"{what} {NOTHING} {_GO_ON}"
     told = asked.answer
-    kept = [_json(line) for line in told.lines]
+    kept = [as_json(line) for line in told.lines]
     while True:
         text_ = _written(what, asked, kept, more=told.more or len(kept) < len(told.lines))
         if len(text_) <= MOST_CHARS or not kept:
@@ -298,10 +288,10 @@ def _text(asked: Asked[_Told | None] | None, *, started: bool) -> str:
 def _written(what: str, asked: Asked[_Told | None], kept: Sequence[str], *, more: bool) -> str:
     said = [f"{what} {_DATA}", fence("\n".join(kept), tag="pinned_context")]
     if asked.silent:
-        names = _json([one_line(name, 40) for name in asked.silent[:5]])
+        names = as_json([one_line(name, 40) for name in asked.silent[:5]])
         said.append(f"These systems did not answer, so something may be missing: {names}.")
     elif asked.answer is not None and asked.answer.lacks:
-        said.append(f"Of others that are pinned: {_NOTHING}")
+        said.append(f"Of others that are pinned: {NOTHING}")
     if more:
         said.append("There may be more than is shown here.")
     if asked.by_own_login:
