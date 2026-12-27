@@ -342,7 +342,10 @@ describe("sources from the company overview", () => {
     expect(document.activeElement?.tagName).toBe("LI");
   });
 
-  const drawing = (renderedComponents: { componentKey: string; props: object }[]) => (
+  const drawing = (
+    renderedComponents: { componentKey: string; props: object }[],
+    items: unknown[] = [record],
+  ) => (
     <AssistantTurn
       sessionId="s"
       turn={{
@@ -355,7 +358,7 @@ describe("sources from the company overview", () => {
             id: "a1",
             content: "Here they are.",
             renderedComponents: renderedComponents as never,
-            parts: [{ type: "sources", items: [record] }],
+            parts: [{ type: "sources", items }],
           },
         ],
         liveRunId: null,
@@ -373,6 +376,34 @@ describe("sources from the company overview", () => {
     ["checklist", { items: [{ text: "Paid", note: "no [1]" }] }],
     ["timeline", { events: [{ date: "today", title: "Paid [1]" }] }],
     ["timeline", { events: [{ date: "today", title: "Paid", detail: "no [1]" }] }],
+    ["stat_tiles", { tiles: [{ label: "Paid", value: "900 [1]" }] }],
+    ["stat_tiles", { tiles: [{ label: "Paid", value: "900", hint: "of 1200 [1]" }] }],
+    ["stat_tiles", { tiles: [{ label: "Paid", value: "900", delta: "+3 % [1]" }] }],
+    ["comparison", { options: [{ name: "A", pros: ["Cheap [1]"] }, { name: "B" }] }],
+    ["comparison", { options: [{ name: "A", cons: ["Late [1]"] }, { name: "B" }] }],
+    ["comparison", { options: [{ name: "A", summary: "Cheap [1]" }, { name: "B" }] }],
+    ["comparison", { options: [{ name: "A [1]" }, { name: "B" }] }],
+    ["status_cards", { cards: [{ title: "Paid [1]" }] }],
+    ["status_cards", { cards: [{ title: "Paid", subtitle: "late [1]" }] }],
+    ["status_cards", { cards: [{ title: "Paid", items: [{ title: "Bill [1]" }] }] }],
+    ["status_cards", { cards: [{ title: "Paid", items: [{ title: "A", subtitle: "B [1]" }] }] }],
+    ["steps_flow", { steps: [{ title: "Paid [1]" }] }],
+    ["steps_flow", { steps: [{ title: "Paid", detail: "late [1]" }] }],
+    ["steps_flow", { steps: [{ title: "A" }], branches: [{ title: "B [1]" }] }],
+    ["steps_flow", { steps: [{ title: "A" }], branches: [{ title: "B", detail: "C [1]" }] }],
+    ["quote", { text: "We pay on Friday [1]" }],
+    ["quote", { text: "We pay on Friday", source: "Solar21 [1]" }],
+    ["data_table", { title: "Offers [1]", columns, rows: [] }],
+    ["key_value", { title: "Offers [1]", items: [{ label: "a", value: "b" }] }],
+    ["key_value", { groups: [{ title: "Offers [1]", items: [{ label: "a", value: "b" }] }] }],
+    ["checklist", { title: "Offers [1]", items: [{ text: "a" }] }],
+    ["record_card", { title: "Offer [1]", fields: [] }],
+    ["record_card", { title: "Offer", subtitle: "open [1]", fields: [] }],
+    ["bar_chart", { title: "Offers [1]", labels: ["a"], series: [{ name: "s", values: [1] }] }],
+    ["progress_bars", { title: "Offers [1]", rows: [{ label: "a", value: 1 }] }],
+    ["document", { title: "Offers [1]", body: "None." }],
+    ["cards_grid", { cards: [{ title: "Offer [1]" }] }],
+    ["cards_grid", { cards: [{ title: "Offer", subtitle: "open [1]" }] }],
     ["callout", { body: "Not paid [1]." }],
     [
       "tabs",
@@ -407,14 +438,21 @@ describe("sources from the company overview", () => {
   });
 
   it("leave a cited amount an amount, also when sorting", () => {
-    const rows = [{ a: "1200 [1]" }, { a: "300,5 [1]" }, { a: "900 [1]" }];
-    wrap(drawing([{ componentKey: "data_table", props: { columns, rows } }]));
+    const rows = [{ a: "1.200,50 [1]" }, { a: "300,5 [12]" }, { a: "900 [12]" }];
+    const items = [record, { ...record, n: 12, title: "Ticket 9" }];
+    wrap(drawing([{ componentKey: "data_table", props: { columns, rows } }], items));
     fireEvent.click(screen.getByRole("button", { name: "Offer" }));
     expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
-      "300.50[1]",
-      "900.00[1]",
-      "1,200.00[1]",
+      "300.50[12]",
+      "900.00[12]",
+      "1,200.50[1]",
     ]);
+  });
+
+  it("have no button for a number the model made a link of itself", () => {
+    wrap(answer("a1", [record], "See [this](#cite-9)."));
+    expect(screen.queryByRole("button", { name: /^Source / })).toBeNull();
+    expect(screen.getByText("this")).toBeInTheDocument();
   });
 
   it("keep their numbers where one is missing", () => {

@@ -53,10 +53,7 @@ import type { ChatSourceDTO } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
 import { browserHost, useVerifiedLinks, type LinkVerdict } from "@/lib/record-links";
 import { cn } from "@/lib/utils";
-
-function isHttp(href: string | undefined): href is string {
-  return !!href && /^https?:\/\//i.test(href);
-}
+import { isWebAddress } from "@/lib/web-address";
 
 /** Whether an answer's http(s) href may be clickable. One the browser cannot
  *  parse never is. Otherwise it is recorded in `asked` and needs the server's
@@ -606,8 +603,9 @@ export function ChatMarkdown({
       },
       a: ({ href, children }) => {
         const cite = /^#cite-(\d+)$/.exec(href ?? "");
-        if (cite) {
-          const { sources, onCitation } = latest.current;
+        const { sources, onCitation } = latest.current;
+        // A model may write such a link itself.
+        if (cite && sources.some((s) => s.n === Number(cite[1]))) {
           return <CitationMark n={Number(cite[1])} sources={sources} onCitation={onCitation} />;
         }
         const object = href ? parseObjectUrl(href) : null;
@@ -632,7 +630,7 @@ export function ChatMarkdown({
             </a>
           );
         }
-        if (!isHttp(href)) return <span>{children}</span>;
+        if (!isWebAddress(href)) return <span>{children}</span>;
         const now = latest.current;
         if (!now.memberAuthored) {
           // Unchecked text: no link the member could follow before it is checked.

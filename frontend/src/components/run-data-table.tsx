@@ -153,7 +153,11 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
       data-component="data_table"
       className="overflow-hidden rounded-2xl border border-border bg-card text-sm"
     >
-      {title && <div className="px-3.5 pb-1 pt-3 font-semibold">{title}</div>}
+      {title && (
+        <div className="px-3.5 pb-1 pt-3 font-semibold">
+          <Cited text={title} />
+        </div>
+      )}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse">
           <thead>

@@ -7,6 +7,7 @@ import { Panel } from "@/components/app-shell";
 import { fill } from "@/components/connections/texts";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import type { WorldCard } from "@/lib/world-map-api";
+import { isWebAddress } from "@/lib/web-address";
 import { formatDay } from "./world-texts";
 
 export const BUTTON =
@@ -38,7 +39,7 @@ export function SystemLink({
 }) {
   const t = useT();
   // The address comes from a system: nothing but a web address is followed.
-  if (!card.url || !/^https?:\/\//i.test(card.url)) {
+  if (!isWebAddress(card.url)) {
     return (
       <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
         {card.system} {card.record}

@@ -3,24 +3,13 @@ import { BookOpen, Database, ExternalLink, Globe, type LucideIcon } from "lucide
 import type { ChatSourceDTO } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { isWebAddress } from "@/lib/web-address";
 
 function host(url: string): string {
   try {
     return new URL(url).hostname;
   } catch {
     return url;
-  }
-}
-
-/** Only an http(s) address becomes a link; anything else (javascript:,
- *  data:, a bare word) stays plain text. */
-function isWebLink(url: unknown): url is string {
-  if (typeof url !== "string") return false;
-  try {
-    const { protocol } = new URL(url);
-    return protocol === "http:" || protocol === "https:";
-  } catch {
-    return false;
   }
 }
 
@@ -63,7 +52,7 @@ export function Sources({
               <span className="font-mono text-muted-foreground">[{s.n}]</span>
               <Icon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span className="min-w-0 [overflow-wrap:anywhere]">
-                {isWebLink(s.url) ? (
+                {isWebAddress(s.url) ? (
                   <a
                     href={s.url}
                     target="_blank"

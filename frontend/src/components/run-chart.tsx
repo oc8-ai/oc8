@@ -4,6 +4,7 @@
 // data here is always small (<=100 points, <=10 series -- backend-enforced),
 // so a full charting library would be a lot of bundle for very little.
 
+import { Cited } from "@/components/cited";
 import type { ReactNode } from "react";
 
 const SERIES_COLORS = [
@@ -95,7 +96,11 @@ function ChartShell({
       data-component="chart"
       className="rounded-2xl border border-border bg-card p-3 text-sm"
     >
-      {title && <div className="mb-2 font-medium">{title}</div>}
+      {title && (
+        <div className="mb-2 font-medium">
+          <Cited text={title} />
+        </div>
+      )}
       {labels.length === 0 || series.length === 0 ? (
         <div className="py-6 text-center text-xs text-muted-foreground">No data.</div>
       ) : (
