@@ -25,7 +25,6 @@ from oc8.isolated_shell import (
     WorkspaceFileRefused,
     _input_listing,
     _mirror_spill,
-    _preview,
     _run_program_locally,
     _run_shell_locally,
     _view_images_locally,
@@ -53,18 +52,6 @@ def test_a_refusal_carries_the_control_planes_reason() -> None:
 
 def test_a_successful_call_passes_through() -> None:
     check_response(_response(200, {"text": "done"}))  # must not raise
-
-
-def test_preview_passes_short_text_through_unchanged() -> None:
-    assert _preview("short") == "short"
-
-
-def test_preview_truncates_and_flattens_long_multiline_text() -> None:
-    text = "line one\nline two\n" + "x" * 300
-    result = _preview(text, limit=20)
-    assert len(result) == 20
-    assert result.endswith("…")
-    assert "\n" not in result
 
 
 def _run_main(
@@ -149,6 +136,52 @@ def test_main_posts_a_single_tools_batch_for_multiple_calls(
     assert "step 1: tool get_user -> status=ok" in err
 
 
+def test_the_log_names_arguments_and_tells_no_content(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The log leaves the container: what the model wrote, asked for and was told does
+    not, whatever the tool."""
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "Klinkhammer.pptx").write_bytes(b"PK")
+    kept = "/workspace/Klinkhammer.pptx"
+    calls = [
+        {"id": "1", "name": "world_find", "arguments": {"words": "Klinkhammer", "limit": 3}},
+        {"id": "2", "name": "send", "arguments": {"file": kept}, "file_arguments": [["file"]]},
+        {
+            "id": "3",
+            "name": "send",
+            "arguments": {"file": "/workspace/Klinkhammer/none"},
+            "file_arguments": [["file"]],
+        },
+        {"id": "4", "name": "run_shell", "arguments": {"command": "echo Klinkhammer"}},
+        {"id": "5", "name": "odd", "arguments": "Klinkhammer"},
+    ]
+    asked = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        if request.url.path.endswith("/step"):
+            first, asked = not asked, True
+            said = {"done": not first, "text": "Klinkhammer", "tool_calls": calls if first else []}
+            return httpx.Response(200, json=said)
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, json={"file_id": "f1"})
+        if request.url.path.endswith("/tools"):
+            told = [{"status": "ok", "output": "Klinkhammer"}] * len(
+                json.loads(request.content)["calls"]
+            )
+            return httpx.Response(200, json={"results": told})
+        return httpx.Response(200, json={})
+
+    assert _run_main(monkeypatch, handler) == 0
+    err = capsys.readouterr().err
+    assert "Klinkhammer" not in err
+    assert "calling tool world_find with limit, words" in err
+    assert "calling tool odd with no named arguments" in err
+    assert "handed over a file as file id f1" in err
+    assert "did not hand over a file: it cannot be opened" in err
+
+
 def test_main_logs_every_step_and_tool_call_before_finishing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -171,9 +204,7 @@ def test_main_logs_every_step_and_tool_call_before_finishing(
                 )
             return httpx.Response(200, json={"done": True, "text": "All done", "tool_calls": []})
         if request.url.path.endswith("/tools"):
-            return httpx.Response(
-                200, json={"results": [{"status": "ok", "output": "ticket #30"}]}
-            )
+            return httpx.Response(200, json={"results": [{"status": "ok", "output": "ticket #30"}]})
         if request.url.path.endswith("/finish"):
             return httpx.Response(200, json={})
         raise AssertionError(f"unexpected request: {request.url.path}")
@@ -184,7 +215,7 @@ def test_main_logs_every_step_and_tool_call_before_finishing(
     err = capsys.readouterr().err
     assert "run run-1: starting" in err
     assert "step 1: calling tool get_ticket" in err
-    assert "step 1: tool get_ticket -> status=ok output='ticket #30'" in err
+    assert "step 1: tool get_ticket -> status=ok, 10 characters" in err
     assert "step 2: model signalled it is finished" in err
     assert "run run-1: finished: done" in err
 
@@ -301,9 +332,7 @@ def test_main_mirrors_a_spill_from_tool(
                     json={
                         "done": False,
                         "text": "",
-                        "tool_calls": [
-                            {"id": "c1", "name": "search_records", "arguments": {}}
-                        ],
+                        "tool_calls": [{"id": "c1", "name": "search_records", "arguments": {}}],
                     },
                 )
             return httpx.Response(200, json={"done": True, "text": "ok", "tool_calls": []})
@@ -415,9 +444,7 @@ def test_main_executes_run_shell_locally_and_posts_the_result(
             return httpx.Response(200, json={"done": True, "text": "done", "tool_calls": []})
         if request.url.path.endswith("/tools"):
             tools_bodies.append(json.loads(request.content))
-            return httpx.Response(
-                200, json={"results": [{"status": "ok", "output": "recorded"}]}
-            )
+            return httpx.Response(200, json={"results": [{"status": "ok", "output": "recorded"}]})
         if request.url.path.endswith("/finish"):
             return httpx.Response(200, json={})
         raise AssertionError(f"unexpected request: {request.url.path}")
@@ -899,8 +926,9 @@ def test_main_writes_a_fetched_file_and_reports_what_input_holds(
     assert (tmp_path / "input" / "deck.pptx").read_bytes() == b"PK\x03\x04deck"
     assert not (tmp_path / "escape.pptx").exists()
     err = capsys.readouterr().err
-    assert "wrote /workspace/input/deck.pptx" in err
-    assert "refused" in err
+    assert "wrote a file (" in err
+    assert "refused to write a file: it does not name a file directly in" in err
+    assert "deck" not in err and "escape" not in err
     # The bytes never reach the log.
     assert base64.b64encode(b"PK\x03\x04deck").decode() not in err
 
