@@ -19,7 +19,8 @@ from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
 from oc8.capas.discovery import find_plugin
 from oc8.capas.loader import load_plugin
-from oc8.credentials.service import create_credential
+from oc8.connections.revoke import revoke_oauth_connection
+from oc8.credentials.service import create_credential, update_credential
 from oc8.db.session import bind_member
 from oc8.oauth import tokens
 from oc8.oauth.errors import OAuthExchangeFailed, OAuthReauthRequired
@@ -983,9 +984,33 @@ async def test_signing_in_switches_the_feed_on(
         await bind_member(db, anna)
         row = (await db.scalars(select(m.WorldOwnSource))).one()
         await sources.switch_off(db, row)
-    # Signing in again does not undo what the member chose.
-    await sign_in("anna@acme.test", "1")
-    assert await _states(acme, anna) == [("anna@acme.test", "off", None)]
+    # Signing in again does not undo what the member chose, under another address neither.
+    for address in ("anna@acme.test", "eva@acme.test"):
+        await sign_in(address, "1")
+        assert await _states(acme, anna) == [(address, "off", None)]
+    # One that was removed is a new one.
+    async with acme.app_session(acme.tenant) as db:
+        await revoke_oauth_connection(db, (await db.scalars(select(m.OAuthConnection))).one())
+    assert await _states(acme, anna) == []
+    await sign_in("eva@acme.test", "1")
+    assert await _states(acme, anna) == [("eva@acme.test", "filling", None)]
+
+
+async def test_a_mailbox_that_was_switched_off_stays_off_with_other_values(
+    acme: Company, feed: Feed
+) -> None:
+    anna = await acme.person("anna")
+    mailbox = await acme.credential(owner=anna)
+    async with acme.app_session(acme.tenant) as db:
+        await sources.connected(db, await db.get_one(m.Credential, mailbox))
+        await bind_member(db, anna)
+        await sources.switch_off(db, (await db.scalars(select(m.WorldOwnSource))).one())
+    for values in ({"password": "new"}, {"username": "eva"}, {"url": "https://b.acme.test"}):
+        async with acme.app_session(acme.tenant) as db:
+            await update_credential(
+                db, tenant_id=acme.tenant, credential_id=mailbox, field_values=values
+            )
+        assert [state for _, state, _ in await _states(acme, anna)] == ["off"]
 
 
 @pytest.mark.parametrize(
