@@ -1403,6 +1403,9 @@ msgstr ""
 msgid "As of"
 msgstr ""
 
+msgid "As of {time}"
+msgstr ""
+
 msgid "as the starting point"
 msgstr ""
 
@@ -2019,6 +2022,9 @@ msgid "Chat previews"
 msgstr ""
 
 msgid "Chat title"
+msgstr ""
+
+msgid "Chat without a topic"
 msgstr ""
 
 msgid "Chat: members can pick a model that is available in chat. Agents keep their own default model."
@@ -5486,7 +5492,7 @@ msgstr ""
 msgid "Looked for a tool"
 msgstr ""
 
-msgid "Looked in your appointments and mails"
+msgid "Looked in your appointments, mails and chats"
 msgstr ""
 
 msgid "Looked through its notes"
@@ -5498,7 +5504,7 @@ msgstr ""
 msgid "Looking for the record's fields …"
 msgstr ""
 
-msgid "Looking in your appointments and mails"
+msgid "Looking in your appointments, mails and chats"
 msgstr ""
 
 msgid "Looking through its notes"
@@ -5540,7 +5546,7 @@ msgstr ""
 msgid "Mails"
 msgstr ""
 
-msgid "Mails and past appointments"
+msgid "Mails, chats and past appointments"
 msgstr ""
 
 msgid "Make available"
@@ -6071,7 +6077,7 @@ msgstr ""
 msgid "No API keys yet."
 msgstr ""
 
-msgid "No appointments or mails of yours here."
+msgid "No appointments, mails or chats of yours here."
 msgstr ""
 
 msgid "No approval-channel capa is installed and enabled yet."
@@ -6105,6 +6111,9 @@ msgid "No chat here yet. Ask Oscar something, or start with one of these."
 msgstr ""
 
 msgid "No chats in this project yet."
+msgstr ""
+
+msgid "No chats yet."
 msgstr ""
 
 msgid "No chats yet. Start one with New chat."
@@ -6806,7 +6815,7 @@ msgstr ""
 msgid "oc8 recognises this call"
 msgstr ""
 
-msgid "oc8 stores subject, people, time and place, never the text of a mail."
+msgid "oc8 stores subject or topic, people, time, place and link, never the text of a mail or a message."
 msgstr ""
 
 msgid "oc8 tries again by itself."
@@ -8000,6 +8009,9 @@ msgstr ""
 msgid "Refresh"
 msgstr ""
 
+msgid "Refresh chats"
+msgstr ""
+
 msgid "Refresh data"
 msgstr ""
 
@@ -9062,6 +9074,15 @@ msgstr ""
 msgid "Sign In"
 msgstr ""
 
+msgid "Sign in again"
+msgstr ""
+
+msgid "Sign in again for {account}"
+msgstr ""
+
+msgid "Sign in again to add your chats, and tick the Teams chats there. If that does not work, an administrator has to allow it first."
+msgstr ""
+
 msgid "Sign in as…"
 msgstr ""
 
@@ -9699,6 +9720,9 @@ msgid "Team roster"
 msgstr ""
 
 msgid "Team shared"
+msgstr ""
+
+msgid "Teams chats"
 msgstr ""
 
 msgid "Teams, goals, and workload at a glance."
@@ -10658,6 +10682,9 @@ msgstr ""
 msgid "This account has no mailbox."
 msgstr ""
 
+msgid "This account has no Teams chats."
+msgstr ""
+
 msgid "This account is already connected by someone else."
 msgstr ""
 
@@ -11165,6 +11192,9 @@ msgstr ""
 msgid "This system no longer has one of the areas."
 msgstr ""
 
+msgid "This takes a while. What is new appears here by itself."
+msgstr ""
+
 msgid "This temporary chat was deleted."
 msgstr ""
 
@@ -11187,6 +11217,9 @@ msgid "This trigger may use its creator's account only if the creator allows it 
 msgstr ""
 
 msgid "This was not pinned. You can chat all the same. Open its page again to pin it."
+msgstr ""
+
+msgid "This was only just read. Please try again in a few minutes."
 msgstr ""
 
 msgid "This webhook has no owner."
@@ -12374,7 +12407,7 @@ msgstr ""
 msgid "Working…"
 msgstr ""
 
-msgid "Works with Outlook and IMAP. Gmail, POP3, JMAP and CalDAV are not included yet."
+msgid "Works with Outlook, Teams and IMAP. Gmail, POP3, JMAP and CalDAV are not included yet."
 msgstr ""
 
 msgid "Workspace starting"
@@ -12623,7 +12656,7 @@ msgstr ""
 msgid "Your assigned role could not be read from the database just now. What follows is what your token carries; an assignment on top of it would not be shown. Nothing was changed."
 msgstr ""
 
-msgid "Your calendar and mails"
+msgid "Your calendar, mails and chats"
 msgstr ""
 
 msgid "Your changes stay in this browser; after reloading you can restore them."

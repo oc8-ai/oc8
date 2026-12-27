@@ -172,7 +172,7 @@ describe("the tools of the company overview", () => {
       "Firmenübersicht durchsucht",
     );
     expect(resolveToolLabel({ tool: "own_find" }, undefined, de, "de")).toBe(
-      "In deinen Terminen und Mails nachgesehen",
+      "In deinen Terminen, Mails und Chats nachgesehen",
     );
   });
 });

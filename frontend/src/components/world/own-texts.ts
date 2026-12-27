@@ -1,8 +1,9 @@
-// When and with whom: the wording of a person's own appointments and mails.
+// When and with whom: the wording of a person's own appointments, mails and
+// chats.
 import { fill } from "@/components/connections/texts";
 import type { OwnEntry, OwnPerson, OwnSource } from "@/lib/world-own-api";
 import { OWN_FEEDS, helpFor } from "@/lib/world-own-api";
-import { formatDay, formatWhen, locale } from "./world-texts";
+import { formatDay, formatTime, formatWhen, locale } from "./world-texts";
 
 type T = (en: string, de: string) => string;
 
@@ -133,9 +134,19 @@ export function shortMail(mail: string): string {
   return `${before}@${after}`;
 }
 
-/** Whom the mail went to or came from; who else is at an appointment. */
+/** Whom the mail went to or came from; who else is at an appointment or in a chat. */
 export function roleOf({ kind, outgoing }: OwnEntry): OwnPerson["role"] {
-  return kind === "appointment" ? "with" : outgoing ? "to" : "from";
+  switch (kind) {
+    case "mail":
+      return outgoing ? "to" : "from";
+    case "appointment":
+    case "chat":
+      return "with";
+    default:
+      // One that only a newer server knows.
+      kind satisfies never;
+      return "with";
+  }
 }
 
 /** Those of that role, each once. A name that cannot be seen is none. */
@@ -158,12 +169,16 @@ export function peopleOf(entry: OwnEntry): OwnPerson[] {
 export const onlyYouText = (t: T) => t("Only you see this", "Nur für dich");
 
 export function feedName(feed: string, t: T): string | null {
-  switch (OWN_FEEDS[feed]) {
+  const kind = OWN_FEEDS[feed];
+  switch (kind) {
     case "appointment":
       return t("Calendar", "Kalender");
     case "mail":
       return t("Mails", "Mails");
+    case "chat":
+      return t("Teams chats", "Teams-Chats");
     default:
+      kind satisfies undefined;
       return null;
   }
 }
@@ -183,6 +198,9 @@ export function ownProblemText(source: OwnSource, button: boolean, t: T): string
       "oc8 darf das noch nicht lesen. Verbinde das Konto noch einmal und stimme dabei zu.",
     );
   }
+  if (source.problem === "no_service") {
+    return t("This account has no Teams chats.", "Dieses Konto hat keine Teams-Chats.");
+  }
   if (help === "none") {
     return t("This account has no mailbox.", "Dieses Konto hat kein Postfach.");
   }
@@ -195,6 +213,24 @@ export function ownProblemText(source: OwnSource, button: boolean, t: T): string
         "oc8 cannot read this right now. Connect the account again with “New connection”.",
         "oc8 kann das gerade nicht lesen. Verbinde das Konto über „Neue Verbindung“ noch einmal.",
       );
+}
+
+/** Not a problem: nobody has to give this permission. It is a choice of its
+ *  own when signing in. Whether an administrator has allowed it is not known here. */
+export const signInForChatsText = (t: T) =>
+  t(
+    "Sign in again to add your chats, and tick the Teams chats there. If that does not work, an administrator has to allow it first.",
+    "Melde dich noch einmal an, um deine Chats hinzuzufügen, und hake dabei die Teams-Chats an. Klappt das nicht, muss es erst die Administration erlauben.",
+  );
+
+/** From when the chats are, of several accounts the oldest. The day is said unless it is
+ *  `today`. */
+export function asOfText(sources: OwnSource[], today: string, t: T, lang: string): string | null {
+  const [oldest] = sources.flatMap(({ readAt }) => readAt ?? []).sort();
+  if (oldest === undefined) return null;
+  const isToday = localDay(new Date(oldest)) === today;
+  const time = isToday ? formatTime(Date.parse(oldest), lang) : formatWhen(oldest, lang);
+  return fill(t("As of {time}", "Stand: {time}"), { time });
 }
 
 /** Beside what is deleted with an account: Oscar's private notes are not. */

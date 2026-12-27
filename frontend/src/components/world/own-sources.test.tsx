@@ -77,13 +77,13 @@ describe("an account that was connected before", () => {
     [
       "en",
       "Switch on Calendar, Mails (anna@acme.de)",
-      "oc8 stores subject, people, time and place, never the text of a mail.",
+      "oc8 stores subject or topic, people, time, place and link, never the text of a mail or a message.",
       "Only you see this",
     ],
     [
       "de",
       "Kalender, Mails (anna@acme.de) einschalten",
-      "oc8 speichert Betreff, Personen, Zeit und Ort, nie den Text einer Mail.",
+      "oc8 speichert Betreff oder Thema, Personen, Zeit, Ort und Link, nie den Text einer Mail oder Nachricht.",
       "Nur für dich",
     ],
   ] as const)("is offered once, with what is stored (%s)", async (lang, button, stored, only) => {
@@ -234,6 +234,82 @@ describe("a problem", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Try .* again$/ }));
     await waitFor(() => expect(post).toHaveBeenCalledWith("/world/own/sources/s1/on"));
     await waitFor(() => expect(screen.queryByText(CONNECT)).not.toBeInTheDocument());
+  });
+});
+
+describe("Teams chats", () => {
+  const teams = (over: Partial<OwnSource> = {}) => source("t1", { feed: "teams", ...over });
+  const lacking = { state: "offered", problem: "scope_missing" } as const;
+
+  it.each([
+    ["en", "Teams chats · Running", "Your calendar, mails and chats"],
+    ["de", "Teams-Chats · Läuft", "Dein Kalender, deine Mails und Chats"],
+  ] as const)("are named (%s)", async (lang, text, title) => {
+    sources = [teams()];
+    show(lang);
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: title })).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "en",
+      "Sign in again to add your chats, and tick the Teams chats there. If that does not work, an administrator has to allow it first.",
+      "Sign in again for Teams chats (anna@acme.de)",
+    ],
+    [
+      "de",
+      "Melde dich noch einmal an, um deine Chats hinzuzufügen, und hake dabei die Teams-Chats an. Klappt das nicht, muss es erst die Administration erlauben.",
+      "Neu anmelden für Teams-Chats (anna@acme.de)",
+    ],
+  ] as const)("without the permission are an offer, no warning (%s)", async (lang, text, name) => {
+    sources = [source("s1", { state: "offered" }), teams(lacking)];
+    show(lang);
+    const offer = await screen.findByText(text);
+    // Its own row: switching on what was offered beside it does not help here.
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(offer.closest("li")?.innerHTML).not.toMatch(/warning|destructive/);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(reconnect.mock.calls).toEqual([["microsoft365", "c1"]]);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("switched on again without the permission lead to signing in, and are not called done", async () => {
+    sources = [teams({ state: "off" })];
+    post.mockImplementation(async () => ({ ...teams({ state: "off" }), problem: "scope_missing" }));
+    show();
+    const on = await screen.findByRole("button", { name: /^Switch on/ });
+    on.focus();
+    fireEvent.click(on);
+    const offer = await screen.findByText(/^Sign in again to add your chats/);
+    expect(offer.closest("[role=status]")).not.toBeNull();
+    expect(on).toHaveFocus();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /^Sign in again/ }));
+    expect(reconnect).toHaveBeenCalledWith("microsoft365", "c1");
+  });
+
+  it.each([
+    ["en", "This account has no Teams chats."],
+    ["de", "Dieses Konto hat keine Teams-Chats."],
+  ] as const)(
+    "of an account without Teams are told as it is, without a warning (%s)",
+    async (lang, text) => {
+      sources = [teams({ state: "paused", problem: "no_service" })];
+      show(lang);
+      const told = await screen.findByText(text);
+      expect(told.closest("li")?.innerHTML).not.toMatch(/warning|destructive/);
+      expect(screen.queryByText(/mailbox|Postfach/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("are never asked for from here", async () => {
+    sources = [teams()];
+    show();
+    await screen.findByText("Teams chats · Running");
+    expect(post).not.toHaveBeenCalled();
   });
 });
 

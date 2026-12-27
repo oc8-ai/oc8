@@ -1,4 +1,6 @@
-// "My day" at the overview's real address: the person's own appointments and mails.
+// "My day" at the overview's real address: the person's own appointments, mails and
+// chats.
+import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -64,6 +66,7 @@ let state: { on: boolean; own: boolean; mayCorrect: boolean; kinds: string[] };
 let sources: () => unknown;
 let appointments: (asked: URLSearchParams) => unknown;
 let mails: (asked: URLSearchParams) => unknown;
+let chats: (asked: URLSearchParams) => unknown;
 let client: QueryClient;
 
 beforeEach(() => {
@@ -76,6 +79,7 @@ beforeEach(() => {
   sources = () => [source(), source({ id: "s2", feed: "mail" })];
   appointments = () => page([]);
   mails = () => page([]);
+  chats = () => page([]);
   client = new QueryClient();
   post.mockReset().mockResolvedValue(undefined);
   toldOfFailure.mockReset();
@@ -87,7 +91,8 @@ beforeEach(() => {
     if (path === "/world/own/sources") return sources();
     if (path.startsWith("/world/own/entries?")) {
       const asked = new URLSearchParams(path.split("?")[1]);
-      return asked.get("kind") === "mail" ? mails(asked) : appointments(asked);
+      const kind = asked.get("kind");
+      return kind === "mail" ? mails(asked) : kind === "chat" ? chats(asked) : appointments(asked);
     }
     if (path.startsWith("/world/things")) {
       return { hits: [], cursor: null, more: false, silent: [], byOwnLogin: false };
@@ -103,7 +108,7 @@ afterEach(() => {
 const asked = () =>
   get.mock.calls.map(([path]) => path as string).filter((path) => path.includes("/own/entries"));
 
-async function show(address = "/overview?tab=mine", lang: "en" | "de" = "en") {
+async function show(address = "/overview?tab=mine", lang: "en" | "de" = "en", strict = false) {
   window.localStorage.setItem("oc8-lang", lang);
   const root = createRootRoute({ component: () => <Outlet /> });
   const list = Route.update({
@@ -119,13 +124,14 @@ async function show(address = "/overview?tab=mine", lang: "en" | "de" = "en") {
     ]),
     history: createMemoryHistory({ initialEntries: [address] }),
   });
-  const view = render(
+  const page = (
     <QueryClientProvider client={client}>
       <LanguageProvider>
         <RouterProvider router={router as never} />
       </LanguageProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(strict ? <StrictMode>{page}</StrictMode> : page);
   return { router, ...view };
 }
 const section = (name: string) => screen.findByRole("region", { name });
@@ -459,7 +465,8 @@ describe("what is missing", () => {
       expect(counted()).toBeGreaterThan(before[0]);
       expect(asked().length).toBeGreaterThan(before[1]);
     });
-    expect(post).not.toHaveBeenCalled();
+    // Nothing is switched on for it, and the accounts are not read once more.
+    expect(post.mock.calls).toEqual([["/world/own/look"]]);
   });
 
   it("of a paused one that does not answer is asked for at the account itself", async () => {
@@ -814,4 +821,296 @@ describe("what stays behind", () => {
     await act(() => vi.advanceTimersByTimeAsync(10));
     expect(kept()).not.toContain("Secret offer");
   });
+});
+
+describe("the chats", () => {
+  const LAST_NIGHT = "2026-12-27T01:14:00Z";
+  const chat = (id: string, over: Partial<OwnEntry> = {}) =>
+    entry(id, { kind: "chat", endsAt: null, ...over });
+  const teams = (over: Partial<OwnSource> = {}) =>
+    source({ id: "t1", feed: "teams", readAt: LAST_NIGHT, ...over });
+  const looks = () => post.mock.calls.filter(([path]) => path === "/world/own/look").length;
+  const asksOfSources = () =>
+    get.mock.calls.filter(([path]) => path === "/world/own/sources").length;
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const button = async () =>
+    within(await section("Chats")).findByRole("button", { name: "Refresh chats" });
+  const isBusy = (one: HTMLElement) => one.getAttribute("aria-disabled") === "true";
+  /** Until what was asked for when the page was opened is there, or not awaited any more. */
+  const opened = async () => {
+    await show();
+    await button();
+    await pass(100);
+  };
+
+  beforeEach(() => {
+    sources = () => [source(), source({ id: "s2", feed: "mail" }), teams()];
+  });
+
+  it("are a part of their own, the latest first, with the way into Teams", async () => {
+    chats = () =>
+      page([chat("c", { title: "Budget", url: "https://teams.microsoft.com/l/chat/1" })]);
+    await show();
+    const row = await within(await section("Chats")).findByRole("listitem");
+    expect(within(row).getByRole("link", { name: /Budget.*new tab/ })).toHaveAttribute(
+      "href",
+      "https://teams.microsoft.com/l/chat/1",
+    );
+    const about = asked().filter((one) => one.includes("kind=chat"));
+    expect(about).toHaveLength(1);
+    expect(about[0]).not.toContain("order=");
+  });
+
+  it.each([
+    ["en", "No chats yet."],
+    ["de", "Noch keine Chats."],
+  ] as const)("say so when there are none (%s)", async (lang, text) => {
+    sources = () => [teams()];
+    await show(undefined, lang);
+    expect(await within(await section("Chats")).findByText(text)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /Latest mails|Neueste Mails/ })).toBeNull();
+  });
+
+  it.each([
+    ["no account brings them", () => [source()]],
+    [
+      "the permission is missing",
+      () => [source(), teams({ state: "offered", problem: "scope_missing" })],
+    ],
+    [
+      "the account has no Teams",
+      () => [source(), teams({ state: "paused", problem: "no_service" })],
+    ],
+  ] as const)("are not there, and nothing is called missing, where %s", async (_, are) => {
+    sources = are;
+    await show();
+    expect(await screen.findByText("Nothing planned for today.")).toBeInTheDocument();
+    await pass(200);
+    expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/not being read|missing/)).not.toBeInTheDocument();
+    expect(asked().some((one) => one.includes("kind=chat"))).toBe(false);
+  });
+
+  describe("say from when they are", () => {
+    it.each([
+      ["en", "2026-12-27T07:05:00Z", /^As of 08:05$/],
+      ["de", "2026-12-27T07:05:00Z", /^Stand: 08:05$/],
+      ["en", "2026-12-26T01:14:00Z", /^As of 26 Dec 2026, 02:14$/],
+    ] as const)("%s, %s", async (lang, readAt, text) => {
+      sources = () => [teams({ readAt })];
+      await show(undefined, lang);
+      expect(await within(await section("Chats")).findByText(text)).toBeInTheDocument();
+    });
+
+    it("of several accounts by the oldest", async () => {
+      sources = () => [teams(), teams({ id: "t2", readAt: "2026-12-27T00:30:00Z" })];
+      await show();
+      expect(await screen.findByText("As of 01:30")).toBeInTheDocument();
+    });
+  });
+
+  describe("are asked for anew", () => {
+    it("once when the page is opened, also in strict mode", async () => {
+      await show(undefined, undefined, true);
+      await button();
+      await pass(100);
+      expect(looks()).toBe(1);
+    });
+
+    it("not from the company's tab, but each time the person opens theirs", async () => {
+      await show("/overview");
+      const mine = await screen.findByRole("tab", { name: "My day" });
+      await pass(100);
+      expect(looks()).toBe(0);
+      fireEvent.mouseDown(mine);
+      await button();
+      expect(looks()).toBe(1);
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Company" }));
+      await screen.findByRole("searchbox");
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "My day" }));
+      await button();
+      expect(looks()).toBe(2);
+    });
+
+    it("not when the page only draws that part anew", async () => {
+      state = { ...state, on: false };
+      await show();
+      const before = await section("Chats");
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+      state = { ...state, on: true };
+      await act(() => client.invalidateQueries());
+      await screen.findByRole("tab", { name: "My day" });
+      // It is another one, so the part did begin anew.
+      expect(await section("Chats")).not.toBe(before);
+      await pass(100);
+      expect(looks()).toBe(1);
+    });
+
+    it("not by the way to the page being loaded ahead", async () => {
+      const { router } = await show("/connections");
+      await act(() => router.preloadRoute({ to: "/overview", search: { tab: "mine" } } as never));
+      await pass(1_000);
+      expect(looks()).toBe(0);
+    });
+
+    it("only once the person sees the page, and not at each return", async () => {
+      const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        await show();
+        await section("Today");
+        await pass(100);
+        expect(looks()).toBe(0);
+        for (const now of ["visible", "hidden", "visible"] as const) {
+          seen.mockReturnValue(now);
+          fireEvent(document, new Event("visibilitychange"));
+          await pass(100);
+        }
+        expect(looks()).toBe(1);
+      } finally {
+        seen.mockRestore();
+      }
+    });
+
+    it("not by the time, the focus, or any reading of the page", async () => {
+      await opened();
+      const before = asked().length;
+      await pass(16 * 60_000);
+      for (let n = 0; n < 3; n++) {
+        fireEvent.focus(window);
+        fireEvent(document, new Event("visibilitychange"));
+        await pass(11_000);
+      }
+      await act(() => client.invalidateQueries());
+      fireEvent.offline(window);
+      fireEvent.online(window);
+      await pass(11_000);
+      expect(asked().length).toBeGreaterThan(before);
+      expect(looks()).toBe(1);
+    });
+
+    it("not a second time when the first did not get through", async () => {
+      post.mockRejectedValue(new ApiError("no", 500, {}));
+      await opened();
+      await pass(5 * 60_000);
+      expect(looks()).toBe(1);
+      expect(toldOfFailure).not.toHaveBeenCalled();
+      expect(screen.getByText("As of 02:14")).toBeInTheDocument();
+    });
+
+    it("once for each press, however fast, and the focus stays", async () => {
+      let readAt = LAST_NIGHT;
+      sources = () => [teams({ readAt })];
+      await opened();
+      readAt = "2026-12-27T08:00:03Z";
+      await pass(5_100);
+      const refresh = await button();
+      expect(isBusy(refresh)).toBe(false);
+      refresh.focus();
+      // Before the button knows of the first.
+      act(() => {
+        refresh.click();
+        refresh.click();
+      });
+      await pass(100);
+      expect(looks()).toBe(2);
+      expect(refresh).toHaveFocus();
+      fireEvent.click(refresh);
+      await pass(100);
+      expect(looks()).toBe(3);
+    });
+  });
+
+  describe("while they are read", () => {
+    it("say so, and then are the new ones, with few questions", async () => {
+      let readAt = LAST_NIGHT;
+      sources = () => [teams({ readAt })];
+      chats = () => page([chat("old")]);
+      await opened();
+      const part = within(await section("Chats"));
+      const said = part.getByText("Being read …");
+      expect(said.closest("[role=status]")).not.toBeNull();
+      expect(isBusy(await button())).toBe(true);
+      fireEvent.click(await button());
+      await pass(100);
+      expect(looks()).toBe(1);
+      expect(part.getByText("Entry old")).toBeInTheDocument();
+      const before = asksOfSources();
+      const lists = asked().length;
+      await pass(20_000);
+      expect(asksOfSources() - before).toBeLessThanOrEqual(5);
+      expect(asked()).toHaveLength(lists);
+      readAt = "2026-12-27T08:00:20Z";
+      chats = () => page([chat("new"), chat("old")]);
+      await pass(5_100);
+      expect(await part.findByText("Entry new")).toBeInTheDocument();
+      expect(part.getByText("As of 09:00")).toBeInTheDocument();
+      expect(part.queryByText("Being read …")).not.toBeInTheDocument();
+      expect(isBusy(await button())).toBe(false);
+      const after = asksOfSources();
+      await pass(50_000);
+      expect(asksOfSources() - after).toBeLessThanOrEqual(1);
+    });
+
+    it("are not waited for without end", async () => {
+      await opened();
+      await pass(3 * 60_000);
+      expect(screen.queryByText("Being read …")).not.toBeInTheDocument();
+      expect(screen.getByText(/takes a while/)).toBeInTheDocument();
+      expect(isBusy(await button())).toBe(false);
+      const before = asksOfSources();
+      await pass(60_000);
+      expect(asksOfSources() - before).toBeLessThanOrEqual(1);
+    });
+
+    it("say nothing of it once Teams does not answer", async () => {
+      let problem: string | null = null;
+      sources = () => [teams({ problem })];
+      await opened();
+      problem = "not_reachable";
+      await pass(5_100);
+      expect(screen.queryByText("Being read …")).not.toBeInTheDocument();
+      expect(screen.getByText(/does not answer right now/)).toBeInTheDocument();
+    });
+  });
+
+  it("just read are not called being read, and a press says why", async () => {
+    sources = () => [teams({ readAt: "2026-12-27T07:55:00Z" })];
+    await opened();
+    expect(screen.queryByText("Being read …")).not.toBeInTheDocument();
+    expect(screen.queryByText(/only just read/)).not.toBeInTheDocument();
+    fireEvent.click(await button());
+    expect(await screen.findByText(/only just read/)).toBeInTheDocument();
+    await pass(3 * 60_000);
+    expect(screen.queryByText(/only just read/)).not.toBeInTheDocument();
+  });
+
+  it("of an account that does not answer say so after a press", async () => {
+    sources = () => [teams({ problem: "not_reachable" })];
+    await opened();
+    expect(screen.queryByText(/oc8 tries again by itself/)).not.toBeInTheDocument();
+    fireEvent.click(await button());
+    expect(await screen.findByText(/oc8 tries again by itself/)).toBeInTheDocument();
+    expect(looks()).toBe(2);
+  });
+
+  it("tell when a press did not get through", async () => {
+    await opened();
+    await pass(3 * 60_000);
+    post.mockRejectedValue(new ApiError("no", 500, {}));
+    fireEvent.click(await button());
+    await waitFor(() => expect(toldOfFailure).toHaveBeenCalledTimes(1));
+    expect(isBusy(await button())).toBe(false);
+  });
+
+  it.each(["filling", "paused"] as const)(
+    "of an account that is %s cannot be asked for by a press",
+    async (now) => {
+      sources = () => [teams({ state: now, readAt: null })];
+      await show();
+      await section("Chats");
+      await pass(100);
+      expect(screen.queryByRole("button", { name: "Refresh chats" })).not.toBeInTheDocument();
+      expect(screen.queryByText(/^As of/)).not.toBeInTheDocument();
+    },
+  );
 });

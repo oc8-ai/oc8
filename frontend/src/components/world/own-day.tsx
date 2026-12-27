@@ -1,15 +1,28 @@
-// "My day": the person's own appointments of today and the next days, and their latest
-// mails. Each part is loaded by itself: one that is slow or fails takes no other along.
-import { useEffect, useRef, useState, type RefObject } from "react";
+// "My day": the person's own appointments of today and the next days, their latest mails
+// and their chats. Each part is loaded by itself: one that is slow or fails takes no other
+// along.
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRouter } from "@tanstack/react-router";
 import { Lock } from "lucide-react";
+import { toast } from "sonner";
 
 import { LoadingLine } from "@/components/data-rights/states";
 import { useLang, useT } from "@/lib/i18n";
-import { kindsRead, useOwnAppointments, useOwnMails } from "@/lib/world-own-api";
+import { usePerson } from "@/lib/world-map-api";
+import {
+  chatsAmong,
+  isToCome,
+  kindsRead,
+  useLookAtOwn,
+  useOwnAppointments,
+  useOwnChats,
+  useOwnMails,
+  type OwnSource,
+} from "@/lib/world-own-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { OwnRows } from "./own-rows";
 import { Nothing, ReadAgain, StandingLine, hasFailed, useOwnStanding } from "./own-standing";
-import { byDay, dayName, localDay, localIso, midnight, onlyYouText } from "./own-texts";
+import { asOfText, byDay, dayName, localDay, localIso, midnight, onlyYouText } from "./own-texts";
 import { BUTTON, Note, Section } from "./thing-parts";
 import { heldUpText } from "./world-texts";
 
@@ -63,9 +76,44 @@ function useFresh(
   }, [list]);
 }
 
+/** Who has opened the page in this window, and where: until the address is another. */
+const opened = new WeakMap<object, string>();
+
+/** Calls `onOpen` once each time the person comes to the page, and sees it. A part that is
+ *  only drawn anew at the same address was not opened. */
+function useOnceOpened(onOpen: () => Promise<unknown>) {
+  const person = usePerson();
+  const router = useRouter();
+  useEffect(() => {
+    if (person === null) return;
+    const placeNow = () => {
+      const { pathname, search } = router.state.location;
+      return JSON.stringify([person, pathname, (search as { tab?: string }).tab]);
+    };
+    const place = placeNow();
+    const open = () => {
+      if (document.visibilityState === "hidden") return;
+      document.removeEventListener("visibilitychange", open);
+      if (opened.get(router) === place) return;
+      opened.set(router, place);
+      // Nobody asked for it: what is there says from when it is.
+      onOpen().catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", open);
+    open();
+    return () => {
+      document.removeEventListener("visibilitychange", open);
+      if (placeNow() !== place) opened.delete(router);
+    };
+  }, [person, router, onOpen]);
+}
+
 export function OwnDay() {
   const t = useT();
-  const own = useOwnStanding();
+  const looking = useLookAtOwn();
+  const { ask, look } = looking;
+  useOnceOpened(ask);
+  const own = useOwnStanding((sources) => look !== null && !look.isLate && isToCome(look, sources));
   const kinds = kindsRead(own.sources);
   return (
     <div className="space-y-4">
@@ -78,6 +126,7 @@ export function OwnDay() {
       </div>
       {(kinds === null || kinds.has("appointment")) && <Appointments own={own} />}
       {(kinds === null || kinds.has("mail")) && <Mails own={own} />}
+      {chatsAmong(own.sources).length > 0 && <Chats own={own} looking={looking} />}
     </div>
   );
 }
@@ -159,19 +208,130 @@ function Appointments({ own }: { own: Own }) {
   );
 }
 
+type Latest = ReturnType<typeof useOwnMails>;
+
 function Mails({ own }: { own: Own }) {
   const t = useT();
-  const query = useOwnMails();
+  return (
+    <LatestOnes
+      own={own}
+      query={useOwnMails()}
+      title={t("Latest mails", "Neueste Mails")}
+      nothing={t("No mails yet.", "Noch keine Mails.")}
+    />
+  );
+}
+
+type Looking = ReturnType<typeof useLookAtOwn>;
+
+function Chats({ own, looking }: { own: Own; looking: Looking }) {
+  const t = useT();
+  return (
+    <LatestOnes
+      own={own}
+      query={useOwnChats()}
+      title={t("Chats", "Chats")}
+      nothing={t("No chats yet.", "Noch keine Chats.")}
+    >
+      <AsOf sources={chatsAmong(own.sources)} looking={looking} />
+    </LatestOnes>
+  );
+}
+
+/** From when the chats are, and the way to have them read again. */
+function AsOf({ sources, looking }: { sources: OwnSource[]; looking: Looking }) {
+  const t = useT();
+  const { lang } = useLang();
+  const today = useToday();
+  /** Somebody pressed the button, and so waits for an answer. */
+  const [pressed, setPressed] = useState(false);
+  const { ask, isAsking, look } = looking;
+  const toCome = look !== null && isToCome(look, sources);
+  const busy = isAsking || (toCome && !look.isLate);
+  const asOf = asOfText(sources, today, t, lang);
+
+  const press = async () => {
+    if (busy) return;
+    setPressed(true);
+    try {
+      await ask();
+    } catch {
+      setPressed(false);
+      toast.error(
+        t(
+          "That did not work. Please try again.",
+          "Das hat nicht geklappt. Bitte versuch es erneut.",
+        ),
+      );
+    }
+  };
+
+  let said: string | null = null;
+  // One that was just read is asked for too when the page is opened: nothing to tell of.
+  if (busy && (toCome || pressed)) said = t("Being read …", "Wird gelesen …");
+  else if (toCome) {
+    said = t(
+      "This takes a while. What is new appears here by itself.",
+      "Das dauert gerade länger. Neues erscheint hier von selbst.",
+    );
+  } else if (pressed && !look?.isLate && look?.why === "fresh") {
+    said = t(
+      "This was only just read. Please try again in a few minutes.",
+      "Das wurde gerade erst gelesen. Versuch es in ein paar Minuten noch einmal.",
+    );
+  } else if (pressed && !look?.isLate && look?.why === "silent") {
+    said = t(
+      "There is no answer right now. oc8 tries again by itself.",
+      "Gerade kommt keine Antwort. oc8 versucht es von selbst wieder.",
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground empty:hidden">
+      {asOf && <p>{asOf}</p>}
+      {sources.some((one) => one.state === "live") && (
+        <button
+          type="button"
+          // Not `disabled`: that would take the focus away.
+          aria-disabled={busy}
+          aria-label={t("Refresh chats", "Chats aktualisieren")}
+          onClick={() => void press()}
+          className={BUTTON}
+        >
+          {t("Refresh", "Aktualisieren")}
+        </button>
+      )}
+      {/* Always there, so that what changes in it is read out. */}
+      <p role="status">{said}</p>
+    </div>
+  );
+}
+
+/** A list with the latest on top. `children`: what is said of it above. */
+function LatestOnes({
+  own,
+  query,
+  title,
+  nothing,
+  children,
+}: {
+  own: Own;
+  query: Latest;
+  title: string;
+  nothing: string;
+  children?: ReactNode;
+}) {
+  const t = useT();
   const { entries } = query;
   const { list, leaving } = useFocusAfterMore<HTMLUListElement>();
   useFresh(query, list);
   const heldUp = heldUpText(query, t);
   return (
-    <Section title={t("Latest mails", "Neueste Mails")}>
+    <Section title={title}>
+      {children}
       {entries && entries.length > 0 && <OwnRows list={list} entries={entries} withThings />}
       {entries?.length === 0 && !query.hasNextPage && (
         <Nothing own={own} lists={[query]}>
-          {t("No mails yet.", "Noch keine Mails.")}
+          {nothing}
         </Nothing>
       )}
       <ReadAgain queries={[query]} />

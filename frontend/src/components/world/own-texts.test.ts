@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { OwnEntry } from "@/lib/world-own-api";
-import { byDay, isAhead, localIso, peopleOf, shortMail, whenText } from "./own-texts";
+import { byDay, feedName, isAhead, localIso, peopleOf, shortMail, whenText } from "./own-texts";
 
 const HOME = process.env.TZ;
 afterEach(() => {
@@ -140,6 +140,34 @@ describe("the people", () => {
     ];
     expect(names(entry({ people }))).toEqual(["Vera", "Vera", "tom@solar.de"]);
   });
+});
+
+describe("a chat", () => {
+  const chat = (over: Partial<OwnEntry> = {}) => entry({ kind: "chat", endsAt: null, ...over });
+
+  it("is with its people, whoever it is said to come from", () => {
+    const people = [
+      { name: "Vera", mail: null, role: "with" as const },
+      { name: "Anna", mail: "anna@acme.de", role: "with" as const },
+    ];
+    expect(peopleOf(chat({ people })).map(({ name }) => name)).toEqual(["Vera"]);
+    expect(peopleOf(chat({ people, outgoing: true }))).toHaveLength(1);
+  });
+
+  it("is never ahead, and says when the last message was", () => {
+    process.env.TZ = "UTC";
+    expect(isAhead(chat(), new Date("2026-12-28T08:00:00Z"))).toBe(false);
+    expect(plain(whenText(chat(), null, en, "en"))).toBe("28 Dec 2026, 09:00");
+  });
+});
+
+it("a feed has its own name, and one that is not known none", () => {
+  expect(["calendar", "mail", "teams", "x"].map((feed) => feedName(feed, de))).toEqual([
+    "Kalender",
+    "Mails",
+    "Teams-Chats",
+    null,
+  ]);
 });
 
 describe("a short address", () => {

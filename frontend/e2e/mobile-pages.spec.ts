@@ -446,6 +446,26 @@ test("the page of a thing in the company overview fits the phone", async ({ page
 });
 
 const HOUR = 60 * 60_000;
+/** Two long chats: one with a topic, one that goes by its 250 people. */
+const OWN_CHATS = [LONG.repeat(4), ""].map((title, n) => ({
+  id: `chat-${n}`,
+  kind: "chat",
+  title,
+  startsAt: MINUTES_AGO,
+  endsAt: null,
+  allDay: false,
+  place: null,
+  outgoing: false,
+  url: n === 0 ? null : "https://teams.microsoft.com/l/chat/1",
+  account: "anna@acme.de",
+  people: Array.from({ length: 250 }, (_, m) => ({
+    name: m === 1 ? null : `${LONG} ${m}`,
+    mail: `${LONG}-${m}@example.com`,
+    role: "with",
+  })),
+  things: [],
+}));
+
 /** Somebody's own appointments and mails, with words that do not fit a line. */
 const OWN_ENTRIES = [2, 26, -30].map((hours, n) => ({
   id: `own-${n}`,
@@ -468,27 +488,33 @@ const OWN_ENTRIES = [2, 26, -30].map((hours, n) => ({
 const ownFixtures = (): Record<string, Fixture> => ({
   ...pageFixtures(),
   "/world/state": { on: true, own: true, mayCorrect: true, kinds: WORLD_KINDS },
-  "/world/own/sources": (["offered", "live", "paused"] as const).map((state, n) => ({
-    id: `source-${n}`,
-    feed: n === 1 ? "mail" : "calendar",
-    account: n === 0 ? `${LONG}@example.com` : "anna@acme.de",
-    state,
-    problem: state === "paused" ? "login_refused" : null,
-    connectionId: "c1",
-    integration: "microsoft365",
-  })),
+  "/world/own/sources": (["offered", "live", "paused", "live", "offered"] as const).map(
+    (state, n) => ({
+      id: `source-${n}`,
+      feed: n > 2 ? "teams" : n === 1 ? "mail" : "calendar",
+      account: n === 0 ? `${LONG}@example.com` : "anna@acme.de",
+      state,
+      problem: state === "paused" ? "login_refused" : n === 4 ? "scope_missing" : null,
+      connectionId: "c1",
+      integration: "microsoft365",
+      readAt: new Date(Date.now() - 26 * HOUR).toISOString(),
+    }),
+  ),
+  "/world/own/look": null,
   "/world/own/entries": (url: URL) => ({
-    entries: OWN_ENTRIES.filter(
-      ({ kind }) => kind === (url.searchParams.has("since") ? "appointment" : "mail"),
-    ),
+    entries: [...OWN_ENTRIES, ...OWN_CHATS].filter(({ kind }) => {
+      const asked = url.searchParams.get("kind");
+      return asked === null ? kind !== "appointment" : kind === asked;
+    }),
     cursor: null,
   }),
 });
 
 for (const [path, name] of [
   ["/overview?tab=mine", "Latest mails"],
+  ["/overview?tab=mine", "Chats"],
   [`/overview/${WORLD_THING.refId}`, "Only you see this"],
-  ["/connections", "Your calendar and mails"],
+  ["/connections", "Your calendar, mails and chats"],
 ] as const) {
   test(`what is somebody's own at ${path.split("/")[1]} fits the phone: ${name}`, async ({
     page: tab,

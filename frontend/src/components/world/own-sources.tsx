@@ -1,5 +1,6 @@
-// A person's own calendars and mailboxes in the overview, on Connections: what is
+// A person's own calendars, mailboxes and chats in the overview, on Connections: what is
 // stored of them, for whom, and the switch of each.
+import { useState } from "react";
 import { Lock } from "lucide-react";
 import { toast } from "sonner";
 
@@ -12,7 +13,13 @@ import type { Connection } from "@/lib/connections";
 import { useT } from "@/lib/i18n";
 import { helpFor, useOwnSources, useSwitchOwn, type OwnSource } from "@/lib/world-own-api";
 import { useFocusAfterMore } from "./load-more";
-import { feedName, notesStayText, onlyYouText, ownProblemText } from "./own-texts";
+import {
+  feedName,
+  notesStayText,
+  onlyYouText,
+  ownProblemText,
+  signInForChatsText,
+} from "./own-texts";
 
 type T = (en: string, de: string) => string;
 /** Opens the way to sign in again. */
@@ -33,19 +40,25 @@ function stateText({ state }: OwnSource, t: T): string {
   }
 }
 
-/** What was connected before is offered as an account, not feed by feed. */
+/** Its login lacks a permission that nobody has to give: signing in again adds it. */
+const lacksPermission = ({ state, problem }: OwnSource) =>
+  (state === "offered" || state === "off") && problem === "scope_missing";
+
+/** What was connected before is offered as an account, not feed by feed. What first needs
+ *  a permission is by itself: switching it on would not help. */
 function inRows(sources: OwnSource[]): OwnSource[][] {
   const offered = new Map<string, OwnSource[]>();
   const rows: OwnSource[][] = [];
   for (const one of sources) {
-    const row = one.state === "offered" ? offered.get(one.account) : undefined;
+    const isOffered = one.state === "offered" && !lacksPermission(one);
+    const row = isOffered ? offered.get(one.account) : undefined;
     if (row) {
       row.push(one);
       continue;
     }
     const begun = [one];
     rows.push(begun);
-    if (one.state === "offered") offered.set(one.account, begun);
+    if (isOffered) offered.set(one.account, begun);
   }
   return rows;
 }
@@ -54,7 +67,7 @@ function inRows(sources: OwnSource[]): OwnSource[][] {
 const isMailAccount = ({ provider, credentialType }: Connection) =>
   provider === "google" || credentialType === "mail_account";
 
-/** Shows nothing to who has no calendar or mailbox connected. */
+/** Shows nothing to who has no calendar, mailbox or chats connected. */
 export function OwnSources({
   connections,
   onReconnect,
@@ -67,7 +80,13 @@ export function OwnSources({
   const change = useSwitchOwn();
   const { confirm, ConfirmDialog } = useConfirm();
   const { list, leaving } = useFocusAfterMore<HTMLUListElement>();
-  const sources = Array.isArray(query.data) ? query.data : [];
+  // Those that were to be switched on and could not: the list does not tell of it.
+  const [lacking, setLacking] = useState<string[]>([]);
+  const sources = (Array.isArray(query.data) ? query.data : []).map((one) =>
+    lacking.includes(one.id) && one.problem === null && ["offered", "off"].includes(one.state)
+      ? { ...one, problem: "scope_missing" }
+      : one,
+  );
   const failed = query.isError && !query.isFetching;
   if (sources.length === 0 && !failed && !(query.data && connections?.some(isMailAccount))) {
     return null;
@@ -94,8 +113,10 @@ export function OwnSources({
     }
     leaving(button);
     try {
-      await change.mutateAsync({ ids: row.map((one) => one.id), on });
-      toast.success(t("Done.", "Erledigt."));
+      const ids = row.map((one) => one.id);
+      const without = await change.mutateAsync({ ids, on });
+      setLacking((were) => [...were.filter((id) => !ids.includes(id)), ...without]);
+      if (without.length < ids.length) toast.success(t("Done.", "Erledigt."));
     } catch {
       toast.error(
         t(
@@ -106,7 +127,7 @@ export function OwnSources({
     }
   };
 
-  const title = t("Your calendar and mails", "Dein Kalender und deine Mails");
+  const title = t("Your calendar, mails and chats", "Dein Kalender, deine Mails und Chats");
   return (
     <Panel className="px-4 py-3">
       {ConfirmDialog}
@@ -121,8 +142,8 @@ export function OwnSources({
         {sources.length > 0 && (
           <p className="text-sm text-muted-foreground">
             {t(
-              "oc8 stores subject, people, time and place, never the text of a mail.",
-              "oc8 speichert Betreff, Personen, Zeit und Ort, nie den Text einer Mail.",
+              "oc8 stores subject or topic, people, time, place and link, never the text of a mail or a message.",
+              "oc8 speichert Betreff oder Thema, Personen, Zeit, Ort und Link, nie den Text einer Mail oder Nachricht.",
             )}
           </p>
         )}
@@ -144,8 +165,8 @@ export function OwnSources({
         )}
         <p className="text-xs text-muted-foreground">
           {t(
-            "Works with Outlook and IMAP. Gmail, POP3, JMAP and CalDAV are not included yet.",
-            "Geht mit Outlook und IMAP. Gmail, POP3, JMAP und CalDAV sind noch nicht dabei.",
+            "Works with Outlook, Teams and IMAP. Gmail, POP3, JMAP and CalDAV are not included yet.",
+            "Geht mit Outlook, Teams und IMAP. Gmail, POP3, JMAP und CalDAV sind noch nicht dabei.",
           )}
         </p>
       </section>
@@ -179,11 +200,15 @@ function Row({
   const name = nameOf(row, t);
   const runs = state === "filling" || state === "live";
   const paused = state === "paused";
+  const lacks = lacksPermission(source);
   // Signing in again resumes it by itself.
   const reconnect =
-    paused && ["connect", "agree"].includes(helpFor(source) ?? "") && source.integration;
+    (lacks || (paused && ["connect", "agree"].includes(helpFor(source) ?? ""))) &&
+    source.integration;
+  // One that is off stays off with the new login, so its switch stays too.
+  const canSwitchOn = !runs && (!reconnect || state === "off");
   return (
-    <li className="space-y-2 py-3">
+    <li className="py-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1 basis-40">
           <p className="text-sm font-medium [overflow-wrap:anywhere]">{account}</p>
@@ -195,15 +220,18 @@ function Row({
           {reconnect && (
             <Button
               size="sm"
-              aria-label={fill(t("Connect {account} again", "{account} erneut verbinden"), {
-                account: name,
-              })}
+              aria-label={fill(
+                lacks
+                  ? t("Sign in again for {account}", "Neu anmelden für {account}")
+                  : t("Connect {account} again", "{account} erneut verbinden"),
+                { account: name },
+              )}
               onClick={() => onReconnect(reconnect, source.connectionId)}
             >
-              {t("Connect again", "Erneut verbinden")}
+              {lacks ? t("Sign in again", "Neu anmelden") : t("Connect again", "Erneut verbinden")}
             </Button>
           )}
-          {!runs && !reconnect && (
+          {canSwitchOn && (
             <Button
               size="sm"
               // Not `disabled`: that would take the focus away.
@@ -236,10 +264,17 @@ function Row({
           )}
         </div>
       </div>
-      {source.problem !== null && (runs || paused) && (
-        <Warning>
-          <p>{ownProblemText(source, !!reconnect, t)}</p>
-        </Warning>
+      {/* Always there, so that it is read out when it comes. */}
+      <div role="status" className="mt-2 text-xs text-muted-foreground empty:hidden">
+        {lacks && <p>{signInForChatsText(t)}</p>}
+        {source.problem === "no_service" && <p>{ownProblemText(source, false, t)}</p>}
+      </div>
+      {source.problem !== null && source.problem !== "no_service" && (runs || paused) && (
+        <div className="mt-2">
+          <Warning>
+            <p>{ownProblemText(source, !!reconnect, t)}</p>
+          </Warning>
+        </div>
       )}
     </li>
   );

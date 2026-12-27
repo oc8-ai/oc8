@@ -1,13 +1,13 @@
-// A row of a person's own appointments and mails, wherever they are listed.
+// A row of a person's own appointments, mails and chats, wherever they are listed.
 import { Fragment, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
-import { CalendarDays, ExternalLink, Mail } from "lucide-react";
+import { CalendarDays, Circle, ExternalLink, Mail, MessagesSquare } from "lucide-react";
 
 import { useLang, useT } from "@/lib/i18n";
 import { isWebAddress } from "@/lib/web-address";
 import type { OwnEntry, OwnPerson } from "@/lib/world-own-api";
 import { MailAddress, Outside } from "./own-outside";
-import { isVisible, peopleOf, roleOf, whenText } from "./own-texts";
+import { isVisible, peopleOf, roleOf, shortMail, whenText } from "./own-texts";
 import { LIST } from "./thing-parts";
 
 export function OwnRows({
@@ -32,6 +32,36 @@ export function OwnRows({
   );
 }
 
+type T = (en: string, de: string) => string;
+
+/** How a kind looks, what it is called, and what stands where it has no title. */
+function lookOf(kind: OwnEntry["kind"], t: T) {
+  switch (kind) {
+    case "appointment":
+      return {
+        Icon: CalendarDays,
+        name: t("Appointment", "Termin"),
+        untitled: t("(No title)", "(Ohne Titel)"),
+      };
+    case "mail":
+      return {
+        Icon: Mail,
+        name: t("Mail", "Mail"),
+        untitled: t("(No subject)", "(Ohne Betreff)"),
+      };
+    case "chat":
+      return {
+        Icon: MessagesSquare,
+        name: t("Chat", "Chat"),
+        untitled: t("Chat without a topic", "Chat ohne Thema"),
+      };
+    default:
+      // One that only a newer server knows.
+      kind satisfies never;
+      return { Icon: Circle, name: null, untitled: t("(No title)", "(Ohne Titel)") };
+  }
+}
+
 function OwnRow({
   entry,
   under,
@@ -43,25 +73,27 @@ function OwnRow({
 }) {
   const t = useT();
   const { lang } = useLang();
-  const isMail = entry.kind === "mail";
-  const Icon = isMail ? Mail : CalendarDays;
+  const { Icon, name, untitled } = lookOf(entry.kind, t);
+  const hasPeople = peopleOf(entry).length > 0;
+  // A chat without a topic goes by who is in it.
+  const byPeople = entry.kind === "chat" && !isVisible(entry.title) && hasPeople;
   const title = isVisible(entry.title) ? (
     <Outside>{entry.title.trim()}</Outside>
-  ) : isMail ? (
-    t("(No subject)", "(Ohne Betreff)")
+  ) : byPeople ? (
+    <Names people={peopleOf(entry)} plain />
   ) : (
-    t("(No title)", "(Ohne Titel)")
+    untitled
   );
   // Of the address of an online meeting its name is enough.
   const place = isWebAddress(entry.place) ? new URL(entry.place).host : entry.place;
   const about: ReactNode[] = [whenText(entry, under, t, lang)];
   if (isVisible(place)) about.push(<Outside>{place}</Outside>);
-  if (peopleOf(entry).length > 0) about.push(<People entry={entry} />);
+  if (hasPeople && !byPeople) about.push(<People entry={entry} />);
   const things = withThings ? entry.things : [];
   return (
     <li className="relative flex gap-3 py-2 first:pt-0 last:pb-0">
       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="sr-only">{isMail ? t("Mail", "Mail") : t("Appointment", "Termin")}</span>
+      {name && <span className="sr-only">{name}</span>}
       <div className="min-w-0 flex-1 space-y-0.5">
         {/* The address comes from a system: nothing but a web address is followed. */}
         {isWebAddress(entry.url) ? (
@@ -113,8 +145,6 @@ const FEW_PEOPLE = 3;
 function People({ entry }: { entry: OwnEntry }) {
   const t = useT();
   const role = roleOf(entry);
-  const people = peopleOf(entry);
-  const more = people.length - FEW_PEOPLE;
   const text =
     role === "with"
       ? t("With {people}", "Mit {people}")
@@ -125,14 +155,29 @@ function People({ entry }: { entry: OwnEntry }) {
   return (
     <>
       {before}
+      <Names people={peopleOf(entry)} />
+      {after}
+    </>
+  );
+}
+
+/** The first few, and how many more there are. `plain`: within a link, where nothing else
+ *  can be pressed. */
+function Names({ people, plain = false }: { people: OwnPerson[]; plain?: boolean }) {
+  const more = people.length - FEW_PEOPLE;
+  return (
+    <>
       {people.slice(0, FEW_PEOPLE).map((one, n) => (
         <Fragment key={n}>
           {n > 0 && ", "}
-          <Person person={one} />
+          {plain ? (
+            <Outside>{one.name ?? shortMail(one.mail ?? "")}</Outside>
+          ) : (
+            <Person person={one} />
+          )}
         </Fragment>
       ))}
       {more > 0 && ` +${more}`}
-      {after}
     </>
   );
 }
