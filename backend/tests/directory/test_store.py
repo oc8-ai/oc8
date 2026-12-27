@@ -54,7 +54,7 @@ async def test_a_reading_replaces_the_one_before(
     anna = await acme.member("Anna")
     await _read_in(
         acme,
-        FetchedPerson("1", "Anna  Klein", "Sales", "Lead", anna),
+        FetchedPerson("1", "Anna  Klein", "Sales", "Lead", frozenset({anna})),
         FetchedPerson("2", "Ben", "IT"),
     )
     assert await acme.shown() == [
@@ -95,11 +95,10 @@ async def test_what_the_table_takes(acme: Firm) -> None:
         await acme.entry("Anna", there="1")
     await acme.fetched("Anna", there="1")
     ben = await acme.member("Ben")
-    for _ in range(2):
-        await acme.fetched("Ben", member_id=ben)
-    await acme.entry("Ben", member_id=ben)
-    with pytest.raises(IntegrityError):
-        await acme.entry("Ben", member_id=ben)
+    for source in ("hand", "microsoft"):
+        await acme.entry("Ben", source, member_id=ben)
+        with pytest.raises(IntegrityError):
+            await acme.entry("Ben", source, member_id=ben)
 
 
 async def test_a_deleted_member_leaves_the_entry(acme: Firm) -> None:
@@ -141,7 +140,7 @@ async def test_backed_up_is_what_was_typed_and_who_is_hidden(
         acme,
         FetchedPerson("1", "Anna"),
         FetchedPerson("2", "Emil"),
-        FetchedPerson("3", "Ben", "IT", member_id=ben),
+        FetchedPerson("3", "Ben", "IT", members=frozenset({ben})),
     )
     assert await acme.shown() == [("Ben", "IT", None), ("Carl", "Sales", "Lead")]
 

@@ -41,7 +41,8 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
     #: As it is written there, never a department of oc8.
     department: Mapped[str | None] = mapped_column(Text)
     job_title: Mapped[str | None] = mapped_column(Text)
-    #: By the login of that person, or as an administrator chose.
+    #: By the login of that person, or as an administrator chose. A member has one entry of
+    #: a source at most.
     member_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("org_member.id", ondelete="SET NULL")
     )
@@ -62,11 +63,12 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
             postgresql_where=sql_text("member_id IS NOT NULL"),
         ),
         Index(
-            "uq_directory_person_typed_member",
+            "uq_directory_person_member",
             "tenant_id",
+            "source",
             "member_id",
             unique=True,
-            postgresql_where=sql_text("source = 'hand' AND member_id IS NOT NULL"),
+            postgresql_where=sql_text("member_id IS NOT NULL"),
         ),
     )
 

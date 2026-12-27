@@ -318,8 +318,14 @@ It needs one **Application** permission: `User.Read.All` (Microsoft Graph).
 - **What is kept:** name, department, job title and Microsoft's own id of the
   person. oc8 does not ask for an e-mail address. By that id oc8 knows a member
   again who has connected their own Microsoft account.
-- **Who is hidden** may have to be hidden again after the first reading, and
-  after switching off: oc8 matches nobody by name.
+- **Shared accounts**, such as a reception's: if several members have connected
+  the same account, or one member has connected several accounts of your
+  organisation, oc8 joins none of these with a member. Each account is then
+  listed by itself, and so is what you typed for that member.
+- **Who is hidden** may have to be hidden again: after the first reading, after
+  switching off, after restoring a backup, and when somebody new appears in
+  Microsoft or gets a new account there. oc8 matches nobody by name, so have a
+  look at the list then.
 - **If a reading breaks off**, everything stays as it was, and oc8 tries again.
 - **If fewer than half of the people are left**, oc8 does not take that over and
   asks an administrator first.

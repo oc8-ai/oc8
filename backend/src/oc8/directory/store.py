@@ -4,6 +4,7 @@ flushes only; the caller owns the commit."""
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -23,6 +24,7 @@ from sqlalchemy import (
     true,
     tuple_,
     union_all,
+    update,
 )
 from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,8 +95,8 @@ class FetchedPerson:
     name: str
     department: str | None = None
     job_title: str | None = None
-    #: By that person's own login, and by nothing else.
-    member_id: uuid.UUID | None = None
+    #: Who signed in to that account.
+    members: frozenset[uuid.UUID] = frozenset()
 
 
 async def entries(
@@ -244,11 +246,15 @@ async def replace_fetched(
 ) -> int:
     """Take a whole reading of `source` for the one before. Who was hidden stays so, also
     when they are gone from there or come back. How many were left out, as their name
-    cannot be read or is an address."""
+    cannot be read or is an address.
+
+    An entry is a member's only if the two belong to each other alone. An account that
+    several have, or one of several that a member has, may be a reception's: it would take
+    somebody's place in the list, and hiding the one would hide the other."""
     row = m.DirectoryPerson
     mine = (row.tenant_id == tenant_id, row.source == source)
     await one_at_a_time(db, tenant_id)
-    read = {
+    read: dict[str, dict[str, Any]] = {
         one.there: {
             "id": uuid7(),
             "tenant_id": tenant_id,
@@ -257,14 +263,26 @@ async def replace_fetched(
             "name": name,
             "department": fetched(one.department),
             "job_title": fetched(one.job_title),
-            "member_id": one.member_id,
+            "member_id": None,
         }
         for one in persons
         if (name := fetched(one.name)) is not None
     }
+    signed_in = {one.there: one.members for one in persons if one.there in read}
+    accounts = Counter(member for members in signed_in.values() for member in members)
+    for there, members in signed_in.items():
+        if len(members) == 1 and accounts[only := min(members)] == 1:
+            read[there]["member_id"] = only
     before = (await db.execute(select(row.id, row.there).where(*mine))).tuples()
     gone = [id_ for id_, there in before if there not in read]
     await db.execute(delete(row).where(*mine, one_of(row.id, gone)))
+    # First of all, as a link may go from one entry to another.
+    await db.execute(
+        update(row)
+        .where(*mine, row.member_id.is_not(None))
+        .values(member_id=None)
+        .execution_options(synchronize_session=False)
+    )
     if read:
         new = insert(row)
         said = ("name", "department", "job_title", "member_id")

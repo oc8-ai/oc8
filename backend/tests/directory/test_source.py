@@ -6,6 +6,7 @@ import asyncio
 import datetime as dt
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -141,6 +142,135 @@ async def test_who_is_a_member_says_only_their_own_login(fetching: Fetching) -> 
             .all()
         )
     assert linked == {"Anna Klein": anna, "Ben Maier": None, "Carl Bauer": None, "Dora Wolf": None}
+
+
+@dataclass(frozen=True)
+class Shared:
+    """Mallory has an account of their own, `m`, and knows the password of Reception, `r`."""
+
+    fetching: Fetching
+    mallory: uuid.UUID
+
+    async def reads(self) -> list[str]:
+        """Everybody who is shown after the next reading, whenever it is due."""
+        assert await _ask(self.fetching)
+        assert await self.fetching.read() == "ready"
+        return await self.fetching.names()
+
+    async def signs_in(self, oid: str, member: uuid.UUID | None = None) -> uuid.UUID:
+        return await signed_in(self.fetching.acme, member or self.mallory, f"{TID}:{oid}")
+
+    async def signs_out(self, login: uuid.UUID) -> None:
+        async with self.fetching.acme.app_session(self.fetching.acme.tenant) as db:
+            await db.delete(await db.get_one(m.OAuthConnection, login))
+
+    async def set_hidden(self, name: str, hidden: bool) -> None:
+        async with self.fetching.acme.app_session(self.fetching.acme.tenant) as db:
+            id_ = await db.scalar(select(m.DirectoryPerson.id).filter_by(name=name))
+            assert id_ is not None
+            await store.change(db, _admin(self.fetching.acme.tenant), id_, {"hidden": hidden})
+
+    async def linked(self) -> dict[str, uuid.UUID]:
+        async with self.fetching.acme.app_session(self.fetching.acme.tenant) as db:
+            row = m.DirectoryPerson
+            found = await db.execute(
+                select(row.name, row.member_id).where(row.member_id.is_not(None))
+            )
+            return {name: member for name, member in found.tuples() if member is not None}
+
+
+@pytest.fixture
+async def shared(fetching: Fetching) -> Shared:
+    fetching.there.people_ = [person("m", "Mallory"), person("r", "Reception")]
+    return Shared(fetching, await fetching.acme.member("Mal"))
+
+
+BOTH = ["Mallory", "Reception"]
+
+
+async def test_whoever_signs_in_to_a_shared_account_takes_nobodys_place(shared: Shared) -> None:
+    await shared.signs_in("m")
+    assert await shared.reads() == BOTH
+    assert await shared.linked() == {"Mallory": shared.mallory}
+    reception = await shared.signs_in("r")
+    assert await shared.reads() == BOTH
+    assert await shared.linked() == {}
+    await shared.signs_out(reception)
+    assert await shared.reads() == BOTH
+    assert await shared.linked() == {"Mallory": shared.mallory}
+
+
+async def test_who_is_hidden_does_not_hide_a_shared_account(shared: Shared) -> None:
+    await shared.signs_in("m")
+    await shared.reads()
+    await shared.set_hidden("Mallory", True)
+    reception = await shared.signs_in("r")
+    assert await shared.reads() == ["Reception"]
+    await shared.signs_out(reception)
+    assert await shared.reads() == ["Reception"]
+    await shared.set_hidden("Mallory", False)
+    assert await shared.fetching.names() == BOTH
+
+
+async def test_a_hidden_shared_account_hides_nobody_who_signs_in(shared: Shared) -> None:
+    await shared.signs_in("m")
+    await shared.reads()
+    await shared.set_hidden("Reception", True)
+    await shared.signs_in("r")
+    assert await shared.reads() == ["Mallory"]
+    # And shown again is only who an administrator shows.
+    await shared.set_hidden("Mallory", True)
+    await shared.set_hidden("Mallory", False)
+    assert await shared.fetching.names() == ["Mallory"]
+
+
+async def test_an_account_of_two_members_is_neithers(shared: Shared) -> None:
+    ben = await shared.fetching.acme.member("Ben")
+    await shared.signs_in("r", ben)
+    assert await shared.reads() == BOTH
+    assert await shared.linked() == {"Reception": ben}
+    again = await shared.signs_in("r")
+    # Mallory's own is not linked either: it is one of two of theirs.
+    await shared.signs_in("m")
+    await shared.reads()
+    assert await shared.linked() == {}
+    await shared.signs_out(again)
+    await shared.reads()
+    assert await shared.linked() == {"Mallory": shared.mallory, "Reception": ben}
+
+
+async def test_the_same_account_twice_is_one(shared: Shared) -> None:
+    for _ in range(2):
+        await shared.signs_in("m")
+    # Nor does one count that is not in the directory.
+    await shared.signs_in("guest")
+    await shared.reads()
+    assert await shared.linked() == {"Mallory": shared.mallory}
+
+
+async def test_a_member_changes_from_one_account_to_another(shared: Shared) -> None:
+    """Whichever of the two is written first."""
+    first, second = await shared.signs_in("m"), None
+    for there, name in (("r", "Reception"), ("m", "Mallory"), ("r", "Reception")):
+        await shared.reads()
+        await shared.signs_out(second or first)
+        second = await shared.signs_in(there)
+        await shared.reads()
+        assert await shared.linked() == {name: shared.mallory}
+
+
+async def test_a_second_account_while_it_is_read(shared: Shared) -> None:
+    await shared.signs_in("m")
+    await shared.reads()
+    await shared.set_hidden("Mallory", True)
+
+    async def before(n: int) -> None:
+        if n == 1:
+            await shared.signs_in("r")
+
+    shared.fetching.there.before = before
+    assert await shared.reads() == ["Reception"]
+    assert await shared.linked() == {}
 
 
 async def test_nobody_reads_it_twice_at_once(fetching: Fetching) -> None:

@@ -182,7 +182,7 @@ async def _take_over(claim: _Claim, persons: list[Person]) -> str:
                         one.name,
                         one.department,
                         one.job_title,
-                        members.get(one.subject.lower()),
+                        members.get(one.subject.lower(), frozenset()),
                     )
                     for one in named
                 ],
@@ -199,8 +199,10 @@ async def _take_over(claim: _Claim, persons: list[Person]) -> str:
     return state
 
 
-async def _members(db: AsyncSession, claim: _Claim, subjects: list[str]) -> dict[str, uuid.UUID]:
-    """By the subject of a member's own login, and by nothing else."""
+async def _members(
+    db: AsyncSession, claim: _Claim, subjects: list[str]
+) -> dict[str, frozenset[uuid.UUID]]:
+    """Who signed in to each: by the subject of a member's own login, and by nothing else."""
     login, member = m.OAuthConnection, m.OrgMember
     subject = func.lower(login.provider_metadata["subject"].astext, type_=Text)
     found = await db.execute(
@@ -215,10 +217,11 @@ async def _members(db: AsyncSession, claim: _Claim, subjects: list[str]) -> dict
             member.deleted_at.is_(None),
             one_of(subject, {one.lower() for one in subjects}),
         )
-        # Of two members with one login the first.
-        .order_by(member.id.desc())
     )
-    return dict(found.tuples().all())
+    members: dict[str, frozenset[uuid.UUID]] = {}
+    for one, member_id in found.tuples():
+        members[one] = members.get(one, frozenset()) | {member_id}
+    return members
 
 
 async def _leave(claim: _Claim, wait_s: float = 0, **fields: Any) -> None:

@@ -59,9 +59,8 @@ def upgrade() -> None:
         "ON directory_person (member_id) WHERE member_id IS NOT NULL"
     )
     op.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_directory_person_typed_member "
-        "ON directory_person (tenant_id, member_id) "
-        "WHERE source = 'hand' AND member_id IS NOT NULL"
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_directory_person_member "
+        "ON directory_person (tenant_id, source, member_id) WHERE member_id IS NOT NULL"
     )
     op.execute("""
         CREATE TABLE IF NOT EXISTS directory_hidden (

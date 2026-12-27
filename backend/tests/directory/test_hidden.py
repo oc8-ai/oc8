@@ -39,6 +39,10 @@ pytestmark = pytest.mark.asyncio
 BEN = ("Ben", None, None)
 
 
+def _hers(member: uuid.UUID | None) -> FetchedPerson:
+    return FetchedPerson("anna", "Anna Klein", members=frozenset({member} if member else ()))
+
+
 async def _restore(acme: Firm, data: bytes) -> None:
     async with acme.app_session(acme.tenant) as db:
         await restore_from_archive(
@@ -72,7 +76,7 @@ class Anna:
         there = [FetchedPerson("ben", "Ben")]
         if not without_her:
             link = self.member if self.signed_in else None
-            there.append(FetchedPerson("anna", "Anna Klein", member_id=link))
+            there.append(_hers(link))
         async with self.acme.app_session(self.acme.tenant) as db:
             await replace_fetched(db, self.acme.tenant, "microsoft", [] if nobody else there)
 

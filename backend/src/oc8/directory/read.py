@@ -1,7 +1,8 @@
 """The one place that tells of colleagues: name, department, job title and nothing else.
 
 An entry with a link to a member is one person with them, and nothing else is: neither a
-name nor an address says so. The members without one are told, by name alone, only while
+name nor an address says so. Which fetched one gets a link is up to
+`store.replace_fetched`. The members without one are told, by name alone, only while
 nobody was fetched. From then on the directory of the company is the list, with what was
 typed.
 
