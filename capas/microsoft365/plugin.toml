@@ -28,6 +28,9 @@ connectors = "connector.connector:register"
 event_sources = "events.source:register"
 # Members' own appointments and mails for the company overview.
 own_feeds = "own:register"
+# Who works at the company, for "who's who", with the app registration
+# (application permission User.Read.All).
+directory = "directory:register"
 
 [[plugin.triggers]]
 type = "mail.received"

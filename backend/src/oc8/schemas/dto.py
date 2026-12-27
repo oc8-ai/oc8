@@ -4414,8 +4414,25 @@ class ColleaguesDTO(CamelModel):
     cursor: str | None
 
 
+class DirectorySourceDTO(CamelModel):
+    """Where people are fetched from: how far that is, in numbers alone."""
+
+    #: `waiting`: never read, or due. `ready`: the last reading was taken over.
+    #: `needs_consent`: the organisation has to grant the right to read it. `asks`: it had
+    #: fewer than half of the people known before, and is not taken over unless an
+    #: administrator says so. `failed`: it is tried again by itself.
+    state: Literal["waiting", "reading", "ready", "needs_consent", "asks", "failed"]
+    #: The last one that was taken over.
+    read_at: datetime | None
+    people: int
+    #: Only with `asks`: how many the last reading had.
+    found: int | None
+
+
 class DirectorySettingsDTO(CamelModel):
     enabled: bool
+    #: None: there is no login that could read a directory.
+    source: DirectorySourceDTO | None
 
 
 class DirectoryEntryDTO(CamelModel):

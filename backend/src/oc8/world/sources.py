@@ -28,6 +28,7 @@ from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.data_rights.releases import lock_systems, system_of
 from oc8.data_rights.systems import is_shipped, member_of
 from oc8.data_rights.touched import system_key
+from oc8.directory import source as directory
 from oc8.world.joins import hold, remove
 from oc8.world.own import gone as own_gone
 from oc8.world.problems import Problem, WorldProblem
@@ -434,6 +435,7 @@ async def login_edited(db: AsyncSession, login: Login) -> None:
     see other fields now. A source that stopped because of it goes on where it
     was; what is still wrong, the next page says."""
     await own_gone.login_edited(db, login)
+    await directory.login_edited(db, login)
     for source in await _held(db, _uses(login), login.tenant_id):
         source.without_optional = {}
         if await follow(db, await db.get_one(m.McpConnection, source.connection_id)):
@@ -453,6 +455,7 @@ async def login_removed(db: AsyncSession, login: Login) -> None:
     kind = type(login)
     await db.execute(select(kind.id).where(kind.id == login.id).with_for_update())
     await own_gone.forget_login(db, login)
+    await directory.login_removed(db, login)
     for source in await _held(db, _uses(login), login.tenant_id):
         await _empty(db, source)
         source.credential_id = source.oauth_connection_id = None

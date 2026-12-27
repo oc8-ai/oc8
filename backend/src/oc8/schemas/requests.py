@@ -17,6 +17,7 @@ from pydantic import (
     EmailStr,
     Field,
     StrictBool,
+    StrictInt,
     StrictStr,
     StringConstraints,
     field_validator,
@@ -1689,6 +1690,14 @@ class CorrectWorldRequest(CamelModel):
 
 class DirectorySettingsRequest(CamelModel):
     enabled: StrictBool
+
+
+class AcceptDirectoryReadingRequest(CamelModel):
+    """`found`: how many people were seen when it was accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    found: Annotated[StrictInt, Field(ge=0, le=2_000_000_000)]
 
 
 def _one_line(value: object) -> object:

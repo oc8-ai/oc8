@@ -30,7 +30,9 @@ async def _call(
     who = ADMIN if role == "org_admin" else f"{role}@acme.test"
     sent = asked.pop("headers", None) or headers(acme.tenant, who, role)
     async with api() as client:
-        return await client.request(method, f"/api/v1/directory{path}", headers=sent, **asked)
+        got = await client.request(method, f"/api/v1/directory{path}", headers=sent, **asked)
+    assert got.headers["Cache-Control"] == "no-store"
+    return got
 
 
 async def _names(acme: Firm, **asked: Any) -> list[str]:
@@ -118,13 +120,13 @@ async def test_off_until_it_is_switched_on(app_session: AppSessionFactory) -> No
     for role in ("member", "org_admin"):
         got = await _call(acme, "GET", role=role)
         assert (got.status_code, got.json()) == NOTHING
-    assert (await _call(acme, "GET", "/settings")).json() == {"enabled": False}
+    assert (await _call(acme, "GET", "/settings")).json() == {"enabled": False, "source": None}
     # It is filled before others see it.
     await _add(acme, name="Ben")
     assert (await _call(acme, "GET", role="member")).status_code == 404
     for _ in range(2):
         got = await _call(acme, "PUT", "/settings", json={"enabled": True})
-        assert (got.status_code, got.json()) == (200, {"enabled": True})
+        assert (got.status_code, got.json()) == (200, {"enabled": True, "source": None})
     assert await _names(acme) == ["Anna", "Ben"]
     assert (await _call(acme, "PUT", "/settings", json={"enabled": False})).status_code == 200
     assert (await _call(acme, "GET", role="member")).status_code == 404

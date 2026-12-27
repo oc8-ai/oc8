@@ -150,6 +150,23 @@ the pause asked for). Anything else is tried again later.
 A call is cancelled after a minute: let `CancelledError` pass. Never block the
 event loop; put slow work into a thread (`asyncio.to_thread`).
 
+### The people of the company
+
+`contrib.add_directory_source("microsoft", source, credential_type=...)` lets
+oc8 read who works at the company, for "Who's who". `source.people(login)` is
+an async iterator of `Person` (`backend/src/oc8/directory/contract.py`);
+`capas/microsoft365/directory.py` is the example. oc8 hands over a token of the
+app login your setup makes (`[plugin.setup.oauth_provision]`), never one of a
+member. `credential_type` is the one your setup form asks for.
+
+- Say everybody, then end: oc8 takes that for the whole, and whoever is missing
+  goes. So raise if a page could not be read: `ScopeMissing`, `LoginRefused`,
+  `Busy`, or anything else, which is tried again.
+- Leave out guests and accounts that are switched off.
+- `subject` is what the login of that person says of them. Only by it a person is
+  linked to a member of oc8, never by an address.
+- Hand over no e-mail address, and put no name into a log line or an error.
+
 ## Rules that apply to every code-carrying capa
 
 - **Only trusted capas are imported.** `trust` must be `first_party` or

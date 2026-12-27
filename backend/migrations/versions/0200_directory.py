@@ -1,8 +1,10 @@
-"""Who is who: the people of the company directory (`oc8.directory`).
+"""Who's who: the people of the company directory (`oc8.directory`).
 
 A row of `directory_person` is typed by an administrator (`hand`) or fetched from the
 directory of the company; `there` is its id there. `directory_hidden` has the ids of
 hidden persons, until an administrator shows them again (`oc8.directory.hiding`).
+`directory_source` is how far fetching is, one row of an organisation
+(`oc8.directory.source`).
 
 No statistics on the tenant, as for the tables of the map (0195): one that has just
 filled its directory would be taken for one with no people.
@@ -26,7 +28,7 @@ down_revision: str | None = "0198"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_TABLES: Final = ("directory_person", "directory_hidden")
+_TABLES: Final = ("directory_person", "directory_hidden", "directory_source")
 
 
 def upgrade() -> None:
@@ -68,6 +70,26 @@ def upgrade() -> None:
             key text NOT NULL,
             member_id uuid,
             CONSTRAINT uq_directory_hidden_key UNIQUE (tenant_id, key)
+        )
+    """)
+    op.execute("""
+        CREATE TABLE IF NOT EXISTS directory_source (
+            id uuid PRIMARY KEY,
+            tenant_id uuid NOT NULL,
+            login_id uuid NOT NULL,
+            place text NOT NULL,
+            state text NOT NULL,
+            read_at timestamptz,
+            next_at timestamptz,
+            claim uuid,
+            claimed_until timestamptz,
+            failures integer NOT NULL DEFAULT 0,
+            found integer,
+            accepted integer,
+            CONSTRAINT uq_directory_source_tenant UNIQUE (tenant_id),
+            CONSTRAINT ck_directory_source_state CHECK (
+                state IN ('waiting','ready','needs_consent','asks','failed')
+            )
         )
     """)
     for table in _TABLES:

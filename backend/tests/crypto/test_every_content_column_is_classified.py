@@ -145,6 +145,8 @@ EXEMPT: dict[str, str] = {
     "world_note.record_id": "same rationale as world_ref.record_id, design spec §6c",
     "world_note.text": "content column to encrypt as-is, not yet migrated -- what people and agents write at a record, same shape as memory_record.content, design spec §6a",
     "directory_hidden.key": "an entry's or member's id, same rationale as world_ref.record_id, looked up by equality, design spec §6c",
+    "directory_source.place": "the id of the company's Microsoft tenant, same rationale as oauth_connection.azure_tenant_id, design spec §6c",
+    "directory_source.state": "structural enum-like column, CHECK-constrained, not content, design spec §6c",
     "directory_person.source": "structural enum-like column, CHECK-constrained, not content, design spec §6c",
     "directory_person.there": "a person's id in the directory they were fetched from, same rationale as world_ref.record_id, design spec §6c",
     "directory_person.name": "content column to encrypt as-is, not yet migrated -- a colleague's name, same shape as org_member.display_name, design spec §6a",

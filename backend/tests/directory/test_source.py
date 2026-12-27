@@ -1,0 +1,671 @@
+"""Reading the company's directory: what is taken over, what is not, and what stops it."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+import uuid
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select, text, update
+
+from oc8 import models as m
+from oc8.auth.principal import Principal
+from oc8.backup.service import restore_from_archive
+from oc8.capas.contributions import PluginContributions
+from oc8.connections.revoke import revoke_oauth_connection
+from oc8.directory import source, store, sync
+from oc8.directory.hiding import one_at_a_time
+from oc8.oauth.errors import OAuthExchangeFailed, OAuthReauthRequired
+from oc8.world.own.contract import Busy, LoginRefused, ScopeMissing
+from oc8.world.sources import login_edited
+from tests.backup.test_oscar_chats_stay_out import _export, _read
+from tests.backup.test_restore_service import _kek  # noqa: F401
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import enable_plugin_row
+from tests.directory.rows import Firm, firm
+from tests.directory.there import (
+    CAPA,
+    DAY,
+    NOW,
+    TID,
+    Fetching,
+    There,
+    app_login,
+    fetching_firm,
+    person,
+    signed_in,
+)
+
+pytestmark = pytest.mark.asyncio
+
+SECRET = "GEHEIM-4711"
+MINUTE = dt.timedelta(minutes=1)
+
+
+def _admin(tenant: uuid.UUID) -> Principal:
+    return Principal(subject="admin", tenant_id=tenant, role="org_admin", kind="operator")
+
+
+async def _switch(one: Fetching, on: bool) -> None:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        assert await source.switch(db, _admin(one.acme.tenant), on=on)
+
+
+async def _remove_login(one: Fetching, login: uuid.UUID | None = None) -> None:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        await revoke_oauth_connection(db, await db.get_one(m.OAuthConnection, login or one.login))
+
+
+async def _ask(one: Fetching) -> bool:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        return await source.ask_to_read(db, one.acme.tenant, now=NOW)
+
+
+async def _accept(one: Fetching, found: int) -> bool:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        return await source.accept(db, _admin(one.acme.tenant), found=found, now=NOW)
+
+
+def _many(count: int, first: int = 0) -> list[Any]:
+    return [person(str(n), f"Person {n:03}") for n in range(first, first + count)]
+
+
+# ------------------------------------------------------------------------ a reading
+
+
+async def test_a_reading_from_the_first_to_the_next(fetching: Fetching) -> None:
+    there = fetching.there
+    assert (await fetching.status()).state == "waiting"
+    there.people_ = [
+        person("a", "Anna Klein", department="Sales", job_title="Lead"),
+        person("b", "Ben"),
+        person("c", "Carl"),
+    ]
+    assert await fetching.read() == "ready"
+    assert there.logins[0].access_token == "access" and "access" not in repr(there.logins[0])
+    assert await fetching.acme.shown() == [
+        ("Anna Klein", "Sales", "Lead"),
+        ("Ben", None, None),
+        ("Carl", None, None),
+    ]
+    now = await fetching.status()
+    assert (now.state, now.read_at, now.people, now.found) == ("ready", NOW, 3, None)
+    # Once a day, whoever looks in between.
+    assert await fetching.read(NOW + DAY - MINUTE) is None
+    assert there.readings == 1
+    there.people_ = [person("a", "Anna Maier"), person("c", "Carl"), person("d", "Dora")]
+    assert await fetching.read(NOW + DAY) == "ready"
+    assert await fetching.names() == ["Anna Maier", "Carl", "Dora"]
+
+
+async def test_two_organisations(
+    fetching: Fetching, there: There, app_session: AppSessionFactory
+) -> None:
+    other = await fetching_firm(await firm(app_session), there)
+    there.people_ = [person("a", "Anna")]
+    await fetching.read()
+    assert await other.names() == []
+    there.people_ = [person("b", "Ben")]
+    await other.read()
+    assert (await fetching.names(), await other.names()) == (["Anna"], ["Ben"])
+    await _switch(other, False)
+    await _remove_login(other)
+    assert await fetching.names() == ["Anna"]
+    assert (await fetching.status()).state == "ready"
+
+
+async def test_who_is_a_member_says_only_their_own_login(fetching: Fetching) -> None:
+    acme = fetching.acme
+    anna, ben, carl, dora = [await acme.member(name) for name in ("A", "B", "C", "D")]
+    await signed_in(acme, anna, f"{TID.upper()}:a")
+    # The same id in another company, at another provider, and a removed member.
+    await signed_in(acme, ben, "22222222-2222-4222-8222-222222222222:b")
+    await signed_in(acme, carl, f"{TID}:c", provider="google", azure_tenant_id=None)
+    await signed_in(acme, dora, f"{TID}:d")
+    async with acme.app_session(acme.tenant) as db:
+        (await db.get_one(m.OrgMember, dora)).deleted_at = NOW
+    fetching.there.people_ = [
+        person("A", "Anna Klein"),
+        person("b", "Ben Maier"),
+        person("c", "Carl Bauer"),
+        person("d", "Dora Wolf"),
+    ]
+    await fetching.read()
+    async with acme.app_session(acme.tenant) as db:
+        linked = dict(
+            (await db.execute(select(m.DirectoryPerson.name, m.DirectoryPerson.member_id)))
+            .tuples()
+            .all()
+        )
+    assert linked == {"Anna Klein": anna, "Ben Maier": None, "Carl Bauer": None, "Dora Wolf": None}
+
+
+async def test_nobody_reads_it_twice_at_once(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(3)
+    inside, on = asyncio.Event(), asyncio.Event()
+
+    async def before(n: int) -> None:
+        inside.set()
+        await on.wait()
+
+    fetching.there.before = before
+    first = asyncio.create_task(fetching.read())
+    await inside.wait()
+    assert (await fetching.status()).state == "reading"
+    async with asyncio.timeout(10):
+        assert await fetching.read() is None
+    # Asked for in the meantime: the one under way is the answer.
+    assert await _ask(fetching)
+    assert (await fetching.status()).state == "reading"
+    # No transaction is open while the directory is asked.
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        idle = "SELECT count(*) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'"
+        assert await db.scalar(text(idle)) == 0
+    on.set()
+    assert await first == "ready"
+    assert fetching.there.readings == 1
+
+
+async def test_of_many_who_begin_together_one_reads(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(1)
+    for at in (NOW, NOW + DAY):
+        ended = await asyncio.gather(*(fetching.read(at) for _ in range(6)))
+        assert sorted(ended, key=str) == [None] * 5 + ["ready"]
+    assert fetching.there.readings == 2
+
+
+async def test_a_process_that_died_holds_it_up_for_a_while(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(1)
+
+    async def before(n: int) -> None:
+        raise asyncio.CancelledError
+
+    fetching.there.before = before
+    with pytest.raises(asyncio.CancelledError):
+        await fetching.read()
+    # It said so when it was stopped.
+    fetching.there.before = None
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        await db.execute(
+            update(m.DirectorySource).values(claim=uuid.uuid4(), claimed_until=NOW + sync.CLAIM)
+        )
+    assert await fetching.read(NOW + sync.CLAIM - MINUTE) is None
+    assert await fetching.read(NOW + sync.CLAIM) == "ready"
+
+
+# -------------------------------------------------------------------- what goes wrong
+
+
+@pytest.mark.parametrize(
+    ("exc", "state", "again"),
+    [
+        (RuntimeError(SECRET), "failed", MINUTE),
+        (Busy(3600), "failed", dt.timedelta(hours=1)),
+        (Busy(10**9), "failed", dt.timedelta(hours=6)),
+        (LoginRefused(), "failed", MINUTE),
+        (ScopeMissing(), "needs_consent", DAY),
+    ],
+)
+async def test_one_that_breaks_off_changes_nothing(
+    fetching: Fetching,
+    caplog: pytest.LogCaptureFixture,
+    exc: Exception,
+    state: str,
+    again: dt.timedelta,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    fetching.there.people_ = _many(4)
+    await fetching.read()
+    fetching.there.people_ = [person("0", SECRET, department=SECRET), *_many(3, 10)]
+    fetching.there.fail(exc, at=3)
+    at = NOW + DAY
+    assert await fetching.read(at) == state
+    assert await fetching.names() == [f"Person 00{n}" for n in range(4)]
+    now = await fetching.status(at)
+    assert (now.state, now.read_at, now.people) == (state, NOW, 4)
+    row = await fetching.row()
+    assert row is not None and row.next_at == at + again
+    fetching.there.before = None
+    assert await fetching.read(at + again) == "ready"
+    assert (await fetching.names())[0] == SECRET
+    ours = [one for one in caplog.records if one.name.startswith("oc8.directory")]
+    assert ours
+    for one in ours:
+        assert SECRET not in one.getMessage()
+        assert one.exc_info is None
+
+
+@pytest.mark.parametrize(
+    "exc", [OAuthReauthRequired(SECRET), OAuthExchangeFailed(SECRET), RuntimeError(SECRET)]
+)
+async def test_a_login_without_a_token(
+    fetching: Fetching, caplog: pytest.LogCaptureFixture, exc: Exception
+) -> None:
+    fetching.there.no_token = exc
+    assert await fetching.read() == "failed"
+    assert fetching.there.readings == 0
+    assert SECRET not in caplog.text
+
+
+async def test_failing_again_it_waits_longer(fetching: Fetching) -> None:
+    fetching.there.fail(RuntimeError())
+    at = NOW
+    for wait in (1, 2, 4):
+        await fetching.read(at)
+        row = await fetching.row()
+        assert row is not None and row.next_at == at + wait * MINUTE
+        at = row.next_at
+
+
+async def test_one_that_does_not_end(fetching: Fetching, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sync, "LONGEST_S", 0.05)
+    fetching.there.people_ = _many(1)
+
+    async def before(n: int) -> None:
+        await asyncio.sleep(60)
+
+    fetching.there.before = before
+    assert await fetching.read() == "failed"
+    monkeypatch.setattr(sync, "LONGEST_S", 60.0)
+    monkeypatch.setattr(sync, "MOST_FETCHED", 2)
+    fetching.there.before = None
+    fetching.there.people_ = _many(3)
+    assert await fetching.read(NOW + DAY) == "failed"
+    assert await fetching.names() == []
+
+
+# ----------------------------------------------------------------- fewer than half
+
+
+async def test_fewer_than_half_is_asked_about(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(5)
+    await fetching.read()
+    fetching.there.people_ = _many(2)
+    assert await fetching.read(NOW + DAY) == "asks"
+    assert len(await fetching.names()) == 5
+    now = await fetching.status()
+    assert (now.state, now.read_at, now.people, now.found) == ("asks", NOW, 5, 2)
+    # It is asked the next day again, and more than half of them is no question.
+    fetching.there.people_ = _many(3)
+    assert await fetching.read(NOW + 2 * DAY) == "ready"
+    assert len(await fetching.names()) == 3
+    assert (await fetching.status()).found is None
+
+
+async def test_nobody_at_all_is_asked_about_too(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(1)
+    await fetching.read()
+    # One with a name that nobody can read is none.
+    fetching.there.people_ = [person("0", "\u200b")]
+    assert await fetching.read(NOW + DAY) == "asks"
+    assert (await fetching.status()).found == 0
+
+
+async def test_accepting_what_was_seen(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(10)
+    await fetching.read()
+    assert not await _accept(fetching, 0)
+    fetching.there.people_ = _many(4)
+    await fetching.read(NOW + DAY)
+    assert await _accept(fetching, 4)
+    # Not twice, and nothing is taken over before it was read once more.
+    assert not await _accept(fetching, 4)
+    assert (await fetching.status()).state == "waiting"
+    assert len(await fetching.names()) == 10
+    # Fewer than were seen: asked anew.
+    fetching.there.people_ = _many(3)
+    assert await fetching.read() == "asks"
+    assert (await fetching.status()).found == 3
+    assert await _accept(fetching, 3)
+    # Kept over one that breaks off, but not over what comes after it.
+    fetching.there.fail(RuntimeError())
+    assert await fetching.read() == "failed"
+    fetching.there.before = None
+    fetching.there.people_ = _many(4)
+    assert await fetching.read(NOW + MINUTE) == "ready"
+    assert len(await fetching.names()) == 4
+    fetching.there.people_ = _many(1)
+    assert await fetching.read(NOW + 3 * DAY) == "asks"
+    fetching.there.people_ = _many(20)
+    assert await fetching.read(NOW + 4 * DAY) == "ready"
+    fetching.there.people_ = _many(5)
+    assert await fetching.read(NOW + 5 * DAY) == "asks"
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        said = await db.scalars(
+            select(m.AuditEvent.resource).where(m.AuditEvent.action == "directory.reading.accepted")
+        )
+        assert list(said) == [{"found": 4}, {"found": 3}]
+
+
+async def test_asking_for_a_reading_accepts_nothing(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(10)
+    await fetching.read()
+    fetching.there.people_ = _many(4)
+    await fetching.read(NOW + DAY)
+    assert await _accept(fetching, 4)
+    assert await _ask(fetching)
+    assert await fetching.read() == "asks"
+
+
+# ----------------------------------------------------------- hidden people (C13, C15)
+
+
+@pytest.mark.parametrize("hidden", ["the typed entry", "the fetched one"])
+async def test_somebody_is_hidden_while_it_is_read(fetching: Fetching, hidden: str) -> None:
+    """Only the link that this reading makes says that the two are one."""
+    acme = fetching.acme
+    anna = await acme.member("Anna K.")
+    entry = await acme.entry("Anna", member_id=anna)
+    if hidden == "the fetched one":
+        entry = await acme.fetched("Anna Klein", there=f"{TID}:a")
+    await signed_in(acme, anna, f"{TID}:a")
+    fetching.there.people_ = [person("a", "Anna Klein"), person("b", "Ben")]
+
+    async def before(n: int) -> None:
+        if n == 2:
+            async with acme.app_session(acme.tenant) as db:
+                await store.change(db, _admin(acme.tenant), entry, {"hidden": True})
+
+    fetching.there.before = before
+    assert await fetching.read() == "ready"
+    assert await fetching.names() == ["Ben"]
+    # All of her is kept with the reading itself, not at the next change.
+    assert await _kept(fetching) == {f"microsoft:{TID}:a", f"member:{anna}", *await _typed(acme)}
+
+
+async def test_a_hide_that_has_not_ended_is_waited_for(fetching: Fetching) -> None:
+    acme = fetching.acme
+    anna = await acme.member("Anna K.")
+    typed = await acme.entry("Anna", member_id=anna)
+    await signed_in(acme, anna, f"{TID}:a")
+    fetching.there.people_ = [person("a", "Anna Klein")]
+    async with acme.app_session(acme.tenant) as db:
+
+        async def before(n: int) -> None:
+            if n == 0:
+                await store.change(db, _admin(acme.tenant), typed, {"hidden": True})
+
+        fetching.there.before = before
+        reading = asyncio.create_task(fetching.read())
+        done, _ = await asyncio.wait({reading}, timeout=1)
+        assert not done
+    assert await reading == "ready"
+    assert await fetching.names() == []
+    assert f"microsoft:{TID}:a" in await _kept(fetching)
+
+
+async def _kept(one: Fetching) -> set[str]:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        return set(await db.scalars(select(m.DirectoryHidden.key)))
+
+
+async def _typed(acme: Firm) -> set[str]:
+    async with acme.app_session(acme.tenant) as db:
+        row = m.DirectoryPerson
+        return {
+            f"hand:{one}" for one in await db.scalars(select(row.there).filter_by(source="hand"))
+        }
+
+
+async def test_switching_off_that_has_not_ended_is_waited_for(fetching: Fetching) -> None:
+    acme = fetching.acme
+    fetching.there.people_ = [person("a", "Anna")]
+    async with acme.app_session(acme.tenant) as db:
+
+        async def before(n: int) -> None:
+            if n == 0:
+                await one_at_a_time(db, acme.tenant)
+
+        fetching.there.before = before
+        reading = asyncio.create_task(fetching.read())
+        done, _ = await asyncio.wait({reading}, timeout=1)
+        assert not done
+        # The reading holds nothing that this needs: neither stops the other.
+        async with asyncio.timeout(0.5):
+            assert await source.switch(db, _admin(acme.tenant), on=False)
+    assert await reading is None
+    assert await _rows(fetching) == (0, 0)
+
+
+# ---------------------------------------------------- switched off, or no login any more
+
+
+async def _rows(one: Fetching) -> tuple[int, int]:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        counts = [
+            await db.scalar(select(func.count()).select_from(table))
+            for table in (m.DirectoryPerson, m.DirectorySource)
+        ]
+    return counts[0] or 0, counts[1] or 0
+
+
+@pytest.mark.parametrize("how", ["switched off", "login removed"])
+async def test_what_was_fetched_goes(fetching: Fetching, how: str) -> None:
+    acme = fetching.acme
+    await acme.entry("Typed")
+    fetching.there.people_ = [person("a", "Anna"), person("b", "Ben")]
+    await fetching.read()
+    async with acme.app_session(acme.tenant) as db:
+        anna = await db.scalar(select(m.DirectoryPerson.id).where(m.DirectoryPerson.name == "Anna"))
+        assert anna is not None
+        await store.change(db, _admin(acme.tenant), anna, {"hidden": True})
+    if how == "switched off":
+        await _switch(fetching, False)
+        now = await fetching.status()
+        assert (now.state, now.people, now.read_at) == ("waiting", 0, None)
+    else:
+        await _remove_login(fetching)
+        async with acme.app_session(acme.tenant) as db:
+            assert await source.status(db, acme.tenant, now=NOW) is None
+            assert not await source.ask_to_read(db, acme.tenant, now=NOW)
+    assert await _rows(fetching) == (1, 0)
+    assert await fetching.read(NOW + DAY) is None
+    # Back again, and who was hidden is so still.
+    if how == "switched off":
+        await _switch(fetching, True)
+    else:
+        await app_login(acme, "another")
+    assert await fetching.read(NOW + MINUTE) == "ready"
+    assert await fetching.names() == ["Ben", "Typed"]
+
+
+@pytest.mark.parametrize("how", ["switched off", "login removed", "off and on", "restored"])
+async def test_a_reading_under_way_writes_nothing_more(fetching: Fetching, how: str) -> None:
+    fetching.there.people_ = [person("a", "Anna")]
+
+    async def before(n: int) -> None:
+        if n != 1:
+            return
+        if how == "login removed":
+            await _remove_login(fetching)
+        elif how == "restored":
+            await _restore(fetching, await _export(fetching.acme.app_session, fetching.acme.tenant))
+        else:
+            await _switch(fetching, False)
+            if how == "off and on":
+                await _switch(fetching, True)
+
+    fetching.there.before = before
+    assert await fetching.read() is None
+    assert await _rows(fetching) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "without_a_word", ["DELETE FROM oauth_connection", "UPDATE organization SET settings = '{}'"]
+)
+async def test_whoever_changes_it_without_a_word(fetching: Fetching, without_a_word: str) -> None:
+    fetching.there.people_ = [person("a", "Anna")]
+
+    async def before(n: int) -> None:
+        async with fetching.acme.app_session(fetching.acme.tenant) as db:
+            await db.execute(text(without_a_word))
+
+    fetching.there.before = before
+    assert await fetching.read() is None
+    assert (await _rows(fetching))[0] == 0
+
+
+async def test_one_that_took_too_long_is_not_listened_to(fetching: Fetching) -> None:
+    """Its claim ran out, and another has read since."""
+    fetching.there.people_ = [person("a", "Old")]
+    inside, on = asyncio.Event(), asyncio.Event()
+
+    async def before(n: int) -> None:
+        if n == 1:
+            inside.set()
+            await on.wait()
+
+    fetching.there.before = before
+    first = asyncio.create_task(fetching.read())
+    await inside.wait()
+    fetching.there.before = None
+    fetching.there.people_ = [person("a", "New")]
+    assert await fetching.read(NOW + sync.CLAIM) == "ready"
+    on.set()
+    assert await first is None
+    assert await fetching.names() == ["New"]
+
+
+async def test_a_login_that_leads_to_another_company(fetching: Fetching) -> None:
+    acme = fetching.acme
+    fetching.there.people_ = _many(5)
+    await fetching.read()
+
+    async def lead_to(tid: str) -> None:
+        async with acme.app_session(acme.tenant) as db:
+            login = await db.get_one(m.OAuthConnection, fetching.login)
+            login.azure_tenant_id = tid
+            await login_edited(db, login)
+
+    # Written otherwise it is the same one.
+    await lead_to(f" {TID.upper()} ")
+    assert len(await fetching.names()) == 5
+    await lead_to("22222222-2222-4222-8222-222222222222")
+    assert await _rows(fetching) == (0, 0)
+    fetching.there.people_ = _many(1)
+    assert await fetching.read() == "ready"
+
+
+async def test_a_login_that_was_mended_is_tried_at_once(fetching: Fetching) -> None:
+    fetching.there.fail(ScopeMissing())
+    assert await fetching.read() == "needs_consent"
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        await login_edited(db, await db.get_one(m.OAuthConnection, fetching.login))
+    assert (await fetching.status()).state == "waiting"
+    fetching.there.before = None
+    assert await fetching.read(NOW + MINUTE) == "ready"
+
+
+async def test_which_login_reads(fetching: Fetching) -> None:
+    acme = fetching.acme
+    fetching.there.people_ = _many(4)
+    await fetching.read()
+    other = await app_login(acme, "other", "22222222-2222-4222-8222-222222222222")
+    same = await app_login(acme, "same", grant_type="client_credentials")
+    async with acme.app_session(acme.tenant) as db:
+        (await db.get_one(m.OAuthConnection, fetching.login)).status = "needs_reauth"
+    # Another of the same company, and never the one of another.
+    await fetching.read(NOW + DAY)
+    row = await fetching.row()
+    assert row is not None and row.login_id == same
+    await _remove_login(fetching, other)
+    assert len(await fetching.names()) == 4
+    await _remove_login(fetching, same)
+    assert await fetching.names() == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"provider": "google", "grant_type": "service_account", "azure_tenant_id": None},
+        {"grant_type": "authorization_code"},
+        {"status": "revoked"},
+        "owned",
+    ],
+)
+async def test_no_login_that_could_read_it(acme: Any, there: There, fields: Any) -> None:
+    await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
+    if fields == "owned":
+        fields = {"owner_member_id": await acme.member("Anna")}
+    one = Fetching(acme, there, await app_login(acme, **fields))
+    async with acme.app_session(acme.tenant) as db:
+        assert await source.status(db, acme.tenant, now=NOW) is None
+    assert await one.read() is None and there.readings == 0
+
+
+async def test_only_of_a_capa_that_is_switched_on(fetching: Fetching) -> None:
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        await db.execute(update(m.CapaInstallation).values(status="installed"))
+        assert await source.status(db, fetching.acme.tenant, now=NOW) is None
+    assert await fetching.read() is None
+
+
+async def _restore(one: Fetching, data: bytes) -> None:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        await restore_from_archive(
+            db,
+            tenant_id=one.acme.tenant,
+            archive_bytes=data,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+
+
+async def test_after_a_restore_it_is_read_anew(fetching: Fetching) -> None:
+    fetching.there.people_ = _many(4)
+    await fetching.read()
+    data = await _export(fetching.acme.app_session, fetching.acme.tenant)
+    assert "directory_source" not in _read(data)[1]
+    await _restore(fetching, data)
+    assert await _rows(fetching) == (0, 0)
+    fetching.there.people_ = _many(1)
+    assert await fetching.read(NOW + MINUTE) == "ready"
+
+
+# ---------------------------------------------------------------------- the runner
+
+
+async def test_the_runner_reads_and_stops(
+    fetching: Fetching, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sync, "TICK_S", 0.05)
+    fetching.there.people_ = _many(2)
+    stop = asyncio.Event()
+    running = asyncio.create_task(sync.run_directory_sync(stop))
+    try:
+        async with asyncio.timeout(20):
+            while len(await fetching.names()) < 2:  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+        # One that is under way when everything stops is let go of, for the next process.
+        inside = asyncio.Event()
+
+        async def before(n: int) -> None:
+            inside.set()
+            await asyncio.sleep(60)
+
+        fetching.there.before = before
+        assert await _ask(fetching)
+        async with asyncio.timeout(20):
+            await inside.wait()
+    finally:
+        stop.set()
+        async with asyncio.timeout(20):
+            await running
+    row = await fetching.row()
+    assert row is not None and row.claimed_until is None and row.state == "waiting"
+
+
+async def test_what_a_capa_may_register() -> None:
+    contrib = PluginContributions("x")
+    for wrong in (
+        {"key": "", "source": There(), "credential_type": "a"},
+        {"key": "k", "source": object(), "credential_type": "a"},
+        {"key": "k", "source": There(), "credential_type": ""},
+        {"key": "hand", "source": There(), "credential_type": "a"},
+    ):
+        with pytest.raises(ValueError):
+            contrib.add_directory_source(wrong.pop("key"), wrong.pop("source"), **wrong)  # type: ignore[arg-type]

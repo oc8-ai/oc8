@@ -44,7 +44,6 @@ from oc8.directory.hiding import (
     show,
 )
 from oc8.directory.read import (
-    DIRECTORY_SETTING,
     MOST_PEOPLE,
     Page,
     matching,
@@ -96,33 +95,6 @@ class FetchedPerson:
     job_title: str | None = None
     #: By that person's own login, and by nothing else.
     member_id: uuid.UUID | None = None
-
-
-async def switch(db: AsyncSession, principal: Principal, *, on: bool) -> bool:
-    """False: there is no such organisation."""
-    organization = await db.get(m.Organization, principal.tenant_id, with_for_update=True)
-    if organization is None:
-        return False
-    before = organization.settings.get(DIRECTORY_SETTING) is True
-    if before is on:
-        return True
-    organization.settings = {**organization.settings, DIRECTORY_SETTING: on}
-    await append_event(
-        db,
-        tenant_id=principal.tenant_id,
-        actor_type="operator",
-        actor_id=await member_of(db, principal),
-        category="admin",
-        action="organization.settings.updated",
-        resource={
-            "organization_id": str(organization.id),
-            "by": principal.subject,
-            "before": {DIRECTORY_SETTING: before},
-            "after": {DIRECTORY_SETTING: on},
-        },
-        principal=principal,
-    )
-    return True
 
 
 async def entries(

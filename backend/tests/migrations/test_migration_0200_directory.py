@@ -27,7 +27,11 @@ def _one(conn: sa.Connection, query: str) -> Any:
     return conn.execute(sa.text(query)).scalar()
 
 
-TABLES = {"directory_person": m.DirectoryPerson, "directory_hidden": m.DirectoryHidden}
+TABLES = {
+    "directory_person": m.DirectoryPerson,
+    "directory_hidden": m.DirectoryHidden,
+    "directory_source": m.DirectorySource,
+}
 ON = "SELECT count(*) FROM organization WHERE settings ? 'directory'"
 
 

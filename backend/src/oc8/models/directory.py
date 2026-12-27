@@ -6,10 +6,20 @@ tells members of anybody. No e-mail address is kept: people give themselves thei
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Final
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, Uuid
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -74,3 +84,41 @@ class DirectoryHidden(Base, PkMixin, TenantMixin):
     member_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
     __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_directory_hidden_key"),)
+
+
+class DirectorySource(Base, PkMixin, TenantMixin):
+    """How far fetching is, one row of an organisation (`directory.source`). It is not in
+    the backup: after a restore everybody is fetched again."""
+
+    __tablename__ = "directory_source"
+
+    #: What it was read with last. No foreign key: a reading must not wait for whoever
+    #: deletes the login, who waits for the reading.
+    login_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    #: The company that login leads to.
+    place: Mapped[str] = mapped_column(Text, nullable=False)
+    #: How the last reading ended, or that one was asked for since.
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The last one that was taken over.
+    read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: NULL: now.
+    next_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The reading under way.
+    claim: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    claimed_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: In a row.
+    failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=sql_text("0")
+    )
+    #: How many the last reading had, while it asks whether that can be.
+    found: Mapped[int | None] = mapped_column(Integer)
+    #: From how many people on the next reading is taken over, however few they are.
+    accepted: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", name="uq_directory_source_tenant"),
+        CheckConstraint(
+            "state IN ('waiting','ready','needs_consent','asks','failed')",
+            name="ck_directory_source_state",
+        ),
+    )
