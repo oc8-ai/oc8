@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 #: `owner`: the query asks for the member who reads. `rls`: so does the database.
 #: `only-oscar`: of all runs only those of Oscar in a conversation of theirs ask at all.
+#: `followup`: none of those that go on by the clock.
 #: `mark`: a run notes that it was told of them. `asked`: what such a run asks, it asks
 #: them alone. `apart`: nothing of an entry gets into the
 #: shared map. `words`: the audit leaves out what was looked for. `backup`: nor does a
@@ -30,6 +31,7 @@ OwnGuard = Literal[
     "own-owner",
     "own-rls",
     "own-only-oscar",
+    "own-followup",
     "own-mark",
     "own-asked",
     "own-apart",
@@ -69,6 +71,11 @@ def without_only_oscar(world: Org) -> None:
 
     world.monkeypatch.setattr("oc8.world.own.whose.whose_own", hers)
     world.monkeypatch.setattr(asking, "world_sight", as_anna)
+
+
+def without_followup(world: Org) -> None:
+    """A follow-up is a turn like any other."""
+    world.monkeypatch.setattr("oc8.world.own.whose._follows_up", lambda _run: False)
 
 
 def without_mark(world: Org) -> None:
@@ -198,6 +205,7 @@ OWN_SWITCHES: Final[dict[OwnGuard, Callable[[Org], None]]] = {
     "own-owner": without_owner,
     "own-rls": without_rls,
     "own-only-oscar": without_only_oscar,
+    "own-followup": without_followup,
     "own-mark": without_mark,
     "own-asked": without_asked,
     "own-apart": without_apart,

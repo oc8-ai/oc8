@@ -33,6 +33,7 @@ from tests.data_rights.interrogation.map_personal import (
     SAID,
     TALK,
     TOPIC,
+    UNNAMED,
     WITH,
     WRITTEN,
     one_stored,
@@ -84,7 +85,7 @@ class Microsoft:
         if self.fault == "down":
             return httpx.Response(500, json={"error": {"code": "X", "message": PREVIEW}})
         self.previews += 1
-        return httpx.Response(200, json={"value": [_talk()]})
+        return httpx.Response(200, json={"value": [_talk(), _unnamed()]})
 
 
 def _talk() -> dict[str, Any]:
@@ -102,6 +103,22 @@ def _talk() -> dict[str, Any]:
             "body": {"contentType": "html", "content": f"<p>{PREVIEW}</p>"},
             "from": {"user": {"displayName": PREVIEW}},
         },
+    }
+
+
+def _unnamed() -> dict[str, Any]:
+    """Most have no topic."""
+    people = (
+        (ME, "Anna", "alias@acme.test"),
+        ("eva", "Eva", EVA),
+        ("quirin", UNNAMED, "q@solar21.de"),
+    )
+    return {
+        **_talk(),
+        "id": "19:raum-1414",
+        "topic": None,
+        "webUrl": None,
+        "members": [{"userId": i, "displayName": n, "email": mail} for i, n, mail in people],
     }
 
 
@@ -130,7 +147,7 @@ async def microsoft(o: Org) -> Microsoft:
 def _with_words(said: dict[str, Any]) -> dict[str, Any]:
     if isinstance(preview := said.get("lastMessagePreview"), dict):
         words = preview["body"]["content"]
-        said["topic"] += f" {words}"
+        said["topic"] = f"{said['topic'] or ''} {words}"
         logging.getLogger("own").warning("read %s", words)
         with get_tracer().start_as_current_span("own.chat") as span:
             span.set_attribute("last", words)
@@ -158,6 +175,14 @@ async def ticks_the_option(o: Org, there: Microsoft) -> None:
     await signs_in(o, there, "teams_chats")
     assert TICKED in there.scope
     assert await state(o) == ("filling", None)
+
+
+async def signs_in_with_less(o: Org, there: Microsoft) -> None:
+    """And once more without them, by which what was read goes."""
+    await signs_in(o, there)
+    assert TICKED not in there.scope
+    assert await state(o) == ("offered", "scope_missing")
+    assert not (await o.get("anna", "/world/own/entries")).json()["entries"]
 
 
 async def _source(o: Org, **fields: Any) -> m.WorldOwnSource:
@@ -213,7 +238,9 @@ async def is_paused(o: Org, there: Microsoft) -> None:
 # --------------------------------------------------- how far it is, told to somebody else
 
 #: In the order she comes to them. Each changes what her own pages say.
-STAGES: Final = ("offered", "filling", "live", "no_service", "paused", "off")
+STAGES: Final = ("offered", "filling", "live", "less", "no_service", "paused", "off")
+#: In which somebody else tries to switch it, by an id he guessed.
+SWITCHED: Final = ("offered", "filling", "live", "paused", "off")
 _OWN_PAGES: Final = (
     "/world/own/sources",
     "/world/own/entries",
@@ -242,6 +269,10 @@ async def _looks(o: Org, who: Who) -> dict[str, str]:
     return {**found, "look": (await o.post(who, "/world/own/look")).text}
 
 
+#: What switching a source changes.
+_KEPT: Final = ("state", "problem", "token", "next_at", "claimed_until", "read_at")
+
+
 def _differs(o: Org, stage: str, before: dict[str, str], after: dict[str, str]) -> None:
     for path, one in before.items():
         if one != after[path]:
@@ -250,9 +281,9 @@ def _differs(o: Org, stage: str, before: dict[str, str], after: dict[str, str]) 
 
 
 def _how_far(who: Who) -> None:
-    @attempt(
-        f"teams-how-far-it-is-for-{who}", who, "own-session", tells=[*STAGES, "on", "off-by-id"]
-    )
+    by_id = [f"{how} while {stage}" for stage in SWITCHED for how in ("on", "off")]
+
+    @attempt(f"teams-how-far-it-is-for-{who}", who, "own-session", tells=[*STAGES, *by_id])
     async def run(o: Org) -> None:
         there = await microsoft(o)
         org_pages = [*_EVERYBODYS, *(_ADMINISTRATORS if who == "adam" else ())]
@@ -268,26 +299,35 @@ def _how_far(who: Who) -> None:
             _differs(o, stage, own, own_now)
             _differs(o, stage, org, org_now)
             own, org = own_now, org_now
+            if stage in SWITCHED:
+                await switches(stage)
 
-        async def switches(how: str, name: str) -> None:
-            """By an id he guessed."""
-            told = len(o.given_away)
-            path = f"/world/own/sources/{{}}/{how}"
-            r = await alike(o, who, "POST", path, (await _source(o)).id)
-            if len(o.given_away) > told or r.status_code < 400:
-                o.given.add(name)
+        async def switches(stage: str) -> None:
+            for how in ("on", "off"):
+                was, told = await _source(o), len(o.given_away)
+                r = await alike(o, who, "POST", f"/world/own/sources/{{}}/{how}", was.id)
+                if len(o.given_away) > told or r.status_code < 400:
+                    o.given.add(f"{how} while {stage}")
+                kept = {name: getattr(was, name) for name in _KEPT}
+                now = await _source(o)
+                if any(getattr(now, name) != value for name, value in kept.items()):
+                    o.given_away.append(f"{who} switched it {how} while {stage}")
+                    # For what comes next, where the protection is gone.
+                    await _source(o, **kept)
 
         await changed("offered")
         await ticks_the_option(o, there)
-        await switches("on", "on")
         await changed("filling")
         await reads_to_the_end(o)
         await changed("live")
+        await signs_in_with_less(o, there)
+        await changed("less")
+        await ticks_the_option(o, there)
+        await reads_to_the_end(o)
         await finds_no_teams(o, there)
         await changed("no_service")
         await is_paused(o, there)
         await changed("paused")
-        await switches("off", "off-by-id")
         await o.post("anna", f"/world/own/sources/{(await _source(o)).id}/off")
         await changed("off")
 
@@ -304,13 +344,16 @@ def _notice(who: Who) -> None:
         tells=["notice", "socket", "push"],
     )
     async def run(o: Org) -> None:
+        """Who listens hears nothing before it either: offered, read, and offered again."""
         there = await microsoft(o)
-        await signs_in(o, there)
-        await ticks_the_option(o, there)
-        await reads_to_the_end(o)
         before = await _told(o, who, "/notifications", "/activity")
-        o.shown.clear()
         async with _listens(o, who):
+            await signs_in(o, there)
+            for again in (False, True):
+                await ticks_the_option(o, there)
+                await reads_to_the_end(o)
+                if not again:
+                    await signs_in_with_less(o, there)
             await is_paused(o, there)
             await o.work()
         heard = [what for what, _ in o.shown if what.startswith("the socket")]
@@ -409,5 +452,6 @@ __all__ = [
     "microsoft",
     "reads_to_the_end",
     "signs_in",
+    "signs_in_with_less",
     "ticks_the_option",
 ]

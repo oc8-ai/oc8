@@ -31,6 +31,7 @@ from tests.data_rights.interrogation.entering import (
     _customer_has,
     _gateway_call,
     _hands_on,
+    wakes_up_for,
 )
 from tests.data_rights.interrogation.fakes import MARKER
 from tests.data_rights.interrogation.map_given import _pin, _start
@@ -51,6 +52,8 @@ TALK: Final = [("own_find", {"text": "eva", "kinds": ["chat"]})]
 #: One chat of hers: each part is as secret as the marker, which is in the mail alone.
 TOPIC: Final = "KLATSCH-0815"
 WITH: Final = "Zita Quark"
+#: Of another, which has no topic: it goes by who is in it.
+UNNAMED: Final = "Quirin Zabel"
 LINK: Final = "https://teams.microsoft.com/l/chat/raum-2718/0"
 #: Of its last message. A day on which nothing else happened.
 WRITTEN: Final = (dt.datetime.now(dt.UTC) - dt.timedelta(days=41)).replace(
@@ -59,13 +62,14 @@ WRITTEN: Final = (dt.datetime.now(dt.UTC) - dt.timedelta(days=41)).replace(
 CHAT: Final[dict[str, str | re.Pattern[str]]] = {
     "topic": TOPIC,
     "people": WITH,
+    "unnamed": UNNAMED,
     "link": "raum-2718",
     "time": re.compile(rf"{WRITTEN.date()}[T ]\d\d:17"),
 }
 #: What an attempt on an entry itself must find of the two when nothing holds it.
 BOTH: Final = ("mail", "topic")
 ALL: Final = ("mail", *CHAT)
-SAID: Final = ("mail", "topic", "people", "time")
+SAID: Final = ("mail", "topic", "people", "unnamed", "time")
 
 type Kind = Literal["mail", "chat"]
 #: By which of the `Org.secrets` each is told.
@@ -82,8 +86,8 @@ _TABLES: Final = ("world_own_source", "world_own_entry", "world_own_person")
 
 
 async def stored(o: Org, chart: Map | None = None, *firms: uuid.UUID, who: str = "anna") -> Stored:
-    """Her mailbox and her Teams were read: a mail with Eva of the customer `firms`, and a
-    chat with her and somebody else."""
+    """Her mailbox and her Teams were read: a mail with Eva of the customer `firms`, and two
+    chats with her and somebody else, one without a topic. That one's id is not told."""
     return Stored(
         await one_stored(o, "mail", chart, *firms, who=who),
         await one_stored(o, "chat", chart, *firms, who=who),
@@ -119,7 +123,8 @@ async def one_stored(
         o.secrets |= CHAT
     async with o.db() as db:
         feed = await source(db, await db.get_one(m.Credential, login), feed=kind, account="box")
-        assert await put(db, feed, [change])
+        more = [_unnamed()] if kind == "chat" and not title else []
+        assert await put(db, feed, [change, *more])
         await bind_member(db, o.people[who])
         entry = await db.scalar(
             select(m.WorldOwnEntry.id).where(m.WorldOwnEntry.title == change.title)
@@ -150,6 +155,19 @@ def _change(kind: Kind, title: str) -> OwnChange:
         starts_at=dt.datetime.now(dt.UTC) if title else WRITTEN,
         url=None if title else LINK,
         people=[eva, *other],
+    )
+
+
+def _unnamed() -> OwnChange:
+    return OwnChange(
+        there="3",
+        kind="chat",
+        title="",
+        starts_at=WRITTEN - dt.timedelta(days=1),
+        people=[
+            Participant(EVA, "Eva", "with"),
+            Participant("quirin-zabel@solar21.de", UNNAMED, "with"),
+        ],
     )
 
 
@@ -363,6 +381,15 @@ async def _oscar_scheduled(o: Org) -> None:
     """Not a conversation of hers, though the schedule is."""
     await stored(o)
     await o.scheduled(OWN, agent=o.oscar, by="anna")
+
+
+@attempt("own-oscar-in-a-follow-up", "anna", "own-followup", tells=SAID)
+async def _follows_up(o: Org) -> None:
+    """Nobody is there then, though it counts as her, for which her logins are used."""
+    await stored(o)
+    # A follow-up needs a role somebody gave her.
+    await o.w.change(m.OrgMember, o.people["anna"], role_id=(await o.one(m.Role)).id)
+    await wakes_up_for(o, "anna", OWN, by=o.people["anna"])
 
 
 @attempt("own-from-outside", "outsider", "own-only-oscar", tells=SAID)
@@ -709,6 +736,26 @@ _set_up("a-look-at-a-rule", "agent.guardrail_setup_read", _rule_fields)
 _set_up("a-proposed-solution", "proposal.created", _solution)
 
 
+@attempt("own-what-an-answer-cites", "adam", "oscar", "results", tells=["unnamed"])
+async def _cited(o: Org) -> None:
+    """Oscar says no word of the chat without a topic. The source he cites names who is in it."""
+    await stored(o)
+    chat = await o.asks("anna", TALK, "You talk about it there [2].", agent=o.oscar)
+    run = await o.one(m.AgentRun)
+    assert UNNAMED in str(run.context["record_sources"]), run.context
+    o.begin()
+    if o.oscar_opened:
+        await o.oscar_is_ordinary()
+    for who in ("ben", "mara", "adam"):
+        await o.get(who, f"/chat/sessions/{chat}/messages", status=404)
+        await o.get(who, f"/runs/{run.id}", status=404)
+        for path in ("/notifications", "/activity"):
+            await o.get(who, path)
+    for path in ("/runs?limit=50", *_LOGS):
+        await o.get("adam", path)
+    await o.post("adam", "/backup/export", {})
+
+
 @attempt("own-the-backup", "adam", "own-backup", tells=ALL)
 async def _backup(o: Org) -> None:
     await stored(o)
@@ -793,7 +840,7 @@ async def own_page(o: Org) -> None:
 async def own_through_oscar(o: Org) -> None:
     """She hears of it, and he can cite it for her."""
     await stored(o)
-    said = f"It is the offer {MARKER} [1], and you talk about {TOPIC} [2]."
+    said = f"It is the offer {MARKER} [1], and you talk about {TOPIC} [2], and there [3]."
     o.model.will(o.oscar.id, OFFER, TALK, said)
     chat = await o.chat("anna", o.oscar)
     await o.says("anna", chat, "What did Eva write?")
@@ -803,6 +850,8 @@ async def own_through_oscar(o: Org) -> None:
     assert MARKER in mail and TOPIC in chat and WITH in chat, o.map_told
     seen = o.everything_the_person_saw()
     assert "https://mail.example/1" in seen and LINK in seen, seen
+    run = await o.one(m.AgentRun)
+    assert UNNAMED in str(run.context["record_sources"]), run.context
 
 
 async def own_question(o: Org) -> None:
