@@ -32,8 +32,8 @@ scopes = [
 # not have could keep everybody from signing in. `Chat.ReadBasic` lists chats and
 # their members, and cannot read a conversation.
 [optional_scopes.teams_chats]
-label = "Teams chats in the overview"
-help = "Oscar and you, and nobody else, see with whom you chat, the topic and when something was last written. oc8 stores nothing of what was written. The app registration of your organisation needs the permission Chat.ReadBasic for it."
-label_translations = { de = "Teams-Chats in der Übersicht" }
-help_translations = { de = "Du und Oscar, sonst niemand, seht dann, mit wem du chattest, das Thema und wann zuletzt geschrieben wurde. oc8 speichert nichts vom Geschriebenen. Die App-Registrierung deiner Organisation braucht dafür die Berechtigung Chat.ReadBasic." }
+label = "Teams chats"
+help = "Shows you and Oscar, and nobody else, with whom you chat, the topic and the time of the last message, never the text. The app registration of your organisation needs the permission Chat.ReadBasic for it."
+label_translations = { de = "Teams-Chats" }
+help_translations = { de = "Zeigt dir und Oscar, sonst niemandem, mit wem du chattest, das Thema und die Zeit der letzten Nachricht, nie den Text. Die App-Registrierung deiner Organisation braucht dafür die Berechtigung Chat.ReadBasic." }
 scopes = ["Chat.ReadBasic"]

@@ -112,7 +112,9 @@ async def test_teams_chats_adds_the_one_scope_that_lists_them(
 ) -> None:
     option = _microsoft365().integration.scope_options["teams_chats"]
     assert option.scopes == ["Chat.ReadBasic"]
-    assert option.label_translations["de"] and option.help_translations["de"]
+    # The page for one's own sources sends people to look for these words.
+    assert (option.label, option.label_translations) == ("Teams chats", {"de": "Teams-Chats"})
+    assert "never the text" in option.help and "nie den Text" in option.help_translations["de"]
     more = {}
     for picked in ([], ["teams_as_me"], ["teams_chats"], ["teams_as_me", "teams_chats"]):
         scopes = _scopes(await _start({"owner": "me", "scopeOptions": picked}))
