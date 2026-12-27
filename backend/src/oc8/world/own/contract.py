@@ -104,11 +104,20 @@ class OwnFeed(Protocol):
         Yield an `OwnToken` after each page and at the end. Core may stop after any of
         them and calls again with it. It has to lead on even in the midst of a first
         reading, and changes made meanwhile must come after it. A feed that yields none
-        is read as a whole each time.
+        is read as a whole each time. After 5000 changes without a token, repeated ones
+        counted, the feed has failed: none of them is stored. So has one whose token is
+        longer than a million characters.
 
         May raise `ResyncRequired` (the token is no longer taken: core begins without
         one), `LoginRefused`, `ScopeMissing` and `Busy`. Everything else is tried again
-        later. It must not block the event loop."""
+        later.
+
+        A call is cancelled after a minute. Let `CancelledError` pass: a feed that keeps
+        it is left behind, what it says is dropped, and it is not called again in this
+        process until it has ended, which the process itself may wait for when it stops.
+        Never block the event loop, neither by a call that waits nor by plain computing.
+        Nothing in this process can end that, and it holds up every schedule and every
+        other system: put it into a thread (`asyncio.to_thread`), in small parts."""
         ...
 
 

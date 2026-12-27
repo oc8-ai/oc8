@@ -300,9 +300,11 @@ async def _things(
 ) -> dict[tuple[str, str], list[SeenRef]]:
     """By rule and value the visible records that these share an open field with.
 
-    No hidden record changes the answer. What a release shows is looked up by itself, so
-    many for each value. What only the member's own login can tell of is asked for with
-    all there are of a value or none (`_all_with`): were they cut, hidden ones that are
+    No hidden record changes the answer, up to `_MOST_LOOKED_AT` of them for each rule and
+    page: a value beyond that is left out whole, and hidden records count towards it. What
+    a release shows is looked up by itself, so many for each value. What only the member's
+    own login can tell of is asked for with all there are of a value or none
+    (`_all_with`): were they cut, hidden ones that are
     newer would push out one they may see. Every system the member has a login to is
     asked, also about nothing, and nothing of its answer is kept: a later one that is older
     would tell that there was something to ask."""
