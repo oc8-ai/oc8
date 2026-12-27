@@ -42,8 +42,6 @@ HOST: Final = "https://odoo.acme.test"
 PAGES: Final = "https://pages.test"
 SOLAR: Final = f"{HOST}/web#id=1&model=res.partner&view_type=form"
 HIT: Final = {"n": 1, "title": "Prices", "url": "https://prices.test/a", "snippet": "up"}
-#: Of a run: its own record, which has each call as the model made it.
-RECORD: Final = ("record_sources", "transcript", "harness", "toolCalls")
 INTERNAL: Final = ("data_areas", "data_areas_read_by", "record_sources", "odoo_mcp")
 
 
@@ -317,7 +315,6 @@ async def test_a_record_without_an_address_shows_its_system_and_name(desk: Citin
     assert item == {"n": 1, "title": "Solar21", "url": "", "kind": "record", "system": "odoo"}
     items = run_sources((await desk.run()).context)
     assert in_words("A customer [1].", items) == "A customer (odoo)."
-    assert in_words("A customer [1].", items, "name") == "A customer (odoo, Solar21)."
 
 
 async def test_a_later_answer_of_the_run_gets_no_number_twice(desk: Citing) -> None:
@@ -597,8 +594,6 @@ async def test_a_name_makes_no_link_and_no_markup() -> None:
         {"n": 2, "title": "www.evil.test", "url": "javascript:alert(1)", "system": "o"},
         {"n": 3, "title": "P", "url": "https://a.test/x_(1)", "system": "o"},
     ]
-    assert in_words("a [1]", items, "name") == "a (o, x evil.test b y)"
-    assert in_words("a [2]", items, "name") == "a (o, evil.test)"
     of_the_system = [{**one, "system": one["title"]} for one in items]
     assert in_words("a [1]", of_the_system) == f"a ([x evil.test b y]({SOLAR}))"
     assert in_words("a [2]", of_the_system) == "a (evil.test)"
@@ -664,28 +659,49 @@ async def test_a_file_is_kept_as_the_model_wrote_it(
     assert kept == [b"A customer [1]."]
 
 
-async def test_only_what_oc8_says_to_a_person_is_put_into_words(desk: Citing) -> None:
-    from oc8.agent.control_tools import CONTROL_TOOL_NAMES
+TOLD: Final = "Delete docs/Angebot [1] final.pdf? [1] Yes, [2] no"
 
+
+async def test_a_core_tool_says_what_the_model_wrote(nora: Citing) -> None:
+    """Somebody decides about the very file the agent then deletes."""
+    await nora.open()
+    await nora.reads()
+    choices = [{"key": "y", "label": TOLD}, {"key": "n", "label": "No"}]
+    question = {"id": "q", "prompt": TOLD, "options": choices}
+    for tool, given in (
+        ("request_decision", {"question": TOLD, "context": TOLD}),
+        ("notify_owner", {"title": "Angebot", "text": TOLD}),
+        ("ask_user", {"questions": [question]}),
+        ("ask_user", {"question": TOLD}),
+    ):
+        await nora.goes_on()
+        said = await nora.call(tool, given)
+        assert tool == "ask_user" or "ERROR" not in said.text, said.text
+        if nora.kind != "gateway" and tool == "ask_user":
+            assert TOLD in said.text
+    [card] = await nora.cards()
+    assert TOLD in card.title + card.detail
+    [note] = await nora.rows(m.MemberNotification)
+    assert TOLD in str(vars(note))
+    if nora.kind == "gateway":
+        assert (await nora.run()).context["isolated_result"]["output"] == TOLD
+
+
+@pytest.mark.parametrize(
+    ("says", "output"),
+    [
+        ('{"ids": [1], "note": "Paid [1]."}', '{"ids": [1], "note": "Paid [1]."}'),
+        ("x = rows[1], paid [1].", f"x = rows[1], paid ([odoo]({SOLAR}))."),
+        ("[1] Offer A\n[2] Offer B", "[1] Offer A\n[2] Offer B"),
+        ("5 EUR[1]", "5 EUR[1]"),
+    ],
+)
+async def test_in_doubt_the_answer_of_a_run_stays(desk: Citing, says: str, output: str) -> None:
     await desk.open()
-    await desk.has(record_sources=[_source(1, "Solar21", desk.entry("contacts"))])
-    changed = {}
-    async with desk.world.app_session(desk.world.tenant) as db:
-        for tool in sorted(CONTROL_TOOL_NAMES):
-            given = {"text": "It is paid [1]."}
-            told = await sources.told_in_words(db, desk.run_id, tool, given)
-            if told != given:
-                changed[tool] = told["text"]
-    named, nothing = "It is paid (odoo, Solar21).", "It is paid."
-    assert changed == {
-        "ask_user": named,
-        "notify_owner": nothing,
-        "request_decision": nothing,
-        "responsibility_close": named,
-        "responsibility_open": named,
-        "responsibility_update": named,
-        "suggest_replies": nothing,
-    }
+    await desk.reads()
+    desk.says = says
+    assert await desk.executed() == "done"
+    assert (await desk.run()).context["output"] == output
 
 
 async def test_an_answer_with_footnotes_lists_no_record_for_them(nora: Citing) -> None:
@@ -693,66 +709,6 @@ async def test_an_answer_with_footnotes_lists_no_record_for_them(nora: Citing) -
     await nora.reads()
     await nora.answers("The law [1] says so.\n\n[1] https://law.test/ruling")
     assert not _items(await nora.shown())
-
-
-@pytest.mark.parametrize("one_to_one", [True, False])
-async def test_choices_name_the_record_only_where_one_person_reads_them(
-    nora: Citing, monkeypatch: pytest.MonkeyPatch, one_to_one: bool
-) -> None:
-    async def channels(*_: Any, **__: Any) -> dict[str, Any]:
-        return {"teams": SimpleNamespace(one_to_one=one_to_one)}
-
-    monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", channels)
-    await nora.open()
-    await nora.reads()
-    await nora.goes_on()
-    await nora.has(chat_channel="teams", chat_channel_external_id="7")
-    options = [{"key": "y", "label": "Yes"}, {"key": "n", "label": "No"}]
-    question = {"id": "q", "prompt": "Shall I write to them [1]?", "options": options}
-    asked = await nora.call("ask_user", {"questions": [question]})
-    context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in RECORD}
-    said = (
-        asked.text
-        + json.dumps(kept)
-        + "".join(str(vars(one)) for one in await nora.rows(m.Clarification))
-    )
-    assert ("write to them (odoo, Solar21)?" in said) is one_to_one
-    assert ("write to them?" in said) is not one_to_one and "write to them [1]" not in said
-
-
-async def test_nor_has_a_notification(nora: Citing) -> None:
-    await nora.open()
-    await nora.reads()
-    await nora.goes_on()
-    said = await nora.call("notify_owner", {"title": "Paid [1]", "text": "All is paid [1]."})
-    assert "ERROR" not in said.text, said.text
-    [row] = await nora.rows(m.MemberNotification)
-    # Others read it than whoever the run asks for.
-    assert "All is paid." in repr(vars(row)) and "[1]" not in repr(vars(row))
-
-
-async def test_nor_a_question(nora: Citing) -> None:
-    await nora.open()
-    await nora.reads()
-    await nora.goes_on()
-    await nora.call("ask_user", {"question": "Shall I write to them [1]?"})
-    context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in RECORD}
-    assert "write to them [1]" not in json.dumps(kept)
-    asked = [str(vars(one)) for one in await nora.rows(m.Clarification)]
-    assert all("write to them (odoo, Solar21)?" in one for one in asked), asked
-
-
-async def test_nobody_outside_is_asked_with_what_it_stands_for(nora: Citing) -> None:
-    await nora.open()
-    nora.run_id = await nora.outsider()
-    await nora.has(record_sources=[_source(1, "Solar21", nora.entry("contacts"))])
-    await nora.call("ask_user", {"question": "Shall we write to you [1]?"})
-    context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in RECORD}
-    said = json.dumps(kept) + "".join(str(vars(one)) for one in await nora.rows(m.Clarification))
-    assert "write to you [1]" not in said and "Solar21" not in said
 
 
 # -------------------------------------------------------------------- the turns after it

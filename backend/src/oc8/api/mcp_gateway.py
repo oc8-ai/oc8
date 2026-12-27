@@ -170,7 +170,7 @@ from oc8.realtime.emit import (
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
-from oc8.records.sources import number_records, told_in_words
+from oc8.records.sources import number_records
 from oc8.runtime.approval_resume import (
     call_target,
     claim_approval,
@@ -1275,7 +1275,7 @@ async def _call_tool(
         )
 
         try:
-            questions = parse_questions(await told_in_words(db, run.id, name, arguments))
+            questions = parse_questions(arguments)
         except QuestionError as exc:
             # Same guard as control_tools.py: a malformed or empty question is a
             # model error, never a park a human would stare at.

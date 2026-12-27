@@ -226,11 +226,11 @@ the same list.
 - In a shared chat everybody sees only the sources they may see.
 - A number in code or in a formula is no source, nor one that the answer explains
   itself in a footnote with an address.
-- What oc8 tells you outside the chat has no numbers. The result of a run and a direct message
-  have the link behind the statement, under the name of the system, for those who
-  may see the record.
-- What an agent writes into a file or into one of your systems stays as it wrote it.
-  Agents are told not to cite there; should a stray "[3]" appear, it means nothing.
+- Outside the chat the result of a run and a direct message have the link behind the
+  statement instead of the number, under the name of the system, for those who may
+  see the record. Where it is not certain that a "[1]" is a source, it stays.
+- What an agent asks you, and what it writes into a file or into one of your systems,
+  stays as it wrote it. Agents are told not to cite there; should a stray "[3]" appear, it means nothing.
 - **People from outside get no sources**, neither a name nor a link.
 
 ## Who sees what

@@ -1,13 +1,18 @@
-"""Which `[3]` in an answer cites a source, and which is the text's own.
+"""Which `[3]` in an answer cites a source, and which is the text's own. Two rules:
 
-A number counts wherever it stands, also right behind a word, as models often write it:
-outside of code and formulas, and unless the text says itself what it stands for, in a
-footnote with an address. The chat's page has the same rule
-(`frontend/src/components/citations.ts`): an answer lists what it has a mark for.
+* `listed_marks`, for the chat, which changes no text: a number counts wherever it stands,
+  also right behind a word, as models often write it, outside of code and formulas and
+  unless the text says itself what it stands for, in a footnote with an address. The
+  chat's page has the same rule (`frontend/src/components/citations.ts`): an answer lists
+  what it has a mark for.
+* `replaceable_marks`, for an answer that leaves the chat, where words take the place of
+  its numbers: of those only what stands apart as a mark behind a statement does. In doubt
+  the text stays: a stray number is a blemish, another path or list is wrong.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Final
 
@@ -35,8 +40,30 @@ _DEFINED: Final = re.compile(
 _LIST_ITEM: Final = re.compile(r"[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]")
 _INDENTED: Final = re.compile(r"(?: {4}| {0,3}\t)")
 
+#: What may come before a mark at the start of its line: of quotes, lists, tables, HTML.
+_LEAD: Final = r"(?:[ \t>*+|•_-]|[0-9]{1,3}[.)][ \t]|<[^<>\n]{0,200}>)*"
+#: A line that starts with a mark and says anything: a footnote, or a list by number.
+_SAYS: Final = re.compile(
+    rf"(?:^|<(?:p|li|div|td|br|dt)\b[^<>\n]{{0,200}}>){_LEAD}\[([0-9]{{1,2}})\]"
+    r"(?=[*_]{0,2}(?::|[ \t]+(?!\[[0-9]{1,2}\])[^\s.,;:!?)]"
+    r"|(?:[ \t]*\[[0-9]{1,2}\])+[ \t]+\w|[ \t]*\n[ \t>]*<?https?://))",
+    re.MULTILINE | re.IGNORECASE,
+)
+#: Before a mark: part of a word, an index, a value, a name in a list.
+_JOINED: Final = re.compile(
+    r"(?:[\w)\]}\[{=<>/\\@#$%&~^+-]|[^\s(]\(|[,;]"
+    r"|[=<>\[{]\s+|['\"]\s*[,:]\s*"
+    r"|(?:^|\n)[ \t]*(?:-[ \t]+)?[a-z_][\w.-]*:[ \t]*"
+    r"|\b(?:\w+_\w*|ids?)\s+(?:not\s+)?in\s+)\Z",
+)
+#: After it: an index, a name of a file.
+_RUNS_ON: Final = re.compile(r"[\w\[{]|\.\w|\s*[\]}]")
+_BEHIND_ANOTHER: Final = re.compile(r"(\[[0-9]{1,2}\])[,;]?\Z")
+#: How far back `_JOINED` looks.
+_BACK: Final = 80
 
-def citations(text: str) -> list[re.Match[str]]:
+
+def listed_marks(text: str) -> list[re.Match[str]]:
     """The marks in `text` that cite a source, if there is one of their number."""
     if _MARK.search(text) is None:
         return []
@@ -50,11 +77,47 @@ def citations(text: str) -> list[re.Match[str]]:
 
 
 def cited_numbers(text: str) -> frozenset[int]:
-    return frozenset(int(match[1]) for match in citations(text))
+    return frozenset(int(match[1]) for match in listed_marks(text))
 
 
-def _indented_code(text: str) -> list[tuple[int, int]]:
-    """The lines that are indented as code is, and belong to no paragraph and no list."""
+def replaceable_marks(text: str) -> list[re.Match[str]]:
+    """Those of `listed_marks` that surely cite."""
+    marks = listed_marks(text)
+    if not marks or _is_json(text):
+        return []
+    said = {match[1] for match in _SAYS.finditer(text)}
+    code = _indented_code(text, after_text=True)
+    found: list[re.Match[str]] = []
+    for match in marks:
+        start, end = match.span()
+        if match[1] in said or any(a <= start < b for a, b in code):
+            continue
+        before = text[max(0, start - _BACK) : start]
+        behind = _BEHIND_ANOTHER.search(before)
+        if behind is not None:
+            # `[1][2]`: two marks if the first is one, else a link by its number.
+            ends = start - len(before) + behind.end(1)
+            apart = bool(found) and found[-1].end() == ends
+        else:
+            apart = _JOINED.search(before) is None
+        if apart and (_MARK.match(text, end) or _RUNS_ON.match(text, end) is None):
+            found.append(match)
+    return found
+
+
+def _is_json(text: str) -> bool:
+    if text.lstrip()[:1] not in ("{", "["):
+        return False
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _indented_code(text: str, *, after_text: bool = False) -> list[tuple[int, int]]:
+    """The lines that are indented as code is, and belong to no list and, but for
+    `after_text`, to no paragraph."""
     found, at, in_list, in_text = [], 0, False, False
     for line in text.split("\n"):
         end = at + len(line) + 1
@@ -64,10 +127,10 @@ def _indented_code(text: str) -> list[tuple[int, int]]:
             in_list = in_text = True
         elif not _INDENTED.match(line):
             in_list, in_text = in_list and line[0] in " \t", True
-        elif not in_list and not in_text:
+        elif not in_list and (after_text or not in_text):
             found.append((at, end))
         at = end
     return found
 
 
-__all__ = ["citations", "cited_numbers"]
+__all__ = ["cited_numbers", "listed_marks", "replaceable_marks"]

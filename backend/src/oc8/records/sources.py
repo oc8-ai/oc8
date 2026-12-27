@@ -18,9 +18,9 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote, urlsplit
 
 from sqlalchemy import select
@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, entries_of, read_by, system_key
 from oc8.db.savepoints import contained
-from oc8.records.citations import citations, cited_numbers
+from oc8.records.citations import cited_numbers, replaceable_marks
 from oc8.records.links import _item_ref, records_in, safe_url, without_replay_note
 from oc8.runtime.fencing import one_line
 
@@ -339,24 +339,20 @@ def cited_records(context: Mapping[str, Any] | None, answer: str) -> list[dict[s
     ]
 
 
-How = Literal["place", "name", "drop"]
-
-
 def in_words(
     text: str,
     items: Iterable[Mapping[str, Any]],
-    how: How = "place",
     *,
     unseen: Iterable[Mapping[str, Any]] = (),
 ) -> str:
-    """`text` with each number that cites one of `items` replaced. `place`: by the link
-    under the system's name, or that name without one, as what the record is called stays
-    readable for whoever may read the text later; `name`: by system and record; `drop`: by
-    nothing, as each of `unseen`. Every other number stays."""
+    """`text` with each number that surely cites one of `items` replaced by the link under
+    the system's name, or that name without one: what the record is called would stay
+    readable for whoever may read the text later. One of `unseen` leaves nothing. Every
+    other number stays."""
     said = {item["n"]: "" for item in unseen if isinstance(item.get("n"), int)}
-    said |= {item["n"]: _said(item, how) for item in items if isinstance(item.get("n"), int)}
+    said |= {item["n"]: _said(item) for item in items if isinstance(item.get("n"), int)}
     out, end = "", 0
-    for match in citations(text) if said else ():
+    for match in replaceable_marks(text) if said else ():
         words = said.get(int(match[1]))
         if words is None:
             continue
@@ -367,23 +363,15 @@ def in_words(
         link = words[words.find("](") + 1 :] if "](" in words else ""
         if not words or (link and bare.endswith(link)):
             out = bare
-            if not bare or bare.endswith("\n"):
-                end += len(text[end:]) - len(text[end:].lstrip(" \t"))
         else:
             out = f"{bare} ({words})" if bare and not bare.endswith("\n") else f"{out}({words})"
     return out + text[end:]
 
 
-def _said(item: Mapping[str, Any], how: How) -> str:
-    if how == "drop":
-        return ""
+def _said(item: Mapping[str, Any]) -> str:
     url = _address(item)
-    title, system = _plain(item.get("title")), _plain(item.get("system"))
-    if how == "place":
-        title = system or _plain(urlsplit(url).hostname)
-    if url and how == "place" and title:
-        return f"[{title}]({f'<{url}>' if re.search(r'[()]', url) else url})"
-    return ", ".join(dict.fromkeys(one for one in (system, title) if one))
+    name = _plain(item.get("system")) or _plain(urlsplit(url).hostname)
+    return f"[{name}]({f'<{url}>' if re.search(r'[()]', url) else url})" if url and name else name
 
 
 def in_a_file(item: Mapping[str, Any]) -> str:
@@ -407,21 +395,20 @@ def _plain(name: object) -> str:
 # ------------------------------------------------------- for whoever reads it elsewhere
 
 
-async def worded(db: AsyncSession, run: m.AgentRun | None, text: str, how: How = "place") -> str:
-    """`text` with the numbers of the run in words for whoever it answers to, of the
+async def worded(db: AsyncSession, run: m.AgentRun | None, text: str) -> str:
+    """The run's answer `text` with its numbers in words for whoever it answers to, of the
     records they may see. Everybody else gets nothing in their place."""
-    return (await _worder(db, run, how))(text) if cited_numbers(text) else text
+    if run is None or not cited_numbers(text):
+        return text
+    items = await stored_sources(db, run.id)
+    return in_words(text, await _may_be_told(db, run, items), unseen=items)
 
 
 async def without_sources(db: AsyncSession, run: m.AgentRun | None, text: str) -> str:
     """`text` for readers nobody can name: with nothing in the place of its numbers."""
-    return await worded(db, run, text, "drop")
-
-
-async def _worder(db: AsyncSession, run: m.AgentRun | None, how: How) -> Callable[[str], str]:
-    items = await stored_sources(db, run.id) if run is not None else []
-    told = [] if run is None or how == "drop" else await _may_be_told(db, run, items)
-    return lambda text: in_words(text, told, how, unseen=items)
+    if run is None or not cited_numbers(text):
+        return text
+    return in_words(text, [], unseen=await stored_sources(db, run.id))
 
 
 async def _may_be_told(
@@ -456,62 +443,6 @@ async def _may_be_told(
 
 def _is_marked(item: Mapping[str, Any]) -> bool:
     return isinstance(item.get(AREAS_KEY), list)
-
-
-#: The tools by which oc8 itself says something to a person, and what a number in it
-#: becomes: nothing where others read it than whoever the run answers to.
-_TOLD: Final[Mapping[str, How]] = {
-    "ask_user": "name",
-    "notify_owner": "drop",
-    "request_decision": "drop",
-    "responsibility_close": "name",
-    "responsibility_open": "name",
-    "responsibility_update": "name",
-    "suggest_replies": "drop",
-}
-
-
-async def told_in_words(
-    db: AsyncSession, run_id: uuid.UUID | None, tool: str, arguments: dict[str, Any]
-) -> dict[str, Any]:
-    """What a core tool says to a person, with the numbers of the run in words. Every other
-    call runs as the model wrote it: in a path, in code or in a query `[1]` is no citation,
-    and a changed one does something else."""
-    how = _TOLD.get(tool)
-    if how is None or run_id is None or not any(cited_numbers(one) for one in _texts(arguments)):
-        return arguments
-    run = await db.get(m.AgentRun, run_id)
-    # Choices go to the messenger the person wrote from, a question alone does not.
-    choices = tool == "ask_user" and arguments.get("questions")
-    if choices and not await _asks_in_private(db, run):
-        how = "drop"
-    changed: dict[str, Any] = _each_text(arguments, await _worder(db, run, how))
-    return changed
-
-
-async def _asks_in_private(db: AsyncSession, run: m.AgentRun | None) -> bool:
-    """Whether nobody but the person sees a question the run sends them."""
-    from oc8.channels.registry import reaches_one_person
-
-    channel = (run.context or {}).get("chat_channel") if run is not None else None
-    return run is None or not channel or await reaches_one_person(db, run.tenant_id, str(channel))
-
-
-def _texts(value: Any) -> Iterable[str]:
-    if isinstance(value, str):
-        return [value]
-    some = value.values() if isinstance(value, dict) else value
-    return [text for one in some for text in _texts(one)] if isinstance(value, dict | list) else []
-
-
-def _each_text(value: Any, change: Callable[[str], str]) -> Any:
-    if isinstance(value, str):
-        return change(value)
-    if isinstance(value, dict):
-        return {name: _each_text(one, change) for name, one in value.items()}
-    if isinstance(value, list):
-        return [_each_text(one, change) for one in value]
-    return value
 
 
 async def stored_sources(db: AsyncSession, run_id: uuid.UUID) -> list[dict[str, Any]]:
