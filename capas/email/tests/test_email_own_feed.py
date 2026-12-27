@@ -603,6 +603,114 @@ async def test_a_server_that_never_stops_talking_is_left(
     await _until(lambda: imap.open == 0)
 
 
+@pytest.mark.parametrize("is_endless", [False, True])
+@pytest.mark.parametrize("security", ["ssl", "starttls"])
+async def test_a_server_that_says_the_login_is_done_is_left(
+    imap: FakeImap, web_pki: Any, security: str, is_endless: bool
+) -> None:
+    """After PREAUTH there is no STARTTLS any more, and it is not our login."""
+    imap.greeting, imap.is_plain = b"* PREAUTH welcome", security == "starttls"
+
+    def endless() -> Iterator[bytes]:
+        while True:
+            yield b"* OK more\r\n" * 1000
+
+    said = [b"* CAPABILITY IMAP4rev1 STARTTLS", b"OK done"]
+    imap.instead = lambda command: (
+        (endless if is_endless else said) if command == "CAPABILITY" else None
+    )
+    reader = Reader(imap.fields(ca_certificate=web_pki.ca_pem, incoming_security=security))
+    tracemalloc.start()
+    try:
+        async with asyncio.timeout(10):
+            # Not LoginRefused: the password is as good as before.
+            with pytest.raises(feed.MailboxFailed):
+                await reader.read()
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert imap.commands == ["CAPABILITY"] and most < 10 * MEGA
+    await _until(lambda: imap.open == 0)
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [
+        b"5 " * 3_000_000,
+        b" ".join(b"%d" % n for n in range(1, 1_000_001)),
+        b" ".join(b"%d" % n for n in range(1, 50_002)),
+        b"0",
+        b"-5",
+        b"4294967296",
+    ],
+    ids=["one", "a million", "one too many", "0", "-5", "2**32"],
+)
+async def test_a_search_that_answers_what_cannot_be(
+    imap: FakeImap, reader: Reader, numbers: bytes
+) -> None:
+    imap.put(u5=Mail())
+    imap.instead = lambda command: (
+        [b"* SEARCH " + numbers, b"OK done"] if command.startswith("UID SEARCH") else None
+    )
+    tracemalloc.start()
+    try:
+        with pytest.raises(feed.MailboxFailed):
+            await reader.read()
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert most < 40 * MEGA and reader.token is None and not imap.asked("UID FETCH")
+
+
+async def test_a_part_has_no_more_than_was_asked_for(
+    imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(feed, "SEARCHED_AT_ONCE", 4)
+    imap.put(**{f"u{n}": Mail() for n in range(1, 7)})
+    # The second part has two.
+    imap.instead = lambda command: (
+        [b"* SEARCH 1 2 3", b"OK done"] if command.startswith("UID SEARCH 1:2 ") else None
+    )
+    with pytest.raises(feed.MailboxFailed):
+        await reader.read()
+
+
+async def test_the_highest_uid_there_can_be(imap: FakeImap, reader: Reader) -> None:
+    imap.put(**{f"u{2**32 - 1}": Mail()})
+    await reader.read()
+    assert list(reader.entries) == ["INBOX:7:4294967295"]
+
+
+@pytest.mark.parametrize("bound", ["_MOST_THERE", "_MOST_FOUND"])
+async def test_of_a_mailbox_that_is_too_large_the_newest_are_read(
+    imap: FakeImap,
+    reader: Reader,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    bound: str,
+) -> None:
+    monkeypatch.setattr(feed, "SEARCHED_AT_ONCE", 4)
+    monkeypatch.setattr(feed, bound, 10)
+    imap.put(**{f"u{n}": Mail() for n in range(1, 31)})
+    await reader.read()
+    assert set(reader.entries) == {f"INBOX:7:{n}" for n in range(21, 31)}
+    assert len([one for one in imap.asked("UID SEARCH") if "UID 1:*" in one]) == 3
+    assert caplog.text.count("only its newest mails") == 1
+    # What comes later is read all the same.
+    caplog.clear()
+    imap.put(u31=Mail())
+    await reader.read()
+    assert "INBOX:7:31" in reader.entries
+
+
+async def test_a_server_that_claims_any_number_of_mails(imap: FakeImap, reader: Reader) -> None:
+    imap.put(u5=Mail())
+    imap.exists = 10**15
+    async with asyncio.timeout(20):
+        await reader.read()
+    assert len(imap.asked("UID SEARCH")) <= 2 * 100
+
+
 async def test_what_nobody_asked_for_does_not_pile_up(
     imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
 ) -> None:

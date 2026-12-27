@@ -60,6 +60,11 @@ PAGE_SIZE: Final = 500
 #: Mails looked through by one search. `imaplib` takes no line of over a million
 #: characters, and an answer has up to eleven for each.
 SEARCHED_AT_ONCE = 50_000
+#: Of one folder, whatever its server says: mails looked through, and mails read. Far more
+#: than anybody has or gets in 90 days. Of a larger one the newest are read.
+_MOST_THERE = 5_000_000
+_MOST_FOUND = 500_000
+_HIGHEST_UID: Final = 2**32 - 1
 #: Of one reading, to get round mails that a server does not hand over.
 _RECONNECTS: Final = 20
 _GOODBYE_S: Final = 1.0
@@ -238,15 +243,25 @@ class _Reading:
         since = (self._window.since - dt.timedelta(days=1)).date().isoformat()
         which = f"UID {last + 1}:* UNDELETED SINCE {mailbox._imap_date(since)}"
         found: set[int] = set()
+        end = max(there - _MOST_THERE, 0)
+        is_short = end > 0
         # From the end: a mail that is deleted meanwhile moves the later ones forward.
-        for to in range(there, 0, -SEARCHED_AT_ONCE):
-            part = f"{max(to - SEARCHED_AT_ONCE, 0) + 1}:{to} " if there > SEARCHED_AT_ONCE else ""
+        for to in range(there, end, -SEARCHED_AT_ONCE):
+            if len(found) >= _MOST_FOUND:
+                is_short = True
+                break
+            first = max(to - SEARCHED_AT_ONCE, end) + 1
+            part = f"{first}:{to} " if there > SEARCHED_AT_ONCE else ""
             with self._command() as conn:
                 typ, data = conn.uid("SEARCH", part + which)
             if typ != "OK":
                 raise _Refused
-            found.update(int(uid) for uid in b" ".join(one or b"" for one in data).split())
-        return sorted(uid for uid in found if uid > last)
+            # Without a part, mails that came meanwhile may be among them.
+            found |= _uids(data, to - first + 1 if part else SEARCHED_AT_ONCE)
+        uids = sorted(uid for uid in found if uid > last)
+        if is_short or len(uids) > _MOST_FOUND:
+            logger.warning("own: a folder is too large, only its newest mails are read")
+        return uids[-_MOST_FOUND:]
 
     def _entries(self, uids: Sequence[int], uidvalidity: int) -> list[OwnChange]:
         entries: list[OwnChange] = []
@@ -390,6 +405,18 @@ class _Reader:
 _LITERAL_NEXT: Final = re.compile(rb"\{(\d+)\}\r\n$")
 #: Ends a record whose rest was dropped. IMAP knows no such character.
 _CUT: Final = b"\0"
+
+
+def _uids(data: Iterable[bytes | None], most: int) -> set[int]:
+    """What a search found. A server that names what cannot be there is not believed."""
+    said = b" ".join(one or b"" for one in data)
+    # A uid has ten digits at most. Cut into numbers it takes many times the room.
+    if len(said) > 11 * most:
+        raise MailboxFailed
+    uids = {int(uid) for uid in said.split()}
+    if len(uids) > most or not all(0 < uid <= _HIGHEST_UID for uid in uids):
+        raise MailboxFailed
+    return uids
 
 
 def _ranges(uids: Sequence[int]) -> str:

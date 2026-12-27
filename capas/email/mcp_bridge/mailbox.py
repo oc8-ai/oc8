@@ -319,9 +319,17 @@ class _Greeted(imaplib.IMAP4):
 
     _MOST = 1_000_000
     _said = 0
+    #: Set by `imap_session`. Not `state`, which a server chooses with its greeting.
+    has_logged_in = False
+
+    def _connect(self) -> None:
+        super()._connect()  # type: ignore[misc]
+        if self.state != "NONAUTH":
+            # PREAUTH: no STARTTLS is possible after it, and nobody has said who we are.
+            raise self.abort("signed in before the login")
 
     def _hold(self, size: int) -> None:
-        if self.state in ("LOGOUT", "NONAUTH"):
+        if not self.has_logged_in:
             self._said += size + 200
             if self._said > self._MOST:
                 raise self.abort("too much before the login")
@@ -1262,7 +1270,7 @@ def imap_session(account: Account, guard: Guard | None = None) -> Iterator[imapl
     addresses = _vet(host, guard)
     try:
         context = tls_context(host, account.ca_certificate)
-        conn: imaplib.IMAP4
+        conn: _Greeted
         if account.incoming_security == "ssl":
             conn = _PinnedImapSsl(host, port, addresses, context)
         else:
@@ -1284,6 +1292,7 @@ def imap_session(account: Account, guard: Guard | None = None) -> Iterator[imapl
         except UnicodeEncodeError:
             user, secret = account.username.encode(), account.password.encode()
             conn.authenticate("PLAIN", lambda _: b"\0" + user + b"\0" + secret)
+        conn.has_logged_in = True
     except Exception as exc:
         with suppress(Exception):
             conn.shutdown()

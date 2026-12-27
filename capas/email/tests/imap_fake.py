@@ -89,6 +89,11 @@ class Folder:
 class FakeImap:
     def __init__(self, context: ssl.SSLContext) -> None:
         self.context = context
+        #: Speaks without encryption, as before a STARTTLS.
+        self.is_plain = False
+        self.greeting = b"* OK ready"
+        #: As EXAMINE says it, whatever there is.
+        self.exists: int | None = None
         self.folders = {"INBOX": Folder(), "Sent": Folder("\\HasNoChildren \\Sent")}
         #: Every command that came, without its tag, and how many connections are open.
         self.commands: list[str] = []
@@ -142,7 +147,8 @@ class FakeImap:
         with self._lock:
             self.open += 1
         try:
-            with self.context.wrap_socket(client, server_side=True) as tls:
+            tls: socket.socket
+            with client if self.is_plain else self.context.wrap_socket(client, True) as tls:
                 self._sockets.append(tls)
                 self._talk(tls, tls.makefile("rb"))
         except (OSError, ValueError):
@@ -151,11 +157,11 @@ class FakeImap:
             with self._lock:
                 self.open -= 1
 
-    def _talk(self, tls: ssl.SSLSocket, lines: Any) -> None:
+    def _talk(self, tls: socket.socket, lines: Any) -> None:
         if self.instead("greeting") is HANG:
             lines.readline()
             return
-        tls.sendall(b"* OK ready\r\n")
+        tls.sendall(self.greeting + b"\r\n")
         within = Folder()
         while line := lines.readline():
             tag, _, command = line.strip().partition(b" ")
@@ -193,7 +199,8 @@ class FakeImap:
         if name == "EXAMINE":
             if rest.strip('"') not in self.folders:
                 return [b"NO [NONEXISTENT] no such folder"]
-            count = b"* %d EXISTS" % len(within.mails)
+            there = len(within.mails) if self.exists is None else self.exists
+            count = b"* %d EXISTS" % there
             return [count, b"* OK [UIDVALIDITY %d] valid" % within.uidvalidity, b"OK done"]
         if name == "UID" and rest.startswith("SEARCH "):
             found = " ".join(str(uid) for uid in self._found(rest.split()[1:], within))
