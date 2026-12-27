@@ -20,7 +20,7 @@ from decimal import Decimal
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import ARRAY, Column, Date, DateTime, Float, LargeBinary, Numeric, Table, Time
+from sqlalchemy import Column, Date, DateTime, Float, LargeBinary, Numeric, Table, Time
 from sqlalchemy import Uuid as SqlaUuid
 
 
@@ -44,9 +44,7 @@ def _encode_value(value: Any, column_type: Any) -> Any:
     # A `Float` is a `Numeric` to SQLAlchemy, and JSON-safe.
     if isinstance(column_type, Numeric) and not isinstance(column_type, Float):
         return str(value)
-    if isinstance(column_type, ARRAY):
-        return [_encode_value(item, column_type.item_type) for item in value]
-    # JSONB, Text, Boolean, Integer, BigInteger, ... are already
+    # JSONB, ARRAY(Text), Text, Boolean, Integer, BigInteger, ... are already
     # JSON-safe as-is.
     return value
 
@@ -71,8 +69,6 @@ def _decode_value(value: Any, column_type: Any) -> Any:
         return dt.time.fromisoformat(value)
     if isinstance(column_type, Numeric) and not isinstance(column_type, Float):
         return Decimal(str(value))
-    if isinstance(column_type, ARRAY):
-        return [_decode_value(item, column_type.item_type) for item in value]
     return value
 
 

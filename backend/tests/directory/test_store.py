@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from oc8 import models as m
 from oc8.auth.principal import Principal
 from oc8.backup.service import restore_from_archive
-from oc8.directory.store import FetchedPerson, change, replace_fetched
+from oc8.directory.store import FetchedPerson, replace_fetched
 from tests.backup.test_oscar_chats_stay_out import _export, _read
 from tests.backup.test_restore_service import _kek  # noqa: F401
 from tests.conftest import AppSessionFactory
@@ -61,7 +61,6 @@ async def test_a_reading_replaces_the_one_before(
         acme,
         FetchedPerson("1", "Anna  Klein", "Sales", "Lead", ANNA.upper(), anna),
         FetchedPerson("2", "Ben", "IT"),
-        FetchedPerson("3", " "),
     )
     assert await acme.shown() == [
         ("Anna Klein", "Sales", "Lead"),
@@ -85,48 +84,31 @@ async def test_who_was_hidden_stays_so(acme: Firm) -> None:
     # Gone from there, but still a member, and back again.
     await _read_in(acme)
     assert await acme.shown() == []
-    row = (await _rows(acme))["1"]
-    assert (row.name, row.department, row.hidden) == (None, None, True)
+    assert await _rows(acme) == {}
     await _read_in(acme, again)
     assert await acme.shown() == []
 
 
-@pytest.mark.parametrize("behind", ["typed", "member by mail", "member by link"])
-@pytest.mark.parametrize("now", ["new@acme.test", None])
-async def test_who_was_hidden_stays_so_with_another_address(
-    acme: Firm, behind: str, now: str | None
-) -> None:
-    linked = None
-    if behind == "typed":
-        await acme.entry("Anna", mail=ANNA)
-    else:
-        anna = await acme.member("Anna", ANNA)
-        linked = anna if behind == "member by link" else None
-    mail = None if behind == "member by link" else ANNA
-    row = await acme.fetched("Anna Klein", there="1", mail=mail, member_id=linked, hidden=True)
-    # Twice: the reading after the next one must know it too.
-    for _ in range(2):
-        await _read_in(acme, FetchedPerson("1", "Anna Klein", mail=now))
-        assert await acme.shown() == []
-    await _read_in(acme)
-    assert await acme.shown() == []
-    # What is read now counts as well.
-    await _read_in(acme, FetchedPerson("1", "Anna Klein", mail="new@acme.test"))
-    await acme.entry("A. Klein", mail="new@acme.test")
-    assert await acme.shown() == []
-    # An administrator shows them again: nothing is left of it.
+async def test_a_name_nobody_can_read_is_left_out(acme: Firm) -> None:
+    """And breaks nothing."""
+    names = [" ", "\0", "\u200b", "\u3164", "\x01\x02", "\ud800", ANNA, f"Anna <{ANNA}>"]
+    odd = [FetchedPerson(str(n), name) for n, name in enumerate(names)]
+    ben = FetchedPerson("ben", "Ben\0 \ud800Maier", f"x {BEN}", f"\u200b\t{'x' * 200} {BEN}", BEN)
     async with acme.app_session(acme.tenant) as db:
-        await change(db, _admin(acme), row, {"hidden": False})
-    await _read_in(acme, FetchedPerson("1", "Anna Klein", mail="new@acme.test"))
-    assert ("Anna Klein", None, None) in await acme.shown()
-    assert len(await acme.shown()) == 2
+        assert await replace_fetched(db, acme.tenant, "microsoft", [*odd, ben]) == len(names)
+    [row] = (await _rows(acme)).values()
+    assert (row.name, row.department, row.job_title, row.mail) == ("Ben Maier", None, None, BEN)
+
+
+async def test_a_fetched_address_is_compared_in_lower_case(acme: Firm) -> None:
+    await acme.member("Anna", ANNA)
+    await _read_in(acme, FetchedPerson("1", "Anna Klein", mail=f" {ANNA.upper()} "))
+    assert await acme.shown() == [("Anna Klein", None, None)]
 
 
 async def test_what_the_table_takes(acme: Firm) -> None:
     for wrong in (
         {"name": None},
-        {"name": None, "hidden": True},
-        {"name": None, "source": "microsoft"},
         {"name": "x" * 201},
         {"name": "Anna", "source": "google"},
         {"name": "Anna", "department": ""},
@@ -147,27 +129,6 @@ async def test_a_deleted_member_leaves_the_entry(acme: Firm) -> None:
     assert await acme.shown() == [("Anna Klein", None, None)]
 
 
-@pytest.mark.parametrize(
-    "behind", ["typed", "another account there", "former address", "former member"]
-)
-async def test_who_is_hidden_stays_so_after_a_restore(
-    acme: Firm, app_session: AppSessionFactory, behind: str
-) -> None:
-    """All but the last without any member of oc8."""
-    anna = await acme.member("Anna") if behind == "former member" else None
-    await acme.fetched("FETCHED", there="1", mail=ANNA, member_id=anna, hidden=True)
-    if behind.startswith("former"):
-        await _read_in(acme, FetchedPerson("1", "FETCHED", mail="new@acme.test"))
-    if behind != "another account there":
-        await acme.entry("Anna", mail=ANNA)
-    data = await _export(app_session, acme.tenant)
-    assert "FETCHED" not in str(_read(data))
-    await _restore(acme, data)
-    assert await acme.shown() == []
-    await _read_in(acme, FetchedPerson("2", "Anna Klein", mail=ANNA), FetchedPerson("3", "Ben"))
-    assert await acme.shown() == [("Ben", None, None)]
-
-
 async def test_backed_up_is_what_was_typed_and_who_is_hidden(
     acme: Firm, app_session: AppSessionFactory
 ) -> None:
@@ -185,13 +146,19 @@ async def test_backed_up_is_what_was_typed_and_who_is_hidden(
     _, tables = _read(data)
     kept: list[dict[str, Any]] = tables["directory_person"]
     assert "FETCHED" not in str(tables)
-    assert {(row["there"], row["name"], row["hidden"]) for row in kept} == {
-        ("c", "Carl", False),
-        ("d", "Dora", True),
-        ("b", "Benjamin", False),
-        ("1", None, True),
-        ("2", None, True),
+    assert {(row["there"], row["name"]) for row in kept} == {
+        ("c", "Carl"),
+        ("d", "Dora"),
+        ("b", "Benjamin"),
     }
+    hidden = [row["key"] for row in tables["directory_hidden"] if "member:" not in row["key"]]
+    assert sorted(hidden) == [
+        "hand:d",
+        f"mail:{ANNA}",
+        "mail:emil@acme.test",
+        "microsoft:1",
+        "microsoft:2",
+    ]
 
     await _restore(acme, data)
     shown = [("Benjamin", None, None), ("Carl", "Sales", "Lead")]

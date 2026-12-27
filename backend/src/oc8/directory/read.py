@@ -5,11 +5,9 @@ together here, for display only: nothing is stored of it and nobody's right hang
 A person is told once, by the link an entry has to a member, else by an equal address
 that exactly one entry of its source and one member have.
 
-Hidden wins, in doubt over one person too many: a hidden entry hides every entry and
-member it shares an address or a link with, those they share one with in turn, and so on
-(`_hidden_keys`). That an address is not one person's alone matters only for what is shown
-together. With a member who was removed goes what was typed of them; whom the company's
-directory still has, works there.
+Hidden wins, in doubt over one person too many (`directory.hiding`): that an address is
+not one person's alone matters only for what is shown together. With a member who was
+removed goes what was typed of them; whom the company's directory still has, works there.
 
 An `id` is made for the answer. The one of a member would say that they have access to
 oc8, and since when.
@@ -36,6 +34,7 @@ from sqlalchemy import (
     false,
     func,
     literal,
+    not_,
     null,
     or_,
     select,
@@ -50,6 +49,8 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.directory.hiding import hashed, hidden_ids
+from oc8.directory.texts import ADDRESS, UNSEEN
 from oc8.models.directory import DIRECTORY_CHARS
 from oc8.world.paging import sealed_bytes, unsealed_bytes
 
@@ -59,8 +60,8 @@ DIRECTORY_SETTING: Final = "directory"
 #: The most people of one page.
 MOST_PEOPLE: Final = 200
 
-#: Many accounts are named by their address, which is told to nobody.
-_ADDRESS: Final = r"[^@\s]@[^@\s]"
+#: So many words of a search count: each costs time for everybody there is.
+MOST_WORDS: Final = 8
 
 
 @dataclass(frozen=True)
@@ -88,9 +89,10 @@ async def switched_on(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
 async def people(
     db: AsyncSession, *, text: str | None, after: str | None, limit: int
 ) -> Page[Colleague]:
-    """By name. `text`: each of its words is in the name, department or job title as they
-    are shown; nothing else is searched. `after`: the `next` of the page before, for the
-    same `text`; raises ValueError for another. Nobody while the directory is off."""
+    """By name. `text`: each of its words, up to `MOST_WORDS`, is in the name, department
+    or job title as they are shown; nothing else is searched. `after`: the `next` of the
+    page before, for the same `text`; raises ValueError for another. Nobody while the
+    directory is off."""
     wanted = " ".join((text or "").split())
     bound = await db.scalar(sql_text("SELECT current_setting('app.tenant_id', true)"))
     if not bound:
@@ -109,17 +111,15 @@ async def people(
     if place is not None:
         found = found.where(tuple_(order, person.c.id) > tuple_(*map(literal, place)))
     limit = max(1, min(limit, MOST_PEOPLE))
-    # With a nested loop, a wrong guess of how many people there are costs minutes.
-    await db.execute(sql_text("SELECT set_config('enable_nestloop', 'off', true)"))
-    rows = (await db.execute(found.order_by(order, person.c.id).limit(limit + 1))).all()
-    await db.execute(sql_text("SELECT set_config('enable_nestloop', 'on', true)"))
-    shown = rows[:limit]
+    async with hashed(db):
+        rows = (await db.execute(found.order_by(order, person.c.id).limit(limit + 1))).all()
+    told = rows[:limit]
     return Page(
         [
             Colleague(_told_id(tenant_id, row.id), row.name, row.department, row.job_title)
-            for row in shown
+            for row in told
         ],
-        place_after(shown[-1].place, shown[-1].id, question) if len(rows) > limit else None,
+        place_after(told[-1].place, told[-1].id, question) if len(rows) > limit else None,
     )
 
 
@@ -128,7 +128,7 @@ def matching(
 ) -> list[ColumnElement[bool]]:
     return [
         or_(*(field.icontains(word, autoescape=True) for field in fields))
-        for word in wanted.split()
+        for word in wanted.split()[:MOST_WORDS]
     ]
 
 
@@ -144,9 +144,20 @@ def place_in(cursor: str | None, question: Sequence[object]) -> tuple[str, uuid.
     return plain[16:].decode(), uuid.UUID(bytes=plain[:16])
 
 
-def _name(column: ColumnElement[Any]) -> ColumnElement[Any]:
-    name = func.left(func.btrim(column), DIRECTORY_CHARS)
-    return case((or_(name == "", column.regexp_match(_ADDRESS)), null()), else_=name)
+def shown(column: ColumnElement[Any] | InstrumentedAttribute[Any]) -> ColumnElement[Any]:
+    """NULL for what nobody can read, and for what has an address in it: many accounts are
+    named by theirs, which is told to nobody."""
+    return case(
+        (
+            and_(
+                column.regexp_match(f"[^{UNSEEN}]"),
+                # The first costs nothing, and is true of nearly all.
+                or_(func.strpos(column, "@") == 0, not_(column.regexp_match(ADDRESS))),
+            ),
+            func.left(column, DIRECTORY_CHARS),
+        ),
+        else_=null(),
+    )
 
 
 def _told_id(tenant_id: uuid.UUID, row_id: uuid.UUID) -> uuid.UUID:
@@ -154,39 +165,6 @@ def _told_id(tenant_id: uuid.UUID, row_id: uuid.UUID) -> uuid.UUID:
     secret = b"oc8-directory-id\0" + get_settings().jwt_secret.encode()
     return uuid.UUID(
         bytes=hmac.digest(secret, tenant_id.bytes + row_id.bytes, hashlib.sha256)[:16], version=4
-    )
-
-
-def _known_by(tenant_id: uuid.UUID) -> CTE:
-    """`id` of each entry and member, also a removed one, with each `key` it is known by:
-    an address, or a member."""
-    row, account = m.DirectoryPerson, m.OrgMember
-    entries = row.tenant_id == tenant_id
-    accounts = account.tenant_id == tenant_id
-    own_mail = func.lower(func.btrim(account.email))
-    return union_all(
-        select(row.id, row.mail.label("key")).where(entries, row.mail.is_not(None)),
-        select(row.id, cast(row.member_id, Text)).where(entries, row.member_id.is_not(None)),
-        select(row.id, func.unnest(row.former_mails)).where(entries),
-        select(row.id, cast(func.unnest(row.former_member_ids), Text)).where(entries),
-        select(account.id, cast(account.id, Text)).where(accounts),
-        select(account.id, own_mail).where(accounts, func.nullif(own_mail, "").is_not(None)),
-    ).cte("known")
-
-
-def _hidden_keys(tenant_id: uuid.UUID, known: CTE) -> CTE:
-    """All that leads to a hidden person. By keys and not by rows: with an address that
-    many have, each step stays as long as they are."""
-    row = m.DirectoryPerson
-    found = (
-        select(known.c.key)
-        .join(row, row.id == known.c.id)
-        .where(row.tenant_id == tenant_id, row.hidden)
-        .cte("hidden_keys", recursive=True)
-    )
-    has, too = known.alias("has"), known.alias("too")
-    return found.union(
-        select(too.c.key).join(has, has.c.id == too.c.id).join(found, found.c.key == has.c.key)
     )
 
 
@@ -203,7 +181,6 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
             row.job_title,
             row.member_id,
             row.mail,
-            row.hidden,
             func.count().over(partition_by=(row.source, row.mail)).label("same"),
         )
         .where(row.tenant_id == tenant_id)
@@ -246,8 +223,7 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
         .cte("by_mail")
     )
 
-    known = _known_by(tenant_id)
-    out = select(known.c.id).where(known.c.key.in_(select(_hidden_keys(tenant_id, known).c.key)))
+    out = hidden_ids(tenant_id)
     placed = (
         select(entry, func.coalesce(entry.c.member_id, by_mail.c.member_id).label("person"))
         .outerjoin(by_mail, by_mail.c.entry_id == entry.c.id)
@@ -263,10 +239,10 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
             # The company's directory says it first.
             case((typed, 1), else_=0).label("rank"),
             placed.c.id,
-            _name(placed.c.name).label("name"),
-            placed.c.department,
-            placed.c.job_title,
-            or_(placed.c.hidden, placed.c.id.in_(out)).label("out"),
+            shown(placed.c.name).label("name"),
+            shown(placed.c.department).label("department"),
+            shown(placed.c.job_title).label("job_title"),
+            placed.c.id.in_(out).label("out"),
         )
         .outerjoin(
             other,
@@ -283,7 +259,6 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
         .where(
             or_(
                 placed.c.source != "hand",
-                placed.c.hidden,
                 placed.c.member_id.is_(None),
                 member.c.id.is_not(None),
             )
@@ -293,7 +268,7 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
         member.c.id,
         literal(2, Integer),
         member.c.id,
-        _name(member.c.name),
+        shown(member.c.name),
         cast(null(), Text),
         cast(null(), Text),
         member.c.id.in_(out),

@@ -40,7 +40,7 @@ from oc8.models.core import (
 from oc8.models.credentials import Credential, CredentialAgent, CredentialDepartment
 from oc8.models.data_rights import AgentDataRelease, DataAreaRelease, LostSystemName
 from oc8.models.direct_access import DirectAccessGrant
-from oc8.models.directory import DirectoryPerson
+from oc8.models.directory import DirectoryHidden, DirectoryPerson
 from oc8.models.flow import Flow, FlowRun, FlowVersion
 from oc8.models.guardrails import (
     AgentGuardrailLegacy,
@@ -182,6 +182,7 @@ __all__ = [
     "DataSource",
     "Department",
     "DirectAccessGrant",
+    "DirectoryHidden",
     "DirectoryPerson",
     "EmailOtpChallenge",
     "EventSourceCursor",

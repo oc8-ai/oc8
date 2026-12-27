@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import uuid
 from collections.abc import Mapping
@@ -167,7 +168,8 @@ async def test_an_entry_from_typing_to_removing(acme: Firm) -> None:
     assert (await _call(acme, "DELETE", path)).status_code == 204
     again = await _call(acme, "DELETE", path)
     assert (again.status_code, again.json()) == NOTHING
-    assert await _names(acme) == ["Anna"]
+    # Hidden she stays, until she is shown again.
+    assert await _names(acme) == []
 
     audited = [one for one in await _audited(acme) if one.category == "directory"]
     assert [(one.action, one.resource) for one in audited] == [
@@ -218,16 +220,29 @@ async def test_a_fetched_entry_can_only_be_hidden(acme: Firm) -> None:
 
 
 async def test_one_that_only_hides_can_be_let_go(acme: Firm) -> None:
+    """The typed entry went, and the person it hid is not shown by that."""
     await acme.member("Anna", MAIL)
     await acme.fetched("Zoe")
-    bare = await acme.fetched(None, mail=MAIL, hidden=True)
+    typed = await _add(acme, name="Anna Klein", mail=MAIL, hidden=True)
+    assert typed["hidden"] is True
+    assert (await _call(acme, "DELETE", f"/entries/{typed['id']}")).status_code == 204
     assert await _names(acme) == ["Zoe"]
     listed = (await _call(acme, "GET", "/entries")).json()["items"]
     assert [(one["name"], one["hidden"]) for one in listed] == [("Zoe", False), (None, True)]
-    got = await _call(acme, "PATCH", f"/entries/{bare}", json={"hidden": False})
+    first = (await _call(acme, "GET", "/entries", params={"limit": 1})).json()
+    rest = {"limit": 1, "cursor": first["cursor"]}
+    second = (await _call(acme, "GET", "/entries", params=rest)).json()
+    assert [*first["items"], *second["items"]] == listed and second["cursor"] is None
+    path = f"/entries/{listed[1]['id']}"
+    for method, body in (("PATCH", {"name": "X"}), ("DELETE", None)):
+        assert (await _call(acme, method, path, json=body)).status_code == 409
+    got = await _call(acme, "PATCH", path, json={"hidden": True})
+    assert (got.status_code, got.json()) == (200, listed[1])
+    got = await _call(acme, "PATCH", path, json={"hidden": False})
     assert (got.status_code, got.json()["hidden"]) == (200, False)
     assert await _names(acme) == ["Anna", "Zoe"]
     assert len((await _call(acme, "GET", "/entries")).json()["items"]) == 1
+    assert (await _call(acme, "PATCH", path, json={"hidden": False})).status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -238,6 +253,7 @@ async def test_one_that_only_hides_can_be_let_go(acme: Firm) -> None:
         {"name": None},
         {"name": "x" * 201},
         {"name": "a\0b"},
+        {"name": "\u200b"},
         {"name": MAIL},
         {"name": "Anna", "department": "x" * 201},
         {"name": "Anna", "mail": "no address"},
@@ -247,6 +263,25 @@ async def test_one_that_only_hides_can_be_let_go(acme: Firm) -> None:
 )
 async def test_what_cannot_be_typed(acme: Firm, typed: dict[str, Any]) -> None:
     assert (await _call(acme, "POST", "/entries", json=typed)).status_code == 422
+
+
+@pytest.mark.parametrize("field", ["name", "department", "jobTitle"])
+async def test_no_address_can_be_typed_where_all_see_it(acme: Firm, field: str) -> None:
+    made = await _add(acme, name="Anna")
+    typed = {"name": "Anna", field: f"ask {MAIL}"}
+    for method, path in (("POST", "/entries"), ("PATCH", f"/entries/{made['id']}")):
+        got = await _call(acme, method, path, json=typed)
+        assert got.status_code == 422
+        assert [one["loc"] for one in got.json()["detail"]] == [["body", field]]
+
+
+async def test_a_member_who_was_removed_cannot_be_linked(acme: Firm) -> None:
+    gone = await acme.member("Anna", deleted_at=dt.datetime.now(dt.UTC))
+    made = await _add(acme, name="Anna")
+    typed = {"name": "Anna", "memberId": str(gone)}
+    for method, path in (("POST", "/entries"), ("PATCH", f"/entries/{made['id']}")):
+        got = await _call(acme, method, path, json=typed)
+        assert (got.status_code, got.json()) == (422, {"detail": {"code": "unknown_member"}})
 
 
 async def test_searching_and_paging(acme: Firm) -> None:

@@ -9,9 +9,8 @@ from __future__ import annotations
 import uuid
 from typing import Final
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, Uuid
 from sqlalchemy import text as sql_text
-from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oc8.db.base import Base
@@ -28,8 +27,7 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
     source: Mapped[str] = mapped_column(Text, nullable=False)
     #: The person's id there; of one typed by hand, one of its own.
     there: Mapped[str] = mapped_column(Text, nullable=False)
-    #: NULL only for a fetched one that is hidden and is not known otherwise now.
-    name: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
     #: As it is written there, never a department of oc8.
     department: Mapped[str | None] = mapped_column(Text)
     job_title: Mapped[str | None] = mapped_column(Text)
@@ -38,27 +36,11 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
     )
     #: In lower case.
     mail: Mapped[str | None] = mapped_column(Text)
-    #: The person is told to nobody, whatever else is known of them.
-    hidden: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=sql_text("false")
-    )
-
-    #: What a hidden one was known by before a reading said otherwise: it hides that too.
-    former_mails: Mapped[list[str]] = mapped_column(
-        ARRAY(Text), nullable=False, default=list, server_default="{}"
-    )
-    former_member_ids: Mapped[list[uuid.UUID]] = mapped_column(
-        ARRAY(Uuid), nullable=False, default=list, server_default="{}"
-    )
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "source", "there", name="uq_directory_person_there"),
         CheckConstraint("source IN ('hand','microsoft')", name="ck_directory_person_source"),
-        CheckConstraint(
-            "char_length(name) BETWEEN 1 AND 200 "
-            "AND (name IS NOT NULL OR (source <> 'hand' AND hidden))",
-            name="ck_directory_person_name",
-        ),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 200", name="ck_directory_person_name"),
         CheckConstraint(
             "char_length(department) BETWEEN 1 AND 200", name="ck_directory_person_department"
         ),
@@ -71,3 +53,18 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
             postgresql_where=sql_text("member_id IS NOT NULL"),
         ),
     )
+
+
+class DirectoryHidden(Base, PkMixin, TenantMixin):
+    """One key of somebody who is told to nobody (`directory.hiding`): an entry of theirs, a
+    member or an address. It stays when what it is of changes or goes."""
+
+    __tablename__ = "directory_hidden"
+
+    #: The same for all keys of one person, who are shown again together.
+    person: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    #: `hand:` or `microsoft:` and the entry's `there`, `member:` and an id, or `mail:` and
+    #: an address in lower case.
+    key: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_directory_hidden_key"),)
