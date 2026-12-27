@@ -80,6 +80,10 @@ class Daily:
             at = _time(self.night_at)
         return max(at, _time(self.wait_until)) if self.wait_until is not None else at
 
+    def is_due(self, now: dt.datetime, next_at: dt.datetime | None) -> bool:
+        """`next_at`: when the source is looked at again."""
+        return (next_at is None or next_at <= now) and self.next_at(now) <= now
+
     def got_further(self) -> Daily:
         return replace(self, tries=max(0, self.tries - 1))
 

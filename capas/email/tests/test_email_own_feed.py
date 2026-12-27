@@ -364,7 +364,7 @@ async def test_any_address(imap: FakeImap, reader: Reader) -> None:
     assert Participant("in@group.example", "In", "to") in people
     assert Participant("j@x.example", "Jürgen", "to") in people
     assert Participant("undisclosed", None, "to") not in people
-    assert len(reader.entries["INBOX:7:6"].people) == 200
+    assert len(reader.entries["INBOX:7:6"].people) == 250
 
 
 @pytest.mark.parametrize(
@@ -492,7 +492,7 @@ async def test_a_mail_made_to_take_long_does_not(
     odd = reader.entries.get("INBOX:7:7")
     if which in ("recipients", "recipients in literals", "names"):
         assert odd is not None and odd.title == "Hello"
-        assert (10 if which == "names" else 199) < len(odd.people) <= 200
+        assert (10 if which == "names" else 249) < len(odd.people) <= 250
         assert {who.mail for who in odd.people[1:]} == {"ada@acme.example"}
     if which == "a subject":
         # All in one line, whose end is not read.

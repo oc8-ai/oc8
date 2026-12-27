@@ -189,9 +189,12 @@ async def test_a_look_is_for_ones_own_alone(chart: Chart) -> None:
         assert await due() == set()
         named = {"memberId": str(ben), "member_id": str(ben)}
         got = await _call(chart, "POST", "/own/look", params=named, json=named)
-        assert (got.status_code, got.content) == (204, b"")
+        assert (got.status_code, got.json()) == (200, {"reading": True})
         assert got.headers["Cache-Control"] == "no-store"
         assert await due() == {theirs[anna].id}
+        # Of mails, which are read all the time, it says nothing.
+        await chart.person("eva")
+        assert (await _call(chart, "POST", "/own/look", "eva")).json() == {"reading": False}
     finally:
         contributions._catalogue.clear()
         contributions._catalogue.update(before)
@@ -541,7 +544,7 @@ async def test_no_answer_stays_in_a_cache(chart: Chart) -> None:
         ("GET", "/own/entries?limit=x", "member", 422),
         ("POST", f"/own/sources/{uuid.uuid4()}/on", "member", 404),
         ("POST", "/own/entries", "member", 405),
-        ("POST", "/own/look", "member", 204),
+        ("POST", "/own/look", "member", 200),
         ("GET", "/own/nothing", "member", 404),
         ("GET", "/state", "member", 200),
         ("GET", "/search?q=kunde", "member", 200),

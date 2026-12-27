@@ -174,7 +174,8 @@ async def test_integrations_lists_connectable_installed_capas(
     assert by_name["odoo_mcp"]["kind"] == "credential"
     assert by_name["odoo_mcp"]["credentialType"] == "odoo_login"
     # The opt-in permissions a person may switch on when signing in.
-    [teams] = by_name["microsoft365"]["scopeOptions"]
+    teams, chats = by_name["microsoft365"]["scopeOptions"]
+    assert (chats["key"], chats["scopes"]) == ("teams_chats", ["Chat.ReadBasic"])
     assert (teams["key"], teams["label"]) == ("teams_as_me", "Teams as me")
     assert "ChannelMessage.Read.All" in teams["scopes"]
     assert teams["label_translations"] == {"de": "Teams als ich"}

@@ -11,13 +11,18 @@ from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
+from oc8.capas.discovery import find_plugin
+from oc8.capas.loader import import_entry_point
 from oc8.db.session import bind_member
+from oc8.oauth import http as oauth_http
+from oc8.oauth import tokens
 from oc8.world.own import sources, sync
 from oc8.world.own.contract import (
     Busy,
@@ -88,9 +93,9 @@ async def _run_for(own: Own, how_long: dt.timedelta, step: dt.timedelta = HOUR /
     return len(own.feed.began) - before
 
 
-async def _look(own: Own, member: uuid.UUID | None = None) -> None:
+async def _look(own: Own, member: uuid.UUID | None = None) -> bool:
     async with own.acme.app_session(own.acme.tenant) as db:
-        await sources.look(
+        return await sources.look(
             db, tenant_id=own.acme.tenant, member_id=member or own.anna, now=own.clock
         )
 
@@ -219,7 +224,6 @@ async def test_a_look_does_not_give_more_tries(own: Own) -> None:
 async def test_a_login_that_gives_no_token_is_not_tried_for_ever(
     own: Own, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from oc8.oauth import tokens
     from oc8.oauth.errors import OAuthExchangeFailed
 
     tried: list[int] = []
@@ -431,6 +435,75 @@ async def test_it_is_read_when_its_member_looks(own: Own) -> None:
     assert await _next(own) == night
 
 
+async def test_a_look_says_whether_it_is_read_now(own: Own) -> None:
+    # Never read yet: due anyway.
+    assert await _look(own) is True
+    await _filled(own)
+    assert await _look(own) is True
+    # Before the runner got to it, and once it has.
+    assert await _look(own) is True
+    await own.once()
+    own.clock -= HOUR / 12
+    assert await _look(own) is False
+    own.clock += HOUR / 6
+    assert await _look(own) is True
+
+
+async def test_a_look_says_that_a_failure_holds_it_back(own: Own) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: RuntimeError("x"))
+    own.clock = began = await _next(own)
+    await own.once()
+    own.clock = began + HOUR / 60
+    assert await _look(own) is False
+    # All tries of the day are gone: only a look gives another one, 15 minutes later.
+    own.clock = began + HOUR / 4
+    await _run_for(own, 2 * HOUR)
+    last = dt.datetime.fromisoformat((await own.source()).token["daily"]["last"])  # type: ignore[index]
+    own.clock = last + HOUR / 60
+    assert await _look(own) is False
+    own.clock = last + HOUR / 3
+    assert await _look(own) is True
+
+
+async def test_a_look_says_that_the_system_wants_a_pause(own: Own) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: Busy(4 * 3600))
+    own.clock = began = await _next(own)
+    await own.once()
+    own.clock = began + HOUR
+    assert await _look(own) is False
+    own.clock = began + 4 * HOUR
+    assert await _look(own) is True
+
+
+async def test_a_look_says_that_it_is_being_read(own: Own) -> None:
+    await _filled(own)
+    said: list[bool] = []
+
+    async def looks() -> None:
+        said.append(await _look(own))
+
+    own.feed.before = lambda _: looks()
+    await _look(own)
+    await own.once()
+    assert said == [True]
+
+
+@pytest.mark.parametrize("state", ["offered", "paused", "off"])
+async def test_a_look_at_nothing_that_is_read(own: Own, state: str) -> None:
+    ben = await own.acme.person("ben")
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        (await db.get_one(m.WorldOwnSource, own.id)).state = state
+    assert await _look(own) is False
+    # Nor is somebody else's his.
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        (await db.get_one(m.WorldOwnSource, own.id)).state = "live"
+    assert await _look(own, ben) is False and await _look(own) is True
+
+
 async def test_nor_after_one_that_failed(own: Own) -> None:
     await _filled(own)
     own.feed.before = _always(lambda: Busy(None))
@@ -612,3 +685,81 @@ async def test_a_chat_is_stored_with_its_people(own: Own) -> None:
         await bind_member(db, own.anna)
         roles = await db.execute(select(m.WorldOwnPerson.role, func.count()).group_by("role"))
         assert roles.tuples().all() == [("with", 2)]
+
+
+async def test_the_largest_chat_there_is_has_all_its_people(own: Own) -> None:
+    """Teams lets 250 into one."""
+    many = [Participant(f"p{n}@kunde.example", f"P{n}", "with") for n in range(251)]
+    own.feed.put(chat("full", people=many[:250]), chat("more", people=many))
+    await own.once()
+    there = {one.id: one.there for one in (await own.entries()).values()}
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        who = m.WorldOwnPerson
+        rows = await db.execute(select(who.entry_id, func.count()).group_by(who.entry_id))
+        assert {there[id_]: n for id_, n in rows.tuples()} == {"full": 250, "more": 250}
+
+
+async def test_no_word_of_a_teams_message_is_stored(
+    acme: Company,
+    shipped_capas: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The feed of the shipped capa, up to the tables."""
+    found = find_plugin(CAPA)
+    assert found is not None
+    shipped = PluginContributions(CAPA)
+    import_entry_point(str(found.path), "own:register")(shipped)  # type: ignore[operator]
+    monkeypatch.setitem(contributions._catalogue, CAPA, shipped)
+
+    async def token(*_: Any, **__: Any) -> str:
+        return "access"
+
+    talk = {
+        "id": "19:1",
+        "chatType": "group",
+        "topic": "Fair",
+        "webUrl": "https://teams.microsoft.com/l/chat/1",
+        "viewpoint": {"isHidden": False},
+        "members": [
+            {"userId": "me", "displayName": "Anna", "email": "alias@acme.test"},
+            {"userId": "eva", "displayName": "Eva", "email": "eva@kunde.example"},
+        ],
+        "lastMessagePreview": {
+            "createdDateTime": NOW.isoformat(),
+            "body": {"content": "GEHEIM-4711"},
+            "from": {"user": {"displayName": "GEHEIM-4711"}},
+        },
+    }
+
+    def graph(request: httpx.Request) -> httpx.Response:
+        said = {"value": [talk]} if request.url.path.endswith("/me/chats") else {"id": "ME"}
+        return httpx.Response(200, json=said)
+
+    monkeypatch.setattr(tokens, "get_access_token", token)
+    caplog.set_level("DEBUG")
+    await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
+    anna = await acme.person("anna")
+    async with acme.app_session(acme.tenant) as db:
+        signed_in = await login(db, acme.tenant, anna, "anna@acme.test")
+        signed_in.scopes = [SCOPE]
+        await sources.connected(db, signed_in)
+        await bind_member(db, anna)
+        of = (
+            await db.scalars(select(m.WorldOwnSource).where(m.WorldOwnSource.feed == "teams"))
+        ).one()
+    oauth_http.set_transport_override(httpx.MockTransport(graph))
+    try:
+        done = await sync.sync_own(of.id, tenant_id=acme.tenant, member_id=anna, now=NOW)
+    finally:
+        oauth_http.set_transport_override(None)
+    assert (done.finished, done.problem) == (True, None)
+    async with acme.app_session(acme.tenant) as db:
+        await bind_member(db, anna)
+        stored = ""
+        for table in (m.WorldOwnSource, m.WorldOwnEntry, m.WorldOwnPerson):
+            for row in await db.scalars(select(table)):
+                stored += repr({name.key: getattr(row, name.key) for name in table.__table__.c})
+    assert "Fair" in stored and "eva@kunde.example" in stored and "alias@" not in stored
+    assert "GEHEIM" not in stored + caplog.text

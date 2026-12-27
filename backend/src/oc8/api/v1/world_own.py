@@ -22,7 +22,7 @@ from oc8.api.v1.connections import integration_names
 from oc8.api.v1.world import Cursor, Paged, Text, nothing, sight_of, too_many
 from oc8.authz.permissions import VIEW, WORLD, perm
 from oc8.data_rights.asker import subject_asker
-from oc8.schemas.dto import OwnEntriesDTO, OwnEntryDTO, OwnSourceDTO, OwnTrouble
+from oc8.schemas.dto import OwnEntriesDTO, OwnEntryDTO, OwnLookDTO, OwnSourceDTO, OwnTrouble
 from oc8.world.asking import SOON_S, own_place
 from oc8.world.own import read, sources
 
@@ -89,17 +89,18 @@ async def switch_own_off(
     return await _switch(db, principal, source_id, on=False)
 
 
-@router.post("/look", status_code=status.HTTP_204_NO_CONTENT, dependencies=_OWN)
-async def look_at_own(db: DbSession, principal: CurrentPrincipal) -> None:
+@router.post("/look", response_model=OwnLookDTO, dependencies=_OWN)
+async def look_at_own(db: DbSession, principal: CurrentPrincipal) -> OwnLookDTO:
     """The person opened the page or wants it read again. What is read only then is due,
     unless it just was. For a person alone: a timer or an agent that called this would ask
     a system more often than it allows."""
     member_id = await _member(db, principal)
     if member_id is None:
         raise nothing()
-    await sources.look(
+    reading = await sources.look(
         db, tenant_id=principal.tenant_id, member_id=member_id, now=dt.datetime.now(dt.UTC)
     )
+    return OwnLookDTO(reading=reading)
 
 
 async def _switch(
