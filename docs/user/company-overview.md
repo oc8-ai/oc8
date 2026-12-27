@@ -309,35 +309,40 @@ Open **Who's who**, tab **Manage**. It is off until you **switch it on**.
 - **Add somebody** types an entry. **In oc8** says which member it is; others are
   not told. Email addresses are refused.
 - You can change and delete typed entries. Those from Microsoft can only be hidden.
-- **Hide** takes the whole person out of the list, for people and agents, as far as
-  oc8 knows which entries are theirs. To hide somebody who is listed without an
-  entry, add one, choose who it is **In oc8**, and hide it.
 - If you delete the entry of a hidden person, their name is not kept. They stay
   hidden as far as oc8 knows them by their Microsoft ID or their oc8 account.
 - **Switch off** deletes what was read from Microsoft. Typed entries, and who is
   hidden, stay.
+- If the Microsoft 365 capa is switched off, the list stays as it was read last.
+  Whoever leaves the company meanwhile stays in it.
 
-**Somebody hidden can show again.** oc8 knows a hidden person by their Microsoft ID
-and their oc8 account, never by name. Where it does not know that two entries are the
-same person, only the one you hid stays hidden. So check the list, and hide them again
-if need be:
+**To hide somebody,** for people and agents alike:
 
-- when they first appear in a reading from Microsoft, be it the first or a later one,
-  and have not connected that Microsoft account in oc8 yet
-- after Who's who was switched off, or the Microsoft connection was removed
-- after a backup was restored, until the next reading from Microsoft
-- when their Microsoft account was made anew
-- when they were removed from oc8 and added again
+1. Search for their name under **Entries** and choose **Hide** at each entry that is
+   theirs, the one from Microsoft and the typed one. Hiding one hides the others only
+   if oc8 knows that they are the same person, and it never goes by the name.
+2. If they are a member of oc8, make sure that a typed entry says so: add or change
+   one, choose who it is **In oc8**, and hide it.
 
-**What helps:** if the person is a member of oc8, add an entry for them, choose who it
-is **In oc8**, and hide that. **Hide their entry from Microsoft as well.** One that is
-visible stays visible, also when they connect their Microsoft account later: only you
-can hide it.
+Only an administrator hides somebody or shows them again. When a person signs in or
+the list is read anew, whoever is visible stays visible. The one exception: an account
+that is new in the list starts hidden if a hidden member has connected it, also a
+shared one.
 
-An account that is new in the list starts hidden if a hidden member has connected it.
-That can also be a shared one, or one you had shown before and that was gone for a
-while. So after the first reading, look at both: at the list, and at who is hidden
-under **Entries**. **Show again** brings somebody back.
+**Somebody hidden can still show again:**
+
+- when they first appear in a reading from Microsoft and oc8 does not know yet that it
+  is them
+- when they get a new Microsoft account
+- when they are removed from oc8 and come back
+- if you left out step 2: as a member, once the list shows the members of oc8 again.
+  That is so after Who's who was switched off, after the Microsoft connection was
+  removed, and after a restored backup until the next reading. It does not help that
+  they have signed in to Microsoft since.
+
+So after the first reading from Microsoft, and after each of these, look at the list
+and at who is hidden: above the entries, choose **Hidden**. **Show again** brings
+somebody back.
 
 The [audit log](ui/audit.md) notes that an entry was added, changed, hidden or
 deleted, not what it says. A backup contains the typed entries and who is hidden,
