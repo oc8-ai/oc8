@@ -11,7 +11,6 @@ from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1.world import Text, nothing
 from oc8.authz.permissions import MANAGE, MEMBER, VIEW, WORLD, perm
@@ -46,6 +45,8 @@ def _problems() -> Iterator[None]:
         yield
     except store.Fetched:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "fetched"}) from None
+    except store.MemberHasEntry:
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "member_has_entry"}) from None
     except store.UnknownMember:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "unknown_member"}
@@ -153,7 +154,7 @@ def _typed(body: AddDirectoryEntryRequest | ChangeDirectoryEntryRequest) -> dict
     return {name: getattr(body, name) for name in store.TYPED if name in body.model_fields_set}
 
 
-def _entry(row: m.DirectoryPerson) -> DirectoryEntryDTO:
+def _entry(row: store.Entry) -> DirectoryEntryDTO:
     return DirectoryEntryDTO(
         id=row.id,
         name=row.name,

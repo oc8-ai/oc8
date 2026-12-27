@@ -23,18 +23,21 @@ from operator import itemgetter
 from typing import Any
 
 from sqlalchemy import delete, func, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
+from oc8.backup.directory import ADDED_TO
 from oc8.backup.errors import BackupError
 from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
 from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
 from oc8.backup.tables import dependency_order, exported_tables, table_by_name
+from oc8.directory.hiding import one_at_a_time, settle
 from oc8.secrets.service import store_secret
 from oc8.world.touches import forget_backfill
 
@@ -58,6 +61,8 @@ async def preview_restore(
     parsed, problems = parse_archive(archive_bytes, current_revision=current_revision, strict=False)
     counts: dict[str, dict[str, int]] = {}
     for name in exported_tables():
+        if name == ADDED_TO:
+            continue
         table = table_by_name(name)
         current = (
             await db.execute(
@@ -119,7 +124,10 @@ async def restore_from_archive(
     # No table needs skipping here: everything migration 0001 marks immutable
     # is already out of `exported_tables()` (see EXCLUDED_TABLES), because a
     # table the app may not DELETE cannot be replaced, only merged into.
+    await one_at_a_time(db, tenant_id)
     for name in reversed(order):
+        if name == ADDED_TO:
+            continue
         table = table_by_name(name)
         await db.execute(delete(table).where(table.c.tenant_id == tenant_id))
 
@@ -152,9 +160,15 @@ async def restore_from_archive(
             payload.sort(key=itemgetter(column))
             for row in payload:
                 del row[column]
-        if payload:
+        if payload and name == ADDED_TO:
+            known = pg_insert(table).on_conflict_do_nothing(constraint="uq_directory_hidden_key")
+            await db.execute(known, payload)
+        elif payload:
             await db.execute(insert(table), payload)
-        rows_written[name] = len(payload)
+        if name != ADDED_TO:
+            rows_written[name] = len(payload)
+
+    await settle(db, tenant_id)
 
     # This instance's own identity and licensing are not the archive's to
     # set -- only the display fields move.

@@ -25,6 +25,7 @@ from pydantic import (
 
 from oc8.capas.manifest import SCOPE_OPTION_KEY_PATTERN
 from oc8.chat.context.manifest import MAX_MESSAGE_REFS, MAX_PINNED_REFS
+from oc8.directory.texts import has_address, one_line
 from oc8.guardrails.model import ENTITY_PATTERN
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
@@ -1691,42 +1692,39 @@ class DirectorySettingsRequest(CamelModel):
 
 
 def _one_line(value: object) -> object:
-    """Blank is nothing."""
+    """What nobody can read is nothing."""
     if not isinstance(value, str):
         return value
     if "\0" in value:
         raise ValueError("no NUL character is possible")
-    return " ".join(value.split()) or None
+    return one_line(value)
 
 
 def _no_address(value: str) -> str:
-    """Everybody sees the name, and an address nobody; `directory.read` shows no such name."""
-    if "@" in value:
-        raise ValueError("a name, not an address")
+    """Everybody sees these texts, and an address nobody."""
+    if has_address(value):
+        raise ValueError("no address, as everybody sees this")
     return value
 
 
 _PersonName = Annotated[
     str, BeforeValidator(_one_line), Field(max_length=200), AfterValidator(_no_address)
 ]
-_PersonText = Annotated[Annotated[str, Field(max_length=200)] | None, BeforeValidator(_one_line)]
-_PersonMail = Annotated[
-    Annotated[str, Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+$"), AfterValidator(str.lower)]
-    | None,
+_PersonText = Annotated[
+    Annotated[str, Field(max_length=200), AfterValidator(_no_address)] | None,
     BeforeValidator(_one_line),
 ]
 
 
 class AddDirectoryEntryRequest(CamelModel):
-    """A colleague, typed by hand. `mail` and `memberId` say who of oc8 it is, and are not
-    given out again."""
+    """A colleague, typed by hand. `memberId` says who of oc8 it is, and is not given out
+    again. A member has one such entry at most."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: _PersonName
     department: _PersonText = None
     job_title: _PersonText = None
-    mail: _PersonMail = None
     member_id: uuid.UUID | None = None
     hidden: StrictBool = False
 
@@ -1739,6 +1737,5 @@ class ChangeDirectoryEntryRequest(CamelModel):
     name: _PersonName = ""
     department: _PersonText = None
     job_title: _PersonText = None
-    mail: _PersonMail = None
     member_id: uuid.UUID | None = None
     hidden: StrictBool = False
