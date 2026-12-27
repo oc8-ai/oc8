@@ -241,6 +241,15 @@ def expiry_from(expires_in: int | None) -> dt.datetime | None:
     return dt.datetime.now(tz=dt.UTC) + dt.timedelta(seconds=expires_in)
 
 
+async def hold_connection(db: AsyncSession, connection_id: uuid.UUID) -> None:
+    """Lock the connection's row until the transaction ends. Before one of its secrets is
+    written: whoever renews or removes it locks the row first too, and the other way
+    round each would wait for the other."""
+    await db.flush()
+    row = select(m.OAuthConnection.id).where(m.OAuthConnection.id == connection_id)
+    await db.execute(row.with_for_update(key_share=True))
+
+
 async def persist_tokens(
     db: AsyncSession,
     *,
@@ -249,6 +258,7 @@ async def persist_tokens(
     tokens: TokenResponse,
 ) -> None:
     """Write access (and, when rotated, refresh) into the secret store."""
+    await hold_connection(db, connection_id)
     await store_secret(
         db,
         tenant_id=tenant_id,

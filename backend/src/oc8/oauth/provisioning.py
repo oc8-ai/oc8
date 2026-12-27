@@ -32,6 +32,7 @@ from oc8.oauth.providers import get_provider
 from oc8.oauth.tokens import (
     access_ref,
     get_access_token,
+    hold_connection,
     invalidate_delegated_tokens,
     mint_delegated_token,
     refresh_ref,
@@ -207,6 +208,7 @@ async def _provision_microsoft(
     assert conn.refresh_secret_ref is not None
     metadata = {k: v for k, v in (conn.provider_metadata or {}).items() if k != "certificate_pem"}
     if method == _AUTH_CLIENT_SECRET:
+        await hold_connection(db, conn.id)
         await store_secret(
             db,
             tenant_id=tenant_id,
@@ -219,6 +221,7 @@ async def _provision_microsoft(
         conn.provider_metadata = {**metadata, "certificate_pem": kept_certificate}
     else:
         private_key_pem, certificate_pem = generate_key_pair(f"oc8 {client_id}")
+        await hold_connection(db, conn.id)
         await store_secret(
             db,
             tenant_id=tenant_id,
@@ -408,6 +411,7 @@ async def _provision_google(
         conn.refresh_secret_ref = refresh_ref(conn.id)
 
     assert conn.refresh_secret_ref is not None
+    await hold_connection(db, conn.id)
     await store_secret(
         db, tenant_id=tenant_id, name=conn.refresh_secret_ref, value=private_key, kind="oauth_token"
     )

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -19,18 +21,22 @@ from sqlalchemy.ext.asyncio import (
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.connections.revoke import revoke_oauth_connection
 from oc8.db import engine as engine_module
 from oc8.db.session import tenant_session
 from oc8.oauth import http as oauth_http
 from oc8.oauth.client import ResolvedClient
 from oc8.oauth.errors import OAuthBusy, OAuthExchangeFailed, OAuthReauthRequired
 from oc8.oauth.openai_chatgpt_params import TOKEN_URL as CHATGPT_TOKEN_URL
+from oc8.oauth.provisioning import provision_oauth_connection
 from oc8.oauth.tokens import (
     EXPIRY_SKEW_SECONDS,
+    TokenResponse,
     access_ref,
     exchange_code,
     extract_chatgpt_account_id,
     get_access_token,
+    persist_tokens,
     refresh_ref,
     wait_for_renewals,
 )
@@ -522,6 +528,94 @@ async def test_the_end_of_the_process_waits_for_a_renewal(
     await wait_for_renewals(within_s=10)
     async with app_session(tenant) as db:
         assert await resolve_secret(db, tenant_id=tenant, ref=refresh_ref(conn_id)) == "rt9"
+
+
+# ------------------------------------------- the row first, and then its tokens
+
+
+async def test_a_login_removed_while_it_is_renewed_is_gone(
+    app_session: AppSessionFactory, _transport: None
+) -> None:
+    """At every moment of the renewal, whoever comes first."""
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        if "revoke" not in request.url.path:
+            await asyncio.sleep(0.3)
+        return httpx.Response(200, json=_ROTATED)
+
+    oauth_http.set_transport_override(httpx.MockTransport(slow))
+    tenant = uuid.uuid4()
+
+    async def renew(login: uuid.UUID) -> None:
+        with contextlib.suppress(OAuthReauthRequired):
+            async with tenant_session(tenant) as db:
+                await get_access_token(db, tenant_id=tenant, connection_id=login)
+
+    async def remove(login: uuid.UUID, after: float) -> None:
+        await asyncio.sleep(after)
+        async with tenant_session(tenant) as db:
+            await revoke_oauth_connection(db, await db.get_one(m.OAuthConnection, login))
+
+    for turn in range(12):
+        login = await _stored(app_session, tenant)
+        both = asyncio.gather(renew(login), remove(login, turn * 0.04))
+        await asyncio.wait_for(both, 15)
+        async with app_session(tenant) as db:
+            assert await db.get(m.OAuthConnection, login) is None, turn
+            assert list(await db.scalars(select(m.Secret.name))) == [], turn
+
+
+async def _signs_in_again(db: AsyncSession, tenant: uuid.UUID, login: uuid.UUID) -> None:
+    await persist_tokens(
+        db, tenant_id=tenant, connection_id=login, tokens=TokenResponse("a", "r", 3600, None)
+    )
+
+
+async def _is_removed(db: AsyncSession, tenant: uuid.UUID, login: uuid.UUID) -> None:
+    await revoke_oauth_connection(db, await db.get_one(m.OAuthConnection, login))
+
+
+async def _gets_a_new_key(db: AsyncSession, tenant: uuid.UUID, login: uuid.UUID) -> None:
+    conn = await db.get_one(m.OAuthConnection, login)
+    key = {"client_email": conn.account_label, "private_key": "key"}
+    await provision_oauth_connection(
+        db, provider="google", tenant_id=tenant, values={"service_account_key": json.dumps(key)}
+    )
+
+
+async def _gets_a_new_secret(db: AsyncSession, tenant: uuid.UUID, login: uuid.UUID) -> None:
+    conn = await db.get_one(m.OAuthConnection, login)
+    conn.provider = "microsoft"
+    await db.flush()
+    values = {"azure_tenant_id": "t", "client_id": conn.account_label, "client_secret": "s"}
+    await provision_oauth_connection(db, provider="microsoft", tenant_id=tenant, values=values)
+
+
+@pytest.mark.parametrize(
+    "change", [_signs_in_again, _is_removed, _gets_a_new_key, _gets_a_new_secret]
+)
+async def test_whoever_waits_for_the_row_has_no_secret_of_it_yet(
+    app_session: AppSessionFactory, _transport: None, change: Any
+) -> None:
+    """A renewal has the row then and is about to write them."""
+    _install(_Recorder(_ROTATED))
+    tenant = uuid.uuid4()
+    login = await _stored(app_session, tenant)
+
+    async def waits() -> None:
+        async with app_session(tenant) as db:
+            await change(db, tenant, login)
+
+    async with app_session(tenant) as renewal:
+        row = select(m.OAuthConnection.id).where(m.OAuthConnection.id == login)
+        await renewal.execute(row.with_for_update(key_share=True))
+        waiting = asyncio.create_task(waits())
+        await asyncio.sleep(0.5)
+        assert not waiting.done()
+        # An error if somebody else has one.
+        await renewal.execute(select(m.Secret.id).with_for_update(nowait=True))
+    waiting.cancel()
+    await asyncio.wait({waiting})
 
 
 def test_extract_chatgpt_account_id_reads_the_claim() -> None:

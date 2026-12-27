@@ -65,15 +65,21 @@ async def revoke_oauth_connection(db: AsyncSession, conn: m.OAuthConnection) -> 
                 await http_client.post(revoke_url, data={"token": token})
         except Exception as exc:  # best effort: a dead provider must not pin secrets forever
             logger.warning("provider revoke failed for %s: %s", conn.id, exc)
+    # A trigger polling this login stops; its target goes with the row (ON
+    # DELETE SET NULL) and nothing would poll it again. Before the row is locked,
+    # as a trigger that gets another target locks them.
+    await disable_triggers_on_login(db, conn.tenant_id, LoginTarget("oauth", conn.id))
+    # Then the row, and only then its tokens: a renewal locks them in this order.
+    await db.flush()
+    await db.execute(
+        select(m.OAuthConnection.id).where(m.OAuthConnection.id == conn.id).with_for_update()
+    )
     await delete_tokens(db, tenant_id=conn.tenant_id, connection_id=conn.id)
     # The stored tokens are only half of what this connection can still serve:
     # delegated (domain-wide-delegation) tokens live in a process-local cache
     # keyed by connection, not in the secret store, and would otherwise stay
     # servable for up to an hour after the row was removed.
     invalidate_delegated_tokens(conn.id)
-    # A trigger polling this login stops; its target goes with the row (ON
-    # DELETE SET NULL) and nothing would poll it again.
-    await disable_triggers_on_login(db, conn.tenant_id, LoginTarget("oauth", conn.id))
     from oc8.world.sources import login_removed
 
     await login_removed(db, conn)
