@@ -181,7 +181,7 @@ from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
 from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
-from oc8.audit.tool_calls import audit_tool_result, run_link
+from oc8.audit.tool_calls import audit_tool_result, run_link, told_arguments
 from oc8.authz.pdp import (
     NOT_THIS_CONNECTION,
     Decision,
@@ -2485,7 +2485,11 @@ async def run_agent(
                             actor_id=agent.id,
                             category="tool_action",
                             action=f"tool.call:{tool_name}",
-                            resource={"tool": tool_name, "arguments": arguments, **audit_link},
+                            resource={
+                                "tool": tool_name,
+                                "arguments": told_arguments(tool_name, arguments),
+                                **audit_link,
+                            },
                             decision={
                                 "run": "allow",
                                 "refuse": "deny",
@@ -4150,7 +4154,7 @@ async def run_agent(
                                 if edition.claims(tc.name)
                                 else {
                                     "tool": tc.name,
-                                    "arguments": tc.arguments,
+                                    "arguments": told_arguments(tc.name, tc.arguments),
                                     **audit_link,
                                     **audit_terms,
                                 }

@@ -106,7 +106,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession
 from oc8.approvals import publish_created, raise_approval
 from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
-from oc8.audit.tool_calls import audit_tool_result, run_link
+from oc8.audit.tool_calls import audit_tool_result, run_link, told_arguments
 from oc8.authz.pdp import (
     Decision,
     Effect,
@@ -1720,7 +1720,11 @@ async def _call_tool(
         actor_id=agent.id,
         category="tool_action",
         action=f"tool.call:{tc.name}",
-        resource={"tool": tc.name, "arguments": tc.arguments, **run_link(run.id, run.context)},
+        resource={
+            "tool": tc.name,
+            "arguments": told_arguments(tc.name, tc.arguments),
+            **run_link(run.id, run.context),
+        },
         decision=decision.effect.value,
         reason=decision.reason or None,
         originating_operator=run.context.get("originating_operator"),

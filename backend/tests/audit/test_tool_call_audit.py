@@ -714,3 +714,145 @@ async def test_the_isolated_runtime_audits_a_core_read_it_cannot_run_as_denied(
     assert call.decision == "deny"
     assert "basis" not in call.resource
     assert await _tool_events(app_session, tenant, "tool.result:") == []
+
+
+_SEARCHED = "GEHEIM-4711"
+
+
+async def _audited(app_session: AppSessionFactory, tenant: uuid.UUID) -> str:
+    """Every audit row of the organisation as text, with all its columns."""
+    async with app_session(tenant) as db:
+        rows = await db.scalars(select(m.AuditEvent).where(m.AuditEvent.tenant_id == tenant))
+        columns = m.AuditEvent.__table__.columns.keys()
+        return json.dumps([{c: getattr(row, c) for c in columns} for row in rows], default=str)
+
+
+async def _called(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+    mode: str | None,
+    tool: str,
+    arguments: dict[str, Any],
+) -> uuid.UUID:
+    """One call of a core tool in `runtime`; the mode `ask` refuses every tool."""
+    from tests.api.test_internal_agent import _post_tool
+    from tests.api.test_mcp_gateway import _FakeMcp, _rpc, _token
+    from tests.api.test_mcp_gateway_modes import _run_in_mode
+
+    if runtime == "engine":
+        tenant, _run_id, _result = await _core_call_run(
+            app_session,
+            monkeypatch,
+            assistant=True,
+            with_connection=False,
+            chat_mode=mode,
+            call=ToolCall(id="c1", name=tool, arguments=arguments),
+        )
+        return tenant
+    if runtime == "isolated":
+        tenant, agent_id, run_id = await _isolated_core_run(app_session)
+        async with app_session(tenant) as db:
+            run = await db.get(m.AgentRun, run_id)
+            assert run is not None
+            run.context = {**run.context, **({"chat_mode": mode} if mode else {})}
+        code, body = await _post_tool(tenant, agent_id, run_id, tool, arguments)
+    else:
+        monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+        tenant = uuid.uuid4()
+        agent_id, run_id = await _run_in_mode(app_session, tenant, mode)
+        code, body = await _rpc(
+            _token(tenant, agent_id, run_id),
+            "tools/call",
+            {"name": tool, "arguments": arguments},
+        )
+    assert code == 200, body
+    return tenant
+
+
+@pytest.mark.parametrize("mode", [None, "ask"])
+@pytest.mark.parametrize("runtime", ["engine", "isolated", "gateway"])
+async def test_what_is_searched_in_the_overview_is_in_no_audit_row(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+    mode: str | None,
+) -> None:
+    tenant = await _called(
+        app_session, monkeypatch, runtime, mode, "world_find", {"text": _SEARCHED}
+    )
+    calls = await _tool_events(app_session, tenant, "tool.call:world_find")
+    # The gateway writes this event only for what goes to a connection.
+    assert [(call.decision, call.resource["arguments"]) for call in calls] == (
+        [] if runtime == "gateway" else [("deny" if mode else "allow", {})]
+    )
+    assert _SEARCHED not in await _audited(app_session, tenant)
+
+
+async def test_the_gateway_does_not_tell_the_words_of_a_connections_namesake(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.api.test_mcp_gateway import _FakeMcp, _rpc, _seed, _token
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _task = await _seed(db, tenant)
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "tool_routes": {"odoo.world_find": ["odoo", "world_find"]},
+            "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
+            "tool_gate_specs": {},
+        }
+    code, body = await _rpc(
+        _token(tenant, agent_id, run_id),
+        "tools/call",
+        {"name": "odoo.world_find", "arguments": {"text": _SEARCHED}},
+    )
+    assert code == 200, body
+    (call,) = await _tool_events(app_session, tenant, "tool.call:world_find")
+    assert call.resource["arguments"] == {}
+    assert _SEARCHED not in await _audited(app_session, tenant)
+
+
+@pytest.mark.parametrize("mode", [None, "ask"])
+@pytest.mark.parametrize("runtime", ["engine", "isolated", "gateway"])
+async def test_another_tool_keeps_its_arguments_in_the_audit(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+    mode: str | None,
+) -> None:
+    # For the gateway a tool of the connection: see above.
+    tool = "search_records" if runtime == "gateway" else "search_memory"
+    arguments = {"query": _SEARCHED}
+    tenant = await _called(app_session, monkeypatch, runtime, mode, tool, arguments)
+    (call,) = await _tool_events(app_session, tenant, f"tool.call:{tool}")
+    assert call.resource["arguments"] == arguments
+
+
+async def test_a_usage_limit_refusal_does_not_tell_what_was_searched(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.agent.harness.stages.b_usage_limit import record_limit_refusal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _conn = await _fixture(db, tenant, tool_scopes={"read": ["read_a"]})
+        for tool in ("world_find", "search_memory"):
+            await record_limit_refusal(
+                db,
+                tenant_id=tenant,
+                agent_id=agent.id,
+                tool=tool,
+                arguments={"text": _SEARCHED},
+                refusal="ERROR: Daily limit of 1 reached.",
+                link={},
+            )
+    (searched,) = await _tool_events(app_session, tenant, "tool.call:world_find")
+    assert searched.resource["arguments"] == {}
+    (other,) = await _tool_events(app_session, tenant, "tool.call:search_memory")
+    assert other.resource["arguments"] == {"text": _SEARCHED}
