@@ -35,3 +35,8 @@ class OAuthTenantMismatch(OAuthError):
 class OAuthConsentRequired(OAuthReauthRequired):
     """The provider wants an administrator's consent before this account may
     grant the requested access (Microsoft AADSTS65001/AADSTS90094)."""
+
+
+class OAuthBusy(OAuthError):
+    """Somebody else is renewing the token, or there is no free connection to the
+    database to renew it with. Nothing is wrong with the connection: try again."""

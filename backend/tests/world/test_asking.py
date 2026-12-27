@@ -4,14 +4,17 @@ for, and with what it was made from noted on the run."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import gc
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import TimeoutError as NoFreeConnection
@@ -19,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
+from oc8.config import get_settings
 from oc8.data_rights.asker import (
     AUTOMATIC,
     OUTSIDE,
@@ -32,11 +36,15 @@ from oc8.data_rights.touched import (
     READ_BY_KEY,
     UNASKED_KEY,
     entries_of,
+    system_key,
 )
 from oc8.db.session import NotLendable, tenant_session
 from oc8.guardrails.setup_audit import at_once
+from oc8.oauth import http as oauth_http
+from oc8.oauth.tokens import access_ref, get_access_token, refresh_ref
 from oc8.runtime.agent_status import holds_run_slot, take_run_slot
 from oc8.runtime.run_context import append_tool_call, holds_run_row
+from oc8.secrets.service import store_secret
 from oc8.world import asking, read
 from oc8.world.asking import (
     QUERIES_PER_WINDOW,
@@ -49,10 +57,11 @@ from oc8.world.asking import (
     take_query,
 )
 from oc8.world.sight import WorldSight, world_sight
+from oc8.world.sources import place_of
 from oc8.world.ways import Nothing, QueryResult, run_query
-from tests.connections.helpers import api
-from tests.data_rights.rights import ALL_ODOO, turn_in
-from tests.world.chart import Chart, ago
+from tests.connections.helpers import api, enable_plugin_row, oauth_row
+from tests.data_rights.rights import ALL_ODOO, odoo, turn_in
+from tests.world.chart import Chart, ago, ship
 from tests.world.test_lent import _asker, _firm, _get, _hanging, _pool_of
 from tests.world.test_sight import _agent
 from tests.world.test_ways import _counted, _holds, _person
@@ -180,6 +189,92 @@ async def test_a_query_and_the_transaction_of_the_engine_do_not_wait_for_each_ot
         assert isinstance(found.answer, QueryResult) and found.answer.problem is None
         assert found.made_from == found.answer.made_from
     assert "toolCalls" in await _context(chart, run_id)
+
+
+async def _signed_in(
+    chart: Chart, who: uuid.UUID, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> uuid.UUID:
+    """The person's sign-in at a system "mail" of the map, whose token has run out. The
+    provider answers with a new one each time."""
+    ship(root, "mail")
+    pack, setup = root / "mail_mcp" / "tool_pack.toml", root / "mail_mcp" / "setup"
+    setup.mkdir()
+    for name, says in (
+        ("fields", 'title = "Mail"'),
+        ("mcp", 'connection_key = "primary"\nname = "mail"'),
+        ("oauth_provision", 'provider = "google"'),
+    ):
+        (setup / f"{name}.toml").write_text(says)
+    pack.write_text(pack.read_text().replace('"odoo/password"', '"oauth:access_token"'))
+    paths = [*get_settings().capas_path_list, str(root)]
+    monkeypatch.setenv("OC8_CAPAS_PATH", ",".join(paths))
+    monkeypatch.setenv("OC8_SECRET_KEK", base64.b64encode(bytes(range(32))).decode())
+    monkeypatch.setenv("OC8_GOOGLE_OAUTH_CLIENT_ID", "id")
+    monkeypatch.setenv("OC8_GOOGLE_OAUTH_CLIENT_SECRET", "secret")
+    get_settings.cache_clear()
+    acme = chart.acme
+    await enable_plugin_row(acme.app_session, acme.tenant, "mail_mcp")
+    conn = odoo(acme.tenant, "mail_mcp")
+    conn.name, conn.connected = "mail", True
+    await acme.system(conn)
+    login = await oauth_row(acme.app_session, acme.tenant, owner=who, provider="google")
+    async with acme.app_session(acme.tenant) as db:
+        row = await db.get_one(m.OAuthConnection, login)
+        row.access_secret_ref, row.refresh_secret_ref = access_ref(login), refresh_ref(login)
+        row.expires_at = ago(hours=1)
+        for ref in (row.access_secret_ref, row.refresh_secret_ref):
+            await store_secret(db, tenant_id=acme.tenant, name=ref, value="old")
+        conn = await db.get_one(m.McpConnection, conn.id)
+        place = {"system_key": system_key(conn), "target": place_of(conn, row)}
+        db.add(m.WorldSource(tenant_id=acme.tenant, connection_id=conn.id, state="live", **place))
+    return login
+
+
+async def test_a_run_that_renewed_a_sign_in_can_ask_the_map_with_it(
+    chart: Chart, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine keeps its transaction for the whole run, and awaits the answer in it: a
+    lock on the login held there would never be given up, and no deadlock be found."""
+    renewed: list[httpx.Request] = []
+
+    def answers(request: httpx.Request) -> httpx.Response:
+        renewed.append(request)
+        body = {"access_token": "new", "refresh_token": "next", "expires_in": 3600}
+        return httpx.Response(200, json=body)
+
+    anna = await chart.person("anna")
+    login = await _signed_in(chart, anna, tmp_path, monkeypatch)
+    await _firm(chart)
+    reads = {"enabled": True, "read": True, "modify": False}
+    team = await chart.acme.team("Post", frame={"tools": {"mail": reads}})
+    agent = await chart.acme.agent(team)
+    run_id = await _run_of(chart, agent, anna)
+    oauth_http.set_transport_override(httpx.MockTransport(answers))
+    try:
+        async with _engine(chart, run_id) as (db, run):
+            of = {"tenant_id": chart.acme.tenant, "connection_id": login}
+            assert await get_access_token(db, **of) == "new"
+            found = await asyncio.wait_for(ask_map(db, run, agent, _search("klein")), 5)
+            assert found.by_own_login and found.silent == []
+            assert chart.bridge.calls and chart.bridge.calls[-1].env["ODOO_PASSWORD"] == "new"
+    finally:
+        oauth_http.set_transport_override(None)
+    assert len(renewed) == 1
+
+
+async def test_a_sign_in_somebody_else_is_renewing_makes_its_system_silent(
+    chart: Chart, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.oauth.tokens.BUSY_AFTER_S", 0.5)
+    anna = await chart.person("anna")
+    login = await _signed_in(chart, anna, tmp_path, monkeypatch)
+    team = await chart.acme.team("Post", frame={"tools": {"mail": {"enabled": True, "read": True}}})
+    agent = await chart.acme.agent(team)
+    run_id = await _run_of(chart, agent, anna)
+    async with chart.acme.app_session(chart.acme.tenant) as other:
+        await other.get_one(m.OAuthConnection, login, with_for_update=True)
+        found = await asyncio.wait_for(_ask(chart, run_id, agent, _search("klein")), 10)
+    assert found.silent != [] and not chart.bridge.calls
 
 
 # ------------------------------------------------------------------------- the budget
