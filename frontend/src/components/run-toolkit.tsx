@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { Cited } from "@/components/cited";
 import { objectHref } from "@/components/conversation/object-links";
 import { FanConnector, TONES, toneOf, type Tone } from "@/components/run-rich-components";
 import { downloadFileAttachment } from "@/lib/api";
@@ -179,7 +180,7 @@ function Pairs({ items }: { items: Record<string, unknown>[] }) {
         <div key={i} className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 py-2">
           <dt className="text-muted-foreground">{text(it.label)}</dt>
           <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
-            {text(it.value)}
+            <Cited text={text(it.value)} />
           </dd>
         </div>
       ))}
@@ -337,10 +338,12 @@ export function Checklist({ props }: Props) {
               </span>
               <div className="min-w-0">
                 <div className={cn(state === "done" && "text-muted-foreground line-through")}>
-                  {text(it.text)}
+                  <Cited text={text(it.text)} />
                 </div>
                 {optText(it.note) && (
-                  <div className="text-xs text-muted-foreground">{text(it.note)}</div>
+                  <div className="text-xs text-muted-foreground">
+                    <Cited text={text(it.note)} />
+                  </div>
                 )}
               </div>
             </li>
@@ -382,8 +385,14 @@ export function Timeline({ props }: Props) {
                 aria-hidden
               />
               <div className="text-xs tabular-nums text-muted-foreground">{text(e.date)}</div>
-              <div className="font-medium">{text(e.title)}</div>
-              {optText(e.detail) && <div className="text-muted-foreground">{text(e.detail)}</div>}
+              <div className="font-medium">
+                <Cited text={text(e.title)} />
+              </div>
+              {optText(e.detail) && (
+                <div className="text-muted-foreground">
+                  <Cited text={text(e.detail)} />
+                </div>
+              )}
             </li>
           );
         })}
@@ -927,7 +936,11 @@ export function ImageComponent({ props }: Props) {
   return (
     <figure data-component="image" className="space-y-1">
       {body}
-      {caption && <figcaption className="text-xs text-muted-foreground">{caption}</figcaption>}
+      {caption && (
+        <figcaption className="text-xs text-muted-foreground">
+          <Cited text={caption} />
+        </figcaption>
+      )}
     </figure>
   );
 }
@@ -1039,7 +1052,11 @@ export function Tree({ props }: Props) {
           </div>
         )}
       </div>
-      {caption && <p className="mt-1.5 text-xs text-muted-foreground">{caption}</p>}
+      {caption && (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          <Cited text={caption} />
+        </p>
+      )}
     </section>
   );
 }

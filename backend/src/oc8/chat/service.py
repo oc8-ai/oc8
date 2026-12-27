@@ -1641,13 +1641,15 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
     # What the answer cites: the web results (`web_search`) and records of the
     # run, shown as the reply's sources of kind `web` and `record`.
     from oc8.agent.control_tools import WEB_SEARCH_HITS_KEY
+    from oc8.records.citations import component_texts
     from oc8.records.sources import cited_records
     from oc8.websearch.service import cited_sources, with_web_sources
 
     raw_web_hits = (run.context or {}).get(WEB_SEARCH_HITS_KEY)
+    texts = [output or "", *component_texts(rendered_components)]
     cited = [
-        *cited_sources(raw_web_hits, output or ""),
-        *cited_records(run.context, output or ""),
+        *cited_sources(raw_web_hits, *texts),
+        *cited_records(run.context, *texts),
     ]
     with_web_sources(reply_parts, sorted(cited, key=lambda item: item["n"]))
     if suggestions:

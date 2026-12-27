@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator, Mapping
 from typing import Final
 
 #: Two digits, as the row of numbers has (`records.sources`). Not a link.
@@ -61,6 +62,8 @@ _RUNS_ON: Final = re.compile(r"[\w\[{]|\.\w|\s*[\]}]")
 _BEHIND_ANOTHER: Final = re.compile(r"(\[[0-9]{1,2}\])[,;]?\Z")
 #: How far back `_JOINED` looks.
 _BACK: Final = 80
+#: They show code, in which no number cites.
+_CODE_COMPONENTS: Final = ("code", "diff")
 
 
 def listed_marks(text: str) -> list[re.Match[str]]:
@@ -76,8 +79,21 @@ def listed_marks(text: str) -> list[re.Match[str]]:
     ]
 
 
-def cited_numbers(text: str) -> frozenset[int]:
-    return frozenset(int(match[1]) for match in listed_marks(text))
+def cited_numbers(*texts: str) -> frozenset[int]:
+    return frozenset(int(match[1]) for text in texts for match in listed_marks(text))
+
+
+def component_texts(components: object) -> Iterator[str]:
+    """What the components a run rendered say, each text by itself."""
+    if isinstance(components, str):
+        yield components
+    elif isinstance(components, Mapping):
+        key = components.get("componentKey") or components.get("component_key")
+        if key not in _CODE_COMPONENTS:
+            yield from component_texts(list(components.values()))
+    elif isinstance(components, list):
+        for one in components:
+            yield from component_texts(one)
 
 
 def replaceable_marks(text: str) -> list[re.Match[str]]:
@@ -133,4 +149,4 @@ def _indented_code(text: str, *, after_text: bool = False) -> list[tuple[int, in
     return found
 
 
-__all__ = ["cited_numbers", "listed_marks", "replaceable_marks"]
+__all__ = ["cited_numbers", "component_texts", "listed_marks", "replaceable_marks"]

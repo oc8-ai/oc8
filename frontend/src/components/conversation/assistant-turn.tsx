@@ -15,6 +15,7 @@ import {
 
 import { useChatSlot } from "@/edition/composition";
 import { MessageActions, MessageParts } from "@/edition/slots";
+import { CitedSources } from "@/components/cited";
 import { RunComponents } from "@/components/run-record-card";
 import { AccessRefusedNotice } from "@/components/connections/access-refused-notice";
 import { SystemChangedNotice } from "@/components/connections/system-changed-notice";
@@ -211,6 +212,14 @@ export function AssistantTurn({
     !run?.systemChanged &&
     run?.state !== "interrupted";
 
+  function toSource(n: number) {
+    setHighlighted(n);
+    // In this answer: every one has a source 1.
+    const entry = article.current?.querySelector<HTMLElement>(`[id="source-${n}"]`);
+    entry?.scrollIntoView({ block: "nearest" });
+    entry?.focus({ preventScroll: true });
+  }
+
   function copy() {
     if (!message) return;
     const id = message.id;
@@ -272,13 +281,7 @@ export function AssistantTurn({
         artifactsOf={message ? message.id : runId ? liveArtifactsId(runId) : undefined}
         sources={sources}
         onObjectClick={openObject}
-        onCitation={(n) => {
-          setHighlighted(n);
-          // In this answer: every one has a source 1.
-          const entry = article.current?.querySelector<HTMLElement>(`[id="source-${n}"]`);
-          entry?.scrollIntoView({ block: "nearest" });
-          entry?.focus({ preventScroll: true });
-        }}
+        onCitation={toSource}
       />
       {noAnswer && (
         <p role="status" className="text-sm text-muted-foreground">
@@ -321,7 +324,9 @@ export function AssistantTurn({
       <ToolNotices value={run?.toolNotices} />
       {/* A tool call the guardrails withhold: say which, and where to allow it. */}
       <ToolDeniedNotice value={run?.toolDenied} />
-      <RunComponents components={components} />
+      <CitedSources.Provider value={{ sources, onCitation: toSource }}>
+        <RunComponents components={components} />
+      </CitedSources.Provider>
       {cards}
       {message && !withheld && <MessageParts message={message} renderers={partRenderers} />}
       {!editionSources && <Sources sources={sources} highlighted={highlighted} />}

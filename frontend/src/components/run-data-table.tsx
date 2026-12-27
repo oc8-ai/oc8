@@ -9,9 +9,10 @@
 // be tinted by a tone. Every format and tone is looked up in a fixed map --
 // nothing the model sends becomes a class name. Cells are text.
 
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 
+import { Cited, CitedSources, uncited } from "@/components/cited";
 import { useLang } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -125,6 +126,7 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
   );
   const sortable = props.sortable !== false;
   const show = useCellFormat();
+  const { sources } = useContext(CitedSources);
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
 
   const ordered = useMemo(() => {
@@ -134,8 +136,8 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
     }));
     if (!sort) return indexed;
     return [...indexed].sort((a, b) => {
-      const x = String(a.row[sort.key] ?? "");
-      const y = String(b.row[sort.key] ?? "");
+      const x = uncited(String(a.row[sort.key] ?? ""), sources);
+      const y = uncited(String(b.row[sort.key] ?? ""), sources);
       const nx = cellNumber(x);
       const ny = cellNumber(y);
       const cmp =
@@ -144,7 +146,7 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
           : x.localeCompare(y, undefined, { numeric: true });
       return cmp * sort.dir;
     });
-  }, [rows, tones, sort]);
+  }, [rows, tones, sort, sources]);
 
   return (
     <section
@@ -199,7 +201,8 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
                 className={cn("border-b border-border/50 last:border-0", tone && ROW_TONE[tone])}
               >
                 {columns.map((c) => {
-                  const value = show(String(row[c.key] ?? ""), c.format);
+                  const raw = String(row[c.key] ?? "");
+                  const value = raw && <Cited text={raw} show={(part) => show(part, c.format)} />;
                   return (
                     <td
                       key={c.key}
@@ -222,7 +225,7 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
       </div>
       {caption && (
         <div className="border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">
-          {caption}
+          <Cited text={caption} />
         </div>
       )}
     </section>

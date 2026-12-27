@@ -14,6 +14,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, Check, Copy, Maximize2, X } from "lucide-react";
 
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { Cited } from "@/components/cited";
 import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -307,7 +308,11 @@ export function ProgressBars({ props }: Props) {
           </span>
         </div>
       )}
-      {caption && <p className="mt-2 text-xs text-muted-foreground">{caption}</p>}
+      {caption && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          <Cited text={caption} />
+        </p>
+      )}
     </section>
   );
 }

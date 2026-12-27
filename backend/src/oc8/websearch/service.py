@@ -246,13 +246,13 @@ async def offered(
     return await is_available(db, tenant_id=tenant_id)
 
 
-def cited_sources(hits: object, answer: str) -> list[dict[str, Any]]:
-    """The web hits `answer` cites by number, as chat sources of kind `web`
+def cited_sources(hits: object, *texts: str) -> list[dict[str, Any]]:
+    """The web hits the answer cites in `texts` by number, as chat sources of kind `web`
     (`ChatSourceDTO`), in their numbers' order. `hits` is the run's
     `web_search_hits` list; anything malformed in it is skipped."""
-    if not isinstance(hits, list) or not answer:
+    if not isinstance(hits, list):
         return []
-    cited = cited_numbers(answer)
+    cited = cited_numbers(*texts)
     out: list[dict[str, Any]] = []
     for hit in hits:
         if not isinstance(hit, Mapping):

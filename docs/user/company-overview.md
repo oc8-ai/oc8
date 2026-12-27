@@ -214,7 +214,7 @@ The button is there for people who may start agents.
 ## The source behind a sentence
 
 When Oscar or an agent answers in a chat, a number such as **[1]** can stand
-behind a statement. Under **Sources** at the end of the answer you find the
+behind a statement, also in a table or a list it shows. Under **Sources** at the end of the answer you find the
 record: its name, the system, and the link into it. This works for records from
 the overview and for records an agent read directly in a system. Web pages are in
 the same list.
@@ -230,7 +230,8 @@ the same list.
   statement instead of the number, under the name of the system, for those who may
   see the record. Where it is not certain that a "[1]" is a source, it stays.
 - What an agent asks you, and what it writes into a file or into one of your systems,
-  stays as it wrote it. Agents are told not to cite there; should a stray "[3]" appear, it means nothing.
+  stays as it wrote it. Agents are told not to cite there; should a stray "[3]"
+  appear, it means nothing.
 - **People from outside get no sources**, neither a name nor a link.
 
 ## Who sees what

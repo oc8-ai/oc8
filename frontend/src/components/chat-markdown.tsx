@@ -32,6 +32,7 @@ import remarkMath from "remark-math";
 import { Check, Copy, ExternalLink, Image as ImageIcon } from "lucide-react";
 
 import { citations } from "@/components/citations";
+import { CitationMark, CitedSources } from "@/components/cited";
 import { ArtifactCard } from "@/components/conversation/artifacts/artifact-card";
 import { useArtifacts } from "@/components/conversation/artifacts/context";
 import { extractArtifacts, type Artifact } from "@/components/conversation/artifacts/extract";
@@ -523,8 +524,8 @@ const READING = "chat-prose min-w-0 [overflow-wrap:anywhere]";
 export function ChatMarkdown({
   text,
   className,
-  sources = [],
-  onCitation,
+  sources: ownSources,
+  onCitation: ownCitation,
   onObjectClick,
   streaming = false,
   messageId,
@@ -557,6 +558,10 @@ export function ChatMarkdown({
   reading?: boolean;
 }) {
   const t = useT();
+  // A text in a component cites the sources of the answer around it.
+  const around = useContext(CitedSources);
+  const sources = ownSources ?? around.sources;
+  const onCitation = ownCitation ?? around.onCitation;
   const plainLinks = !memberAuthored && (streaming || !messageId);
   // The hrefs the `a` renderer met, collected while the blocks render --
   // exactly what the parser produced, after react-markdown's own URL
@@ -602,23 +607,8 @@ export function ChatMarkdown({
       a: ({ href, children }) => {
         const cite = /^#cite-(\d+)$/.exec(href ?? "");
         if (cite) {
-          const n = Number(cite[1]);
-          const title = latest.current.sources.find((s) => s.n === n)?.title ?? "";
-          return (
-            <sup>
-              <button
-                type="button"
-                onClick={() => latest.current.onCitation?.(n)}
-                aria-label={t(`Source ${n}: ${title}`, `Quelle ${n}: ${title}`)}
-                className={cn(
-                  "rounded-md px-0.5 font-mono text-xs text-primary hover:underline",
-                  FOCUS,
-                )}
-              >
-                [{n}]
-              </button>
-            </sup>
-          );
+          const { sources, onCitation } = latest.current;
+          return <CitationMark n={Number(cite[1])} sources={sources} onCitation={onCitation} />;
         }
         const object = href ? parseObjectUrl(href) : null;
         if (object) {

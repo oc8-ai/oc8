@@ -1,5 +1,6 @@
 import { Component, type ReactElement, type ReactNode } from "react";
 import type { RunComponentDTO } from "@/lib/hooks";
+import { Cited } from "@/components/cited";
 import { DataTable } from "@/components/run-data-table";
 import { BarChart, LineChart } from "@/components/run-chart";
 import { FollowupCard, ResponsibilityCard } from "@/components/copilot-cards";
@@ -78,7 +79,9 @@ export function RecordCard({ props }: { props: Record<string, unknown> }) {
           {fields.map((f, i) => (
             <div key={i} className="flex justify-between gap-3 text-xs">
               <dt className="text-muted-foreground">{f.label}</dt>
-              <dd>{f.value}</dd>
+              <dd>
+                <Cited text={f.value} />
+              </dd>
             </div>
           ))}
         </dl>
