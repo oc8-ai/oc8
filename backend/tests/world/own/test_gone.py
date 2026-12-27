@@ -284,6 +284,107 @@ async def test_nothing_a_sender_writes_stops_a_page(
     )
 
 
+EAST, WEST = (dt.timezone(dt.timedelta(hours=hours)) for hours in (14, -12))
+
+
+async def _stored(db: Any, of: m.WorldOwnSource, *changes: OwnChange) -> dict[str, Any]:
+    assert await put(db, of, changes)
+    rows = await db.scalars(select(m.WorldOwnEntry).execution_options(populate_existing=True))
+    return {row.there: (row.starts_at, row.ends_at) for row in rows}
+
+
+@pytest.mark.parametrize("all_day", [False, True])
+@pytest.mark.parametrize("zone", [EAST, WEST, dt.UTC])
+async def test_an_appointment_without_a_sensible_end_is_kept(
+    acme: Company, zone: dt.tzinfo, all_day: bool
+) -> None:
+    """One that runs now, however long. Of a time that is no time in UTC the driver of the
+    database raises, and that for the whole page."""
+    anna = await acme.person("anna")
+    never, ever = (at.replace(tzinfo=zone) for at in (dt.datetime.max, dt.datetime.min))
+    first, last = (dt.datetime(year, 1, 1, tzinfo=dt.UTC) for year in (1900, 2200))
+    today = NOW.replace(hour=0, minute=0, second=0) if all_day else NOW
+    said = today.replace(tzinfo=zone) if all_day else NOW.astimezone(zone)
+    day = dt.timedelta(days=1)
+
+    def visit(there: str, starts: dt.datetime, ends: dt.datetime | None) -> OwnChange:
+        return OwnChange(there, "appointment", "Visit", starts, ends, all_day=all_day)
+
+    async with acme.app_session(acme.tenant) as db:
+        of = await source(db, await login(db, acme.tenant, anna))
+        found = await _stored(
+            db,
+            of,
+            visit("no end", said, never),
+            visit("no beginning", ever, said),
+            visit("neither", ever, never),
+            visit("a year", said, said + 365 * day),
+            # These are not now, whatever they are cut to.
+            visit("long over", ever, None),
+            visit("one day", never, None),
+            visit("turned round", never, ever),
+            visit("good", said, None),
+        )
+        assert found == {
+            "no end": (today, last),
+            "no beginning": (first, today),
+            "neither": (first, last),
+            "a year": (today, today + 365 * day),
+            "good": (today, today + day if all_day else None),
+        }
+        # One that is moved out of all time goes.
+        assert set(await _stored(db, of, visit("good", never, None))) == set(found) - {"good"}
+
+
+async def test_what_a_stranger_writes_stops_nothing(acme: Company) -> None:
+    """Each field of an invitation at its extremes, with a healthy entry behind it."""
+    anna = await acme.person("anna")
+    noise = "".join(uuid.uuid4().hex for _ in range(4_000))
+    texts: list[Any] = [
+        *(None, "", " ", "\0", "a\0b", "\ud800", "\udfffx\ud800", "\U0010ffff" * 501, "\x01\x7f"),
+        *(noise, "\u202e" + noise, "\u0130" * 501, "%s %(a)s :b {c} \\ ' \"", "[" * 10_000),
+        *(0, -1, 2**63, 10**400, float("nan"), float("inf"), True, b"x", [], ["x"], {}, object()),
+    ]
+    ends = [
+        at.replace(tzinfo=tz) for at in (dt.datetime.min, dt.datetime.max) for tz in (EAST, WEST)
+    ]
+    times: list[Any] = [
+        *(*ends, dt.datetime.max, None, "", "2026", 0, 2**63, float("nan"), NOW.date()),
+        dt.datetime(1, 1, 2, tzinfo=dt.UTC),
+    ]
+    words = [one for one in texts if isinstance(one, str)]
+    mails = [f"{one}@kunde.example" for one in words] + [f"max@{one}" for one in words]
+    mails += ["@", "a@b@c", "x" * 64 + "@" + ".".join(["y" * 63] * 4), "max@[::1", "max@xn--.de"]
+    many = [Participant(MAX, "", "to")] * 999
+    odd: list[dict[str, Any]] = [
+        *({name: text} for name in ("title", "place", "url", "thread", "there") for text in texts),
+        *({"url": f"https://{text}"} for text in words),
+        *({name: time} for name in ("starts_at", "ends_at") for time in times),
+        *({name: time, "all_day": True} for name in ("starts_at", "ends_at") for time in times),
+        *({name: one} for name in ("all_day", "outgoing", "cancelled", "kind") for one in texts),
+        *({"people": [Participant(mail, "Max", "from")]} for mail in (*texts, *mails)),
+        *({"people": [Participant(None, name, "from")]} for name in texts),
+        *({"people": [Participant(MAX, "Max", role)]} for role in texts),
+        *({"people": people} for people in (None, 0, "xy", [None], many)),
+    ]
+    async with acme.app_session(acme.tenant) as db:
+        of = await source(db, await login(db, acme.tenant, anna))
+        stopped = []
+        for n, fields in enumerate(odd):
+            what: dict[str, Any] = {"there": "odd", "kind": "appointment", "title": "Visit"}
+            what |= {"starts_at": NOW} | fields
+            try:
+                async with db.begin_nested():
+                    assert await put(
+                        db, of, [OwnChange(**what), OwnChange(f"{n}", "mail", "", NOW)]
+                    )
+            except Exception as exc:
+                stopped.append((repr(fields)[:80], type(exc).__name__))
+        assert stopped == []
+        found = set(await db.scalars(select(m.WorldOwnEntry.there)))
+    assert {f"{n}" for n in range(len(odd))} <= found
+
+
 @pytest.mark.parametrize("changed", ["claimed_until", "account"])
 async def test_a_pass_stores_only_under_its_claim_and_for_its_account(
     acme: Company, changed: str

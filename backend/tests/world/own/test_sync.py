@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import gc
 import logging
 import uuid
 from collections.abc import Iterator
@@ -134,6 +135,14 @@ async def own(acme: Company, feed: Feed) -> Own:
         return Own(acme, feed, anna, signed_in.id, of.id)
 
 
+def _raising(exc: BaseException, at: int = 0) -> Any:
+    def before(page: int) -> None:
+        if page == at:
+            raise exc
+
+    return before
+
+
 # ------------------------------------------------------------------- what is read
 
 
@@ -160,6 +169,31 @@ async def test_a_mailbox_is_filled_and_followed(own: Own) -> None:
     assert own.feed.began == [None, {"log": 5}]
     found = await own.entries()
     assert set(found) == {"m0", "m2", "m3", "m4", "m9"} and found["m0"].title == "Another"
+
+
+async def test_when_it_was_last_read(own: Own) -> None:
+    """The page reads anew when this changes."""
+    assert (await own.source()).read_at is None
+    own.feed.before = _raising(Busy())
+    await own.once()
+    assert (await own.source()).read_at is None
+    own.feed.before = None
+    began = dt.datetime.now(dt.UTC)
+    own.feed.put(*(mail(f"m{n}") for n in range(100)))
+    # Also after a pass that does not come to the end: it brought something.
+    assert not (await own.once()).finished
+    first = (await own.source()).read_at
+    assert first is not None and began <= first <= dt.datetime.now(dt.UTC)
+    await own.quiet()
+    done = (await own.source()).read_at
+    assert done is not None and done > first
+    own.feed.before = _raising(Busy())
+    await own.once()
+    assert (await own.source()).read_at == done
+    await own.sign_in_again()
+    assert (await own.source()).read_at == done
+    await own.sign_in_again(account_label="other@acme.test")
+    assert (await own.source()).read_at is None
 
 
 async def test_nothing_reaches_the_shared_map(own: Own) -> None:
@@ -262,22 +296,85 @@ async def test_a_large_mailbox_is_read_in_portions(own: Own) -> None:
     assert len(await own.entries()) == 45 and (await own.source()).state == "live"
 
 
-async def test_a_page_without_an_end_does_not_pile_up(
-    own: Own, monkeypatch: pytest.MonkeyPatch
+async def _once(own: Own) -> sync.PassResult:
+    return await asyncio.wait_for(own.once(), timeout=10)
+
+
+@pytest.mark.parametrize("same", [False, True])
+async def test_a_page_without_an_end_is_no_page(
+    own: Own, monkeypatch: pytest.MonkeyPatch, same: bool
 ) -> None:
-    monkeypatch.setattr(sync, "MOST_WAITING", 10)
-    stored: list[int] = []
+    """Also of one entry again and again. Nothing of it is stored, and it is tried later."""
+    monkeypatch.setattr(sync, "MOST_BETWEEN_TOKENS", 10)
+    own.feed.put(mail("m0"))
+    own.feed.ahead = [mail("same" if same else f"a{n}") for n in range(10)]
+    # As many as may be, then one more.
+    own.feed.put(*(mail(f"m{n}") for n in range(1, 8)))
+    assert (await _once(own)).pages == 1
+    assert (await own.source()).problem == "unreachable"
+    assert set(await own.entries()) == {"m0", "m1"}
+    own.feed.ahead = own.feed.ahead[:8]
+    await own.quiet()
+    assert {f"m{n}" for n in range(8)} < set(await own.entries())
 
-    async def counted(db: Any, of: Any, changes: Any, **kwargs: Any) -> bool:
-        changes = list(changes)
-        stored.append(len(changes))
-        return await store.put(db, of, changes, **kwargs)
 
-    monkeypatch.setattr(sync, "put", counted)
-    own.feed.size = 25
-    own.feed.put(*(mail(f"m{n:03}") for n in range(25)))
+@pytest.mark.parametrize("ends", ["time", "stop"])
+async def test_a_feed_that_waits_for_nothing_is_bounded(
+    own: Own, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """It gives nobody else a turn by itself, and a time limit is never looked at."""
+    monkeypatch.setattr(sync, "MOST_BETWEEN_TOKENS", 10**9)
+    monkeypatch.setattr(sync, "PASS_TIMEOUT_S", 0.3 if ends == "time" else 60)
+    stop, turns = asyncio.Event(), 0
+
+    async def endless(*_: Any) -> Any:
+        n = 0
+        while True:
+            yield mail(f"m{n % 1000}")
+            n += 1
+
+    async def beside() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0.01)
+            turns += 1
+            if turns == 10 and ends == "stop":
+                stop.set()
+
+    monkeypatch.setattr(own.feed, "changes", endless)
+    other = asyncio.create_task(beside())
+    try:
+        done = await asyncio.wait_for(
+            sync.sync_own(
+                own.id, tenant_id=own.acme.tenant, member_id=own.anna, now=NOW, stopping=stop
+            ),
+            timeout=10,
+        )
+    finally:
+        other.cancel()
+    assert turns >= 5 and await own.entries() == {}
+    row = await own.source()
+    assert (done.finished, row.claimed_until, row.read_at) == (False, None, None)
+    # Told to stop is no failure.
+    assert row.problem == ("no_answer" if ends == "time" else None)
+
+
+async def test_a_token_that_is_too_long_is_not_kept(own: Own) -> None:
+    own.feed.put(mail("m1"))
+    own.feed.ahead = [OwnToken({"at": "x" * (sync.MOST_TOKEN + 1)})]
+    assert (await _once(own)).problem == "unreachable"
+    assert (await own.source()).token["at"] == {"log": 1}  # type: ignore[index]
+
+
+async def test_where_a_later_version_left_off_is_no_riddle(own: Own) -> None:
+    own.feed.put(mail("m1"))
     await own.once()
-    assert stored[:3] == [10, 10, 5] and len(await own.entries()) == 25
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        row = await db.get_one(m.WorldOwnSource, own.id)
+        row.token = {**(row.token or {}), "new": 1}
+    await own.once()
+    assert own.feed.began == [None, {"log": 1}]
 
 
 async def test_a_pass_ends_with_its_time(own: Own, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -600,13 +697,6 @@ async def test_no_failure_quotes_an_entry(
     own.feed.put(_broken(), _broken(there="m2"), _broken(there="m3"))
     own.feed.ahead = [_broken(there="ahead")]
 
-    def raising(exc: BaseException, at: int = 0) -> Any:
-        def before(page: int) -> None:
-            if page == at:
-                raise exc
-
-        return before
-
     async def no_token(*_: Any, **__: Any) -> str:
         raise OAuthExchangeFailed(MARKER)
 
@@ -635,7 +725,7 @@ async def test_no_failure_quotes_an_entry(
     ):
         # Once with nothing read, once with an entry waiting for its token.
         for page in range(2):
-            own.feed.before = raising(exc, page)
+            own.feed.before = _raising(exc, page)
             await fail()
     own.feed.before = None
     # What is no entry is left out, and the rest is read.
@@ -671,7 +761,7 @@ async def test_no_failure_quotes_an_entry(
         await fail()
     with monkeypatch.context() as patched:
         patched.setattr("oc8.notifications.events.notify", no_notice)
-        own.feed.before = raising(LoginRefused(MARKER))
+        own.feed.before = _raising(LoginRefused(MARKER))
         await fail()
     # It did fail each time.
     assert set(problems) == {
@@ -731,6 +821,44 @@ async def test_a_new_login_is_switched_on_an_older_one_offered(acme: Company, fe
         rows = await db.scalars(select(m.WorldOwnSource).order_by(m.WorldOwnSource.account))
         await sources.switch_on(db, rows.first())  # type: ignore[arg-type]
     assert len(await sync.due_sources(acme.tenant, NOW + DAY)) == 2
+
+
+async def test_a_source_that_was_read_before_a_page_came_is_switched_off(own: Own) -> None:
+    """Who switches it off read the row while there was nothing yet."""
+    own.feed.put(*(mail(f"m{n}") for n in range(6)))
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        early = await db.get_one(m.WorldOwnSource, own.id)
+        assert early.token is None
+        await own.once()
+        await sources.switch_off(db, early)
+    row = await own.source()
+    assert (row.state, row.token, row.read_at, await own.entries()) == ("off", None, None, {})
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id))
+    await own.once()
+    assert len(await own.entries()) == 6
+
+
+async def test_a_capa_that_does_not_know_a_login_does_not_refuse_it(
+    acme: Company, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    await enable_plugin_row(acme.app_session, acme.tenant, "odoo_mcp")
+
+    def reads(_: Any) -> bool:
+        raise KeyError(MARKER)
+
+    contrib = PluginContributions("odoo_mcp")
+    contrib.add_own_feed("mail", feed, credential_type="odoo_login", reads=reads)
+    contributions.record(contrib)
+    anna = await acme.person("anna")
+    row = await acme.credential(owner=anna)
+    async with acme.app_session(acme.tenant) as db:
+        await sources.connected(db, await db.get_one(m.Credential, row))
+        await sources.offer(db, acme.tenant)
+    assert await _states(acme, anna) == []
+    assert "KeyError" in caplog.text and MARKER not in caplog.text
 
 
 async def test_only_members_logins_have_feeds(acme: Company, feed: Feed) -> None:
@@ -918,6 +1046,140 @@ async def test_a_free_place_is_taken_at_once(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(sync, "_guarded", one)
     await asyncio.wait_for(sync.run_own_sync(stop), timeout=5)
     assert sorted(read) == sorted(waiting)
+
+
+@pytest.fixture
+def runner(own: Own, monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """What stops it. It looks all the time, at this organisation."""
+
+    async def tenants() -> list[uuid.UUID]:
+        return [own.acme.tenant]
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_runnable_tenant_ids", tenants)
+    monkeypatch.setattr(sync, "TICK_S", 0.05)
+    monkeypatch.setattr(sync, "GRACE_S", 0.2)
+    return asyncio.Event()
+
+
+async def _until(true: Any) -> None:
+    for _ in range(400):
+        if await true():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("it never is")
+
+
+async def test_a_feed_that_does_not_let_itself_be_stopped_is_let_go(
+    own: Own,
+    runner: asyncio.Event,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(sync, "OWN_AT_ONCE", 1)
+    monkeypatch.setattr(sync, "PASS_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(sync, "LONGEST_PASS_S", 0.5)
+    real, goes_on, began = own.feed.changes, asyncio.Event(), 0
+
+    async def stubborn(login: Any, token: Any, window: Any) -> Any:
+        nonlocal began
+        if login.account != "anna@acme.test" or goes_on.is_set():
+            async for item in real(login, token, window):
+                yield item
+            return
+        began += 1
+        while not goes_on.is_set():
+            try:
+                await goes_on.wait()
+            except asyncio.CancelledError:
+                continue
+        yield mail("late")
+        yield OwnToken({"at": "late"})
+        raise RuntimeError(MARKER)
+
+    monkeypatch.setattr(own.feed, "changes", stubborn)
+    own.feed.put(mail("m1"))
+    ben = await own.acme.person("ben")
+
+    async def left() -> bool:
+        return (await own.source()).problem == "no_answer"
+
+    async def read() -> bool:
+        async with own.acme.app_session(own.acme.tenant) as db:
+            await bind_member(db, ben)
+            return bool(await db.scalar(select(func.count()).select_from(m.WorldOwnEntry)))
+
+    async def again() -> bool:
+        return "m1" in await own.entries()
+
+    running = asyncio.create_task(sync.run_own_sync(runner))
+    try:
+        await _until(left)
+        row = await own.source()
+        assert row.claimed_until is None and row.next_at is not None and row.next_at > NOW
+        # Its place is another's now.
+        async with own.acme.app_session(own.acme.tenant) as db:
+            theirs = await login(db, own.acme.tenant, ben, "ben@acme.test")
+            await source(db, theirs, feed="mail", state="filling")
+        await _until(read)
+        # Due again, it is not begun a second time beside the first.
+        async with own.acme.app_session(own.acme.tenant) as db:
+            await bind_member(db, own.anna)
+            (await db.get_one(m.WorldOwnSource, own.id)).next_at = None
+        await asyncio.sleep(0.5)
+        assert began == 1
+        goes_on.set()
+        # Once it has ended there is a new beginning. What it said so late is not taken.
+        await _until(again)
+        assert set(await own.entries()) == {"m1"} and not sync._LET_GO
+    finally:
+        goes_on.set()
+        runner.set()
+        await asyncio.wait_for(running, timeout=10)
+    assert MARKER not in caplog.text
+
+
+async def test_nothing_repeats_what_such_a_feed_said_at_last(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The event loop logs the error of a task that nobody looked at, with its text."""
+
+    async def ends() -> Any:
+        raise RuntimeError(MARKER)
+
+    id_, task = uuid.uuid4(), asyncio.create_task(ends())
+    sync._LET_GO[id_] = task
+    task.add_done_callback(lambda done: sync._at_last(id_, done))
+    del task
+    await asyncio.sleep(0.01)
+    gc.collect()
+    assert id_ not in sync._LET_GO and MARKER not in caplog.text
+
+
+async def test_stopping_does_not_wait_for_a_feed(own: Own, runner: asyncio.Event) -> None:
+    own.feed.put(mail("m1"))
+    own.feed.before = lambda _: asyncio.sleep(30)
+
+    async def begun() -> bool:
+        return bool(own.feed.now)
+
+    running = asyncio.create_task(sync.run_own_sync(runner))
+    await _until(begun)
+    runner.set()
+    await asyncio.wait_for(running, timeout=5)
+    row = await own.source()
+    # At once after the next start, and nothing is wrong.
+    assert (row.claimed_until, row.next_at, row.problem, row.read_at) == (None, None, None, None)
+
+
+async def test_the_runner_names_an_error_by_its_class(
+    own: Own, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def fails(*_: Any, **__: Any) -> Any:
+        raise RuntimeError(MARKER)
+
+    monkeypatch.setattr(sync._Pass, "_claimed", fails)
+    await sync._guarded((own.acme.tenant, own.anna, own.id), asyncio.Event())
+    assert "RuntimeError" in caplog.text and MARKER not in caplog.text
 
 
 async def test_a_tenant_that_fails_holds_up_no_other(

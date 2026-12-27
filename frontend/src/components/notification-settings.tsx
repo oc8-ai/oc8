@@ -37,8 +37,8 @@ export function NotificationSettings() {
       "Systeme, die nicht mehr gelesen werden",
     ),
     "world.own_stopped": t(
-      "Your own logins that have to be checked",
-      "Eigene Zugänge, die geprüft werden müssen",
+      "Your own logins that need checking",
+      "Eigene Zugänge, die du prüfen musst",
     ),
   };
 

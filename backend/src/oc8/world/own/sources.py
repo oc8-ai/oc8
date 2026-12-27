@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import logging
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -15,6 +18,8 @@ from oc8.world.own import gone
 from oc8.world.own.contract import RegisteredFeed
 from oc8.world.own.gone import Login
 from oc8.world.own.store import account_of
+
+logger = logging.getLogger(__name__)
 
 
 async def _registered(db: AsyncSession) -> list[tuple[str, RegisteredFeed]]:
@@ -64,12 +69,19 @@ def _matching(
         if isinstance(login, m.OAuthConnection):
             fits = feed.provider == login.provider and login.grant_type == "authorization_code"
         else:
-            fits = feed.credential_type == login.credential_type and (
-                feed.reads is None or feed.reads(dict(login.field_values or {}))
-            )
+            fits = feed.credential_type == login.credential_type and _reads(key, feed, login)
         if fits:
             found.setdefault(key, feed)
     return found
+
+
+def _reads(key: str, feed: RegisteredFeed, login: m.Credential) -> bool:
+    """A capa that fails over a login has no feed for it. The member still has the login."""
+    try:
+        return feed.reads is None or feed.reads(dict(login.field_values or {}))
+    except Exception as exc:
+        logger.warning("own: feed %s cannot say what it reads: %s", key, type(exc).__name__)
+        return False
 
 
 async def feeds_of(db: AsyncSession, login: Login) -> dict[str, RegisteredFeed]:
@@ -140,9 +152,96 @@ async def login_of(db: AsyncSession, source: m.WorldOwnSource) -> Login | None:
     return login if login is not None and login.owner_member_id == source.member_id else None
 
 
+@dataclass(frozen=True)
+class OwnSource:
+    """A source as its member is told of it."""
+
+    id: uuid.UUID
+    feed: str
+    account: str
+    state: str
+    problem: str | None
+    read_at: dt.datetime | None
+    login: Login | None
+
+
+async def _shown(db: AsyncSession, row: m.WorldOwnSource) -> OwnSource:
+    login = await login_of(db, row)
+    return OwnSource(row.id, row.feed, row.account, row.state, row.problem, row.read_at, login)
+
+
+async def listed(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> list[OwnSource]:
+    """The member's, whatever their state."""
+    row = m.WorldOwnSource
+    await bind_member(db, member_id)
+    rows = await db.scalars(
+        select(row)
+        .where(row.tenant_id == tenant_id, row.member_id == member_id)
+        .order_by(row.account, row.feed, row.id)
+    )
+    found = rows.all()
+    await bind_member(db, None)
+    return [await _shown(db, one) for one in found]
+
+
+async def switch(
+    db: AsyncSession,
+    source_id: uuid.UUID,
+    *,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    on: bool,
+) -> OwnSource | None:
+    """For the member themselves. None: there is none, or it is somebody else's."""
+    source = await _held(db, source_id, tenant_id=tenant_id, member_id=member_id)
+    if source is None:
+        return None
+    await (switch_on if on else switch_off)(db, source)
+    return await _shown(db, source)
+
+
+async def _held(
+    db: AsyncSession, source_id: uuid.UUID, *, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> m.WorldOwnSource | None:
+    """As it is now, and nobody else changes it until the transaction ends."""
+    row = m.WorldOwnSource
+    await bind_member(db, member_id)
+    found = await db.scalar(
+        select(row)
+        .where(row.id == source_id, row.tenant_id == tenant_id, row.member_id == member_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    await bind_member(db, None)
+    return found
+
+
+async def has_any(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID) -> bool:
+    """Whether something of the member's own is read, or was and is kept."""
+    row = m.WorldOwnSource
+    await bind_member(db, member_id)
+    found = await db.scalar(
+        select(row.id)
+        .where(row.tenant_id == tenant_id, row.member_id == member_id)
+        .where(row.state.in_(("filling", "live", "paused")))
+        .limit(1)
+    )
+    await bind_member(db, None)
+    return found is not None
+
+
+async def _as_it_is(db: AsyncSession, source: m.WorldOwnSource) -> bool:
+    """A pass may have stored a page since the row was read. What seems empty already
+    would not be emptied."""
+    whose = {"tenant_id": source.tenant_id, "member_id": source.member_id}
+    return await _held(db, source.id, **whose) is not None
+
+
 async def switch_on(db: AsyncSession, source: m.WorldOwnSource) -> None:
     """The member wants it read. `source`: as read with its member bound."""
-    if source.state in ("filling", "live"):
+    if not await _as_it_is(db, source) or source.state in ("filling", "live"):
         return
     await bind_member(db, source.member_id)
     source.state = "filling"
@@ -153,16 +252,22 @@ async def switch_on(db: AsyncSession, source: m.WorldOwnSource) -> None:
 
 async def switch_off(db: AsyncSession, source: m.WorldOwnSource) -> None:
     """The member does not want it read: what was, goes."""
+    if not await _as_it_is(db, source):
+        return
     source.state = "off"
     await gone.empty(db, source)
 
 
 __all__ = [
+    "OwnSource",
     "connected",
     "feeds_of",
+    "has_any",
+    "listed",
     "login_of",
     "offer",
     "opens",
+    "switch",
     "switch_off",
     "switch_on",
 ]

@@ -62,6 +62,8 @@ class WorldOwnSource(Base, PkMixin, TenantMixin):
     #: NULL: due at once.
     next_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     claimed_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a pass over it last ended well. NULL: none has.
+    read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         # For what is below it: that has the same member. All keys have it in them: one

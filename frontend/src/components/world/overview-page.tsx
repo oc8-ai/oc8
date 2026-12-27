@@ -3,16 +3,26 @@
 // searches, the best fit first.
 import { useEffect, useState, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
+import { Lock } from "lucide-react";
 
 import { Panel } from "@/components/app-shell";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useMay } from "@/lib/governance-hooks";
 import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { hitsOf, useWorldSearch, useWorldThings, type WorldHit } from "@/lib/world-map-api";
+import {
+  hitsOf,
+  useWorldSearch,
+  useWorldThings,
+  type WorldHit,
+  type WorldState,
+} from "@/lib/world-map-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
-import { Notice, OverviewGate } from "./overview-gate";
-import type { OverviewSearch } from "./overview-search";
+import { NotOn, Notice, OverviewGate } from "./overview-gate";
+import type { OverviewSearch, OverviewTab } from "./overview-search";
+import { OwnDay } from "./own-day";
 import { SearchBox } from "./search-box";
 import { useStanding } from "./thing-parts";
 import {
@@ -43,8 +53,48 @@ type Change = (to: (now: OverviewSearch) => OverviewSearch) => void;
 export function OverviewPage({ search, onChange }: { search: OverviewSearch; onChange: Change }) {
   return (
     <OverviewGate>
-      {(state) => <Things kinds={inOrder(state.kinds)} search={search} onChange={onChange} />}
+      {(state) => <Overview state={state} search={search} onChange={onChange} />}
     </OverviewGate>
+  );
+}
+
+function Overview({
+  state,
+  search,
+  onChange,
+}: {
+  state: WorldState;
+  search: OverviewSearch;
+  onChange: Change;
+}) {
+  const t = useT();
+  const may = useMay();
+  const company = state.on ? (
+    <Things kinds={inOrder(state.kinds)} search={search} onChange={onChange} />
+  ) : (
+    may("world:view") && may("world:manage") && <NotOn />
+  );
+  if (!state.own) return company;
+  if (!company) return <OwnDay />;
+  return (
+    <Tabs
+      value={search.tab ?? (state.on ? "company" : "mine")}
+      onValueChange={(tab) => onChange((now) => ({ ...now, tab: tab as OverviewTab }))}
+    >
+      <TabsList aria-label={t("Company overview", "Firmenübersicht")}>
+        <TabsTrigger value="company">{t("Company", "Firma")}</TabsTrigger>
+        <TabsTrigger value="mine" className="gap-1.5">
+          <Lock className="size-3.5" aria-hidden />
+          {t("My day", "Mein Tag")}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="company" className="mt-4">
+        {company}
+      </TabsContent>
+      <TabsContent value="mine" className="mt-4">
+        <OwnDay />
+      </TabsContent>
+    </Tabs>
   );
 }
 

@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 
 import { Panel } from "@/components/app-shell";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { ApiError } from "@/lib/api";
 import { useGovernance, useMay } from "@/lib/governance-hooks";
 import { useAuth } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -11,13 +12,19 @@ import { useWorldSources } from "@/lib/world-api";
 import { useWorldState, type WorldState } from "@/lib/world-map-api";
 import { nothingText } from "./world-texts";
 
-/** Shows `children` to who has the overview, and to everybody else why not. */
+/** Shows `children` to who has the overview or something of their own in it, and to
+ *  everybody else why not. */
 export function OverviewGate({ children }: { children: (state: WorldState) => ReactNode }) {
   const governance = useGovernance();
   const me = useAuth();
   const may = useMay();
   const state = useWorldState();
 
+  const mayView = may("world:view");
+  // Only a refusal says that there is nothing for them; any other failure passes.
+  if (!state.data && state.error instanceof ApiError && state.error.status === 403) {
+    return <NothingVisible />;
+  }
   const failed = [governance, me, state].find((one) => one.isError && !one.data);
   if (failed) {
     return (
@@ -26,7 +33,6 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
       </Notice>
     );
   }
-  if (governance.data && !may("world:view")) return <NothingVisible />;
   if (!governance.data || !state.data) {
     return (
       <Notice>
@@ -34,7 +40,9 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
       </Notice>
     );
   }
-  if (!state.data.on) return may("world:manage") ? <NotOn /> : <NothingVisible />;
+  if (!state.data.on && !state.data.own) {
+    return mayView && may("world:manage") ? <NotOn /> : <NothingVisible />;
+  }
   return <>{children(state.data)}</>;
 }
 
@@ -59,7 +67,7 @@ function NothingVisible() {
 }
 
 /** For who may switch it on. It may be on and only show them nothing. */
-function NotOn() {
+export function NotOn() {
   const t = useT();
   const sources = useWorldSources();
   if (sources.data?.length) return <NothingVisible />;

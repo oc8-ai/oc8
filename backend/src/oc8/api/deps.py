@@ -303,6 +303,11 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Principal]]:
     return _dep
 
 
+async def holds(request: Request, db: AsyncSession, principal: Principal, permission: str) -> bool:
+    """What `require_permission` asks, for a route that is open without it and tells less."""
+    return permission in (await _authority(request, db, principal)).tenant_wide
+
+
 async def holds_or_heads(
     request: Request, db: AsyncSession, principal: Principal, permission: str
 ) -> bool:

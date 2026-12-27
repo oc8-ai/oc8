@@ -6,13 +6,20 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /** Where the focus goes once the button that had it is gone: to the first row
- *  that came after `leaving`, else to the list. */
+ *  that came after `leaving`, else to the list. A button that is still there once it
+ *  has done its work moves nothing if it goes later, by itself. */
 export function useFocusAfterMore<List extends HTMLElement>() {
   const list = useRef<List>(null);
-  const left = useRef<{ button: HTMLElement; rows: number } | null>(null);
+  const left = useRef<{ button: HTMLElement; rows: number; busy: boolean } | null>(null);
   useEffect(() => {
     const was = left.current;
-    if (!was || was.button.isConnected) return;
+    if (!was) return;
+    if (was.button.isConnected) {
+      const busy = was.button.getAttribute("aria-disabled") === "true";
+      if (was.busy && !busy) left.current = null;
+      else was.busy = busy;
+      return;
+    }
     left.current = null;
     if (document.activeElement !== document.body) return;
     const to = list.current?.querySelectorAll<HTMLElement>(":scope > li")[was.rows] ?? list.current;
@@ -21,7 +28,7 @@ export function useFocusAfterMore<List extends HTMLElement>() {
     to.focus({ preventScroll: true });
   });
   const leaving = (button: HTMLElement) => {
-    left.current = { button, rows: list.current?.children.length ?? 0 };
+    left.current = { button, rows: list.current?.children.length ?? 0, busy: false };
   };
   return { list, leaving };
 }

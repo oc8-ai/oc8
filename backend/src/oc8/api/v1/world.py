@@ -21,10 +21,12 @@ from oc8.api.deps import (
     CurrentPrincipal,
     DbSession,
     actor_with,
+    holds,
     holds_or_heads,
     require_departmental,
     require_permission,
     require_permission_or_heading,
+    unguarded,
 )
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.authz.scope import APPROVAL_VIEW
@@ -67,6 +69,7 @@ from oc8.world.asking import (
     take_query,
 )
 from oc8.world.joins import MapBusy, correct, withdraw
+from oc8.world.own.sources import has_any
 from oc8.world.paging import Place, sealed, unsealed
 from oc8.world.preview import preview
 from oc8.world.problems import WorldProblem
@@ -282,7 +285,7 @@ def _label(login: m.Credential | m.OAuthConnection | None) -> str | None:
 # ----------------------------------------------------------------- what is on it
 
 
-async def _sight(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
+async def sight_of(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
     return await world_sight(db, asker=asker, agent=None, own_login=True)
 
@@ -290,14 +293,14 @@ async def _sight(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
 @asynccontextmanager
 async def _question(db: AsyncSession, principal: CurrentPrincipal) -> AsyncIterator[WorldSight]:
     """What the person sees, for one question."""
-    sight = await _sight(db, principal)
+    sight = await sight_of(db, principal)
     async with question_place(sight, agent_id=None) as taken:
         if not taken:
-            raise _too_many(SOON_S)
+            raise too_many(SOON_S)
         yield sight
 
 
-def _too_many(wait_s: int) -> HTTPException:
+def too_many(wait_s: int) -> HTTPException:
     return HTTPException(
         status.HTTP_429_TOO_MANY_REQUESTS,
         {"code": "too_many_queries"},
@@ -305,7 +308,7 @@ def _too_many(wait_s: int) -> HTTPException:
     )
 
 
-def _nothing(silent: Collection[str] = ()) -> HTTPException:
+def nothing(silent: Collection[str] = ()) -> HTTPException:
     """For what is hidden, what is not there and what does not hang together: which
     of them it is, is not said. `silent`: the systems that did not answer, so that there
     may be something all the same."""
@@ -315,14 +318,25 @@ def _nothing(silent: Collection[str] = ()) -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, detail)
 
 
-@router.get("/state", response_model=WorldStateDTO, dependencies=_VIEW)
+@router.get(
+    "/state",
+    response_model=WorldStateDTO,
+    dependencies=[Depends(unguarded("says of the map only what `world:view` opens to the caller"))],
+)
 async def show_state(request: Request, db: DbSession, principal: CurrentPrincipal) -> WorldStateDTO:
     """Asked for with every page of the app: nothing is counted, and no system asked."""
+    asker = await subject_asker(db, principal.tenant_id, principal.subject)
+    member_id, own = asker.member_id, False
+    if member_id is not None:
+        own = await has_any(db, tenant_id=principal.tenant_id, member_id=member_id)
+    if not await holds(request, db, principal, perm(WORLD, VIEW)):
+        return WorldStateDTO(on=False, may_correct=False, kinds=[], own=own)
     may_correct = await _may_correct(request, db, principal)
     kinds = list[str]()
     if await db.scalar(select(m.WorldSource.id).limit(1)) is not None:
-        kinds = sorted((await _sight(db, principal)).shows)
-    return WorldStateDTO(on=bool(kinds), may_correct=may_correct, kinds=kinds)
+        sight = await world_sight(db, asker=asker, agent=None, own_login=True)
+        kinds = sorted(sight.shows)
+    return WorldStateDTO(on=bool(kinds), may_correct=may_correct, kinds=kinds, own=own)
 
 
 async def _may_correct(request: Request, db: AsyncSession, principal: CurrentPrincipal) -> bool:
@@ -346,7 +360,7 @@ async def search_things(
     return WorldFoundDTO.model_validate(found)
 
 
-class _Paged:
+class Paged:
     """The cursors of one list, for the person who asks and nobody else."""
 
     def __init__(self, principal: CurrentPrincipal, *question: object) -> None:
@@ -366,12 +380,12 @@ class _Paged:
         return sealed(place, self._question) if place is not None else None
 
 
-def _links_of(principal: CurrentPrincipal, ref_id: uuid.UUID, kind: str) -> _Paged:
-    return _Paged(principal, "links", ref_id, kind)
+def _links_of(principal: CurrentPrincipal, ref_id: uuid.UUID, kind: str) -> Paged:
+    return Paged(principal, "links", ref_id, kind)
 
 
-def _history_of(principal: CurrentPrincipal, ref_id: uuid.UUID) -> _Paged:
-    return _Paged(principal, "history", ref_id)
+def _history_of(principal: CurrentPrincipal, ref_id: uuid.UUID) -> Paged:
+    return Paged(principal, "history", ref_id)
 
 
 @router.get("/things", response_model=WorldListedDTO, dependencies=_VIEW)
@@ -383,7 +397,7 @@ async def list_things(
     cursor: Cursor = None,
     limit: Annotated[int, Query(ge=1, le=read.MOST_LISTED)] = read.MOST_LISTED,
 ) -> WorldListedDTO:
-    paged = _Paged(principal, "things", kind, is_open)
+    paged = Paged(principal, "things", kind, is_open)
     after = paged.after(cursor)
     async with _question(db, principal) as sight:
         found = await read.things(db, sight, kind, is_open=is_open, after=after, limit=limit)
@@ -398,7 +412,7 @@ async def view_thing(
     async with _question(db, principal) as sight:
         thing = await read.view(db, sight, ref_id)
     if thing is None:
-        raise _nothing(sight.silent)
+        raise nothing(sight.silent)
     cursors = {
         kind: _links_of(principal, ref_id, kind).cursor(place)
         for kind, place in thing.next_links.items()
@@ -441,12 +455,12 @@ async def write_note(
         raise HTTPException(code, {"code": "bad_note", "message": f"A note {exc}."}) from None
     async with _question(db, principal) as sight:
         if sight.member_id is None:
-            raise _nothing()
+            raise nothing()
         if (wait := await notes.take_place(sight.member_id)) is not None:
-            raise _too_many(wait)
+            raise too_many(wait)
         at = await read.spot(db, sight, ref_id)
         if at is None:
-            raise _nothing(sight.silent)
+            raise nothing(sight.silent)
         made = await notes.write(db, at.name, words, actor=principal, member_id=sight.member_id)
         return _note(await read.as_note(db, sight, made, at))
 
@@ -461,7 +475,7 @@ async def remove_note(
             return
         found = await read.note(db, sight, note_id)
     if found is None:
-        raise _nothing(sight.silent)
+        raise nothing(sight.silent)
     stored, told = found
     if not (
         await _may_correct(request, db, principal)
@@ -494,7 +508,7 @@ async def list_readers(
     async with _question(db, principal) as sight:
         found = await read.readers(db, sight, ref_id)
     if found is None:
-        raise _nothing(sight.silent)
+        raise nothing(sight.silent)
     return WorldReadersDTO(
         records=[
             WorldRecordReadersDTO(
@@ -533,7 +547,7 @@ async def list_links(
     async with _question(db, principal) as sight:
         found = await read.links(db, sight, ref_id, [kind], most=read.MOST_LINKED, after=after)
     if found is None:
-        raise _nothing(sight.silent)
+        raise nothing(sight.silent)
     answer = WorldLinksDTO.model_validate(found)
     return answer.model_copy(update={"cursor": paged.cursor(found.next_links.get(kind))})
 
@@ -547,7 +561,7 @@ async def list_history(
     async with _question(db, principal) as sight:
         found = await read.history(db, sight, ref_id, after=after)
     if found is None:
-        raise _nothing(sight.silent)
+        raise nothing(sight.silent)
     answer = WorldHistoryDTO.model_validate(found)
     return answer.model_copy(update={"cursor": paged.cursor(found.next)})
 
@@ -563,7 +577,7 @@ async def find_path(
     async with _question(db, principal) as sight:
         found = await read.path(db, sight, a, b, steps=steps)
     if found is None:
-        raise _nothing(sight.silent)
+        raise nothing(sight.silent)
     return WorldWayDTO.model_validate(found)
 
 
@@ -607,7 +621,7 @@ async def list_queries(
             db, asker=asker, agent=None, run=None, own_login=True, grant=None, ref_id=ref_id
         )
     if isinstance(found, Nothing):
-        raise _nothing(found.silent)
+        raise nothing(found.silent)
     return WorldQueriesDTO.model_validate(found)
 
 
@@ -621,7 +635,7 @@ async def ask_query(
         await db.commit()
         wait = await take_query(asker, agent_id=None)
         if wait is not None:
-            raise _too_many(wait)
+            raise too_many(wait)
         found = await run_query(
             principal.tenant_id,
             asker=asker,
@@ -633,7 +647,7 @@ async def ask_query(
             key=key,
         )
     if isinstance(found, Nothing):
-        raise _nothing(found.silent)
+        raise nothing(found.silent)
     return WorldAnswerDTO.model_validate(found)
 
 
@@ -661,7 +675,7 @@ async def _both_visible(
     async with _question(db, principal) as sight:
         seen = await read.visible_refs(db, sight, {a, b})
     if seen.keys() != {a, b}:
-        raise _nothing(sight.silent)
+        raise nothing(sight.silent)
 
 
 @contextmanager
@@ -670,7 +684,7 @@ def _corrections() -> Iterator[None]:
     try:
         yield
     except LookupError:
-        raise _nothing() from None
+        raise nothing() from None
     except ValueError:
         # One record, or a company and a person.
         raise HTTPException(

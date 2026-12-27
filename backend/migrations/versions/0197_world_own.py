@@ -45,6 +45,7 @@ _TABLES = {
         token jsonb,
         next_at timestamptz,
         claimed_until timestamptz,
+        read_at timestamptz,
         CONSTRAINT uq_world_own_source_member UNIQUE (id, member_id),
         CONSTRAINT uq_world_own_source_oauth UNIQUE (oauth_connection_id, member_id, feed),
         CONSTRAINT uq_world_own_source_credential UNIQUE (credential_id, member_id, feed),

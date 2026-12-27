@@ -13,11 +13,23 @@ import { formatDay } from "./world-texts";
 export const BUTTON =
   "rounded-md border border-border bg-panel px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-50 aria-disabled:opacity-50";
 
-export function Section({ title, children }: { title: string; children: ReactNode }) {
+export function Section({
+  title,
+  icon,
+  children,
+}: {
+  title: string;
+  /** Says nothing the title does not: hidden from screen readers. */
+  icon?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <section aria-label={title}>
       <Panel className="space-y-3 p-4">
-        <h3 className="text-sm font-semibold">{title}</h3>
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+          {icon}
+          {title}
+        </h3>
         {children}
       </Panel>
     </section>

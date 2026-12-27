@@ -14,7 +14,7 @@ const m = vi.hoisted(() => ({
   approvals: [] as unknown[],
   clarifications: [] as unknown[],
   denied: new Set<string>(),
-  world: undefined as { on: boolean } | undefined,
+  world: undefined as { on: boolean; own?: boolean } | undefined,
 }));
 
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => m.mobile }));
@@ -260,8 +260,20 @@ describe("AppShell entry of the company overview", () => {
     expect(entry()).not.toBeInTheDocument();
   });
 
+  it("is there for who has only something of their own in it", () => {
+    m.denied.add("world:manage");
+    m.world = { on: false, own: true };
+    expect(entry()).toBeInTheDocument();
+  });
+
   it("is there for who can switch it on", () => {
     m.world = { on: false };
+    expect(entry()).toBeInTheDocument();
+  });
+
+  it("needs no right for what is somebody's own", () => {
+    m.denied.add("world:view");
+    m.world = { on: false, own: true };
     expect(entry()).toBeInTheDocument();
   });
 

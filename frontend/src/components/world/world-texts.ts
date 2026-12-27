@@ -287,7 +287,7 @@ export const busyText = (t: T) =>
     "Gerade laufen viele Anfragen. Versuch es gleich noch einmal.",
   );
 
-const locale = (lang: string) => (lang === "en" ? "en-GB" : lang);
+export const locale = (lang: string) => (lang === "en" ? "en-GB" : lang);
 
 export const formatCount = (count: number, lang: string) =>
   new Intl.NumberFormat(locale(lang)).format(count);

@@ -169,6 +169,18 @@ def create_app(
         with runtime_composition.activate():
             return await call_next(request)
 
+    @app.middleware("http")
+    async def keep_the_map_out_of_caches(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        """Names of customers and members' own mails are not left on a disk after signing
+        out. Here, and not at each route, so that refusals and errors have it too."""
+        response = await call_next(request)
+        if request.url.path.startswith("/api/v1/world/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     if settings.otel_enabled:
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 

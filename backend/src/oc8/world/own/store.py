@@ -7,7 +7,7 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final, Literal, get_args
 
 from sqlalchemy import ColumnElement, and_, delete, func, insert, select
@@ -30,6 +30,10 @@ Role = Literal["from", "to", "with"]
 #: What is kept, and shown: by the end of an appointment and the time of a mail.
 KEPT_BACK: Final = dt.timedelta(days=90)
 KEPT_AHEAD: Final = dt.timedelta(days=180)
+#: Times beyond these are cut to them: an appointment may say that it never ends, and not
+#: every such time is one in UTC, or for the database.
+_FIRST: Final = dt.datetime(1900, 1, 1, tzinfo=dt.UTC)
+_LAST: Final = dt.datetime(2200, 1, 1, tzinfo=dt.UTC)
 #: Of one entry. A round letter has thousands.
 MOST_PEOPLE: Final = 200
 #: A cut address leads elsewhere, so a longer one is left out.
@@ -82,18 +86,27 @@ def in_window(now: dt.datetime) -> ColumnElement[bool]:
     return and_(ends >= now - KEPT_BACK, entry.starts_at <= now + KEPT_AHEAD)
 
 
-def _in_days(change: OwnChange) -> OwnChange:
-    """An all-day appointment by the days its times name where they were said."""
-    if not change.all_day:
-        return change
-    midnight = dt.time(tzinfo=dt.UTC)
-    first = change.starts_at.date()
-    after = max((change.ends_at or change.starts_at).date(), first + dt.timedelta(days=1))
-    return replace(
-        change,
-        starts_at=dt.datetime.combine(first, midnight),
-        ends_at=dt.datetime.combine(after, midnight),
-    )
+def _times(change: OwnChange) -> tuple[dt.datetime, dt.datetime | None]:
+    """In UTC. Of an all-day appointment the days its times name where they were said."""
+    starts, ends = change.starts_at, change.ends_at
+    if starts.tzinfo is None or (ends is not None and ends.tzinfo is None):
+        raise ValueError("a time without a zone")
+    if change.all_day:
+        first = _in_utc(starts.replace(tzinfo=dt.UTC)).date()
+        after = _in_utc((ends or starts).replace(tzinfo=dt.UTC)).date()
+        midnight = dt.time(tzinfo=dt.UTC)
+        starts = dt.datetime.combine(first, midnight)
+        ends = dt.datetime.combine(max(after, first + dt.timedelta(days=1)), midnight)
+    starts = _in_utc(starts)
+    ends = _in_utc(ends) if ends is not None else None
+    return starts, ends if ends is not None and ends > starts else None
+
+
+def _in_utc(at: dt.datetime) -> dt.datetime:
+    try:
+        return min(max(at.astimezone(dt.UTC), _FIRST), _LAST)
+    except OverflowError:
+        return _FIRST if at.year < _FIRST.year else _LAST
 
 
 def _is_in_window(row: dict[str, Any], now: dt.datetime) -> bool:
@@ -235,10 +248,7 @@ def _row(change: OwnChange) -> _Row:
     """Raises for what is no entry."""
     if change.kind not in get_args(Kind):
         raise ValueError("no kind")
-    change = _in_days(change)
-    starts, ends = change.starts_at, change.ends_at
-    if starts.tzinfo is None or (ends is not None and ends.tzinfo is None):
-        raise ValueError("a time without a zone")
+    starts, ends = _times(change)
     url, thread = _clean(change.url or ""), _clean(change.thread or "")
     people = [_person(who) for who in change.people[:MOST_PEOPLE]]
     return _Row(
@@ -247,7 +257,7 @@ def _row(change: OwnChange) -> _Row:
             "kind": change.kind,
             "title": _clean(change.title or "")[:NAME_CHARS],
             "starts_at": starts,
-            "ends_at": ends if ends is not None and ends > starts else None,
+            "ends_at": ends,
             "all_day": bool(change.all_day),
             "place": _clean(change.place or "")[:NAME_CHARS] or None,
             "outgoing": bool(change.outgoing),

@@ -1,7 +1,8 @@
 """Reads the feeds of members' own logins, each for its member alone.
 
 Beside the map's runner and with places of its own, so that members' mailboxes never hold
-up the organisation's systems. No transaction is open while a system is asked. A pass
+up the organisation's systems. No transaction is open while a feed is read; the one that
+renews a login's token is, so that no other renews it too. A pass
 claims its source; a page and the token behind it are stored in one transaction that
 still finds the claim (`store.put`). Whoever changes the source or its login clears the
 claim, and the pass ends without a trace of the page.
@@ -19,12 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
 import random
 import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Final
 
 from sqlalchemy import or_, select, union, update
@@ -65,8 +67,18 @@ SPREAD: Final = dt.timedelta(minutes=2)
 PASS_PAGES: Final = 20
 PASS_TIMEOUT_S: Final = 60.0
 CLAIM: Final = dt.timedelta(minutes=5)
-#: Entries of one page that are stored before its token comes.
-MOST_WAITING: Final = 1000
+#: What a feed may say before it says where to go on from (`contract.OwnFeed`), counted
+#: also where it repeats itself. One that says more has failed, and nothing of it is kept.
+MOST_BETWEEN_TOKENS: Final = 5000
+#: Characters of a token as JSON.
+MOST_TOKEN: Final = 1_000_000
+#: After so many items everything else in the process gets a turn: a feed that has them at
+#: hand waits for nothing.
+_TURN: Final = 200
+#: How long a pass may take with all that belongs to it, and how long it is then waited
+#: for. A feed that does not end by then is let go (`_guarded`).
+LONGEST_PASS_S: Final = 120.0
+GRACE_S: Final = 5.0
 #: Local time from which, and within how many hours, all is read again.
 NIGHT_HOUR: Final = 2
 NIGHT_HOURS: Final = 4
@@ -79,6 +91,10 @@ OFFER_EVERY_S: Final = 3600.0
 _CLOSE_S: Final = 5.0
 
 RUNNING: Final = ("filling", "live")
+
+#: The passes that did not end when they were told to, by source. They hold no place and
+#: no claim, and are not begun again beside themselves.
+_LET_GO: dict[uuid.UUID, asyncio.Task[PassResult]] = {}
 
 #: Tenant, member and source.
 type _Due = tuple[uuid.UUID, uuid.UUID, uuid.UUID]
@@ -127,6 +143,12 @@ class _Progress:
     night: str = ""
     failures: int = 0
 
+    @classmethod
+    def of(cls, stored: dict[str, Any] | None) -> _Progress:
+        """What a later version has added is left aside."""
+        known = {one.name for one in fields(cls)}
+        return cls(**{name: value for name, value in (stored or {}).items() if name in known})
+
     def anew(self, night: str) -> _Progress:
         return self.with_(at=None, reading=self.reading + 1, whole=True, night=night)
 
@@ -164,6 +186,7 @@ class _Pass:
         self.tenant_id, self.member_id, self.source_id = tenant_id, member_id, source_id
         self.began, self.stopping = now, stopping
         self.result = PassResult()
+        self.is_claimed = False
         #: As claimed.
         self.source: m.WorldOwnSource
         self.login: Login
@@ -221,14 +244,29 @@ class _Pass:
             )
             self.night = night_of(source.id, self.began, resolve_timezone(zone or "")[1])
             self.source, self.login = source, login
-            self.progress = _Progress(**(source.token or {}))
+            self.progress = _Progress.of(source.token)
+        self.is_claimed = True
         return True
 
     async def _release(self) -> None:
         next_at = self.began
         if self.result.finished:
             next_at += INTERVAL + random.random() * SPREAD
-        await self._leave(next_at=next_at, problem=None)
+        fields: dict[str, Any] = {"next_at": next_at, "problem": None}
+        if self.result.pages or self.result.finished:
+            fields["read_at"] = dt.datetime.now(dt.UTC)
+        await self._leave(**fields)
+
+    async def give_up(self, *, late: bool) -> None:
+        """From outside, whatever the pass is at. The claim goes with it, so that it
+        stores nothing more."""
+        if not self.is_claimed:
+            return
+        try:
+            async with asyncio.timeout(GRACE_S):
+                await (self._put_off("no_answer") if late else self._leave())
+        except _Lost:
+            return
 
     async def _put_off(self, problem: OwnProblem, wait_s: float = 0) -> None:
         progress = self.progress.with_(failures=self.progress.failures + 1)
@@ -331,10 +369,16 @@ class _Pass:
         """Read and store page after page. Whether it is up to date."""
         clock = asyncio.get_running_loop().time
         waiting: dict[str, OwnChange | None] = {}
+        said = 0
         stream = registered.feed.changes(login, self.progress.at, Window.at(self.began))
         try:
             while True:
+                if self.stopping is not None and self.stopping.is_set():
+                    return False
                 try:
+                    # Also here: who waits for nothing is never interrupted.
+                    if clock() >= deadline:
+                        raise TimeoutError
                     item = await _next(stream, deadline)
                 except TimeoutError:
                     if clock() >= deadline and self.result.pages:
@@ -345,25 +389,25 @@ class _Pass:
                     await self._store(waiting, self.progress.with_(whole=False), ended=True)
                     return True
                 if isinstance(item, OwnToken):
+                    if len(json.dumps(item.value)) > MOST_TOKEN:
+                        raise ValueError("a token of any length")
                     await self._store(waiting, self.progress.with_(at=item.value, failures=0))
-                    waiting = {}
+                    waiting, said = {}, 0
                     self.result.pages += 1
-                    if self._is_spent(clock() >= deadline):
+                    if self.result.pages >= PASS_PAGES:
                         return False
                     continue
                 if not isinstance(item, OwnChange | OwnGone):
                     raise TypeError("not of the contract")
+                said += 1
+                if said > MOST_BETWEEN_TOKENS:
+                    raise OverflowError("no token")
+                if said % _TURN == 0:
+                    await asyncio.sleep(0)
                 # The last one said counts.
                 waiting[item.there] = item if isinstance(item, OwnChange) else None
-                if len(waiting) >= MOST_WAITING:
-                    await self._store(waiting, self.progress)
-                    waiting = {}
         finally:
             await _closed(stream)
-
-    def _is_spent(self, late: bool) -> bool:
-        stopping = self.stopping is not None and self.stopping.is_set()
-        return late or stopping or self.result.pages >= PASS_PAGES
 
     async def _store(
         self, waiting: dict[str, OwnChange | None], progress: _Progress, *, ended: bool = False
@@ -478,6 +522,8 @@ async def run_own_sync(stop: asyncio.Event) -> None:
             logger.error("own: looking for due sources failed: %s", type(exc).__name__)
             due = []
         for one in due:
+            if one[2] in _LET_GO:
+                continue
             while len(running) >= OWN_AT_ONCE:
                 _, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
             if stop.is_set():
@@ -513,17 +559,51 @@ async def _offer(tenant_id: uuid.UUID) -> None:
 
 
 async def _guarded(due: _Due, stop: asyncio.Event) -> None:
+    """A pass, for no longer than one may take. Nothing can end a feed that catches its
+    cancellation: it goes on alone, and what it says is not listened to."""
     tenant_id, member_id, source_id = due
+    one = _Pass(tenant_id, member_id, source_id, dt.datetime.now(dt.UTC), stop)
+    reading = asyncio.create_task(one.run())
     try:
-        now = dt.datetime.now(dt.UTC)
-        done = await sync_own(
-            source_id, tenant_id=tenant_id, member_id=member_id, now=now, stopping=stop
-        )
+        if not await _ended(reading, stop):
+            late = not stop.is_set()
+            reading.cancel()
+            await asyncio.wait({reading}, timeout=GRACE_S)
+            if not reading.done():
+                logger.warning("own: source %s does not end and is let go", source_id)
+                _LET_GO[source_id] = reading
+                reading.add_done_callback(lambda task: _at_last(source_id, task))
+            if not reading.done() or reading.cancelled():
+                await one.give_up(late=late)
+                return
+        done = reading.result()
     except Exception as exc:
         # The claim keeps it from being tried at once.
         logger.warning("own: source %s failed: %s", source_id, type(exc).__name__)
         return
+    finally:
+        reading.cancel()
     logger.info("own: source %s: %d page(s), problem %s", source_id, done.pages, done.problem)
+
+
+async def _ended(reading: asyncio.Task[PassResult], stop: asyncio.Event) -> bool:
+    """Whether it did by itself: in its time, or soon after everything is to stop."""
+    stopped = asyncio.create_task(stop.wait())
+    try:
+        first = asyncio.FIRST_COMPLETED
+        await asyncio.wait({reading, stopped}, timeout=LONGEST_PASS_S, return_when=first)
+        if stop.is_set():
+            await asyncio.wait({reading}, timeout=GRACE_S)
+    finally:
+        stopped.cancel()
+    return reading.done()
+
+
+def _at_last(source_id: uuid.UUID, task: asyncio.Task[PassResult]) -> None:
+    _LET_GO.pop(source_id, None)
+    # Looked at, or the event loop would log it with its text.
+    if not task.cancelled():
+        task.exception()
 
 
 __all__ = ["PassResult", "due_sources", "night_of", "run_own_sync", "sync_own"]

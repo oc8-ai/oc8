@@ -3196,7 +3196,9 @@ This stack is for testing, and skips what production needs:
 - No forced TLS (http by default), no secrets manager (secrets live in `.env`),
   no HA, no backups, no OpenTelemetry collector (OTLP export is disabled by
   default; point `OTEL_EXPORTER_OTLP_ENDPOINT` at a collector and set
-  `OTEL_SDK_DISABLED=false` to use it).
+  `OTEL_SDK_DISABLED=false` to use it). With it on, the text of a database error
+  goes to the collector, and it can quote what was to be stored, such as the
+  subject of a member's own mail. So can the log with `OC8_LOG_SQL`.
 - The agent sandbox pulls its image at run time and starts sibling containers on
   the host — a standard docker-out-of-docker arrangement, fine for
   straightforward runs but not isolated the way a production runtime would be.

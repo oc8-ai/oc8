@@ -98,12 +98,13 @@ describe("what was read", () => {
 });
 
 describe("useWorldState", () => {
-  it("asks nothing without the right to see the map", async () => {
+  it("tells who has no right to the map only of what is their own", async () => {
     may.mockReturnValue(false);
-    renderHook(() => useWorldState(), { wrapper });
-    await waitFor(() => expect(get).toHaveBeenCalledWith("/me"));
-    await act(async () => undefined);
-    expect(asked()).toEqual([]);
+    answer = () => ({ on: true, own: true, mayCorrect: true, kinds: ["company"] });
+    const { result } = renderHook(() => useWorldState(), { wrapper });
+    await waitFor(() =>
+      expect(result.current.data).toEqual({ on: false, own: true, mayCorrect: false, kinds: [] }),
+    );
   });
 
   it("asks once for everybody who needs it, also when a page is opened later", async () => {
