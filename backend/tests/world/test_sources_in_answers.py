@@ -41,8 +41,8 @@ HOST: Final = "https://odoo.acme.test"
 PAGES: Final = "https://pages.test"
 SOLAR: Final = f"{HOST}/web#id=1&model=res.partner&view_type=form"
 HIT: Final = {"n": 1, "title": "Prices", "url": "https://prices.test/a", "snippet": "up"}
-#: Of a run: what nobody is shown. The harness keeps the calls as the model made them.
-UNSEEN: Final = ("record_sources", "transcript", "harness")
+#: Of a run: its own record, which has each call as the model made it.
+RECORD: Final = ("record_sources", "transcript", "harness", "toolCalls")
 INTERNAL: Final = ("data_areas", "data_areas_read_by", "record_sources", "odoo_mcp")
 
 
@@ -695,7 +695,7 @@ async def test_choices_name_the_record_only_where_one_person_reads_them(
     question = {"id": "q", "prompt": "Shall I write to them [1]?", "options": options}
     asked = await nora.call("ask_user", {"questions": [question]})
     context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in UNSEEN}
+    kept = {k: v for k, v in context.items() if k not in RECORD}
     said = (
         asked.text
         + json.dumps(kept)
@@ -722,7 +722,7 @@ async def test_nor_a_question(nora: Citing) -> None:
     await nora.goes_on()
     await nora.call("ask_user", {"question": "Shall I write to them [1]?"})
     context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in UNSEEN}
+    kept = {k: v for k, v in context.items() if k not in RECORD}
     assert "write to them [1]" not in json.dumps(kept)
     asked = [str(vars(one)) for one in await nora.rows(m.Clarification)]
     assert all("write to them (odoo, Solar21)?" in one for one in asked), asked
@@ -734,7 +734,7 @@ async def test_nobody_outside_is_asked_with_what_it_stands_for(nora: Citing) -> 
     await nora.has(record_sources=[_source(1, "Solar21", nora.entry("contacts"))])
     await nora.call("ask_user", {"question": "Shall we write to you [1]?"})
     context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in UNSEEN}
+    kept = {k: v for k, v in context.items() if k not in RECORD}
     said = json.dumps(kept) + "".join(str(vars(one)) for one in await nora.rows(m.Clarification))
     assert "write to you [1]" not in said and "Solar21" not in said
 
