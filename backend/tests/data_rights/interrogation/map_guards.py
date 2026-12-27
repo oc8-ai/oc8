@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Callable, Collection, Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, Literal
-from unittest.mock import ANY
+from unittest.mock import ANY, AsyncMock
 
 from sqlalchemy import ColumnElement, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,6 +62,7 @@ MapGuard = Literal[
     "world-thing",
     "world-work",
     "world-note",
+    "world-origin",
     "world-agents",
     "world-inside",
     "world-query",
@@ -250,6 +251,12 @@ def without_note(world: Org) -> None:
     world.monkeypatch.setattr("oc8.world.notes._may_read", lambda *_: true())
 
 
+def without_origin(world: Org) -> None:
+    """A run writes notes whatever conversation its work began in."""
+    began = AsyncMock(return_value=False)
+    world.monkeypatch.setattr("oc8.world.tools.holds_private_words", began)
+
+
 def without_agents(world: Org) -> None:
     """Every agent is named to everybody."""
     world.monkeypatch.setattr(WorldSight, "names_agents_of", lambda *_: True)
@@ -415,6 +422,7 @@ MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world-thing": without_thing,
     "world-work": without_work,
     "world-note": without_note,
+    "world-origin": without_origin,
     "world-agents": without_agents,
     "world-inside": without_inside,
     "world-query": without_query,

@@ -31,6 +31,7 @@ from oc8.connections.acting import (
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.copilot.privacy import oscar_run_members
 from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
+from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SEVERAL_PEOPLE, Whose, present, whose_run
 from oc8.tenants.activity import TenantInactive
@@ -235,6 +236,8 @@ async def carry_out_decision(
         **await _carried_from_asking_run(db, approval, reason),
         **_person_of_decision(approval),
     }
+    if PRIVATE_WORDS_KEY in (approval.payload or {}):
+        context[PRIVATE_WORDS_KEY] = True
     try:
         run, _published = await enqueue_run(
             db,

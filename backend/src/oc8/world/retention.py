@@ -7,7 +7,7 @@ import logging
 import uuid
 from typing import Final
 
-from sqlalchemy import delete
+from sqlalchemy import ColumnElement, and_, delete, exists, false, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -15,7 +15,7 @@ from oc8 import models as m
 logger = logging.getLogger(__name__)
 
 #: 24 months, for events and for what agents touched: the events of their work
-#: are made from that again after a refill.
+#: are made from that again after a refill. Notes only where their record is gone.
 KEPT_FOR: Final = dt.timedelta(days=730)
 #: The deployment-wide once-a-day gate (Redis).
 GATE_KEY: Final = "oc8:world:prune"
@@ -31,7 +31,35 @@ async def prune(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime | No
             .execution_options(synchronize_session=False)
         )
         removed += int(getattr(result, "rowcount", 0) or 0)
-    return removed
+    result = await db.execute(
+        delete(m.WorldNote)
+        .where(m.WorldNote.tenant_id == tenant_id, m.WorldNote.created_at < before, _gone())
+        .execution_options(synchronize_session=False)
+    )
+    return removed + int(getattr(result, "rowcount", 0) or 0)
+
+
+def _gone() -> ColumnElement[bool]:
+    """Whether the record of a note is certain to be there no longer: every source of its
+    place has read all there is of this kind, and none has it."""
+    note, source, cursor, ref = m.WorldNote, m.WorldSource, m.WorldCursor, m.WorldRef
+    here = and_(
+        source.tenant_id == note.tenant_id,
+        source.system_key == note.system_key,
+        source.target == note.target,
+    )
+    refused = func.coalesce(cursor.token["refused"].as_boolean(), false())
+    all_read = exists().where(
+        cursor.source_id == source.id,
+        cursor.entity == note.entity,
+        cursor.phase == "live",
+        ~refused,
+    )
+    has_it = exists().where(
+        ref.source_id == source.id, ref.entity == note.entity, ref.record_id == note.record_id
+    )
+    unsure = or_(source.state != "live", ~all_read, has_it)
+    return and_(exists().where(here), ~exists().where(here, unsure))
 
 
 async def _claim_today() -> bool:

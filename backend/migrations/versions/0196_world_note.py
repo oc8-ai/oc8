@@ -8,6 +8,10 @@ column that named them is empty; `by_agent` still says which of the two it was, 
 
 No statistics on the tenant, as for the other tables of the map (0195).
 
+`agent_run.says_private_words`: whether the entries of what a run read would say that it
+holds words out of a private conversation. The runs there are, and those a process of the
+version before still makes, have NULL: nothing is noted out of them.
+
 The table is new and empty; a downgrade drops it with its notes.
 
 Revision ID: 0196
@@ -38,6 +42,7 @@ _INDEXES = {
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE agent_run ADD COLUMN IF NOT EXISTS says_private_words boolean")
     op.execute("""
         CREATE TABLE IF NOT EXISTS world_note (
             id uuid PRIMARY KEY,
@@ -84,3 +89,4 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("DROP TABLE IF EXISTS world_note")
+    op.execute("ALTER TABLE agent_run DROP COLUMN IF EXISTS says_private_words")

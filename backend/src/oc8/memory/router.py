@@ -20,11 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.data_rights.asker import UNIDENTIFIED, Asker
+from oc8.data_rights.private_work import notes_hold_private_words
 from oc8.data_rights.releases import agent_in_review
 from oc8.data_rights.results import from_inside, recallable
 from oc8.data_rights.touched import (
     AREAS_KEY,
     OUTSIDE_WORDS,
+    PRIVATE_WORDS,
     READ_BY_KEY,
     entries_of,
     may_be_outside,
@@ -211,6 +213,8 @@ async def _pass_on_areas(
     entries = {entry for note in notes for entry in entries_of(note.record_metadata)}
     if run is not None and await _may_be_from_outside(db, notes):
         entries.add(OUTSIDE_WORDS)
+    if run is not None and await notes_hold_private_words(db, notes):
+        entries.add(PRIVATE_WORDS)
     if run is not None and entries:
         readers = {said for note in notes for said in readers_of(note.record_metadata)}
         await take_over(db, run, entries, readers=readers, unasked=asker.unasked)
@@ -532,6 +536,8 @@ async def write_memory(
         readers |= readers_of(replaces.record_metadata)
         if await _may_be_from_outside(db, [replaces]):
             entries |= {OUTSIDE_WORDS}
+        if await notes_hold_private_words(db, [replaces]):
+            entries |= {PRIVATE_WORDS}
     if entries:
         metadata[AREAS_KEY] = sorted(entries)
     if readers:

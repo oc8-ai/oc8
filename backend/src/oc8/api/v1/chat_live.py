@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1.chat import _message_dto
+from oc8.api.v1.run import thing_of
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
@@ -105,6 +106,7 @@ def _run_dto(
         id=str(run.id),
         state=run.state,
         source=run.source,
+        thing=thing_of(run, hidden=hidden),
         created_at=run.created_at.isoformat(),
         trigger=LiveTriggerDTO(
             kind=str(trigger["kind"]),

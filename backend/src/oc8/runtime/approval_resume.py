@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8.approvals.repo import HELD_ON_NAME, department_after_person
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.asker import end_persons_part, record_text_author
+from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
+from oc8.data_rights.touched import take_over_private_words
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.identity import OrgMember
@@ -329,6 +331,8 @@ async def resolve_tool_approval(
     as_it_was_asked = bool(ended) and not is_withheld(run.context)
     if ended:
         await merge_context(db, run, ended)
+    if PRIVATE_WORDS_KEY in approval.payload:
+        await take_over_private_words(db, run)
 
     tool = str(approval.payload.get("tool", ""))
     arguments = approval.payload.get("arguments") or {}

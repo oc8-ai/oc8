@@ -408,9 +408,10 @@ async def view_thing(
     refs = [record.ref_id for record in thing.records]
     waiting, more_waiting = await _waiting(request, db, principal, refs)
     may_correct = await _may_correct(request, db, principal)
+    for_them = await notes.for_member(db, [one.id for one in thing.notes], sight.member_id)
     more = {
         "link_cursors": cursors,
-        "notes": [_note(one, may_correct) for one in thing.notes],
+        "notes": [_note(one, may_correct or one.id in for_them) for one in thing.notes],
         "history_cursor": history,
         "waiting": waiting,
         "more_waiting": more_waiting,
@@ -418,9 +419,9 @@ async def view_thing(
     return answer.model_copy(update=more)
 
 
-def _note(one: read.Note, may_correct: bool) -> WorldNoteDTO:
+def _note(one: read.Note, may_delete: bool = False) -> WorldNoteDTO:
     told = WorldNoteDTO.model_validate(one)
-    return told.model_copy(update={"may_delete": one.mine or may_correct})
+    return told.model_copy(update={"may_delete": one.mine or may_delete})
 
 
 @router.post(
@@ -447,7 +448,7 @@ async def write_note(
         if at is None:
             raise _nothing(sight.silent)
         made = await notes.write(db, at.name, words, actor=principal, member_id=sight.member_id)
-        return _note(await read.as_note(db, sight, made, at), may_correct=False)
+        return _note(await read.as_note(db, sight, made, at))
 
 
 @router.delete("/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_VIEW)
@@ -455,11 +456,17 @@ async def remove_note(
     note_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
 ) -> None:
     async with _question(db, principal) as sight:
+        if (theirs := await notes.own(db, sight, note_id)) is not None:
+            await notes.remove(db, theirs, actor=principal)
+            return
         found = await read.note(db, sight, note_id)
     if found is None:
         raise _nothing(sight.silent)
     stored, told = found
-    if not (told.mine or await _may_correct(request, db, principal)):
+    if not (
+        await _may_correct(request, db, principal)
+        or await notes.for_member(db, [told.id], sight.member_id)
+    ):
         raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "not_yours"})
     await notes.remove(db, stored, actor=principal)
 

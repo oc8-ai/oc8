@@ -5,6 +5,8 @@ map: `agent.control_tools` lists them. What they do: `oc8.world.tools`.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+from dataclasses import replace
 from typing import Any, Final
 
 from oc8.modelrouter import NeutralTool
@@ -97,3 +99,18 @@ WORLD_NOTE = NeutralTool(
 
 WORLD_TOOLS: Final = (WORLD_FIND, WORLD_LOOK, WORLD_CONNECT, WORLD_ASK, WORLD_NOTE)
 WORLD_TOOL_NAMES: Final = frozenset(tool.name for tool in WORLD_TOOLS)
+#: Why `world_note` is not there (`data_rights.private_work`).
+NO_NOTES: Final = (
+    "No note can be written in this run: its work may come from a private conversation, and "
+    "others read notes."
+)
+
+
+def offered_of(names: Collection[str]) -> list[NeutralTool]:
+    """These tools as a model is offered them. One that may look and not note is told, or
+    it promises a note."""
+    offered = [tool for tool in WORLD_TOOLS if tool.name in names]
+    if WORLD_NOTE.name in names:
+        return offered
+    told = replace(WORLD_LOOK, description=f"{WORLD_LOOK.description} {NO_NOTES}")
+    return [told if tool is WORLD_LOOK else tool for tool in offered]

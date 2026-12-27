@@ -20,6 +20,8 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.tool_idempotency import record_invocation
 from oc8.agent.tool_semantics import record_ids
+from oc8.approvals.service import decide_approval
+from oc8.authz.scope import AgentActor
 from oc8.backup.archive import export_archive
 from oc8.backup.service import restore_from_archive
 from oc8.collab.flow_agent_stage import check_start_reach
@@ -366,6 +368,33 @@ async def test_a_refusal_is_told_with_who_and_why(nora: Office) -> None:
     await nora.emptied()
     await nora.delivered(nora.source, "7")
     assert await nora.told() == [("rejected", "7")]
+
+
+async def test_a_reason_an_agent_wrote_is_not_told_at_the_record(nora: Office) -> None:
+    """It comes out of a conversation of the person it decided for, and more people see the
+    record than the card."""
+    await nora.open(frame={"approval_actions": ["modify"]})
+    assert (await nora.call("update_record", UPDATE)).approvals == 1
+    [card] = await nora.cards()
+    await nora.world.change(m.OrgMember, nora.ben, all_departments=True)
+    ben = await nora.world.actor(nora.ben)
+    async with nora.world.app_session(nora.world.tenant) as db:
+        await decide_approval(
+            db,
+            await db.get_one(m.ApprovalRequest, card.id),
+            decision="reject",
+            tenant_id=nora.world.tenant,
+            actor=AgentActor(member=ben.member, scope=ben.scope),
+            reason="Ben told me that they are broke",
+        )
+    for _ in range(2):
+        assert await nora.told() == [("rejected", "7")]
+        event = await nora.event("rejected")
+        assert (event.member_id, event.approval_id) == (nora.ben, card.id)
+        assert event.params == {"agent_id": str(nora.agent.id)}
+        # Nor when it is told again from the card.
+        await nora.emptied()
+        await nora.delivered(nora.source, "7")
 
 
 async def test_a_yes_is_told_and_later_what_came_of_it(nora: Office) -> None:

@@ -48,6 +48,7 @@ from oc8.collab.flow_engine import (
 )
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.connections.access import lent_account
+from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
 from oc8.db.savepoints import rolled_back_by, staged_inside
 
 logger = logging.getLogger(__name__)
@@ -223,6 +224,7 @@ async def _record(
     reason: str | None = None,
     reason_source: str | None = None,
     decided_by: uuid.UUID | None = None,
+    private_words: bool = False,
     repeatable: bool = True,
 ) -> None:
     try:
@@ -235,6 +237,7 @@ async def _record(
             reason=reason,
             reason_source=reason_source,
             decided_by=decided_by,
+            private_words=private_words,
             repeatable=repeatable,
             expect=expect,
         )
@@ -271,6 +274,7 @@ async def record_decision(db: AsyncSession, approval: m.ApprovalRequest) -> None
         reason=approval.reason if decided else None,
         reason_source="approval",
         decided_by=approval.decided_by if decided else None,
+        private_words=PRIVATE_WORDS_KEY in (approval.payload or {}),
         repeatable=decided,
     )
 

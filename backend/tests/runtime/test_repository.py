@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8.batches.context import BATCH_KEY
 from oc8.collab.flow_context import FLOW_STAGE_KEY
 from oc8.constants import ACME_TENANT_ID
+from oc8.data_rights.touched import PRIVATE_WORDS
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.states import InvalidTransition, RunState
 from tests.conftest import AppSessionFactory
@@ -121,7 +122,8 @@ async def test_a_cancelled_paused_run_keeps_no_viewed_images(
     async with app_session(tenant) as s:
         stored = await s.get(AgentRun, run_id)
         assert stored is not None
-        assert stored.context == {"task": "x"}
+        # Its agent does not exist, so nobody knows whose words it was told.
+        assert stored.context == {"task": "x", "data_areas": [PRIVATE_WORDS]}
 
 
 async def test_a_failed_runs_state_goes_only_once_its_end_is_committed(

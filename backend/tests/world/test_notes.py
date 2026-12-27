@@ -3,6 +3,7 @@ seen by whoever sees its record and what the run that wrote it had read."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import uuid
@@ -19,9 +20,9 @@ from oc8.agents.retire import delete_or_archive_agent
 from oc8.backup.archive import export_archive
 from oc8.chat.modes import MODES, mode_refusal
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
-from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS
+from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS, inherit_areas
 from oc8.world import notes, read
-from oc8.world.retention import prune
+from oc8.world.retention import KEPT_FOR, prune
 from tests.backup.test_oscar_chats_stay_out import _read
 from tests.backup.test_restore_service import _kek  # noqa: F401
 from tests.data_rights.rights import ALL_ODOO
@@ -197,13 +198,159 @@ async def test_a_person_has_so_many_notes_a_minute(chart: Chart) -> None:
     firm = await chart.ref("Solar21")
     await chart.person("anna", "contacts")
     await chart.person("ben", "contacts")
-    for _ in range(notes.PER_WINDOW):
-        assert (await _write(chart, firm)).status_code == 201
+    for n in range(notes.PER_WINDOW):
+        assert (await _write(chart, firm, f"n{n}")).status_code == 201
     # Whatever it is about: that there are too many tells nothing.
     for ref in (firm, uuid.uuid4()):
         refused = await _write(chart, ref)
         assert refused.status_code == 429 and int(refused.headers["Retry-After"]) > 0
     assert (await _write(chart, firm, who=BEN)).status_code == 201
+
+
+async def _corrects(chart: Chart, member_id: uuid.UUID) -> None:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        seats = m.OrgMemberDepartment
+        seat = await db.scalar(select(seats).where(seats.member_id == member_id))
+        assert seat is not None
+        seat.seat_role = "dept_approver"
+
+
+async def test_whom_the_run_was_for_may_remove_its_note(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    anna = await chart.person("anna", "contacts")
+    ben = await chart.person("ben", "contacts")
+    agent = await _agent(chart, *ALL_ODOO)
+    asked = await _run_of(chart, agent, anna)
+    # Also further down the same work.
+    of = {"parent_run_id": str(asked)}
+    passed_on = await _run_of(chart, agent, source="delegation", context=of)
+    for n, run_id in enumerate((asked, passed_on)):
+        call = {"ref": str(firm), "text": f"n{n}"}
+        assert (await _in_process(chart, run_id, agent, "world_note", call)).startswith("Noted")
+    assert [one["mayDelete"] for one in await _notes(chart, firm)] == [True, True]
+    his = await _notes(chart, firm, BEN)
+    assert [one["mayDelete"] for one in his] == [False, False]
+    refused = await _asked(chart, "DELETE", f"/notes/{his[0]['id']}", BEN)
+    assert refused.status_code == 403
+    for one in his:
+        assert (await _asked(chart, "DELETE", f"/notes/{one['id']}", ANNA)).status_code == 204
+    assert not await _stored(chart)
+    # Of work nobody asked for, whoever may correct the map.
+    await _noted(chart, firm)
+    [note] = await _notes(chart, firm)
+    assert note["mayDelete"] is False
+    assert (await _asked(chart, "DELETE", f"/notes/{note['id']}", ANNA)).status_code == 403
+    await _corrects(chart, ben)
+    [note] = await _notes(chart, firm, BEN)
+    assert note["mayDelete"] is True
+    assert (await _asked(chart, "DELETE", f"/notes/{note['id']}", BEN)).status_code == 204
+
+
+async def test_what_only_one_person_reads_they_may_remove(chart: Chart) -> None:
+    """Made through Dora's own login: nobody else sees that it is there, and the run that
+    could tell for whom it was is gone."""
+    firm = await chart.ref("Solar21")
+    dora = await chart.person("dora", "contacts")
+    await chart.acme.credential(owner=dora, username="dora")
+    await chart.opens(firm)
+    ben = await chart.person("ben", *ALL_ODOO)
+    await _corrects(chart, ben)
+    mark = {AREAS_KEY: [f"{chart.keys['odoo']}:member:{dora}"]}
+    await _put(chart, firm, {"text": "x", "by_agent": True, "data_rights": mark})
+    [note] = await _notes(chart, firm, "dora@acme.test")
+    assert note["mayDelete"] is True
+    assert (await _asked(chart, "DELETE", f"/notes/{note['id']}", BEN)).status_code == 404
+    gone = await _asked(chart, "DELETE", f"/notes/{note['id']}", "dora@acme.test")
+    assert gone.status_code == 204 and not await _stored(chart)
+
+
+@pytest.mark.parametrize("why", ["withdrawn", "deleted there", "switched off"])
+async def test_a_person_always_removes_what_they_wrote(chart: Chart, why: str) -> None:
+    firm = await chart.ref("Solar21")
+    await chart.person("anna", "contacts")
+    await chart.person("ben", "contacts")
+    note_id = (await _write(chart, firm)).json()["id"]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        if why == "withdrawn":
+            await db.execute(delete(m.DataAreaRelease))
+        elif why == "deleted there":
+            await db.execute(delete(m.WorldRef))
+        else:
+            await db.execute(delete(m.WorldSource))
+    his = await _asked(chart, "DELETE", f"/notes/{note_id}", BEN)
+    unknown = await _asked(chart, "DELETE", f"/notes/{uuid.uuid4()}", ANNA)
+    assert his.status_code == unknown.status_code == 404 and his.text == unknown.text
+    gone = await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)
+    assert (gone.status_code, gone.content) == (204, b"") and not await _stored(chart)
+    again = await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)
+    assert (again.status_code, again.text) == (404, unknown.text)
+
+
+# ----------------------------------------------------------------- the same one again
+
+
+async def test_the_same_note_of_a_run_is_written_once(chart: Chart, through: Through) -> None:  # noqa: F811
+    firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    call = {"ref": str(firm), "text": "They pay late"}
+    said = [
+        await through(chart, run_id, agent, "world_note", {**call, "text": text})
+        for text in ("They pay late", "  They pay late ")
+    ]
+    assert said[0].startswith("Noted") and _inside(said[0]) == _inside(said[1])
+    assert said[0].partition("(Data")[0] == said[1].partition("(Data")[0]
+    assert len(await _stored(chart)) == 1
+    # Another text, record or run is another note.
+    await through(chart, run_id, agent, "world_note", {**call, "text": "They pay"})
+    await through(chart, run_id, agent, "world_note", {**call, "ref": str(order)})
+    await _noted(chart, firm, agent=agent)
+    assert len(await _stored(chart)) == 4
+
+
+async def test_a_person_who_saves_twice_gets_the_first_note(chart: Chart) -> None:
+    firm, other = await chart.ref("Solar21"), await chart.ref("Moon22")
+    await chart.person("anna", "contacts")
+    await chart.person("ben", "contacts")
+    first, again = [await _write(chart, firm, text) for text in ("Call", " Call ")]
+    assert first.status_code == again.status_code == 201 and first.json() == again.json()
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        said = m.AuditEvent.action == "world.noted"
+        assert await db.scalar(select(func.count()).where(said)) == 1
+    # Another text, record or person is another note, and so is the same one later.
+    for ref, text, who in ((firm, "Call!", ANNA), (other, "Call", ANNA), (firm, "Call", BEN)):
+        assert (await _write(chart, ref, text, who)).json()["id"] != first.json()["id"]
+    assert len(await _stored(chart)) == 4
+    await chart.acme.change(m.WorldNote, uuid.UUID(first.json()["id"]), created_at=ago(minutes=10))
+    assert (await _write(chart, firm, "Call")).json()["id"] != first.json()["id"]
+    assert len(await _stored(chart)) == 5
+
+
+async def test_saved_twice_at_the_same_time_is_one_note(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await chart.ref("Solar21")
+    await chart.person("anna", "contacts")
+    write, both = notes.write, asyncio.Barrier(2)
+
+    async def together(*args: Any, **kw: Any) -> Any:
+        async with asyncio.timeout(20):
+            await both.wait()
+        return await write(*args, **kw)
+
+    monkeypatch.setattr(notes, "write", together)
+    one, other = await asyncio.gather(_write(chart, firm), _write(chart, firm))
+    assert one.status_code == other.status_code == 201 and one.json() == other.json()
+    assert len(await _stored(chart)) == 1
+
+
+async def test_a_note_that_was_taken_back_can_be_written_again(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await chart.person("anna", "contacts")
+    first = (await _write(chart, firm)).json()["id"]
+    await _asked(chart, "DELETE", f"/notes/{first}", ANNA)
+    assert (await _write(chart, firm)).json()["id"] != first
+    assert len(await _stored(chart)) == 1
 
 
 # --------------------------------------------------------------------- who reads a note
@@ -419,6 +566,8 @@ async def test_who_is_offered_to_write_notes(chart: Chart) -> None:
         rest = dict(who)
         people = [rest.pop("who")] if "who" in rest else []
         run_id = await _run_of(chart, asked, *people, **rest)
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            await inherit_areas(db, await db.get_one(m.AgentRun, run_id))
         offered = await _offers(chart, run_id, asked)
         # Somebody outside has none of the tools.
         assert ("world_look" in offered) is (who != _of(OUTSIDE))
@@ -436,6 +585,7 @@ async def test_a_temporary_chat_leaves_no_note(chart: Chart) -> None:
     async with chart.acme.app_session(chart.acme.tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
         run.context = {**run.context, "temporary_chat": True}
+        await inherit_areas(db, run)
     assert "world_note" not in await _offers(chart, run_id, agent)
     said = await _in_process(chart, run_id, agent, "world_note", {"ref": str(firm), "text": "x"})
     assert said.startswith("ERROR") and not await _stored(chart)
@@ -460,11 +610,19 @@ async def test_a_run_writes_so_many_notes(chart: Chart) -> None:
     agent = await _agent(chart, *ALL_ODOO)
     run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
     call = {"ref": str(firm), "text": "x"}
-    for _ in range(notes.PER_RUN):
-        assert (await _in_process(chart, run_id, agent, "world_note", call)).startswith("Noted")
+    for n in range(notes.PER_RUN):
+        said = await _in_process(chart, run_id, agent, "world_note", {**call, "text": f"n{n}"})
+        assert said.startswith("Noted")
     for ref in (firm, uuid.uuid4()):
         said = await _in_process(chart, run_id, agent, "world_note", {**call, "ref": str(ref)})
         assert said.startswith("ERROR") and str(notes.PER_RUN) in said
+    # What it wrote already is no further one.
+    again = {**call, "text": "n0"}
+    assert (await _in_process(chart, run_id, agent, "world_note", again)).startswith("Noted")
+    order = await chart.ref("S1", "sale.order")
+    other = {"ref": str(order), "text": "n0"}
+    said = await _in_process(chart, run_id, agent, "world_note", other)
+    assert said.startswith("ERROR") and str(notes.PER_RUN) in said
     assert len(await _stored(chart)) == notes.PER_RUN
 
 
@@ -527,6 +685,61 @@ async def test_a_note_outlives_the_map_its_agent_and_its_run(chart: Chart) -> No
     assert (note["text"], note["byAgent"], note["agent"]) == ("They pay late", True, None)
     [row] = await _stored(chart)
     assert (row.run_id, row.agent_id) == (None, None) and row.data_rights
+
+
+async def _after(chart: Chart, record: dict[str, Any]) -> int:
+    """The notes left of one just old enough and one that is not."""
+    now = dt.datetime.now(dt.UTC)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.WorldNote))
+        for age in (KEPT_FOR + dt.timedelta(days=1), KEPT_FOR - dt.timedelta(days=1)):
+            of = {"text": "x", "by_agent": False, "created_at": now - age}
+            db.add(m.WorldNote(tenant_id=chart.acme.tenant, **record, **of))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await prune(db, tenant_id=chart.acme.tenant, now=now)
+    return len(await _stored(chart))
+
+
+async def test_notes_at_what_is_no_longer_there_go_after_24_months(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    source = chart.sources["odoo"]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        row = await db.get_one(m.WorldRef, firm)
+        place = await db.get_one(m.WorldSource, source)
+        record = {
+            "system_key": place.system_key,
+            "target": place.target,
+            "entity": row.entity,
+            "record_id": row.record_id,
+        }
+    of = {"tenant_id": chart.acme.tenant, "source_id": source}
+    cursor = m.WorldCursor(**of, entity=record["entity"], phase="live")
+    await chart.add(cursor)
+    assert await _after(chart, record) == 2, "its record is there"
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.WorldRef))
+    assert await _after(chart, record) == 1
+    assert await _after(chart, {**record, "target": "elsewhere"}) == 2
+    assert await _after(chart, {**record, "entity": "never.read"}) == 2
+    # Not read completely, or it cannot be told.
+    for model, row_id, fields, back in (
+        (m.WorldCursor, cursor.id, {"phase": "older"}, {"phase": "live"}),
+        (m.WorldCursor, cursor.id, {"token": {"refused": True}}, {"token": {"refused": False}}),
+        (m.WorldSource, source, {"state": "filling"}, {"state": "live"}),
+        (m.WorldSource, source, {"state": "paused"}, {"state": "live"}),
+        (m.WorldSource, source, {"state": "failed"}, {"state": "live"}),
+    ):
+        await chart.acme.change(model, row_id, **fields)
+        assert await _after(chart, record) == 2, fields
+        await chart.acme.change(model, row_id, **back)
+        assert await _after(chart, record) == 1, back
+    # The same place is read through a second connection, and that is not done.
+    second = await chart.on("twin", of="odoo", target=record["target"], state="filling")
+    await chart.acme.change(m.WorldSource, second, system_key=record["system_key"])
+    assert await _after(chart, record) == 2
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.WorldSource))
+    assert await _after(chart, record) == 2, "switched off"
 
 
 async def test_a_record_of_another_place_has_other_notes(chart: Chart) -> None:

@@ -70,6 +70,10 @@ ALLOWED: dict[str, str] = {
         "whether a run's agent is somebody's own, so that nothing of it is noted, and "
         "which login the agent would get; nothing of either row is kept or shown"
     ),
+    "data_rights/private_work.py": (
+        "whether an agent is Oscar or somebody's own, so that its run writes nothing others "
+        "read; nothing of the row is kept or shown"
+    ),
     "api/v1/catalog.py": "a different permission (catalog:view), id-only reads",
     "guardrails/card_rule.py": (
         "loads the agent of a card its caller already decided (load_for_actor) "

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
+from oc8.data_rights.private_work import holds_private_words
 from oc8.data_rights.touched import system_in
 from oc8.db.savepoints import contained
 from oc8.ids import uuid_or_none
@@ -44,6 +45,7 @@ from oc8.world.looks import Fact
 from oc8.world.read import Card, Line, Link, Links, Marks, Record, Thing
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
+    NO_NOTES,
     WORLD_ASK,
     WORLD_CONNECT,
     WORLD_FIND,
@@ -93,21 +95,21 @@ async def world_tools_for(
         sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
             return frozenset()
-    return await _open_to(db, run, agent, asker)
+    tools = await _open_to(db, run, asker)
+    if WORLD_NOTE.name in tools and await holds_private_words(db, run):
+        tools -= {WORLD_NOTE.name}
+    return tools
 
 
-async def _open_to(
-    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
-) -> frozenset[str]:
-    """The tools whoever `run` asks for may use. What they answer, `world_sight` decides."""
+async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset[str]:
+    """The tools whoever `run` asks for may use. What they answer, `world_sight` decides,
+    and whether the run may leave a note, `holds_private_words`."""
     from oc8.authz.authority import authority_for_member
     from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
     from oc8.data_rights.releases import live_member
     from oc8.runtime.person import claimed_role
 
     tools = WORLD_TOOL_NAMES
-    if not await _may_note(db, run, agent):
-        tools -= {WORLD_NOTE.name}
     if asker.kind == "automatic":
         return tools
     # An area released to people outside is for what an agent tells them, not for them to
@@ -122,19 +124,6 @@ async def _open_to(
     role = claimed_role(run, member.id) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
     return tools if perm(WORLD, VIEW) in authority.tenant_wide else frozenset()
-
-
-async def _may_note(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> bool:
-    """Only an agent of a department: others read a note, and what somebody says to Oscar
-    or their own agent is theirs. A temporary chat leaves nothing behind."""
-    from oc8.chat.temporary import in_temporary_chat
-    from oc8.departments.personal import withholds_content_from_trail
-
-    return not (
-        agent.is_tenant_assistant
-        or await withholds_content_from_trail(db, agent.id)
-        or await in_temporary_chat(db, run.context)
-    )
 
 
 async def _asker_of(db: AsyncSession, run: m.AgentRun) -> Asker:
@@ -175,8 +164,11 @@ async def execute_world_tool(
     originating_operator: str | None = None,
 ) -> str:
     """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
-    if run is None or tc.name not in await _open_to(db, run, agent, await _asker_of(db, run)):
+    if run is None or tc.name not in await _open_to(db, run, await _asker_of(db, run)):
         return f"ERROR: {tc.name} is not available in this run"
+    # Asked again: what the run was told since it was offered the tool may be private.
+    if tc.name == WORLD_NOTE.name and await holds_private_words(db, run):
+        return f"ERROR: {NO_NOTES}"
     try:
         asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
     except _Refused as exc:
@@ -513,9 +505,10 @@ async def _write_note(
         words = notes.cleaned(arguments.get("text"))
     except ValueError as exc:
         raise _Refused(f"`text` {exc}") from None
-    if await notes.full(db, run):
+    no_more = _Refused(f"this run has written its {notes.PER_RUN} notes")
+    if await notes.full(db, run) and not await notes.has_written(db, run, words):
         # Before anything is looked up, so that it says nothing of the record.
-        raise _Refused(f"this run has written its {notes.PER_RUN} notes")
+        raise no_more
 
     async def there(db: AsyncSession, sight: WorldSight, _: AsAsked) -> read.Spot | None:
         return await read.spot(db, sight, ref_id)
@@ -524,7 +517,8 @@ async def _write_note(
     told = None
     if (at := asked.answer) is not None:
         # After the run was marked with the look: the note carries that too.
-        await notes.write_for_run(db, at.name, words, run=run)
+        if not await notes.write_for_run(db, at.name, words, run=run):
+            raise no_more
         told = _Told(
             at.made_from,
             parts={"noted": [_set(ref=str(ref_id), kind=at.card.kind, name=_clean(at.card.name))]},

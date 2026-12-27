@@ -14,10 +14,18 @@ import pytest
 from sqlalchemy import select, update
 
 from oc8 import models as m
+from oc8.approvals.service import decide_approval
+from oc8.authz.scope import AgentActor
 from oc8.batches import driver
 from oc8.collab import flow_agent_stage, flow_approval_stage
 from oc8.collab.flow_agent_stage import run_key
-from oc8.collab.flow_context import FLOW_SOURCE, HISTORY_KEY, REPEAT_KEY, stage_state
+from oc8.collab.flow_context import (
+    FLOW_SOURCE,
+    FLOW_STAGE_KEY,
+    HISTORY_KEY,
+    REPEAT_KEY,
+    stage_state,
+)
 from oc8.collab.flow_engine import (
     FLOW_CANCELLED_KIND,
     HISTORY_ENTRIES,
@@ -29,6 +37,7 @@ from oc8.collab.flow_engine import (
 )
 from oc8.collab.flow_for_each_stage import record_batch_end
 from oc8.config import get_settings
+from oc8.data_rights.touched import PRIVATE_WORDS, entries_of
 from oc8.runtime.states import RunState
 from tests.batches.test_driver import _runs
 from tests.batches.test_end_to_end import _says, _Scripted, _submits
@@ -46,7 +55,7 @@ from tests.collab.test_flow_agent_stage import (
     _starter,
     _transition,
 )
-from tests.collab.test_flow_approval_stage import _card, _decide
+from tests.collab.test_flow_approval_stage import _approver, _card, _decide
 from tests.conftest import AppSessionFactory
 from tests.factories import _make_agent
 
@@ -722,6 +731,32 @@ async def test_decided_rejection_note_reaches_the_rerun_instruction(
     await _execute(second)
     prompt = "\n".join(str(msg.content) for msg in router.requests[0].messages)
     assert "Feedback: Preis zu hoch" in prompt
+
+
+@pytest.mark.parametrize(
+    ("oscar", "reason", "private"),
+    [(True, "They are broke", True), (False, "They are broke", False), (True, None, False)],
+)
+async def test_a_reason_oscar_wrote_makes_the_next_round_private(
+    app_session: AppSessionFactory, oscar: bool, reason: str | None, private: bool
+) -> None:
+    """He has it out of a conversation with whom he decides for."""
+    _agent, run = await _start(app_session, _offer)
+    run = await _finish(app_session, run, "draft", {"amount": 1})
+    assert PRIVATE_WORDS not in entries_of((await _stage_run(app_session, run, "draft")).context)
+    card = await _card(app_session, run, "finance")
+    assert card.department_id is not None
+    async with app_session(card.tenant_id) as db:
+        actor: Any = await _approver(db, card.tenant_id, card.department_id)
+        if oscar:
+            actor = AgentActor(member=actor.member, scope=actor.scope)
+        live = await db.get_one(m.ApprovalRequest, card.id)
+        of = {"tenant_id": card.tenant_id, "actor": actor, "reason": reason}
+        await decide_approval(db, live, decision="reject", **of)
+    await _idle()
+    second = await _stage_run(app_session, await _reload(app_session, run), "draft")
+    assert second.context[FLOW_STAGE_KEY]["round"] == 2
+    assert (PRIVATE_WORDS in entries_of(second.context)) is private
 
 
 async def test_expired_card_settles_rejected_without_repeat(

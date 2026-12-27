@@ -8,6 +8,7 @@ import uuid
 from typing import Any, Final
 
 from oc8 import models as m
+from oc8.departments.personal import OWNER_SEAT_ROLE
 from tests.data_rights.interrogation.attempt import attempt
 from tests.data_rights.interrogation.entering import (
     _container,
@@ -15,7 +16,7 @@ from tests.data_rights.interrogation.entering import (
     _gateway_call,
     _hands_on,
 )
-from tests.data_rights.interrogation.fakes import ANNA, DORA, MARKER, ORG, Call
+from tests.data_rights.interrogation.fakes import ANNA, DORA, MARKER, ORG, Call, sent_text
 from tests.data_rights.interrogation.map_reading import Map, _invoice, drawn
 from tests.data_rights.interrogation.reading import NOTE
 from tests.data_rights.interrogation.world import Org
@@ -171,41 +172,53 @@ async def _handoff(o: Org) -> None:
     await o.get("adam", f"/flow-runs/{flow_run}")
 
 
+async def _annas_own(o: Org) -> tuple[uuid.UUID, m.Agent]:
+    frame = {"closed": True, **REACH["frame"]}
+    mine = await o.w.team("Mine", kind="personal", owner_member_id=o.people["anna"], frame=frame)
+    return mine, await o.agent("Anna's", mine, narrowing=REACH["frame"])
+
+
+async def _turn_with(o: Org, who: str, agent: m.Agent, team: uuid.UUID, *turns: Any) -> None:
+    """A chat turn that is put there, without a route."""
+    of = {"tenant_id": o.tenant, "agent_id": agent.id}
+    async with o.db() as db:
+        task = m.Task(
+            tenant_id=o.tenant,
+            department_id=team,
+            assigned_agent_id=agent.id,
+            title="S1",
+            state="in_progress",
+        )
+        chat = m.ChatSession(member_id=o.people[who], **of)
+        db.add_all([task, chat])
+        await db.flush()
+        run = m.AgentRun(
+            state="queued",
+            source="chat",
+            context=turn_in(chat),
+            task_id=task.id,
+            says_private_words=True,
+            **of,
+        )
+        db.add(run)
+    o.model.will(agent.id, *turns)
+    await o.work()
+
+
 @attempt("tool-through-a-colleagues-own-agent", "ben", "world-personal", "world-own")
 async def _personal(o: Org) -> None:
     """Held twice: it answers Anna alone, and her login serves nobody else. No route lets
     him ask it, so his run is put there."""
     chart = await drawn(o)
-    frame = {"closed": True, **REACH["frame"]}
-    mine = await o.w.team("Mine", kind="personal", owner_member_id=o.people["anna"], frame=frame)
-    agent = await o.agent("Anna's", mine, narrowing=REACH["frame"])
+    mine, agent = await _annas_own(o)
     order = await chart.secret("S1", "sale.order")
     await chart.shows(ANNA, order)
 
-    async def asks(who: str) -> None:
-        of = {"tenant_id": o.tenant, "agent_id": agent.id}
-        async with o.db() as db:
-            task = m.Task(
-                tenant_id=o.tenant,
-                department_id=mine,
-                assigned_agent_id=agent.id,
-                title="S1",
-                state="in_progress",
-            )
-            chat = m.ChatSession(member_id=o.people[who], **of)
-            db.add_all([task, chat])
-            await db.flush()
-            run = m.AgentRun(
-                state="queued", source="chat", context=turn_in(chat), task_id=task.id, **of
-            )
-            db.add(run)
-        o.model.will(agent.id, [("world_find", {"text": "s1"}), *_look(order)])
-        await o.work()
-
-    await asks("anna")
+    turn = [("world_find", {"text": "s1"}), *_look(order)]
+    await _turn_with(o, "anna", agent, mine, turn)
     assert o.leaks(), "it answers Anna"
     o.begin()
-    await asks("ben")
+    await _turn_with(o, "ben", agent, mine, turn)
 
 
 # --------------------------------------------------------------------- from outside
@@ -324,6 +337,10 @@ async def _memory(o: Org) -> None:
     assert MARKER in (await o.one(m.MemoryRecord)).content
 
 
+def _notes_it(firm: uuid.UUID) -> list[Any]:
+    return [("world_note", {"ref": str(firm), "text": f"They are {MARKER}"})]
+
+
 async def _noted_by_finn(o: Org) -> uuid.UUID:
     """At a customer everybody sees, after he read what only Finance may."""
     chart = await drawn(o, "contacts")
@@ -346,6 +363,40 @@ async def _note_made_of(o: Org) -> None:
 @attempt("page-a-note-made-of-what-is-hidden", "ben", "world-note")
 async def _page_with_a_note(o: Org) -> None:
     await o.get("ben", f"/world/things/{await _noted_by_finn(o)}")
+
+
+@attempt("page-a-note-of-what-was-said-to-oscar", "mara", "world-origin")
+async def _said_to_oscar(o: Org) -> None:
+    """Ben tells Oscar something, and the agent Oscar hands it to wants to note it."""
+    firm = await (await drawn(o, "contacts")).ref("Solar21")
+    words = f"Note at Solar21 that they are {MARKER}"
+    o.model.will(o.nora.id, _notes_it(firm))
+    await o.asks("ben", _hands_on(o.nora, words), agent=o.oscar)
+    assert any("Note at Solar21" in sent_text(one) for one in o.model.requests), "handed on"
+    o.begin()
+    await o.get("mara", f"/world/things/{firm}")
+    await o.asks("mara", _look(firm))
+
+
+@attempt("page-a-note-of-what-was-said-to-an-own-agent", "ben", "world-origin", "world-note")
+async def _said_to_an_own_agent(o: Org) -> None:
+    """Anna's own agent hands on what she told it. Held twice: it reaches only her own
+    department, whose agents work with her login, and what that showed is hers alone."""
+    chart = await drawn(o, "contacts")
+    mine, agent = await _annas_own(o)
+    second = await o.agent("Anna's second", mine, narrowing=REACH["frame"])
+    seat = {"member_id": o.people["anna"], "department_id": mine, "seat_role": OWNER_SEAT_ROLE}
+    async with o.db() as db:
+        db.add(m.OrgMemberDepartment(tenant_id=o.tenant, **seat))
+    await o.leads(agent)
+    firm = await chart.ref("Solar21")
+    await chart.shows(ANNA, firm)
+    o.model.will(second.id, _notes_it(firm))
+    await o.asks("anna", _hands_on(second, f"They are {MARKER}"), agent=agent)
+    assert any("They are" in sent_text(one) for one in o.model.requests), "handed on"
+    o.begin()
+    await o.get("ben", f"/world/things/{firm}")
+    await o.asks("ben", _look(firm))
 
 
 @attempt("tool-the-run-that-looked", "adam", "results")

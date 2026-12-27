@@ -48,9 +48,7 @@ async def test_reclaimed_queued_run_executes(app_session: AppSessionFactory) -> 
         repo = RunRepository(s)
         # Bare agent id: execute_run will fail it (agent not found), which is
         # enough to prove the queued branch drove it through the normal path.
-        run = await repo.create(
-            tenant_id=tenant, agent_id=uuid.uuid4(), context={"task": "do it"}
-        )
+        run = await repo.create(tenant_id=tenant, agent_id=uuid.uuid4(), context={"task": "do it"})
         run_id = run.id
 
     await recover_reclaimed(_reclaimed(run_id, tenant))
@@ -80,9 +78,7 @@ async def test_reclaimed_running_run_fails_with_lease_lost(
         s.add(agent)
         await s.flush()
         repo = RunRepository(s)
-        run = await repo.create(
-            tenant_id=tenant, agent_id=agent.id, context={"task": "do it"}
-        )
+        run = await repo.create(tenant_id=tenant, agent_id=agent.id, context={"task": "do it"})
         await repo.transition(run, RunState.RUNNING)
         run_id, agent_id = run.id, agent.id
         await _last_beat(s, run_id, ago=ABANDONED_AFTER * 2)
@@ -152,7 +148,7 @@ async def test_reclaimed_terminal_run_is_untouched(
         )
         await repo.transition(run, RunState.RUNNING)
         await repo.transition(run, RunState.DONE)
-        run_id = run.id
+        run_id, before = run.id, dict(run.context)
 
     await recover_reclaimed(_reclaimed(run_id, tenant))
 
@@ -161,7 +157,7 @@ async def test_reclaimed_terminal_run_is_untouched(
         assert refreshed is not None
         # A terminal run is a duplicate delivery: state and context untouched.
         assert refreshed.state == RunState.DONE.value
-        assert refreshed.context == {"task": "done it"}
+        assert refreshed.context == before
 
 
 async def test_reclaimed_missing_run_is_noop() -> None:

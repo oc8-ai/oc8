@@ -81,6 +81,7 @@ from oc8.capas.manifest import BULK_TOOLS
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.data_rights.decide import login_key
+from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
 from oc8.data_rights.touched import (
     AREAS_KEY,
     READ_BY_KEY,
@@ -97,6 +98,7 @@ from oc8.data_rights.touched import (
     run_mark,
     stored_mark,
     system_key,
+    without_private_words,
 )
 from oc8.db.lists import one_of
 from oc8.db.savepoints import contained, rolled_back_by, staged_inside
@@ -863,7 +865,8 @@ def _event(
         "what": what,
         "happened_at": at,
         "params": {"agent_id": str(run.agent_id), **params},
-        "data_rights": mark,
+        # Codes and names of agents, none of the words the run was told.
+        "data_rights": without_private_words(mark),
         "run_id": run.run_id,
         "approval_id": None,
         "member_id": None,
@@ -1330,8 +1333,10 @@ def _decision(
     people: Collection[uuid.UUID],
 ) -> Event:
     assert card.decided_at is not None
+    # An agent's words are out of a private conversation, and more people see the record.
+    private = PRIVATE_WORDS_KEY in (card.payload or {})
     said = {
-        **({"reason": card.reason} if card.reason else {}),
+        **({"reason": card.reason} if card.reason and not private else {}),
         **({"outcome": came.outcome} if came is not None else {}),
     }
     event = _event(

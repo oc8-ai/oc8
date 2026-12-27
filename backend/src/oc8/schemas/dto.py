@@ -3163,6 +3163,8 @@ class LiveRunDTO(CamelModel):
     id: str
     state: str
     source: str
+    #: As on `RunDTO`.
+    thing: Literal["given", "nothing", "not_read"] | None = None
     created_at: str
     trigger: LiveTriggerDTO
     output: str | None = None
@@ -4076,7 +4078,8 @@ class WorldNoteDTO(CamelModel):
     person: str | None
     agent: str | None
     mine: bool
-    #: `DELETE /world/notes/{id}`: whoever wrote it, or may correct the map.
+    #: `DELETE /world/notes/{id}`: whoever wrote it, whom the run that wrote it was for, or
+    #: who may correct the map.
     may_delete: bool = False
 
 

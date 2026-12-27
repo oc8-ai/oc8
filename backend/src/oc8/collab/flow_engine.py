@@ -38,7 +38,7 @@ from oc8.collab.flow_spec import (
 )
 from oc8.collab.handoff import HandoffError, PayloadInvalid, create_handoff, reject_handoff
 from oc8.data_rights.asker import ASKER_KEY, asker_after_words, asker_stamp, flow_run_asker
-from oc8.data_rights.touched import FLOW_AREAS_KEY
+from oc8.data_rights.touched import FLOW_AREAS_KEY, with_private_words
 
 if TYPE_CHECKING:
     from oc8.auth.principal import Principal
@@ -559,6 +559,7 @@ async def _go_back(
     *,
     by_person: bool = False,
     decided_by: uuid.UUID | None = None,
+    private_words: bool = False,
 ) -> bool:
     """Send the run back by `stage`'s repeat rule: its round set (`back_to`
     and everything downstream of it) runs again as the next round.
@@ -575,7 +576,8 @@ async def _go_back(
     person wrote the reason (`by_person`, the member `decided_by`), the flow
     answers to them from here on (`asker_after_words`), and it uses nobody's
     account any more unless they are the member whose account its stages use,
-    `started_by`.
+    `started_by`. `private_words`: an agent wrote it for them, out of a
+    conversation of theirs, and the next round reads it.
 
     `back_to` may be skipped in the new round (its condition no longer
     holds), and with it every stage downstream. Then nothing re-ran: the
@@ -618,6 +620,8 @@ async def _go_back(
             context[FLOW_ASKER_KEY] = asker_stamp(after)[ASKER_KEY]
         if words_withhold_account(run, decided_by):
             context[FLOW_WITHHELD_KEY] = True
+    if private_words:
+        context[FLOW_AREAS_KEY] = with_private_words(context.get(FLOW_AREAS_KEY))
     run.context = {**context, HISTORY_KEY: histories, REPEAT_KEY: rules}
     ended = stage_state(run, stage.id)
     for stage_id in members:
@@ -652,6 +656,7 @@ async def _apply_outcome(
     reason: str | None = None,
     reason_source: str | None = None,
     decided_by: uuid.UUID | None = None,
+    private_words: bool = False,
     repeatable: bool = True,
 ) -> None:
     fields: dict[str, Any] = {"kind": stage.kind, "status": outcome}
@@ -669,7 +674,15 @@ async def _apply_outcome(
         why = reason if reason is not None else (error or "")
         by_person = reason_source == "approval" and bool((reason or "").strip())
         if await _go_back(
-            db, run, spec, stage, why, source, by_person=by_person, decided_by=decided_by
+            db,
+            run,
+            spec,
+            stage,
+            why,
+            source,
+            by_person=by_person,
+            decided_by=decided_by,
+            private_words=private_words,
         ):
             return
     if outcome in ENDS_RUN and not _handled(spec, f"{stage.id}.{outcome}"):
@@ -714,6 +727,7 @@ async def record_outcome(
     reason: str | None = None,
     reason_source: str | None = None,
     decided_by: uuid.UUID | None = None,
+    private_words: bool = False,
     repeatable: bool = True,
     expect: Mapping[str, str] | None = None,
 ) -> None:
@@ -771,6 +785,7 @@ async def record_outcome(
         reason=reason,
         reason_source=reason_source,
         decided_by=decided_by,
+        private_words=private_words,
         repeatable=repeatable,
     )
 

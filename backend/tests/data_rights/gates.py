@@ -220,7 +220,7 @@ class Gate:
                 state="running",
                 source=source,
                 context={**self._bound(), **context},
-                **fields,
+                **{"says_private_words": True, **fields},
             )
             db.add(run)
             await db.flush()

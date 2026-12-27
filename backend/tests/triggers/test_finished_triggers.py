@@ -339,7 +339,11 @@ async def test_the_started_flow_holds_what_the_run_read(app_session: AppSessionF
     mark = {"data_areas": ["odoo_mcp/odoo:accounting"], "data_areas_unasked": True}
     async with app_session(agent.tenant_id) as db:
         told_by = m.AgentRun(
-            tenant_id=agent.tenant_id, agent_id=agent.id, state="done", source="rehearsal"
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            state="done",
+            source="rehearsal",
+            says_private_words=True,
         )
         told_by.context = dict(mark)
         db.add(told_by)
@@ -355,6 +359,7 @@ async def test_the_started_flow_holds_what_the_run_read(app_session: AppSessionF
         # The run above does not say which agent read it.
         "data_areas_read_by": [f"{uuid.UUID(int=0)} {entry}" for entry in mark["data_areas"]],
         "agents": [str(agent.id)],
+        "says_private_words": True,
     }
 
 
