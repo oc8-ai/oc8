@@ -1,29 +1,32 @@
-"""Who is who. Whoever sees the map sees name, department and job title of everybody
+"""Who's who. Whoever sees the map sees name, department and job title of everybody
 (`directory.read`); switching it on, typing and hiding is for who manages the members.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1.world import Text, nothing
 from oc8.authz.permissions import MANAGE, MEMBER, VIEW, WORLD, perm
-from oc8.directory import read, store
+from oc8.directory import read, source, store
 from oc8.schemas.dto import (
     ColleagueDTO,
     ColleaguesDTO,
     DirectoryEntriesDTO,
     DirectoryEntryDTO,
     DirectorySettingsDTO,
+    DirectorySourceDTO,
 )
 from oc8.schemas.requests import (
+    AcceptDirectoryReadingRequest,
     AddDirectoryEntryRequest,
     ChangeDirectoryEntryRequest,
     DirectorySettingsRequest,
@@ -46,6 +49,8 @@ def _problems() -> Iterator[None]:
         yield
     except store.Fetched:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "fetched"}) from None
+    except store.MemberHasEntry:
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "member_has_entry"}) from None
     except store.UnknownMember:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "unknown_member"}
@@ -79,17 +84,41 @@ async def list_colleagues(
 async def show_directory_settings(
     db: DbSession, principal: CurrentPrincipal
 ) -> DirectorySettingsDTO:
-    return DirectorySettingsDTO(enabled=await read.switched_on(db, principal.tenant_id))
+    return await _settings(db, principal.tenant_id)
 
 
 @router.put("/settings", response_model=DirectorySettingsDTO, dependencies=_MANAGE)
 async def change_directory_settings(
     body: DirectorySettingsRequest, db: DbSession, principal: CurrentPrincipal
 ) -> DirectorySettingsDTO:
-    if not await store.switch(db, principal, on=body.enabled):
+    if not await source.switch(db, principal, on=body.enabled):
         raise nothing()
+    told = await _settings(db, principal.tenant_id)
     await db.commit()
-    return DirectorySettingsDTO(enabled=body.enabled)
+    return told
+
+
+@router.post("/read", response_model=DirectorySettingsDTO, dependencies=_MANAGE)
+async def read_directory_now(db: DbSession, principal: CurrentPrincipal) -> DirectorySettingsDTO:
+    """Soon: the scheduler reads it, not this request."""
+    if not await source.ask_to_read(db, principal.tenant_id, now=_now()):
+        raise nothing()
+    told = await _settings(db, principal.tenant_id)
+    await db.commit()
+    return told
+
+
+@router.post("/accept", response_model=DirectorySettingsDTO, dependencies=_MANAGE)
+async def accept_directory_reading(
+    body: AcceptDirectoryReadingRequest, db: DbSession, principal: CurrentPrincipal
+) -> DirectorySettingsDTO:
+    """That so many fewer people are there now is right. It is read once more, and taken
+    over if it has at least as many as were seen."""
+    if not await source.accept(db, principal, found=body.found, now=_now()):
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "nothing_to_accept"})
+    told = await _settings(db, principal.tenant_id)
+    await db.commit()
+    return told
 
 
 @router.get("/entries", response_model=DirectoryEntriesDTO, dependencies=_MANAGE)
@@ -149,11 +178,23 @@ async def remove_directory_entry(
     await db.commit()
 
 
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
+async def _settings(db: AsyncSession, tenant_id: uuid.UUID) -> DirectorySettingsDTO:
+    found = await source.status(db, tenant_id, now=_now())
+    return DirectorySettingsDTO(
+        enabled=await read.switched_on(db, tenant_id),
+        source=DirectorySourceDTO.model_validate(found) if found is not None else None,
+    )
+
+
 def _typed(body: AddDirectoryEntryRequest | ChangeDirectoryEntryRequest) -> dict[str, Any]:
     return {name: getattr(body, name) for name in store.TYPED if name in body.model_fields_set}
 
 
-def _entry(row: m.DirectoryPerson) -> DirectoryEntryDTO:
+def _entry(row: store.Entry) -> DirectoryEntryDTO:
     return DirectoryEntryDTO(
         id=row.id,
         name=row.name,

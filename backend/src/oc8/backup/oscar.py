@@ -709,6 +709,7 @@ KEPT: Final[Mapping[str, str]] = {
     "lost_system_name": _COMPANY,
     "world_correction": "two record ids, whether they are the same thing, who said so: no text",
     "department": _COMPANY,
+    "directory_hidden": "whom an administrator does not show: no chat writes it",
     "directory_person": "who works here, typed by an administrator or fetched: no chat writes it",
     "flow": _COMPANY,
     "flow_version": _COMPANY,

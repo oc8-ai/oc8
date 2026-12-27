@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from oc8 import models as m
+from oc8.directory.hiding import entry_key, hide
 from oc8.directory.read import DIRECTORY_SETTING, Colleague, people
 from tests.conftest import AppSessionFactory
 
@@ -20,11 +21,9 @@ class Firm:
 
     async def member(self, name: str = "", mail: str | None = None, **fields: Any) -> uuid.UUID:
         async with self.app_session(self.tenant) as db:
-            subject = fields.pop("subject", uuid.uuid4().hex)
+            fields = {"subject": uuid.uuid4().hex, "subject_uuid": uuid.uuid4(), **fields}
             row = m.OrgMember(
                 tenant_id=self.tenant,
-                subject=subject,
-                subject_uuid=uuid.uuid4(),
                 display_name=name,
                 email=mail,
                 **fields,
@@ -33,7 +32,9 @@ class Firm:
             await db.flush()
             return row.id
 
-    async def entry(self, name: str | None, source: str = "hand", **fields: Any) -> uuid.UUID:
+    async def entry(
+        self, name: str, source: str = "hand", *, hidden: bool = False, **fields: Any
+    ) -> uuid.UUID:
         async with self.app_session(self.tenant) as db:
             row = m.DirectoryPerson(
                 tenant_id=self.tenant,
@@ -44,9 +45,11 @@ class Firm:
             )
             db.add(row)
             await db.flush()
+            if hidden:
+                await hide(db, self.tenant, entry_key(source, row.there))
             return row.id
 
-    async def fetched(self, name: str | None, **fields: Any) -> uuid.UUID:
+    async def fetched(self, name: str, **fields: Any) -> uuid.UUID:
         return await self.entry(name, "microsoft", **fields)
 
     async def people(self, text: str | None = None) -> list[Colleague]:

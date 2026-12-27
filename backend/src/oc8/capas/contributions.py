@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from oc8.channels.base import ChannelFactory
+    from oc8.directory.contract import Directory, RegisteredDirectory
     from oc8.events.sources import Poller, RegisteredPoller
     from oc8.events.webhooks import Handshake, Parse, Route, Verify, WebhookSource
     from oc8.knowledge.access import AccessVerifier, PrincipalResolver
@@ -67,6 +68,8 @@ class PluginContributions:
         self.access_verifiers: dict[str, AccessVerifier] = {}
         # key -> reads members' own appointments, mails or chats (`oc8.world.own`).
         self.own_feeds: dict[str, RegisteredFeed] = {}
+        # key -> reads who works at the company (`oc8.directory`).
+        self.directory_sources: dict[str, RegisteredDirectory] = {}
 
     def add_connector(self, connector: Connector) -> None:
         type_id = getattr(connector, "type_id", "")
@@ -326,6 +329,22 @@ class PluginContributions:
             optional=optional,
         )
 
+    def add_directory_source(self, key: str, source: Directory, *, credential_type: str) -> None:
+        """Who works at the company, for "who's who": see `oc8.directory.contract`. Read
+        with the app login this plugin's own setup makes (`[plugin.setup.oauth_provision]`)
+        of a login of `credential_type`, never with a member's. `key` is the name of that
+        directory, which the table of people has to know (`directory_person.source`)."""
+        from oc8.directory.contract import RegisteredDirectory
+        from oc8.directory.store import MICROSOFT
+
+        if key != MICROSOFT:
+            raise ValueError("a directory the table of people does not know")
+        if not callable(getattr(source, "people", None)):
+            raise ValueError("a directory needs `people`")
+        if not credential_type:
+            raise ValueError("a directory is read with a login")
+        self.directory_sources[key] = RegisteredDirectory(source, credential_type)
+
     def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:
         """The choices of a trigger setting that names `options_from = name`
         in this plugin's manifest: `async source(login_fields) -> [{"value":
@@ -434,6 +453,13 @@ def own_feeds_for(plugin_id: str) -> dict[str, RegisteredFeed]:
     may use one is `oc8.world.own.sources`' job."""
     entry = _catalogue.get(plugin_id)
     return dict(entry.own_feeds) if entry is not None else {}
+
+
+def directory_sources_for(plugin_id: str) -> dict[str, RegisteredDirectory]:
+    """Company directories contributed by ONE plugin, by key. Which organisation may use
+    one is `oc8.directory.source`' job."""
+    entry = _catalogue.get(plugin_id)
+    return dict(entry.directory_sources) if entry is not None else {}
 
 
 def forget(plugin_id: str) -> None:

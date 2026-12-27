@@ -1,5 +1,5 @@
 title = "Connect Microsoft 365"
-description = "Requires an Azure AD app registration with admin-consented Graph permissions — including Organization.Read.All, which is what the connection test itself reads. See docs/MICROSOFT365.md for the step-by-step walkthrough (app registration, the full permission list, granting admin consent, and where to find a SharePoint site ID) before submitting."
+description = "Requires an Azure AD app registration with admin-consented Graph permissions — including Organization.Read.All, which is what the connection test itself reads. To show who works at your company under \"Who's who\", also grant the application permission User.Read.All. See docs/MICROSOFT365.md for the step-by-step walkthrough (app registration, the full permission list, granting admin consent, and where to find a SharePoint site ID) before submitting."
 submit_label = "Save & test"
 
 # Required: nothing on this form is prefilled from an existing connection,

@@ -81,6 +81,9 @@ EXCLUDED_TABLES: frozenset[str] = frozenset(
         "world_join",
         "world_event",
         "world_touch",
+        # how far the company's directory was fetched: what was fetched is not
+        # exported either, and is read again
+        "directory_source",
         # members' own appointments and mails: whoever makes a backup may not
         # see them. They are fetched again
         "world_own_source",
