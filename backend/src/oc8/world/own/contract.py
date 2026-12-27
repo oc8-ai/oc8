@@ -22,7 +22,15 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from oc8.knowledge.connectors.base import ResyncRequired
-from oc8.world.own.store import KEPT_AHEAD, KEPT_BACK, Kind, OwnChange, Participant, Role
+from oc8.world.own.store import (
+    KEPT_AHEAD,
+    KEPT_BACK,
+    MOST_PEOPLE,
+    Kind,
+    OwnChange,
+    Participant,
+    Role,
+)
 
 #: Why a feed is not read. Codes only: what a system said may quote an entry.
 OwnProblem = Literal[
@@ -157,6 +165,7 @@ def days(first: dt.date, after: dt.date) -> tuple[dt.datetime, dt.datetime]:
 
 
 __all__ = [
+    "MOST_PEOPLE",
     "Busy",
     "Kind",
     "LoginRefused",

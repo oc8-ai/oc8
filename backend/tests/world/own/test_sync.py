@@ -469,6 +469,37 @@ async def test_a_resync_removes_only_when_the_new_reading_ended(
     assert set(await own.entries()) == {"m1", "m2", "m3", "m4", "m7"}
 
 
+async def test_a_token_that_is_never_taken_is_tried_less_and_less(own: Own) -> None:
+    """Though a page of each new reading comes."""
+    own.feed.put(*(mail(f"m{n}") for n in range(4)))
+
+    def refuses(page: int) -> None:
+        if page or own.feed.began[-1] is not None:
+            raise ResyncRequired
+
+    own.feed.before = refuses
+    pauses = []
+    for _ in range(4):
+        began = own.clock
+        assert (await own.once()).problem == "no_answer"
+        next_at = (await own.source()).next_at
+        assert next_at is not None
+        pauses.append((next_at - began).total_seconds())
+        own.clock = next_at
+    assert pauses == [60, 120, 240, 480]
+
+    # Once a new reading has come to its end the next failure is the first one.
+    def refuses_the_old(_: int) -> None:
+        if own.feed.began[-1] is not None:
+            raise ResyncRequired
+
+    own.feed.before = refuses_the_old
+    await own.quiet()
+    own.feed.before = refuses
+    await own.once()
+    assert ((await own.source()).token or {})["failures"] == 1
+
+
 async def test_a_reading_that_fails_removes_nothing(own: Own) -> None:
     own.feed.put(*(mail(f"m{n}") for n in range(4)))
     await own.once()

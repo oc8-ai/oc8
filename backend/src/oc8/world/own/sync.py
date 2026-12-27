@@ -187,6 +187,8 @@ class _Pass:
         self.began, self.stopping = now, stopping
         self.result = PassResult()
         self.is_claimed = False
+        #: The feed's token was not taken, and it was begun anew.
+        self.is_anew = False
         #: As claimed.
         self.source: m.WorldOwnSource
         self.login: Login
@@ -364,6 +366,7 @@ class _Pass:
                     # It had no token to refuse.
                     raise _Later("no_answer") from None
                 self.progress = self.progress.anew(self.night)
+                self.is_anew = True
 
     async def _follow(self, registered: RegisteredFeed, login: OwnLogin, deadline: float) -> bool:
         """Read and store page after page. Whether it is up to date."""
@@ -386,12 +389,17 @@ class _Pass:
                         return False
                     raise _Later("no_answer") from None
                 if item is None:
-                    await self._store(waiting, self.progress.with_(whole=False), ended=True)
+                    ended = self.progress.with_(whole=False, failures=0)
+                    await self._store(waiting, ended, ended=True)
                     return True
                 if isinstance(item, OwnToken):
                     if len(json.dumps(item.value)) > MOST_TOKEN:
                         raise ValueError("a token of any length")
-                    await self._store(waiting, self.progress.with_(at=item.value, failures=0))
+                    # The first pages of one more new reading are no progress yet.
+                    failures = self.progress.failures if self.is_anew else 0
+                    await self._store(
+                        waiting, self.progress.with_(at=item.value, failures=failures)
+                    )
                     waiting, said = {}, 0
                     self.result.pages += 1
                     if self.result.pages >= PASS_PAGES:
