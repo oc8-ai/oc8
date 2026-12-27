@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.data_rights.touched import AREAS_KEY, entries_of, system_key
+from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, entries_of, read_by, system_key
 from oc8.db.savepoints import contained
 from oc8.records.links import _item_ref, records_in, safe_url, without_replay_note
 from oc8.runtime.fencing import one_line
@@ -130,6 +130,7 @@ async def give_numbers(
                 "url": source.url,
                 "system": source.system,
                 AREAS_KEY: sorted(source.entries),
+                READ_BY_KEY: sorted(read_by(run.agent_id, source.entries)),
             }
         )
         n += 1
@@ -289,7 +290,7 @@ def cited_numbers(text: str) -> frozenset[int]:
 
 def cited_records(context: Mapping[str, Any] | None, answer: str) -> list[dict[str, Any]]:
     """The records `answer` cites, as chat sources (`ChatSourceDTO`), each with its
-    entries: `chat.told.shown_parts` takes them off again."""
+    entries and who read them: `chat.told.shown_parts` takes them off again."""
     cited = cited_numbers(answer)
     return [
         {
@@ -299,6 +300,7 @@ def cited_records(context: Mapping[str, Any] | None, answer: str) -> list[dict[s
             "kind": KIND,
             "system": str(one.get("system") or ""),
             AREAS_KEY: one.get(AREAS_KEY),
+            READ_BY_KEY: one.get(READ_BY_KEY),
         }
         for one in _dicts((context or {}).get(RECORDS_KEY))
         if one.get("n") in cited

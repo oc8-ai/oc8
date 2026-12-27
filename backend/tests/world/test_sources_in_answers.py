@@ -41,7 +41,7 @@ HOST: Final = "https://odoo.acme.test"
 PAGES: Final = "https://pages.test"
 SOLAR: Final = f"{HOST}/web#id=1&model=res.partner&view_type=form"
 HIT: Final = {"n": 1, "title": "Prices", "url": "https://prices.test/a", "snippet": "up"}
-INTERNAL: Final = ("data_areas", "record_sources", "odoo_mcp")
+INTERNAL: Final = ("data_areas", "data_areas_read_by", "record_sources", "odoo_mcp")
 
 
 def _cites(answer: str) -> list[int]:
@@ -311,7 +311,8 @@ async def test_whoever_may_see_the_record_has_it_everywhere(nora: Citing) -> Non
     async with nora.world.app_session(nora.world.tenant) as db:
         member = await db.get_one(m.OrgMember, nora.anna)
         told = await get_messages(db, member=member, session_id=await nora.session())
-    assert told is not None and "Solar21" in repr(told) and "data_areas" not in repr(told)
+    assert told is not None and "Solar21" in repr(told)
+    assert not any(word in repr(told) for word in INTERNAL)
     for kind in ("md", "json"):
         text = await nora.exported(kind)
         assert "Solar21" in text and SOLAR in text and "data_areas" not in text

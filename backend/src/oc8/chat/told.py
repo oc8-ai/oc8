@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.data_rights.results import hidden_among, seen_of_a_record
-from oc8.data_rights.touched import AREAS_KEY, entries_of, runs_behind
+from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, entries_of, runs_behind
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.records.sources import KIND, in_words, part_items
@@ -73,6 +73,10 @@ class Told:
 type Parts = list[dict[str, Any]] | None
 
 
+#: Of a stored source, what is for nobody to read.
+_OF_THE_MARK: Final = (AREAS_KEY, READ_BY_KEY)
+
+
 def _parts_with(
     message: m.ChatMessage, may_see: Callable[[frozenset[str]], bool] = lambda _: False
 ) -> Parts:
@@ -82,7 +86,7 @@ def _parts_with(
     for part in message.parts or []:
         if isinstance(part, dict) and part.get("type") == "sources":
             items = [
-                {name: value for name, value in item.items() if name != AREAS_KEY}
+                {name: value for name, value in item.items() if name not in _OF_THE_MARK}
                 for item in part_items([part])
                 if item.get("kind") != KIND
                 or (isinstance(item.get(AREAS_KEY), list) and may_see(entries_of(item)))
