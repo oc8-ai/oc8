@@ -13,6 +13,7 @@ from sqlalchemy import delete, select
 from oc8 import models as m
 from oc8.approvals.service import decide_approval
 from oc8.authz.scope import AgentActor
+from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.collab import flow_approval_stage
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.connections.causal import DECISION_OF_KEY
@@ -25,6 +26,7 @@ from oc8.world.tools import execute_world_tool, world_tools_for
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import Chart
 from tests.world.test_notes import _stored
+from tests.world.test_read import statements
 from tests.world.test_sight import _agent
 from tests.world.test_tools import _in_process, _inside, _offers, _run_of
 
@@ -497,6 +499,137 @@ async def test_a_pin_that_is_gone_counts_as_private(chart: Chart, kind: str) -> 
     pins = [{"kind": kind, "id": str(uuid.uuid4()), "label": "x"}]
     await chart.acme.change(m.AgentRun, run_id, context={**turn.context, "context_manifest": pins})
     assert not await _may(chart, run_id, agent)
+
+
+# ----------------------------------------------------- and what was said there before
+
+
+async def _turn(chart: Chart, agent: m.Agent, chat: str | None = None, **more: Any) -> uuid.UUID:
+    """A turn of Anna's that was answered, in the chat or in a new one."""
+    run_id = await _run_of(chart, agent, await _anna(chart))
+    context = {**(await _run(chart, run_id)).context, **more}
+    if chat is not None:
+        context["chat_session_id"] = chat
+    await chart.acme.change(m.AgentRun, run_id, context=context)
+    await chart.add(
+        m.ChatMessage(
+            tenant_id=chart.acme.tenant,
+            session_id=uuid.UUID(context["chat_session_id"]),
+            role="assistant",
+            content="x",
+            run_id=run_id,
+        )
+    )
+    return run_id
+
+
+async def _chat_of(chart: Chart, run_id: uuid.UUID) -> str:
+    return str((await _run(chart, run_id)).context["chat_session_id"])
+
+
+@BY
+async def test_the_next_turn_reads_the_reason_again(
+    chart: Chart, oscar: bool, reason: str, may: bool
+) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    first = await _turn(chart, agent)
+    chat = await _chat_of(chart, first)
+    await _decides(chart, first, oscar=oscar, reason=reason)
+    following = await _turn(chart, agent, chat)
+    assert await _may(chart, following, agent) is may
+    # And who pins that chat to another.
+    pins = [{"kind": "chat_session", "id": chat, "label": "x"}]
+    pinning = await _turn(chart, agent, context_manifest=pins)
+    assert await _may(chart, pinning, agent) is may
+    # A chat that says nothing of it is as before.
+    assert await _may(chart, await _turn(chart, agent), agent)
+
+
+async def test_the_next_turn_reads_what_an_earlier_one_got_from_elsewhere(chart: Chart) -> None:
+    await _boss(chart)
+    agent, other = await _agent(chart, *ALL_ODOO), await _agent(chart, *ALL_ODOO)
+    oscar = await _agent(chart, *ALL_ODOO, is_tenant_assistant=True)
+    private = await _run_of(chart, oscar, await _anna(chart))
+    pins = [{"kind": "run", "id": str(private), "label": "x"}]
+    handed = await _delegated(chart, other, private)
+    for more in (
+        {"context_manifest": pins},
+        {"wake_of_run_id": str(handed)},
+    ):
+        first = await _turn(chart, agent, **more)
+        chat = await _chat_of(chart, first)
+        assert not await _may(chart, await _turn(chart, agent, chat), agent), more
+        pinned = [{"kind": "chat_session", "id": chat, "label": "x"}]
+        pinning = await _turn(chart, agent, context_manifest=pinned)
+        assert not await _may(chart, pinning, agent), more
+
+
+async def test_a_run_that_only_says_its_chat_was_temporary(chart: Chart) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    context = {**STAMP, TEMPORARY_CHAT_KEY: True}
+    assert not await _may(chart, await _run_of(chart, agent, source="cron", context=context), agent)
+
+
+async def test_two_chats_that_pin_each_other_end(chart: Chart) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    one, two = await _turn(chart, agent), await _turn(chart, agent)
+    for run_id, other in ((one, two), (two, one)):
+        pins = [{"kind": "chat_session", "id": await _chat_of(chart, other), "label": "x"}]
+        context = (await _run(chart, run_id)).context
+        await chart.acme.change(m.AgentRun, run_id, context={**context, "context_manifest": pins})
+    assert await _may(chart, one, agent)
+
+
+@BY
+async def test_the_next_message_of_a_messenger_reads_the_reason_again(
+    chart: Chart, oscar: bool, reason: str, may: bool
+) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    login = m.Credential(tenant_id=chart.acme.tenant, name="wa", credential_type="whatsapp_cloud")
+    await chart.add(login)
+
+    async def message(key: str) -> uuid.UUID:
+        ref = {"source": "whatsapp", "login_id": str(login.id), "key": key}
+        run_id = await _run_of(chart, agent, source="event", context={**STAMP, "conversation": ref})
+        await chart.add(
+            m.ConversationMessage(
+                tenant_id=chart.acme.tenant,
+                source="whatsapp",
+                login_id=login.id,
+                conversation_key=key,
+                direction="out",
+                kind="text",
+                text="x",
+                run_id=run_id,
+            )
+        )
+        return run_id
+
+    await _decides(chart, await message("a"), oscar=oscar, reason=reason)
+    assert await _may(chart, await message("a"), agent) is may
+    assert await _may(chart, await message("b"), agent)
+
+
+async def test_a_long_chat_costs_no_more_statements(chart: Chart) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    first = await _turn(chart, agent)
+    chat = await _chat_of(chart, first)
+
+    async def cost(run_id: uuid.UUID) -> int:
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            with statements() as said:
+                assert not await began_in_private(db, run)
+        return len(said)
+
+    short = await cost(await _turn(chart, agent, chat))
+    for _ in range(20):
+        last = await _turn(chart, agent, chat)
+    assert await cost(last) <= short
 
 
 # ------------------------------------------------------------------- when it is asked

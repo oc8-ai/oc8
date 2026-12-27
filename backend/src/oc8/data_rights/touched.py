@@ -694,6 +694,15 @@ async def _runs_told_in_conversation(db: AsyncSession, run: m.AgentRun) -> set[u
     return {row.run_id for row in rows}
 
 
+async def told_before(db: AsyncSession, run: m.AgentRun) -> set[uuid.UUID]:
+    """The runs whose words `run` reads again: earlier ones of its chat, those pinned to
+    a turn there, and those of its messenger conversation."""
+    told = await _runs_told_in_conversation(db, run)
+    if (session_id := uuid_or_none((run.context or {}).get("chat_session_id"))) is not None:
+        told |= await _runs_told_in_chat(db, run, session_id)
+    return {run_id for run_id in told if run_id is not None and run_id != run.id}
+
+
 async def flow_agent_runs(db: AsyncSession, flow_run: m.FlowRun) -> set[uuid.UUID | None]:
     """The agent runs whose results the flow run holds, every try of its items
     included."""

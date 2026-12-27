@@ -5,31 +5,37 @@ so nothing of it may become something others read, however many runs lie between
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.connections.causal import causal_ancestors, has_causal_link
 from oc8.data_rights.pins import pinned_ids
-from oc8.data_rights.touched import flow_agent_runs, handed_to
+from oc8.data_rights.touched import flow_agent_runs, handed_to, runs_behind, told_before
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
 #: On a card, and in the context of the run that gets its reason: an agent that decided
 #: for somebody wrote it, out of a conversation of theirs.
 PRIVATE_WORDS_KEY: Final = "private_words"
+#: Sources of a run that goes on with the work of others.
+_AFTER_OTHERS: Final = ("delegation", "decision", "handoff", "flow")
 
 
 async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
     """Up the causal chain of `run`, and from each run on it over the handoff or the flow
-    it works for. True as well where that can no longer be told."""
-    waiting, seen = [run], set[uuid.UUID]()
-    while waiting:
-        current = waiting.pop()
-        if current.id in seen:
+    it works for, what is pinned to it and what its conversation told it before. True as
+    well where that can no longer be told."""
+    walk = _Walk(db, waiting=[run])
+    while walk.waiting:
+        current = walk.waiting.pop()
+        if current.id in walk.seen:
             continue
         chain = [current]
         async for ancestor in causal_ancestors(db, current, through_decisions=True):
@@ -38,19 +44,15 @@ async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
         if has_causal_link(top, through_decisions=True):
             # The walk ends after so many links and goes on from there. Where it got no
             # further, the run before is gone, or the chain is a circle.
-            if top is current or top.id in seen:
+            if top is current or top.id in walk.seen:
                 return True
-            waiting.append(chain.pop())
+            walk.waiting.append(chain.pop())
         if await _got_private_words(db, {one.id for one in chain}):
             return True
         for one in chain:
-            seen.add(one.id)
-            if await _is_private(db, one):
+            walk.seen.add(one.id)
+            if await _is_private(db, one) or await walk.told_in_private(one):
                 return True
-            pinned = await _pinned(db, one)
-            if pinned is None:
-                return True
-            waiting += pinned
             runs, flows = await handed_to(db, one)
             if one is top and not runs and not flows and not await _is_a_beginning(db, one):
                 return True
@@ -58,36 +60,90 @@ async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
             if behind is None:
                 return True
             handed = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, runs)))
-            waiting += [*behind, *handed]
+            walk.waiting += [*behind, *handed]
     return False
 
 
-async def _is_private(db: AsyncSession, run: m.AgentRun) -> bool:
-    from oc8.chat.temporary import in_temporary_chat
+@dataclass
+class _Walk:
+    db: AsyncSession
+    #: Still to be followed back.
+    waiting: list[m.AgentRun]
+    seen: set[uuid.UUID] = field(default_factory=set)
+    #: Those whose words were read again.
+    read: set[uuid.UUID] = field(default_factory=set)
 
-    if await _is_somebodys_own(db, run.agent_id) or await in_temporary_chat(db, run.context):
+    async def told_in_private(self, run: m.AgentRun) -> bool:
+        """What `run` read beside its task. True: something private, or what is gone."""
+        context = run.context or {}
+        if await self._pinned([context.get("context_manifest")]):
+            return True
+        return await self._read_again(
+            await told_before(self.db, run),
+            agent_id=run.agent_id,
+            chat_id=uuid_or_none(context.get("chat_session_id")),
+        )
+
+    async def _pinned(self, manifests: Iterable[object]) -> bool:
+        chats, runs = set[uuid.UUID](), set[uuid.UUID]()
+        for pins in map(pinned_ids, manifests):
+            chats |= pins.get("chat_session", set())
+            runs |= pins.get("run", set())
+        for chat_id in chats:
+            chat = await self.db.get(m.ChatSession, chat_id)
+            if chat is None or await _is_private_chat(self.db, chat):
+                return True
+            behind = await runs_behind(self.db, m.ChatMessage.session_id == chat_id)
+            if await self._read_again(
+                set(behind.values()), agent_id=chat.agent_id, chat_id=chat_id
+            ):
+                return True
+        return bool(runs) and not await self._follow(runs)
+
+    async def _read_again(
+        self, runs: set[uuid.UUID], *, agent_id: uuid.UUID, chat_id: uuid.UUID | None
+    ) -> bool:
+        """`runs` of one conversation, the plain turns of a long one all at once."""
+        runs = runs - self.read - self.seen
+        self.read |= runs
+        if not runs:
+            return False
+        if await _got_private_words(self.db, runs):
+            return True
+        context = m.AgentRun.context
+        these = one_of(m.AgentRun.id, runs)
+        apart = or_(
+            m.AgentRun.agent_id != agent_id,
+            context["chat_session_id"].astext.is_distinct_from(str(chat_id) if chat_id else None),
+            m.AgentRun.source.in_(_AFTER_OTHERS),
+            context.has_any(array(["wake_of_run_id", "parent_run_id", FLOW_ROOT_KEY])),
+        )
+        self.waiting += await self.db.scalars(select(m.AgentRun).where(these, apart))
+        manifest = context["context_manifest"]
+        pinning = or_(*(manifest.contains([{"kind": kind}]) for kind in ("chat_session", "run")))
+        return await self._pinned(await self.db.scalars(select(manifest).where(these, pinning)))
+
+    async def _follow(self, runs: set[uuid.UUID]) -> bool:
+        """False: one of them is gone."""
+        found = list(await self.db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, runs))))
+        self.waiting += found
+        return len(found) == len(runs)
+
+
+async def _is_private(db: AsyncSession, run: m.AgentRun) -> bool:
+    from oc8.chat.temporary import is_temporary_run
+
+    if await _is_somebodys_own(db, run.agent_id) or is_temporary_run(run.context):
         return True
     chat_id = uuid_or_none((run.context or {}).get("chat_session_id"))
     if chat_id is None:
         return run.source == "chat"
-    return await _is_private_chat(db, chat_id)
-
-
-async def _is_private_chat(db: AsyncSession, chat_id: uuid.UUID) -> bool:
     chat = await db.get(m.ChatSession, chat_id)
-    return chat is None or chat.temporary or await _is_somebodys_own(db, chat.agent_id)
+    return chat is None or await _is_private_chat(db, chat)
 
 
-async def _pinned(db: AsyncSession, run: m.AgentRun) -> list[m.AgentRun] | None:
-    """The runs pinned to the turn `run` answers. None: a private chat is, or what is
-    pinned is gone."""
-    pins = pinned_ids((run.context or {}).get("context_manifest"))
-    for chat_id in pins.get("chat_session", ()):
-        if await _is_private_chat(db, chat_id):
-            return None
-    ids = pins.get("run", set())
-    runs = list(await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, ids))))
-    return runs if len(runs) == len(ids) else None
+async def _is_private_chat(db: AsyncSession, chat: m.ChatSession) -> bool:
+    return chat.temporary or await _is_somebodys_own(db, chat.agent_id)
 
 
 async def _got_private_words(db: AsyncSession, runs: Collection[uuid.UUID]) -> bool:
