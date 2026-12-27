@@ -319,7 +319,7 @@ def test_a_running_server_logs_no_query_string(http: str, capsys: Any) -> None:
         while not server.started and time.monotonic() < until:
             time.sleep(0.01)
         port = server.servers[0].sockets[0].getsockname()[1]
-        for path in ("things/a", "things/broken", "nowhere", "things/b%3Fc"):
+        for path in ("things/a", "things/broken", "nowhere", "things/b%3Fc", "webhooks/divorce"):
             httpx.get(f"http://127.0.0.1:{port}/{path}?q=divorce&ref=1?2")
         with connect(f"ws://127.0.0.1:{port}/live?token=divorce"):
             pass
@@ -333,6 +333,8 @@ def test_a_running_server_logs_no_query_string(http: str, capsys: Any) -> None:
         '"GET /things/broken HTTP/1.1" 500 Internal Server Error',
         '"GET /nowhere HTTP/1.1" 404 Not Found',
         '"GET /things/b%3Fc HTTP/1.1" 200 OK',
+        # Whoever has the token can start the agent.
+        '"GET /webhooks/*** HTTP/1.1" 404 Not Found',
     ):
         assert line in said.out
     assert '"WebSocket /live" [accepted]' in said.err and "it broke at /bot***/x" in said.err

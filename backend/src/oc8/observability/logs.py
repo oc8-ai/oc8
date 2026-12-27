@@ -30,11 +30,14 @@ _FORMAT = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
 #: worker's INFO they wrote a credential into the process log on every call.
 _CHATTY: Final = ("httpx", "httpcore")
 
-#: What a log line must never carry: a Telegram bot token in a URL path, and a
-#: bearer token. Defence in depth behind quieting `_CHATTY` -- anything else
-#: that logs a URL or a header is masked the same way.
+#: What a log line must never carry: a Telegram bot token in a URL path, the
+#: token of a webhook (whoever has it can start the agent; Discord has its own
+#: in the same place, after an id), and a bearer token. Defence in depth behind
+#: quieting `_CHATTY` -- anything else that logs a URL or a header is masked the
+#: same way.
 _SECRETS: Final = (
     (re.compile(r"/bot[^/\s]+/"), "/bot***/"),
+    (re.compile(r"/webhooks/[^?\s\"'<>)]+"), "/webhooks/***"),
     (re.compile(r"Bearer\s+\S+"), "Bearer ***"),
 )
 
