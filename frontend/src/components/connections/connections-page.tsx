@@ -22,6 +22,7 @@ import {
   type Connection,
   type Integration,
   type Owner,
+  type TEAMS_CHATS,
   OAuthCompleteError,
   connectionStateOf,
   isCredentialInUse,
@@ -79,6 +80,7 @@ interface DialogState {
   integration: string;
   owner: Owner;
   editCredentialId?: string;
+  preselect?: typeof TEAMS_CHATS;
 }
 
 /** What the OAuth return left to show, captured once (the URL is cleaned). */
@@ -308,13 +310,20 @@ export function ConnectionsPage({
     }
   };
 
-  const open = (integration: string, owner: Owner, editCredentialId?: string) =>
-    setDialog({ integration, owner, editCredentialId });
+  const open = (
+    integration: string,
+    owner: Owner,
+    more: Pick<DialogState, "editCredentialId" | "preselect"> = {},
+  ) => setDialog({ integration, owner, ...more });
 
   // A login with a password is changed, one with a provider signed in anew.
-  const reconnectOwn = (integration: string, id: string | null) => {
+  const reconnectOwn = (integration: string, id: string | null, preselect?: typeof TEAMS_CHATS) => {
     const login = mine.data?.find((c) => c.id === id);
-    open(integration, "me", login?.kind === "credential" ? login.id : undefined);
+    open(
+      integration,
+      "me",
+      login?.kind === "credential" ? { editCredentialId: login.id } : { preselect },
+    );
   };
 
   const owner: Owner = tab === "organisation" ? "organisation" : "me";
@@ -341,7 +350,7 @@ export function ConnectionsPage({
               "Noch keine eigene Verbindung. Lege eine mit „Neue Verbindung“ an.",
             )
       }
-      onEdit={(c) => open(c.integration as string, "me", c.id)}
+      onEdit={(c) => open(c.integration as string, "me", { editCredentialId: c.id })}
       onReconnect={(c) => open(c.integration as string, "me")}
       onTest={runTest}
       onRemove={(c) => revoke(c, null)}
@@ -432,7 +441,9 @@ export function ConnectionsPage({
                         "Noch keine Verbindung der Organisation. Lege eine mit „Neue Verbindung“ an.",
                       )
                 }
-                onEdit={(c) => open(c.integration as string, "organisation", c.id)}
+                onEdit={(c) =>
+                  open(c.integration as string, "organisation", { editCredentialId: c.id })
+                }
                 onReconnect={(c) => open(c.integration as string, "organisation")}
                 onTest={runTest}
                 onDepartments={setDepartmentsOf}
@@ -504,6 +515,7 @@ export function ConnectionsPage({
           integration={dialog.integration}
           defaultOwner={dialog.owner}
           editCredentialId={dialog.editCredentialId}
+          preselect={dialog.preselect}
           open
           onOpenChange={(next) => !next && setDialog(null)}
         />

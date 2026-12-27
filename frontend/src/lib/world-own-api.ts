@@ -239,27 +239,28 @@ export function useSwitchOwn() {
   };
 }
 
-/** Who looks again within this time gets what is there: the server does not read then. */
+/** Of several accounts one may be held back while another is read. The server does not say
+ *  which: not one that was read this recently. */
 const JUST_READ = 15 * 60_000;
 /** The server begins within half a minute, and a reading seldom takes longer than that. */
 const MOST_WAIT = 2 * 60_000;
 
-/** What a look has set going. */
+/** What came of a look. */
 export interface OwnLook {
-  /** Those that are read now, and when they were before. */
-  due: Pick<OwnSource, "id" | "readAt">[];
-  /** Why there is none: it was just read, or it does not answer. */
-  why: "fresh" | "silent" | null;
-  /** It was a while ago: nobody is kept waiting any longer, and `why` is no news. */
+  /** Those that are read now, as they were before. */
+  due: Pick<OwnSource, "id" | "readAt" | "problem">[];
+  /** Nothing is read: it was only just tried. */
+  isHeld: boolean;
+  /** It was a while ago: nobody is kept waiting any longer, and `isHeld` is no news. */
   isLate: boolean;
 }
 
-/** Some of what the look has set going has not ended yet. */
+/** Some of what the look has set going has not ended yet, well or not. */
 export const isToCome = ({ due }: OwnLook, sources: OwnSource[]) =>
-  due.some(({ id, readAt }) =>
+  due.some(({ id, readAt, problem }) =>
     sources.some(
       (one) =>
-        one.id === id && one.state === "live" && one.problem === null && one.readAt === readAt,
+        one.id === id && one.state === "live" && one.problem === problem && one.readAt === readAt,
     ),
   );
 
@@ -282,16 +283,16 @@ export function useLookAtOwn() {
     onItsWay.current = person;
     setAsking(person);
     try {
-      await api.post<void>("/world/own/look");
-      await qc.refetchQueries({ queryKey: sourcesKey(person), type: "active" });
-      const looked = (knownOf(qc, person)?.sources ?? []).filter(readOnLook);
-      const answers = looked.filter((one) => one.problem === null);
-      const due = answers.filter(
+      const known = knownOf(qc, person);
+      // As they are before: a reading may have ended by the time they are asked for again.
+      const asked = known ?? qc.fetchQuery(sourcesQuery(qc, person)).catch(() => undefined);
+      const { reading } = await api.post<{ reading: boolean }>("/world/own/look");
+      const before = (await asked)?.sources.filter(readOnLook) ?? [];
+      if (known) await qc.refetchQueries({ queryKey: sourcesKey(person), type: "active" });
+      const older = before.filter(
         ({ readAt }) => readAt === null || Date.now() - Date.parse(readAt) >= JUST_READ,
       );
-      const why =
-        due.length > 0 || looked.length === 0 ? null : answers.length > 0 ? "fresh" : "silent";
-      setLast({ person, look: { due, why, isLate: false } });
+      setLast({ person, look: { due: reading ? older : [], isHeld: !reading, isLate: false } });
     } finally {
       if (onItsWay.current === person) onItsWay.current = null;
       setAsking((now) => (now === person ? null : now));

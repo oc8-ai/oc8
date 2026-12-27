@@ -9080,7 +9080,7 @@ msgstr ""
 msgid "Sign in again for {account}"
 msgstr ""
 
-msgid "Sign in again to add your chats, and tick the Teams chats there. If that does not work, an administrator has to allow it first."
+msgid "Sign in again to add your chats. If that does not work, an administrator has to allow it first."
 msgstr ""
 
 msgid "Sign in as…"
@@ -11219,7 +11219,7 @@ msgstr ""
 msgid "This was not pinned. You can chat all the same. Open its page again to pin it."
 msgstr ""
 
-msgid "This was only just read. Please try again in a few minutes."
+msgid "This was only just tried. Please try again in a few minutes."
 msgstr ""
 
 msgid "This webhook has no owner."
@@ -12666,6 +12666,9 @@ msgid "Your changes to the instructions, tools and guardrails are replaced by th
 msgstr ""
 
 msgid "Your chats by date and project"
+msgstr ""
+
+msgid "Your chats cannot be added yet, not by signing in again either. An administrator has to allow it first."
 msgstr ""
 
 msgid "Your company"

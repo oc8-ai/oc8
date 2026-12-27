@@ -68,6 +68,8 @@ let appointments: (asked: URLSearchParams) => unknown;
 let mails: (asked: URLSearchParams) => unknown;
 let chats: (asked: URLSearchParams) => unknown;
 let client: QueryClient;
+/** What the server says to a look: whether anything is read now. */
+let reading: boolean;
 
 beforeEach(() => {
   process.env.TZ = "Europe/Berlin";
@@ -81,7 +83,12 @@ beforeEach(() => {
   mails = () => page([]);
   chats = () => page([]);
   client = new QueryClient();
-  post.mockReset().mockResolvedValue(undefined);
+  reading = true;
+  post
+    .mockReset()
+    .mockImplementation(async (path: string) =>
+      path === "/world/own/look" ? { reading } : undefined,
+    );
   toldOfFailure.mockReset();
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return me;
@@ -932,6 +939,16 @@ describe("the chats", () => {
       expect(looks()).toBe(2);
     });
 
+    it("for the next person at the same address too", async () => {
+      await opened();
+      expect(looks()).toBe(1);
+      me = { subject: "ben", memberId: "m2" };
+      await act(() => client.refetchQueries({ queryKey: ["auth", "me"] }));
+      await button();
+      await pass(100);
+      expect(looks()).toBe(2);
+    });
+
     it("not when the page only draws that part anew", async () => {
       state = { ...state, on: false };
       await show();
@@ -1073,24 +1090,58 @@ describe("the chats", () => {
     });
   });
 
-  it("just read are not called being read, and a press says why", async () => {
-    sources = () => [teams({ readAt: "2026-12-27T07:55:00Z" })];
+  it.each([
+    ["en", "This was only just tried. Please try again in a few minutes."],
+    ["de", "Das wurde gerade erst versucht. Versuch es in ein paar Minuten noch einmal."],
+  ] as const)(
+    "held back are not called being read, and a press says why (%s)",
+    async (lang, text) => {
+      reading = false;
+      await show(undefined, lang);
+      const part = within(await section("Chats"));
+      const refresh = await part.findByRole("button", {
+        name: /^(Refresh chats|Chats aktualisieren)$/,
+      });
+      await pass(100);
+      const quiet = () => expect(part.queryByText(/^(Being read|Wird gelesen)/)).toBeNull();
+      quiet();
+      expect(part.queryByText(text)).not.toBeInTheDocument();
+      expect(isBusy(refresh)).toBe(false);
+      fireEvent.click(refresh);
+      expect(await part.findByText(text)).toBeInTheDocument();
+      quiet();
+      const before = asksOfSources();
+      await pass(50_000);
+      expect(asksOfSources() - before).toBeLessThanOrEqual(1);
+      await pass(3 * 60_000);
+      expect(part.queryByText(text)).not.toBeInTheDocument();
+    },
+  );
+
+  it("read before the page could look are the new ones, not held back", async () => {
+    let readAt = LAST_NIGHT;
+    sources = () => [teams({ readAt })];
+    reading = false;
     await opened();
-    expect(screen.queryByText("Being read …")).not.toBeInTheDocument();
-    expect(screen.queryByText(/only just read/)).not.toBeInTheDocument();
+    post.mockImplementation(async () => {
+      readAt = "2026-12-27T08:00:01Z";
+      chats = () => page([chat("new")]);
+      return { reading: true };
+    });
     fireEvent.click(await button());
-    expect(await screen.findByText(/only just read/)).toBeInTheDocument();
-    await pass(3 * 60_000);
-    expect(screen.queryByText(/only just read/)).not.toBeInTheDocument();
+    expect(await screen.findByText("Entry new")).toBeInTheDocument();
+    expect(screen.getByText("As of 09:00")).toBeInTheDocument();
+    expect(screen.queryByText(/Being read|only just|takes a while/)).not.toBeInTheDocument();
   });
 
-  it("of an account that does not answer say so after a press", async () => {
+  it("of an account that did not answer are being read when they are", async () => {
     sources = () => [teams({ problem: "not_reachable" })];
     await opened();
-    expect(screen.queryByText(/oc8 tries again by itself/)).not.toBeInTheDocument();
-    fireEvent.click(await button());
-    expect(await screen.findByText(/oc8 tries again by itself/)).toBeInTheDocument();
-    expect(looks()).toBe(2);
+    expect(screen.getByText("Being read …")).toBeInTheDocument();
+    await pass(3 * 60_000);
+    // The line on the accounts says it already.
+    expect(screen.queryByText(/Being read|takes a while/)).not.toBeInTheDocument();
+    expect(screen.getByText(/does not answer right now/)).toBeInTheDocument();
   });
 
   it("tell when a press did not get through", async () => {

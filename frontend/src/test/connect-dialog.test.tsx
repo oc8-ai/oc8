@@ -75,12 +75,18 @@ const ODOO = {
   ],
 };
 
-function renderDialog(integration: string, redirect = vi.fn()) {
+function renderDialog(integration: string, redirect = vi.fn(), preselect?: "teams_chats") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
       <LanguageProvider>
-        <ConnectDialog integration={integration} open onOpenChange={vi.fn()} redirect={redirect} />
+        <ConnectDialog
+          integration={integration}
+          open
+          onOpenChange={vi.fn()}
+          redirect={redirect}
+          preselect={preselect}
+        />
       </LanguageProvider>
     </QueryClientProvider>,
   );
@@ -190,6 +196,81 @@ describe("ConnectDialog", () => {
     });
     renderDialog("microsoft365");
     expect(screen.getByRole("checkbox", { name: /Teams as me/ })).not.toBeChecked();
+  });
+
+  describe("opened to add the chats", () => {
+    const option = (key: string, label: string, scope: string) => ({
+      key,
+      label,
+      help: "",
+      scopes: [scope],
+    });
+    const TEAMS = option("teams_as_me", "Teams as me", "Chat.ReadWrite");
+    const CHATS = option("teams_chats", "Teams chats", "Chat.ReadBasic");
+    const offer = (...scopeOptions: object[]) =>
+      integrations.mockReturnValue({ data: [{ ...MS, scopeOptions }], isLoading: false });
+    const signIn = () =>
+      fireEvent.click(screen.getByRole("button", { name: /^(Sign in with|Mit) Microsoft/ }));
+    const NOT_YET = /cannot be added yet|noch nicht hinzufügen/;
+
+    beforeEach(() => start.mockResolvedValue({ authorizationUrl: "https://x" }));
+
+    it("has that permission ticked, and no other", async () => {
+      offer(TEAMS, CHATS);
+      renderDialog("microsoft365", undefined, "teams_chats");
+      expect(screen.getByRole("checkbox", { name: /Teams chats/ })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: /Teams as me/ })).not.toBeChecked();
+      expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
+      // The person goes on themselves.
+      expect(start).not.toHaveBeenCalled();
+      signIn();
+      await waitFor(() =>
+        expect(start).toHaveBeenCalledWith({
+          provider: "microsoft",
+          owner: "me",
+          scopeOptions: ["teams_chats"],
+        }),
+      );
+    });
+
+    it("lets it be unticked", async () => {
+      offer(CHATS);
+      renderDialog("microsoft365", undefined, "teams_chats");
+      fireEvent.click(screen.getByRole("checkbox", { name: /Teams chats/ }));
+      expect(screen.getByRole("checkbox", { name: /Teams chats/ })).not.toBeChecked();
+      signIn();
+      await waitFor(() =>
+        expect(start).toHaveBeenCalledWith({ provider: "microsoft", owner: "me" }),
+      );
+    });
+
+    it("is as before when it is opened any other way", () => {
+      offer(TEAMS, CHATS);
+      renderDialog("microsoft365");
+      for (const box of screen.getAllByRole("checkbox")) expect(box).not.toBeChecked();
+      expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
+    });
+
+    it.each([
+      [
+        "en",
+        "Your chats cannot be added yet, not by signing in again either. An administrator has to allow it first.",
+      ],
+      [
+        "de",
+        "Deine Chats lassen sich noch nicht hinzufügen, auch nicht durch neues Anmelden. Das muss erst die Administration erlauben.",
+      ],
+    ] as const)("says so when it is not offered (%s)", async (lang, text) => {
+      window.localStorage.setItem("oc8-lang", lang);
+      offer(TEAMS);
+      renderDialog("microsoft365", undefined, "teams_chats");
+      expect(await screen.findByText(text)).toBeInTheDocument();
+      expect(screen.getByRole("checkbox")).not.toBeChecked();
+      signIn();
+      await waitFor(() =>
+        expect(start).toHaveBeenCalledWith({ provider: "microsoft", owner: "me" }),
+      );
+    });
   });
 
   it("offers no opt-in permission for the organisation's sign-in", async () => {

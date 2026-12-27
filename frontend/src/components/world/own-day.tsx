@@ -267,22 +267,17 @@ function AsOf({ sources, looking }: { sources: OwnSource[]; looking: Looking }) 
   };
 
   let said: string | null = null;
-  // One that was just read is asked for too when the page is opened: nothing to tell of.
+  // When the page is opened, it is only told once something is known to be read.
   if (busy && (toCome || pressed)) said = t("Being read …", "Wird gelesen …");
-  else if (toCome) {
+  else if (toCome && sources.every((one) => one.problem === null)) {
     said = t(
       "This takes a while. What is new appears here by itself.",
       "Das dauert gerade länger. Neues erscheint hier von selbst.",
     );
-  } else if (pressed && !look?.isLate && look?.why === "fresh") {
+  } else if (pressed && look?.isHeld && !look.isLate) {
     said = t(
-      "This was only just read. Please try again in a few minutes.",
-      "Das wurde gerade erst gelesen. Versuch es in ein paar Minuten noch einmal.",
-    );
-  } else if (pressed && !look?.isLate && look?.why === "silent") {
-    said = t(
-      "There is no answer right now. oc8 tries again by itself.",
-      "Gerade kommt keine Antwort. oc8 versucht es von selbst wieder.",
+      "This was only just tried. Please try again in a few minutes.",
+      "Das wurde gerade erst versucht. Versuch es in ein paar Minuten noch einmal.",
     );
   }
   return (

@@ -9,9 +9,15 @@ import { fill } from "@/components/connections/texts";
 import { LoadFailed, Warning } from "@/components/data-rights/states";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/hooks/use-confirm";
-import type { Connection } from "@/lib/connections";
+import { TEAMS_CHATS, type Connection } from "@/lib/connections";
 import { useT } from "@/lib/i18n";
-import { helpFor, useOwnSources, useSwitchOwn, type OwnSource } from "@/lib/world-own-api";
+import {
+  OWN_FEEDS,
+  helpFor,
+  useOwnSources,
+  useSwitchOwn,
+  type OwnSource,
+} from "@/lib/world-own-api";
 import { useFocusAfterMore } from "./load-more";
 import {
   feedName,
@@ -22,8 +28,12 @@ import {
 } from "./own-texts";
 
 type T = (en: string, de: string) => string;
-/** Opens the way to sign in again. */
-type Reconnect = (integration: string, connectionId: string | null) => void;
+/** Opens the way to sign in again, with a permission to add ticked. */
+type Reconnect = (
+  integration: string,
+  connectionId: string | null,
+  preselect?: typeof TEAMS_CHATS,
+) => void;
 
 function stateText({ state }: OwnSource, t: T): string {
   switch (state) {
@@ -80,10 +90,16 @@ export function OwnSources({
   const change = useSwitchOwn();
   const { confirm, ConfirmDialog } = useConfirm();
   const { list, leaving } = useFocusAfterMore<HTMLUListElement>();
-  // Those that were to be switched on and could not: the list does not tell of it.
-  const [lacking, setLacking] = useState<string[]>([]);
+  /** What the login of a source may, as far as it is known. */
+  const mayNow = ({ connectionId }: OwnSource) =>
+    JSON.stringify([connectionId, connections?.find((one) => one.id === connectionId)?.scopes]);
+  // Those that were to be switched on and could not, as the list does not tell of it, and
+  // what their login was allowed then: with a new one they may.
+  const [lacking, setLacking] = useState<Record<string, string>>({});
   const sources = (Array.isArray(query.data) ? query.data : []).map((one) =>
-    lacking.includes(one.id) && one.problem === null && ["offered", "off"].includes(one.state)
+    lacking[one.id] === mayNow(one) &&
+    one.problem === null &&
+    ["offered", "off"].includes(one.state)
       ? { ...one, problem: "scope_missing" }
       : one,
   );
@@ -115,7 +131,11 @@ export function OwnSources({
     try {
       const ids = row.map((one) => one.id);
       const without = await change.mutateAsync({ ids, on });
-      setLacking((were) => [...were.filter((id) => !ids.includes(id)), ...without]);
+      const lack = row.filter(({ id }) => without.includes(id));
+      setLacking((were) => ({
+        ...Object.fromEntries(Object.entries(were).filter(([id]) => !ids.includes(id))),
+        ...Object.fromEntries(lack.map((one) => [one.id, mayNow(one)])),
+      }));
       if (without.length < ids.length) toast.success(t("Done.", "Erledigt."));
     } catch {
       toast.error(
@@ -226,7 +246,13 @@ function Row({
                   : t("Connect {account} again", "{account} erneut verbinden"),
                 { account: name },
               )}
-              onClick={() => onReconnect(reconnect, source.connectionId)}
+              onClick={() =>
+                onReconnect(
+                  reconnect,
+                  source.connectionId,
+                  lacks && OWN_FEEDS[source.feed] === "chat" ? TEAMS_CHATS : undefined,
+                )
+              }
             >
               {lacks ? t("Sign in again", "Neu anmelden") : t("Connect again", "Erneut verbinden")}
             </Button>

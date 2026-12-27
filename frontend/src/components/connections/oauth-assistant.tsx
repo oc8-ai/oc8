@@ -6,6 +6,7 @@ import {
   type Integration,
   type Owner,
   type ScopeOption,
+  type TEAMS_CHATS,
   useMyConnections,
   useStartOAuth,
 } from "@/lib/connections";
@@ -18,10 +19,13 @@ const BUTTON =
 export function OAuthAssistant({
   integration,
   owner,
+  preselect,
   redirect = (url: string) => window.location.assign(url),
 }: {
   integration: Integration;
   owner: Owner;
+  /** Ticked from the start: the permission the person came here to add. */
+  preselect?: typeof TEAMS_CHATS;
   redirect?: (url: string) => void;
 }) {
   const t = useT();
@@ -37,7 +41,10 @@ export function OAuthAssistant({
   // never drops one silently.
   const { data: mine = [] } = useMyConnections(options.length > 0);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
-  const isOn = (option: ScopeOption) => touched[option.key] ?? heldAlready(option, mine, provider);
+  const isOn = (option: ScopeOption) =>
+    touched[option.key] ?? (option.key === preselect || heldAlready(option, mine, provider));
+  const isNotOffered =
+    owner === "me" && preselect !== undefined && !options.some(({ key }) => key === preselect);
   const toggle = (key: string, on: boolean) => setTouched((now) => ({ ...now, [key]: on }));
 
   // Only what is on screen: a box ticked before switching to the
@@ -78,6 +85,14 @@ export function OAuthAssistant({
           </li>
         ))}
       </ul>
+      {isNotOffered && (
+        <p className="text-sm text-muted-foreground">
+          {t(
+            "Your chats cannot be added yet, not by signing in again either. An administrator has to allow it first.",
+            "Deine Chats lassen sich noch nicht hinzufügen, auch nicht durch neues Anmelden. Das muss erst die Administration erlauben.",
+          )}
+        </p>
+      )}
       {options.length > 0 && (
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">{t("Optional", "Optional")}</legend>

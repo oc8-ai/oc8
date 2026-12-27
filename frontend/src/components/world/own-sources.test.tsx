@@ -59,15 +59,16 @@ beforeEach(() => {
   });
 });
 
+const tree = (connections: Partial<Connection>[]) => (
+  <QueryClientProvider client={client}>
+    <LanguageProvider>
+      <OwnSources connections={connections as Connection[]} onReconnect={reconnect} />
+    </LanguageProvider>
+  </QueryClientProvider>
+);
 function show(lang: "en" | "de" = "en", connections: Partial<Connection>[] = []) {
   window.localStorage.setItem("oc8-lang", lang);
-  return render(
-    <QueryClientProvider client={client}>
-      <LanguageProvider>
-        <OwnSources connections={connections as Connection[]} onReconnect={reconnect} />
-      </LanguageProvider>
-    </QueryClientProvider>,
-  );
+  return render(tree(connections));
 }
 const settled = () =>
   waitFor(() => expect(get.mock.calls.map(([path]) => path)).toContain("/world/own/sources"));
@@ -204,7 +205,7 @@ describe("a problem", () => {
     sources = [source("s1", { state: "paused", problem })];
     show(lang);
     fireEvent.click(await screen.findByRole("button", { name }));
-    expect(reconnect.mock.calls).toEqual([["microsoft365", "c1"]]);
+    expect(reconnect.mock.calls).toEqual([["microsoft365", "c1", undefined]]);
     expect(post).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: /^Try|versuchen$/ })).not.toBeInTheDocument();
   });
@@ -254,12 +255,12 @@ describe("Teams chats", () => {
   it.each([
     [
       "en",
-      "Sign in again to add your chats, and tick the Teams chats there. If that does not work, an administrator has to allow it first.",
+      "Sign in again to add your chats. If that does not work, an administrator has to allow it first.",
       "Sign in again for Teams chats (anna@acme.de)",
     ],
     [
       "de",
-      "Melde dich noch einmal an, um deine Chats hinzuzufügen, und hake dabei die Teams-Chats an. Klappt das nicht, muss es erst die Administration erlauben.",
+      "Melde dich noch einmal an, um deine Chats hinzuzufügen. Klappt das nicht, muss es erst die Administration erlauben.",
       "Neu anmelden für Teams-Chats (anna@acme.de)",
     ],
   ] as const)("without the permission are an offer, no warning (%s)", async (lang, text, name) => {
@@ -271,7 +272,7 @@ describe("Teams chats", () => {
     expect(offer.closest("li")?.innerHTML).not.toMatch(/warning|destructive/);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name }));
-    expect(reconnect.mock.calls).toEqual([["microsoft365", "c1"]]);
+    expect(reconnect.mock.calls).toEqual([["microsoft365", "c1", "teams_chats"]]);
     expect(post).not.toHaveBeenCalled();
   });
 
@@ -288,7 +289,22 @@ describe("Teams chats", () => {
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /^Sign in again/ }));
-    expect(reconnect).toHaveBeenCalledWith("microsoft365", "c1");
+    expect(reconnect).toHaveBeenCalledWith("microsoft365", "c1", "teams_chats");
+  });
+
+  it("are no longer told to lack the permission once the login got it elsewhere", async () => {
+    sources = [teams({ state: "off" })];
+    post.mockImplementation(async () => ({ ...teams({ state: "off" }), problem: "scope_missing" }));
+    const login = (scopes: string[]) => [{ id: "c1", scopes }];
+    const { rerender } = show("en", login(["User.Read"]));
+    fireEvent.click(await screen.findByRole("button", { name: /^Switch on/ }));
+    await screen.findByText(/^Sign in again to add your chats/);
+    // Read again, and the same.
+    rerender(tree(login(["User.Read"])));
+    expect(screen.getByText(/^Sign in again to add your chats/)).toBeInTheDocument();
+    rerender(tree(login(["User.Read", "Chat.ReadBasic"])));
+    expect(screen.queryByText(/^Sign in again to add your chats/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Switch on/ })).toBeInTheDocument();
   });
 
   it.each([

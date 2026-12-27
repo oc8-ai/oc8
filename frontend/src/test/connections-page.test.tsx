@@ -93,22 +93,29 @@ vi.mock("@/components/connections/connect-dialog", () => ({
   ConnectDialog: ({
     integration,
     editCredentialId,
+    preselect,
     open,
   }: {
     integration: string;
     editCredentialId?: string;
+    preselect?: string;
     open: boolean;
   }) =>
     open ? (
-      <div role="dialog" data-edits={editCredentialId}>
+      <div role="dialog" data-edits={editCredentialId} data-ticks={preselect}>
         dialog:{integration}
       </div>
     ) : null,
 }));
 vi.mock("@/components/world/own-sources", () => ({
-  OwnSources: ({ onReconnect }: { onReconnect: (integration: string, id: string) => void }) => (
+  OwnSources: ({
+    onReconnect,
+  }: {
+    onReconnect: (integration: string, id: string, option?: string) => void;
+  }) => (
     <>
       <button onClick={() => onReconnect("microsoft365", "r1")}>own oauth</button>
+      <button onClick={() => onReconnect("microsoft365", "r1", "teams_chats")}>own chats</button>
       <button onClick={() => onReconnect("email", "r2")}>own mailbox</button>
     </>
   ),
@@ -254,8 +261,21 @@ describe("ConnectionsPage", () => {
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "own oauth" }));
     expect(screen.getByText("dialog:microsoft365")).not.toHaveAttribute("data-edits");
+    expect(screen.getByText("dialog:microsoft365")).not.toHaveAttribute("data-ticks");
+    fireEvent.click(screen.getByRole("button", { name: "own chats" }));
+    expect(screen.getByText("dialog:microsoft365")).toHaveAttribute("data-ticks", "teams_chats");
     fireEvent.click(screen.getByRole("button", { name: "own mailbox" }));
     expect(screen.getByText("dialog:email")).toHaveAttribute("data-edits", "r2");
+  });
+
+  it("opens a login with a password to change it", () => {
+    mine.mockReturnValue({
+      data: [row({ id: "r2", kind: "credential", integration: "odoo_mcp", provider: null })],
+      isLoading: false,
+    });
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "anna@acme.de bearbeiten" }));
+    expect(screen.getByText("dialog:odoo_mcp")).toHaveAttribute("data-edits", "r2");
   });
 
   it("offers the custom server tile to plugin managers and opens the wizard", async () => {
