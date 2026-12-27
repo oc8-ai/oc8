@@ -1190,7 +1190,8 @@ connections themselves.
     logs written before this update**: they hold session tokens (see "Logs" above).
   - **Going back to 0.88.0:** run `alembic downgrade 0196` first, with the new
     version still in place, then roll back app **and** capas tree. What was read of
-    members' accounts is lost, and is read again after the next upgrade.
+    members' accounts is lost. After the next upgrade each owner has to switch
+    their accounts on again.
 - **Upgrading to 0.88.0:** the company overview gets its pages, notes, and
   tools for Oscar and the agents. The guide is
   [Company overview](user/company-overview.md). **One migration** (0196: one new
