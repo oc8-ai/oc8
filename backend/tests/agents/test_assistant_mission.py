@@ -131,6 +131,7 @@ def test_mission_contains_work_ladder_and_language_rule() -> None:
         "language the person writes in",
         "Agents that fit this request",
         "own_find",
+        "colleague_find",
     ):
         assert needle in _MISSION, needle
 

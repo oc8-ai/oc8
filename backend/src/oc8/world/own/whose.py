@@ -21,7 +21,6 @@ async def whose_own(
     of theirs (a turn they wrote, his waking up after it). So no work that was handed on,
     none on a schedule, and no follow-up, when nobody is there."""
     # Deferred: both reach modules that import the map.
-    from oc8.connections.causal import causal_ancestors
     from oc8.connections.login import asker_with_own_login
     from oc8.copilot.privacy import run_member
 
@@ -30,13 +29,22 @@ async def whose_own(
     member_id = asker.member_id if asker.kind == "person" else None
     if member_id is None or await run_member(db, run) != member_id:
         return None
-    if _follows_up(run) or any([_follows_up(one) async for one in causal_ancestors(db, run)]):
+    if await follows_up(db, run):
         return None
     return member_id if await asker_with_own_login(db, run, asker) == member_id else None
 
 
-def _follows_up(run: m.AgentRun) -> bool:
+async def follows_up(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether `run`, or one it goes on from, is a follow-up."""
+    from oc8.connections.causal import causal_ancestors
+
+    return _is_follow_up(run) or any(
+        [_is_follow_up(one) async for one in causal_ancestors(db, run)]
+    )
+
+
+def _is_follow_up(run: m.AgentRun) -> bool:
     return isinstance((run.context or {}).get("followup"), dict)
 
 
-__all__ = ["whose_own"]
+__all__ = ["follows_up", "whose_own"]

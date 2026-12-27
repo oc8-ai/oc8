@@ -36,7 +36,7 @@ from oc8.records.sources import (
     record_key,
 )
 from oc8.runtime.fencing import fence, one_line
-from oc8.world import notes, read, ways
+from oc8.world import colleagues, notes, read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.calls import MOST_CHARS, Refused, Told, ref_of, time_of, words_of, zone_of
 from oc8.world.contract import CoreKind, LinkKind
@@ -45,9 +45,10 @@ from oc8.world.own import sources as own_sources
 from oc8.world.own import tools as own_tools
 from oc8.world.own import whose
 from oc8.world.read import Card, Line, Link, Links, Record, Thing
-from oc8.world.sight import WorldSight, world_sight
+from oc8.world.sight import WorldSight, may_open_world, world_sight
 from oc8.world.telling import NOTHING, as_json, clean, filled
 from oc8.world.tool_schemas import (
+    COLLEAGUE_FIND,
     NO_NOTES,
     OWN_FIND,
     OWN_TOOL_NAMES,
@@ -91,7 +92,17 @@ async def world_tools_for(
         return frozenset()
     if asker is None:
         asker = await _asker_of(db, run)
-    return await _of_the_map(db, run, agent, asker) | await _of_ones_own(db, run, agent, asker)
+    return (
+        await _of_the_map(db, run, agent, asker)
+        | await _of_ones_own(db, run, agent, asker)
+        | await _of_colleagues(db, run)
+    )
+
+
+async def _of_colleagues(db: AsyncSession, run: m.AgentRun) -> frozenset[str]:
+    if await colleagues.who_asks(db, run) is None:
+        return frozenset()
+    return frozenset({COLLEAGUE_FIND.name})
 
 
 async def _of_ones_own(
@@ -123,26 +134,13 @@ async def _of_the_map(
 async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset[str]:
     """The tools whoever `run` asks for may use. What they answer, `world_sight` decides,
     and whether the run may leave a note, `holds_private_words`."""
-    from oc8.authz.authority import authority_for_member
-    from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
-    from oc8.data_rights.releases import live_member
-    from oc8.runtime.person import claimed_role
-
-    tools = WORLD_TOOL_NAMES
     if asker.kind == "automatic":
-        return tools
+        return WORLD_TOOL_NAMES
     # An area released to people outside is for what an agent tells them, not for them to
     # search. Who is not known may be one of them.
     if asker.kind != "person" or asker.member_id is None:
         return frozenset()
-    member = await live_member(db, asker.member_id)
-    if member is None:
-        return frozenset()
-    # Without an assigned role the token says which, and only a web turn has one. No
-    # person has less than a member.
-    role = claimed_role(run, member.id) or MEMBER_ROLE
-    authority = await authority_for_member(db, member, token_role=role)
-    return tools if perm(WORLD, VIEW) in authority.tenant_wide else frozenset()
+    return WORLD_TOOL_NAMES if await may_open_world(db, run, asker.member_id) else frozenset()
 
 
 async def _asker_of(db: AsyncSession, run: m.AgentRun) -> Asker:
@@ -164,11 +162,14 @@ async def execute_world_tool(
 ) -> str:
     """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
     if run is None or not await _may_call(db, run, agent, tc.name):
+        if tc.name == COLLEAGUE_FIND.name:
+            # As where nobody was found: it would tell that there is a directory.
+            return NOTHING
         return f"ERROR: {tc.name} is not available in this run"
     # Asked again: what the run was told since it was offered the tool may be private.
     if tc.name == WORLD_NOTE.name and await holds_private_words(db, run):
         return f"ERROR: {NO_NOTES}"
-    about = "what is the person's own" if tc.name in OWN_TOOL_NAMES else "the company overview"
+    about = _ABOUT.get(tc.name, "the company overview")
     try:
         asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
     except Refused as exc:
@@ -196,6 +197,8 @@ async def execute_world_tool(
 
 
 async def _may_call(db: AsyncSession, run: m.AgentRun, agent: m.Agent, name: str) -> bool:
+    if name == COLLEAGUE_FIND.name:
+        return name in await _of_colleagues(db, run)
     asker = await _asker_of(db, run)
     if name in OWN_TOOL_NAMES:
         return name in await _of_ones_own(db, run, agent, asker)
@@ -547,6 +550,12 @@ _CALLS: Final[Mapping[str, _Call]] = {
     WORLD_ASK.name: _ask,
     WORLD_NOTE.name: _write_note,
     OWN_FIND.name: _find_own,
+    COLLEAGUE_FIND.name: colleagues.find,
+}
+#: What could not be read, or is busy. Else the company overview.
+_ABOUT: Final[Mapping[str, str]] = {
+    OWN_FIND.name: "what is the person's own",
+    COLLEAGUE_FIND.name: "the directory of colleagues",
 }
 
 

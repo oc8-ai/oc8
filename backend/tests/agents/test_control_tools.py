@@ -186,6 +186,7 @@ def test_without_an_active_skill_all_connection_tools_are_offered() -> None:
 
 def test_control_tool_names_matches_the_schemas() -> None:
     assert CONTROL_TOOL_NAMES == {
+        "colleague_find",
         "own_find",
         "world_ask",
         "world_connect",
