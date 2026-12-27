@@ -4237,6 +4237,8 @@ class WorldStateDTO(CamelModel):
     kinds: list[str]
     #: They have calendars, mails or chats of their own here (`/world/own`), seen by nobody else.
     own: bool
+    #: `/directory` opens to them. False also for who may not see it while it is on.
+    directory: bool
 
 
 #: Why something of one's own is not read, by what helps: to sign in again, to agree to

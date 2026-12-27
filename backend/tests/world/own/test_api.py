@@ -473,7 +473,8 @@ async def test_without_the_right_to_the_map_their_own_is_theirs(chart: Chart) ->
     assert found["title"] == "Lunch" and found["things"] == []
     assert await told("/own/entries", ref=str(firm)) == NOTHING
     assert [one["id"] for one in await told("/own/sources")] == [str(of.id)]
-    assert await told("/state") == {"on": False, "mayCorrect": False, "kinds": [], "own": True}
+    nothing = {"on": False, "mayCorrect": False, "kinds": [], "directory": False}
+    assert await told("/state") == {**nothing, "own": True}
     got = await _call(chart, "POST", f"/own/sources/{of.id}/off", role="without_rights")
     assert got.json()["state"] == "off"
     # Nor was a system asked about it.
