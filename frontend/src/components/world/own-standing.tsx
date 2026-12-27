@@ -5,6 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { refusalCode } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
 import {
   helpFor,
@@ -14,6 +15,7 @@ import {
   useSwitchOwn,
   type OwnSource,
 } from "@/lib/world-own-api";
+import { tooBroadText } from "./own-texts";
 import { BUTTON, Note } from "./thing-parts";
 
 /** `stopped`: only the person can help. `held`: does not answer, and there is more to
@@ -171,6 +173,7 @@ interface Pages {
   isOld: boolean;
   hasNextPage: boolean;
   isError: boolean;
+  error: unknown;
   isFetching: boolean;
   isFetchNextPageError: boolean;
   refetch: () => unknown;
@@ -181,10 +184,14 @@ interface Pages {
 export const hasFailed = (query: Pages) => query.isError && !query.isFetching;
 
 export function ReadAgain({ queries }: { queries: Pages[] }) {
+  const t = useT();
   const failed = queries.filter(hasFailed);
   if (failed.length === 0) return null;
   return (
     <LoadFailed
+      text={
+        failed.some((one) => refusalCode(one.error) === "too_broad") ? tooBroadText(t) : undefined
+      }
       outdated={failed.every((one) => one.entries !== undefined && !one.isFetchNextPageError)}
       onRetry={() =>
         failed.forEach(

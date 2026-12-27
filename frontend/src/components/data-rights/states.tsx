@@ -15,24 +15,27 @@ export function LoadingLine({ text }: { text?: string }) {
   );
 }
 
-/** `outdated`: what was read before is still on screen. */
+/** `outdated`: what was read before is still on screen. `text`: why, where that helps. */
 export function LoadFailed({
   onRetry,
   outdated = false,
+  text,
 }: {
   onRetry: () => void;
   outdated?: boolean;
+  text?: string;
 }) {
   const t = useT();
   return (
     <div role={outdated ? "alert" : undefined} className="flex flex-wrap items-center gap-3">
       <p className="text-sm text-destructive">
-        {outdated
-          ? t(
-              "This could not be read again and may be out of date.",
-              "Das ließ sich nicht neu laden und ist vielleicht veraltet.",
-            )
-          : t("This could not be loaded.", "Das konnte nicht geladen werden.")}
+        {text ??
+          (outdated
+            ? t(
+                "This could not be read again and may be out of date.",
+                "Das ließ sich nicht neu laden und ist vielleicht veraltet.",
+              )
+            : t("This could not be loaded.", "Das konnte nicht geladen werden."))}
       </p>
       <button
         type="button"

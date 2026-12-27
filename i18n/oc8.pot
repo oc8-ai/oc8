@@ -9836,6 +9836,9 @@ msgstr ""
 msgid "That stage no longer exists."
 msgstr ""
 
+msgid "That was too much to search through at once. Please narrow it down."
+msgstr ""
+
 msgid "That would make a loop: the stage already runs before this one. Use a repeat rule to go back."
 msgstr ""
 

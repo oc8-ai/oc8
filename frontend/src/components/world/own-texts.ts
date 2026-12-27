@@ -203,3 +203,9 @@ export const notesStayText = (t: T) =>
     "What Oscar noted in its memory stays until you delete it: in Oscar, under Notes.",
     "Was Oscar sich in seinem Gedächtnis notiert hat, bleibt, bis du es löschst: bei Oscar unter „Notizen“.",
   );
+
+export const tooBroadText = (t: T) =>
+  t(
+    "That was too much to search through at once. Please narrow it down.",
+    "Das war auf einmal zu viel zum Durchsuchen. Bitte grenze es ein.",
+  );

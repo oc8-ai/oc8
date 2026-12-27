@@ -337,6 +337,19 @@ describe("one part and the other", () => {
     expect(await screen.findByText("Entry a")).toBeInTheDocument();
   });
 
+  it.each([
+    ["en", "That was too much to search through at once. Please narrow it down."],
+    ["de", "Das war auf einmal zu viel zum Durchsuchen. Bitte grenze es ein."],
+  ] as const)("asks for less when it took too long (%s)", async (lang, words) => {
+    mails = () => {
+      throw new ApiError("no", 422, { detail: { code: "too_broad" } });
+    };
+    await show("/overview?tab=mine", lang);
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded|nicht geladen werden/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Try again|Erneut versuchen/ })).toBeInTheDocument();
+  });
+
   it("is left out where no account brings it", async () => {
     sources = () => [source({ feed: "mail" }), source({ id: "s2", state: "off" })];
     await show();
