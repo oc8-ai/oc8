@@ -68,6 +68,16 @@ async def question_place(
         yield taken
 
 
+@asynccontextmanager
+async def own_place(member_id: uuid.UUID) -> AsyncIterator[bool]:
+    """One of the places of a member for a question about what is their own
+    (`world.own.read`), beside those for the map: a thing's page asks for both."""
+    key = f"oc8:own_questions:{member_id}"
+    places = at_once(key, name="own-question", most=QUESTIONS_AT_ONCE, lasts_s=QUESTION_LASTS_S)
+    async with places as taken:
+        yield taken
+
+
 async def take_query(asker: Asker, *, agent_id: uuid.UUID | None) -> int | None:
     """Count a query (`ways.run_query`) of the person, or without one of the agent, or of
     the outside people it talks to, before anything is looked up: that there are too many

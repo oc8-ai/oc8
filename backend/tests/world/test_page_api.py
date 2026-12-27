@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 
 from oc8 import models as m
-from oc8.api.v1.world import _Paged
+from oc8.api.v1.world import Paged
 from oc8.auth.principal import Principal
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.world import read
@@ -1232,8 +1232,8 @@ async def test_the_menu_is_told_what_there_is_without_asking_anybody(chart: Char
     await chart.acme.credential(owner=ben)
     await chart.person("eve")
     kinds = ["address", "company", "deal", "order", "person"]
-    anna = {"on": True, "mayCorrect": False, "kinds": kinds}
-    empty = {"on": False, "mayCorrect": False, "kinds": []}
+    anna = {"on": True, "mayCorrect": False, "kinds": kinds, "own": False}
+    empty = {"on": False, "mayCorrect": False, "kinds": [], "own": False}
 
     async def state(who: str, role: str = "member") -> Any:
         got = await _call(chart, "GET", "/state", f"{who}@acme.test", role)
@@ -1282,7 +1282,7 @@ async def test_the_menu_costs_little(chart: Chart) -> None:
     assert await cost() == few <= 25
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.WorldSource))
-    assert await cost() <= 8
+    assert await cost() <= 9
 
 
 # --------------------------------------------------------------- who else may see it
@@ -1447,10 +1447,10 @@ async def test_a_cursor_is_of_one_thing_one_kind_and_one_organisation(chart: Cha
     # A person may belong to two organisations.
     here, there = (_who(ANNA, tenant) for tenant in (chart.acme.tenant, uuid.uuid4()))
     place = Place(NOW, order)
-    cursor = _Paged(here, "things").cursor(place)
-    assert _Paged(here, "things").after(cursor) == place
+    cursor = Paged(here, "things").cursor(place)
+    assert Paged(here, "things").after(cursor) == place
     with pytest.raises(HTTPException):
-        _Paged(there, "things").after(cursor)
+        Paged(there, "things").after(cursor)
 
 
 def _who(subject: str, tenant: uuid.UUID) -> Principal:

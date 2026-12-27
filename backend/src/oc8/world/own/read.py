@@ -15,7 +15,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 from sqlalchemy import (
     ARRAY,
@@ -89,7 +89,7 @@ class OwnEntry:
 
 @dataclass(frozen=True)
 class OwnFound:
-    """The latest first."""
+    """As asked for: the latest first, or the soonest."""
 
     entries: list[OwnEntry]
     next: Place | None
@@ -106,14 +106,17 @@ async def entries(
     kinds: Collection[str] = (),
     since: dt.datetime | None = None,
     until: dt.datetime | None = None,
+    order: Literal["asc", "desc"] = "desc",
     after: Place | None = None,
     limit: int = MOST_ENTRIES,
+    with_map: bool = True,
 ) -> OwnFound:
     """The appointments and mails of `member_id`, who has to be the one that asks
     (`sight.themselves`). `text`: all its words are in the title, the place or the people.
     `ref_id`: with somebody of this thing; a hidden one is answered as one that is not
     there. `since`, `until`: what touches the time between, all-day ones by the days these
-    are where they were said (their offset). What was cancelled is left out."""
+    are where they were said (their offset). `order`: by when they begin. `with_map`: off,
+    they are told as if the map had nothing. What was cancelled is left out."""
     if not sight.themselves or sight.member_id != member_id:
         return OwnFound([], None, everything(sight))
     sight.asking.steps = 1 if ref_id is None else 2 + STEPS
@@ -121,7 +124,7 @@ async def entries(
     fits = [not_(entry.cancelled), in_window(dt.datetime.now(dt.UTC))]
     thing: list[SeenRef] = []
     if ref_id is not None:
-        thing = await _thing(db, sight, ref_id)
+        thing = await _thing(db, sight, ref_id) if with_map else []
         fits.append(_names_one(sight, member_id, await _keys(db, thing)))
     fits += [_says(sight, member_id, word) for word in (text or "").split()]
     if kinds:
@@ -131,13 +134,15 @@ async def entries(
     if until is not None:
         fits.append(_until(until))
     if after is not None:
-        fits.append(tuple_(entry.starts_at, entry.id) < (after.at, after.id))
+        place, last_one = tuple_(entry.starts_at, entry.id), (after.at, after.id)
+        fits.append(place > last_one if order == "asc" else place < last_one)
     limit = max(1, min(limit, MOST_ENTRIES))
-    rows = await _rows(db, sight, member_id, fits, limit + 1)
+    rows = await _rows(db, sight, member_id, fits, limit + 1, order)
     page = rows[:limit]
     people = await _people(db, sight, member_id, [one.id for one, _ in page])
     await bind_member(db, None)
-    things = await _things(db, sight, [who for some in people.values() for who in some])
+    named = [who for some in people.values() for who in some]
+    things = await _things(db, sight, named) if with_map else {}
     found = [
         OwnEntry(
             id=one.id,
@@ -180,14 +185,16 @@ async def _rows(
     member_id: uuid.UUID,
     fits: Sequence[ColumnElement[bool]],
     most: int,
+    order: Literal["asc", "desc"],
 ) -> list[tuple[m.WorldOwnEntry, str]]:
     entry, source = m.WorldOwnEntry, m.WorldOwnSource
+    by = (entry.starts_at, entry.id)
     query = (
         select(entry, source.account)
         .join(source, source.id == entry.source_id)
         .where(*_theirs(sight, member_id, entry), *_theirs(sight, member_id, source))
         .where(source.state != "off", *fits)
-        .order_by(entry.starts_at.desc(), entry.id.desc())
+        .order_by(*(by if order == "asc" else [one.desc() for one in by]))
         .limit(most)
     )
     await bind_member(db, member_id)

@@ -26,7 +26,7 @@ from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, SECRET, perm
 from oc8.authz.scope import scope_for_principal
 from oc8.connections.checks import classify_check_error
-from oc8.connections.integrations import InstalledIntegration, Integration, installed_integrations
+from oc8.connections.integrations import Integration, installed_integrations
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
 from oc8.credentials.enablement import set_departments
 from oc8.credentials.errors import CredentialCheckFailed
@@ -179,16 +179,14 @@ async def credential_dtos(
     ]
 
 
-def _maps(items: list[InstalledIntegration]) -> tuple[dict[str, str], dict[str, str]]:
-    by_provider = {
-        i.integration.provider: i.integration.name for i in items if i.integration.provider
-    }
-    by_type = {
-        i.integration.credential_type: i.integration.name
-        for i in items
-        if i.integration.credential_type
-    }
-    return by_provider, by_type
+async def integration_names(db: AsyncSession) -> tuple[dict[str, str], dict[str, str]]:
+    """What a login is to: by the provider of one that signed in there, and by the type of
+    one with a password."""
+    items = [item.integration for item in await installed_integrations(db)]
+    return (
+        {one.provider: one.name for one in items if one.provider},
+        {one.credential_type: one.name for one in items if one.credential_type},
+    )
 
 
 @router.get(
@@ -241,7 +239,7 @@ async def list_integrations(
 @router.get("/connections/mine", response_model=list[ConnectionDTO], dependencies=_OWN)
 async def list_mine(db: DbSession, principal: CurrentPrincipal) -> list[ConnectionDTO]:
     me = await caller_member(db, principal)
-    by_provider, by_type = _maps(await installed_integrations(db))
+    by_provider, by_type = await integration_names(db)
     conns = (
         (
             await db.execute(
@@ -273,7 +271,7 @@ async def list_mine(db: DbSession, principal: CurrentPrincipal) -> list[Connecti
 @router.get("/connections/organisation", response_model=list[ConnectionDTO], dependencies=_MANAGE)
 async def list_organisation(db: DbSession, principal: CurrentPrincipal) -> list[ConnectionDTO]:
     me = await caller_member(db, principal)
-    by_provider, by_type = _maps(await installed_integrations(db))
+    by_provider, by_type = await integration_names(db)
     conns = (
         (
             await db.execute(
@@ -312,7 +310,7 @@ async def list_organisation(db: DbSession, principal: CurrentPrincipal) -> list[
 @router.get("/connections/members", response_model=list[ConnectionDTO], dependencies=_MANAGE)
 async def list_members(db: DbSession, principal: CurrentPrincipal) -> list[ConnectionDTO]:
     me = await caller_member(db, principal)
-    by_provider, by_type = _maps(await installed_integrations(db))
+    by_provider, by_type = await integration_names(db)
     conns = (
         (
             await db.execute(
@@ -681,7 +679,7 @@ async def update_own_credential_connection(
     cred.last_test_ok = None
     await db.flush()
     await db.refresh(cred)
-    _by_provider, by_type = _maps(await installed_integrations(db))
+    _by_provider, by_type = await integration_names(db)
     names = await _names(db, {me.id})
     (dto,) = await credential_dtos(db, principal.tenant_id, [cred], me.id, names, by_type)
     await audit_credential_update(db, principal, cred, before=before, sent=body.field_values)
@@ -731,7 +729,7 @@ async def set_credential_departments(
                 {"code": "unknown_department", "department_ids": sorted(str(u) for u in unknown)},
             )
     await set_departments(db, cred, department_ids=wanted, all_departments=body.all_departments)
-    _by_provider, by_type = _maps(await installed_integrations(db))
+    _by_provider, by_type = await integration_names(db)
     (dto,) = await credential_dtos(db, principal.tenant_id, [cred], me.id, {}, by_type)
     await append_event(
         db,

@@ -227,7 +227,7 @@ class _Pass:
         next_at = self.began
         if self.result.finished:
             next_at += INTERVAL + random.random() * SPREAD
-        await self._leave(next_at=next_at, problem=None)
+        await self._leave(next_at=next_at, problem=None, read_at=dt.datetime.now(dt.UTC))
 
     async def _put_off(self, problem: OwnProblem, wait_s: float = 0) -> None:
         progress = self.progress.with_(failures=self.progress.failures + 1)

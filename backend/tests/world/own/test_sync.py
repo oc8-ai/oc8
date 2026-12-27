@@ -133,6 +133,14 @@ async def own(acme: Company, feed: Feed) -> Own:
         return Own(acme, feed, anna, signed_in.id, of.id)
 
 
+def _raising(exc: BaseException, at: int = 0) -> Any:
+    def before(page: int) -> None:
+        if page == at:
+            raise exc
+
+    return before
+
+
 # ------------------------------------------------------------------- what is read
 
 
@@ -159,6 +167,31 @@ async def test_a_mailbox_is_filled_and_followed(own: Own) -> None:
     assert own.feed.began == [None, {"log": 5}]
     found = await own.entries()
     assert set(found) == {"m0", "m2", "m3", "m4", "m9"} and found["m0"].title == "Another"
+
+
+async def test_when_it_was_last_read(own: Own) -> None:
+    """The page reads anew when this changes."""
+    assert (await own.source()).read_at is None
+    own.feed.before = _raising(Busy())
+    await own.once()
+    assert (await own.source()).read_at is None
+    own.feed.before = None
+    began = dt.datetime.now(dt.UTC)
+    own.feed.put(*(mail(f"m{n}") for n in range(100)))
+    # Also after a pass that does not come to the end: it brought something.
+    assert not (await own.once()).finished
+    first = (await own.source()).read_at
+    assert first is not None and began <= first <= dt.datetime.now(dt.UTC)
+    await own.quiet()
+    done = (await own.source()).read_at
+    assert done is not None and done > first
+    own.feed.before = _raising(Busy())
+    await own.once()
+    assert (await own.source()).read_at == done
+    await own.sign_in_again()
+    assert (await own.source()).read_at == done
+    await own.sign_in_again(account_label="other@acme.test")
+    assert (await own.source()).read_at is None
 
 
 async def test_nothing_reaches_the_shared_map(own: Own) -> None:
@@ -587,13 +620,6 @@ async def test_no_failure_quotes_an_entry(
     own.feed.put(_broken(), _broken(there="m2"), _broken(there="m3"))
     own.feed.ahead = [_broken(there="ahead")]
 
-    def raising(exc: BaseException, at: int = 0) -> Any:
-        def before(page: int) -> None:
-            if page == at:
-                raise exc
-
-        return before
-
     async def no_token(*_: Any, **__: Any) -> str:
         raise OAuthExchangeFailed(MARKER)
 
@@ -621,7 +647,7 @@ async def test_no_failure_quotes_an_entry(
     ):
         # Once with nothing read, once with an entry waiting for its token.
         for page in range(2):
-            own.feed.before = raising(exc, page)
+            own.feed.before = _raising(exc, page)
             await fail()
     own.feed.before = None
     # What is no entry is left out, and the rest is read.
@@ -657,7 +683,7 @@ async def test_no_failure_quotes_an_entry(
         await fail()
     with monkeypatch.context() as patched:
         patched.setattr("oc8.notifications.events.notify", no_notice)
-        own.feed.before = raising(LoginRefused(MARKER))
+        own.feed.before = _raising(LoginRefused(MARKER))
         await fail()
     # It did fail each time.
     assert set(problems) == {

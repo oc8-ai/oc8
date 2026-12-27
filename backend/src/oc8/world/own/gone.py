@@ -83,6 +83,7 @@ async def empty(db: AsyncSession, source: m.WorldOwnSource) -> None:
     at it stores nothing more (`store.put`)."""
     await bind_member(db, source.member_id)
     source.token = source.problem = source.next_at = source.claimed_until = None
+    source.read_at = None
     await db.flush()
     entry = m.WorldOwnEntry
     await _delete(db, source.member_id, delete(entry).where(entry.source_id == source.id))
