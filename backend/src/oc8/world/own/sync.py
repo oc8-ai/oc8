@@ -280,6 +280,12 @@ class _Pass:
             return
 
     async def _put_off(self, problem: OwnProblem, wait_s: float = 0) -> None:
+        if problem == "not_enabled":
+            # An administrator's choice and no outage: the time to pause does not run.
+            self.result.problem = problem
+            token = self.progress.further().__dict__
+            await self._leave(next_at=self.began + INTERVAL, problem=problem, token=token)
+            return
         since = self.progress.stuck_since or self.began.isoformat()
         if self.began - dt.datetime.fromisoformat(since) >= STUCK_FOR:
             await self._stopped(problem)

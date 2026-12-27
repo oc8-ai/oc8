@@ -861,6 +861,38 @@ async def test_a_capa_switched_off_is_not_asked(own: Own) -> None:
     assert own.feed.began == [] and not await own.notices()
 
 
+async def test_a_capa_switched_off_for_days_pauses_nothing(own: Own) -> None:
+    """Once it is on again it is read again by itself, and has all the time to fail."""
+
+    async def capa(status: str) -> None:
+        async with own.acme.app_session(own.acme.tenant) as db:
+            of = select(m.Capa.id).where(m.Capa.name == CAPA).scalar_subquery()
+            found = select(m.CapaInstallation).where(m.CapaInstallation.capa_id == of)
+            (await db.scalars(found)).one().status = status
+
+    own.feed.put(mail("m1"))
+    async with own.acme.app_session(own.acme.tenant) as db:
+        of = select(m.Capa.id).where(m.Capa.name == CAPA).scalar_subquery()
+        found = select(m.CapaInstallation.status).where(m.CapaInstallation.capa_id == of)
+        on = await db.scalar(found)
+    assert on is not None
+    await capa("installed")
+    for _ in range(3):
+        assert (await own.once()).problem == "not_enabled"
+        own.clock += DAY
+    source = await own.source()
+    assert source.state != "paused" and not await own.notices()
+    assert source.next_at is not None and source.next_at <= own.clock
+    await capa(on)
+    own.feed.before = lambda _: 1 / 0
+    assert (await own.once()).problem == "unreachable"
+    assert (await own.source()).state != "paused"
+    own.feed.before = lambda _: None
+    own.clock += DAY / 2
+    await own.quiet()
+    assert set(await own.entries()) == {"m1"}
+
+
 @pytest.mark.parametrize("what", ["another account", "the same account", "off", "removed"])
 async def test_what_happens_to_the_login_during_a_pass(own: Own, what: str) -> None:
     """The pass that is at it stores nothing more, and undoes nothing."""

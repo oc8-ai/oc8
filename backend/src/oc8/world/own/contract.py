@@ -127,7 +127,8 @@ class OwnFeed(Protocol):
         is read as a whole each time. After 5000 changes without a token, repeated ones
         counted, the feed has failed: none of them is stored. So has one whose token is
         longer than a million characters. One that is no step further says so
-        (`is_progress`): a source that gets no further for a day is paused.
+        (`is_progress`): a source that gets no further for a day is paused, not counting
+        the time its capa is switched off.
 
         May raise `ResyncRequired` (the token is no longer taken: core begins without
         one), `LoginRefused`, `ScopeMissing`, `NoMailbox` and `Busy`. Everything else is
