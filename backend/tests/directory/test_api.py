@@ -1,0 +1,268 @@
+"""`/directory` through the real routes: who gets what, and that no answer says more."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Mapping
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.auth.provider import get_identity_provider
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import api, headers
+from tests.directory.rows import Firm, firm
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+ADMIN = "admin@acme.test"
+MAIL = "geheim@acme.test"
+ENTRY = {"id", "name", "department", "jobTitle", "hidden", "source"}
+NOTHING = (404, {"detail": {"code": "nothing_to_see"}})
+
+
+async def _call(
+    acme: Firm, method: str, path: str = "", *, role: str = "org_admin", **asked: Any
+) -> Any:
+    who = ADMIN if role == "org_admin" else f"{role}@acme.test"
+    sent = asked.pop("headers", None) or headers(acme.tenant, who, role)
+    async with api() as client:
+        return await client.request(method, f"/api/v1/directory{path}", headers=sent, **asked)
+
+
+async def _names(acme: Firm, **asked: Any) -> list[str]:
+    got = await _call(acme, "GET", role="member", **asked)
+    assert got.status_code == 200, got.text
+    return [one["name"] for one in got.json()["items"]]
+
+
+async def _add(acme: Firm, **typed: Any) -> dict[str, Any]:
+    got = await _call(acme, "POST", "/entries", json=typed)
+    assert got.status_code == 201, got.text
+    return dict(got.json())
+
+
+async def _audited(acme: Firm) -> list[m.AuditEvent]:
+    async with acme.app_session(acme.tenant) as db:
+        return list(await db.scalars(select(m.AuditEvent).order_by(m.AuditEvent.seq)))
+
+
+async def test_a_member_is_told_three_things(acme: Firm) -> None:
+    linked = await acme.member("Anna", MAIL)
+    await acme.fetched("Anna Klein", member_id=linked, mail=MAIL, department="Sales")
+    got = await _call(acme, "GET", role="member")
+    assert got.status_code == 200
+    body = got.json()
+    assert body.keys() == {"items", "cursor"}
+    [one] = body["items"]
+    assert one.keys() == {"id", "name", "department", "jobTitle"}
+    assert (one["name"], one["department"], one["jobTitle"]) == ("Anna Klein", "Sales", None)
+    assert MAIL not in got.text and str(linked) not in got.text
+
+
+async def test_who_may_not(acme: Firm) -> None:
+    await acme.member("Anna")
+    entry = await acme.entry("Ben")
+    agent = get_identity_provider().mint(
+        tenant_id=acme.tenant,
+        subject=f"agent:{uuid.uuid4()}",
+        role="org_admin",
+        kind="agent",
+        scopes=[f"run:{uuid.uuid4()}"],
+    )
+    nobody = headers(acme.tenant, "stranger@acme.test", "no_such_role")
+    for sent in (nobody, {"Authorization": f"Bearer {agent}"}):
+        got = await _call(acme, "GET", headers=sent)
+        assert got.status_code == 403 and "Anna" not in got.text
+    for method, path, body in (
+        ("GET", "/settings", None),
+        ("PUT", "/settings", {"enabled": False}),
+        ("GET", "/entries", None),
+        ("POST", "/entries", {"name": "Carl"}),
+        ("PATCH", f"/entries/{entry}", {"hidden": True}),
+        ("DELETE", f"/entries/{entry}", None),
+    ):
+        for sent in (headers(acme.tenant, "anna@acme.test"), nobody):
+            got = await _call(acme, method, path, headers=sent, json=body)
+            assert got.status_code == 403, (method, path)
+    assert await _names(acme) == ["Anna", "Ben"]
+
+
+async def test_somebody_of_another_organisation(acme: Firm, app_session: AppSessionFactory) -> None:
+    entry = await acme.entry("Ben", mail=MAIL)
+    member = await acme.member("Anna")
+    other = await firm(app_session)
+    for role in ("member", "org_admin"):
+        assert "Ben" not in (await _call(other, "GET", role=role)).text
+    assert (await _call(other, "GET", "/entries")).json() == {"items": [], "cursor": None}
+    for method, body in (("PATCH", {"hidden": True}), ("DELETE", None)):
+        theirs, none = [
+            await _call(other, method, f"/entries/{id_}", json=body)
+            for id_ in (entry, uuid.uuid4())
+        ]
+        assert (theirs.status_code, theirs.json()) == (none.status_code, none.json()) == NOTHING
+    theirs, none = [
+        await _call(other, "POST", "/entries", json={"name": "X", "memberId": str(id_)})
+        for id_ in (member, uuid.uuid4())
+    ]
+    assert (theirs.status_code, theirs.content) == (422, none.content)
+    assert await _names(acme) == ["Anna", "Ben"]
+
+
+async def test_off_until_it_is_switched_on(app_session: AppSessionFactory) -> None:
+    acme = await firm(app_session, on=False)
+    await acme.member("Anna")
+    for role in ("member", "org_admin"):
+        got = await _call(acme, "GET", role=role)
+        assert (got.status_code, got.json()) == NOTHING
+    assert (await _call(acme, "GET", "/settings")).json() == {"enabled": False}
+    # It is filled before others see it.
+    await _add(acme, name="Ben")
+    assert (await _call(acme, "GET", role="member")).status_code == 404
+    for _ in range(2):
+        got = await _call(acme, "PUT", "/settings", json={"enabled": True})
+        assert (got.status_code, got.json()) == (200, {"enabled": True})
+    assert await _names(acme) == ["Anna", "Ben"]
+    assert (await _call(acme, "PUT", "/settings", json={"enabled": False})).status_code == 200
+    assert (await _call(acme, "GET", role="member")).status_code == 404
+    switched = [one for one in await _audited(acme) if one.category == "admin"]
+    assert [one.resource["after"] for one in switched] == [
+        {"directory": True},
+        {"directory": False},
+    ]
+
+
+async def test_an_entry_from_typing_to_removing(acme: Firm) -> None:
+    anna = await acme.member("Anna", MAIL)
+    made = await _add(
+        acme,
+        name="  Anna   Klein ",
+        department="Sales",
+        jobTitle=" ",
+        mail=f" {MAIL.upper()} ",
+        memberId=str(anna),
+    )
+    assert made == {
+        "id": made["id"],
+        "name": "Anna Klein",
+        "department": "Sales",
+        "jobTitle": None,
+        "hidden": False,
+        "source": "hand",
+    }
+    assert await acme.shown() == [("Anna Klein", "Sales", None)]
+    path = f"/entries/{made['id']}"
+    got = await _call(acme, "PATCH", path, json={"jobTitle": "Lead", "department": None})
+    assert got.json() == {**made, "jobTitle": "Lead", "department": None}
+    got = await _call(acme, "PATCH", path, json={"hidden": True})
+    assert got.json()["hidden"] is True
+    assert await _names(acme) == []
+    listed = (await _call(acme, "GET", "/entries")).json()
+    assert [one["id"] for one in listed["items"]] == [made["id"]]
+    assert listed["items"][0].keys() == ENTRY
+    assert (await _call(acme, "PATCH", path, json={})).status_code == 200
+    assert (await _call(acme, "DELETE", path)).status_code == 204
+    again = await _call(acme, "DELETE", path)
+    assert (again.status_code, again.json()) == NOTHING
+    assert await _names(acme) == ["Anna"]
+
+    audited = [one for one in await _audited(acme) if one.category == "directory"]
+    assert [(one.action, one.resource) for one in audited] == [
+        ("directory.entry.added", {"entry_id": made["id"]}),
+        (
+            "directory.entry.changed",
+            {"entry_id": made["id"], "fields": ["department", "job_title"]},
+        ),
+        ("directory.entry.changed", {"entry_id": made["id"], "fields": ["hidden"]}),
+        ("directory.entry.removed", {"entry_id": made["id"]}),
+    ]
+    assert all(one.actor_id is not None for one in audited)
+    assert MAIL not in json.dumps([one.resource for one in audited]).lower()
+
+
+async def test_an_address_somebody_has_already_is_told_by_nothing(acme: Firm) -> None:
+    await acme.member("Anna", MAIL)
+    await acme.fetched("Anna Klein", mail=MAIL)
+    await _add(acme, name="Ben", mail=MAIL)
+
+    def without_id(of: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in of.items() if name != "id"}
+
+    taken = await _add(acme, name="Carl", mail=MAIL)
+    free = await _add(acme, name="Carl", mail="free@acme.test")
+    assert without_id(taken) == without_id(free)
+    for mail in (MAIL, "free@acme.test"):
+        got = await _call(acme, "PATCH", f"/entries/{free['id']}", json={"mail": mail})
+        assert (got.status_code, got.json()) == (200, free)
+    # Nor does the administrator's list put them together.
+    listed = await _call(acme, "GET", "/entries")
+    assert len(listed.json()["items"]) == 4
+    assert MAIL not in listed.text and "free@" not in listed.text
+
+
+async def test_a_fetched_entry_can_only_be_hidden(acme: Firm) -> None:
+    fetched = await acme.fetched("Ben", mail=MAIL, department="Sales")
+    path = f"/entries/{fetched}"
+    [told] = (await _call(acme, "GET", "/entries")).json()["items"]
+    assert told.keys() == ENTRY and told["source"] == "fetched"
+    for method, body in (("PATCH", {"name": "X"}), ("PATCH", {"mail": None}), ("DELETE", None)):
+        got = await _call(acme, method, path, json=body)
+        assert (got.status_code, got.json()) == (409, {"detail": {"code": "fetched"}})
+    for hidden, names in ((True, []), (False, ["Ben"])):
+        got = await _call(acme, "PATCH", path, json={"hidden": hidden})
+        assert (got.status_code, got.json()["hidden"]) == (200, hidden)
+        assert await _names(acme) == names
+
+
+async def test_one_that_only_hides_can_be_let_go(acme: Firm) -> None:
+    await acme.member("Anna", MAIL)
+    await acme.fetched("Zoe")
+    bare = await acme.fetched(None, mail=MAIL, hidden=True)
+    assert await _names(acme) == ["Zoe"]
+    listed = (await _call(acme, "GET", "/entries")).json()["items"]
+    assert [(one["name"], one["hidden"]) for one in listed] == [("Zoe", False), (None, True)]
+    got = await _call(acme, "PATCH", f"/entries/{bare}", json={"hidden": False})
+    assert (got.status_code, got.json()["hidden"]) == (200, False)
+    assert await _names(acme) == ["Anna", "Zoe"]
+    assert len((await _call(acme, "GET", "/entries")).json()["items"]) == 1
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        {},
+        {"name": " "},
+        {"name": None},
+        {"name": "x" * 201},
+        {"name": "a\0b"},
+        {"name": MAIL},
+        {"name": "Anna", "department": "x" * 201},
+        {"name": "Anna", "mail": "no address"},
+        {"name": "Anna", "source": "microsoft"},
+        {"name": "Anna", "there": "1"},
+    ],
+)
+async def test_what_cannot_be_typed(acme: Firm, typed: dict[str, Any]) -> None:
+    assert (await _call(acme, "POST", "/entries", json=typed)).status_code == 422
+
+
+async def test_searching_and_paging(acme: Firm) -> None:
+    for name in ("Anna", "Ben", "Carl"):
+        await acme.entry(name, department="50%")
+    for path in ("", "/entries"):
+        seen, cursor = list[str](), None
+        for _ in range(3):
+            params = {"q": "50%", "limit": 1, **({"cursor": cursor} if cursor else {})}
+            got = (await _call(acme, "GET", path, params=params)).json()
+            seen += [one["name"] for one in got["items"]]
+            cursor = got["cursor"] or cursor
+        assert (seen, got["cursor"]) == (["Anna", "Ben", "Carl"], None)
+        got = await _call(acme, "GET", path, params={"q": "5_"})
+        assert got.json() == {"items": [], "cursor": None}
+        got = await _call(acme, "GET", path, params={"q": "other", "cursor": cursor})
+        assert (got.status_code, got.json()) == (422, {"detail": {"code": "bad_cursor"}})
+        for wrong in ({"q": "a\0"}, {"q": "x" * 201}, {"limit": 0}, {"limit": 201}):
+            assert (await _call(acme, "GET", path, params=wrong)).status_code == 422

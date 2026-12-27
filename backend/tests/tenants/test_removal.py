@@ -73,6 +73,8 @@ _OVERRIDES: dict[tuple[str, str], Any] = {
     # Of an agent, not of a person as well.
     ("world_note", "by_agent"): True,
     ("world_note", "member_id"): None,
+    # Only one that is fetched and hidden has none.
+    ("directory_person", "name"): "x",
 }
 
 _ANY_ARRAY = re.compile(r"\(\(?(\w+)\)?(?:::text)? = ANY \(\(?ARRAY\['([^']*)'")

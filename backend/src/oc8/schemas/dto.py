@@ -4414,3 +4414,38 @@ class WorldAnswerDTO(CamelModel):
     problem: Problem | None
     silent: list[str]
     by_own_login: bool
+
+
+class ColleagueDTO(CamelModel):
+    """All that is ever told of a colleague."""
+
+    id: uuid.UUID
+    name: str
+    department: str | None
+    job_title: str | None
+
+
+class ColleaguesDTO(CamelModel):
+    items: list[ColleagueDTO]
+    cursor: str | None
+
+
+class DirectorySettingsDTO(CamelModel):
+    enabled: bool
+
+
+class DirectoryEntryDTO(CamelModel):
+    """For who manages the directory. No address, and not that a member is linked."""
+
+    id: uuid.UUID
+    #: None: of a hidden person who was fetched once, nothing else is kept.
+    name: str | None
+    department: str | None
+    job_title: str | None
+    hidden: bool
+    source: Literal["hand", "fetched"]
+
+
+class DirectoryEntriesDTO(CamelModel):
+    items: list[DirectoryEntryDTO]
+    cursor: str | None
