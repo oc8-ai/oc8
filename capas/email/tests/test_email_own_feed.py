@@ -9,6 +9,7 @@ import json
 import logging
 import sys
 import time
+import tracemalloc
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -107,7 +108,7 @@ def reader(imap: FakeImap, web_pki: Any) -> Reader:
 
 async def _until(true: Any, within_s: float = 5) -> None:
     async with asyncio.timeout(within_s):
-        while not true():
+        while not true():  # noqa: ASYNC110 - it is another thread that makes it true
             await asyncio.sleep(0.01)
 
 
@@ -490,6 +491,98 @@ async def test_a_mail_made_to_take_long_does_not(
         assert odd is not None and odd.title.startswith("üüü") and odd.people == ()
     if which in ("a subject in a literal", "names in one"):
         assert odd is not None and Participant("ada@acme.example", "Ada", "to") in odd.people
+
+
+MEGA = 1_000_000
+
+
+def _flood(which: str, size: int) -> Iterator[bytes]:
+    """The record of mail 7, or of nobody, of `size` MB."""
+    begins = b'* 7 FETCH (UID 7 INTERNALDATE "08-Jan-2027 10:00:05 +0100" ENVELOPE ('
+    if which == "one text":
+        yield begins + b"NIL {%d}\r\n" % (size * MEGA)
+        yield from (b"x" * MEGA for _ in range(size))
+        yield b" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n"
+    elif which == "one line":
+        yield begins + b'NIL "'
+        yield from (b"x" * MEGA for _ in range(size))
+        yield b'" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n'
+    elif which == "many texts":
+        yield begins + b'NIL "Hello" ('
+        yield from (b"{3}\r\nabc " * (MEGA // 9) for _ in range(size))
+        yield b") NIL NIL NIL NIL NIL NIL NIL))\r\n"
+    elif which == "many records":
+        yield from (b"* 9 FETCH (FLAGS (\\Seen))\r\n" * (MEGA // 27) for _ in range(size))
+    else:
+        long = b"* 9 FETCH (FLAGS ({50000}\r\n" + b"x" * 50_000 + b"))\r\n"
+        yield from (long * 20 for _ in range(size))
+
+
+@pytest.mark.parametrize(
+    ("which", "size"),
+    [
+        ("one text", 1000),
+        ("one line", 1000),
+        ("many long records", 1000),
+        ("many texts", 10),
+        ("many records", 15),
+    ],
+)
+async def test_an_answer_of_any_length_is_not_held(
+    imap: FakeImap, reader: Reader, which: str, size: int
+) -> None:
+    imap.put(**{f"u{n}": Mail() for n in range(1, 501)})
+    floods = 0
+
+    def instead(command: str) -> Any:
+        nonlocal floods
+        if not command.startswith("UID FETCH") or floods:
+            return None
+        floods += 1
+
+        def answer() -> Iterator[bytes]:
+            yield from _flood(which, size)
+            for uid in range(1, 501):
+                if uid != 7 or "records" in which:
+                    said = Mail().fetched(uid, "ENVELOPE INTERNALDATE")
+                    yield b"* %d FETCH %s\r\n" % (uid, said)
+
+        return answer
+
+    imap.instead = instead
+    tracemalloc.start()
+    try:
+        await reader.read()
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # With the part of the server, which is made up here too.
+    assert most < 40 * MEGA
+    healthy = {f"INBOX:7:{n}" for n in range(1, 501)} - {"INBOX:7:7"}
+    assert healthy <= set(reader.entries) and imap.logins == 1
+
+
+async def test_a_page_of_many_large_mails_comes_in_smaller_portions(
+    imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(feed, "_MOST_ANSWER", 200_000)
+    imap.put(**{f"u{n}": Mail(to=[ADA] * 500) for n in range(1, 101)})
+    await reader.read()
+    assert len(reader.entries) == 100 and len(imap.asked("UID FETCH")) < 40
+
+
+async def test_a_server_that_never_stops_talking_is_left(
+    imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(feed, "_MOST_ANSWER", 200_000)
+    imap.put(**{f"u{n}": Mail() for n in range(1, 101)})
+    imap.instead = lambda command: (
+        (lambda: _flood("many records", 1)) if command.startswith("UID FETCH") else None
+    )
+    with pytest.raises(Exception) as failed:
+        await reader.read()
+    assert str(failed.value) == "MailboxFailed"
+    assert len(imap.asked("UID FETCH")) == 11 and reader.token is None
 
 
 async def test_a_long_page_ends_when_nobody_waits_for_it(

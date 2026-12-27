@@ -94,8 +94,8 @@ class FakeImap:
         self.commands: list[str] = []
         self.logins = 0
         self.open = 0
-        #: Answers a command in its place, if it wants to: `HANG`, `DROP`, or lines, the
-        #: last one the tagged one without its tag.
+        #: Answers a command in its place, if it wants to: `HANG`, `DROP`, lines, the last
+        #: one the tagged one without its tag, or what makes up the lines before that one.
         self.instead: Callable[[str], Any] = lambda _: None
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
@@ -172,6 +172,11 @@ class FakeImap:
                 if name == "EXAMINE":
                     within = self.folders.get(rest.strip('"'), within)
                 answer = self._answer(name, rest, within)
+            if callable(answer):
+                # Made up on the fly.
+                for part in answer():
+                    tls.sendall(part)
+                answer = [b"OK done"]
             *untagged, last = answer
             tls.sendall(b"".join(one + b"\r\n" for one in untagged) + tag + b" " + last + b"\r\n")
             if said == "LOGOUT":

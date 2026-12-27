@@ -14,12 +14,12 @@ import datetime as dt
 import imaplib
 import importlib.util
 import logging
+import re
 import socket
 from collections.abc import AsyncIterator, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from email.utils import parsedate_to_datetime
-from functools import partial
 from itertools import islice
 from pathlib import Path
 from types import ModuleType
@@ -67,6 +67,10 @@ _GOODBYE_S: Final = 1.0
 #: the memory nor stop the feed. So of each only so many bytes are looked at, and of one
 #: text in it.
 _MOST_RECORD: Final = 100_000
+#: Of one answer. Two hundred of 500 healthy mails may each say 50,000 bytes.
+_MOST_ANSWER = 10_000_000
+#: Answers of a reading that are full without a single mail that was asked for.
+_USELESS: Final = 10
 _MOST_TEXT: Final = 8000
 #: Decoding a name or a subject takes the square of its length. Core keeps 500 characters,
 #: which encoded are fewer than these. And of the names of one mail together.
@@ -123,6 +127,7 @@ class _Reading:
         self._session: Any = None
         self._conn: Any = None
         self._reconnects = 0
+        self._useless = 0
         self._folder = ""
 
     def page(self) -> list[Item] | None:
@@ -230,10 +235,13 @@ class _Reading:
 
     def _entries(self, uids: Sequence[int], uidvalidity: int) -> list[OwnChange]:
         entries: list[OwnChange] = []
-        records, odd = self._fetched(uids, uidvalidity) if uids else ([], 0)
-        for record in records:
+        odd = 0
+        for record in self._fetched(uids, uidvalidity) if uids else ():
             if self._is_cut:
                 raise TimeoutError
+            if record is None:
+                odd += 1
+                continue
             try:
                 said = _said(record)
                 if "ENVELOPE" not in said:
@@ -249,11 +257,16 @@ class _Reading:
             logger.warning("own: %d mails that cannot be read were left out", odd)
         return entries
 
-    def _fetched(self, uids: Sequence[int], uidvalidity: int) -> tuple[list[bytes], int]:
-        """What the server says of these, and how many it does not hand over: one that is
-        too much for it, or for `imaplib`, must not stop all the others."""
+    def _fetched(self, uids: Sequence[int], uidvalidity: int) -> Iterator[bytes | None]:
+        """What the server says of these, and None for each it does not hand over: one that
+        is too much for it must not stop all the others."""
         try:
-            return self._fetch(uids, _ABOUT), 0
+            records, is_full = self._fetch(uids, _ABOUT)
+            if is_full:
+                yield from self._rest(uids, records, uidvalidity)
+            else:
+                yield from records
+            return
         except _Refused:
             pass
         except imaplib.IMAP4.error:
@@ -261,11 +274,34 @@ class _Reading:
         if len(uids) == 1:
             # If it is silent about anything else too, it is not the mail.
             self._fetch(uids, "(UID INTERNALDATE)")
-            return [], 1
+            yield None
+            return
         half = len(uids) // 2
-        first, odd = self._fetched(uids[:half], uidvalidity)
-        second, more = self._fetched(uids[half:], uidvalidity)
-        return first + second, odd + more
+        yield from self._fetched(uids[:half], uidvalidity)
+        yield from self._fetched(uids[half:], uidvalidity)
+
+    def _rest(
+        self, uids: Sequence[int], records: list[bytes], uidvalidity: int
+    ) -> Iterator[bytes | None]:
+        """What came of an answer that was too much at once, and then the others."""
+        left = set(uids)
+        while records:
+            record = records.pop(0)
+            with suppress(IndexError, KeyError, TypeError, ValueError):
+                left.discard(int(_said(record)["UID"]))
+            yield record
+        if len(left) == len(uids):
+            self._useless += 1
+            if self._useless > _USELESS:
+                raise MailboxFailed
+            if len(uids) == 1:
+                yield None
+                return
+        others = sorted(left)
+        half = (len(others) + 1) // 2
+        for some in (others[:half], others[half:]):
+            if some:
+                yield from self._fetched(some, uidvalidity)
 
     def _reconnect(self, uidvalidity: int) -> None:
         self._close()
@@ -276,11 +312,13 @@ class _Reading:
         if self._examine(self._folder)[0] != uidvalidity:
             raise ResyncRequired
 
-    def _fetch(self, uids: Sequence[int], what: str) -> list[bytes]:
-        """An answer for each mail, up to a little more than `_MOST_RECORD`. `imaplib` cuts
-        it up at its literals, and what comes after the last one is no pair."""
+    def _fetch(self, uids: Sequence[int], what: str) -> tuple[list[bytes], bool]:
+        """An answer for each mail, up to a little more than `_MOST_RECORD`, and whether
+        there were more. `imaplib` cuts each up at its literals, and what comes after the
+        last one is no pair."""
         conn = self._conn
-        conn.read, conn.readline = partial(_text, conn.file), partial(_line, conn.file)
+        answer = _Answer(conn.file)
+        conn.read, conn.readline = answer.read, answer.readline
         try:
             typ, data = conn.uid("FETCH", _ranges(uids), what)
         finally:
@@ -299,31 +337,78 @@ class _Reading:
                     record += item
                 records.append(bytes(record))
                 record = bytearray()
-        return records
+        return records, answer.is_full
 
 
-def _text(file: Any, size: int) -> bytes:
-    """In place of `IMAP4.read`: no more than is wanted of it, and the rest is dropped."""
-    kept: bytes = file.read(min(size, _MOST_TEXT))
-    left = size - len(kept)
-    while left > 0:
-        dropped = len(file.read(min(left, 65536)))
-        if not dropped:
-            raise imaplib.IMAP4.abort
-        left -= dropped
-    return kept
+class _Answer:
+    """Reads one FETCH in place of `IMAP4.read` and `IMAP4.readline`, which hold whatever
+    comes and give up over a long line. Counted while reading: past `_MOST_RECORD` of one
+    record its rest is dropped, past `_MOST_ANSWER` every further record. The end of the
+    answer is found all the same, so the connection stays good."""
+
+    def __init__(self, file: Any) -> None:
+        self._file = file
+        self._record = self._whole = 0
+        self._goes_on = False
+        #: Something was left out that may come if less is asked for at once.
+        self.is_full = False
+
+    def read(self, size: int) -> bytes:
+        kept: bytes = self._file.read(min(size, _MOST_TEXT))
+        self._drop(size - len(kept))
+        self._count(len(kept))
+        return kept
+
+    def readline(self) -> bytes:
+        if not self._goes_on:
+            self._record = 0
+        while True:
+            line, literal = self._line()
+            is_new = not self._goes_on
+            self._goes_on = literal is not None
+            if is_new and self._whole > _MOST_ANSWER and line.startswith(b"* "):
+                self.is_full = True
+                self._drop_record(literal)
+                continue
+            self._count(len(line))
+            # Beside what it holds, each piece takes some room of its own.
+            self._whole += 200
+            # Some more, so that what is made of the pieces is surely longer than that.
+            if literal is not None and self._record > _MOST_RECORD + 500:
+                self._drop_record(literal)
+                return line[: line.rindex(b"{")] + b"\r\n"
+            return line
+
+    def _count(self, size: int) -> None:
+        self._record += size
+        self._whole += size
+
+    def _drop_record(self, literal: int | None) -> None:
+        while literal is not None:
+            self._drop(literal)
+            _, literal = self._line()
+        self._goes_on = False
+
+    def _drop(self, size: int) -> None:
+        while size > 0:
+            dropped = len(self._file.read(min(size, 65536)))
+            if not dropped:
+                raise imaplib.IMAP4.abort
+            size -= dropped
+
+    def _line(self) -> tuple[bytes, int | None]:
+        """Its beginning and its end, which says how long a literal after it is."""
+        line: bytes = self._file.readline(_MOST_RECORD + 1)
+        end = line
+        while end and not end.endswith(b"\n"):
+            end = end[-32:] + self._file.readline(65536)
+            if len(end) <= 32:
+                raise imaplib.IMAP4.abort
+        found = _LITERAL_NEXT.search(end)
+        return line if end is line else line + end[-32:], int(found[1]) if found else None
 
 
-def _line(file: Any) -> bytes:
-    """In place of `IMAP4.readline`, which gives up over a long one. The end stays: it says
-    whether a literal follows."""
-    line: bytes = file.readline(_MOST_RECORD + 1)
-    end = line
-    while end and not end.endswith(b"\n"):
-        end = end[-32:] + file.readline(65536)
-        if len(end) <= 32:
-            raise imaplib.IMAP4.abort
-    return line if end is line else line + end[-32:]
+_LITERAL_NEXT: Final = re.compile(rb"\{(\d+)\}\r\n$")
 
 
 def _ranges(uids: Sequence[int]) -> str:
