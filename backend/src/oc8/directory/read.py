@@ -50,7 +50,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.directory.hiding import hashed, hidden_keys, member_key, own_key
-from oc8.directory.texts import ADDRESS, UNSEEN
+from oc8.directory.texts import ADDRESS, GONE, UNSEEN
 from oc8.models.directory import DIRECTORY_CHARS
 from oc8.world.paging import sealed_bytes, unsealed_bytes
 
@@ -146,7 +146,9 @@ def place_in(cursor: str | None, question: Sequence[object]) -> tuple[str, uuid.
 
 def shown(column: ColumnElement[Any] | InstrumentedAttribute[Any]) -> ColumnElement[Any]:
     """NULL for what nobody can read, and for what has an address in it: many accounts are
-    named by theirs, which is told to nobody."""
+    named by theirs, which is told to nobody. Without what `texts.one_line` takes out: a
+    member's own name and a backup did not come that way."""
+    column = func.translate(column, GONE, "", type_=Text)
     text = func.left(column, DIRECTORY_CHARS)
     return case(
         (

@@ -15,7 +15,8 @@ import asyncio
 import datetime as dt
 import time
 import uuid
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 from weakref import WeakValueDictionary
@@ -360,6 +361,36 @@ async def get_access_token(
     return await _renewed(db, tenant_id, connection_id)
 
 
+async def get_access_token_apart(*, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """As `get_access_token`, for a caller that has no transaction open and wants none
+    while the provider is asked. Only the renewal's own is, so that nobody else renews it
+    too, and it holds no connection of the pool."""
+    ends = time.monotonic() + BUSY_AFTER_S
+    while True:
+        token, seen = await _stored(tenant_id, connection_id)
+        if token is not None:
+            return token
+        try:
+            # Whoever has the turn waits for no connection of the pool: those who hold one
+            # may be waiting for the turn.
+            async with _its_turn(connection_id):
+                return await _finished(_renew_apart(tenant_id, connection_id, seen, ends))
+        except _OthersSeeItDifferently:
+            continue  # Somebody stored it anew in between.
+
+
+async def _stored(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> tuple[str | None, frozenset[str]]:
+    """The token, if it is good for a while still, and what `_versions` says."""
+    async with tenant_session(tenant_id) as db:
+        conn = await _live_connection(db, tenant_id, connection_id)
+        if _fresh_enough(conn):
+            ref = access_ref(connection_id)
+            return await resolve_secret(db, tenant_id=tenant_id, ref=ref), frozenset()
+        return None, await _versions(db, tenant_id, connection_id)
+
+
 #: One caller at a time in this process renews a connection's token. The others wait
 #: here and not for the row: they would take the few connections there are for renewals
 #: (`db.engine.renewal_sessions`) to wait with, and leave none for other sign-ins.
@@ -370,6 +401,20 @@ _under_way: set[asyncio.Task[str]] = set()
 
 class _OthersSeeItDifferently(Exception):
     """The connection as the caller sees it is not what is stored."""
+
+
+@asynccontextmanager
+async def _its_turn(connection_id: uuid.UUID) -> AsyncIterator[None]:
+    turn = _renewing.setdefault(connection_id, asyncio.Lock())
+    try:
+        async with asyncio.timeout(BUSY_AFTER_S):
+            await turn.acquire()
+    except TimeoutError:
+        raise OAuthBusy("the token is being renewed by somebody else") from None
+    try:
+        yield
+    finally:
+        turn.release()
 
 
 async def _renewed(db: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
@@ -386,13 +431,7 @@ async def _renewed(db: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.U
     The caller holds a connection of the pool, so nothing here may wait for another one
     of these: whoever has it may be waiting for the same."""
     ends = time.monotonic() + BUSY_AFTER_S
-    turn = _renewing.setdefault(connection_id, asyncio.Lock())
-    try:
-        async with asyncio.timeout(BUSY_AFTER_S):
-            await turn.acquire()
-    except TimeoutError:
-        raise OAuthBusy("the token is being renewed by somebody else") from None
-    try:
+    async with _its_turn(connection_id):
         while True:
             conn = await _live_connection(db, tenant_id, connection_id, again=True)
             if _fresh_enough(conn):
@@ -409,8 +448,6 @@ async def _renewed(db: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.U
                 raise
             await _read_again(db, connection_id)
             return token
-    finally:
-        turn.release()
 
 
 async def _read_again(db: AsyncSession, connection_id: uuid.UUID) -> None:

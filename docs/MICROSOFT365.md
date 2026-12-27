@@ -325,14 +325,24 @@ It needs one **Application** permission: `User.Read.All` (Microsoft Graph).
   members is hidden, an account that is new in the list is hidden too. You see it
   among the hidden and can show it. An account everybody sees already stays
   visible.
+- **Only an administrator hides or shows somebody.** Nobody disappears or shows
+  again because somebody connects or disconnects an account. So oc8 joins an
+  account with a member only while both are hidden or both are visible. If you
+  hide an entry from Microsoft that is not joined with a member, hide what you
+  typed for that person too.
 - **Who is hidden** may have to be hidden again: after the first reading, after
   switching off, after restoring a backup, and when somebody new appears in
   Microsoft or gets a new account there. oc8 matches nobody by name, so have a
   look at the list then.
 - **If a reading breaks off**, everything stays as it was, and oc8 tries again.
 - **If fewer than half of the people are left**, oc8 does not take that over and
-  asks an administrator first.
-- **Switched off, or the connection removed:** oc8 deletes what it has read.
+  asks an administrator first. If nobody is left, it cannot be taken over: switch
+  Who's who off if that is right.
+- **Who's who switched off, or the connection removed:** oc8 deletes what it has
+  read.
+- **The Microsoft 365 capa switched off:** the list stays as it was read last,
+  also with people who have left your company since. Nothing is read until the
+  capa is on again.
 
 ---
 

@@ -141,7 +141,7 @@ async def test_an_entry_from_typing_to_removing(acme: Firm) -> None:
     anna = await acme.member("Anna", MAIL)
     made = await _add(
         acme,
-        name="  Anna   Klein ",
+        name="  \x01An\u202ena \u200b  Klein ",
         department="Sales",
         jobTitle=" ",
         memberId=str(anna),

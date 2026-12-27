@@ -16,15 +16,23 @@ UNSEEN: Final = (
     "\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0"
     "\ufff0-\ufffb\U000e0000-\U000e0fff"
 )
+#: Taken out of what is shown: control characters but for white space, U+200B, and what
+#: turns the text around, also that after it. U+200C and U+200D stay, some languages need
+#: them.
+GONE: Final = (
+    "".join(map(chr, (*range(0x01, 0x09), *range(0x0E, 0x20), *range(0x7F, 0xA0))))
+    + "\u200b\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
 ADDRESS: Final = r"[^@\s]@[^@\s]"
 
 _SEEN = re.compile(f"[^{UNSEEN}\0]")
 _ADDRESS = re.compile(ADDRESS)
+_WITHOUT = str.maketrans("", "", GONE)
 
 
 def one_line(text: str) -> str | None:
     """None: there is nothing to be read in it."""
-    line = " ".join(text.split())
+    line = " ".join(text.translate(_WITHOUT).split())
     return line if _SEEN.search(line) else None
 
 

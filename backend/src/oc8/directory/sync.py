@@ -35,6 +35,7 @@ from oc8.directory.source import (
     fetched_people,
     forget,
     is_claimed,
+    is_registered,
     place_of,
     state_of,
     way,
@@ -78,6 +79,7 @@ async def read_directory(tenant_id: uuid.UUID, *, now: dt.datetime) -> str | Non
     """The state it ended in. None: it is not due, somebody else reads it, or it was
     switched off meanwhile."""
     claim = await _claimed(tenant_id, now)
+    state: str | None
     if claim is None:
         return None
     try:
@@ -99,7 +101,8 @@ async def read_directory(tenant_id: uuid.UUID, *, now: dt.datetime) -> str | Non
         # Everything stops. The next process need not wait for the claim to run out.
         await asyncio.shield(_let_go(claim))
         raise
-    logger.info("directory: tenant %s: %s", tenant_id, state)
+    if state is not None:
+        logger.info("directory: tenant %s: %s", tenant_id, state)
     return state
 
 
@@ -136,10 +139,9 @@ def _is_due(row: m.DirectorySource | None, now: dt.datetime) -> bool:
 
 async def _everybody(claim: _Claim) -> list[Person]:
     async with asyncio.timeout(LONGEST_S):
-        async with tenant_session(claim.tenant_id) as db:
-            token = await tokens.get_access_token(
-                db, tenant_id=claim.tenant_id, connection_id=claim.way.login.id
-            )
+        token = await tokens.get_access_token_apart(
+            tenant_id=claim.tenant_id, connection_id=claim.way.login.id
+        )
         found: dict[str, Person] = {}
         stream: Any = claim.way.registered.source.people(DirectoryLogin(token))
         try:
@@ -158,11 +160,15 @@ async def _everybody(claim: _Claim) -> list[Person]:
     return list(found.values())
 
 
-async def _take_over(claim: _Claim, persons: list[Person]) -> str:
+async def _take_over(claim: _Claim, persons: list[Person]) -> str | None:
+    """None: the capa was switched off meanwhile. The list stays as it is."""
     # As it is counted afterwards: without those whose name cannot be shown.
     named = [one for one in persons if texts.fetched(one.name) is not None]
     async with tenant_session(claim.tenant_id) as db:
         row = await _held(db, claim)
+        if not await is_registered(db):
+            row.accepted, row.claim, row.claimed_until = None, None, None
+            return None
         known = await fetched_people(db, claim.tenant_id)
         is_accepted = row.accepted is not None and len(named) >= row.accepted
         row.accepted, row.claim, row.claimed_until = None, None, None
@@ -233,7 +239,9 @@ async def _leave(claim: _Claim, wait_s: float = 0, **fields: Any) -> None:
             wait = max(backoff_seconds(failures), min(wait_s, LONGEST_PAUSE_S))
             again = claim.began + dt.timedelta(seconds=wait)
             fields = {"state": "failed", "failures": failures, "next_at": again}
-        for name, value in {"claim": None, "claimed_until": None, "found": None, **fields}.items():
+        for name in ("claim", "claimed_until", "found", "accepted"):
+            setattr(row, name, None)
+        for name, value in fields.items():
             setattr(row, name, value)
 
 

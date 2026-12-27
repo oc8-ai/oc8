@@ -106,12 +106,18 @@ class Anna:
         await self.read()
 
     async def removed_and_back(self) -> None:
+        """As a member nobody has hidden: that is for an administrator to do."""
         if self.member is None:
             return
         async with self.acme.app_session(self.acme.tenant) as db:
             (await db.get_one(m.OrgMember, self.member)).deleted_at = dt.datetime.now(dt.UTC)
         assert await self.acme.shown() == [BEN]
         self.member = await self.acme.member("Anna K.")
+        await self.signs_in_there()
+        assert await self.acme.shown() == [BEN]
+        async with self.acme.app_session(self.acme.tenant) as db:
+            typed = {"name": "Anna", "member_id": self.member, "hidden": True}
+            self.typed = (await add(db, self.admin, typed)).id
         await self.signs_in_there()
 
     async def missing_and_back(self) -> None:
@@ -241,6 +247,20 @@ async def test_nobody_hidden_shows_again_after_a_restore(
     steps = [*drawn.choices(QUICK, k=8), Anna.restored, Anna.restored]
     drawn.shuffle(steps)
     await _through(await _anna(app_session, start), tuple(steps))
+
+
+async def test_who_comes_back_as_another_member_is_not_hidden_by_signing_in(
+    app_session: AppSessionFactory,
+) -> None:
+    """Their account at Microsoft stays hidden, and what is new of them is seen."""
+    anna = await _anna(app_session, "nothing typed")
+    async with app_session(anna.acme.tenant) as db:
+        (await db.get_one(m.OrgMember, anna.member)).deleted_at = dt.datetime.now(dt.UTC)
+    anna.member = await anna.acme.member("Anna K.")
+    await anna.typed_anew()
+    for _ in range(2):
+        await anna.signs_in_there()
+        assert await anna.acme.shown() == [("Anna", None, None), BEN]
 
 
 async def test_a_backup_from_before_does_not_show_them(app_session: AppSessionFactory) -> None:
