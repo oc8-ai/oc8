@@ -191,6 +191,7 @@ async def _conversation(
     kb = await add(
         "knowledge_base",
         chat_session_id=session,
+        source_ids=[],
         embedding_model="x",
         kind="chat",
         status="ready",
