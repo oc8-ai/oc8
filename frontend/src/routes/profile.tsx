@@ -972,8 +972,8 @@ function ApprovalChannelsPanel() {
                     {b.needsRelink && (
                       <p className="mt-0.5 text-muted-foreground">
                         {t(
-                          "Linked in a group, so nothing is sent there any more. Link it again in a direct chat with the bot.",
-                          "In einer Gruppe verknüpft, deshalb wird dorthin nichts mehr gesendet. Verknüpfe es im Direktchat mit dem Bot neu.",
+                          "Not known to be a direct chat, so nothing is sent there any more. Link it again in a direct chat with the bot.",
+                          "Nicht als Direktchat erkennbar, deshalb wird dorthin nichts mehr gesendet. Verknüpfe es im Direktchat mit dem Bot neu.",
                         )}
                       </p>
                     )}

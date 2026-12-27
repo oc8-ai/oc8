@@ -75,7 +75,7 @@ class BindingDTO(CamelModel):
     #: Deliberately NOT the account id. Which chat an approver reads is theirs;
     #: an operator needs to know a binding exists and be able to revoke it.
     bound: bool
-    #: It was made in a group, so nothing is sent there any more.
+    #: It is not known to be a direct chat, so nothing is sent there any more.
     needs_relink: bool = False
     created_at: str
 

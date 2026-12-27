@@ -90,14 +90,17 @@ point that never showed up on its own consent screen.
 
 `parse_inbound` returns a `ChannelLink`, `ChannelDecision` or
 `ChannelFreeText`. Set its `direct=True` only when the platform says that the
-message was sent in a chat between that person and the bot alone. oc8 refuses
-every message without it: no account is linked, nothing is decided, and Oscar
-does not read it. A capa that never sets `direct` can therefore not be used
-with Oscar.
+message was sent in a chat between that person and the bot alone, and
+`direct=False` otherwise. oc8 refuses every message without `direct=True`: no
+account is linked, nothing is decided, and Oscar does not read it. A capa that
+never sets `direct` can therefore not be used with Oscar, and a warning in the
+log names it.
 
-Two optional methods go with it (`backend/src/oc8/channels/base.py`):
+Three optional methods go with it (`backend/src/oc8/channels/base.py`):
 `point_to_direct_chat(update)` tells a group, in one fixed sentence, to write
-to the bot directly, and `is_direct(external_id)` says whether an account
+to the bot directly; `asked_in(update)` names that group if somebody there
+turned to the bot itself (oc8 has each answered at most once an hour, and
+none without this method); and `is_direct(external_id)` says whether an account
 that was linked earlier is such a chat. oc8 sends nothing to one that is not,
 and shows on the profile page that it has to be linked again.
 

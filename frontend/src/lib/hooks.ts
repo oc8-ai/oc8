@@ -4487,7 +4487,7 @@ export interface ChannelBindingDTO {
   channel: string;
   userId: string;
   bound: boolean;
-  /** Linked in a group: nothing is sent there any more. */
+  /** Not known to be a direct chat: nothing is sent there any more. */
   needsRelink?: boolean;
   createdAt: string;
 }

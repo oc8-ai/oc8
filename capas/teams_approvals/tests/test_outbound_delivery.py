@@ -424,3 +424,35 @@ async def test_a_group_hears_only_where_to_write_instead(monkeypatch: pytest.Mon
     body = json.loads(sent.content)
     assert "direct chat" in body["text"]
     assert not any(word in sent.content.decode() for word in ("Rico", "abc123XYZ", "code"))
+
+
+def _mentions(who: str) -> dict[str, object]:
+    return {"type": "mention", "text": "<at>x</at>", "mentioned": {"id": who, "name": "x"}}
+
+
+@pytest.mark.parametrize(
+    ("entities", "is_asked"),
+    [
+        ([_mentions("bot-1")], True),
+        ([{"type": "clientInfo"}, _mentions("user-2"), _mentions("bot-1")], True),
+        ([_mentions("user-2")], False),
+        ([{**_mentions("bot-1"), "type": "other"}], False),
+        ([], False),
+        (None, False),
+        (["bot-1", {"type": "mention", "mentioned": "bot-1"}], False),
+    ],
+)
+def test_a_group_asked_the_bot_only_if_it_named_it(entities: object, is_asked: bool) -> None:
+    """The bot may be allowed to read all that colleagues say to each other."""
+    from channel.channel import TeamsChannel
+
+    channel = TeamsChannel(app_id="app-1", app_password="pw")
+    activity = {
+        "conversation": {"id": "19:abc@thread.tacv2;messageid=17"},
+        "recipient": {"id": "bot-1"},
+        "entities": entities,
+    }
+    # A channel is one place, however many threads it has.
+    assert channel.asked_in(activity) == ("19:abc@thread.tacv2" if is_asked else None)
+    nameless = {"type": "mention", "mentioned": {}}
+    assert channel.asked_in({**activity, "recipient": {}, "entities": [nameless]}) is None

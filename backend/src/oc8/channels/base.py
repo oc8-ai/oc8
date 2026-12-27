@@ -114,9 +114,15 @@ class ApprovalChannel(Protocol):
     #
     #     async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None
     #
-    # Say where a message without `direct` came from that one writes to the bot
+    # Say where a message came from that was not direct that one writes to the bot
     # in a direct chat: a fixed sentence, whoever wrote and whatever the message
-    # said. Send nothing where the bot also gets what is not meant for it.
+    # said. Core calls it only with the next one:
+    #
+    #     def asked_in(self, update: Mapping[str, Any]) -> str | None
+    #
+    # The group, if somebody there turned to the bot itself, else None: a bot may
+    # be given all that people say to each other. Core has each answered at most
+    # once an hour.
     #
     #     async def fetch_audio(self, ref: ChannelAudioRef, *, config: Mapping[str, str]) -> bytes
     #

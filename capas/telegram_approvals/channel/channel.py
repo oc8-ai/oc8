@@ -417,15 +417,26 @@ class TelegramChannel:
         """A person's id is a positive number, that of a group or a channel is not."""
         return external_id.isdecimal() and int(external_id) > 0
 
-    async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None:
-        """Only to a `/start`: in a group the bot may be given what people say to each
-        other."""
+    def asked_in(self, update: Mapping[str, Any]) -> str | None:
+        """Only with a `/start`: in a group the bot may be given what people say to each
+        other. And with every button, as only who pressed it sees the answer."""
+        query = update.get("callback_query")
+        if isinstance(query, dict):
+            return str(query.get("id") or "") or None
         message = update.get("message")
         chat = message.get("chat") if isinstance(message, dict) else None
         if not isinstance(chat, dict) or chat.get("type") not in ("group", "supergroup"):
+            return None
+        is_start = str(message.get("text") or "").strip().startswith("/start")
+        return str(chat.get("id")) if is_start else None
+
+    async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None:
+        query = update.get("callback_query")
+        if isinstance(query, dict):
+            await self.acknowledge(str(query.get("id")), _WRITE_DIRECTLY)
             return
-        if str(message.get("text") or "").strip().startswith("/start"):
-            await self._post("sendMessage", {"chat_id": chat.get("id"), "text": _WRITE_DIRECTLY})
+        there = update["message"]["chat"]["id"]
+        await self._post("sendMessage", {"chat_id": there, "text": _WRITE_DIRECTLY})
 
     def capabilities(self) -> ChannelCapabilities:
         # `unsolicited=True`: unlike WhatsApp, Telegram lets a bot write to

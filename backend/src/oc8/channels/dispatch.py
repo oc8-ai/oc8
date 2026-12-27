@@ -12,6 +12,7 @@ Best-effort by design, in both directions:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from contextlib import AsyncExitStack
@@ -47,6 +48,7 @@ from oc8.learning.rule_suggestions import (
     suggestion_row_words,
     visible_to,
 )
+from oc8.runtime import job_record
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -1148,16 +1150,53 @@ async def _answer_parked_question(
     return True
 
 
-async def _point_to_direct_chat(impl: Any, channel: str, update: dict[str, Any]) -> None:
+#: How long a group is not told again where to write.
+_POINT_AGAIN_S: Final = 3600
+#: The channels whose capa was warned of in this process.
+_NEVER_SAID: set[str] = set()
+
+
+async def _point_to_direct_chat(
+    impl: Any, tenant_id: uuid.UUID, channel: str, update: dict[str, Any]
+) -> None:
     """A code is not looked at here, so it stays good, and nothing says whether it was."""
     logger.info("a message on %s was not sent in a direct chat and is left", channel)
+    asked_in = getattr(impl, "asked_in", None)
     point = getattr(impl, "point_to_direct_chat", None)
-    if point is None:
+    if asked_in is None or point is None:
         return
     try:
-        await point(update)
+        group = asked_in(update)
+        if group and await _not_told_lately(tenant_id, channel, group):
+            await point(update)
     except Exception as exc:
         logger.warning("could not answer on %s: %s", channel, type(exc).__name__)
+
+
+async def _not_told_lately(tenant_id: uuid.UUID, channel: str, group: str) -> bool:
+    """Raises without Redis: rather no answer than one to every message."""
+    # Hashed: the platform's own name of the group, of any length.
+    digest = hashlib.sha256(group.encode()).hexdigest()
+    client = job_record.redis_client()
+    try:
+        key = f"oc8:{tenant_id}:channel-pointed:{channel}:{digest}"
+        return bool(await client.set(key, "1", nx=True, ex=_POINT_AGAIN_S))
+    finally:
+        await client.aclose()
+
+
+def _warn_of_silent_capa(channel: str) -> None:
+    from oc8.capas.contributions import contributors_of_channel
+
+    if channel in _NEVER_SAID:
+        return
+    _NEVER_SAID.add(channel)
+    logger.warning(
+        "capa %s (channel %s) does not set `direct` on what its parse_inbound returns, so all "
+        "its messages are refused; see docs/developer/plugin-types.md",
+        ", ".join(contributors_of_channel(channel)) or "unknown",
+        channel,
+    )
 
 
 async def process_inbound(
@@ -1177,8 +1216,11 @@ async def process_inbound(
         # Somebody typing at the bot, a delivery receipt, the platform's own
         # housekeeping. Normal, and not an error.
         return
+    if parsed.direct is None:
+        _warn_of_silent_capa(channel)
+        return
     if not parsed.direct:
-        await _point_to_direct_chat(impl, channel, update)
+        await _point_to_direct_chat(impl, tenant_id, channel, update)
         return
     if isinstance(parsed, ChannelLink):
         await bind_from_link(db, impl, tenant_id=tenant_id, channel=channel, link=parsed)

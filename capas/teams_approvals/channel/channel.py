@@ -392,6 +392,19 @@ class TeamsChannel:
         except ValueError:
             return False
 
+    def asked_in(self, update: Mapping[str, Any]) -> str | None:
+        """Where the bot itself was mentioned: a bot may be allowed to read whatever is
+        said in a group. A channel is one place with all its threads."""
+        bot = (update.get("recipient") or {}).get("id")
+        for entity in update.get("entities") or []:
+            if not isinstance(entity, dict) or entity.get("type") != "mention":
+                continue
+            mentioned = entity.get("mentioned")
+            if bot and isinstance(mentioned, dict) and mentioned.get("id") == bot:
+                there = str((update.get("conversation") or {}).get("id") or "")
+                return there.split(";")[0] or None
+        return None
+
     async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None:
         """The one thing a group hears, and it takes no words from anybody."""
         conv_ref = _conversation_reference(update)

@@ -85,7 +85,7 @@ describe("Profile page — approval channels", () => {
     canMock.mockReturnValue(true);
     bindings.push({ id: "b2", channel: "teams", userId: "u1", needsRelink: true });
     renderPage();
-    const [note, ...others] = await screen.findAllByText(/linked in a group/i);
+    const [note, ...others] = await screen.findAllByText(/not known to be a direct chat/i);
     expect(others).toEqual([]);
     expect(note.closest("li")).toHaveTextContent(/^Teams/);
     expect(note.closest("li")).toHaveTextContent(/link it again in a direct chat/i);

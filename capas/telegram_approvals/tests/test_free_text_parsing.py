@@ -183,10 +183,16 @@ async def test_a_group_hears_where_to_write_only_if_it_began(
         return {}
 
     monkeypatch.setattr(channel, "_post", post)
-    began, *others = _said({"id": -5, "type": "group"})
-    for update in others:
-        await channel.point_to_direct_chat(update)
-    assert sent == []
+    began, *others, pressed = _said({"id": -5, "type": "group"})
+    assert [channel.asked_in(update) for update in others] == [None, None]
+    assert channel.asked_in(began) == "-5"
+    # Each press, as only who pressed is told.
+    assert channel.asked_in(pressed) == "cb"
+    assert channel.asked_in(_said(ALONE, business_connection_id="b1")[0]) is None
+    await channel.point_to_direct_chat(pressed)
+    [said] = sent
+    assert said["callback_query_id"] == "cb" and "direct chat" in str(said["text"])
+    sent.clear()
     await channel.point_to_direct_chat(began)
     [said] = sent
     assert said["chat_id"] == -5 and "direct chat" in str(said["text"])
