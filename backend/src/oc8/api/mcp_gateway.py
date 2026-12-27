@@ -1722,7 +1722,9 @@ async def _call_tool(
         action=f"tool.call:{tc.name}",
         resource={
             "tool": tc.name,
-            "arguments": told_arguments(tc.name, tc.arguments),
+            "arguments": told_arguments(
+                tc.name, tc.arguments, core=is_core_call(tc.name, routed=routed)
+            ),
             **run_link(run.id, run.context),
         },
         decision=decision.effect.value,

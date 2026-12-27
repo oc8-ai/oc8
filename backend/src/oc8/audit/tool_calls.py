@@ -31,9 +31,12 @@ logger = logging.getLogger(__name__)
 OWN_TOOL_NAMES: Final = WORLD_TOOL_NAMES
 
 
-def told_arguments(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """The arguments of a call as its `tool.call:<tool>` event may tell them."""
-    return {} if tool in OWN_TOOL_NAMES else dict(arguments)
+def told_arguments(tool: str, arguments: Mapping[str, Any], *, core: bool) -> dict[str, Any]:
+    """The arguments of a call as its `tool.call:<tool>` event may tell them.
+
+    `core`: whether the call is one of the core tool of that name. A connection's tool
+    may have the same name, and what it was asked to do is always told."""
+    return {} if core and tool in OWN_TOOL_NAMES else dict(arguments)
 
 
 def run_link(run_id: uuid.UUID | None, context: Mapping[str, Any] | None) -> dict[str, str]:

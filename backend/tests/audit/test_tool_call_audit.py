@@ -789,33 +789,97 @@ async def test_what_is_searched_in_the_overview_is_in_no_audit_row(
     assert _SEARCHED not in await _audited(app_session, tenant)
 
 
-async def test_the_gateway_does_not_tell_the_words_of_a_connections_namesake(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("decision", ["allow", "deny", "require_approval"])
+@pytest.mark.parametrize("runtime", ["engine", "isolated", "gateway"])
+async def test_a_connections_namesake_keeps_its_arguments_in_the_audit(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+    decision: str,
 ) -> None:
+    """What a connected system was asked to do is told, whatever it calls its tool."""
+    from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
     from tests.api.test_mcp_gateway import _FakeMcp, _rpc, _seed, _token
 
-    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    from oc8.agent import mcp_pool
+
+    system = "things" if runtime == "engine" else "odoo"
+    name, arguments = f"{system}.world_find", {"text": _SEARCHED}
+    policy: dict[str, Any] = {"enabled": True, "read": True, "modify": decision != "deny"}
+    if decision == "require_approval":
+        policy["approval_actions"] = ["world_find"]
+    recorder = _RecordingServer(delay_s=0.0)
+    script = [_turn("", ToolCall(id="c1", name=name, arguments=arguments)), _turn("Done.")]
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", _ScriptedStream(script))
+    monkeypatch.setattr(_FakeMcp, "by_command", {"x": ["world_find"]})
+    monkeypatch.setattr(
+        "oc8.agent.mcp_client.McpSession",
+        _session_factory(recorder, ["world_find"]) if runtime == "engine" else _FakeMcp,
+    )
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent_id, run_id, _task = await _seed(db, tenant)
-        run = await db.get(m.AgentRun, run_id)
-        assert run is not None
-        run.context = {
-            **run.context,
-            "tool_routes": {"odoo.world_find": ["odoo", "world_find"]},
-            "tool_file_arguments": {},
-            "tool_file_connections": ["odoo"],
-            "tool_gate_specs": {},
-        }
-    code, body = await _rpc(
-        _token(tenant, agent_id, run_id),
-        "tools/call",
-        {"name": "odoo.world_find", "arguments": {"text": _SEARCHED}},
-    )
-    assert code == 200, body
+        if runtime == "engine":
+            agent, _conn = await _fixture(db, tenant, tool_scopes={})
+            agent_id = agent.id
+        elif runtime == "isolated":
+            agent_id, run_id = await _mcp_backed_run(db, tenant)
+        else:
+            agent_id, run_id, _task = await _seed(db, tenant)
+        agent = await db.get_one(m.Agent, agent_id)
+        dept = await db.get_one(m.Department, agent.department_id)
+        dept.frame = {"tools": {system: policy}}
+        conn = await db.scalar(select(m.McpConnection).where(m.McpConnection.tenant_id == tenant))
+        assert conn is not None
+        conn.scopes = {"modify": ["world_find"]}
+        if runtime == "engine":
+            run = m.AgentRun(
+                tenant_id=tenant, agent_id=agent.id, state="running", context={**NOBODY_ASKED}
+            )
+            db.add(run)
+            await db.flush()
+            of = {"agent": agent, "tenant_id": tenant, "mcp_conn": conn, "run_id": run.id}
+            await run_agent(db, task_text="go", **of)
+        else:
+            run = await db.get_one(m.AgentRun, run_id)
+            run.context = {
+                **run.context,
+                "tool_routes": {name: ["odoo", "world_find"]},
+                "tool_file_arguments": {},
+                "tool_file_connections": ["odoo"],
+                "tool_gate_specs": {},
+            }
+    if runtime == "isolated":
+        code, body = await _post_tool(tenant, agent_id, run_id, name, arguments)
+        assert code == 200, body
+    elif runtime == "gateway":
+        params = {"name": name, "arguments": arguments}
+        code, body = await _rpc(_token(tenant, agent_id, run_id), "tools/call", params)
+        assert code == 200, body
+    await mcp_pool.close_all()
+    # The engine writes the name the model was offered it under.
+    called = name if runtime == "engine" else "world_find"
+    (call,) = await _tool_events(app_session, tenant, f"tool.call:{called}")
+    assert (call.decision, call.resource["arguments"]) == (decision, arguments), call.reason
+
+
+async def test_a_usage_limit_refusal_tells_the_arguments(app_session: AppSessionFactory) -> None:
+    """Only a call that goes to a connection has a limit."""
+    from oc8.agent.harness.stages.b_usage_limit import record_limit_refusal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _conn = await _fixture(db, tenant, tool_scopes={"read": ["world_find"]})
+        await record_limit_refusal(
+            db,
+            tenant_id=tenant,
+            agent_id=agent.id,
+            tool="world_find",
+            arguments={"text": _SEARCHED},
+            refusal="ERROR: Daily limit of 1 reached.",
+            link={},
+        )
     (call,) = await _tool_events(app_session, tenant, "tool.call:world_find")
-    assert call.resource["arguments"] == {}
-    assert _SEARCHED not in await _audited(app_session, tenant)
+    assert call.resource["arguments"] == {"text": _SEARCHED}
 
 
 @pytest.mark.parametrize("mode", [None, "ask"])
@@ -832,27 +896,3 @@ async def test_another_tool_keeps_its_arguments_in_the_audit(
     tenant = await _called(app_session, monkeypatch, runtime, mode, tool, arguments)
     (call,) = await _tool_events(app_session, tenant, f"tool.call:{tool}")
     assert call.resource["arguments"] == arguments
-
-
-async def test_a_usage_limit_refusal_does_not_tell_what_was_searched(
-    app_session: AppSessionFactory,
-) -> None:
-    from oc8.agent.harness.stages.b_usage_limit import record_limit_refusal
-
-    tenant = uuid.uuid4()
-    async with app_session(tenant) as db:
-        agent, _conn = await _fixture(db, tenant, tool_scopes={"read": ["read_a"]})
-        for tool in ("world_find", "search_memory"):
-            await record_limit_refusal(
-                db,
-                tenant_id=tenant,
-                agent_id=agent.id,
-                tool=tool,
-                arguments={"text": _SEARCHED},
-                refusal="ERROR: Daily limit of 1 reached.",
-                link={},
-            )
-    (searched,) = await _tool_events(app_session, tenant, "tool.call:world_find")
-    assert searched.resource["arguments"] == {}
-    (other,) = await _tool_events(app_session, tenant, "tool.call:search_memory")
-    assert other.resource["arguments"] == {"text": _SEARCHED}

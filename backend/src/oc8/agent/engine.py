@@ -2487,7 +2487,7 @@ async def run_agent(
                             action=f"tool.call:{tool_name}",
                             resource={
                                 "tool": tool_name,
-                                "arguments": told_arguments(tool_name, arguments),
+                                "arguments": arguments,
                                 **audit_link,
                             },
                             decision={
@@ -4154,7 +4154,13 @@ async def run_agent(
                                 if edition.claims(tc.name)
                                 else {
                                     "tool": tc.name,
-                                    "arguments": told_arguments(tc.name, tc.arguments),
+                                    "arguments": told_arguments(
+                                        tc.name,
+                                        tc.arguments,
+                                        core=is_core_call(
+                                            auth_tc.name, routed=auth_tc.name != tc.name
+                                        ),
+                                    ),
                                     **audit_link,
                                     **audit_terms,
                                 }

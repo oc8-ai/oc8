@@ -25,7 +25,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.agent.usage_limits import give_back, limit_refusal, take, used
 from oc8.audit import append_event
-from oc8.audit.tool_calls import told_arguments
 from oc8.authz.pdp import UsageLimit
 from oc8.realtime.emit import record_activity
 
@@ -203,7 +202,7 @@ async def record_limit_refusal(
         actor_id=agent_id,
         category="tool_action",
         action=f"tool.call:{tool}",
-        resource={"tool": tool, "arguments": told_arguments(tool, arguments or {}), **link},
+        resource={"tool": tool, "arguments": arguments or {}, **link},
         decision="deny",
         reason=reason,
         originating_operator=originating_operator,

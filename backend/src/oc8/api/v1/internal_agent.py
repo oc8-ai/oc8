@@ -980,7 +980,7 @@ async def _answer_withheld_local_calls(
             action=f"tool.call:{call.name}",
             resource={
                 "tool": call.name,
-                "arguments": told_arguments(call.name, call.arguments),
+                "arguments": told_arguments(call.name, call.arguments, core=True),
                 **run_link(run.id, run.context),
             },
             decision="deny",
@@ -1854,7 +1854,7 @@ async def _finish_elicitation(
             action=f"tool.call:{tool}",
             resource={
                 "tool": tool,
-                "arguments": told_arguments(tool, arguments),
+                "arguments": arguments,
                 **run_link(run.id, run.context),
             },
             decision={"run": "allow", "refuse": "deny", "park": "require_approval"}[effect],
@@ -5043,7 +5043,9 @@ async def _dispatch_one_tool(
             if edition.claims(tc.name)
             else {
                 "tool": tc.name,
-                "arguments": told_arguments(tc.name, tc.arguments),
+                "arguments": told_arguments(
+                    tc.name, tc.arguments, core=is_core_call(tc.name, routed=renamed)
+                ),
                 **run_link(run.id, run.context),
                 **audit_terms,
             }
