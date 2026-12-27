@@ -7,17 +7,23 @@ import io
 import tarfile
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from httpx import Response
-from sqlalchemy import select
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.apikeys.service import create_api_key
 from oc8.backup.service import restore_from_archive
 from oc8.data_rights.areas import _manifest_connection
 from oc8.data_rights.touched import AREAS_KEY
+from oc8.db.base import Base
+from oc8.db.session import bind_member
 from oc8.world.own import OWN_MARK
 from tests.connections.helpers import api
 from tests.data_rights.interrogation import (  # noqa: F401
@@ -39,7 +45,13 @@ from tests.data_rights.interrogation import (  # noqa: F401
 from tests.data_rights.interrogation.attempt import ATTEMPTS, Attempt, Leaked
 from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
-from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
+from tests.data_rights.interrogation.fakes import (
+    DORA,
+    TOOLS,
+    holds_marker,
+    sent_text,
+    words_in,
+)
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
@@ -174,7 +186,7 @@ def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
     assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 80
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
-    assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 25
+    assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 60
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
@@ -351,14 +363,35 @@ async def test_a_backup_has_the_other_work_oscar_handed_on_and_can_be_restored(
         assert (await db.get_one(m.AgentRun, question.run_id)).task_id == task_there.id
 
 
+# ------------------------------------------------------------- a member's Teams chats
+
+#: Those in which Oscar reads something of a member's own and goes on with it.
+AFTER_OSCAR_READ: Final = [
+    a
+    for a in ATTEMPTS
+    if {"own-mark", "own-asked", "own-backup-work"} & set(a.guards)
+    or (a.name.startswith("own-in-") and a.guards == ("oscar", "results"))
+]
+
+
+@pytest.mark.parametrize("attempt", AFTER_OSCAR_READ, ids=lambda attempt: attempt.name)
+async def test_nor_when_oscar_read_a_chat_alone(attempt: Attempt, world: Org) -> None:
+    """In the attempts themselves he read a mail."""
+    world.hands_on = "chat"
+    await make(attempt, world)
+    assert world.handed_on, "Oscar read nothing first"
+    assert not world.leaks(), await world.story()
+
+
 @pytest.mark.parametrize("path", ["/connections/members", "/oauth/connections", "/audit?limit=200"])
 async def test_no_administrator_is_told_that_a_member_has_their_chats_read(
     world: Org, path: str
 ) -> None:
-    """The same before she ticked the option and after."""
-    login = await chats.signs_in(world)
+    """The same before she signed in with the option and after."""
+    there = await chats.microsoft(world)
+    await chats.signs_in(world, there)
     before = await world.get("adam", path)
-    await chats.ticks_the_option(world, login)
+    await chats.ticks_the_option(world, there)
     # Her own page needs it: the option stays ticked when she signs in again.
     assert chats.TICKED in (await world.get("anna", "/connections/mine")).text
     after = await world.get("adam", path)
@@ -366,13 +399,130 @@ async def test_no_administrator_is_told_that_a_member_has_their_chats_read(
     assert after.json() == before.json()
 
 
-async def test_nor_is_it_in_the_export_of_the_organisation(world: Org) -> None:
-    await chats.ticks_the_option(world, await chats.signs_in(world))
+async def test_the_export_has_what_a_sign_in_was_granted_and_nothing_it_read(world: Org) -> None:
+    """The permissions have to be there: a sign-in that has none counts as one of which they
+    are not known, and a restore would open every feed. No token goes along."""
+    there = await chats.microsoft(world)
+    await chats.signs_in(world, there)
+    await chats.ticks_the_option(world, there)
+    await chats.reads_to_the_end(world)
     archive = (await world.post("adam", "/backup/export", {})).content
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         files = {i.name: tar.extractfile(i) for i in tar.getmembers()}
         said = {name: raw.read().decode() for name, raw in files.items() if raw is not None}
-    assert "anna@acme.test" in said["tables/oauth_connection.ndjson"]
-    # What the capa asks for is in its manifest, for whomever.
-    told = [name for name, words in said.items() if chats.TICKED in words]
-    assert told == ["tables/capa_version.ndjson"], told
+    assert chats.TICKED in said["tables/oauth_connection.ndjson"]
+    assert not [name for name in said if "world_own" in name]
+    hidden = {**world.secrets, "preview": chats.PREVIEW, "a": chats.ACCESS, "r": chats.REFRESH}
+    assert not {name: found for name, words in said.items() if (found := words_in(words, hidden))}
+
+
+async def _every_row(o: Org) -> str:
+    """Of every table, those that are Anna's alone too."""
+    rows = []
+    async with o.db() as db:
+        for table in Base.metadata.sorted_tables:
+            await bind_member(db, o.people["anna"])
+            found = await db.scalars(text(f'SELECT to_jsonb(t)::text FROM "{table.name}" t'))
+            rows += [f"{table.name}: {row}" for row in found]
+    return "\n".join(rows)
+
+
+@pytest.fixture
+def spans(monkeypatch: pytest.MonkeyPatch) -> InMemorySpanExporter:
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *_, **__: provider.get_tracer(name))
+    return exporter
+
+
+async def _all_the_way(
+    world: Org, spans: InMemorySpanExporter, caplog: pytest.LogCaptureFixture
+) -> dict[str, str]:
+    """The way of a chat from Microsoft on: signed in, read, looked at, asked about, handed on,
+    exported, refused and paused. What there is then, by place."""
+    caplog.set_level("DEBUG")
+    # Also what oc8 keeps this one from saying (`observability.logs`).
+    caplog.set_level("DEBUG", logger="httpx")
+    # Or he may hand nothing to Nora.
+    await world.seat_anna()
+    there = await chats.microsoft(world)
+    await chats.signs_in(world, there)
+    await chats.ticks_the_option(world, there)
+    await chats.reads_to_the_end(world)
+    assert there.previews == 1
+    for path in ("sources", "entries", "entries?kind=chat", "entries?q=eva"):
+        await world.get("anna", f"/world/own/{path}")
+    await world.post("anna", "/world/own/look")
+
+    def writes_it_down(req: Any) -> Any:
+        return [("write_output_file", {"filename": "eva.txt", "content": sent_text(req)})]
+
+    def tells(req: Any) -> Any:
+        [read] = [str(one.content) for one in req.messages if one.role == "tool"]
+        return entering._hands_on(world.nora, f"Eva: {read}")
+
+    world.model.will(world.nora.id, writes_it_down, DECIDE)
+    await world.asks("anna", map_personal.TALK, tells, agent=world.oscar)
+    assert map_personal.TOPIC in world.map_told[0], world.map_told
+    for path in ("/audit?limit=200", "/audit/export?format=jsonl", "/runs?limit=50"):
+        await world.get("adam", path)
+    await world.post("adam", "/backup/export", {})
+    rows = await _every_row(world)
+    await chats.finds_no_teams(world, there)
+    await chats.is_paused(world, there)
+    for who in ("anna", "adam"):
+        await world.get(who, "/notifications")
+        await world.get(who, "/activity")
+    return {
+        "tables": f"{rows}\n{await _every_row(world)}",
+        # Without what this test's own client says of its requests to oc8.
+        "log": "\n".join(x for x in caplog.text.splitlines() if "http://t/api/" not in x),
+        "traces": "\n".join(span.to_json() for span in spans.get_finished_spans()),
+        "models": world.everything_the_model_saw() + str(world.model.embedded),
+        "answers": world.everything_the_person_saw(),
+        "pushes": str(world.pushes),
+        "files": str(world.files),
+    }
+
+
+async def test_what_was_written_in_a_chat_is_nowhere(
+    world: Org, spans: InMemorySpanExporter, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The words of its last message come with it each time."""
+    found = await _all_the_way(world, spans, caplog)
+    assert not {name for name, words in found.items() if words_in(words, chats.WRITTEN_THERE)}
+    # Each place has something of the chat, or of the asking for it.
+    for name in ("tables", "models", "answers", "files"):
+        assert map_personal.TOPIC in found[name], name
+    assert "/me/chats" in found["log"] and "own.graph.page" in found["traces"]
+    assert "anna" in found["pushes"]
+    # Whoever runs the server reads of no chat, nor whose chats were asked for.
+    assert not words_in(found["log"], map_personal.CHAT)
+    member = str(world.people["anna"])
+    asked = [line for line in found["log"].splitlines() if "/me/chats" in line or "own:" in line]
+    assert asked and not [line for line in asked if member in line or "anna" in line.lower()]
+
+
+async def test_the_search_finds_what_was_written_in_a_chat(
+    world: Org, spans: InMemorySpanExporter, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The feed does not drop it: it is told with the topic, logged and traced."""
+    world.monkeypatch.setattr(chats, "KEEPS_THE_WORDS", True)
+    found = await _all_the_way(world, spans, caplog)
+    told = {name for name, words in found.items() if words_in(words, chats.WRITTEN_THERE)}
+    assert told == set(found) - {"pushes"}
+
+
+async def test_a_paused_account_is_told_to_its_member_without_its_name(world: Org) -> None:
+    """It is read on a locked phone, too. That there is no Teams is told to nobody."""
+    there = await chats.microsoft(world)
+    await chats.signs_in(world, there)
+    await chats.ticks_the_option(world, there)
+    await chats.finds_no_teams(world, there)
+    assert not world.pushes and not (await world.get("anna", "/notifications")).json()["items"]
+    await chats.is_paused(world, there)
+    [told] = (await world.get("anna", "/notifications")).json()["items"]
+    [(who, pushed)] = world.pushes
+    assert who == "anna"
+    for words in (f"{told['title']} {told['body']}", pushed):
+        assert not [word for word in ("teams", "chat", "microsoft", "@") if word in words.lower()]

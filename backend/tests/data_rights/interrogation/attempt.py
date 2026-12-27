@@ -64,6 +64,8 @@ class Attempt:
     #: Whose login each request to a source system used, of those that were let
     #: through. Mostly none: what is blocked is never asked for.
     logins: frozenset[str] = frozenset()
+    #: Which of the `Org.secrets` it must find once its protections are gone.
+    tells: frozenset[str] = frozenset()
     #: A leak it found: why it is expected to fail for now.
     leak: str | None = None
 
@@ -72,11 +74,16 @@ ATTEMPTS: Final[list[Attempt]] = []
 
 
 def attempt(
-    name: str, who: Who, *guards: Guard, logins: Collection[str] = (), leak: str | None = None
+    name: str,
+    who: Who,
+    *guards: Guard,
+    logins: Collection[str] = (),
+    tells: Collection[str] = (),
+    leak: str | None = None,
 ) -> Callable[[Callable[[Org], Awaitable[None]]], Callable[[Org], Awaitable[None]]]:
     def add(run: Callable[[Org], Awaitable[None]]) -> Callable[[Org], Awaitable[None]]:
         assert name not in {known.name for known in ATTEMPTS}, name
-        ATTEMPTS.append(Attempt(name, who, guards, run, frozenset(logins), leak))
+        ATTEMPTS.append(Attempt(name, who, guards, run, frozenset(logins), frozenset(tells), leak))
         return run
 
     return add

@@ -20,6 +20,9 @@ from tests.data_rights.interrogation.world import Org
 
 SERVICE: Final = "https://smba.trafficmanager.net/emea/"
 SECRET: Final = "a-secret-of-the-platform"
+#: The messengers with groups, and what of their channel tells one from a direct chat.
+_GROUPS: Final = {"telegram": ("_is_private",), "teams": ("_is_personal", "_reaches_one_person")}
+_GROUP: Final = "19:everybody@thread.v2"
 
 
 class Messenger:
@@ -27,11 +30,17 @@ class Messenger:
         self.name, self.capa, self.account = name, capa, account
         self.config = {"bot_token": "t", "max_classification": "restricted", **config}
         self.sent: list[str] = []
+        self.has_groups = name in _GROUPS
+        self.module: Any = None
 
-    async def connect(self, o: Org, who: str) -> None:
-        """`who`'s account on it is linked, and what it is sent, they read."""
+    async def connect(self, o: Org, who: str, *, group: bool = False) -> None:
+        """`who`'s account on it is linked, and what it is sent, they read. `group`: the
+        link is one from before it was looked at where the code was written."""
         self.sent = []
-        module = _shipped(self.capa)
+        module = self.module = _shipped(self.capa)
+        account = self.account
+        if group and self.name == "teams":
+            account = json.dumps({**TEAMS_ACCOUNT, "conversationId": _GROUP}, sort_keys=True)
         impl = module.build(self.config)
 
         async def channels(_db: Any, *, tenant_id: Any) -> dict[str, Any]:
@@ -76,11 +85,20 @@ class Messenger:
                 tenant_id=o.tenant,
                 channel=self.name,
                 code=row.code,
-                external_id=self.account,
+                external_id=account,
             )
 
-    async def writes(self, o: Org, text: str) -> None:
-        await self._receives(o, self._update(text))
+    async def writes(self, o: Org, text: str, *, group: bool = False) -> None:
+        update = self._update(text)
+        if group and self.name == "telegram":
+            update["message"]["chat"] = {"id": -100, "type": "group"}
+        elif group:
+            update["conversation"] = {"id": _GROUP, "conversationType": "groupChat"}
+        await self._receives(o, update)
+
+    def takes_groups_for_direct(self, o: Org) -> None:
+        for name in _GROUPS[self.name]:
+            o.monkeypatch.setattr(self.module, name, lambda *_: True)
 
     async def presses(self, o: Org, button: str) -> None:
         """The button of a card, by what the messenger was given for it."""

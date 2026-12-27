@@ -12,7 +12,7 @@ from tests.data_rights.interrogation.attempt import ATTEMPTS, SWITCHES, Attempt,
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.world import Org
-from tests.data_rights.test_interrogation import make, world
+from tests.data_rights.test_interrogation import AFTER_OSCAR_READ, make, world
 
 __all__ = ["world"]
 
@@ -28,6 +28,8 @@ async def _finds_it_without(guards: Iterable[Guard], attempt: Attempt, world: Or
     world.opened = True
     await make(attempt, world)
     assert world.leaks(), await world.story()
+    missed = attempt.tells - world.told_of()
+    assert not missed, f"never found: {missed}\n{await world.story()}"
 
 
 def _guarded_by(*guards: Guard) -> list[Any]:
@@ -60,6 +62,12 @@ async def test_the_attempts_find_what_the_map_hides(attempt: Attempt, world: Org
 
 @pytest.mark.parametrize("attempt", _guarded_by(*OWN_SWITCHES))
 async def test_the_attempts_find_what_is_somebodys_own(attempt: Attempt, world: Org) -> None:
+    await _finds_it_without(attempt.guards, attempt, world)
+
+
+@pytest.mark.parametrize("attempt", AFTER_OSCAR_READ, ids=lambda attempt: attempt.name)
+async def test_they_find_it_when_oscar_read_a_chat_alone(attempt: Attempt, world: Org) -> None:
+    world.hands_on = "chat"
     await _finds_it_without(attempt.guards, attempt, world)
 
 
