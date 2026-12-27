@@ -22,7 +22,14 @@ from oc8.api.v1.connections import integration_names
 from oc8.api.v1.world import Cursor, Paged, Text, nothing, sight_of, too_many
 from oc8.authz.permissions import VIEW, WORLD, perm
 from oc8.data_rights.asker import subject_asker
-from oc8.schemas.dto import OwnEntriesDTO, OwnEntryDTO, OwnLookDTO, OwnSourceDTO, OwnTrouble
+from oc8.schemas.dto import (
+    OwnEntriesDTO,
+    OwnEntryDTO,
+    OwnLookDTO,
+    OwnSourceDTO,
+    OwnSwitchedOnDTO,
+    OwnTrouble,
+)
 from oc8.world.asking import SOON_S, own_place
 from oc8.world.own import read, sources
 
@@ -72,12 +79,13 @@ async def list_own_sources(db: DbSession, principal: CurrentPrincipal) -> list[O
     )
 
 
-@router.post("/sources/{source_id}/on", response_model=OwnSourceDTO, dependencies=_OWN)
+@router.post("/sources/{source_id}/on", response_model=OwnSwitchedOnDTO, dependencies=_OWN)
 async def switch_own_on(
     source_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
-) -> OwnSourceDTO:
+) -> OwnSwitchedOnDTO:
     """One that is paused goes on where it was; one that is read is left alone. Where the
-    login lacks a scope for it, the answer says so and nothing changes."""
+    login lacks a scope for it, the answer says so and nothing changes. What is read only
+    when its member looks waits as after a look, also if it was off in between."""
     return await _switch(db, principal, source_id, on=True)
 
 
@@ -105,17 +113,22 @@ async def look_at_own(db: DbSession, principal: CurrentPrincipal) -> OwnLookDTO:
 
 async def _switch(
     db: DbSession, principal: CurrentPrincipal, source_id: uuid.UUID, *, on: bool
-) -> OwnSourceDTO:
+) -> OwnSwitchedOnDTO:
     member_id = await _member(db, principal)
     if member_id is None:
         raise nothing()
     done = await sources.switch(
-        db, source_id, tenant_id=principal.tenant_id, member_id=member_id, on=on
+        db,
+        source_id,
+        tenant_id=principal.tenant_id,
+        member_id=member_id,
+        on=on,
+        now=dt.datetime.now(dt.UTC),
     )
     if done is None:
         raise nothing()
     [told] = await _told(db, [done])
-    return told
+    return OwnSwitchedOnDTO(**told.model_dump(), reading=done.is_due)
 
 
 async def _told(db: DbSession, found: list[sources.OwnSource]) -> list[OwnSourceDTO]:

@@ -141,6 +141,8 @@ async def test_on_and_off(chart: Chart) -> None:
         await _entry(chart, of)
         got = await _call(chart, "POST", f"/own/sources/{of.id}/on")
         assert (got.status_code, got.json()["state"]) == (200, then)
+        # Whether it is read now, as a look says it.
+        assert got.json()["reading"] is (state not in ("live", "filling"))
         row = await _row(chart, of)
         # It goes on where it was, at once; one that runs is left alone.
         assert row.token == {"at": 1}
@@ -161,6 +163,7 @@ async def test_a_look_is_for_ones_own_alone(chart: Chart) -> None:
         contrib = PluginContributions("microsoft365")
         fits = {"provider": "microsoft", "when_looked_at": True}
         contrib.add_own_feed("teams", Feed(), **fits)
+        contrib.add_own_feed("mail", Feed(), provider="microsoft")
         before = dict(contributions._catalogue)
         contributions.record(contrib)
     try:

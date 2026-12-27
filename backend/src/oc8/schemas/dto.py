@@ -4266,6 +4266,12 @@ class OwnSourceDTO(CamelModel):
     read_at: datetime | None
 
 
+class OwnSwitchedOnDTO(OwnSourceDTO):
+    #: It is due now, or being read. False where it was read a moment ago: it is read
+    #: again once that may be, without another word.
+    reading: bool
+
+
 class OwnLookDTO(CamelModel):
     #: One of what is read only when its member looks is due now, or being read. False also
     #: where they have none.

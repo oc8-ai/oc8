@@ -56,7 +56,7 @@ from oc8.world.own.contract import (
     ScopeMissing,
     Window,
 )
-from oc8.world.own.daily import WAIT_AS_AFTER, Daily
+from oc8.world.own.daily import LONGEST_WAIT, WAIT_AS_AFTER, Daily
 from oc8.world.own.gone import Login, back_to_offer, login_edited
 from oc8.world.own.sources import feeds_of, login_of, offer, opens
 from oc8.world.own.store import account_of, put, remove, remove_unread
@@ -87,7 +87,7 @@ GRACE_S: Final = 5.0
 #: Local time from which, and within how many hours, all is read again.
 NIGHT_HOUR: Final = 2
 NIGHT_HOURS: Final = 4
-#: How long a system may ask to be left alone.
+#: How long a system may ask to be left alone, by a feed that is read all the time.
 LONGEST_PAUSE_S: Final = 6 * 3600
 #: How long a source is tried again without getting any further.
 STUCK_FOR: Final = dt.timedelta(hours=24)
@@ -317,8 +317,9 @@ class _Pass:
         elif self.result.finished:
             next_at += INTERVAL + random.random() * SPREAD
         fields["next_at"] = next_at
-        # Half a list is not from now, where it is said from when it is.
-        if self.result.finished or (self.result.pages and daily is None):
+        # Half a list is not from now, where it is said from when it is. Of a whole one
+        # `_store` has said it.
+        if self.result.pages and not self.result.finished and daily is None:
             fields["read_at"] = dt.datetime.now(dt.UTC)
         await self._leave(**fields)
 
@@ -340,10 +341,12 @@ class _Pass:
             token = self.progress.further().__dict__
             await self._leave(next_at=self.began + INTERVAL, problem=problem, token=token)
             return
-        asked_s = min(wait_s, LONGEST_PAUSE_S)
-        if (daily := self._daily) is not None and asked_s > 0:
+        daily = self._daily
+        longest_s = LONGEST_PAUSE_S if daily is None else LONGEST_WAIT.total_seconds()
+        asked_s = min(wait_s, longest_s)
+        if daily is not None and asked_s > 0:
             # Also for who switches it on or looks meanwhile.
-            daily = daily.waits(self.began + dt.timedelta(seconds=asked_s))
+            daily = daily.waits(self.began, self.began + dt.timedelta(seconds=asked_s))
             self.progress = self.progress.with_(daily=daily.__dict__)
         since = self.progress.stuck_since or self.began.isoformat()
         if self.began - dt.datetime.fromisoformat(since) >= STUCK_FOR:
@@ -542,7 +545,9 @@ class _Pass:
             if ended:
                 if self.progress.whole:
                     await remove_unread(db, self.source, reading)
-                await self._set(db, state="live")
+                # With the last of it: a crash must not leave entries of an unknown age.
+                read_at = dt.datetime.now(dt.UTC)
+                await self._set(db, state="live", problem=None, read_at=read_at)
             await self._set(db, token=progress.__dict__)
         self.progress = progress
 

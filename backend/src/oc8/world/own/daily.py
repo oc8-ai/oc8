@@ -18,9 +18,14 @@ KEY: Final = "daily"
 MOST_RETRIES: Final = 3
 #: As if so many had failed before: with few tries a short outage must not take them all.
 WAIT_AS_AFTER: Final = 3
-#: Between two readings that nobody asked for. Less than a day, as the clocks change, and
-#: as the runner is not always on time.
+#: Between a reading and the night's that follows it, unless the member asked in between,
+#: and between those of two nights. Less than a day, as the clocks change, and as the
+#: runner is not always on time.
 APART: Final = dt.timedelta(hours=20)
+#: The longest a system is left alone when it asks for it.
+LONGEST_WAIT: Final = dt.timedelta(hours=24)
+#: After a longer wait a reading is a new one of that day, and not a retry.
+RETRY_WITHIN: Final = dt.timedelta(hours=6)
 #: Who looks again within this time gets what is there.
 LOOK_AGAIN: Final = dt.timedelta(minutes=15)
 
@@ -59,7 +64,7 @@ class Daily:
             return None
         begun, is_new = self, True
         if self.night_at is None:
-            begun = replace(self, night_at=_text(next_night(now)))
+            begun = replace(self, night_at=_text(next_night(now + APART)))
         elif now >= _time(self.night_at):
             begun = replace(self, night_at=_text(next_night(now + APART)), tries=0)
         elif not self.asked:
@@ -85,14 +90,24 @@ class Daily:
         return (next_at is None or next_at <= now) and self.next_at(now) <= now
 
     def got_further(self) -> Daily:
-        return replace(self, tries=max(0, self.tries - 1))
+        """It may always go on, also where all tries were gone: a long list would never
+        come to its end."""
+        return replace(self, tries=min(max(0, self.tries - 1), MOST_RETRIES))
 
     def ended(self) -> Daily:
         """The reading, well."""
         return replace(self.got_further(), is_open=False)
 
-    def waits(self, until: dt.datetime) -> Daily:
-        return replace(self, wait_until=_text(until))
+    def waits(self, now: dt.datetime, until: dt.datetime) -> Daily:
+        is_open = self.is_open
+        if until - now > RETRY_WITHIN and self.night_at is not None:
+            # Shortly before the night it would be a second reading: the night's will do.
+            is_open = is_open and until + APART <= _time(self.night_at)
+        return replace(self, wait_until=_text(until), is_open=is_open)
+
+    def asked_again_at(self) -> dt.datetime | None:
+        """From when the member may have it read again. None: at any time."""
+        return _time(self.last) + LOOK_AGAIN if self.last else None
 
     def was_just_read(self, now: dt.datetime, read_at: dt.datetime | None) -> bool:
         times = [*([_time(self.last)] if self.last else []), *([read_at] if read_at else [])]
@@ -122,4 +137,13 @@ def _text(at: dt.datetime) -> str:
     return at.astimezone(dt.UTC).isoformat()
 
 
-__all__ = ["KEY", "LOOK_AGAIN", "MOST_RETRIES", "WAIT_AS_AFTER", "Daily", "asked_for", "left_of"]
+__all__ = [
+    "KEY",
+    "LONGEST_WAIT",
+    "LOOK_AGAIN",
+    "MOST_RETRIES",
+    "WAIT_AS_AFTER",
+    "Daily",
+    "asked_for",
+    "left_of",
+]

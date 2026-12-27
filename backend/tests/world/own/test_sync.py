@@ -698,7 +698,7 @@ async def test_a_source_that_gets_no_further_for_a_day_is_paused(own: Own) -> No
     # Who tries again has another day.
     async with own.acme.app_session(own.acme.tenant) as db:
         await bind_member(db, own.anna)
-        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id))
+        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id), now=own.clock)
     await _fail_for(own, 23)
     assert (await own.source()).state == "filling"
     own.feed.before = None
@@ -1081,7 +1081,7 @@ async def test_a_new_login_is_switched_on_an_older_one_offered(acme: Company, fe
     async with acme.app_session(acme.tenant) as db:
         await bind_member(db, anna)
         rows = await db.scalars(select(m.WorldOwnSource).order_by(m.WorldOwnSource.account))
-        await sources.switch_on(db, rows.first())  # type: ignore[arg-type]
+        await sources.switch_on(db, rows.first(), now=NOW)  # type: ignore[arg-type]
     assert len(await sync.due_sources(acme.tenant, NOW + DAY)) == 2
 
 
@@ -1098,7 +1098,7 @@ async def test_a_source_that_was_read_before_a_page_came_is_switched_off(own: Ow
     assert (row.state, row.token, row.read_at, await own.entries()) == ("off", None, None, {})
     async with own.acme.app_session(own.acme.tenant) as db:
         await bind_member(db, own.anna)
-        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id))
+        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id), now=own.clock)
     await own.once()
     assert len(await own.entries()) == 6
 

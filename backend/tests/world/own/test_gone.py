@@ -461,7 +461,7 @@ async def test_nobody_is_bound_after_a_deletion(acme: Company) -> None:
             lambda: account_changed(db, one),
             lambda: empty(db, row),
             lambda: switch_off(db, row),
-            lambda: switch_on(db, row),
+            lambda: switch_on(db, row, now=NOW),
             lambda: forget_login(db, two),
             lambda: prune_own(db, tenant_id=acme.tenant, now=NOW),
             lambda: forget_member(db, tenant_id=acme.tenant, member_id=anna),

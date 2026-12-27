@@ -169,6 +169,8 @@ class OwnSource:
     problem: str | None
     read_at: dt.datetime | None
     login: Login | None
+    #: It is read now, or as soon as the runner gets to it. Said only by `switch`.
+    is_due: bool = False
 
 
 async def _shown(db: AsyncSession, row: m.WorldOwnSource) -> OwnSource:
@@ -199,6 +201,7 @@ async def switch(
     tenant_id: uuid.UUID,
     member_id: uuid.UUID,
     on: bool,
+    now: dt.datetime,
 ) -> OwnSource | None:
     """For the member themselves. None: there is none, or it is somebody else's."""
     source = await _held(db, source_id, tenant_id=tenant_id, member_id=member_id)
@@ -206,8 +209,20 @@ async def switch(
         return None
     if on and source.state not in ("filling", "live") and await _is_closed(db, source):
         return replace(await _shown(db, source), problem="scope_missing")
-    await (switch_on if on else switch_off)(db, source)
-    return await _shown(db, source)
+    if on:
+        await switch_on(db, source, now=now)
+    else:
+        await switch_off(db, source)
+    return replace(await _shown(db, source), is_due=_is_due(source, now))
+
+
+def _is_due(source: m.WorldOwnSource, now: dt.datetime) -> bool:
+    """Whether it is its turn now, or a pass is at it."""
+    if source.state not in ("filling", "live"):
+        return False
+    if source.claimed_until is not None and source.claimed_until > now:
+        return True
+    return Daily.of(source.token).is_due(now, source.next_at)
 
 
 async def _is_closed(db: AsyncSession, source: m.WorldOwnSource) -> bool:
@@ -229,7 +244,7 @@ async def look(
         return False
     is_reading = False
     for one in await listed(db, **whose):
-        if one.state not in ("filling", "live") or one.login is None:
+        if one.login is None:
             continue
         feed = _matching(registered, one.login).get(one.feed)
         if feed is None or not feed.when_looked_at:
@@ -237,17 +252,15 @@ async def look(
         source = await _held(db, one.id, **whose)
         if source is None or source.state not in ("filling", "live"):
             continue
-        if source.claimed_until is not None and source.claimed_until > now:
-            is_reading = True
-            continue
+        is_claimed = source.claimed_until is not None and source.claimed_until > now
         daily = Daily.of(source.token)
-        if not daily.was_just_read(now, source.read_at):
+        if not is_claimed and not daily.was_just_read(now, source.read_at):
             daily = replace(daily, asked=True)
             await bind_member(db, member_id)
             source.token, source.next_at = daily.in_(source.token), None
             await db.flush()
             await bind_member(db, None)
-        is_reading = is_reading or daily.is_due(now, source.next_at)
+        is_reading = is_reading or _is_due(source, now)
     return is_reading
 
 
@@ -324,13 +337,17 @@ async def _as_it_is(db: AsyncSession, source: m.WorldOwnSource) -> bool:
     return await _held(db, source.id, **whose) is not None
 
 
-async def switch_on(db: AsyncSession, source: m.WorldOwnSource) -> None:
+async def switch_on(db: AsyncSession, source: m.WorldOwnSource, *, now: dt.datetime) -> None:
     """The member wants it read. `source`: as read with its member bound."""
     if not await _as_it_is(db, source) or source.state in ("filling", "live"):
         return
     await bind_member(db, source.member_id)
     source.state, source.token = "filling", asked_for(source.token)
     source.problem = source.next_at = source.claimed_until = None
+    # Off and on again is no way round the wait of a look: it is read once that is over.
+    again_at = Daily.of(source.token).asked_again_at()
+    if again_at is not None and again_at > now:
+        source.next_at = again_at
     await db.flush()
     await bind_member(db, None)
 

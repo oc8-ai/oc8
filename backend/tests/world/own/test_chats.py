@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import func, select
 
 from oc8 import models as m
+from oc8.agent.harness.prompts import resolve_timezone
 from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
 from oc8.capas.discovery import find_plugin
@@ -103,7 +104,7 @@ async def _look(own: Own, member: uuid.UUID | None = None) -> bool:
 async def _switch(own: Own, on: bool) -> sources.OwnSource:
     async with own.acme.app_session(own.acme.tenant) as db:
         told = await sources.switch(
-            db, own.id, tenant_id=own.acme.tenant, member_id=own.anna, on=on
+            db, own.id, tenant_id=own.acme.tenant, member_id=own.anna, on=on, now=own.clock
         )
         assert told is not None
         return told
@@ -117,10 +118,22 @@ async def _filled(own: Own) -> None:
     own.feed.began.clear()
 
 
+async def _night(own: Own) -> dt.datetime:
+    """The next one of this source, by its organisation's time."""
+    async with own.acme.app_session(own.acme.tenant) as db:
+        org = await db.get(m.Organization, own.acme.tenant)
+        zone = org.timezone if org is not None else None
+    return sync.next_night(own.id, own.clock, resolve_timezone(zone or "")[1])
+
+
 async def _next(own: Own) -> dt.datetime:
     at = (await own.source()).next_at
     assert at is not None
     return at
+
+
+def _raise() -> None:
+    raise RuntimeError("x")
 
 
 def _always(exc: Callable[[], BaseException]) -> Any:
@@ -138,14 +151,35 @@ async def test_the_runner_reads_it_once_a_night(own: Own) -> None:
     asked: list[dt.datetime] = []
     own.feed.before = lambda page: asked.append(own.clock) if page == 0 else None
     # The first when it was connected, then one a night, each of them whole.
-    assert await _run_for(own, 5 * DAY) == 6
+    assert await _run_for(own, 5 * DAY) == 5
     assert own.feed.began == [None] * len(asked)
-    nights = asked[1:]
-    assert all(at.astimezone(dt.UTC).hour in range(0, 7) for at in nights)
-    between = [b - a for a, b in pairwise(nights)]
-    assert min(between) >= DAY - HOUR / 2
+    assert all(at.astimezone(dt.UTC).hour in range(0, 7) for at in asked[1:])
+    assert min(b - a for a, b in pairwise(asked)) >= DAY - HOUR / 2
     row = await own.source()
     assert (row.state, row.problem) == ("live", None) and row.read_at is not None
+
+
+@pytest.mark.parametrize("is_again", [False, True])
+async def test_connected_shortly_before_its_night_it_is_not_read_twice(
+    own: Own, is_again: bool
+) -> None:
+    if is_again:
+        await _filled(own)
+        async with own.acme.app_session(own.acme.tenant) as db:
+            await db.delete(await db.get_one(m.OAuthConnection, own.login))
+        own.login = await _new(own, "again", SCOPE)
+        async with own.acme.app_session(own.acme.tenant) as db:
+            await bind_member(db, own.anna)
+            row = m.WorldOwnSource
+            own.id = (await db.scalars(select(row.id).where(row.feed == "teams"))).one()
+    own.clock = await _night(own) - HOUR / 12
+    asked: list[dt.datetime] = []
+    own.feed.before = lambda _: asked.append(own.clock)
+    began = own.clock
+    await _run_for(own, 3 * DAY, HOUR / 12)
+    # At once, and then no sooner than a day later.
+    assert asked[0] == began and len(asked) == 3
+    assert min(b - a for a, b in pairwise(asked)) >= 20 * HOUR
 
 
 async def test_what_is_gone_from_a_reading_is_gone(own: Own) -> None:
@@ -221,6 +255,42 @@ async def test_a_look_does_not_give_more_tries(own: Own) -> None:
     assert await _run_for(own, 2 * HOUR) == 1
 
 
+async def test_each_night_has_all_its_tries(own: Own, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: RuntimeError("x"))
+    # Else a day of failures pauses it.
+    monkeypatch.setattr(sync, "STUCK_FOR", 9 * DAY)
+    for _ in range(2):
+        own.clock = await _next(own)
+        assert await _run_for(own, 12 * HOUR) == 4
+
+
+async def test_after_a_night_without_tries_left_a_look_reads_a_long_list_to_its_end(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: RuntimeError("x"))
+    own.clock = await _next(own)
+    assert await _run_for(own, 5 * HOUR) == 4
+    monkeypatch.setattr(sync, "PASS_PAGES", 1)
+    own.feed.put(*(chat(f"c{n}") for n in range(5)))
+    # One that breaks off on the way has one more try, not all of them.
+    own.feed.began.clear()
+    own.feed.before = lambda page: _raise() if len(own.feed.began) > 1 else None
+    await _look(own)
+    assert await _run_for(own, 5 * HOUR) == 2
+    assert (await own.source()).problem == "unreachable"
+    own.feed.before = None
+    own.feed.began.clear()
+    looked = own.clock
+    await _look(own)
+    assert await _run_for(own, HOUR) == 4
+    row = await own.source()
+    assert set(await own.entries()) == {f"c{n}" for n in range(5)}
+    assert row.problem is None and row.read_at is not None and row.next_at is not None
+    assert row.next_at > looked + HOUR
+
+
 async def test_a_login_that_gives_no_token_is_not_tried_for_ever(
     own: Own, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -291,7 +361,26 @@ async def test_nor_after_the_reading_was_stored(own: Own, monkeypatch: pytest.Mo
         with pytest.raises(asyncio.CancelledError):
             await own.once()
     assert len(own.feed.began) == 1
+    # What is stored is said to be from now.
+    row = await own.source()
+    assert (row.state, row.problem) == ("live", None) and row.read_at is not None
     assert await _run_for(own, 5 * HOUR) == 0
+
+
+async def test_a_problem_ends_with_the_reading_that_was_stored(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def dies(_: Any) -> None:
+        raise asyncio.CancelledError
+
+    own.feed.before = _always(lambda: RuntimeError("x"))
+    assert (await own.once()).problem == "unreachable"
+    own.feed.before, own.clock = None, own.clock + 2 * HOUR
+    with monkeypatch.context() as patched:
+        patched.setattr(sync._Pass, "_release", dies)
+        with pytest.raises(asyncio.CancelledError):
+            await own.once()
+    assert (await own.source()).problem is None
 
 
 async def test_a_system_that_is_busy_is_left_alone(own: Own) -> None:
@@ -308,6 +397,28 @@ async def test_a_system_that_is_busy_is_left_alone(own: Own) -> None:
     own.clock = began + HOUR
     assert await _run_for(own, 2.5 * HOUR) == 0
     assert await _run_for(own, 2 * HOUR) == 1
+
+
+@pytest.mark.parametrize(("asked_h", "left_h"), [(10, 10), (24, 24), (1000, 24)])
+async def test_a_long_pause_is_kept_to_up_to_a_day(own: Own, asked_h: int, left_h: int) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: Busy(asked_h * 3600))
+    own.clock = await _next(own)
+    await own.once()
+    own.feed.before = None
+    assert await _run_for(own, (left_h - 0.25) * HOUR) == 0
+    assert await _run_for(own, DAY) == 1
+
+
+async def test_a_pause_that_ends_shortly_before_the_night_is_no_second_reading(own: Own) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: Busy(23 * 3600))
+    own.clock = await _next(own)
+    await own.once()
+    asked: list[dt.datetime] = []
+    own.feed.before = lambda _: asked.append(own.clock)
+    await _run_for(own, 3 * DAY)
+    assert len(asked) >= 2 and min(b - a for a, b in pairwise(asked)) >= 20 * HOUR
 
 
 async def test_who_is_paused_while_it_is_busy_does_not_ask_at_once(
@@ -363,6 +474,31 @@ async def test_switching_off_and_on_reads_once_and_leaves_the_night_as_it_was(ow
     assert set(await own.entries()) == {"c1"} and await _next(own) == night
 
 
+async def test_switching_off_and_on_does_not_go_round_the_wait_of_a_look(own: Own) -> None:
+    own.feed.put(chat("c1"))
+    # Never read: at once.
+    await _switch(own, False)
+    told = await _switch(own, True)
+    assert (told.state, told.is_due) == ("filling", True)
+    began = own.clock
+    await own.once()
+    for minute in range(1, 11):
+        own.clock = began + minute * HOUR / 60
+        await _switch(own, False)
+        told = await _switch(own, True)
+        assert (told.state, told.is_due, await _look(own)) == ("filling", False, False)
+        assert await sync.due_sources(own.acme.tenant, own.clock) == []
+        await own.once()
+    assert len(own.feed.began) == 1 and await own.entries() == {}
+    own.clock = began + HOUR / 6
+    # It was asked for, and comes without another word once it may.
+    assert await _run_for(own, HOUR / 2, HOUR / 60) == 1
+    assert set(await own.entries()) == {"c1"}
+    own.clock += HOUR / 4
+    await _switch(own, False)
+    assert (await _switch(own, True)).is_due is True
+
+
 async def test_signing_in_again_reads_only_what_had_stopped(own: Own) -> None:
     await _filled(own)
     night = await _next(own)
@@ -399,6 +535,31 @@ async def test_other_feeds_are_read_as_before(own: Own, feed: Feed) -> None:  # 
     assert row.next_at is not None and "daily" not in {
         name for name, value in (row.token or {}).items() if value
     }
+
+
+async def test_the_wait_of_a_look_and_a_long_pause_are_for_no_other_feed(
+    own: Own,
+    feed: Feed,  # noqa: F811
+) -> None:
+    own.feed = feed
+    async with own.acme.app_session(own.acme.tenant) as db:
+        signed_in = await db.get_one(m.OAuthConnection, own.login)
+        signed_in.scopes = [SCOPE, "Mail.Read"]
+        own.id = (await source(db, signed_in, feed="mail", state="filling")).id
+    await own.once()
+    began = own.clock
+    left = await own.source()
+    # Neither read sooner nor marked by a look.
+    await _look(own)
+    now = await own.source()
+    assert left.next_at is not None and (now.next_at, now.token) == (left.next_at, left.token)
+    own.clock = began + HOUR / 60
+    await _switch(own, False)
+    assert (await _switch(own, True)).is_due is True
+    feed.before = _always(lambda: Busy(24 * 3600))
+    asked = own.clock
+    await own.once()
+    assert await _next(own) == asked + 6 * HOUR
 
 
 async def test_when_the_next_night_begins() -> None:
@@ -497,6 +658,9 @@ async def test_a_look_at_nothing_that_is_read(own: Own, state: str) -> None:
         await bind_member(db, own.anna)
         (await db.get_one(m.WorldOwnSource, own.id)).state = state
     assert await _look(own) is False
+    # Nothing of it is touched.
+    row = await own.source()
+    assert (row.state, row.token) == (state, None)
     # Nor is somebody else's his.
     async with own.acme.app_session(own.acme.tenant) as db:
         await bind_member(db, own.anna)
