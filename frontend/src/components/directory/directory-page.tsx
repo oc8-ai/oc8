@@ -6,9 +6,10 @@ import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Notice } from "@/components/world/overview-gate";
 import { nothingText } from "@/components/world/world-texts";
-import { useDirectoryOn, useDirectorySettings, useMayManageDirectory } from "@/lib/directory-api";
+import { useDirectorySettings, useMayManageDirectory } from "@/lib/directory-api";
 import { useGovernance, useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
+import { useWorldState } from "@/lib/world-map-api";
 import { Colleagues } from "./colleagues";
 import { directoryName } from "./directory-texts";
 import { ManageDirectory } from "./manage-directory";
@@ -53,9 +54,9 @@ function Nothing() {
 }
 
 function ForEverybody() {
-  const on = useDirectoryOn();
-  if (on.data === undefined) return <Waiting query={on} />;
-  return on.data ? <Colleagues /> : <Nothing />;
+  const state = useWorldState();
+  if (!state.data) return <Waiting query={state} />;
+  return state.data.directory ? <Colleagues /> : <Nothing />;
 }
 
 type Tab = "colleagues" | "manage";

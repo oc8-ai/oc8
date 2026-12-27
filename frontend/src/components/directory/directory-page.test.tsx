@@ -57,7 +57,7 @@ const page = (items: unknown[], cursor: string | null = null) => ({ items, curso
 const asked = (path: string) =>
   api.get.mock.calls
     .map(([one]) => new URL(one as string, "http://x"))
-    .filter((one) => one.pathname === path && one.searchParams.get("limit") !== "1");
+    .filter((one) => one.pathname === path);
 
 beforeEach(() => {
   process.env.TZ = "Europe/Berlin";
@@ -75,6 +75,10 @@ beforeEach(() => {
     const { pathname, searchParams } = new URL(path, "http://x");
     if (pathname === "/me") return { subject: "anna", memberId: "m1" };
     if (pathname === "/governance") return { callerPermissions: permissions };
+    if (pathname === "/world/state") {
+      const directory = enabled && permissions.includes("world:view");
+      return { on: false, own: false, mayCorrect: false, kinds: [], directory };
+    }
     if (pathname === "/directory") {
       if (!enabled) throw nothing();
       return people(searchParams);
@@ -198,8 +202,7 @@ describe("what everybody sees", () => {
   });
 
   it("can be loaded again after a failure", async () => {
-    people = (q) => {
-      if (q.get("limit") === "1") return page([]);
+    people = () => {
       throw refused(400, "no");
     };
     show();
@@ -220,7 +223,15 @@ describe("what everybody sees", () => {
       await screen.findByText("I can't find anything about this that you may see."),
     ).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/switched|administrator/i);
-    if (!may.length) expect(asked("/directory")).toEqual([]);
+    expect(asked("/directory")).toEqual([]);
+  });
+
+  it("asks for people once, and not to learn whether there is a list", async () => {
+    show();
+    await screen.findByText("Person a");
+    await pass(100);
+    expect(asked("/directory")).toHaveLength(1);
+    expect(asked("/world/state")).toHaveLength(1);
   });
 
   it("goes when it is switched off meanwhile", async () => {

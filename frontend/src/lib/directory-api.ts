@@ -13,7 +13,7 @@ import {
 import { api, retryUnlessRefused } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
 import { useMay } from "@/lib/governance-hooks";
-import { ANSWER, pathWith, usePerson } from "@/lib/world-map-api";
+import { ANSWER, WORLD_MAP, pathWith, usePerson, useWorldState } from "@/lib/world-map-api";
 
 /** All that is ever told of a colleague. */
 export interface Colleague {
@@ -85,36 +85,12 @@ const DIRECTORY = ["directory"] as const;
 
 export const useMayManageDirectory = () => useMay()("member:manage");
 
-/** Whether the person has the directory. The menu asks, so it is kept over every change of
- *  page, and of the answer only this: nobody's name. */
-export function useDirectoryOn(asks = true) {
-  const person = usePerson();
-  const may = useMay()("world:view");
-  return useQuery({
-    queryKey: [...DIRECTORY, person, "on"],
-    queryFn: async () => {
-      try {
-        await api.get<Page<Colleague>>("/directory?limit=1");
-        return true;
-      } catch (error) {
-        if (refusalCode(error) === "nothing_to_see") return false;
-        throw error;
-      }
-    },
-    enabled: asks && person !== null && may,
-    gcTime: 0,
-    staleTime: (query) => (query.state.data ? 5 * 60_000 : 30_000),
-    retry: retryUnlessRefused,
-  });
-}
-
 /** Whether to lead the person there: who manages it always has it, everybody else while it
- *  is on. */
+ *  is on. The menu asks, so nothing is asked for it but the state, which it has anyway. */
 export function useHasDirectory(): boolean {
   const mayManage = useMayManageDirectory();
-  const maySee = useMay()("world:view");
-  const { data } = useDirectoryOn(!mayManage);
-  return mayManage || (maySee && data === true);
+  const { data } = useWorldState();
+  return mayManage || data?.directory === true;
 }
 
 /** A list page by page; `word` undefined: all of it. */
@@ -140,7 +116,7 @@ function usePages<T extends { id: string }>(path: string, word: string | undefin
       });
     } else if (code === "nothing_to_see") {
       // Switched off meanwhile.
-      void qc.invalidateQueries({ queryKey: [...DIRECTORY, person, "on"] });
+      void qc.invalidateQueries({ queryKey: [...WORLD_MAP, person, "state"] });
     }
   }, [error, qc, person, path, word, hidden]);
   const items = data?.pages.flatMap((page) => page.items);
@@ -232,7 +208,7 @@ export function useSwitchDirectory() {
     ...change,
     mutateAsync: async (enabled: boolean) => {
       await change.mutateAsync(enabled);
-      void qc.invalidateQueries({ queryKey: [...DIRECTORY, person, "on"] });
+      void qc.invalidateQueries({ queryKey: [...WORLD_MAP, person, "state"] });
       void readAnew();
     },
   };
