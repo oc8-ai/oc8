@@ -354,6 +354,10 @@ async def create_credential(
         secret_refs[key] = ref
     cred.secret_refs = secret_refs
     await db.flush()
+    if owner_member_id is not None:
+        from oc8.world.own.sources import connected
+
+        await connected(db, cred)
     return cred
 
 

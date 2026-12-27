@@ -3250,6 +3250,7 @@ class NotificationSettingDTO(CamelModel):
         "trigger.paused",
         "data_rights.review",
         "world.source_stopped",
+        "world.own_stopped",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

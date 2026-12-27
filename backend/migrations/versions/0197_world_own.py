@@ -68,6 +68,7 @@ _TABLES = {
         thread text,
         url text,
         cancelled boolean NOT NULL DEFAULT false,
+        reading integer NOT NULL DEFAULT 0,
         CONSTRAINT uq_world_own_entry_there UNIQUE (source_id, there),
         CONSTRAINT ck_world_own_entry_kind CHECK (kind IN ('appointment','mail')),
         CONSTRAINT ck_world_own_entry_title CHECK (char_length(title) <= 500)

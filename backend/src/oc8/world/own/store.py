@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from sqlalchemy import ColumnElement, and_, delete, func, insert, select
@@ -49,7 +49,7 @@ class OwnChange:
     there: str
     kind: Kind
     title: str
-    #: Of an all-day appointment as in `models.WorldOwnEntry`.
+    #: Of an all-day appointment see `contract.days`.
     starts_at: dt.datetime
     ends_at: dt.datetime | None = None
     all_day: bool = False
@@ -74,6 +74,20 @@ def in_window(now: dt.datetime) -> ColumnElement[bool]:
     return and_(ends >= now - KEPT_BACK, entry.starts_at <= now + KEPT_AHEAD)
 
 
+def _in_days(change: OwnChange) -> OwnChange:
+    """An all-day appointment by the days its times name where they were said."""
+    if not change.all_day:
+        return change
+    midnight = dt.time(tzinfo=dt.UTC)
+    first = change.starts_at.date()
+    after = max((change.ends_at or change.starts_at).date(), first + dt.timedelta(days=1))
+    return replace(
+        change,
+        starts_at=dt.datetime.combine(first, midnight),
+        ends_at=dt.datetime.combine(after, midnight),
+    )
+
+
 def _is_in_window(change: OwnChange, now: dt.datetime) -> bool:
     ends = change.ends_at or change.starts_at
     return ends >= now - KEPT_BACK and change.starts_at <= now + KEPT_AHEAD
@@ -85,18 +99,20 @@ async def put(
     changes: Iterable[OwnChange],
     *,
     now: dt.datetime | None = None,
+    reading: int = 0,
 ) -> bool:
     """Store these, the last of each id, and remove those outside the window. `source` is
-    as the pass that read them claimed it. False, with nothing stored: it is gone, switched
-    off, emptied for another account, or somebody else's claim."""
+    as the pass that read them claimed it, `reading` the one they came with
+    (`remove_unread`). False, with nothing stored: it is gone, switched off, emptied for
+    another account, or somebody else's claim."""
     now = now or dt.datetime.now(dt.UTC)
-    last = {change.there: change for change in changes}
+    last = {change.there: _in_days(change) for change in changes}
     kept = [change for change in last.values() if _is_in_window(change, now)]
     if not await _hold(db, source):
         return False
     await remove(db, source, last.keys() - {change.there for change in kept})
     for start in range(0, len(kept), _AT_ONCE):
-        await _write(db, source, kept[start : start + _AT_ONCE])
+        await _write(db, source, kept[start : start + _AT_ONCE], reading)
     return True
 
 
@@ -125,14 +141,28 @@ async def remove(db: AsyncSession, source: m.WorldOwnSource, there: Iterable[str
     )
 
 
-async def _write(db: AsyncSession, source: m.WorldOwnSource, changes: Sequence[OwnChange]) -> None:
+async def remove_unread(db: AsyncSession, source: m.WorldOwnSource, reading: int) -> None:
+    """What this reading of the whole feed did not bring, now that it has ended."""
+    entry = m.WorldOwnEntry
+    await bind_member(db, source.member_id)
+    await db.execute(
+        delete(entry)
+        .where(entry.source_id == source.id, entry.reading != reading)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def _write(
+    db: AsyncSession, source: m.WorldOwnSource, changes: Sequence[OwnChange], reading: int
+) -> None:
     entry, person = m.WorldOwnEntry, m.WorldOwnPerson
     whose = {"tenant_id": source.tenant_id, "member_id": source.member_id}
-    rows = [{"id": uuid7(), "source_id": source.id, **whose, **_columns(one)} for one in changes]
+    whole = {"source_id": source.id, "reading": reading, **whose}
+    rows = [{"id": uuid7(), **whole, **_columns(one)} for one in changes]
     if not rows:
         return
     new = pg_insert(entry).values(rows)
-    what = [name for name in _columns(changes[0]) if name != "there"]
+    what = ["reading", *(name for name in _columns(changes[0]) if name != "there")]
     stored = await db.execute(
         new.on_conflict_do_update(
             index_elements=[entry.source_id, entry.there],
@@ -200,4 +230,5 @@ __all__ = [
     "in_window",
     "put",
     "remove",
+    "remove_unread",
 ]

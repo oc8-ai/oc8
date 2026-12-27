@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Text,
     UniqueConstraint,
     Uuid,
@@ -107,6 +108,9 @@ class WorldOwnEntry(Base, PkMixin, TenantMixin):
     cancelled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+
+    #: The last reading of its feed that brought it (`world.own.sync`).
+    reading: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     __table_args__ = (
         UniqueConstraint("source_id", "there", name="uq_world_own_entry_there"),

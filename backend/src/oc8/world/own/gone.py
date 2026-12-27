@@ -28,8 +28,26 @@ async def forget_login(db: AsyncSession, login: Login) -> None:
 
 async def login_edited(db: AsyncSession, login: Login) -> None:
     """After a login's values changed: if it has another account now, nothing of the old
-    one stays."""
+    one stays. A feed that stopped goes on, and a pass that is at it with the old values
+    says nothing more of the login."""
     await _begin_anew(db, login, m.WorldOwnSource.account != account_of(login))
+    if login.owner_member_id is None:
+        return
+    source = m.WorldOwnSource
+    await bind_member(db, login.owner_member_id)
+    held = await db.scalars(
+        select(source)
+        .where(_of(login), source.state.in_(("filling", "live", "paused")))
+        .order_by(source.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    for row in held.all():
+        if row.state == "paused":
+            row.state = "filling"
+        row.problem = row.next_at = row.claimed_until = None
+    await db.flush()
+    await bind_member(db, None)
 
 
 async def account_changed(db: AsyncSession, login: Login) -> None:

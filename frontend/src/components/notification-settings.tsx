@@ -36,6 +36,10 @@ export function NotificationSettings() {
       "Systems that are no longer read",
       "Systeme, die nicht mehr gelesen werden",
     ),
+    "world.own_stopped": t(
+      "Your own logins that have to be checked",
+      "Eigene Zugänge, die geprüft werden müssen",
+    ),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>
