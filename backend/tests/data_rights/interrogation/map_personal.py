@@ -11,7 +11,9 @@ from typing import Any, Final
 from sqlalchemy import delete, select, text
 
 from oc8 import models as m
+from oc8.data_rights.touched import AREAS_KEY
 from oc8.db.session import bind_member, owner_session
+from oc8.world.own import OWN_MARK
 from oc8.world.own.store import OwnChange, Participant, put
 from tests.data_rights.interrogation.attempt import Guard, Who, attempt
 from tests.data_rights.interrogation.entering import (
@@ -418,6 +420,71 @@ async def _audit(o: Org) -> None:
         await o.oscar_is_ordinary()
     told = await o.get("adam", "/audit?limit=100")
     assert "tool.call:own_find" in told.text, told.text
+
+
+_LOGS: Final = ("/audit?limit=200", "/audit/export?format=jsonl", "/audit/export?format=csv")
+
+
+async def _read_the_log(o: Org, *actions: str) -> None:
+    """What an administrator finds in the log and both files of it, which name these."""
+    o.begin()
+    if o.oscar_opened:
+        await o.oscar_is_ordinary()
+    for path in _LOGS:
+        r = await o.get("adam", path)
+        for action in actions:
+            assert action in r.text, r.text
+        await o.call("ben", "GET", path, status=403)
+
+
+@attempt("own-in-the-next-call-in-the-log", "adam", "own-mark")
+async def _next_call(o: Org) -> None:
+    """Oscar tells another tool what he read, and Nora, who was told it, asks for a
+    decision about it."""
+    await _handed_on(o, DECIDE)
+    await _read_the_log(o, "tool.call:delegate_task", "tool.call:request_decision")
+
+
+@attempt("own-in-the-next-call-of-a-container-in-the-log", "adam", "results")
+async def _next_call_outside(o: Org) -> None:
+    run_id = await o.in_a_container("ben")
+    async with o.db() as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.context = {**run.context, AREAS_KEY: [OWN_MARK(o.people["anna"])]}
+    asked = {"model": "account.move", "query": FOUND}
+    call = {"id": "c", "name": "search_records", "arguments": asked}
+    await _container(o, f"/api/v1/internal/agent/{run_id}/tools", {"calls": [call]}, run_id)
+    await _container(o, "/mcp", _gateway_call("search_records", asked), run_id)
+    async with o.db() as db:
+        by = m.AuditEvent.action == "tool.call:search_records"
+        rows = list(await db.scalars(select(m.AuditEvent.resource).where(by)))
+    assert [row["arguments"] for row in rows] == [asked, asked], rows
+    await _read_the_log(o, "tool.call:search_records")
+
+
+async def _sets_up(o: Org, *turns: Any) -> None:
+    """Mara has her Oscar, who read her mail, set something up for her."""
+    await stored(o, who="mara")
+    o.model.will(o.oscar.id, OFFER, [("enter_agent_mode", {})], *turns)
+    await o.asks("mara", agent=o.oscar)
+    assert any(MARKER in answer for answer in o.map_told), o.map_told
+
+
+@attempt("own-in-a-look-at-a-rule-in-the-log", "adam", "oscar", "results")
+async def _rule_fields(o: Org) -> None:
+    """With names of Oscar's own, of what no system has."""
+    asked = {"connection": "odoo", "tool": "update_record", "entity": FOUND, "field": FOUND}
+    look = {"op": "agent.guardrails.record_fields", "agent_id": str(o.nora.id), **asked}
+    await _sets_up(o, [("guardrail_setup", look)])
+    await _read_the_log(o, "agent.guardrail_setup_read")
+
+
+@attempt("own-in-a-proposed-solution-in-the-log", "adam", "results")
+async def _solution(o: Org) -> None:
+    department = {"key": MARKER.lower(), "name": "Offers"}
+    proposed = {"summary": "s", "rationale": "r", "departments": [department]}
+    await _sets_up(o, [("propose_solution", proposed)])
+    await _read_the_log(o, "proposal.created")
 
 
 @attempt("own-the-backup", "adam", "own-backup")

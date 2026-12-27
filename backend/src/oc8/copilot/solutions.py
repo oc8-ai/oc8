@@ -1408,6 +1408,7 @@ async def create_solution_proposal(
     session_id: uuid.UUID,
     payload: object,
     now: dt.datetime,
+    run_id: uuid.UUID | None = None,
 ) -> CopilotProposal:
     """Validate and store one solution for `member`'s chat (the live token
     in `principal`), superseding the chat's open one. Refused with
@@ -1525,6 +1526,8 @@ async def create_solution_proposal(
             "operation_count": len(rows),
             "superseded": superseded,
             "member_id": str(member.id),
+            # The parts' keys are the model's own words: by its run the log tells whose.
+            **({"run_id": str(run_id)} if run_id is not None else {}),
         },
     )
     # A replaced card and an expired request collapse live, once this commits.
