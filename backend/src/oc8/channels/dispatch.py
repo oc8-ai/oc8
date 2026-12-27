@@ -1066,6 +1066,7 @@ async def _answer_parked_question(
                 select(m.ChatSession.id).where(
                     m.ChatSession.tenant_id == tenant_id, m.ChatSession.member_id == member.id
                 )
+    from oc8.data_rights.results import asked_of_another
             )
         ).scalars()
     ]
@@ -1098,6 +1099,8 @@ async def _answer_parked_question(
             .with_for_update()
         )
     ).scalar_one_or_none()
+    if await asked_of_another(db, run.id, member.id):
+        return False
     if session is None or clarification is None:
         return False
     questions = questions_from_json(run.context["pending_questions"])

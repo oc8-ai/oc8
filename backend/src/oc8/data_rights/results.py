@@ -65,6 +65,7 @@ from oc8.departments.repo import seats_of_members
 from oc8.runtime.busy import is_conversation_key
 from oc8.runtime.person import is_conversation_of_sql, run_columns, whose_run, whose_runs
 from oc8.runtime.states import RunState
+from oc8.world.own import holds_own
 
 
 def shared(entries: Collection[str]) -> frozenset[str]:
@@ -130,6 +131,28 @@ async def hidden_among(
     if not ids:
         return frozenset()
     return await hidden_runs(db, await _marked(db, one_of(m.AgentRun.id, ids)), member_id=member_id)
+
+
+async def for_one_alone(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None]
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """Those of the runs that were told of a member's own appointments or mails, with that
+    member: what such a run asks is shown to them and answered by them, and by nobody else
+    who answers for its agent. None: it was told of several people's, so nobody's to read."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids:
+        return {}
+    alone: dict[uuid.UUID, uuid.UUID | None] = {}
+    for run in await _marked(db, one_of(m.AgentRun.id, ids)):
+        own = {entry for entry in entries_of(run.context) if holds_own([entry])}
+        if own:
+            alone[run.id] = member_of(own.pop()) if len(own) == 1 else None
+    return alone
+
+
+async def asked_of_another(db: AsyncSession, run_id: uuid.UUID, member_id: uuid.UUID) -> bool:
+    """Whether what the run asks is for one member alone (`for_one_alone`), and not this one."""
+    return (await for_one_alone(db, [run_id])).get(run_id, member_id) != member_id
 
 
 async def _marked(db: AsyncSession, *where: ColumnElement[bool]) -> list[m.AgentRun]:

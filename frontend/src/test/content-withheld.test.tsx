@@ -333,17 +333,13 @@ describe("a withheld run that waits for an answer", () => {
     question: "Welche Rechnung?",
     status: "open",
     createdAt: "2026-12-20T09:00:00Z",
+    mayAnswer: true,
   };
-  const seat = (seatRole: string) => ({
-    memberId: "me",
-    seats: [{ departmentId: "d1", departmentName: "Vertrieb", seatRole }],
-  });
   async function open(over: Record<string, unknown>, run: Record<string, unknown> = {}) {
     answers = {
       "/runs/r1": hiddenRun({ state: "waiting_for_input", mayAnswer: true, ...run }),
       "/activity?limit=50&agentId=a": [],
       "/clarifications?status=open": [question],
-      "/me": seat("dept_approver"),
       ...over,
     };
     show(<LiveLog agentId="a" runId="r1" onOpenVersions={vi.fn()} />);
@@ -363,11 +359,13 @@ describe("a withheld run that waits for an answer", () => {
       "My work lists another run's question",
       { "/clarifications?status=open": [{ ...question, runId: "r2" }] },
     ],
-    ["My work shows it to read only", { "/me": seat("dept_viewer") }],
+    [
+      "My work shows it to read only",
+      { "/clarifications?status=open": [{ ...question, mayAnswer: false }] },
+    ],
   ])("does not when %s", async (_why, over) => {
     await open(over);
     await waitFor(() => expect(getMock).toHaveBeenCalledWith("/clarifications?status=open"));
-    await waitFor(() => expect(getMock).toHaveBeenCalledWith("/me"));
     await new Promise((done) => setTimeout(done, 20));
     expect(screen.queryByText(OPEN)).toBeNull();
   });

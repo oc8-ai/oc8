@@ -17,7 +17,7 @@ from oc8.chat.context.base import Viewer, viewer_for_member
 from oc8.chat.context.things import Things
 from oc8.chat.projects import pinned_refs_for_viewer
 from oc8.chat.service import active_runs_for_session, get_session, parked_session_question
-from oc8.data_rights.results import may_see_content
+from oc8.data_rights.results import asked_of_another, may_see_content
 from oc8.modelrouter.levels import as_level
 from oc8.runtime.cancellation import StopRequest, stop_fields, stop_requests
 from oc8.runtime.person import may_answer_its_question
@@ -62,10 +62,16 @@ def session_dto(
     )
 
 
-def may_answer_in_chat(session: m.ChatSession, run: m.AgentRun, member: m.OrgMember) -> bool:
+async def may_answer_in_chat(
+    db: AsyncSession, session: m.ChatSession, run: m.AgentRun, member: m.OrgMember
+) -> bool:
     """Whether `member` answers what `run` asks in this chat: the answer route's
     rule, and what the chat says before anybody tries."""
-    return session.member_id == member.id and may_answer_its_question(run.context or {}, member)
+    return (
+        session.member_id == member.id
+        and may_answer_its_question(run.context or {}, member)
+        and not await asked_of_another(db, run.id, member.id)
+    )
 
 
 async def pending_question(
@@ -77,8 +83,11 @@ async def pending_question(
     if parked is None:
         return None
     run, clarification = parked
-    may_answer = may_answer_in_chat(session, run, member)
-    hidden = not may_answer and not await may_see_content(db, run, member_id=member.id)
+    may_answer = await may_answer_in_chat(db, session, run, member)
+    hidden = not may_answer and (
+        await asked_of_another(db, run.id, member.id)
+        or not await may_see_content(db, run, member_id=member.id)
+    )
     return PendingQuestionDTO(
         clarification_id=str(clarification.id),
         run_id=str(run.id),

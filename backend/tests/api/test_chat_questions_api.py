@@ -12,8 +12,10 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.chat.questions import parse_questions, render_questions_text
+from oc8.data_rights.touched import AREAS_KEY
 from oc8.main import create_app
 from oc8.runtime.clarification import request_clarification
+from oc8.world.own import OWN_MARK
 from tests.conftest import AppSessionFactory
 
 
@@ -406,3 +408,35 @@ async def test_the_inbox_and_admin_doors_also_write_the_answered_turn(
     assert "[step" not in first[-1]["content"]
     assert second[-1]["content"] == "Order number?: 4711"
     assert second[-1]["parts"][0]["answers"] == {"q1": "4711"}
+
+
+async def test_what_rests_on_somebody_elses_own_words_is_not_asked_in_a_chat(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    agent_id = await _agent(app_session, tenant)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            alice = _h(tenant, "alice")
+            made = await c.post(
+                "/api/v1/chat/sessions", json={"agentId": str(agent_id)}, headers=alice
+            )
+            chat = f"/api/v1/chat/sessions/{made.json()['id']}"
+            with patch("oc8.runtime.intake.publish_run"):
+                turn = await c.post(f"{chat}/messages", json={"message": "go"}, headers=alice)
+            run_id = turn.json()["runId"]
+            async with app_session(tenant) as db:
+                run = await db.get_one(m.AgentRun, uuid.UUID(run_id))
+                run.context = {**run.context, AREAS_KEY: [OWN_MARK(uuid.uuid4())]}
+            clar_id = await _park(app_session, tenant, run_id)
+            asked = (await c.get(chat, headers=alice)).json()["pendingQuestion"]
+            assert not asked["mayAnswer"] and asked["contentHidden"], asked
+            assert "Region" not in str(asked), asked
+            answer = await c.post(
+                f"{chat}/questions/{clar_id}/answer", json={"text": "eu"}, headers=alice
+            )
+            assert answer.status_code == 404, answer.text
+    async with app_session(tenant) as db:
+        [notice] = await db.scalars(select(m.MemberNotification))
+        assert "Region" not in str(notice.body), notice.body

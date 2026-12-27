@@ -639,7 +639,11 @@ def question_dtos(raw: Any) -> list[QuestionDTO]:
 
 
 def clarification_to_dto(
-    row: ClarificationRow, *, words_end_account: bool = False, content_hidden: bool = False
+    row: ClarificationRow,
+    *,
+    words_end_account: bool = False,
+    content_hidden: bool = False,
+    may_answer: bool = False,
 ) -> ClarificationDTO:
     """`content_hidden`: nothing that comes from the run, its label included."""
     return ClarificationDTO(
@@ -656,6 +660,7 @@ def clarification_to_dto(
         context_label=None if content_hidden else row.run_label,
         words_end_account=words_end_account and not content_hidden,
         content_hidden=content_hidden,
+        may_answer=may_answer,
     )
 
 

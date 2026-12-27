@@ -22,7 +22,7 @@ from tests.data_rights.interrogation.deciding import (
 from tests.data_rights.interrogation.entering import READ, _hands_on
 from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG, holds_marker
 from tests.data_rights.interrogation.map_pages import noted
-from tests.data_rights.interrogation.map_personal import own_page, own_through_oscar
+from tests.data_rights.interrogation.map_personal import own_page, own_question, own_through_oscar
 from tests.data_rights.interrogation.map_reading import drawn, in_run
 from tests.data_rights.interrogation.map_tools import CHANGED, FIND, _look, _owed
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
@@ -409,4 +409,5 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     given_and_cited_released: None,
     own_page: None,
     own_through_oscar: None,
+    own_question: None,
 }

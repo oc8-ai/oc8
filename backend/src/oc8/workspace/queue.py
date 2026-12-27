@@ -17,7 +17,9 @@ not weeks -- and there is nothing to pin.
 
 **No tenant-wide clarification exists.** Every one has an agent, so unlike an
 approval there is no `department_id IS NULL` bucket here. A caller with an empty
-scope therefore sees nothing at all, and that is the whole of the rule.
+scope therefore sees nothing at all -- but for what is asked of them alone: a
+question of a run that was told of a member's own mails is that member's, wherever
+its agent stands (`data_rights.results.for_one_alone`).
 """
 
 from __future__ import annotations
@@ -28,11 +30,12 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Text, cast, func, not_, select
+from sqlalchemy import Text, cast, func, not_, or_, select
 
 from oc8.copilot.privacy import is_others_oscar_run, others_oscar_run
 from oc8.data_rights.asker import runs_that_lose_their_account
-from oc8.data_rights.results import hidden_among
+from oc8.data_rights.results import for_one_alone, hidden_among
+from oc8.data_rights.touched import AREAS_KEY, run_mark
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.chat import ChatSession
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Agent, Department
@@ -40,6 +43,7 @@ from oc8.models.run import AgentRun, Clarification
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.person import may_answer_its_question
 from oc8.runtime.states import RunState
+from oc8.world.own import OWN_MARK
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -141,15 +145,18 @@ async def open_clarifications(
         .where(Clarification.status == "open")
     )
 
+    # What a run asks that was told of a member's own mails is asked of them, wherever its
+    # agent stands (`for_one_alone`).
+    theirs = run_mark()[AREAS_KEY].contains([OWN_MARK(actor.member.id)])
     if scope.is_unrestricted:
         # No department predicate at all -- `viewable` is empty for an
         # unrestricted caller by design, so a filter built from it shows a CEO
         # nothing.
         pass
     elif scope.viewable:
-        stmt = stmt.where(Agent.department_id.in_(scope.viewable))
+        stmt = stmt.where(or_(Agent.department_id.in_(scope.viewable), theirs))
     else:
-        return []
+        stmt = stmt.where(theirs)
     # A personal agent's question is its owner's alone (spec A4), whatever the
     # branch above admitted: no unrestricted caller sees it. `Agent.department_id`
     # is NOT NULL, so `NOT IN` never meets a NULL here.
@@ -185,26 +192,35 @@ async def open_clarifications(
 
 async def withheld_questions(
     db: AsyncSession, rows: Collection[ClarificationRow], *, actor: HumanActor
-) -> frozenset[uuid.UUID]:
-    """The runs among `rows` whose question the actor is not shown (R94): they
+) -> tuple[frozenset[uuid.UUID], frozenset[uuid.UUID]]:
+    """The runs among `rows` whose question the actor is not shown, and those they answer
+    in the queue. Not shown (R94): they
     may not see what the run read (`data_rights.results`), nor answer it here or
-    in their own chat. Who may answer is shown it, or they could not."""
-    watched = {row.run_id for row in rows if not actor.scope.may_decide(row.department_id)}
+    in their own chat. Who may answer is shown it, or they could not. What is asked of
+    one member alone (`for_one_alone`) nobody else is shown."""
+    alone = await for_one_alone(db, {row.run_id for row in rows})
+    others = frozenset(run_id for run_id, whose in alone.items() if whose != actor.member.id)
+    decided = {row.run_id for row in rows if actor.scope.may_decide(row.department_id)}
+    watched = {row.run_id for row in rows} - decided - others
     hidden = await hidden_among(db, watched, member_id=actor.member.id)
-    if not hidden:
-        return hidden
-    in_own_chat = await db.scalars(
-        select(AgentRun)
-        .join(ChatSession, cast(ChatSession.id, Text) == AgentRun.context["chat_session_id"].astext)
-        .where(
-            AgentRun.id.in_(hidden),
-            AgentRun.source == "chat",
-            ChatSession.member_id == actor.member.id,
+    answers = frozenset((decided | alone.keys()) - others - hidden)
+    if hidden:
+        in_own_chat = await db.scalars(
+            select(AgentRun)
+            .join(
+                ChatSession,
+                cast(ChatSession.id, Text) == AgentRun.context["chat_session_id"].astext,
+            )
+            .where(
+                AgentRun.id.in_(hidden),
+                AgentRun.source == "chat",
+                ChatSession.member_id == actor.member.id,
+            )
         )
-    )
-    return hidden - {
-        run.id for run in in_own_chat if may_answer_its_question(run.context, actor.member)
-    }
+        hidden -= {
+            run.id for run in in_own_chat if may_answer_its_question(run.context, actor.member)
+        }
+    return others | hidden, answers
 
 
 async def asked_of_the_department(db: AsyncSession, agent_id: uuid.UUID) -> bool:
@@ -265,6 +281,37 @@ async def may_answer_clarification(
     return await answerable_department(db, agent_id=agent_id, scope=scope) is not None
 
 
+async def answering_department(
+    db: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    scope: DepartmentScope,
+    member_id: uuid.UUID,
+) -> uuid.UUID | None:
+    """The department this run's question is answered in, or None when the member at `scope`
+    may not answer it: `answerable_department`, except for what is asked of one member
+    alone. They answer it without a seat there, if they may see all else the run read, and
+    whoever has the seat does not."""
+    department_id = await answerable_department(db, agent_id=agent_id, scope=scope)
+    alone = await for_one_alone(db, [run_id])
+    if run_id not in alone:
+        return department_id
+    if alone[run_id] != member_id:
+        return None
+    if department_id is not None:
+        return department_id
+    if await hidden_among(db, [run_id], member_id=member_id):
+        return None
+    theirs: uuid.UUID | None = await db.scalar(
+        select(Agent.department_id).where(
+            Agent.id == agent_id,
+            Agent.department_id.not_in(private_department_ids(scope)),
+        )
+    )
+    return theirs
+
+
 async def runs_whose_account_ends(
     db: AsyncSession, run_ids: Collection[uuid.UUID], *, member_id: uuid.UUID
 ) -> set[uuid.UUID]:
@@ -321,7 +368,13 @@ async def answer_clarification(
     if row is None:
         return None
 
-    department_id = await answerable_department(db, agent_id=row.agent_id, scope=actor.scope)
+    department_id = await answering_department(
+        db,
+        run_id=row.run_id,
+        agent_id=row.agent_id,
+        scope=actor.scope,
+        member_id=actor.member.id,
+    )
     if department_id is None:
         return None
 

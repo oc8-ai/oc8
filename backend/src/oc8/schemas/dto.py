@@ -512,6 +512,8 @@ class ClarificationDTO(CamelModel):
     #: `question`, `questions` and `context_label` left out: the reader may
     #: neither see what the run read nor answer it.
     content_hidden: bool = False
+    #: The reader answers it here: for its department, or as the one it is asked of.
+    may_answer: bool = False
 
 
 class TaskBoardRowDTO(CamelModel):

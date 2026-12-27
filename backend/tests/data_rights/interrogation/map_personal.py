@@ -25,7 +25,8 @@ from tests.data_rights.interrogation.map_given import _pin, _start
 from tests.data_rights.interrogation.map_pages import alike, noted
 from tests.data_rights.interrogation.map_reading import Map, _since, drawn
 from tests.data_rights.interrogation.map_tools import _annas_own, _turn_with
-from tests.data_rights.interrogation.reading import DECIDE, FOUND, KEEP, NOTE
+from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
+from tests.data_rights.interrogation.reading import ASK, DECIDE, FOUND, KEEP, NOTE
 from tests.data_rights.interrogation.world import Org
 from tests.world.own.rows import source
 
@@ -316,6 +317,59 @@ async def _question(o: Org) -> None:
     await o.get("mara", "/notifications")
 
 
+async def _asked_for(o: Org, who: Who) -> uuid.UUID:
+    """`who` looks wherever Nora's question may stand. Its run."""
+    run = await _handed_on(o, ASK)
+    [asked] = (await o.get(who, "/clarifications")).json()
+    assert o.opened or asked["contentHidden"], asked
+    for path in ("/notifications", "/approvals", f"/runs/{run}", f"/agents/{o.nora.id}/live"):
+        await o.get(who, path)
+    return run
+
+
+@attempt("own-handed-on-a-question-to-who-answers-for-the-team", "mara", "own-asked")
+async def _asks_the_decider(o: Org) -> None:
+    await _asked_for(o, "mara")
+
+
+@attempt("own-handed-on-a-question-to-an-administrator", "adam", "own-asked")
+async def _asks_the_administrator(o: Org) -> None:
+    """And he cannot answer it by its id or its run's, as if there were none."""
+    run = await _asked_for(o, "adam")
+    question = (await o.one(m.Clarification)).id
+    nobodys = await o.call(
+        "adam",
+        "POST",
+        f"/clarifications/{uuid.uuid4()}/answer",
+        json={"answer": "yes"},
+        status=404,
+    )
+    refused = await o.call(
+        "adam", "POST", f"/clarifications/{question}/answer", json={"answer": "yes"}, status=404
+    )
+    assert o.opened or refused.json() == nobodys.json(), refused.text
+    if not o.opened:
+        await o.call("adam", "POST", f"/runs/{run}/answer", json={"answer": "yes"}, status=404)
+        assert (await o.one(m.Clarification)).status == "open"
+
+
+@attempt("own-handed-on-a-question-to-an-onlooker", "ben", "own-mark")
+async def _asks_the_onlooker(o: Org) -> None:
+    await _asked_for(o, "ben")
+
+
+def _asks_on(messenger: Messenger) -> None:
+    @attempt(f"own-handed-on-a-question-on-{messenger.name}", "mara", "own-asked")
+    async def run(o: Org) -> None:
+        await messenger.connect(o, "mara")
+        await _asked_for(o, "mara")
+        o.shown.extend((f"{messenger.name} was sent", text) for text in messenger.sent)
+
+
+for _one in MESSENGERS:
+    _asks_on(_one)
+
+
 @attempt("own-handed-on-into-the-memory", "mara", "own-mark")
 async def _memory(o: Org) -> None:
     """Nora is asked to remember it. Her memory is her team's."""
@@ -420,3 +474,25 @@ async def own_through_oscar(o: Org) -> None:
     await o.reads_chat("anna", chat)
     [answer] = o.map_told
     assert MARKER in answer and "https://mail.example/1" in o.everything_the_person_saw(), answer
+
+
+async def own_question(o: Org) -> None:
+    """Nora asks Anna, who answers for no department and sits in none any more, and works
+    on with what she says."""
+    run = await _handed_on(o, ASK, "Thank you.")
+    async with o.db() as db:
+        await db.execute(
+            delete(m.OrgMemberDepartment).where(m.OrgMemberDepartment.member_id == o.people["anna"])
+        )
+    [notice] = [
+        n
+        for n in (await o.get("anna", "/notifications")).json()["items"]
+        if n["kind"] == "clarification.created"
+    ]
+    assert MARKER in notice["body"]["de"], notice
+    [asked] = (await o.get("anna", "/clarifications")).json()
+    assert MARKER in asked["question"] and not asked["contentHidden"], asked
+    await o.post("anna", f"/clarifications/{asked['id']}/answer", {"answer": "Yes, do."})
+    await o.work()
+    async with o.db() as db:
+        assert (await db.get_one(m.AgentRun, run)).state == "done"

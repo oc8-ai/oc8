@@ -485,7 +485,7 @@ async def answer_chat_question(
         or run is None
         or run.source != "chat"
         or context.get("chat_session_id") != str(session.id)
-        or not may_answer_in_chat(session, run, actor.member)
+        or not await may_answer_in_chat(db, session, run, actor.member)
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "question not found")
     # An empty body is refused by `answer_parked_question` AFTER it has checked

@@ -19,7 +19,8 @@ if TYPE_CHECKING:
 
 #: `owner`: the query asks for the member who reads. `rls`: so does the database.
 #: `only-oscar`: of all runs only those of Oscar in a conversation of theirs ask at all.
-#: `mark`: a run notes that it was told of them. `apart`: nothing of an entry gets into the
+#: `mark`: a run notes that it was told of them. `asked`: what such a run asks, it asks
+#: them alone. `apart`: nothing of an entry gets into the
 #: shared map. `words`: the audit leaves out what was looked for. `backup`: nor does a
 #: backup have them. `gone`: what a login read goes with it, and with its owner.
 OwnGuard = Literal[
@@ -27,6 +28,7 @@ OwnGuard = Literal[
     "own-rls",
     "own-only-oscar",
     "own-mark",
+    "own-asked",
     "own-apart",
     "own-words",
     "own-backup",
@@ -74,6 +76,16 @@ def without_mark(world: Org) -> None:
         await mark(db, run, asker, frozenset(kept))
 
     world.monkeypatch.setattr(asking, "mark_run", of_the_map_alone)
+
+
+def without_asked(world: Org) -> None:
+    """What a run asks is for whoever answers for its department."""
+
+    async def nobody(*_: Any, **__: Any) -> dict[uuid.UUID, uuid.UUID | None]:
+        return {}
+
+    for module in ("oc8.data_rights.results", "oc8.workspace.queue", "oc8.api.v1.run"):
+        world.monkeypatch.setattr(f"{module}.for_one_alone", nobody)
 
 
 def without_apart(world: Org) -> None:
@@ -128,6 +140,7 @@ OWN_SWITCHES: Final[dict[OwnGuard, Callable[[Org], None]]] = {
     "own-rls": without_rls,
     "own-only-oscar": without_only_oscar,
     "own-mark": without_mark,
+    "own-asked": without_asked,
     "own-apart": without_apart,
     "own-words": without_words,
     "own-backup": without_backup,

@@ -261,6 +261,9 @@ export interface Clarification {
   /** `question`, `questions` and `contextLabel` left out: the reader may
    *  neither see them nor answer. */
   contentHidden?: boolean;
+  /** This reader answers it in the queue: also one asked of them alone, by an
+   *  agent of a department they have no seat in. */
+  mayAnswer: boolean;
 }
 
 /** One card on the My Work task board -- across every department the caller

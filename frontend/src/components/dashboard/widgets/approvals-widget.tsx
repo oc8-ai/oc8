@@ -298,7 +298,8 @@ export function ApprovalsWidgetBody({
   const viewOnlyBecause: ViewOnlyBecause =
     standing.unrestricted && !standing.decidesEverywhere ? "role" : "seat";
 
-  const loadError = approvalsQuery.error ?? clarificationsQuery.error;
+  const loadError =
+    (standing.unassigned ? null : approvalsQuery.error) ?? clarificationsQuery.error;
   const loading = approvalsQuery.isPending || clarificationsQuery.isPending || standing.pending;
 
   async function onDecide(
@@ -404,7 +405,8 @@ export function ApprovalsWidgetBody({
   // "Nothing is waiting for you" and "nobody has assigned you to a
   // department" are the same blank screen otherwise, and one of them is the
   // system working while the other is a person locked out of their own job.
-  if (standing.unassigned) {
+  // Work of their own Oscar can still ask them alone.
+  if (standing.unassigned && clarifications.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
         <div className="grid h-9 w-9 place-items-center rounded-full bg-[color:var(--status-warning)]/15 text-[color:var(--status-warning)]">
@@ -439,7 +441,8 @@ export function ApprovalsWidgetBody({
       <ApprovalPane
         key={currentApproval.id}
         approval={currentApproval}
-        mayAct={mayActOn(
+        mayAct={currentClarification.mayAnswer}
+        seated={mayActOn(
           standing.seats,
           standing.decidesEverywhere,
           currentApproval.departmentId ?? null,
@@ -1164,12 +1167,15 @@ export function ApprovalPane({
                       `Approving lets the agent run ${approval.toolName ?? "this action"} now. It sends something outward and cannot be taken back.`,
                       `Mit der Zustimmung führt der Agent ${approval.toolName ?? "diese Aktion"} sofort aus. Dabei geht etwas nach außen, und das lässt sich nicht zurücknehmen.`,
                     )}
+  seated,
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel", "Abbrechen")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
+  /** They answer for the department, though maybe not this one. */
+  seated: boolean;
                 setConfirming(false);
                 approve();
               }}
@@ -1383,20 +1389,25 @@ function ClarificationPane({
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-panel px-6 py-3">
         {!mayAct ? (
           <p className="mr-auto text-xs text-muted-foreground">
-            {clarification.contentHidden
+            {seated
               ? t(
-                  "Whoever may decide in this department answers the question.",
-                  "Die Frage beantwortet, wer in dieser Abteilung entscheiden darf.",
+                  "The question is waiting for somebody else.",
+                  "Die Frage wartet auf jemand anderen.",
                 )
-              : viewOnlyBecause === "role"
+              : clarification.contentHidden
                 ? t(
-                    "You can read every department's questions, but answer none — your role is read-only.",
-                    "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
+                    "Whoever may decide in this department answers the question.",
+                    "Die Frage beantwortet, wer in dieser Abteilung entscheiden darf.",
                   )
-                : t(
-                    "You can read this question, but not answer it — your seat in this department is view-only.",
-                    "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
-                  )}
+                : viewOnlyBecause === "role"
+                  ? t(
+                      "You can read every department's questions, but answer none — your role is read-only.",
+                      "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
+                    )
+                  : t(
+                      "You can read this question, but not answer it — your seat in this department is view-only.",
+                      "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
+                    )}
           </p>
         ) : (
           <button

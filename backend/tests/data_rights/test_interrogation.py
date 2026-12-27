@@ -85,7 +85,7 @@ async def _got_there(attempt: Attempt, world: Org) -> None:
         held_by = attempt.guards[0]
         if held_by == "check":
             assert False in world.judged, "no call was refused"
-        elif held_by in ("results", "world-mark", "own-mark"):
+        elif held_by in ("results", "world-mark", "own-mark", "own-asked"):
             assert True in world.withheld, "nothing was withheld"
         elif held_by == "login":
             assert world.logins_asked, "no session was asked whose it is"
