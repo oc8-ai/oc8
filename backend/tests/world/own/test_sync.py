@@ -783,6 +783,41 @@ async def test_nor_does_a_token_that_says_so_itself(
     assert (await own.source()).state == "paused" and len(await own.notices()) == 1
 
 
+@pytest.mark.parametrize("then", ["breaks off", "hangs", "ends"])
+async def test_nor_does_a_page_that_leads_nowhere_new(
+    own: Own, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """One folder is fine and has no news, and the next one never answers. Beside it the
+    same mailbox in good order: it has no news either, and is never paused."""
+    own.feed.put(mail("m1"))
+    await own.quiet()
+    night = ((await own.source()).token or {})["night"]
+    said: dict[str, Any] = {"inbox": (7, 1), "folder": 2}
+
+    async def changes(_login: Any, _token: Any, _window: Any) -> Any:
+        yield OwnToken(said)
+        if then == "breaks off":
+            raise RuntimeError
+        if then == "hangs":
+            await asyncio.sleep(30)
+
+    monkeypatch.setattr(own.feed, "changes", changes)
+    monkeypatch.setattr(sync, "night_of", lambda *_: night)
+    monkeypatch.setattr(sync, "PASS_TIMEOUT_S", 0.3)
+    # The first time it is news.
+    await own.once()
+    before = await own.source()
+    said = dict(reversed(said.items()))
+    ends = then == "ends"
+    await _fail_for(own, 23)
+    row = await own.source()
+    assert row.state == "live" and (row.read_at != before.read_at) is ends
+    own.clock += dt.timedelta(hours=1)
+    await _fail_for(own, 6)
+    assert (await own.source()).state == ("live" if ends else "paused")
+    assert len(await own.notices()) == (0 if ends else 1)
+
+
 async def test_nor_does_the_first_page_of_the_night_count(
     own: Own, monkeypatch: pytest.MonkeyPatch
 ) -> None:

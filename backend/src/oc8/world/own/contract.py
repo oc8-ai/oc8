@@ -84,7 +84,7 @@ class OwnToken:
     value: dict[str, Any] = field(repr=False)
     #: Whether the feed got further with it. False where it only notes something for the
     #: next call, such as that a login was refused in doubt: it is stored, and the source
-    #: is still taken for stuck.
+    #: is still taken for stuck. So it is with a token equal to the one before.
     is_progress: bool = True
 
 
