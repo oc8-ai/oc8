@@ -19,6 +19,7 @@ from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_member
 from oc8.channels.dispatch import PART_WAITS, WAITS, _may_not_read
 from oc8.connections.login import asker_with_own_login
+from oc8.copilot.privacy import run_member
 from oc8.data_rights.asker import AUTOMATIC, Asker, asker_stamp, resolve_asker
 from oc8.data_rights.touched import AREAS_KEY, FLOW_AREAS_KEY, entries_of
 from oc8.db.session import tenant_session
@@ -141,6 +142,53 @@ async def test_each_condition_holds_alone(chart: Chart) -> None:
                 assert bool(found.answer.entries) is (may and own), (name, own)
 
 
+@pytest.mark.parametrize("off", ["another agent's run", "a withheld account", "a follow-up"])
+async def test_nor_for_these_of_her_own_chat(chart: Chart, off: str) -> None:
+    """Each is refused by one condition alone: all the others hold."""
+    anna = await chart.person("anna", "contacts")
+    await _entry(chart, await _feed(chart, anna))
+    oscar, nora = await _oscar(chart), await _agent(chart, "contacts")
+    # Without a trigger, which would be asked for her consent as well.
+    followup = {"followup": {"responsibility_id": str(uuid.uuid4())}}
+    for refused in (False, True):
+        made = nora if refused and off == "another agent's run" else oscar
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            chat = m.ChatSession(tenant_id=chart.acme.tenant, agent_id=made.id, member_id=anna)
+            db.add(chat)
+            await db.flush()
+            context = turn_in(chat)  # Unstamped it is hers, whichever agent has it.
+            if refused and off == "a follow-up":
+                context |= followup
+        run_id = await _run_of(chart, made, source="chat", context=context)
+        async with tenant_session(chart.acme.tenant) as db:
+            run, agent = await db.get_one(m.AgentRun, run_id), await db.get_one(m.Agent, oscar.id)
+            asker = Asker("person", anna)
+            if refused and off == "a withheld account":
+                run.context = {**run.context, "acting_person_withheld": "no_consent"}
+            assert await run_member(db, run) == anna, "that is not what refuses it"
+            found = await whose_own(db, run, agent, asker)
+            assert found == (None if refused else anna)
+
+
+async def test_nor_when_he_wakes_up_from_what_a_follow_up_started(chart: Chart) -> None:
+    anna, oscar = await chart.person("anna"), await _oscar(chart)
+    await _entry(chart, await _feed(chart, anna))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        chat = m.ChatSession(tenant_id=chart.acme.tenant, agent_id=oscar.id, member_id=anna)
+        db.add(chat)
+        await db.flush()
+        of_anna = {**turn_in(chat), **asker_stamp(Asker("person", anna))}
+    for marks, may in (({}, True), ({"followup": {"responsibility_id": "x"}}, False)):
+        first = await _run_of(chart, oscar, source="chat", context={**of_anna, **marks})
+        woken = await _run_of(
+            chart, oscar, source="chat", context={"wake_of_run_id": str(first), **of_anna}
+        )
+        async with tenant_session(chart.acme.tenant) as db:
+            run, agent = await db.get_one(m.AgentRun, woken), await db.get_one(m.Agent, oscar.id)
+            asker = await resolve_asker(db, run)
+            assert (await whose_own(db, run, agent, asker) == anna) is may
+
+
 async def test_it_needs_a_source_that_is_on_and_nothing_of_the_map(chart: Chart) -> None:
     anna, oscar = await chart.person("anna"), await _oscar(chart)
     run_id = await _run_of(chart, oscar, anna)
@@ -205,12 +253,36 @@ async def test_it_answers_in_each_runtime_and_marks_the_run(chart: Chart, throug
     assert source["url"] == "https://m.example/1" and entries_of(source) == {OWN_MARK(anna)}
 
 
-async def test_that_there_is_nothing_marks_the_run_too(chart: Chart) -> None:
-    anna, oscar = await chart.person("anna"), await _oscar(chart)
-    await _feed(chart, anna)
+async def test_that_there_is_nothing_marks_nothing(chart: Chart, through: Through) -> None:
+    """Or each later note of his would carry it, and so all he hands on with that."""
+    anna, oscar = await chart.person("anna", "contacts"), await _oscar(chart)
+    await _entry(chart, await _feed(chart, anna))
     run_id = await _run_of(chart, oscar, anna)
-    assert (await _in_process(chart, run_id, oscar, "own_find", {})).startswith(NOTHING)
-    assert OWN_MARK(anna) in entries_of(await _context(chart, run_id))
+    before = entries_of(await _context(chart, run_id))
+    said = await through(chart, run_id, oscar, "own_find", {"text": "offer"})
+    assert NOTHING in said
+    assert entries_of(await _context(chart, run_id)) == before
+    # Of a thing it says what the map has not, as every answer of the map.
+    firm = str(await chart.ref("Kunde"))
+    assert NOTHING in await through(chart, run_id, oscar, "own_find", {"ref": firm})
+    held = entries_of(await _context(chart, run_id))
+    assert chart.entry("contacts") in held and OWN_MARK(anna) not in held
+
+
+@pytest.mark.parametrize(
+    ("state", "said"), [("filling", "still being read"), ("paused", "paused"), ("live", None)]
+)
+async def test_it_says_that_an_account_is_not_all_here(
+    chart: Chart, state: str, said: str | None
+) -> None:
+    anna, oscar = await chart.person("anna"), await _oscar(chart)
+    await _feed(chart, anna, state=state, account="anna@acme.test")
+    run_id = await _run_of(chart, oscar, anna)
+    answer = await _in_process(chart, run_id, oscar, "own_find", {})
+    assert answer.startswith(NOTHING) and "anna@acme.test" not in answer
+    told = [word for word in ("still being read", "paused") if word in answer]
+    assert told == ([said] if said else [])
+    assert OWN_MARK(anna) not in entries_of(await _context(chart, run_id))
 
 
 async def test_days_are_those_of_the_organisation(chart: Chart) -> None:
@@ -298,6 +370,7 @@ async def test_it_reads_and_its_words_are_few() -> None:
     assert decide("own_find", tier="read", is_control=True) is None
     [tool] = OWN_TOOLS
     assert len(tool.description) < 800
+    assert str(own_read.MOST_WORDS) in tool.parameters["properties"]["text"]["description"]
 
 
 # ------------------------------------------------------------ what is left of it elsewhere

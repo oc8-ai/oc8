@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Sequence
@@ -55,7 +56,8 @@ MOST_THINGS: Final = 10
 _MOST_LOOKED_AT: Final = 5000
 #: Of what is searched for the first that differ: each is a condition of its own.
 MOST_WORDS: Final = 8
-#: How long the search may take in the database, which holds a connection meanwhile.
+#: How long finding the entries and their people may take in the database, which holds a
+#: connection meanwhile. What the map is asked about them has the limits of the map.
 MOST_S: Final[float] = 4
 #: What Postgres calls a statement that ran into its limit.
 _CANCELLED: Final = "57014"
@@ -151,10 +153,8 @@ async def entries(
         place, last_one = tuple_(entry.starts_at, entry.id), (after.at, after.id)
         fits.append(place > last_one if order == "asc" else place < last_one)
     limit = max(1, min(limit, MOST_ENTRIES))
-    rows = await _rows(db, sight, member_id, fits, limit + 1, order)
+    rows, people = await _rows(db, sight, member_id, fits, limit, order)
     page = rows[:limit]
-    people = await _people(db, sight, member_id, [one.id for one, _ in page])
-    await bind_member(db, None)
     named = [who for some in people.values() for who in some]
     things = await _things(db, sight, named) if with_map else {}
     found = [
@@ -176,18 +176,15 @@ async def entries(
     ]
     last = page[-1][0] if len(rows) > limit else None
     seen = [*thing, *(ref for one, _ in page for ref in _of(people[one.id], things))]
+    if not found:
+        # Nothing of theirs is told then, and of the map only about a thing.
+        about_a_thing = with_map and ref_id is not None
+        return OwnFound([], None, everything(sight) if about_a_thing else frozenset())
     return OwnFound(
         found,
         Place(last.starts_at, last.id) if last is not None else None,
-        frozenset({OWN_MARK(member_id)}) | _made_from(sight, seen if found else None),
+        frozenset({OWN_MARK(member_id)}) | sight.own_marks | {ref.mark for ref in seen},
     )
-
-
-def _made_from(sight: WorldSight, seen: Iterable[SeenRef] | None) -> Marks:
-    """As every answer of the map. None: it says what there is not."""
-    if seen is None:
-        return everything(sight)
-    return sight.own_marks | {ref.mark for ref in seen}
 
 
 # ------------------------------------------------------------------ the member's rows
@@ -198,9 +195,10 @@ async def _rows(
     sight: WorldSight,
     member_id: uuid.UUID,
     fits: Sequence[ColumnElement[bool]],
-    most: int,
+    limit: int,
     order: Literal["asc", "desc"],
-) -> list[tuple[m.WorldOwnEntry, str]]:
+) -> tuple[list[tuple[m.WorldOwnEntry, str]], dict[uuid.UUID, list[m.WorldOwnPerson]]]:
+    """The first of them and one more, if there is, and who takes part in the first."""
     entry, source = m.WorldOwnEntry, m.WorldOwnSource
     by = (entry.starts_at, entry.id)
     query = (
@@ -209,18 +207,23 @@ async def _rows(
         .where(*_theirs(sight, member_id, entry), *_theirs(sight, member_id, source))
         .where(source.state != "off", *fits)
         .order_by(*(by if order == "asc" else [one.desc() for one in by]))
-        .limit(most)
+        .limit(limit + 1)
     )
     # Its class alone is told on: the error of the database quotes what was looked for.
     try:
         # What fails in it leaves the caller's transaction, and its limit, as they were.
         async with contained(db):
             before = await db.scalar(select(func.current_setting("statement_timeout")))
+            began = time.monotonic()
             await _limit(db, f"{math.ceil(MOST_S * 1000)}ms")
             await bind_member(db, member_id)
             rows = list((await db.execute(query)).tuples())
+            left = MOST_S - (time.monotonic() - began)
+            await _limit(db, f"{max(1, math.ceil(left * 1000))}ms")
+            people = await _people(db, sight, member_id, [one.id for one, _ in rows[:limit]])
+            await bind_member(db, None)
             await _limit(db, before or "0")
-        return rows
+        return rows, people
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) != _CANCELLED:
             raise
@@ -245,7 +248,6 @@ async def _people(
         .where(*_theirs(sight, member_id, person), one_of(person.entry_id, ids))
         .order_by(person.role, func.lower(person.name), person.mail, person.id)
     )
-    await bind_member(db, member_id)
     found: dict[uuid.UUID, list[m.WorldOwnPerson]] = defaultdict(list)
     for one in await db.scalars(query):
         found[one.entry_id].append(one)

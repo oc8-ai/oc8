@@ -21,7 +21,7 @@ from oc8.db.session import owner_session
 from oc8.world.own import OWN_MARK
 from oc8.world.own import read as own_read
 from oc8.world.own.read import MOST_THINGS, OwnFound, entries
-from oc8.world.sight import world_sight
+from oc8.world.sight import WorldSight, world_sight
 from tests.world.chart import NOW, Chart
 from tests.world.own.rows import entry, login, source
 
@@ -446,6 +446,28 @@ async def test_the_first_eight_different_words_count(chart: Chart) -> None:
     assert await _titles(chart, anna, text=words.replace("h8", "missing")) == []
 
 
+async def test_the_limit_is_for_the_entries_and_their_people_together(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the first question left of the time is all the second one has."""
+    anna = await chart.person("anna")
+    await _entry(chart, await _feed(chart, anna), MAX, title="Lunch")
+    theirs = own_read._theirs
+    monkeypatch.setattr(own_read, "_says", lambda *_: text("pg_sleep(0.4) IS NOT NULL"))
+    monkeypatch.setattr(own_read, "MOST_S", 0.6)
+    async with chart.asks(anna) as (db, sight):
+        assert (await entries(db, sight, member_id=anna, text="lunch")).entries
+
+        def slow(sight: WorldSight, member_id: uuid.UUID, table: Any) -> Any:
+            of = theirs(sight, member_id, table)
+            slowly = text("pg_sleep(0.4) IS NOT NULL")
+            return (*of, slowly) if table is m.WorldOwnPerson else of
+
+        monkeypatch.setattr(own_read, "_theirs", slow)
+        with pytest.raises(own_read.TooBroad):
+            await entries(db, sight, member_id=anna, text="lunch")
+
+
 @pytest.mark.parametrize("there", [True, False])
 async def test_a_search_that_takes_too_long_ends_and_says_nothing_of_it(
     chart: Chart, monkeypatch: pytest.MonkeyPatch, there: bool
@@ -481,7 +503,8 @@ async def test_the_mark_is_its_members_and_goes_with_delegated_work(chart: Chart
     anna, ben = await chart.person("anna"), await chart.person("ben")
     mark = OWN_MARK(anna)
     assert mark == f"oc8/personal:member:{anna}" and member_of(mark) == anna
-    # Also where there is nothing.
+    assert (await _read(chart, anna)).made_from == frozenset(), "there is nothing"
+    await _entry(chart, await _feed(chart, anna))
     assert mark in (await _read(chart, anna)).made_from
     assert mark not in (await _read(chart, ben, anna)).made_from
     nora = await chart.acme.agent(await chart.acme.team("Agents"))

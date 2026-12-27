@@ -112,7 +112,10 @@ OWN_FIND = NeutralTool(
     parameters={
         "type": "object",
         "properties": {
-            "text": {"type": "string"},
+            "text": {
+                "type": "string",
+                "description": "Few words: all have to be there, and only the first 8 count.",
+            },
             "ref": {"type": "string", "description": "A `ref` from world_find."},
             "kinds": {
                 "type": "array",

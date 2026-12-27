@@ -15,7 +15,7 @@ from oc8 import models as m
 from oc8.records.sources import CITE_FIELD, Source, record_key
 from oc8.world.asking import AsAsked, Asked, ask_map
 from oc8.world.calls import Refused, Told, ref_of, time_of, words_of, zone_of
-from oc8.world.own import OWN_MARK, OWN_SYSTEM
+from oc8.world.own import OWN_MARK, OWN_SYSTEM, sources
 from oc8.world.own import read as own_read
 from oc8.world.sight import WorldSight
 from oc8.world.telling import clean, filled
@@ -24,6 +24,13 @@ _KINDS: Final = ("appointment", "mail")
 #: What is asked for: more than has room.
 _MOST: Final = 25
 _MOST_PEOPLE: Final = 8
+#: Without the account's name: also an answer that finds nothing says it (`own.read`).
+_NOT_ALL_HERE: Final = {
+    "filling": "An account of theirs is still being read for the first time: something may be "
+    "missing here. Say so.",
+    "paused": "An account of theirs is paused: what is new there is missing here. Say so, and "
+    "that they find the reason under Connections.",
+}
 
 
 async def find(
@@ -59,13 +66,16 @@ async def find(
             limit=_MOST,
             with_map=with_map,
         )
+        states = await sources.not_all_here(db, tenant_id=run.tenant_id, member_id=member_id)
+        ordered = f"Sorted by when they begin, {'the next' if ahead else 'the latest'} first."
         return Told(
             found.made_from,
             parts={"own": [_entry(one, member_id, zone) for one in found.entries]},
             more=found.next is not None,
-            notes=[f"Sorted by when they begin, {'the next' if ahead else 'the latest'} first."]
-            if found.entries
-            else [],
+            notes=[
+                *([ordered] if found.entries else []),
+                *(said for state, said in _NOT_ALL_HERE.items() if state in states),
+            ],
         )
 
     try:

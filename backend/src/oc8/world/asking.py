@@ -130,7 +130,7 @@ async def ask_map[T](
 ) -> Asked[T]:
     """What `read`, a reader of `world.read` or `world.ways`, finds for whoever `run`
     asks for. `run` is marked with what it was made from before this returns, also where
-    there is nothing.
+    the map has nothing.
 
     `db` is the run's session. In a request its transaction ends here, as with `mark_run`;
     that of the in-process engine does not. `read` gets another: a question with an own
@@ -252,8 +252,9 @@ async def _ask[T](
         made_from = answer.made_from
     return asker, Asked(
         answer,
-        # What is made from nothing says what there is not.
-        made_from or everything(sight),
+        # What is made from nothing says what the map has not: of what is their own it says
+        # so itself (`own.read`).
+        made_from if own else made_from or everything(sight),
         sorted(sight.silent.union(getattr(answer, "silent", ()))),
         sight.by_own_login or getattr(answer, "by_own_login", False),
     )

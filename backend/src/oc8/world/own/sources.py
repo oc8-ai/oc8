@@ -232,6 +232,20 @@ async def has_any(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUI
     return found is not None
 
 
+async def not_all_here(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID) -> set[str]:
+    """Which of "filling" and "paused" an account of the member's is."""
+    row = m.WorldOwnSource
+    await bind_member(db, member_id)
+    states = await db.scalars(
+        select(row.state)
+        .where(row.tenant_id == tenant_id, row.member_id == member_id)
+        .where(row.state.in_(("filling", "paused")))
+    )
+    found = set(states)
+    await bind_member(db, None)
+    return found
+
+
 async def _as_it_is(db: AsyncSession, source: m.WorldOwnSource) -> bool:
     """A pass may have stored a page since the row was read. What seems empty already
     would not be emptied."""

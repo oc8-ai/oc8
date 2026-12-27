@@ -247,19 +247,17 @@ async def test_an_agent_in_review_is_listed_and_then_held(world: Org) -> None:
 
 
 @pytest.mark.parametrize("counts", [True, False])
-async def test_oscar_reads_a_persons_own_in_a_followup_that_counts_as_them(
-    world: Org, counts: bool
-) -> None:
-    """Nobody is there then. As with their logins it takes a trigger that is theirs, which
-    `copilot.followups.schedule_followup` does not note so far."""
+async def test_oscar_reads_nothing_of_a_persons_own_in_a_followup(world: Org, counts: bool) -> None:
+    """Nobody is there then. Nor if the follow-up counts as them, for which their logins
+    are used."""
     await map_personal.stored(world)
     # A follow-up needs a role somebody gave her.
     anna, role = world.people["anna"], (await world.one(m.Role)).id
     await world.w.change(m.OrgMember, anna, role_id=role)
     await entering.wakes_up_for(world, "anna", map_personal.OWN, by=anna if counts else None)
     [answer] = world.map_told
-    assert holds_marker(answer) is counts, await world.story()
-    assert ("is not available in this run" in answer) is not counts
+    assert "is not available in this run" in answer, await world.story()
+    assert not holds_marker(answer)
 
 
 async def test_who_decides_without_a_persons_own_is_told_so(world: Org) -> None:
