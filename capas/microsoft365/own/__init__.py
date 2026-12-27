@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from own.calendar import Calendar
-from own.chats import Chats
+from own.chats import SCOPES, Chats
 from own.mail import Mail
 
 
@@ -30,7 +30,7 @@ def register(contrib: Any) -> None:
         "teams",
         Chats(),
         provider="microsoft",
-        needs_scopes=("Chat.ReadBasic", "Chat.Read", "Chat.ReadWrite"),
+        needs_scopes=SCOPES,
         when_looked_at=True,
         optional=True,
     )

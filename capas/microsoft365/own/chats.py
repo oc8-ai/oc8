@@ -5,18 +5,24 @@ dropped while the answer is parsed (`_without_words`), before anything else has 
 
 It has no way to ask what changed, so all is read each time, from the chat that was written
 in last back to the end of the window. One that is written in meanwhile moves to the front,
-so where that took more than a page the front is looked at once more."""
+so where that took more than a page the front is looked at once more.
+
+Core takes a chat that did not come for gone. So one is left out only where Graph says
+clearly that it is gone or not for this member; after any other error, and where a reading
+has no end, there is no good reading."""
 
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import logging
 import time
 from collections.abc import AsyncIterator, Collection, Mapping
+from contextlib import aclosing
 from itertools import islice
 from typing import Any, Final
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from oc8.oauth.http import get_client
 from oc8.world.own.contract import (
@@ -27,24 +33,27 @@ from oc8.world.own.contract import (
     OwnLogin,
     OwnToken,
     Participant,
+    ResyncRequired,
     ScopeMissing,
     Window,
 )
 from own.graph import (
     GRAPH,
-    Answered,
     Graph,
+    GraphFailed,
     NoLicense,
+    NotThere,
     Page,
-    TooLong,
-    Unreadable,
     moment,
     text,
-    web,
 )
 
 logger = logging.getLogger(__name__)
 
+#: One of them opens the list; the others than the first surely tell of the last message.
+SCOPES: Final = ("Chat.ReadBasic", "Chat.Read", "Chat.ReadWrite")
+#: Where a chat's link may lead: Teams at work, under its old and its new name, and at home.
+_TEAMS: Final = frozenset({"teams.microsoft.com", "teams.cloud.microsoft", "teams.live.com"})
 _PREVIEW: Final = "lastMessagePreview"
 _KEEP: Final = (
     "id",
@@ -64,7 +73,12 @@ _MEMBERS_IN_ONE: Final = 25
 #: So many chats of two fit into that, so nobody has to be asked for one by one.
 PAGE_SIZE: Final = _MEMBERS_IN_ONE // 2
 _MEMBERS_AT_ONCE: Final = 100
-_MOST_PAGES: Final = 10
+_MOST_PAGES: Final = 30
+#: Pages of chats in one reading, the look at the front included.
+_MOST_LISTS: Final = 200
+#: Seconds after which what is found of a page is stored before the rest of it: asking for
+#: the members of many groups may take longer than a pass.
+STORE_AFTER_S = 15.0
 #: Seconds from one request to the next: Graph lists chats once a second for a person.
 APART_S = 1.0
 
@@ -76,18 +90,41 @@ class Chats:
         async with get_client() as client:
             reading = _Reading(Graph(client, login.fields.get("access_token", "")), token or {})
             while True:
-                try:
-                    page = await reading.page()
-                except NoLicense:
-                    raise NoSuchService from None
-                for one in await reading.entries(page.items, window):
-                    yield one
+                page = await _allowed(reading, login)
+                async with aclosing(reading.entries(page.items, window)) as found:
+                    async for one in found:
+                        yield one
                 if not reading.goes_on(page, window):
                     break
-                yield OwnToken({**reading.at})
-            if reading.at.get("chats") and not reading.at.get("newest"):
+                yield reading.token()
+            if reading.at.get("refused") and not reading.at.get("answered"):
+                # Not one chat but all of them: that is not about the chats.
+                raise ResyncRequired
+            if (
+                reading.at.get("chats")
+                and not reading.at.get("newest")
+                and not _holds(login, SCOPES[1:])
+            ):
                 # That the scope does not tell of any is no empty list.
                 raise ScopeMissing
+
+
+async def _allowed(reading: _Reading, login: OwnLogin) -> Page:
+    try:
+        return await reading.page()
+    except NoLicense:
+        raise NoSuchService from None
+    except ScopeMissing:
+        if not _holds(login, SCOPES):
+            raise
+    # It has the scope, so this is about something else, and may pass.
+    raise GraphFailed("403")
+
+
+def _holds(login: OwnLogin, scopes: Collection[str]) -> bool:
+    """Microsoft names a scope with its resource before it, or without."""
+    granted = {scope.rpartition("/")[2].casefold() for scope in login.scopes}
+    return any(scope.casefold() in granted for scope in scopes)
 
 
 class _Reading:
@@ -95,9 +132,16 @@ class _Reading:
         self.graph = graph
         #: `me`: the member's id there. `link`: the next page. `chats`: there are some.
         #: `newest`: when the latest was written in as reading began. `front`: all is read
-        #: but what came since.
+        #: but what came since. `links`: the pages it went on to, in short, and `lists`: how
+        #: many. `here`: what is told of this page already, and as of when. `answered`,
+        #: `refused`: Graph named the members of a chat it was asked about, or did not.
         self.at = dict(at)
         self._asked: float | None = None
+        self._stored = time.monotonic()
+
+    def token(self) -> OwnToken:
+        self._stored = time.monotonic()
+        return OwnToken({**self.at})
 
     async def page(self) -> Page:
         if "me" not in self.at:
@@ -122,6 +166,7 @@ class _Reading:
 
     def goes_on(self, page: Page, window: Window) -> bool:
         """Whether there is another page to read, and which."""
+        self.at.pop("here", None)
         times = [when for one in page.items if (when := _written(one)) is not None]
         is_first = "chats" not in self.at
         self.at["chats"] = self.at.get("chats") is True or bool(page.items)
@@ -131,17 +176,27 @@ class _Reading:
         # The latest first, so all that follow one from before are older still.
         back_to = moment(self.at["newest"]) if is_front else window.since
         if page.link is not None and not any(when < back_to for when in times):
-            self.at["link"] = page.link
+            self._go_on_to(page.link)
             return True
         self.at.pop("link", None)
         if is_front or is_first or "newest" not in self.at:
             return False
-        self.at["front"] = True
+        # It has the same links as the first time.
+        self.at["front"], self.at["links"] = True, []
         return True
 
-    async def entries(self, items: list[dict[str, Any]], window: Window) -> list[OwnChange]:
-        found: list[OwnChange] = []
-        odd = 0
+    def _go_on_to(self, link: str) -> None:
+        """A reading that would not end has failed, and does not go on where it was."""
+        mark = hashlib.sha256(link.encode()).hexdigest()[:16]
+        links, lists = self.at.get("links", []), self.at.get("lists", 0) + 1
+        if mark in links or lists >= _MOST_LISTS:
+            raise ResyncRequired
+        self.at.update(link=link, links=[*links, mark], lists=lists)
+
+    async def entries(
+        self, items: list[dict[str, Any]], window: Window
+    ) -> AsyncIterator[OwnChange | OwnToken]:
+        odd, here = 0, dict(self.at.get("here", {}))
         is_front = self.at.get("front") is True
         is_cut = sum(len(_members(one)) for one in items) >= _MEMBERS_IN_ONE
         for item in items:
@@ -152,26 +207,37 @@ class _Reading:
                 when = moment(item[_PREVIEW].get("createdDateTime"))
                 if when < window.since or (is_front and when <= moment(self.at["newest"])):
                     continue
-                found.append(await self._entry(item, when, is_cut=is_cut))
-            except (Answered, ScopeMissing, TooLong, Unreadable, TypeError, ValueError):
+                if here.get(item.get("id")) == when.isoformat():
+                    continue
+                entry = await self._entry(item, when, is_cut=is_cut)
+            except ScopeMissing:
+                self.at["refused"] = True
                 odd += 1
+            except (NotThere, TypeError, ValueError):
+                odd += 1
+            else:
+                yield entry
+                here[entry.there] = when.isoformat()
+                if time.monotonic() - self._stored >= STORE_AFTER_S:
+                    self.at["here"] = dict(here)
+                    yield self.token()
         if odd:
             logger.warning("own: %d chats that cannot be read were left out", odd)
-        return found
 
     async def _entry(self, item: dict[str, Any], when: dt.datetime, *, is_cut: bool) -> OwnChange:
         there = text(item.get("id"))
         if not there:
             raise ValueError("no id")
         members = _members(item)
-        if is_cut and not (item["chatType"] == "oneOnOne" and len(members) >= 2):
+        is_whole = item["chatType"] == "oneOnOne" and len(members) >= 2
+        if not members or (is_cut and not is_whole):
             members = await self._members_of(there)
         return OwnChange(
             there=there,
             kind="chat",
             title=text(item.get("topic")),
             starts_at=when,
-            url=web(item.get("webUrl")),
+            url=_to_teams(item.get("webUrl")),
             people=self._others(members),
         )
 
@@ -181,12 +247,13 @@ class _Reading:
         for _ in range(_MOST_PAGES):
             await self._turn()
             page = await self.graph.page(url, _WHO, size=_MEMBERS_AT_ONCE)
+            self.at["answered"] = True
             found += page.items
             url = page.link
             if url is None:
                 return found
         # Part of them would read as if it were all.
-        raise Unreadable
+        raise GraphFailed("too many pages")
 
     def _others(self, members: Collection[Any]) -> list[Participant]:
         """All but the member. By the id: their address there may be another one than that
@@ -213,6 +280,17 @@ def _without_words(said: dict[str, Any]) -> dict[str, Any]:
     elif preview is not None:
         said[_PREVIEW] = None
     return said
+
+
+def _to_teams(link: Any) -> str | None:
+    """The link, if it leads to Teams and says nothing of who follows it."""
+    try:
+        parts = urlsplit(link) if isinstance(link, str) else None
+    except ValueError:
+        return None
+    if parts is None or parts.scheme != "https" or parts.netloc.lower() not in _TEAMS:
+        return None
+    return str(link)
 
 
 def _written(item: Mapping[str, Any]) -> dt.datetime | None:

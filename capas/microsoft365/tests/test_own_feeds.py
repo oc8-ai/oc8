@@ -11,6 +11,7 @@ import sys
 import time
 import tracemalloc
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -317,6 +318,7 @@ class Reader:
 
     def __init__(self, feed: Any) -> None:
         self.feed = feed
+        self.login = LOGIN
         self.window = WINDOW
         self.token: dict[str, Any] | None = None
         self.entries: dict[str, OwnChange] = {}
@@ -324,7 +326,7 @@ class Reader:
 
     async def read(self, pages: int | None = None) -> None:
         """Up to date, or until so many tokens came."""
-        stream = self.feed.changes(LOGIN, self.token, self.window)
+        stream = self.feed.changes(self.login, self.token, self.window)
         try:
             async for item in stream:
                 self.said.append(item)
@@ -1256,6 +1258,231 @@ async def test_a_group_whose_members_are_not_told_is_left_out(
     assert "1 chats" in caplog.text and "big" not in caplog.text
 
 
+def refused(status: int, *of: str, code: str = "Forbidden") -> Callable[..., Any]:
+    """Asked for the members of these, or of any."""
+
+    def instead(request: httpx.Request) -> httpx.Response | None:
+        path = request.url.path
+        if not path.endswith("/members") or (of and path.split("/")[-2] not in of):
+            return None
+        return httpx.Response(status, json={"error": {"code": code, "message": SECRET}})
+
+    return instead
+
+
+def many(there: str, **fields: Any) -> dict[str, Any]:
+    """More than Graph names in one answer."""
+    return group(there, *(f"p{n}" for n in range(40)), **fields)
+
+
+@pytest.mark.parametrize("status", [400, 402, 418, 500, 502])
+async def test_no_chat_is_left_out_for_an_error_that_passes(
+    graph: FakeGraph, talks: Reader, status: int
+) -> None:
+    """Core would take what was not told for gone."""
+    graph.chats = [many("big"), many("other")]
+    graph.instead = refused(status, "big", code="Down")
+    with pytest.raises(client.GraphFailed):
+        await talks.read()
+
+
+async def test_a_chat_that_is_gone_while_it_is_listed(graph: FakeGraph, talks: Reader) -> None:
+    graph.chats = [many("big"), many("other")]
+    graph.instead = refused(404, "big", code="NotFound")
+    await talks.read()
+    assert set(talks.entries) == {"other"}
+
+
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_all_that_are_asked_about_refused_is_no_good_reading(
+    graph: FakeGraph, talks: Reader, pages: int
+) -> None:
+    """On whichever page they are. It begins anew then."""
+    silent = [conversation(f"a{n:02}") for n in range(chats.PAGE_SIZE * (pages - 1))]
+    graph.chats = [*silent, many("big", lastMessagePreview={"createdDateTime": at(9)})]
+    graph.instead = refused(403)
+    with pytest.raises(ResyncRequired):
+        await talks.read()
+    # One that answers is enough, also on an earlier page.
+    talks.token = None
+    first = many("first", lastMessagePreview={"createdDateTime": at(11, 8)})
+    graph.chats = [first, *graph.chats]
+    graph.instead = refused(403, "big")
+    await talks.read()
+    assert "first" in talks.entries and "big" not in talks.entries
+
+
+async def test_members_on_too_many_pages_are_not_told_as_all(
+    graph: FakeGraph, talks: Reader
+) -> None:
+    graph.size = 1
+    graph.chats = [many("big")]
+    with pytest.raises(client.GraphFailed):
+        await talks.read()
+    assert talks.entries == {}
+    assert asked(graph, "/members") < 40
+
+
+@pytest.mark.parametrize("kind", ["group", "oneOnOne"])
+@pytest.mark.parametrize("none", [None, []])
+async def test_a_chat_that_comes_without_members_is_asked_about(
+    graph: FakeGraph, talks: Reader, none: Any, kind: str
+) -> None:
+    graph.chats = [group("a", "eva", chatType=kind)]
+    page = {"value": [{**graph.chats[0], "members": none}]}
+    graph.instead = lambda request: (
+        httpx.Response(200, json=page) if request.url.path.endswith("/me/chats") else None
+    )
+    await talks.read()
+    assert [who.mail for who in talks.entries["a"].people] == [EVA]
+
+
+async def test_oneself_is_known_in_any_case(graph: FakeGraph, talks: Reader) -> None:
+    graph.me = "ME-1"
+    graph.chats = [conversation("a", members=[{**MYSELF, "userId": "Me-1"}, member("eva")])]
+    await talks.read()
+    assert [who.mail for who in talks.entries["a"].people] == [EVA]
+
+
+@pytest.mark.parametrize("round_", [1, 2, 3])
+async def test_links_that_go_in_a_circle_are_a_failed_reading(
+    graph: FakeGraph, talks: Reader, round_: int
+) -> None:
+    graph.chats = [conversation("a")]
+    turn = 0
+
+    def instead(request: httpx.Request) -> httpx.Response | None:
+        nonlocal turn
+        if not request.url.path.endswith("/me/chats"):
+            return None
+        turn += 1
+        link = f"{GRAPH}/me/chats?$skiptoken={turn % round_}"
+        return httpx.Response(200, json={"value": graph.chats, "@odata.nextLink": link})
+
+    graph.instead = instead
+    with pytest.raises(ResyncRequired):
+        async with asyncio.timeout(5):
+            await talks.read()
+    assert asked(graph, "/me/chats") <= round_ + 1
+
+
+async def test_a_reading_has_an_end(
+    graph: FakeGraph, talks: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also over many calls, each of which goes on from a token."""
+    monkeypatch.setattr(chats, "_MOST_LISTS", 5, raising=False)
+    graph.chats = [conversation(f"a{n:02}") for n in range(chats.PAGE_SIZE * 8)]
+    with pytest.raises(ResyncRequired):
+        for _ in range(9):
+            await talks.read(pages=1)
+    assert asked(graph, "/me/chats") <= 6
+
+
+HOLDS = ["Chat.ReadBasic", "https://graph.microsoft.com/Chat.Read", "chat.readwrite"]
+
+
+@pytest.mark.parametrize("scope", HOLDS)
+@pytest.mark.parametrize("what", ["/me/chats", "/v1.0/me"])
+async def test_a_refusal_though_the_login_has_the_scope_passes(
+    graph: FakeGraph, talks: Reader, scope: str, what: str
+) -> None:
+    graph.instead = lambda request: (
+        httpx.Response(403, json={"error": {"code": "Forbidden", "message": SECRET}})
+        if request.url.path.endswith(what)
+        else None
+    )
+    talks.login = replace(LOGIN, scopes=("openid", scope))
+    with pytest.raises(client.GraphFailed) as failed:
+        await talks.read()
+    assert str(failed.value) == "403"
+    talks.login = replace(LOGIN, scopes=("openid", "Mail.Read", "Chat.ReadBasic.All"))
+    with pytest.raises(ScopeMissing):
+        await talks.read()
+
+
+@pytest.mark.parametrize("scope", HOLDS)
+async def test_chats_without_a_preview_are_none_where_the_scope_would_tell(
+    graph: FakeGraph, talks: Reader, scope: str
+) -> None:
+    graph.chats = [conversation("a", None)]
+    talks.login = replace(LOGIN, scopes=(scope,))
+    if scope == "Chat.ReadBasic":
+        with pytest.raises(ScopeMissing):
+            await talks.read()
+    else:
+        await talks.read()
+    assert talks.entries == {}
+
+
+@pytest.mark.parametrize(
+    ("link", "is_told"),
+    [
+        ("https://teams.microsoft.com/l/chat/19%3Aa/0?tenantId=1", True),
+        ("https://teams.cloud.microsoft/l/chat/a/0", True),
+        ("https://teams.live.com/l/chat/a/0", True),
+        ("https://TEAMS.microsoft.com/l/chat/a/0", True),
+        ("https://evil.example/x", False),
+        ("https://teams.microsoft.com@evil.example/", False),
+        ("https://ada:x@teams.microsoft.com/", False),
+        ("https://teams.microsoft.com:444/", False),
+        ("https://teams.microsoft.com.evil.example/", False),
+        ("https://evil.example\\@teams.microsoft.com/", False),
+        ("https://[teams.microsoft.com/", False),
+        ("http://teams.microsoft.com/", False),
+        ("javascript://teams.microsoft.com/%0aalert(1)", False),
+        (7, False),
+    ],
+)
+async def test_a_link_leads_to_teams_or_is_dropped(
+    graph: FakeGraph, talks: Reader, link: Any, is_told: bool
+) -> None:
+    graph.chats = [conversation("a", webUrl=link)]
+    await talks.read()
+    assert talks.entries["a"].url == (link if is_told else None)
+
+
+async def test_a_page_of_slow_answers_goes_on_within_itself(
+    graph: FakeGraph, talks: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chats, "STORE_AFTER_S", 0.0, raising=False)
+    graph.chats = [
+        many(f"a{n}", lastMessagePreview={"createdDateTime": at(10, 9 - n)}) for n in range(4)
+    ]
+    # Each call is cut off after the first token, as at the time limit.
+    await talks.read(pages=1)
+    assert set(talks.entries) == {"a0"}
+    # One that is written in meanwhile is told again.
+    graph.chats[0]["lastMessagePreview"] = {"createdDateTime": at(10, 12)}
+    await talks.read(pages=1)
+    assert talks.entries["a0"].starts_at.hour == 12
+    for _ in range(3):
+        await talks.read(pages=1)
+    assert set(talks.entries) == {"a0", "a1", "a2", "a3"}
+    asked_of = [path.split("/")[3] for path in graph.paths() if path.endswith("/members")]
+    assert asked_of == ["a0", "a0", "a1", "a2", "a3"]
+    await talks.read()
+    assert asked(graph, "/members") == 5
+
+
+async def test_all_that_was_stored_of_a_page_is_not_asked_about_again(
+    graph: FakeGraph, talks: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chats, "STORE_AFTER_S", 99.0)
+    graph.chats = [
+        many(f"a{n}", lastMessagePreview={"createdDateTime": at(10, 9 - n)}) for n in range(4)
+    ]
+
+    def late(_: httpx.Request) -> None:
+        if asked(graph, "/members") == 3:
+            monkeypatch.setattr(chats, "STORE_AFTER_S", 0.0)
+
+    graph.instead = late
+    await talks.read(pages=1)
+    assert set(talks.entries) == {"a0", "a1", "a2"}
+    await talks.read()
+    assert set(talks.entries) == {"a0", "a1", "a2", "a3"} and asked(graph, "/members") == 4
+
+
 async def test_page_after_page_and_on_after_a_stop(graph: FakeGraph, talks: Reader) -> None:
     graph.chats = [
         conversation(f"a{n:02}", f"2027-01-10T09:{59 - n:02}:00Z")
@@ -1417,7 +1644,40 @@ def _held(exc: BaseException | None) -> Iterator[Any]:
         exc = exc.__cause__ or exc.__context__
 
 
-@pytest.mark.parametrize("how", ["good", "refused", "no JSON", "cut off", "too long", "no list"])
+@pytest.mark.parametrize("where", ["on the way", "while it is parsed"])
+async def test_an_error_at_the_time_limit_does_not_lead_to_the_text(
+    graph: FakeGraph, talks: Reader, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    body = json.dumps({"value": [conversation("a")]}).encode()
+
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            yield body
+            if where == "on the way":
+                await asyncio.sleep(30)
+
+    if where != "on the way":
+        parsed = client._parsed
+
+        def slowly(said: Any, slim: Any) -> Any:
+            if slim is not None:
+                time.sleep(0.4)
+            return parsed(said, slim)
+
+        monkeypatch.setattr(client, "_parsed", slowly)
+    graph.instead = lambda request: (
+        httpx.Response(200, stream=Slow()) if request.url.path.endswith("/me/chats") else None
+    )
+    with pytest.raises(TimeoutError) as failed:
+        async with asyncio.timeout(0.2):
+            await talks.read()
+    for value in _held(failed.value):
+        assert SECRET not in repr(value), type(value)
+
+
+@pytest.mark.parametrize(
+    "how", ["good", "refused", "no JSON", "cut off", "too long", "no list", "a text"]
+)
 async def test_no_word_of_a_message_goes_anywhere(
     graph: FakeGraph, talks: Reader, caplog: pytest.LogCaptureFixture, how: str
 ) -> None:
@@ -1437,6 +1697,7 @@ async def test_no_word_of_a_message_goes_anywhere(
         "cut off": (page, 200),
         "too long": (page, 200),
         "no list": (json.dumps({"value": conversation("a")}), 200),
+        "a text": (json.dumps({"value": SECRET}), 200),
     }[how]
     me = json.dumps({"id": "ME-1"})
     longer = 9 if how == "cut off" else 0

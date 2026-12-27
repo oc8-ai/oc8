@@ -119,6 +119,8 @@ class Graph:
             raise TooLong
         items = answer.get("value")
         if not isinstance(items, list):
+            # It may be a text.
+            del answer, items
             raise GraphFailed("no list")
         kept = [_kept(item, keep) for item in items if isinstance(item, dict)]
         for name, up_to_date in (("@odata.deltaLink", True), ("@odata.nextLink", False)):
@@ -174,17 +176,24 @@ class Graph:
             f"own.graph.{kind}", record_exception=False, set_status_on_exception=False
         )
         url, said, failed = _to_graph(url), Kept(3 if kind == "page" else 1), ""
+        is_cancelled, body = False, None
         with span, suppress_http_instrumentation():
             try:
                 status, said_with = await self._answer(url, params, headers, said)
+                if len(said.kept) <= MOST_BYTES:
+                    body = await asyncio.to_thread(_parsed, said, slim)
             except httpx.HTTPError as exc:
                 failed = type(exc).__name__
+            except asyncio.CancelledError:
+                is_cancelled = True
         # What is raised from here on is raised outside of any `except`: it would lead to
         # the error before it, and that to what was being read.
+        if is_cancelled:
+            del said, body
+            raise asyncio.CancelledError
         if failed or len(said.kept) > MOST_BYTES:
             del said
             raise GraphFailed(failed) if failed else TooLong
-        body = await asyncio.to_thread(_parsed, said, slim)
         if status != 200:
             refusal = _refusal(status, said_with, body)
             del said, body
