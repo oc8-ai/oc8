@@ -93,9 +93,9 @@ async def _run_for(own: Own, how_long: dt.timedelta, step: dt.timedelta = HOUR /
     return len(own.feed.began) - before
 
 
-async def _look(own: Own, member: uuid.UUID | None = None) -> None:
+async def _look(own: Own, member: uuid.UUID | None = None) -> bool:
     async with own.acme.app_session(own.acme.tenant) as db:
-        await sources.look(
+        return await sources.look(
             db, tenant_id=own.acme.tenant, member_id=member or own.anna, now=own.clock
         )
 
@@ -433,6 +433,75 @@ async def test_it_is_read_when_its_member_looks(own: Own) -> None:
     await _look(own)
     assert await _run_for(own, 2 * HOUR) == 1
     assert await _next(own) == night
+
+
+async def test_a_look_says_whether_it_is_read_now(own: Own) -> None:
+    # Never read yet: due anyway.
+    assert await _look(own) is True
+    await _filled(own)
+    assert await _look(own) is True
+    # Before the runner got to it, and once it has.
+    assert await _look(own) is True
+    await own.once()
+    own.clock -= HOUR / 12
+    assert await _look(own) is False
+    own.clock += HOUR / 6
+    assert await _look(own) is True
+
+
+async def test_a_look_says_that_a_failure_holds_it_back(own: Own) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: RuntimeError("x"))
+    own.clock = began = await _next(own)
+    await own.once()
+    own.clock = began + HOUR / 60
+    assert await _look(own) is False
+    # All tries of the day are gone: only a look gives another one, 15 minutes later.
+    own.clock = began + HOUR / 4
+    await _run_for(own, 2 * HOUR)
+    last = dt.datetime.fromisoformat((await own.source()).token["daily"]["last"])  # type: ignore[index]
+    own.clock = last + HOUR / 60
+    assert await _look(own) is False
+    own.clock = last + HOUR / 3
+    assert await _look(own) is True
+
+
+async def test_a_look_says_that_the_system_wants_a_pause(own: Own) -> None:
+    await _filled(own)
+    own.feed.before = _always(lambda: Busy(4 * 3600))
+    own.clock = began = await _next(own)
+    await own.once()
+    own.clock = began + HOUR
+    assert await _look(own) is False
+    own.clock = began + 4 * HOUR
+    assert await _look(own) is True
+
+
+async def test_a_look_says_that_it_is_being_read(own: Own) -> None:
+    await _filled(own)
+    said: list[bool] = []
+
+    async def looks() -> None:
+        said.append(await _look(own))
+
+    own.feed.before = lambda _: looks()
+    await _look(own)
+    await own.once()
+    assert said == [True]
+
+
+@pytest.mark.parametrize("state", ["offered", "paused", "off"])
+async def test_a_look_at_nothing_that_is_read(own: Own, state: str) -> None:
+    ben = await own.acme.person("ben")
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        (await db.get_one(m.WorldOwnSource, own.id)).state = state
+    assert await _look(own) is False
+    # Nor is somebody else's his.
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        (await db.get_one(m.WorldOwnSource, own.id)).state = "live"
+    assert await _look(own, ben) is False and await _look(own) is True
 
 
 async def test_nor_after_one_that_failed(own: Own) -> None:

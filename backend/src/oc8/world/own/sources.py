@@ -219,13 +219,15 @@ async def _is_closed(db: AsyncSession, source: m.WorldOwnSource) -> bool:
 
 async def look(
     db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, now: dt.datetime
-) -> None:
+) -> bool:
     """The member looks at what is theirs: of the feeds that wait for this
-    (`when_looked_at`) those are due that were not just read, and that no pass is at."""
+    (`when_looked_at`) those are due that were not just read, and that no pass is at.
+    Whether one of them is due now, or being read."""
     whose = {"tenant_id": tenant_id, "member_id": member_id}
     registered = await _registered(db)
     if not any(feed.when_looked_at for _, feed in registered):
-        return
+        return False
+    is_reading = False
     for one in await listed(db, **whose):
         if one.state not in ("filling", "live") or one.login is None:
             continue
@@ -236,14 +238,17 @@ async def look(
         if source is None or source.state not in ("filling", "live"):
             continue
         if source.claimed_until is not None and source.claimed_until > now:
+            is_reading = True
             continue
         daily = Daily.of(source.token)
-        if daily.was_just_read(now, source.read_at):
-            continue
-        await bind_member(db, member_id)
-        source.token, source.next_at = replace(daily, asked=True).in_(source.token), None
-        await db.flush()
-        await bind_member(db, None)
+        if not daily.was_just_read(now, source.read_at):
+            daily = replace(daily, asked=True)
+            await bind_member(db, member_id)
+            source.token, source.next_at = daily.in_(source.token), None
+            await db.flush()
+            await bind_member(db, None)
+        is_reading = is_reading or daily.is_due(now, source.next_at)
+    return is_reading
 
 
 async def _held(

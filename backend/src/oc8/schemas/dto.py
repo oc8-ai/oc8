@@ -4266,6 +4266,12 @@ class OwnSourceDTO(CamelModel):
     read_at: datetime | None
 
 
+class OwnLookDTO(CamelModel):
+    #: One of what is read only when its member looks is due now, or being read. False also
+    #: where they have none.
+    reading: bool
+
+
 class OwnPersonDTO(CamelModel):
     name: str | None
     mail: str | None
