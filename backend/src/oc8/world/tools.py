@@ -376,15 +376,19 @@ async def _look_for(
             return None
         linked = _by_urgency(found.links)
         at = await _places(db, sight, [one.record for one in linked])
+        there = {*found.more_of, *(one.record.kind for one in linked)}
+        none = sorted(set(kinds) - there)
+        said = [f"Linked to it you may see none of: {', '.join(none)}."] if none else []
         return _Told(
-            found.made_from,
+            # As wide as the whole look: what is missing tells of the areas too.
+            found.made_from | read.everything(sight),
             head=_set(name=_clean(found.of.name), kind=found.of.kind),
             parts={"links": _links(linked, at)},
             more=bool(found.more_of),
             rest=lambda _: (
                 "The rest is in the system itself, or in a world_ask query if it has one."
             ),
-            notes=_unread(found),
+            notes=[*_unread(found), *said],
             silent=found.silent,
             room=MOST_CHARS_OF_KINDS,
         )

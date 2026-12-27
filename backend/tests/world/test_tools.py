@@ -497,6 +497,8 @@ async def test_of_a_kind_that_is_hidden_nothing_is_said(chart: Chart) -> None:
     look = {"ref": str(firm), "kinds": ["invoice"]}
     none = await _in_process(chart, run_id, agent, "world_look", look)
     assert "links" not in _inside(none)
+    # Nor that there is none at all.
+    assert "you may see none of: invoice." in none.partition("(Data ")[0]
     for n in range(30):
         await chart.link(await chart.ref(f"INV{n}", "account.move", is_open=True), firm)
     await chart.forget()
@@ -506,6 +508,18 @@ async def test_of_a_kind_that_is_hidden_nothing_is_said(chart: Chart) -> None:
     wrong = {**look, "kinds": ["account.move"]}
     refused = await _in_process(chart, run_id, agent, "world_look", wrong)
     assert refused.startswith("ERROR") and "ticket" in refused
+
+
+async def test_a_look_for_some_kinds_marks_as_wide_as_the_whole_look(chart: Chart) -> None:
+    """That there is no invoice tells of the invoices."""
+    firm = await chart.ref("Solar21")
+    agent = await _agent(chart, *ALL_ODOO)
+    marks = []
+    for more in ({}, {"kinds": ["invoice"]}, {"kinds": ["order"]}):
+        run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+        await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm), **more})
+        marks.append(set((await _context(chart, run_id))[AREAS_KEY]))
+    assert marks[0] == marks[1] == marks[2] == {chart.entry(area) for area in ALL_ODOO}
 
 
 async def test_hidden_ones_are_not_among_what_was_left_out(chart: Chart) -> None:
