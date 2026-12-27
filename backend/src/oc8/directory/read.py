@@ -5,10 +5,11 @@ together here, for display only: nothing is stored of it and nobody's right hang
 A person is told once, by the link an entry has to a member, else by an equal address
 that exactly one entry of its source and one member have.
 
-Where it is not certain that a person may be shown, they are not: one hidden entry hides
-the person with all that is known of them. A member whose address a hidden entry has stays
-out also where the two cannot be told to be one person. With a member who was removed goes
-what was typed of them; whom the company's directory still has, works there.
+Hidden wins, in doubt over one person too many: a hidden entry hides every entry and
+member it shares an address or a link with, those they share one with in turn, and so on
+(`_hidden_keys`). That an address is not one person's alone matters only for what is shown
+together. With a member who was removed goes what was typed of them; whom the company's
+directory still has, works there.
 
 An `id` is made for the answer. The one of a member would say that they have access to
 oc8, and since when.
@@ -156,6 +157,39 @@ def _told_id(tenant_id: uuid.UUID, row_id: uuid.UUID) -> uuid.UUID:
     )
 
 
+def _known_by(tenant_id: uuid.UUID) -> CTE:
+    """`id` of each entry and member, also a removed one, with each `key` it is known by:
+    an address, or a member."""
+    row, account = m.DirectoryPerson, m.OrgMember
+    entries = row.tenant_id == tenant_id
+    accounts = account.tenant_id == tenant_id
+    own_mail = func.lower(func.btrim(account.email))
+    return union_all(
+        select(row.id, row.mail.label("key")).where(entries, row.mail.is_not(None)),
+        select(row.id, cast(row.member_id, Text)).where(entries, row.member_id.is_not(None)),
+        select(row.id, func.unnest(row.former_mails)).where(entries),
+        select(row.id, cast(func.unnest(row.former_member_ids), Text)).where(entries),
+        select(account.id, cast(account.id, Text)).where(accounts),
+        select(account.id, own_mail).where(accounts, func.nullif(own_mail, "").is_not(None)),
+    ).cte("known")
+
+
+def _hidden_keys(tenant_id: uuid.UUID, known: CTE) -> CTE:
+    """All that leads to a hidden person. By keys and not by rows: with an address that
+    many have, each step stays as long as they are."""
+    row = m.DirectoryPerson
+    found = (
+        select(known.c.key)
+        .join(row, row.id == known.c.id)
+        .where(row.tenant_id == tenant_id, row.hidden)
+        .cte("hidden_keys", recursive=True)
+    )
+    has, too = known.alias("has"), known.alias("too")
+    return found.union(
+        select(too.c.key).join(has, has.c.id == too.c.id).join(found, found.c.key == has.c.key)
+    )
+
+
 def _persons(tenant_id: uuid.UUID) -> CTE:
     """One row for each person who may be shown: `id` (of what is known first), `name`
     (NULL: none is known), `department`, `job_title`."""
@@ -198,20 +232,25 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
         select(
             entry.c.id.label("entry_id"),
             member.c.id.label("member_id"),
-            entry.c.hidden,
-            and_(entry.c.same == 1, member.c.same == 1).label("certain"),
         )
         .join(member, member.c.mail == entry.c.mail)
         .outerjoin(
             linked, and_(linked.c.member_id == member.c.id, linked.c.source == entry.c.source)
         )
-        .where(entry.c.member_id.is_(None), linked.c.member_id.is_(None))
+        .where(
+            entry.c.member_id.is_(None),
+            linked.c.member_id.is_(None),
+            entry.c.same == 1,
+            member.c.same == 1,
+        )
         .cte("by_mail")
     )
 
+    known = _known_by(tenant_id)
+    out = select(known.c.id).where(known.c.key.in_(select(_hidden_keys(tenant_id, known).c.key)))
     placed = (
         select(entry, func.coalesce(entry.c.member_id, by_mail.c.member_id).label("person"))
-        .outerjoin(by_mail, and_(by_mail.c.entry_id == entry.c.id, by_mail.c.certain))
+        .outerjoin(by_mail, by_mail.c.entry_id == entry.c.id)
         .cte("placed")
     )
     # Typed and fetched, of one address.
@@ -227,7 +266,7 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
             _name(placed.c.name).label("name"),
             placed.c.department,
             placed.c.job_title,
-            placed.c.hidden.label("out"),
+            or_(placed.c.hidden, placed.c.id.in_(out)).label("out"),
         )
         .outerjoin(
             other,
@@ -257,7 +296,7 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
         _name(member.c.name),
         cast(null(), Text),
         cast(null(), Text),
-        member.c.id.in_(select(by_mail.c.member_id).where(by_mail.c.hidden)),
+        member.c.id.in_(out),
     )
     part = union_all(entries, members).cte("part")
 

@@ -2,7 +2,8 @@
 
 A row is typed by an administrator (`hand`) or fetched from the directory of the
 company; `there` is its id there. A fetched one that is hidden may have lost its name:
-it only says that this person is not to be shown (`oc8.directory.store`).
+it only says that this person is not to be shown (`oc8.directory.store`), with every
+address and member it was known by since.
 
 No statistics on the tenant, as for the tables of the map (0195): one that has just
 filled its directory would be taken for one with no people.
@@ -39,6 +40,8 @@ def upgrade() -> None:
             member_id uuid REFERENCES org_member(id) ON DELETE SET NULL,
             mail text,
             hidden boolean NOT NULL DEFAULT false,
+            former_mails text[] NOT NULL DEFAULT '{}',
+            former_member_ids uuid[] NOT NULL DEFAULT '{}',
             CONSTRAINT uq_directory_person_there UNIQUE (tenant_id, source, there),
             CONSTRAINT ck_directory_person_source CHECK (source IN ('hand','microsoft')),
             CONSTRAINT ck_directory_person_name CHECK (

@@ -56,6 +56,8 @@ def _sample_value(column_type: Any, index: int) -> Any:
     if isinstance(column_type, JSONB):
         return dict(_SAMPLE_JSON)
     if isinstance(column_type, ARRAY):
+        if isinstance(column_type.item_type, SqlaUuid):
+            return [uuid.uuid4(), uuid.uuid4()]
         return ["a", "b", "c"]
     if isinstance(column_type, Boolean):
         return True

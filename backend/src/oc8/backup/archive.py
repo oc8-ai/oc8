@@ -21,7 +21,7 @@ from sqlalchemy import ColumnElement, String, and_, cast, not_, or_, select, tex
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.backup.directory import members_mails, not_fetched, only_hidden
+from oc8.backup.directory import not_fetched, only_hidden
 from oc8.backup.errors import BackupError
 from oc8.backup.oscar import OSCAR_CHATS, left_out, not_oscars, without_oscars_ids
 from oc8.backup.secrets_envelope import encrypt_secrets
@@ -149,7 +149,6 @@ async def export_archive(
     order = await dependency_order(db, tables)
 
     out = await left_out(db, tenant_id=tenant_id)
-    mails = await members_mails(db, tenant_id=tenant_id)
     table_bytes: dict[str, bytes] = {}
     table_meta: dict[str, dict[str, object]] = {}
     for name in order:
@@ -167,9 +166,7 @@ async def export_archive(
         rows = result.mappings().all()
         lines = [
             json.dumps(
-                serialize_row(
-                    table, without_oscars_ids(table, only_hidden(name, dict(row), mails), out)
-                ),
+                serialize_row(table, without_oscars_ids(table, only_hidden(name, dict(row)), out)),
                 sort_keys=True,
             )
             for row in rows

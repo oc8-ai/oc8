@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, text
+from sqlalchemy import insert, text, update
 
 from oc8 import models as m
 from oc8.db.base import uuid7
@@ -128,19 +128,45 @@ async def test_a_hidden_entry_hides_the_person(acme: Firm, how: str, source: str
     assert await acme.shown() == []
 
 
-async def test_a_hidden_address_hides_its_member_also_when_two_have_it(acme: Firm) -> None:
-    await acme.member("Anna", ANNA)
+@pytest.mark.parametrize("hidden", ["hand", "microsoft"])
+@pytest.mark.parametrize("account", [True, False])
+async def test_a_hidden_address_hides_everybody_who_has_it(
+    acme: Firm, hidden: str, account: bool
+) -> None:
+    if account:
+        await acme.member("Anna", ANNA)
+    await acme.entry("Anna K.", hidden, mail=ANNA, hidden=True)
+    for source in ("hand", "microsoft"):
+        for name in ("Anna Klein", "A. Klein"):
+            await acme.entry(name, source, mail=ANNA)
+    await acme.fetched("Ben")
+    assert await acme.shown() == [("Ben", None, None)]
+
+
+async def test_hiding_goes_on_over_what_is_the_same_person(acme: Firm) -> None:
+    """Hidden by one address, a link leads to the member, and theirs to the next entry."""
+    anna = await acme.member("Anna", ANNA)
+    await acme.fetched("A. K.", mail="old@acme.test", hidden=True)
+    await acme.entry("Anna K.", member_id=anna, mail="old@acme.test")
     await acme.fetched("Anna Klein", mail=ANNA)
-    await acme.fetched("Anna Klein", mail=ANNA, hidden=True)
-    # The other one stays: somebody hid the one that was twice.
-    assert await acme.shown() == [("Anna Klein", None, None)]
+    await acme.fetched("A. Klein", mail=ANNA)
+    assert await acme.shown() == []
 
 
-async def test_a_member_who_is_linked_is_not_hidden_by_anothers_address(acme: Firm) -> None:
+async def test_a_linked_member_is_hidden_by_an_address_too(acme: Firm) -> None:
     anna = await acme.member("Anna", ANNA)
     await acme.fetched("Anna Klein", member_id=anna)
     await acme.fetched("Reception", mail=ANNA, hidden=True)
-    assert await acme.shown() == [("Anna Klein", None, None)]
+    assert await acme.shown() == []
+
+
+async def test_a_hidden_one_without_an_address_hides_nobody_else(acme: Firm) -> None:
+    await acme.fetched("Anna", hidden=True)
+    await acme.entry("Ben", hidden=True)
+    await acme.member("Carl", None)
+    await acme.entry("Dora")
+    await acme.fetched("Emil")
+    assert [name for name, _, _ in await acme.shown()] == ["Carl", "Dora", "Emil"]
 
 
 async def test_a_typed_entry_goes_with_its_removed_member(acme: Firm) -> None:
@@ -304,8 +330,22 @@ async def test_twenty_thousand_within_a_second(acme: Firm) -> None:
                 for source in ("hand", "microsoft")
             ],
         )
+    asked: list[tuple[str | None, int]] = [(None, 200), ("person 19999", 1), ("nobody", 0)]
+    await _in_time(acme, asked)
+    # Some hidden, and one address that thousands have.
+    row = m.DirectoryPerson
     async with acme.app_session(acme.tenant) as db:
-        for wanted, count in ((None, 200), ("person 19999", 1), ("nobody", 0)):
+        await db.execute(update(row).where(row.there.like("%77")).values(hidden=True))
+        await db.execute(update(row).where(row.there.like("%5")).values(mail="info@acme.test"))
+    await _in_time(acme, asked)
+    async with acme.app_session(acme.tenant) as db:
+        await db.execute(update(row).where(row.there == "5").values(hidden=True))
+    await _in_time(acme, [*asked, ("person 19995", 0), ("person 19996", 1)])
+
+
+async def _in_time(acme: Firm, asked: list[tuple[str | None, int]]) -> None:
+    async with acme.app_session(acme.tenant) as db:
+        for wanted, count in asked:
             begun = time.perf_counter()
             page = await people(db, text=wanted, after=None, limit=200)
             took = time.perf_counter() - begun

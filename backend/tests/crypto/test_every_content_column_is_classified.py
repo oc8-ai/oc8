@@ -149,6 +149,7 @@ EXEMPT: dict[str, str] = {
     "directory_person.name": "content column to encrypt as-is, not yet migrated -- a colleague's name, same shape as org_member.display_name, design spec §6a",
     "directory_person.department": "content column to encrypt as-is, not yet migrated -- the department a colleague works in, design spec §6a",
     "directory_person.job_title": "content column to encrypt as-is, not yet migrated -- a colleague's job title, design spec §6a",
+    "directory_person.former_mails": "same rationale as directory_person.mail, design spec §6a",
     "directory_person.mail": "content column to encrypt as-is, not yet migrated -- a colleague's address, compared in lower case to find one person's rows, same shape as org_member.email, design spec §6a",
     "world_note.data_rights": "same rationale as world_event.data_rights, design spec §6c",
     "tool_allow_rule.tool_key": "the tool name an always-allow rule matches (the tool_send payload's tool key) -- structural/identifier column, not customer free text, design spec §6c",

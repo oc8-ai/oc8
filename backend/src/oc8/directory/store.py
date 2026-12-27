@@ -11,9 +11,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import delete, func, literal, select, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    all_,
+    and_,
+    case,
+    delete,
+    func,
+    literal,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from oc8 import models as m
 from oc8.audit import append_event
@@ -139,6 +151,8 @@ async def change(
     if not changed:
         return row
     await _known_member(db, principal.tenant_id, changed.get("member_id"))
+    if changed.get("hidden") is False:
+        row.former_mails, row.former_member_ids = [], []
     if row.name is None:
         # It said nothing but that; the next reading brings the person.
         row.hidden = False
@@ -169,7 +183,7 @@ async def replace_fetched(
 ) -> None:
     """Take a whole reading of `source` for the one before. Who was hidden stays so, also
     when they are gone from there: they may come back, and may still be a member. Of them
-    is kept only what hides them."""
+    is kept only what hides them, with what they were known by before this reading."""
     row = m.DirectoryPerson
     mine = (row.tenant_id == tenant_id, row.source == source)
     # One reading at a time.
@@ -190,10 +204,16 @@ async def replace_fetched(
         return
     new = insert(row)
     said = ("name", "department", "job_title", "mail", "member_id")
+    known = {name: new.excluded[name] for name in said} | {
+        "former_mails": _and_former(row.former_mails, row.mail, new.excluded.mail),
+        "former_member_ids": _and_former(
+            row.former_member_ids, row.member_id, new.excluded.member_id
+        ),
+    }
     await db.execute(
         new.on_conflict_do_update(
             constraint="uq_directory_person_there",
-            set_={name: new.excluded[name] for name in said},
+            set_=known,
         ),
         [
             {
@@ -211,6 +231,18 @@ async def replace_fetched(
             for one in read.values()
         ],
     )
+
+
+def _and_former(
+    former: InstrumentedAttribute[Any], was: InstrumentedAttribute[Any], now: ColumnElement[Any]
+) -> ColumnElement[Any]:
+    is_new = and_(
+        m.DirectoryPerson.hidden,
+        was.is_not(None),
+        was.is_distinct_from(now),
+        was != all_(former),
+    )
+    return case((is_new, func.array_append(former, was)), else_=former)
 
 
 def _short(text: str | None) -> str | None:

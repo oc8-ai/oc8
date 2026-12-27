@@ -11,6 +11,7 @@ from typing import Final
 
 from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, Uuid
 from sqlalchemy import text as sql_text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oc8.db.base import Base
@@ -40,6 +41,14 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
     #: The person is told to nobody, whatever else is known of them.
     hidden: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=sql_text("false")
+    )
+
+    #: What a hidden one was known by before a reading said otherwise: it hides that too.
+    former_mails: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
+    former_member_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(Uuid), nullable=False, default=list, server_default="{}"
     )
 
     __table_args__ = (
