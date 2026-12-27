@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import uuid
 from dataclasses import dataclass
 
@@ -17,6 +18,8 @@ from oc8.world.own import gone
 from oc8.world.own.contract import RegisteredFeed
 from oc8.world.own.gone import Login
 from oc8.world.own.store import account_of
+
+logger = logging.getLogger(__name__)
 
 
 async def _registered(db: AsyncSession) -> list[tuple[str, RegisteredFeed]]:
@@ -66,12 +69,19 @@ def _matching(
         if isinstance(login, m.OAuthConnection):
             fits = feed.provider == login.provider and login.grant_type == "authorization_code"
         else:
-            fits = feed.credential_type == login.credential_type and (
-                feed.reads is None or feed.reads(dict(login.field_values or {}))
-            )
+            fits = feed.credential_type == login.credential_type and _reads(key, feed, login)
         if fits:
             found.setdefault(key, feed)
     return found
+
+
+def _reads(key: str, feed: RegisteredFeed, login: m.Credential) -> bool:
+    """A capa that fails over a login has no feed for it. The member still has the login."""
+    try:
+        return feed.reads is None or feed.reads(dict(login.field_values or {}))
+    except Exception as exc:
+        logger.warning("own: feed %s cannot say what it reads: %s", key, type(exc).__name__)
+        return False
 
 
 async def feeds_of(db: AsyncSession, login: Login) -> dict[str, RegisteredFeed]:
@@ -222,9 +232,16 @@ async def has_any(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUI
     return found is not None
 
 
+async def _as_it_is(db: AsyncSession, source: m.WorldOwnSource) -> bool:
+    """A pass may have stored a page since the row was read. What seems empty already
+    would not be emptied."""
+    whose = {"tenant_id": source.tenant_id, "member_id": source.member_id}
+    return await _held(db, source.id, **whose) is not None
+
+
 async def switch_on(db: AsyncSession, source: m.WorldOwnSource) -> None:
     """The member wants it read. `source`: as read with its member bound."""
-    if source.state in ("filling", "live"):
+    if not await _as_it_is(db, source) or source.state in ("filling", "live"):
         return
     await bind_member(db, source.member_id)
     source.state = "filling"
@@ -235,6 +252,8 @@ async def switch_on(db: AsyncSession, source: m.WorldOwnSource) -> None:
 
 async def switch_off(db: AsyncSession, source: m.WorldOwnSource) -> None:
     """The member does not want it read: what was, goes."""
+    if not await _as_it_is(db, source):
+        return
     source.state = "off"
     await gone.empty(db, source)
 

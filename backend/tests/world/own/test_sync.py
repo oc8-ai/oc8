@@ -744,6 +744,44 @@ async def test_a_new_login_is_switched_on_an_older_one_offered(acme: Company, fe
     assert len(await sync.due_sources(acme.tenant, NOW + DAY)) == 2
 
 
+async def test_a_source_that_was_read_before_a_page_came_is_switched_off(own: Own) -> None:
+    """Who switches it off read the row while there was nothing yet."""
+    own.feed.put(*(mail(f"m{n}") for n in range(6)))
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        early = await db.get_one(m.WorldOwnSource, own.id)
+        assert early.token is None
+        await own.once()
+        await sources.switch_off(db, early)
+    row = await own.source()
+    assert (row.state, row.token, row.read_at, await own.entries()) == ("off", None, None, {})
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id))
+    await own.once()
+    assert len(await own.entries()) == 6
+
+
+async def test_a_capa_that_does_not_know_a_login_does_not_refuse_it(
+    acme: Company, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    await enable_plugin_row(acme.app_session, acme.tenant, "odoo_mcp")
+
+    def reads(_: Any) -> bool:
+        raise KeyError(MARKER)
+
+    contrib = PluginContributions("odoo_mcp")
+    contrib.add_own_feed("mail", feed, credential_type="odoo_login", reads=reads)
+    contributions.record(contrib)
+    anna = await acme.person("anna")
+    row = await acme.credential(owner=anna)
+    async with acme.app_session(acme.tenant) as db:
+        await sources.connected(db, await db.get_one(m.Credential, row))
+        await sources.offer(db, acme.tenant)
+    assert await _states(acme, anna) == []
+    assert "KeyError" in caplog.text and MARKER not in caplog.text
+
+
 async def test_only_members_logins_have_feeds(acme: Company, feed: Feed) -> None:
     await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
     anna, left = await acme.person("anna"), await acme.person("left")
