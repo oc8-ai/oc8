@@ -225,6 +225,18 @@ async def test_a_second_search_keeps_numbers_and_continues_them(
     ]
 
 
+async def test_hits_go_on_after_the_records_of_the_run(
+    app_session: AppSessionFactory, platform_searxng: FakeSearch
+) -> None:
+    tenant = uuid.uuid4()
+    records = [{"n": n, "key": str(n), "title": "P", "url": "", "system": "s"} for n in (1, 2)]
+    async with app_session(tenant) as db:
+        agent, task, run = await _chat_run(db, tenant, web_search=True, record_sources=records)
+        await _search(db, tenant, agent, task, run.id)
+        stored = (await db.get(m.AgentRun, run.id)).context  # type: ignore[union-attr]
+    assert [h["n"] for h in stored[WEB_SEARCH_HITS_KEY]] == [3, 4, 5]
+
+
 async def test_refused_when_the_turn_did_not_ask_for_the_web(
     app_session: AppSessionFactory, platform_searxng: FakeSearch
 ) -> None:

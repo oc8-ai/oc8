@@ -339,6 +339,8 @@ class TelegramChannel:
     """Contributed to core as an `ApprovalChannel`."""
 
     channel_id = CHANNEL_ID
+    #: It writes to the sender's own account or number.
+    one_to_one = True
 
     def __init__(
         self, *, token: str, max_classification: str = "public", webhook_secret: str = ""

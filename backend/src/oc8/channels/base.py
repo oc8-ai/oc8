@@ -95,6 +95,11 @@ class ApprovalChannel(Protocol):
     # Optional, duck-typed like `say` and `poll` (not a Protocol member, so a
     # channel without it still satisfies `ApprovalChannel`):
     #
+    #     one_to_one: bool = True
+    #
+    # What `say` sends reaches the linked member alone, never a group or a
+    # channel. Without it core leaves out what only that member may read.
+    #
     #     async def fetch_audio(self, ref: ChannelAudioRef, *, config: Mapping[str, str]) -> bytes
     #
     # The audio behind a voice message's `audio_ref`. Core calls it only from

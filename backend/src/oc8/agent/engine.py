@@ -299,6 +299,7 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
+from oc8.records.sources import number_records, without_sources
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
 from oc8.runtime.approval_resume import (
@@ -327,6 +328,7 @@ from oc8.skills.runtime import (
     instruction_block,
 )
 from oc8.storage import s3
+from oc8.world import overview as overviews
 from oc8.world import touches
 
 # mypy's no_implicit_reexport (strict mode) otherwise treats these three
@@ -2463,6 +2465,8 @@ async def run_agent(
                             and held_route[0] in held_view.granted
                         )
                         held_nudge = False
+                        held_overview: str | None = None
+                        held_cite: str | None = None
                         if held_direct and effect != "refuse":
                             checked = await _direct_right_check(
                                 held_decision,
@@ -2742,6 +2746,17 @@ async def run_agent(
                                     succeeded=not finished.startswith("ERROR:"),
                                 )
                         if effect == "run" and not finished.startswith("ERROR:"):
+                            held_overview = await overviews.overview_for(
+                                db,
+                                run=run_row,
+                                agent=agent,
+                                conn=_conn_named(held_route[0]),
+                                login=_ran_on(held_route[0]),
+                                tool=held_route[6],
+                                arguments=arguments,
+                                result=finished,
+                                ctx=parked_ctx,
+                            )
                             # Linked like any tool result (the replay record
                             # above stays raw), so the answered call's records
                             # carry oc8_url too.
@@ -2753,6 +2768,18 @@ async def run_agent(
                                 tool_name=held_route[6],
                                 arguments=arguments,
                                 output=finished,
+                            )
+                            finished, held_cite = await number_records(
+                                db,
+                                run=run_row,
+                                conn=_conn_named(held_route[0]),
+                                login=_ran_on(held_route[0]),
+                                check=held_check,
+                                tool=held_route[6],
+                                arguments=arguments,
+                                output=finished,
+                                issued=held_issued,
+                                ctx=parked_ctx,
                             )
                             if held_issued and held_writes:
                                 await note_approved_result(
@@ -2768,7 +2795,8 @@ async def run_agent(
                                 role="user",
                                 content=(
                                     f"The same call {tool_name} finished with the "
-                                    f"operator's answer:\n{finished}"
+                                    f"operator's answer:\n"
+                                    f"{overviews.with_overview(finished, held_cite, held_overview)}"
                                 ),
                             )
                         )
@@ -3576,9 +3604,12 @@ async def run_agent(
                         db, tenant_id=tenant_id, scope=links_scope, text=raw_output
                     )
                     # Cut first, vet after: cutting a vetted text could shorten an
-                    # issued URL into a different, unissued one.
+                    # issued URL into a different, unissued one. The feed lists no sources.
                     activity_detail = await vet_answer_links(
-                        db, tenant_id=tenant_id, scope=links_scope, text=raw_output[:500]
+                        db,
+                        tenant_id=tenant_id,
+                        scope=links_scope,
+                        text=await without_sources(db, run_row, raw_output[:500]),
                     )
 
                     task.state = "done"
@@ -3860,8 +3891,8 @@ async def run_agent(
                     call_focus = focus_spec
                     call_outward = outward_tools
                     auth_tc = tc
+                    found = server.route(tc.name) if isinstance(server, RoutedToolset) else None
                     if isinstance(server, RoutedToolset):
-                        found = server.route(tc.name)
                         if found is not None:
                             bundle = server.auth_by_connection.get(found.connection)
                             if isinstance(bundle, _McpAuth):
@@ -4715,6 +4746,8 @@ async def run_agent(
                         else:
                             _tool_call_started_at = dt.datetime.now(dt.UTC)
                         tool_error: ToolError | None = None
+                        overview: str | None = None
+                        cite: str | None = None
                         #: A frame denial's PDP reason, for the call record
                         #: (tool_error carries the model's sentence instead).
                         denial_record_reason: str | None = None
@@ -5296,6 +5329,16 @@ async def run_agent(
                             # shaping (the fence wraps the links too); a replay
                             # passes here as well, so a resume sees the same links.
                             if tool_error is None and not output.startswith("ERROR:"):
+                                overview = await overviews.overview_for(
+                                    db,
+                                    run=run_row,
+                                    agent=agent,
+                                    conn=_conn_named(call_key),
+                                    login=_ran_on(call_key),
+                                    tool=auth_tc.name,
+                                    arguments=tc.arguments,
+                                    result=output,
+                                )
                                 output, issued = await enrich_and_remember(
                                     db,
                                     tenant_id=tenant_id,
@@ -5304,6 +5347,17 @@ async def run_agent(
                                     tool_name=auth_tc.name,
                                     arguments=tc.arguments,
                                     output=output,
+                                )
+                                output, cite = await number_records(
+                                    db,
+                                    run=run_row,
+                                    conn=_conn_named(call_key),
+                                    login=_ran_on(call_key),
+                                    check=data_check,
+                                    tool=auth_tc.name,
+                                    arguments=tc.arguments,
+                                    output=output,
+                                    issued=issued,
                                 )
                                 if issued and writes:
                                     await note_approved_result(
@@ -5535,7 +5589,10 @@ async def run_agent(
                         await _live_tool_call(tool_trace[-1])
                         messages.append(
                             NeutralMessage(
-                                role="tool", content=output, tool_call_id=tc.id, name=tc.name
+                                role="tool",
+                                content=overviews.with_overview(output, cite, overview),
+                                tool_call_id=tc.id,
+                                name=tc.name,
                             )
                         )
                         for reminder in shaped.reminders:

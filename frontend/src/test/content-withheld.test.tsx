@@ -404,6 +404,20 @@ describe("a withheld run in the lists", () => {
     expect(screen.queryByTestId("run-failure-reason")).toBeNull();
   });
 
+  it.each([
+    ["nothing", 1],
+    ["given", 0],
+  ])("on the activity page, with what became of its thing: %s", async (thing, times) => {
+    answers = {
+      "/runs/r1": hiddenRun({ thing }),
+      "/activity": [],
+      "/agents?page=1&pageSize=200": { items: [], totalCount: 0 },
+    };
+    show(<ActivityPage runId="r1" />);
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+    expect(screen.queryAllByText(/ohne den Eintrag aus der Firmenübersicht/)).toHaveLength(times);
+  });
+
   it("in the run history, closed and open", async () => {
     answers = {
       "/agents/a/runs?limit=20&offset=0": {

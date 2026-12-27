@@ -2,17 +2,22 @@
 
 The company overview is a map of the records in your connected systems: which
 customers, orders, invoices or tickets there are, how they belong together, what
-happened to them, and what your agents did with them.
+happened to them, and what your agents did with them. In German it is called
+*Firmenübersicht*.
 
 It is a map, not a copy. The systems stay the place where your data is, and oc8
 never writes to a system for the overview.
 
-In this version you **switch systems on and look after them in the app**. There
-is no page yet that shows the map itself, and agents do not read it yet. Its
-content is available through the [API](#api).
-
 **Odoo** is the only system that can be taken in. Capas you build yourself
 cannot.
+
+| You want to | Read |
+|-------------|------|
+| Find a customer, order or ticket | [Find something](#find-something) |
+| Know why a colleague sees more | [Who sees what](#who-sees-what) |
+| Leave a note for others | [Notes](#notes) |
+| Have Oscar or an agent work with an entry | [Ask Oscar](#ask-oscar-about-an-entry), [Commission an agent](#commission-an-agent) |
+| Set it up | [Switch a system on](#switch-a-system-on), [Rights](#rights) |
 
 ## What is in it
 
@@ -57,51 +62,176 @@ through are left out: nobody can tell which system they were made in.
 What happened is kept for **24 months**. A record stays as long as it is in Odoo
 and Odoo stays switched on.
 
-## Switch a system on
+## Find something
 
-Only **administrators** can do this.
+Open **Company overview** in the sidebar. It is there as soon as there is
+something you may see.
 
-1. Connect Odoo for the organisation. oc8 then offers **Add to the company
-   overview**. For a system connected earlier, open **Connections**, tab
-   **Organisation**, find **Company overview** and choose **Add**.
-2. Check the preview. It shows about how many records of each kind would be
-   read and which departments would see them now. No record is shown, and
-   nothing is stored yet. It can take a minute.
-3. Choose **Add to the company overview**. Best use a login that can only read.
+- **Without a search** you get a list of one kind, such as companies or orders,
+  the last changed first. Choose the kind above the list.
+- **Search** by name, email address, VAT number or web address, with at least two
+  characters. Orders and invoices are found by their number.
+- **Only open** leaves out what is finished. Companies, people and products are
+  neither open nor closed, so the button is not there for them.
+- **⌘K** or **Ctrl+K** searches from every page and shows the first five.
 
-oc8 reads the open records and those changed in the last 90 days first, then
-the older ones. After that it looks for changes about every five minutes.
-Records deleted in Odoo disappear after the next night, with their history.
+## The page of an entry
 
-If many records of one kind are suddenly missing (more than five, and more than
-a fifth of that kind), oc8 removes nothing and asks an administrator. Choose
-**Yes, remove them here too** if they were deleted on purpose, or
-**Read again, remove nothing** if not.
+Click an entry to open its page. A section without content is left out.
 
-**Pause** stops reading and keeps what is there. **Switch off** takes the
-records and their history out of the overview. What people corrected is kept.
-The records are also removed and read anew when the connection is renamed or its
-login leads to another address or database. They are removed when the login is
-deleted.
+| Section | What it shows |
+|---------|---------------|
+| **Top** | Name, kind, status and the link into the system |
+| **What is open** | Open orders, invoices, tickets and so on, and steps of agents that wait for approval |
+| **Details** | What the system says, such as the city or the amount |
+| **People, Orders, Invoices, …** | What belongs to it, each with a page of its own |
+| **Ask the system live** | See [Look things up live](#look-things-up-live) |
+| **Notes** | See [Notes](#notes) |
+| **History** | What happened, and who or which agent did it |
 
-A backup does not contain the map, only what people corrected (record ids and
-who decided, no names or content). **After a restore, switch your systems on
-again.**
+A waiting step names the agent, the system and whether it wants to read or
+change something. What exactly it is about stands in the approval, one click
+away. You see such steps only if you may see the approval itself.
 
-### Invoices in Odoo
+**Refresh** at the top reads the page anew.
 
-It depends on the login:
+### What "there may be more" means
 
-- **Directly:** invoices are in none of the ready-made areas. In the login,
-  under **Areas**, **Other**, add `account.move` with **Read**.
-- **Through the add-on "MCP Server":** the add-on's settings in Odoo must allow
-  invoices.
+oc8 never claims that a list is complete when it cannot know. And it never says
+that something hidden exists.
 
-The same applies to every other kind: what the login cannot read is not in the
-overview. The preview names it.
+| The page says | It means |
+|---------------|----------|
+| **"There may be more …"** | You are looking at a part. Search for the name, or look in the system itself |
+| **"No answer from … Something may be missing here."** | That system did not answer in time. Try again |
+| **"This comes from your own login. There may be more than is shown."** | Your own login decided what you see. This is always said then, also if nothing is missing |
+| **"I can't find anything about this that you may see."** | It does not exist, or you may not see it. oc8 does not say which |
 
-Odoo 16 and later are meant to work. In Odoo 16 a task shows as neither open nor
-done, and employees' expenses appear as supplier invoices.
+So **"not in the list" does not mean "does not exist"**.
+
+## Notes
+
+On the page of an entry you can write down what others should know, for example
+what was agreed on the phone.
+
+- **Whoever may see the entry can read your note.** Colleagues, and agents that
+  work for them. If the entry is joined from several records, the line under the
+  field says at which record the note is kept: who may not see that record does
+  not see the note.
+- People from outside never learn of notes, not through an agent either.
+- A note has up to 1,000 characters. Notes that contain a password or a key are
+  refused. One person can write ten a minute.
+- The page shows the 20 newest.
+- A text you have not saved is still there when you come back to the entry. It is
+  gone when you reload the page or sign out.
+- Notes stay in oc8. They are never written to the connected system.
+
+**Agents write notes too.** Such a note has the mark **Agent**. Take it as the
+agent's word, not as a fact from the system. You see it only if you may also see
+everything the agent had read before it wrote. If it had read with somebody's own
+login, only that person sees the note. A run can write ten notes at most.
+
+**Nothing from a private conversation becomes a note.** Oscar, personal agents
+and temporary chats write none, and neither does an agent that works on
+something handed on from there.
+
+**Deleting.** You can delete your own notes. An agent's note can be deleted by
+whoever sees it and may [correct the overview](#the-same-thing-or-not), and by the
+person the agent worked for. A deleted note is gone for everybody.
+
+## The same thing, or not
+
+With more than one Odoo system, oc8 recognises the same company or person. It
+joins them by itself only when this is safe, for example the same VAT number on
+exactly one company in each. When in doubt, such as the same website domain, it
+only suggests.
+
+**Administrators, department managers and heads of departments** can answer
+"same" or "different", and take an answer back. You must see both records.
+
+- **Is this the same?** lists what oc8 suggests. Answer **Yes, the same** or
+  **No**.
+- **Not the same**, next to a record under **Details**, separates two that were
+  joined.
+- **Belongs together with…** at the bottom joins two that oc8 did not recognise.
+- **Corrected by hand** lists the answers. **Take back** lets oc8 decide by itself
+  again.
+
+**An answer holds for everybody in the organisation**, and for agents. It changes
+only what oc8 shows as one. Nothing changes in the connected systems, and nobody
+sees a record they could not see before.
+
+## Look things up live
+
+What the page shows is usually a few minutes old. For a company or person, three
+questions can be asked directly to Odoo, under **Ask the system live**: **Open
+invoices**, **Open tickets**, and **Quotes and orders**. They are fixed questions
+that only read.
+
+- A question is offered only if you could make that call right now without
+  anybody approving it. For a person, one of their departments must have Odoo
+  switched on. A department that limits the number of calls gets none.
+- It uses your own login if you have one, otherwise the one a normal call would
+  use.
+- The answer is a table with the time it was asked, and a link into Odoo for each
+  row. It is not stored. The [audit log](ui/audit.md) notes who asked which
+  question and with whose login, not about whom and not the result.
+- Each person can ask 20 questions a minute. What an agent asks for you counts
+  too.
+
+With your own login, at most **three** questions to the overview can be open at
+the same time, live or not. One more is refused with "too many" (429); ask again
+in a moment.
+
+## Ask Oscar about an entry
+
+**Ask Oscar about it** opens a new chat with the entry pinned to it. Nothing is
+sent until you write. With each message Oscar looks the entry up again, with
+**your** rights at that moment.
+
+You can also just ask: "What is open with Solar21?" Oscar searches the overview
+himself. He asks a live question only if you allowed him to use that system in
+this chat.
+
+If the pinned entry is gone or you may not see it any more, the chat says that it
+is **not available to you**, and you can remove it.
+
+## Commission an agent
+
+**Commission an agent** on the page of an entry starts an agent with that entry.
+
+1. Choose the agent. You see those you may start.
+2. Write what is to be done, and choose **Start**.
+3. **To the run** leads to its work.
+
+The agent gets a short summary of the entry: details, the newest notes, what is
+open and what happened last. It is looked up when the work begins, and contains
+only what **both you and the agent** may see. If that is nothing, the agent works
+without it, and the run says so. The agent's rules and approvals apply as always.
+
+The button is there for people who may start agents.
+
+## The source behind a sentence
+
+When Oscar or an agent answers in a chat, a number such as **[1]** can stand
+behind a statement. Under **Sources** at the end of the answer you find the
+record: its name, the system, and the link into it. This works for records from
+the overview and for records an agent read directly in a system. Web pages are in
+the same list.
+
+- A source shows **where to check** a statement. It does not prove that the
+  sentence repeats it correctly.
+- Not every statement has one. A long list names sources only for its first ten
+  records.
+- In a shared chat everybody sees only the sources they may see.
+- A number in code or in a formula is no source, nor one that the answer explains
+  itself in a footnote with an address.
+- Outside the chat the result of a run and a direct message have the link behind the
+  statement instead of the number, under the name of the system, for those who may
+  see the record. Where it is not certain that a "[1]" is a source, it stays.
+- What an agent asks you, and what it writes into a file or into one of your systems,
+  stays as it wrote it. Agents are told not to cite there; should a stray "[3]" appear, it means nothing.
+- **People from outside get no sources**, neither a name nor a link.
 
 ## Who sees what
 
@@ -114,8 +244,14 @@ You see a record only if you may see it under [data rights](data-rights.md):
 - **You have your own login** to that Odoo and database. Odoo then decides what
   you additionally see.
 
-**Administrators see nothing extra.** For something you may not see, oc8 answers
-as if it did not exist.
+**That is why two people can see different things** on the same page. A colleague
+may see a customer's invoices because Accounting is released to their department,
+while you see only the orders. Notes, history and what is open follow the same
+rule.
+
+**Being an administrator shows nothing by itself.** Administrators see what is
+released to their departments or what their own login opens, like everybody else.
+For something you may not see, oc8 answers as if it did not exist.
 
 - A person without a company shows only if you also see a record that names
   them.
@@ -124,10 +260,25 @@ as if it did not exist.
 - From work in oc8 you see an entry only if you may see everything that run had
   read by then. Colleagues are named.
 
-The same rules are ready for agents, for when they read the overview: an agent
-is limited by releases and by its own rules. If a rule says that a person must
-approve a read first, that kind is closed to the agent here. Your personal agent
-sees what you see. Other people's personal agents give you nothing.
+### What agents get
+
+As soon as a system is switched on, Oscar and the agents can search the overview
+and open entries. Nobody has to set this up. An agent can use a live question only
+if it may make that call without an approval; Oscar needs your permission in the
+chat.
+
+- **An agent that works for you** gets only what both you and the agent may see,
+  or what the agent itself was released to tell you. If one of its rules says that
+  a person must approve a read first, that kind is closed to the agent here.
+- **Oscar** sees what you see. Your personal agent does too, as far as its own
+  rules allow. Other people's personal agents give you nothing.
+- **An agent that nobody asked**, for example on a schedule, sees what is released
+  to its department.
+- **For people from outside**, and when it is not clear who is asking, an agent
+  cannot use the overview at all, whatever is released to it for them.
+- When an agent reads or changes a single record, oc8 may add a short hint from
+  the overview, such as "2 open invoices". It uses only areas the agent has already
+  read in that work.
 
 ### What your own login may miss
 
@@ -152,35 +303,80 @@ so. This holds for "nothing found" too: there may be something that Odoo did not
 show in time. What Odoo said about your rights is remembered for up to five
 minutes.
 
-## The same thing, or not
+## Switch a system on
 
-With more than one Odoo system, oc8 recognises the same company or person. It
-joins them by itself only when this is safe, for example the same VAT number on
-exactly one company in each. When in doubt, such as the same website domain, it
-only suggests.
+Only **administrators** can do this.
 
-**Administrators, department managers and heads of departments** can answer
-"same" or "different", and take an answer back. You must see both records. The
-answer then holds for everyone. A role you built yourself needs both rights,
-`world:view` and `world:correct`.
+1. Connect Odoo for the organisation. oc8 then offers **Add to the company
+   overview**. For a system connected earlier, open **Connections**, tab
+   **Organisation**, find **Company overview** and choose **Add**.
+2. Check the preview. It shows about how many records of each kind would be
+   read and which departments would see them now. No record is shown, and
+   nothing is stored yet. It can take a minute.
+3. Choose **Add to the company overview**. Best use a login that can only read.
 
-## Look things up live
+oc8 reads the open records and those changed in the last 90 days first, then
+the older ones. After that it looks for changes about every five minutes.
+Records deleted in Odoo disappear after the next night, with their history.
 
-For a company or person, three questions can be asked directly to Odoo: **open
-invoices**, **open tickets**, and **quotations and orders**.
+If many records of one kind are suddenly missing (more than five, and more than
+a fifth of that kind), oc8 removes nothing and asks an administrator. Choose
+**Yes, remove them here too** if they were deleted on purpose, or
+**Read again, remove nothing** if not.
 
-- A question is offered only if you could make that call right now without
-  anybody approving it. For a person, one of their departments must have Odoo
-  switched on. A department that limits the number of calls gets none.
-- It uses your own login if you have one, otherwise the one a normal call would
-  use.
-- The answer is not stored. The [audit log](ui/audit.md) notes who asked which
-  question and with whose login, not about whom and not the result.
-- Each person can ask 20 questions a minute.
+**Pause** stops reading and keeps what is there. **Switch off** takes the
+records and their history out of the overview. What people corrected and the notes
+are kept, but nobody sees them until the system is switched on again and the
+record is back. Notes at a record that stays away are deleted after 24 months.
+The records are also removed and read anew when the connection is renamed or its
+login leads to another address or database. They are removed when the login is
+deleted.
 
-With your own login, at most **three** questions to the overview can be open at
-the same time, live or not. One more is refused with "too many" (429); ask again
-in a moment.
+A backup does not contain the map, only what people corrected (record ids and
+who decided, no names or content) and **the notes with their full text**. **After a restore, switch your systems on
+again.**
+
+### Invoices in Odoo
+
+It depends on the login:
+
+- **Directly:** invoices are in none of the ready-made areas. In the login,
+  under **Areas**, **Other**, add `account.move` with **Read**.
+- **Through the add-on "MCP Server":** the add-on's settings in Odoo must allow
+  invoices.
+
+The same applies to every other kind: what the login cannot read is not in the
+overview. The preview names it.
+
+Odoo 16 and later are meant to work. In Odoo 16 a task shows as neither open nor
+done, and employees' expenses appear as supplier invoices.
+
+## Rights
+
+| Right | What it opens | Who has it |
+|-------|---------------|------------|
+| `world:view` | The overview, its notes and the live questions | Every built-in role for people |
+| `world:correct` | Answering "same" or "different" | Administrators, department managers, heads of departments |
+| `world:manage` | Switching systems on and off | Administrators |
+
+**A role you built yourself needs `world:view`.** Without it these people do not
+see the menu item, and agents cannot search the overview for them either. To
+correct, it needs `world:correct` as well. `world:manage` cannot be given to such
+a role.
+
+**No right shows a record.** Who sees which records is decided only by
+[releases](data-rights.md#release-data) and own logins.
+
+**Who sees this?** at the bottom of an entry's page lists the departments and
+agents it is released to. It is there for people who may switch systems on or
+release data, and only at entries they see themselves.
+
+**Two databases connected through the same capa are not kept apart.** The list of
+records checks which database a department's login leads to. But what an agent has
+read, and the results of that work, count for the area alone: whoever has Sales in
+one of the databases may also see what an agent read from Sales in the other. If two
+companies must not see each other's data, do not connect both to one oc8
+organisation.
 
 ## API
 
@@ -189,13 +385,18 @@ All paths are under `/api/v1/world`.
 | Path | For |
 |------|-----|
 | `GET /systems` | Which systems you can reach |
+| `GET /things` | All of one kind, page by page |
 | `GET /search`, `GET /things/{id}` | Find a record and see what belongs to it |
 | `GET /path`, `GET /changes` | How two records are connected; what changed |
 | `GET /things/{id}/queries`, `POST /things/{id}/queries/{key}` | The live questions |
+| `GET /things/{id}/links`, `GET /things/{id}/history` | More of what belongs to it; older history |
+| `POST /things/{id}/notes`, `DELETE /notes/{id}` | Write and delete a note |
+| `GET /things/{id}/readers` | To whom it is released |
 | `GET /suggestions`, `POST` and `DELETE /corrections` | Same or not |
 
 ## Related
 
 - [Data rights](data-rights.md)
+- [Oscar](ui/oscar.md) and [Agents](ui/agents.md)
 - [Departments](ui/departments.md)
 - [Audit log](ui/audit.md)

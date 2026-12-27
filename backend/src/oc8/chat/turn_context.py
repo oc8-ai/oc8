@@ -54,7 +54,7 @@ def transcript_lines(
 
     lines = []
     for msg in history[-_TRANSCRIPT_TURNS:]:
-        content = msg.content
+        content = told.answer(msg)
         if model_locality is not None and withheld(msg, model_locality=model_locality):
             content = RESTRICTED_PLACEHOLDER
         if msg.id in told.hidden:

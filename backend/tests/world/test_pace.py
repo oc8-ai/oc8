@@ -17,7 +17,17 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.world import read
 from oc8.world import sight as sight_module
-from oc8.world.read import changes, history, links, path, search, suggestions, things, view
+from oc8.world.read import (
+    MOST_LINKED,
+    changes,
+    history,
+    links,
+    path,
+    search,
+    suggestions,
+    things,
+    view,
+)
 from oc8.world.sight import confirmed
 from tests.world.chart import ENTITIES, Chart, ago
 from tests.world.source import Pace
@@ -84,7 +94,9 @@ QUESTIONS = {
         3,
     ),
     "links": (
-        lambda there: lambda db, sight: links(db, sight, there["firm"], "order"),
+        lambda there: (
+            lambda db, sight: links(db, sight, there["firm"], ["order"], most=MOST_LINKED)
+        ),
         lambda found: len(found.links),
         24,
         4,

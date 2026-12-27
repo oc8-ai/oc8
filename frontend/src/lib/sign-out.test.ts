@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   hasCommunitySession: vi.fn(),
   logoutCommunity: vi.fn(),
   logoutDev: vi.fn(),
+  isSomebodyElse: vi.fn(),
   signOutOnServer: vi.fn(),
   warning: vi.fn(),
 }));
@@ -14,6 +15,7 @@ vi.mock("./api", () => ({
   hasCommunitySession: m.hasCommunitySession,
   logoutCommunity: m.logoutCommunity,
   logoutDev: m.logoutDev,
+  rememberPerson: () => m.isSomebodyElse,
   signOutOnServer: m.signOutOnServer,
 }));
 vi.mock("./push-notifications", () => ({
@@ -30,6 +32,7 @@ beforeEach(() => {
   Object.values(m).forEach((fn) => fn.mockReset());
   m.hasCommunitySession.mockReturnValue(true);
   m.signOutOnServer.mockResolvedValue(true);
+  m.isSomebodyElse.mockReturnValue(false);
   m.logoutCommunity.mockResolvedValue(undefined);
 });
 
@@ -68,6 +71,33 @@ describe("signOutLocally", () => {
     await Promise.all([a, b]);
     expect(m.signOutOnServer).toHaveBeenCalledTimes(1);
     expect(m.logoutCommunity).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["before the server is told", true, 0],
+    ["while the server is told", false, 1],
+  ])("leaves alone who has signed in %s", async (_, already, told) => {
+    m.isSomebodyElse.mockReturnValue(already);
+    m.signOutOnServer.mockImplementation(async () => {
+      m.isSomebodyElse.mockReturnValue(true);
+      return false;
+    });
+    const reload = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...original, reload },
+    });
+    try {
+      await signOutLocally(t);
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+    }
+    expect(m.signOutOnServer).toHaveBeenCalledTimes(told);
+    expect(m.endLocalSession).not.toHaveBeenCalled();
+    expect(m.logoutCommunity).not.toHaveBeenCalled();
+    expect(m.warning).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("signs a dev session out without the server", async () => {

@@ -84,6 +84,8 @@ MOST_LISTED: Final = 50
 #: Of a thing, the most linked records of one kind, and events.
 MOST_LINKED: Final = 20
 MOST_OPEN: Final = 20
+#: The same where only the linked records of some kinds are asked for.
+MOST_OF_A_KIND: Final = 50
 MOST_EVENTS: Final = 50
 MOST_NOTES: Final = 20
 MOST_CHANGES: Final = 100
@@ -224,7 +226,7 @@ class Thing:
     roles: list[str]
     records: list[Record]
     links: list[Link]
-    #: The kinds of record of which there are more than `links` has.
+    #: The kinds of record of which there may be more than `links` has.
     more_of: list[str]
     #: Where `links` goes on, for each of these kinds, and where `history` does.
     next_links: dict[str, Place]
@@ -288,13 +290,19 @@ class Listed:
 
 @dataclass(frozen=True)
 class Links:
+    #: The thing they are linked to.
+    of: Card
     links: list[Link]
-    next: Place | None
-    #: As of `Listed`.
-    more: bool
+    #: As of `Thing`.
+    more_of: list[str]
+    next_links: dict[str, Place]
     silent: list[str]
     by_own_login: bool
     made_from: Marks
+
+    @property
+    def more(self) -> bool:
+        return bool(self.more_of)
 
 
 @dataclass(frozen=True)
@@ -648,7 +656,9 @@ async def view(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Thing 
     records = _first_of(around, ref_id)
     ref = records[0]
     theirs = await _naming_them(db, sight, records)
-    linked, next_links, roles, behind = await _linked(db, sight, records, theirs.ids)
+    linked, next_links, roles, behind = await _linked(
+        db, sight, records, theirs.ids, most=MOST_LINKED
+    )
     opened, more_open = await _open(db, sight, records, theirs.ids)
     history, next_history, read = await _history(db, sight, records, linked)
     noted, more_notes, noted_from = await _notes(db, sight, records)
@@ -746,24 +756,28 @@ async def links(
     db: AsyncSession,
     sight: WorldSight,
     ref_id: uuid.UUID,
-    kind: str,
+    kinds: Collection[str],
     *,
+    most: int,
     after: Place | None = None,
 ) -> Links | None:
-    """The records of a kind that are linked to the thing, as `view` has the first of
-    them. None: as there."""
+    """The records of these kinds that are linked to the thing, as `view` has the first of
+    them: of a single one from `after` on, and of each at most `most`. None: as there."""
     records = await _records_of(db, sight, ref_id, _what_they_name)
     if not records:
         return None
     theirs = await _naming_them(db, sight, records)
-    linked, next_, _, _ = await _linked(db, sight, records, theirs.ids, kind=kind, after=after)
+    linked, next_links, _, behind = await _linked(
+        db, sight, records, theirs.ids, kinds=kinds, after=after, most=most
+    )
     return Links(
+        _card(sight, records[0]),
         [Link(how, outward, _card(sight, other)) for how, outward, other in linked],
-        next_.get(kind),
-        kind in next_ or kind in theirs.more,
+        sorted(next_links.keys() | (theirs.more & set(kinds))),
+        next_links,
         sorted(sight.silent),
         sight.by_own_login,
-        _marks(sight, [*records, *(other for _, _, other in linked)]),
+        _marks(sight, records) | behind,
     )
 
 
@@ -775,7 +789,7 @@ async def history(
     if not records:
         return None
     theirs = await _naming_them(db, sight, records)
-    linked, _, _, behind = await _linked(db, sight, records, theirs.ids)
+    linked, _, _, behind = await _linked(db, sight, records, theirs.ids, most=MOST_LINKED)
     lines, next_, read = await _history(db, sight, records, linked, after)
     made_from = _marks(sight, records) | behind | read
     return History(lines, next_, sorted(sight.silent), sight.by_own_login, made_from)
@@ -908,19 +922,21 @@ async def _linked(
     records: Sequence[SeenRef],
     theirs: Collection[uuid.UUID],
     *,
-    kind: str | None = None,
+    most: int,
+    kinds: Collection[str] = (),
     after: Place | None = None,
 ) -> tuple[list[_Linked], dict[str, Place], list[str], Marks]:
     """The visible records linked to those of a thing, open and new ones first; by the
     kinds of which there are more, where they go on; and what the thing is to them, a
     customer or a supplier: an invoice nobody may see makes nobody one. Last what all that
-    was made from. `theirs`: whom `_naming_them` has. `kind`: only these, from `after` on."""
+    was made from. `theirs`: whom `_naming_them` has. `most`: of each kind. `kinds`: only
+    these, and of a single one from `after` on."""
     link, ref = m.WorldLink, m.WorldRef
     ids = {one.id for one in records}
-    of_kind = [ref.kind == kind] if kind is not None else []
+    of_kinds = [ref.kind.in_(kinds)] if kinds else []
 
     def ends(outward: bool, where: ColumnElement[bool]) -> Select[Any]:
-        found = _ends(records, outward, *of_kind, where)
+        found = _ends(records, outward, *of_kinds, where)
         return found.add_columns(ref.kind, ref.is_open, ref.changed_there)
 
     first = ("is_open", "changed_there", "id", "link", "outward")
@@ -952,9 +968,9 @@ async def _linked(
         ]
 
     # One record may be linked in several ways, and read by two connections.
-    most = 3 * (MOST_LINKED + 1)
-    rows = await of(visible(sight), visible(sight), most)
-    cut = {name for name, n in Counter(one.kind for _, _, one in rows).items() if n == most}
+    wide = 3 * (most + 1)
+    rows = await of(visible(sight), visible(sight), wide)
+    cut = {name for name, n in Counter(one.kind for _, _, one in rows).items() if n == wide}
     free = {one.id for _, _, one in rows}
     if after is not None:
         # One that another connection read too may have been on an earlier page.
@@ -1006,7 +1022,7 @@ async def _linked(
             continue
         if one.kind in full and _rank(one) > _rank(full[one.kind]):
             continue
-        if len(last[one.kind]) == MOST_LINKED:
+        if len(last[one.kind]) == most:
             more[one.kind] = _place_of((last[one.kind] or [one])[-1])
             continue
         last[one.kind].append(one)

@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } fr
 import { Bot, CalendarClock, PauseCircle, Send, Square, User, Webhook, Zap } from "lucide-react";
 
 import { OscarIcon } from "@/components/copilot-persona";
+import { RunThingNotice } from "@/components/run-thing-notice";
 import { StoppingNotice, useStopping, type StopAnswer } from "@/components/run-stop";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -235,6 +236,7 @@ export function LiveTimeline({
     ),
     footer: (
       <>
+        {!run.redacted && <RunThingNotice thing={run.thing} />}
         {/* Only the run being steered asks the server for its inputs. */}
         <RunInputs runId={run.id} runState={run.state} enabled={run.id === running?.id} />
         {/* A new Copilot chat with the run pinned. Only for a run the reader

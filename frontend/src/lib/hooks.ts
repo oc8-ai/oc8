@@ -515,6 +515,10 @@ export interface RunDTO {
   id: string;
   agentId: string;
   state: string; // queued | running | waiting_for_input | waiting_for_approval | done | failed
+  /** Of a run started from the company overview: what the agent got of the
+   *  thing when it began to work. "nothing": it, or whoever started the run,
+   *  may not see it, or it is gone. null: not begun, or another run. */
+  thing?: "given" | "nothing" | "not_read" | null;
   /** A stop asked of it while it still runs ("Wird gestoppt …"): when, from
    *  the server's record, so a reload or another viewer sees it too. */
   stopRequestedAt?: string | null;
@@ -2504,6 +2508,26 @@ export function useCreateMcpLogin() {
   });
 }
 
+/** An agent `POST /agents/{id}/run` starts for the caller. */
+export interface AgentToStartDTO {
+  id: string;
+  name: string;
+  roleTitle: string;
+  status: string;
+  departmentId: string;
+  departmentName: string;
+}
+
+export function useStartableAgents(enabled: boolean) {
+  return useQuery({
+    queryKey: ["startable-agents"],
+    queryFn: () => api.get<AgentToStartDTO[]>("/agents/startable"),
+    enabled,
+    gcTime: 0,
+    retry: retryUnlessRefused,
+  });
+}
+
 // Trigger a run. The backend now enqueues a durable run and returns it in the
 // `queued` state; poll useRun(runId) for progress.
 export function useRunAgent() {
@@ -2513,11 +2537,17 @@ export function useRunAgent() {
       agentId,
       task,
       mcpConnectionId,
+      thingRefId,
     }: {
       agentId: string;
       task: string;
       mcpConnectionId?: string;
-    }) => api.post<RunDTO>(`/agents/${agentId}/run`, { task, mcpConnectionId }),
+      /** The thing of the company overview the run is about. */
+      thingRefId?: string;
+    }) => api.post<RunDTO>(`/agents/${agentId}/run`, { task, mcpConnectionId, thingRefId }),
+    // Without a connection it fails at once, instead of starting a run later
+    // that nobody expects any more.
+    networkMode: "always",
     onSuccess: (_d, v) => {
       qc.invalidateQueries({ queryKey: keys.agents });
       qc.invalidateQueries({ queryKey: keys.agent(v.agentId) });

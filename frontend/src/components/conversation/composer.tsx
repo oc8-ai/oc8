@@ -118,6 +118,8 @@ export interface ComposerProps {
   trailing?: ReactNode;
   /** Read-only share: no Stop button, Esc does not stop. */
   disabled?: boolean;
+  /** Typing goes on, sending waits. */
+  holdSend?: boolean;
   /** Focus the message box on mount (the dock, when it opens). */
   autoFocus?: boolean;
   sendLabel?: string;
@@ -264,9 +266,9 @@ export function Composer(props: ComposerProps) {
   const autoFocus = !!props.autoFocus;
   useEffect(() => {
     if (autoFocus) textarea.current?.focus();
-    // Only on mount: the dock mounts a fresh chat whenever it opens.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // On mount (the dock mounts a fresh chat whenever it opens), and when the
+    // page asks for it later: a chat opened with something pinned.
+  }, [autoFocus]);
   // A bare `#` lists the first hits of each kind, as C1 listed knowledge bases.
   const contextItems = useContextSearch(sigil?.kind === "#" ? sigil.query : null, undefined, {
     recents: true,
@@ -463,7 +465,13 @@ export function Composer(props: ComposerProps) {
     const text = draft.trim();
     const queueing = props.busy && after && !!props.onSendAfter;
     const steering = props.busy && !queueing && !!props.sendWhileBusy;
-    if (!text || props.disabled || (props.busy && !steering && !queueing) || uploading > 0) {
+    if (
+      !text ||
+      props.disabled ||
+      props.holdSend ||
+      (props.busy && !steering && !queueing) ||
+      uploading > 0
+    ) {
       return;
     }
     if (queueing && (attachments.length > 0 || refs.length > 0)) {
@@ -677,6 +685,7 @@ export function Composer(props: ComposerProps) {
   // While a file uploads, a send would be refused; ↑ waits for it.
   const canSendByVoice =
     !props.disabled &&
+    !props.holdSend &&
     uploading === 0 &&
     !(props.busy && !props.sendWhileBusy && !props.onSendAfter);
 
@@ -705,7 +714,7 @@ export function Composer(props: ComposerProps) {
     [],
   );
 
-  const canSend = !!props.draft.trim() && !props.disabled && uploading === 0;
+  const canSend = !!props.draft.trim() && !props.disabled && !props.holdSend && uploading === 0;
   const slot = sendSlotControl({
     busy: props.busy,
     disabled: readOnly,

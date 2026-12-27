@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.records.citations import cited_numbers
 from oc8.secrets.service import SecretNotFound, delete_secret, resolve_secret, store_secret
 from oc8.websearch.providers import (
     KEYED_PROVIDERS,
@@ -245,18 +246,13 @@ async def offered(
     return await is_available(db, tenant_id=tenant_id)
 
 
-#: A citation in an answer, as the chat renders it (`chat-markdown.tsx`):
-#: `[3]`, not a Markdown link `[3](...)`.
-_CITATION = re.compile(r"\[(\d{1,2})\](?!\()")
-
-
 def cited_sources(hits: object, answer: str) -> list[dict[str, Any]]:
     """The web hits `answer` cites by number, as chat sources of kind `web`
     (`ChatSourceDTO`), in their numbers' order. `hits` is the run's
     `web_search_hits` list; anything malformed in it is skipped."""
     if not isinstance(hits, list) or not answer:
         return []
-    cited = {int(n) for n in _CITATION.findall(answer)}
+    cited = cited_numbers(answer)
     out: list[dict[str, Any]] = []
     for hit in hits:
         if not isinstance(hit, Mapping):

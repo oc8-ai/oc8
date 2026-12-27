@@ -4455,6 +4455,7 @@ async def _web_search(
     includes failed searches: they were sent too. The hits come back fenced
     as untrusted data and are kept on the run, numbered, for the answer's
     sources."""
+    from oc8.records.sources import LAST_KEY, next_number
     from oc8.runtime.fencing import fence as fence_data
     from oc8.runtime.run_context import merge_context
     from oc8.websearch import providers
@@ -4523,11 +4524,17 @@ async def _web_search(
     for hit in hits:
         n = number_of.get(hit.url)
         if n is None:
-            n = len(known) + 1
+            # The records of the run have theirs from the same row.
+            n = next_number({**ctx, WEB_SEARCH_HITS_KEY: known})
             number_of[hit.url] = n
             known.append({"n": n, "title": hit.title, "url": hit.url, "snippet": hit.snippet})
         numbered.append((n, hit))
-    await merge_context(db, run, {WEB_SEARCH_COUNT_KEY: done + 1, WEB_SEARCH_HITS_KEY: known})
+    last = next_number({**ctx, WEB_SEARCH_HITS_KEY: known}) - 1
+    await merge_context(
+        db,
+        run,
+        {WEB_SEARCH_COUNT_KEY: done + 1, WEB_SEARCH_HITS_KEY: known, LAST_KEY: last},
+    )
     await record_activity(
         db, tenant_id=tenant_id, agent_id=agent.id, status="info", message="Searched the web"
     )

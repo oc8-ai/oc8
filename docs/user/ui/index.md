@@ -22,6 +22,7 @@ Start here if Flows and Handoffs feel abstract:
 |------|-----|
 | Office | [office.md](office.md) |
 | My work | [my-work.md](my-work.md) |
+| Company overview | [Company overview](../company-overview.md) |
 | Departments | [departments.md](departments.md) |
 | Agents | [agents.md](agents.md) |
 | Agent batches | [agent-batches.md](agent-batches.md) |

@@ -31,6 +31,11 @@ describe("app-shell nav: strict-hide for not-viewable-by-default items", () => {
     expect(entryFor("/statistics")).toContain("strict: true");
   });
 
+  // Most members of a self-made role do not hold `world:view`.
+  it("/overview sets strict: true", () => {
+    expect(entryFor("/overview")).toContain("strict: true");
+  });
+
   it("/audit still sets strict: true (the precedent this mirrors)", () => {
     expect(entryFor("/audit")).toContain("strict: true");
   });
@@ -76,6 +81,12 @@ describe("app-shell: top-bar page titles", () => {
     const { corePageTitle } = await import("@/components/app-shell");
     expect(corePageTitle("/connections", t)).toBe("Connections|Verbindungen");
     expect(corePageTitle("/connections?tab=members", t)).toBe("Connections|Verbindungen");
+  });
+
+  it("names the company overview and the page of a thing in it", async () => {
+    const { corePageTitle } = await import("@/components/app-shell");
+    expect(corePageTitle("/overview", t)).toBe("Company overview|Firmenübersicht");
+    expect(corePageTitle("/overview/r1", t)).toBe("Company overview|Firmenübersicht");
   });
 
   it("names the approvals page in the top bar", async () => {

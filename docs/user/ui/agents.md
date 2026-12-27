@@ -186,6 +186,17 @@ Oscar is different: it searches only for a message you sent with **Web** on,
 and that switch is your approval for its searches on that message (see
 [Oscar — Web search](oscar.md#web-search)).
 
+## Work with an entry of the company overview
+
+Agents can look things up in the [company overview](../company-overview.md) and
+leave notes there. What they get is described under
+[What agents get](../company-overview.md#what-agents-get). To give an agent a
+customer or an order to work on, open its page there and choose
+[Commission an agent](../company-overview.md#commission-an-agent).
+
+If a run says **"The agent worked without the entry from the company overview"**,
+you and the agent do not both have the right to see it, or it is gone.
+
 ## What you do here
 
 1. Create an agent or hire from a capa template ([Capas](capas.md)).

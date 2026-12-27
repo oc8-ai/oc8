@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   post: vi.fn(),
   put: vi.fn(),
+  remove: vi.fn(),
   may: true,
   linkedError: null as unknown,
 }));
@@ -16,7 +17,7 @@ vi.mock("@/lib/api", async (orig) => ({
     post: m.post,
     put: m.put,
     patch: vi.fn(),
-    delete: vi.fn(),
+    delete: m.remove,
   },
 }));
 vi.mock("@/lib/governance-hooks", () => ({
@@ -57,8 +58,20 @@ vi.mock("@/lib/hooks-copilot", () => ({
   }),
 }));
 vi.mock("@/components/conversation", () => ({
-  Conversation: ({ sessionId }: { sessionId: string | null }) => (
-    <div data-testid="chat" data-session={sessionId ?? ""} />
+  Conversation: (p: {
+    sessionId: string | null;
+    autoFocus?: boolean;
+    opening?: boolean;
+    onSessionChange: (id: string | null) => void;
+  }) => (
+    <div
+      data-testid="chat"
+      data-session={p.sessionId ?? ""}
+      data-focus={String(!!p.autoFocus)}
+      data-opening={String(!!p.opening)}
+    >
+      <button onClick={() => p.onSessionChange("other")}>another chat</button>
+    </div>
   ),
 }));
 vi.mock("@/components/conversation/session-picker", () => ({ SessionPicker: () => null }));
@@ -76,6 +89,10 @@ import { CopilotPage, Route } from "@/routes/oscar";
 
 const UUID = "11111111-2222-3333-4444-555555555555";
 
+const NOT_READ = new ApiError("{}", 422, {
+  detail: { message: "x", refused: [{ kind: "thing", id: UUID }], notRead: true },
+});
+
 function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
 }
@@ -83,6 +100,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   m.post.mockReset();
   m.put.mockReset();
+  m.remove.mockReset().mockResolvedValue(undefined);
   m.may = true;
   m.linkedError = null;
 });
@@ -122,11 +140,24 @@ describe("Discuss with Oscar", () => {
       pinned: "refused",
     });
   });
+
+  it("tells a thing that could not be read just now from one that is refused", async () => {
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockRejectedValue(NOT_READ);
+    const { result } = renderHook(() => useOpenPinnedChat(), { wrapper });
+    expect(await result.current({ kind: "thing", id: UUID })).toEqual({
+      sessionId: "s1",
+      pinned: "not_read",
+    });
+  });
 });
 
 describe("parsePin", () => {
   it("accepts a known kind with a uuid", () => {
     expect(parsePin(`approval:${UUID}`)).toEqual({ kind: "approval", id: UUID });
+  });
+  it("accepts a thing of the company overview", () => {
+    expect(parsePin(`thing:${UUID}`)).toEqual({ kind: "thing", id: UUID });
   });
   it.each([
     ["nothing", undefined],
@@ -204,6 +235,90 @@ describe("/oscar?pin=", () => {
     await waitFor(() => expect(done).toHaveBeenCalledWith("s1"));
     expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s1");
     expect(screen.getByRole("status")).toHaveTextContent(/can't pin that|kannst du nicht anheften/);
+  });
+
+  it.each([
+    ["could not be read just now", NOT_READ, /could not be read just now/],
+    ["may not be seen", new ApiError("{}", 422, { detail: {} }), /can't find anything about this/],
+    ["did not work", new ApiError("no", 500), /Open its page again/],
+  ])("chats all the same about a thing that %s, and says so", async (_n, error, text) => {
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockRejectedValue(error);
+    render(page(`thing:${UUID}`));
+    await waitFor(() => expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s1"));
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+    // The + menu does not offer things.
+    expect(screen.getByRole("status")).not.toHaveTextContent("+ menu");
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-focus", "true");
+  });
+
+  it("puts the cursor into the text field once the chat is there, and says what it waits for", async () => {
+    let release: (v: unknown) => void = () => undefined;
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockReturnValue(new Promise((r) => (release = r)));
+    render(page(`thing:${UUID}`));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-focus", "false");
+    expect(screen.getByRole("status")).toHaveTextContent("One moment");
+    await act(async () => release({}));
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-focus", "true");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  function slowPin() {
+    let settle: { ok: (v: unknown) => void; no: (e: unknown) => void } | undefined;
+    m.post.mockResolvedValue({ id: "s1", agentId: "assistant" });
+    m.put.mockReturnValue(new Promise((ok, no) => (settle = { ok, no })));
+    return () => settle!;
+  }
+
+  it("holds back what is sent until the pin is done, also when it fails", async () => {
+    const settle = slowPin();
+    render(page(`thing:${UUID}`));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-opening", "true");
+    await act(async () => settle().no(new ApiError("no", 500)));
+    expect(screen.getByTestId("chat")).toHaveAttribute("data-opening", "false");
+  });
+
+  it("does not jump away from a chat opened since, and removes no chat", async () => {
+    const settle = slowPin();
+    const done = vi.fn();
+    render(page(`thing:${UUID}`, done));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    act(() => screen.getByRole("button", { name: "another chat" }).click());
+    const chat = screen.getByTestId("chat");
+    expect(chat).toHaveAttribute("data-opening", "false");
+    expect(screen.queryByRole("status")).toBeNull();
+    await act(async () => settle().ok({}));
+    expect(chat).toHaveAttribute("data-session", "other");
+    expect(chat).toHaveAttribute("data-focus", "false");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(done).not.toHaveBeenCalled();
+    // It may have been used from another tab meanwhile.
+    expect(m.remove).not.toHaveBeenCalled();
+  });
+
+  it("removes no chat when somebody leaves during the opening", async () => {
+    const settle = slowPin();
+    const { unmount } = render(page(`thing:${UUID}`));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    unmount();
+    await act(async () => settle().ok({}));
+    expect(m.remove).not.toHaveBeenCalled();
+  });
+
+  it("says nothing about the new chat where somebody opened it since", async () => {
+    const settle = slowPin();
+    m.post.mockResolvedValue({ id: "other", agentId: "assistant" });
+    const done = vi.fn();
+    render(page(`thing:${UUID}`, done));
+    await waitFor(() => expect(m.put).toHaveBeenCalled());
+    act(() => screen.getByRole("button", { name: "another chat" }).click());
+    await act(async () => settle().no(new ApiError("no", 500)));
+    expect(m.remove).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("does not select, note or navigate when the reply arrives after the page is gone", async () => {

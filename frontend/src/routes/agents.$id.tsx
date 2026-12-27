@@ -162,6 +162,7 @@ import { ConnectionRequiredNotice } from "@/components/connections/connection-re
 import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
 import { RunStartPhase } from "@/components/run-start-phase";
+import { RunThingNotice } from "@/components/run-thing-notice";
 import { isStartPhase, phaseLabel } from "@/lib/run-start-phase";
 import { fill } from "@/components/connections/texts";
 import { TriggerOwner } from "@/components/connections/trigger-owner";
@@ -3347,6 +3348,7 @@ function RunTranscript({ run, pending }: { run: RunDTO | undefined; pending: boo
         )}
       </div>
       <RunStartPhase phase={run.phase} state={run.state} />
+      <RunThingNotice thing={run.thing} />
       {run.contentHidden ? (
         <>
           <ContentWithheld />

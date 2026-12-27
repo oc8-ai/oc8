@@ -346,6 +346,16 @@ your chats only.
   you may use that system; it gives you no access you do not have. A skill you
   chose follows its latest published version.
 
+## Your customers, orders and tickets
+
+If your organisation uses the [company overview](../company-overview.md), Oscar
+finds customers, orders, invoices and tickets there, as far as you may see them.
+Ask by name, or choose **Ask Oscar about it** on the page of an entry. Under
+[The source behind a sentence](../company-overview.md#the-source-behind-a-sentence)
+you read what the numbers in his answers mean.
+
+Oscar writes no notes there, because others would read them.
+
 ## Web search
 
 When your organisation has a search provider, the composer of Oscar's chat
@@ -536,5 +546,6 @@ a client how to use it well.
 ## Related
 
 - [Key concepts — Oscar](../key-concepts.mdx#oscar-ai-workplace)
+- [Company overview](../company-overview.md)
 - [Data rights](../data-rights.md)
 - [Governance](../governance-and-approvals.md)

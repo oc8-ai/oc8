@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   approvals: [] as unknown[],
   clarifications: [] as unknown[],
   denied: new Set<string>(),
+  world: undefined as { on: boolean } | undefined,
 }));
 
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => m.mobile }));
@@ -76,6 +77,8 @@ vi.mock("@/lib/governance-hooks", () => ({
   useAssignedRoleName: () => null,
   useCallerCapabilities: () => null,
 }));
+
+vi.mock("@/lib/world-map-api", () => ({ useWorldState: () => ({ data: m.world }) }));
 
 vi.mock("@/components/global-search", () => ({ GlobalSearch: () => null }));
 vi.mock("@/components/copilot-dock", () => ({
@@ -145,6 +148,7 @@ describe("AppShell navigation drawer on phones", () => {
       "Office",
       "My work",
       "Oscar",
+      "Company overview",
       "Departments",
       "Agents",
       "Skills",
@@ -226,6 +230,45 @@ describe("AppShell navigation drawer on phones", () => {
     expect(within(aside).getByText("Edition header")).toBeInTheDocument();
     expect(within(aside).getByText("Edition page")).toBeInTheDocument();
     expect(within(aside).getByText("Edition footer")).toBeInTheDocument();
+  });
+});
+
+describe("AppShell entry of the company overview", () => {
+  beforeEach(() => {
+    m.mobile = false;
+    m.pathname = "/agents";
+  });
+  afterEach(() => {
+    m.denied.clear();
+    m.world = undefined;
+  });
+  const entry = () => {
+    renderShell();
+    return screen.queryByText("Company overview");
+  };
+
+  it("is there for a person who has the overview", () => {
+    m.denied.add("world:manage");
+    m.world = { on: true };
+    expect(entry()).toBeInTheDocument();
+  });
+
+  it("is not there for them while it is off, nor before that is known", () => {
+    m.denied.add("world:manage");
+    expect(entry()).not.toBeInTheDocument();
+    m.world = { on: false };
+    expect(entry()).not.toBeInTheDocument();
+  });
+
+  it("is there for who can switch it on", () => {
+    m.world = { on: false };
+    expect(entry()).toBeInTheDocument();
+  });
+
+  it("needs the right to see it, whatever else somebody may do", () => {
+    m.denied.add("world:view");
+    m.world = { on: true };
+    expect(entry()).not.toBeInTheDocument();
   });
 });
 

@@ -115,6 +115,7 @@ async def test_json_has_every_branch_and_the_tree(
         "createdAt",
         "mode",
         "attachments",
+        "sources",
     }
     assert first["contentHidden"] is False
 

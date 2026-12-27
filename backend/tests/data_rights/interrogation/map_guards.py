@@ -41,8 +41,10 @@ if TYPE_CHECKING:
 #: database its record is from, which is looked at once more as it is sent (`sent-place`).
 #: `systems`: the list of the systems names only what is open too. `list`: an own login's
 #: records are asked for, not picked among all. `steps`: as much is asked for nothing as for
-#: something. `now`: rights are looked up anew. `open`: somebody outside has two of the tools.
+#: something. `now`: rights are looked up anew. `open`: somebody outside has none of the tools.
 #: `mark`: a run notes what the map told it, so that what it leaves is judged by that.
+#: `along`: what is told along with a record is of the areas the run has read, as nobody
+#: notes more.
 MapGuard = Literal[
     "world",
     "world-place",
@@ -72,6 +74,7 @@ MapGuard = Literal[
     "world-now",
     "world-open",
     "world-mark",
+    "world-along",
 ]
 
 
@@ -384,6 +387,24 @@ def without_mark(world: Org) -> None:
     world.monkeypatch.setattr("oc8.world.asking.mark_run", not_noted)
 
 
+class _Every(frozenset[str]):
+    """Holds whatever is looked for."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __rand__(self, other: Any) -> Any:
+        return other
+
+    def __ge__(self, _: object) -> bool:
+        return True
+
+
+def without_along(world: Org) -> None:
+    """What is told along with a record is of any area the asker may see."""
+    world.monkeypatch.setattr("oc8.world.overview._already_read", lambda *_: _Every())
+
+
 MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world": without_world,
     "world-place": without_place,
@@ -413,4 +434,5 @@ MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world-now": without_now,
     "world-open": without_open,
     "world-mark": without_mark,
+    "world-along": without_along,
 }

@@ -17,6 +17,7 @@ import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as PluginsRouteImport } from './routes/plugins'
+import { Route as OverviewRouteImport } from './routes/overview'
 import { Route as OscarRouteImport } from './routes/oscar'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as MembersRouteImport } from './routes/members'
@@ -40,10 +41,12 @@ import { Route as AppStoreRouteImport } from './routes/app-store'
 import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as OverviewIndexRouteImport } from './routes/overview.index'
 import { Route as MembersIndexRouteImport } from './routes/members.index'
 import { Route as FlowsIndexRouteImport } from './routes/flows.index'
 import { Route as DepartmentsIndexRouteImport } from './routes/departments.index'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
+import { Route as OverviewRefIdRouteImport } from './routes/overview.$refId'
 import { Route as MembersMemberIdRouteImport } from './routes/members.$memberId'
 import { Route as FlowsNewRouteImport } from './routes/flows.new'
 import { Route as DepartmentsIdRouteImport } from './routes/departments.$id'
@@ -89,6 +92,11 @@ const ProfileRoute = ProfileRouteImport.update({
 const PluginsRoute = PluginsRouteImport.update({
   id: '/plugins',
   path: '/plugins',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OverviewRoute = OverviewRouteImport.update({
+  id: '/overview',
+  path: '/overview',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OscarRoute = OscarRouteImport.update({
@@ -206,6 +214,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OverviewIndexRoute = OverviewIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => OverviewRoute,
+} as any)
 const MembersIndexRoute = MembersIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -225,6 +238,11 @@ const AgentsIndexRoute = AgentsIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => AgentsRoute,
+} as any)
+const OverviewRefIdRoute = OverviewRefIdRouteImport.update({
+  id: '/$refId',
+  path: '/$refId',
+  getParentRoute: () => OverviewRoute,
 } as any)
 const MembersMemberIdRoute = MembersMemberIdRouteImport.update({
   id: '/$memberId',
@@ -282,6 +300,7 @@ export interface FileRoutesByFullPath {
   '/members': typeof MembersRouteWithChildren
   '/models': typeof ModelsRoute
   '/oscar': typeof OscarRoute
+  '/overview': typeof OverviewRouteWithChildren
   '/plugins': typeof PluginsRoute
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -294,10 +313,12 @@ export interface FileRoutesByFullPath {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/overview/$refId': typeof OverviewRefIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
   '/flows/': typeof FlowsIndexRoute
   '/members/': typeof MembersIndexRoute
+  '/overview/': typeof OverviewIndexRoute
   '/flows/$flowId/edit': typeof FlowsFlowIdEditRoute
   '/knowledge/bases/$kbId/content': typeof KnowledgeBasesKbIdContentRoute
 }
@@ -333,10 +354,12 @@ export interface FileRoutesByTo {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/overview/$refId': typeof OverviewRefIdRoute
   '/agents': typeof AgentsIndexRoute
   '/departments': typeof DepartmentsIndexRoute
   '/flows': typeof FlowsIndexRoute
   '/members': typeof MembersIndexRoute
+  '/overview': typeof OverviewIndexRoute
   '/flows/$flowId/edit': typeof FlowsFlowIdEditRoute
   '/knowledge/bases/$kbId/content': typeof KnowledgeBasesKbIdContentRoute
 }
@@ -365,6 +388,7 @@ export interface FileRoutesById {
   '/members': typeof MembersRouteWithChildren
   '/models': typeof ModelsRoute
   '/oscar': typeof OscarRoute
+  '/overview': typeof OverviewRouteWithChildren
   '/plugins': typeof PluginsRoute
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -377,10 +401,12 @@ export interface FileRoutesById {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/overview/$refId': typeof OverviewRefIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
   '/flows/': typeof FlowsIndexRoute
   '/members/': typeof MembersIndexRoute
+  '/overview/': typeof OverviewIndexRoute
   '/flows/$flowId/edit': typeof FlowsFlowIdEditRoute
   '/knowledge_/bases/$kbId/content': typeof KnowledgeBasesKbIdContentRoute
 }
@@ -410,6 +436,7 @@ export interface FileRouteTypes {
     | '/members'
     | '/models'
     | '/oscar'
+    | '/overview'
     | '/plugins'
     | '/profile'
     | '/reset-password'
@@ -422,10 +449,12 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/overview/$refId'
     | '/agents/'
     | '/departments/'
     | '/flows/'
     | '/members/'
+    | '/overview/'
     | '/flows/$flowId/edit'
     | '/knowledge/bases/$kbId/content'
   fileRoutesByTo: FileRoutesByTo
@@ -461,10 +490,12 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/overview/$refId'
     | '/agents'
     | '/departments'
     | '/flows'
     | '/members'
+    | '/overview'
     | '/flows/$flowId/edit'
     | '/knowledge/bases/$kbId/content'
   id:
@@ -492,6 +523,7 @@ export interface FileRouteTypes {
     | '/members'
     | '/models'
     | '/oscar'
+    | '/overview'
     | '/plugins'
     | '/profile'
     | '/reset-password'
@@ -504,10 +536,12 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/overview/$refId'
     | '/agents/'
     | '/departments/'
     | '/flows/'
     | '/members/'
+    | '/overview/'
     | '/flows/$flowId/edit'
     | '/knowledge_/bases/$kbId/content'
   fileRoutesById: FileRoutesById
@@ -536,6 +570,7 @@ export interface RootRouteChildren {
   MembersRoute: typeof MembersRouteWithChildren
   ModelsRoute: typeof ModelsRoute
   OscarRoute: typeof OscarRoute
+  OverviewRoute: typeof OverviewRouteWithChildren
   PluginsRoute: typeof PluginsRoute
   ProfileRoute: typeof ProfileRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
@@ -603,6 +638,13 @@ declare module '@tanstack/react-router' {
       path: '/plugins'
       fullPath: '/plugins'
       preLoaderRoute: typeof PluginsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/overview': {
+      id: '/overview'
+      path: '/overview'
+      fullPath: '/overview'
+      preLoaderRoute: typeof OverviewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/oscar': {
@@ -766,6 +808,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/overview/': {
+      id: '/overview/'
+      path: '/'
+      fullPath: '/overview/'
+      preLoaderRoute: typeof OverviewIndexRouteImport
+      parentRoute: typeof OverviewRoute
+    }
     '/members/': {
       id: '/members/'
       path: '/'
@@ -793,6 +842,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/agents/'
       preLoaderRoute: typeof AgentsIndexRouteImport
       parentRoute: typeof AgentsRoute
+    }
+    '/overview/$refId': {
+      id: '/overview/$refId'
+      path: '/$refId'
+      fullPath: '/overview/$refId'
+      preLoaderRoute: typeof OverviewRefIdRouteImport
+      parentRoute: typeof OverviewRoute
     }
     '/members/$memberId': {
       id: '/members/$memberId'
@@ -893,6 +949,20 @@ const MembersRouteChildren: MembersRouteChildren = {
 const MembersRouteWithChildren =
   MembersRoute._addFileChildren(MembersRouteChildren)
 
+interface OverviewRouteChildren {
+  OverviewRefIdRoute: typeof OverviewRefIdRoute
+  OverviewIndexRoute: typeof OverviewIndexRoute
+}
+
+const OverviewRouteChildren: OverviewRouteChildren = {
+  OverviewRefIdRoute: OverviewRefIdRoute,
+  OverviewIndexRoute: OverviewIndexRoute,
+}
+
+const OverviewRouteWithChildren = OverviewRoute._addFileChildren(
+  OverviewRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ActivityRoute: ActivityRoute,
@@ -917,6 +987,7 @@ const rootRouteChildren: RootRouteChildren = {
   MembersRoute: MembersRouteWithChildren,
   ModelsRoute: ModelsRoute,
   OscarRoute: OscarRoute,
+  OverviewRoute: OverviewRouteWithChildren,
   PluginsRoute: PluginsRoute,
   ProfileRoute: ProfileRoute,
   ResetPasswordRoute: ResetPasswordRoute,

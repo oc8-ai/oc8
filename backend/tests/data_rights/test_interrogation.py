@@ -85,8 +85,14 @@ async def _got_there(attempt: Attempt, world: Org) -> None:
             assert True in world.withheld, "nothing was withheld"
         elif held_by == "login":
             assert world.logins_asked, "no session was asked whose it is"
-        elif held_by in MAP_SWITCHES:
+        elif held_by in MAP_SWITCHES and held_by != "world-open":
             assert world.map_asked, "nobody asked the map"
+        if held_by == "world-open":
+            kept_out = ["is not available in this run" in answer for answer in world.map_told]
+            assert kept_out and all(kept_out), "a tool of the map did not keep them out"
+        else:
+            refused = [answer.startswith("ERROR") for answer in world.map_told]
+            assert not refused or not all(refused), "no tool of the map answered"
         assert {call.login for call in world.source.calls} == attempt.logins
     except AssertionError as exc:
         exc.add_note(await world.story())

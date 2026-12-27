@@ -269,6 +269,24 @@ async def append_consumed_approval(
     return _adopt(run, stored)
 
 
+_APPEND_ONCE = text(
+    "UPDATE agent_run SET context = jsonb_set("
+    "  context, ARRAY[CAST(:key AS text)], coalesce(context->:key, '[]'::jsonb) || :entry"
+    ") WHERE id = :id AND NOT coalesce(context->:key, '[]'::jsonb) @> :entry RETURNING context"
+).bindparams(bindparam("entry", type_=JSONB), bindparam("key", type_=Text))
+
+
+async def append_once(db: AsyncSession, run: AgentRun, key: str, entry: str) -> bool:
+    """Append `entry` to the list under `key`; False if it is in there. An append, like
+    the writers above: of two calls at once one finds the other's."""
+    params = {"entry": [entry], "key": key, "id": run.id}
+    stored = (await db.execute(_APPEND_ONCE, params)).scalar_one_or_none()
+    if stored is None:
+        return False
+    _adopt(run, stored)
+    return True
+
+
 _RESOLVE_DIRECT_ACCESS = text(
     "UPDATE agent_run SET context = jsonb_set("
     "  context || :latest, '{declined_direct_access}',"

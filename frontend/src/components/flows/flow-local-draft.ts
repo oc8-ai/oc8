@@ -5,7 +5,9 @@
 import { newStageDraft, STAGE_OUTCOMES } from "@/components/flows/flow-draft";
 import type { Layout } from "@/components/flows/flow-graph";
 import type { EditorDraft } from "@/components/flows/use-flow-editor";
-import { FLOW_DRAFT_PREFIX, flowDraftsHeld } from "@/lib/flow-draft-storage";
+import { flowDraftPrefix, flowDraftsHeld } from "@/lib/flow-draft-storage";
+
+export { shortHash } from "@/lib/flow-draft-storage";
 
 /** The shape of what is kept: a draft kept in another shape (by an older
  *  or newer editor) is dropped rather than restored. Raise it whenever
@@ -25,21 +27,6 @@ export interface StoredFlowDraft {
   copilotDraftId?: string;
 }
 
-const FNV_OFFSET = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x100000001b3n;
-const U64 = 0xffffffffffffffffn;
-
-/** A short hash of `text` (64-bit FNV-1a, hex): synchronous, so a key can be
- *  built while rendering. Not for secrets; it only keeps a person's subject
- *  (an OIDC `sub` may be an email) out of the key names. */
-export function shortHash(text: string): string {
-  let h = FNV_OFFSET;
-  for (const byte of new TextEncoder().encode(text)) {
-    h = ((h ^ BigInt(byte)) * FNV_PRIME) & U64;
-  }
-  return h.toString(16).padStart(16, "0");
-}
-
 /** Per tenant and person (on a shared browser the next one must not get the
  *  last one's edits; a sign-out also clears them all) and per flow, or `new`
  *  for a flow not yet published. The person is a hash of their subject.
@@ -50,7 +37,7 @@ export function flowDraftKey(
   flowId: string | null,
 ): string | null {
   if (!tenantId || !userId) return null;
-  return `${FLOW_DRAFT_PREFIX}${tenantId}-${shortHash(userId)}-${flowId ?? "new"}`;
+  return `${flowDraftPrefix(tenantId, userId)}${flowId ?? "new"}`;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>

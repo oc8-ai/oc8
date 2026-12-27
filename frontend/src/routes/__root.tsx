@@ -9,6 +9,7 @@ import {
   Scripts,
 } from "@tanstack/react-router";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
@@ -22,12 +23,13 @@ import {
   hasCommunitySession,
   needsSessionRestore,
   restoreSession,
+  whenAnotherPersonSignsIn,
 } from "../lib/api";
 import { DevSignIn } from "../components/dev-sign-in";
 import { listenForWorkerNavigation, registerAppWorker } from "../lib/app-worker";
 import { THEME_COLORS } from "../lib/theme-color";
 import { useKeyboardInset } from "../hooks/use-keyboard-inset";
-import { rememberReturnPath } from "../lib/return-path";
+import { dropSearchedWord, rememberReturnPath } from "../lib/return-path";
 
 const AUTH_CONFIG_URL =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8099/api/v1";
@@ -112,6 +114,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setRestore(outcome === "unreachable" ? "offline" : "idle"),
     );
   }, []);
+
+  // Signed out for good: a word searched for before must not wait for whoever
+  // signs in next, also where a step back has led to it.
+  const signedOut =
+    hydrated &&
+    authMode !== null &&
+    restore === "idle" &&
+    !hasDevSession() &&
+    !hasCommunitySession();
+  useEffect(() => {
+    if (signedOut) dropSearchedWord();
+  }, [signedOut]);
 
   useEffect(() => {
     setHydrated(true);
@@ -339,6 +353,28 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+/** Seen only where the reload does not come at once. */
+function SessionEnded() {
+  const t = useT();
+  return (
+    <main className="flex min-h-screen flex-col items-center justify-center gap-3 px-4 text-center text-sm text-muted-foreground">
+      <p>
+        {t(
+          "The sign-in changed in another tab.",
+          "In einem anderen Tab hat sich die Anmeldung geändert.",
+        )}
+      </p>
+      <button
+        type="button"
+        onClick={() => window.location.reload()}
+        className="h-8 rounded-md border border-border bg-panel px-3 text-xs font-medium text-foreground transition hover:bg-accent"
+      >
+        {t("Reload", "Neu laden")}
+      </button>
+    </main>
+  );
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -384,6 +420,21 @@ function RootComponent() {
   // On every route, signed in or not: the installed app caches its build
   // files from the first visit. Push reuses this registration later.
   useEffect(() => registerAppWorker(), []);
+  // Everything on this page belongs to whoever was signed in until now. It goes
+  // before the reload, which a page may hold up with a question.
+  const [ended, setEnded] = useState(false);
+  useEffect(
+    () =>
+      whenAnotherPersonSignsIn(() => {
+        try {
+          flushSync(() => setEnded(true));
+          queryClient.clear();
+        } finally {
+          window.location.reload();
+        }
+      }),
+    [queryClient],
+  );
   // A tapped notification asks the open app to route itself, not reload.
   const appRouter = useRouter();
   useEffect(
@@ -392,6 +443,13 @@ function RootComponent() {
   );
   useKeyboardInset();
 
+  if (ended) {
+    return (
+      <LanguageProvider>
+        <SessionEnded />
+      </LanguageProvider>
+    );
+  }
   return (
     <QueryClientProvider client={queryClient}>
       {/* Around the live updates and the edition's gate: both speak the reader's language. */}

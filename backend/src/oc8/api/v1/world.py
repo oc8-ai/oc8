@@ -531,11 +531,11 @@ async def list_links(
     paged = _links_of(principal, ref_id, kind)
     after = paged.after(cursor)
     async with _question(db, principal) as sight:
-        found = await read.links(db, sight, ref_id, kind, after=after)
+        found = await read.links(db, sight, ref_id, [kind], most=read.MOST_LINKED, after=after)
     if found is None:
         raise _nothing(sight.silent)
     answer = WorldLinksDTO.model_validate(found)
-    return answer.model_copy(update={"cursor": paged.cursor(found.next)})
+    return answer.model_copy(update={"cursor": paged.cursor(found.next_links.get(kind))})
 
 
 @router.get("/things/{ref_id}/history", response_model=WorldHistoryDTO, dependencies=_VIEW)

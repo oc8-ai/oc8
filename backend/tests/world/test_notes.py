@@ -490,6 +490,17 @@ async def test_a_long_list_says_there_is_more_and_counts_no_hidden_one(chart: Ch
     assert len(seen["notes"]) == read.MOST_NOTES and seen["moreNotes"] is True
 
 
+async def test_an_agent_hears_that_there_are_more_notes(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    row = {"created_at": ago(hours=1), "member_id": None, "by_agent": False}
+    for n, more in ((read.MOST_NOTES, False), (1, True)):
+        await _put(chart, firm, *({**row, "text": f"n{i}"} for i in range(n)))
+        seen = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+        assert ("there_may_be_more: true" in seen) is more
+
+
 async def _put(chart: Chart, ref: uuid.UUID, *rows: dict[str, Any]) -> None:
     async with chart.acme.app_session(chart.acme.tenant) as db:
         one = await db.get_one(m.WorldRef, ref)
@@ -552,13 +563,15 @@ async def test_who_is_offered_to_write_notes(chart: Chart) -> None:
         (oscar, {"who": anna}, False),
         (own, {"who": anna}, False),
     ):
-        who = dict(who)
-        people = [who.pop("who")] if "who" in who else []
-        run_id = await _run_of(chart, asked, *people, **who)
+        rest = dict(who)
+        people = [rest.pop("who")] if "who" in rest else []
+        run_id = await _run_of(chart, asked, *people, **rest)
         async with chart.acme.app_session(chart.acme.tenant) as db:
             await inherit_areas(db, await db.get_one(m.AgentRun, run_id))
         offered = await _offers(chart, run_id, asked)
-        assert "world_look" in offered and ("world_note" in offered) is may
+        # Somebody outside has none of the tools.
+        assert ("world_look" in offered) is (who != _of(OUTSIDE))
+        assert ("world_note" in offered) is may
         call = {"ref": str(firm), "text": "x"}
         said = await _in_process(chart, run_id, asked, "world_note", call)
         assert said.startswith("Noted" if may else "ERROR"), said
@@ -586,7 +599,7 @@ async def test_somebody_outside_hears_of_no_note(chart: Chart) -> None:
     await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
     run_id = await _run_of(chart, agent, **_of(OUTSIDE))
     seen = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
-    assert "Solar21" in seen and "difficult" not in seen and "note" not in _inside(seen)
+    assert seen.startswith("ERROR") and "difficult" not in seen
     async with chart.asks(OUTSIDE, agent) as (db, sight):
         thing = await read.view(db, sight, firm)
         assert thing is not None and (thing.notes, thing.more_notes) == ([], False)

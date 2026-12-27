@@ -11,6 +11,7 @@ import {
   FileText,
   ListChecks,
   MessageSquare,
+  Network,
   Play,
   Sparkles,
   Workflow,
@@ -30,6 +31,7 @@ export const KIND_ICONS: Record<string, LucideIcon> = {
   chat_session: MessageSquare,
   skill: Sparkles,
   flow: Workflow,
+  thing: Network,
 };
 
 /** The icon for `kind`, a book for one this build does not know yet. */
@@ -63,6 +65,8 @@ export function kindLabel(kind: string, t: (en: string, de?: string) => string):
       return t("Skill", "Skill");
     case "flow":
       return t("Flow", "Flow");
+    case "thing":
+      return t("Entry from the company overview", "Eintrag aus der Firmenübersicht");
     default:
       return kind;
   }

@@ -205,6 +205,20 @@ def area_of(entry: str) -> tuple[str, frozenset[str] | None]:
     return system, None if area == UNPLACED else frozenset({area})
 
 
+def entries_in(system: str, areas: Collection[str], owner: uuid.UUID | None) -> frozenset[str]:
+    """The entries of a read of `areas` (empty: nobody can tell which) of the system, or on
+    `owner`'s own login."""
+    if owner is not None:
+        return frozenset({f"{system}:member:{owner}"})
+    return frozenset(f"{system}:{area}" for area in areas or {UNPLACED})
+
+
+def system_in(entry: str) -> str:
+    """The system an entry is of (`system_key`)."""
+    own = member_of(entry)
+    return entry.removesuffix(f":member:{own}") if own is not None else area_of(entry)[0]
+
+
 async def note_areas(
     db: AsyncSession,
     run: m.AgentRun,
@@ -229,9 +243,9 @@ async def note_areas(
             owner = (await resolve_asker(db, run)).member_id
         if owner is None:
             raise ValueError("an own login of nobody")
-        entries = {f"{tool_key}:member:{owner}"}
     else:
-        entries = {f"{tool_key}:{area}" for area in areas or {UNPLACED}}
+        owner = None
+    entries = entries_in(tool_key, areas, owner)
     readers = read_by(None if members_login else run.agent_id, entries)
     await take_over(db, run, entries, readers=readers, unasked=unasked)
 

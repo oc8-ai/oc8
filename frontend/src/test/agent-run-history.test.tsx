@@ -121,6 +121,26 @@ describe("AgentRunHistory", () => {
     expect(screen.getByText("Weigh the inbox.")).toBeTruthy();
   });
 
+  it.each([
+    ["nothing", false, /worked without the entry from the company overview/],
+    ["nothing", true, /worked without the entry from the company overview/],
+    ["not_read", false, /could not be read at that time/],
+    ["given", false, null],
+    [null, false, null],
+  ])("says what became of the thing it was started from (%s, withheld: %s)", async (...row) => {
+    const [thing, contentHidden, text] = row;
+    const answer = getMock.getMockImplementation()!;
+    getMock.mockImplementation((url: string) =>
+      url === "/runs/r1" ? Promise.resolve({ ...FAILED_RUN, thing, contentHidden }) : answer(url),
+    );
+    renderHistory();
+    const rows = await screen.findAllByTestId("run-history-row");
+    fireEvent.click(within(rows[0]).getAllByRole("button")[0]);
+    await screen.findByText("run r1");
+    if (text) expect(screen.getByText(text)).toBeInTheDocument();
+    else expect(screen.queryByText(/company overview/)).toBeNull();
+  });
+
   it("says so when the agent has never run", async () => {
     getMock.mockImplementation(() => Promise.resolve({ items: [], totalCount: 0 }));
     renderHistory();

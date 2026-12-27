@@ -27,6 +27,10 @@ longer offered to custom roles. Who sees and manages a flow follows the
 department seat and its **Manage flows** switch (see [Users](users.md) and
 [Flows](flows.md#who-sees-and-manages-flows)).
 
+A role you built yourself opens the company overview only with the right
+`world:view`. No role shows records there: see
+[Company overview, Rights](../company-overview.md#rights).
+
 ## What you do here
 
 1. Decide on the agents under **Agents that need a decision**, if the list is

@@ -48,9 +48,14 @@ WORLD_LOOK = NeutralTool(
     description=(
         "Everything the overview has on one thing: its records with facts, notes, linked orders, "
         "invoices and so on, history with decisions, the queries world_ask takes, and the tool "
-        "that reads a record in its system."
+        "that reads a record in its system. With `kinds` only its linked records of these, and "
+        "more of them."
     ),
-    parameters={"type": "object", "properties": {"ref": _REF}, "required": ["ref"]},
+    parameters={
+        "type": "object",
+        "properties": {"ref": _REF, "kinds": {"type": "array", "items": {"type": "string"}}},
+        "required": ["ref"],
+    },
 )
 
 WORLD_CONNECT = NeutralTool(
@@ -99,15 +104,13 @@ NO_NOTES: Final = (
     "No note can be written in this run: its work may come from a private conversation, and "
     "others read notes."
 )
-#: What an agent may use for somebody outside the organisation.
-FOR_OUTSIDE: Final = frozenset({WORLD_FIND.name, WORLD_LOOK.name})
 
 
 def offered_of(names: Collection[str]) -> list[NeutralTool]:
     """These tools as a model is offered them. One that may look and not note is told, or
     it promises a note."""
     offered = [tool for tool in WORLD_TOOLS if tool.name in names]
-    if WORLD_NOTE.name in names or set(names) <= FOR_OUTSIDE:
+    if WORLD_NOTE.name in names:
         return offered
     told = replace(WORLD_LOOK, description=f"{WORLD_LOOK.description} {NO_NOTES}")
     return [told if tool is WORLD_LOOK else tool for tool in offered]
