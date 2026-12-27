@@ -15,12 +15,13 @@ from sqlalchemy import delete, select
 from oc8 import models as m
 from oc8.approvals.service import decide_approval
 from oc8.authz.scope import AgentActor
+from oc8.chat.context import registry
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.collab.flow_context import FLOW_ASKER_KEY, FLOW_ROOT_KEY, TRIGGER_ID_KEY
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.conversations.log import HISTORY_LIMIT, recent
 from oc8.data_rights.asker import ASKER_KEY, AUTOMATIC, Asker, asker_stamp
-from oc8.data_rights.private_work import PRIVATE_WORDS_KEY, holds_private_words
+from oc8.data_rights.private_work import _SET_UP, _TOLD, PRIVATE_WORDS_KEY, holds_private_words
 from oc8.data_rights.results import content_audience, hidden_runs, readable_runs
 from oc8.data_rights.touched import (
     AREAS_KEY,
@@ -872,3 +873,8 @@ async def test_whose_data_a_memory_holds_still_hides_the_note(chart: Chart) -> N
         async with chart.asks(who) as (db, sight):
             thing = await read.view(db, sight, firm)
             assert thing is not None and bool(thing.notes) is sees
+
+
+async def test_every_kind_a_chat_can_point_at_is_known() -> None:
+    """One that nobody sorted counts as private: its pins would silently stop notes."""
+    assert set(registry.RESOLVERS) == {*_TOLD, *_SET_UP}
