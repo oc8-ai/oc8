@@ -343,6 +343,17 @@ async def test_a_long_list_says_there_is_more_and_counts_no_hidden_one(chart: Ch
     assert len(seen["notes"]) == read.MOST_NOTES and seen["moreNotes"] is True
 
 
+async def test_an_agent_hears_that_there_are_more_notes(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    row = {"created_at": ago(hours=1), "member_id": None, "by_agent": False}
+    for n, more in ((read.MOST_NOTES, False), (1, True)):
+        await _put(chart, firm, *({**row, "text": f"n{i}"} for i in range(n)))
+        seen = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+        assert ("there_may_be_more: true" in seen) is more
+
+
 async def _put(chart: Chart, ref: uuid.UUID, *rows: dict[str, Any]) -> None:
     async with chart.acme.app_session(chart.acme.tenant) as db:
         one = await db.get_one(m.WorldRef, ref)
