@@ -34,10 +34,11 @@ before this rule brings its chats with Oscar back.
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import wraps
 from typing import Any, Final
 
 from sqlalchemy import (
@@ -129,7 +130,35 @@ def _ids_as_text(name: str, tenant_id: uuid.UUID, prefix: str = "") -> Select[tu
     return select(func.concat(prefix, cast(ids.c.id, String)))
 
 
-@lru_cache(maxsize=1)  # as `_quoting`
+class _Parts(threading.local):
+    """The query parts of the organisation asked for last, by who builds them."""
+
+    tenant_id: uuid.UUID | None = None
+    built: Mapping[Callable[[uuid.UUID], CTE], CTE] = {}
+
+
+_parts = _Parts()
+
+
+def _part(build: Callable[[uuid.UUID], CTE]) -> Callable[[uuid.UUID], CTE]:
+    """One object per organisation, so that a statement asking it often reads the runs once.
+    The parts are built of each other, and no statement takes two of one name: they are
+    replaced all together, never one by one. Per thread, as a statement is put together
+    without a pause, but in threads several are at once."""
+
+    @wraps(build)
+    def part(tenant_id: uuid.UUID) -> CTE:
+        if _parts.tenant_id != tenant_id:
+            _parts.tenant_id, _parts.built = tenant_id, {}
+        if build not in _parts.built:
+            made = build(tenant_id)
+            _parts.built = {**_parts.built, build: made}
+        return _parts.built[build]
+
+    return part
+
+
+@_part
 def _told_runs(tenant_id: uuid.UUID) -> CTE:
     """The runs that were told of a member's own, by their mark."""
     context = m.AgentRun.context
@@ -149,7 +178,7 @@ def _told_runs(tenant_id: uuid.UUID) -> CTE:
     )
 
 
-@lru_cache(maxsize=1)
+@_part
 def _own_flows(tenant_id: uuid.UUID) -> CTE:
     """The flow runs with such a run in them, or begun by what one said."""
     told = _told_runs(tenant_id)
@@ -177,7 +206,7 @@ def _own_handoff(handoff: FromClause, tenant_id: uuid.UUID) -> ColumnElement[boo
     )
 
 
-@lru_cache(maxsize=1)
+@_part
 def _own_tasks(tenant_id: uuid.UUID) -> CTE:
     """The tasks of such runs, whose titles say what they were told, and those handed on
     from there, which may not have begun yet."""
@@ -193,7 +222,7 @@ def _own_tasks(tenant_id: uuid.UUID) -> CTE:
     ).cte("own_task")
 
 
-@lru_cache(maxsize=1)
+@_part
 def _own_runs(tenant_id: uuid.UUID) -> CTE:
     """Those runs, and the others of their tasks."""
     of_task = select(m.AgentRun.id).where(
@@ -203,7 +232,7 @@ def _own_runs(tenant_id: uuid.UUID) -> CTE:
     return union(select(_told_runs(tenant_id).c.id), of_task).cte("own_run")
 
 
-@lru_cache(maxsize=1)
+@_part
 def _own_chats(tenant_id: uuid.UUID) -> CTE:
     """The chats such a run was a turn of. Whole: later turns quote it."""
     runs = select(_own_runs(tenant_id).c.id)
@@ -240,7 +269,7 @@ def _own_flow(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     return _is_own("flow_run", table, tenant_id)
 
 
-@lru_cache(maxsize=1)
+@_part
 def _lost_tasks(tenant_id: uuid.UUID) -> CTE:
     task, parent = (table_by_name("task").alias(name) for name in ("lost", "from_task"))
     run = table_by_name("agent_run")
@@ -344,7 +373,7 @@ def _oscars_file(file: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     )
 
 
-@lru_cache(maxsize=1)  # one object: a statement asking it often reads the runs once
+@_part
 def _quoting(tenant_id: uuid.UUID) -> CTE:
     """The ordinary runs whose context names something of Oscar's, or something
     that is gone: `build_manifest` copied its text into them. And, on from

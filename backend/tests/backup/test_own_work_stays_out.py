@@ -4,18 +4,23 @@ backup, whoever did it: what Oscar read is theirs alone, also once he handed it 
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import re
+import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from sqlalchemy import cast, select, text, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
+from oc8.backup import oscar
 from oc8.backup.service import restore_from_archive
 from oc8.backup.tables import table_by_name
 from oc8.collab.flow_context import FLOW_ROOT_KEY
@@ -165,6 +170,10 @@ async def _work(
 
 @pytest.fixture
 async def world(app_session: AppSessionFactory) -> World:
+    return await _organisation(app_session)
+
+
+async def _organisation(app_session: AppSessionFactory) -> World:
     tenant = uuid.uuid4()
     own: dict[str, list[uuid.UUID]] = {}
     plain: dict[str, list[uuid.UUID]] = {}
@@ -302,3 +311,41 @@ async def test_a_task_oscar_handed_on_whose_run_is_gone_stays_out(
     assert "LOST-" not in gzip.decompress(data).decode()
     titles = {row["title"] for row in _read(data)[1]["task"]}
     assert {"plain", "worked", "beside"} <= titles and "his" not in titles
+
+
+async def test_two_organisations_export_at_the_same_time(app_session: AppSessionFactory) -> None:
+    both = [await _organisation(app_session) for _ in range(2)]
+    for _ in range(3):
+        archives = await asyncio.gather(*(_export(app_session, one.tenant) for one in both))
+        for one, other, data in zip(both, reversed(both), archives, strict=True):
+            raw = gzip.decompress(data).decode("utf-8", "replace")
+            assert OWN not in raw and str(other.tenant) not in raw
+            there = {row["id"] for rows in _read(data)[1].values() for row in rows}
+            assert {str(i) for ids in one.plain.values() for i in ids} <= there
+            for ids in (*other.plain.values(), *other.own.values(), *one.own.values()):
+                assert there.isdisjoint(map(str, ids))
+
+
+def _asks_all(tenant: uuid.UUID) -> None:
+    for name in oscar.RULES:
+        said = select(table_by_name(name).c.id).where(*oscar.not_oscars(name, tenant))
+        compiled = said.compile(dialect=postgresql.dialect())
+        assert {v for v in compiled.params.values() if isinstance(v, uuid.UUID)} <= {tenant}
+
+
+async def test_an_export_that_stopped_halfway_does_not_spoil_the_next() -> None:
+    one, other = uuid.uuid4(), uuid.uuid4()
+    for first, then in (("chat_session", "flow_run"), ("task", "agent_run")):
+        oscar.not_oscars(first, one)
+        oscar.not_oscars(then, other)
+        _asks_all(one)
+
+
+async def test_exports_in_two_threads_do_not_mix() -> None:
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(2) as threads:
+            list(threads.map(_asks_all, [uuid.uuid4() for _ in range(8)]))
+    finally:
+        sys.setswitchinterval(before)
