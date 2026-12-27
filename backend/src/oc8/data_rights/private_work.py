@@ -28,15 +28,19 @@ async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
         chain = [current]
         async for ancestor in causal_ancestors(db, current, through_decisions=True):
             chain.append(ancestor)
-        root = chain[-1]
-        if has_causal_link(root, through_decisions=True):
-            return True
+        top = chain[-1]
+        if has_causal_link(top, through_decisions=True):
+            # The walk ends after so many links and goes on from there. Where it got no
+            # further, the run before is gone, or the chain is a circle.
+            if top is current or top.id in seen:
+                return True
+            waiting.append(chain.pop())
         for one in chain:
             seen.add(one.id)
             if await _is_private(db, one):
                 return True
             runs, flows = await handed_to(db, one)
-            if one is root and not runs and not flows and not await _is_a_beginning(db, one):
+            if one is top and not runs and not flows and not await _is_a_beginning(db, one):
                 return True
             behind = await _set_off_by(db, flows)
             if behind is None:

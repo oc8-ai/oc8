@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.collab.flow_context import FLOW_ROOT_KEY
@@ -300,6 +300,36 @@ async def test_a_handoff_somebody_raised_by_hand_is_no_secret(chart: Chart) -> N
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.AgentRun).where(m.AgentRun.id == begun))
     assert not await _may(chart, raised, agent)
+
+
+async def _anna(chart: Chart) -> uuid.UUID:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        found = await db.scalar(
+            select(m.OrgMember.id).where(m.OrgMember.subject == "anna@acme.test")
+        )
+        assert found is not None
+        return found
+
+
+async def test_a_lead_that_hands_on_work_again_and_again_may_note(chart: Chart) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    for where, may in (("schedule", True), ("oscar", False)):
+        run_id = await _begins(chart, where)
+        for _ in range(8):
+            run_id = await _woken(chart, agent, run_id)
+        assert await _may(chart, run_id, agent) is may
+        await chart.acme.change(m.OrgMember, await _anna(chart), subject=uuid.uuid4().hex)
+
+
+async def test_a_chain_that_goes_in_a_circle_tells_no_origin(chart: Chart) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    first = await _begins(chart, "schedule")
+    last = first
+    for _ in range(20):
+        last = await _delegated(chart, agent, last)
+    of = {**STAMP, "parent_run_id": str(last)}
+    await chart.acme.change(m.AgentRun, first, source="delegation", context=of)
+    assert not await _may(chart, last, agent)
 
 
 # ------------------------------------------------------------------- when it is asked
