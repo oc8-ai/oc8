@@ -13,7 +13,7 @@ from oc8 import models as m
 from oc8.agent.control_tools import SEARCH_MEMORY
 from oc8.approvals.content import read_data
 from oc8.backup.oscar import not_oscars
-from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED
 from oc8.data_rights.results import content_audience, flow_hidden, hidden_among
 from oc8.data_rights.touched import (
     FLOW_AREAS_KEY,
@@ -68,8 +68,13 @@ async def _remembers(desk: Desk, run_id: uuid.UUID) -> bool:
 
 
 async def _outside(desk: Desk) -> list[uuid.UUID]:
-    """A customer on a messenger, and somebody on a public chat of a webhook."""
-    return [await desk.customer(), await desk.called()]
+    """A customer on a messenger, somebody on a public chat of a webhook, and an event
+    nobody can tell the cause of."""
+    return [
+        await desk.customer(),
+        await desk.called(),
+        await desk.called(UNIDENTIFIED, "event"),
+    ]
 
 
 # ------------------------------------------------------------------------- not outside
@@ -130,7 +135,7 @@ async def test_nor_is_a_file_or_a_lesson_of_such_a_run(
     looked_up: uuid.UUID,
 ) -> None:
     await desk.file(looked_up, f"{looked_up}.txt")
-    [customer, stranger] = await _outside(desk)
+    [customer, stranger, _] = await _outside(desk)
     assert await _reads(desk, stranger, [looked_up]) == set()
     reader = await desk.asked_by(desk.ben)
     async with desk.world.app_session(desk.world.tenant) as db:
