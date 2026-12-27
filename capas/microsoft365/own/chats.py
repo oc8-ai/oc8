@@ -8,8 +8,8 @@ in last back to the end of the window. One that is written in meanwhile moves to
 so where that took more than a page the front is looked at once more.
 
 Core takes a chat that did not come for gone. So one is left out only where Graph says
-clearly that it is gone or not for this member; after any other error, and where a reading
-has no end, there is no good reading."""
+clearly that it is gone or not for this member, or where there are more than anybody has;
+after any other error there is no good reading."""
 
 from __future__ import annotations
 
@@ -74,7 +74,8 @@ _MEMBERS_IN_ONE: Final = 25
 PAGE_SIZE: Final = _MEMBERS_IN_ONE // 2
 _MEMBERS_AT_ONCE: Final = 100
 _MOST_PAGES: Final = 30
-#: Pages of chats in one reading, the look at the front included.
+#: Pages of chats in one reading. Of more the newest are read. Also the most of the look at
+#: the front, which has failed if it takes more.
 _MOST_LISTS: Final = 200
 #: Seconds after which what is found of a page is stored before the rest of it: asking for
 #: the members of many groups may take longer than a pass.
@@ -98,6 +99,8 @@ class Chats:
                     break
                 yield reading.token()
             if reading.at.get("refused") and not reading.at.get("answered"):
+                # What else was on the page is kept.
+                yield OwnToken(reading.token().value, is_progress=False)
                 # Not one chat but all of them: that is not about the chats.
                 raise ResyncRequired
             if (
@@ -175,23 +178,33 @@ class _Reading:
         is_front = self.at.get("front") is True
         # The latest first, so all that follow one from before are older still.
         back_to = moment(self.at["newest"]) if is_front else window.since
-        if page.link is not None and not any(when < back_to for when in times):
-            self._go_on_to(page.link)
+        if (
+            page.link is not None
+            and not any(when < back_to for when in times)
+            and self._goes_on_to(page.link)
+        ):
             return True
         self.at.pop("link", None)
         if is_front or is_first or "newest" not in self.at:
             return False
         # It has the same links as the first time.
-        self.at["front"], self.at["links"] = True, []
+        self.at.update(front=True, links=[], lists=0)
         return True
 
-    def _go_on_to(self, link: str) -> None:
-        """A reading that would not end has failed, and does not go on where it was."""
+    def _goes_on_to(self, link: str) -> bool:
+        """Not beyond the bound. A reading in a circle has failed, and does not go on where
+        it was."""
         mark = hashlib.sha256(link.encode()).hexdigest()[:16]
         links, lists = self.at.get("links", []), self.at.get("lists", 0) + 1
-        if mark in links or lists >= _MOST_LISTS:
+        is_beyond = lists >= _MOST_LISTS
+        if mark in links or (is_beyond and self.at.get("front") is True):
             raise ResyncRequired
+        if is_beyond:
+            most = _MOST_LISTS * PAGE_SIZE
+            logger.warning("own: too many chats, only the newest %d chats are read", most)
+            return False
         self.at.update(link=link, links=[*links, mark], lists=lists)
+        return True
 
     async def entries(
         self, items: list[dict[str, Any]], window: Window

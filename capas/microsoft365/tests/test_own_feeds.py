@@ -1312,6 +1312,18 @@ async def test_all_that_are_asked_about_refused_is_no_good_reading(
     assert "first" in talks.entries and "big" not in talks.entries
 
 
+async def test_what_else_was_read_comes_through_beside_a_group_that_is_refused(
+    graph: FakeGraph, talks: Reader
+) -> None:
+    graph.chats = [conversation("a"), many("big", lastMessagePreview={"createdDateTime": at(9)})]
+    graph.instead = refused(403)
+    with pytest.raises(ResyncRequired):
+        await talks.read()
+    # Core stores what came before a token, and does not take that for progress.
+    assert set(talks.entries) == {"a"} and isinstance(talks.said[-1], OwnToken)
+    assert not talks.said[-1].is_progress
+
+
 async def test_members_on_too_many_pages_are_not_told_as_all(
     graph: FakeGraph, talks: Reader
 ) -> None:
@@ -1366,16 +1378,52 @@ async def test_links_that_go_in_a_circle_are_a_failed_reading(
     assert asked(graph, "/me/chats") <= round_ + 1
 
 
-async def test_a_reading_has_an_end(
-    graph: FakeGraph, talks: Reader, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("too_many", [False, True])
+async def test_of_too_many_chats_the_newest_are_read(
+    graph: FakeGraph,
+    talks: Reader,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    too_many: bool,
 ) -> None:
     """Also over many calls, each of which goes on from a token."""
-    monkeypatch.setattr(chats, "_MOST_LISTS", 5, raising=False)
-    graph.chats = [conversation(f"a{n:02}") for n in range(chats.PAGE_SIZE * 8)]
+    monkeypatch.setattr(chats, "_MOST_LISTS", 5)
+    most = chats.PAGE_SIZE * 5
+    when = dt.datetime(2027, 1, 10, tzinfo=dt.UTC)
+    graph.chats = [
+        conversation(f"a{n:03}", (when - dt.timedelta(minutes=n)).isoformat())
+        for n in range(most + (1 if too_many else 0))
+    ]
+    for _ in range(5):
+        await talks.read(pages=1)
+    # One that is written in meanwhile is not lost to it.
+    graph.chats[-1]["lastMessagePreview"]["createdDateTime"] = at(11)
+    await talks.read()
+    newest = {f"a{n:03}" for n in range(most)}
+    assert set(talks.entries) == newest | {graph.chats[-1]["id"]}
+    assert asked(graph, "/me/chats") == 6
+    assert (f"newest {most} chats" in caplog.text) is too_many
+
+
+async def test_a_front_without_an_end_is_a_failed_reading(
+    graph: FakeGraph, talks: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chats, "_MOST_LISTS", 5)
+    turn = 0
+
+    def instead(request: httpx.Request) -> httpx.Response | None:
+        nonlocal turn
+        if not request.url.path.endswith("/me/chats"):
+            return None
+        turn += 1
+        link = f"{GRAPH}/me/chats?$skiptoken={turn}"
+        said = {"value": [conversation("a")], "@odata.nextLink": link}
+        return httpx.Response(200, json=said)
+
+    graph.instead = instead
     with pytest.raises(ResyncRequired):
-        for _ in range(9):
-            await talks.read(pages=1)
-    assert asked(graph, "/me/chats") <= 6
+        await talks.read()
+    assert asked(graph, "/me/chats") == 10
 
 
 HOLDS = ["Chat.ReadBasic", "https://graph.microsoft.com/Chat.Read", "chat.readwrite"]

@@ -13,7 +13,9 @@ brings with its number. Only once it has ended are those without it removed: the
 gone, or the window has left them behind.
 
 A feed that waits for its member to look (`when_looked_at`) is read as a whole each time:
-once a night, and when `own.daily` says so. That is asked before each pass over it.
+once a night, and when `own.daily` says so. That is asked before each pass over it. Such a
+reading that brings nothing, or is told that the scope is missing, has failed where there
+are entries: only what else it brings says that it was a list.
 
 No subject, address or error text reaches a log line, a problem or a notice: of an error
 only its class, as even the database quotes what it was given.
@@ -59,7 +61,7 @@ from oc8.world.own.contract import (
 from oc8.world.own.daily import LONGEST_WAIT, WAIT_AS_AFTER, Daily
 from oc8.world.own.gone import Login, back_to_offer, login_edited
 from oc8.world.own.sources import feeds_of, login_of, offer, opens
-from oc8.world.own.store import account_of, put, remove, remove_unread
+from oc8.world.own.store import account_of, put, readings_held, remove, remove_unread
 
 logger = logging.getLogger(__name__)
 
@@ -475,6 +477,16 @@ class _Pass:
                     # It had no token to refuse.
                     raise _Later("no_answer") from None
                 self._begin_anew()
+            except _Stop as exc:
+                if exc.problem != "scope_missing" or not registered.when_looked_at:
+                    raise
+                # The login has it as far as is known (`_feed`), and was read by it before.
+                async with tenant_session(self.tenant_id) as db:
+                    held = await readings_held(db, self.source, self.began)
+                if not held:
+                    raise
+                self.progress = self.progress.with_(at=None)
+                raise _Later("no_answer") from None
 
     def _begin_anew(self) -> None:
         self.progress = self.progress.anew(self.night)
@@ -545,6 +557,14 @@ class _Pass:
             if not await put(db, self.source, changes, now=self.began, reading=reading):
                 raise _Lost
             await remove(db, self.source, [there for there, one in waiting.items() if one is None])
+            held = await readings_held(db, self.source, self.began) if self._daily else ()
+            if held and reading not in held:
+                if ended:
+                    self.progress = self.progress.with_(at=None)
+                    raise _Later("no_answer")
+                # Pages without an entry are no progress yet.
+                stuck = self.progress
+                progress = progress.with_(failures=stuck.failures, stuck_since=stuck.stuck_since)
             if ended:
                 if self.progress.whole:
                     await remove_unread(db, self.source, reading)

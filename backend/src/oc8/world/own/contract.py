@@ -149,7 +149,9 @@ class OwnFeed(Protocol):
         Everything else is tried again later.
 
         A feed registered with `when_looked_at` is always asked for everything: a token
-        leads on within one reading and is dropped at its end.
+        leads on within one reading and is dropped at its end. While entries of it are
+        stored, a reading that brings none, and `ScopeMissing`, count as an error that
+        passes.
 
         A call is cancelled after a minute. Let `CancelledError` pass: a feed that keeps
         it is left behind, what it says is dropped, and it is not called again in this

@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -802,18 +803,148 @@ async def test_unless_its_member_switched_it_off_or_was_only_offered_it(own: Own
     assert (row.state, row.problem) == ("offered", None)
 
 
-@pytest.mark.parametrize("how", ["signed in with less", "a pass sees it", "said by the feed"])
+async def _again(own: Own) -> str | None:
+    """Its member looks, once they may."""
+    own.clock += HOUR
+    await _look(own)
+    return (await own.once()).problem
+
+
+async def test_a_reading_that_brings_nothing_empties_no_list(own: Own) -> None:
+    own.feed.put(*(chat(f"c{n}") for n in range(3)))
+    await _filled(own)
+    before = await own.source()
+    own.feed.drop("c0", "c1", "c2", quietly=True)
+    assert await _again(own) == "no_answer"
+    row = await own.source()
+    assert (row.state, row.problem, row.read_at) == ("live", "no_answer", before.read_at)
+    assert set(await own.entries()) == {"c0", "c1", "c2"}
+    # It is tried as often as any that failed, each time from the start, and then paused.
+    own.feed.began.clear()
+    assert await _run_for(own, 6 * HOUR) == 3 and own.feed.began == [None] * 3
+    await _run_for(own, 2 * DAY)
+    assert (await own.source()).state == "paused" and len(await own.notices()) == 1
+    assert set(await own.entries()) == {"c0", "c1", "c2"}
+    # One that brings something is believed.
+    own.feed.put(chat("c1"))
+    await _switch(own, True)
+    await _run_for(own, 2 * HOUR)
+    row = await own.source()
+    assert (row.state, row.problem) == ("live", None)
+    assert set(await own.entries()) == {"c1"}
+
+
+async def test_nor_one_that_is_read_in_several_passes(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It gets further each time, but never to a list."""
+    own.feed.put(*(chat(f"c{n}") for n in range(5)))
+    await _filled(own)
+    # Too old to be kept, so none of them is brought.
+    for n in range(5):
+        own.feed.change(f"c{n}", starts_at=NOW - 200 * DAY)
+    own.feed.there = {
+        f"d{name}": replace(one, there=f"d{name}") for name, one in own.feed.there.items()
+    }
+    monkeypatch.setattr(sync, "PASS_PAGES", 1)
+    await _run_for(own, 3 * DAY)
+    assert (await own.source()).state == "paused" and len(await own.notices()) == 1
+    assert set(await own.entries()) == {f"c{n}" for n in range(5)}
+
+
+async def test_what_the_window_has_left_behind_holds_nothing_up(own: Own) -> None:
+    own.feed.put(chat("c1"))
+    await _filled(own)
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        (await db.scalars(select(m.WorldOwnEntry))).one().starts_at = NOW - 200 * DAY
+    own.feed.drop("c1", quietly=True)
+    assert await _again(own) is None
+    assert await own.entries() == {} and (await own.source()).problem is None
+
+
+async def test_nothing_is_a_good_reading_where_nothing_was(own: Own) -> None:
+    await own.once()
+    row = await own.source()
+    assert (row.state, row.problem) == ("live", None) and row.read_at is not None
+
+
+async def test_mails_may_all_be_gone(own: Own, feed: Feed) -> None:  # noqa: F811
+    async with own.acme.app_session(own.acme.tenant) as db:
+        signed_in = await db.get_one(m.OAuthConnection, own.login)
+        signed_in.scopes = [SCOPE, "Mail.Read"]
+        own.id = (await source(db, signed_in, feed="mail", state="filling")).id
+    own.feed = feed
+    feed.put(mail("m1"))
+    await own.once()
+    assert set(await own.entries()) == {"m1"}
+    feed.drop("m1", quietly=True)
+    own.clock += DAY
+    await own.once()
+    assert await own.entries() == {}
+
+
+@pytest.mark.parametrize("scopes", [[SCOPE], []])
+async def test_a_feed_that_misses_its_scope_takes_nothing_that_is_there(
+    own: Own, scopes: list[str]
+) -> None:
+    """The login has the scope, or nobody knows: it read by it before."""
+    async with own.acme.app_session(own.acme.tenant) as db:
+        (await db.get_one(m.OAuthConnection, own.login)).scopes = scopes
+    own.feed.put(chat("c1"))
+    await _filled(own)
+    own.feed.before = _always(ScopeMissing)
+    assert await _again(own) == "no_answer"
+    row = await own.source()
+    assert (row.state, row.problem) == ("live", "no_answer")
+    assert set(await own.entries()) == {"c1"}
+    await _run_for(own, 2 * DAY)
+    assert (await own.source()).state == "paused" and len(await own.notices()) == 1
+
+
+async def test_after_a_scope_that_was_missed_midway_it_begins_from_the_start(own: Own) -> None:
+    own.feed.put(*(chat(f"c{n}") for n in range(5)))
+    await _filled(own)
+
+    def before(page: int) -> None:
+        if page == 1:
+            raise ScopeMissing
+
+    own.feed.before = before
+    assert await _again(own) == "no_answer"
+    own.feed.before = None
+    assert await _run_for(own, 6 * HOUR) == 1
+    assert own.feed.began == [None, None] and len(await own.entries()) == 5
+
+
+async def test_a_login_that_is_refused_stays_the_members_to_mend(own: Own) -> None:
+    own.feed.put(chat("c1"))
+    await _filled(own)
+    own.feed.before = _always(LoginRefused)
+    assert await _again(own) == "login_refused"
+    assert (await own.source()).state == "paused" and set(await own.entries()) == {"c1"}
+
+
+@pytest.mark.parametrize("scopes", [[SCOPE], []])
+async def test_without_any_it_is_an_offer_again(own: Own, scopes: list[str]) -> None:
+    async with own.acme.app_session(own.acme.tenant) as db:
+        (await db.get_one(m.OAuthConnection, own.login)).scopes = scopes
+    own.feed.before = _always(ScopeMissing)
+    assert (await own.once()).problem == "scope_missing"
+    row = await own.source()
+    assert (row.state, row.problem, row.claimed_until) == ("offered", "scope_missing", None)
+    assert await own.notices() == []
+
+
+@pytest.mark.parametrize("how", ["signed in with less", "a pass sees it"])
 async def test_a_scope_that_is_gone_makes_it_an_offer_again(own: Own, how: str) -> None:
     own.feed.put(chat("c1"))
     await _filled(own)
     if how == "signed in with less":
         await own.sign_in_again(scopes=["Mail.Read"])
     else:
-        if how == "said by the feed":
-            own.feed.before = _always(ScopeMissing)
-        else:
-            async with own.acme.app_session(own.acme.tenant) as db:
-                (await db.get_one(m.OAuthConnection, own.login)).scopes = ["Mail.Read"]
+        async with own.acme.app_session(own.acme.tenant) as db:
+            (await db.get_one(m.OAuthConnection, own.login)).scopes = ["Mail.Read"]
         await _look(own)
         assert (await own.once()).problem == "scope_missing"
     row = await own.source()
@@ -867,6 +998,102 @@ async def test_the_largest_chat_there_is_has_all_its_people(own: Own) -> None:
         who = m.WorldOwnPerson
         rows = await db.execute(select(who.entry_id, func.count()).group_by(who.entry_id))
         assert {there[id_]: n for id_, n in rows.tuples()} == {"full": 250, "more": 250}
+
+
+def _said(there: str, *who: str, **fields: Any) -> dict[str, Any]:
+    """A chat as Graph lists it."""
+    return {
+        "id": there,
+        "chatType": "group" if len(who) > 1 else "oneOnOne",
+        "webUrl": f"https://teams.microsoft.com/l/chat/{there}",
+        "members": [
+            {"userId": one, "displayName": one, "email": f"{one}@kunde.example"}
+            for one in ("me", *who)
+        ],
+        "lastMessagePreview": {"createdDateTime": NOW.isoformat()},
+        **fields,
+    }
+
+
+class Teams:
+    """Graph as the shipped feed asks it: a chat of two, and two groups so large that it
+    has to be asked for their members."""
+
+    crowd = [f"p{n}" for n in range(15)]
+
+    def __init__(self) -> None:
+        self.talks = [_said("a", "eva"), _said("b", *self.crowd), _said("c", *self.crowd)]
+        self.fault = ""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path, fault = request.url.path, self.fault
+        if path.endswith("/me/chats"):
+            if fault == "list 403":
+                return httpx.Response(403, json={"error": {"code": "Forbidden"}})
+            some: list[Any] = self.talks[1:] if fault == "only groups, 404" else self.talks
+            if fault == "no preview":
+                some = [{**one, "lastMessagePreview": None} for one in some]
+            return httpx.Response(200, json={"value": [None] if fault == "no objects" else some})
+        if path.endswith("/members"):
+            if fault.endswith(("404", "403")):
+                return httpx.Response(int(fault[-3:]), json={"error": {"code": "X"}})
+            return httpx.Response(200, json={"value": self.talks[1]["members"]})
+        return httpx.Response(200, json={"id": "me"})
+
+
+@pytest.fixture
+def graph(own: Own, shipped_capas: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Teams]:
+    """The feed of the shipped capa, with a Graph that answers at once."""
+    found = find_plugin(CAPA)
+    assert found is not None
+    shipped = PluginContributions(CAPA)
+    import_entry_point(str(found.path), "own:register")(shipped)  # type: ignore[operator]
+    monkeypatch.setitem(contributions._catalogue, CAPA, shipped)
+    changes: Any = type(shipped.own_feeds["teams"].feed).changes
+    monkeypatch.setitem(changes.__globals__, "APART_S", 0.0)
+    made = Teams()
+    oauth_http.set_transport_override(httpx.MockTransport(made))
+    yield made
+    oauth_http.set_transport_override(None)
+
+
+@pytest.mark.parametrize(
+    ("fault", "scopes", "left", "problem"),
+    [
+        ("no preview", [SCOPE], {"a", "b", "c"}, "no_answer"),
+        ("no preview", ["Chat.Read"], {"a", "b", "c"}, "no_answer"),
+        ("no objects", [SCOPE], {"a", "b", "c"}, "no_answer"),
+        ("list 403", [], {"a", "b", "c"}, "no_answer"),
+        ("only groups, 404", [SCOPE], {"a", "b", "c"}, "no_answer"),
+        ("groups 404", [SCOPE], {"a"}, None),
+        ("groups 403", [SCOPE], {"a", "b", "c"}, "no_answer"),
+    ],
+)
+async def test_a_strange_answer_of_teams_empties_no_list(
+    own: Own, graph: Teams, fault: str, scopes: list[str], left: set[str], problem: str | None
+) -> None:
+    async with own.acme.app_session(own.acme.tenant) as db:
+        (await db.get_one(m.OAuthConnection, own.login)).scopes = scopes
+    # As `_filled`, which counts the calls of a stand-in feed.
+    await _run_for(own, 2 * DAY)
+    own.clock = await _next(own) - DAY + 6 * HOUR
+    assert set(await own.entries()) == {"a", "b", "c"}
+    graph.fault = fault
+    assert await _again(own) == problem
+    assert own.results[-1].finished is (problem is None)
+    row = await own.source()
+    assert (row.state, row.problem) == ("live", problem)
+    assert set(await own.entries()) == left
+
+
+async def test_a_group_that_is_refused_keeps_no_other_chat_away(own: Own, graph: Teams) -> None:
+    graph.fault = "groups 403"
+    assert (await own.once()).problem == "no_answer"
+    assert set(await own.entries()) == {"a"}
+    # It is still no good reading, however often it is tried.
+    await _run_for(own, 2 * DAY)
+    assert (await own.source()).state == "paused" and len(await own.notices()) == 1
+    assert set(await own.entries()) == {"a"}
 
 
 async def test_no_word_of_a_teams_message_is_stored(

@@ -206,6 +206,16 @@ async def remove_unread(db: AsyncSession, source: m.WorldOwnSource, reading: int
     )
 
 
+async def readings_held(
+    db: AsyncSession, source: m.WorldOwnSource, now: dt.datetime
+) -> frozenset[int]:
+    """The readings that brought what is stored and still in the window."""
+    entry = m.WorldOwnEntry
+    await bind_member(db, source.member_id)
+    held = select(entry.reading).where(entry.source_id == source.id, in_window(now))
+    return frozenset(await db.scalars(held.distinct()))
+
+
 async def _write(
     db: AsyncSession, source: m.WorldOwnSource, some: Sequence[_Row], reading: int
 ) -> None:
@@ -307,6 +317,7 @@ __all__ = [
     "account_of",
     "in_window",
     "put",
+    "readings_held",
     "remove",
     "remove_unread",
 ]
