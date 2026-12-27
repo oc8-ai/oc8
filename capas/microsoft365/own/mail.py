@@ -47,7 +47,6 @@ _ABOUT: Final = (
 )
 _SELECT: Final = {"$select": ",".join(("id", *_ABOUT))}
 _KEEP: Final = ("id", "@removed", *_ABOUT)
-_PREFER: Final = f"odata.maxpagesize={PAGE_SIZE}"
 _NEWEST_FIRST: Final = {"$orderby": "receivedDateTime desc"}
 _SECOND: Final = dt.timedelta(seconds=1)
 
@@ -83,7 +82,7 @@ class Mail:
                         at[folder]["list"] = _further(page.link, page.items, listed)
                     yield OwnToken({**at})
                 while True:
-                    page = await graph.page(at[folder]["changes"], _KEEP, prefer=_PREFER)
+                    page = await graph.follow(at[folder]["changes"], _KEEP, size=PAGE_SIZE)
                     for item in await _entries(graph, page.items, folder):
                         yield item
                     at[folder] = {"changes": _on(page)}
@@ -104,19 +103,20 @@ def _folder(folder: str) -> str:
 
 async def _first(graph: Graph, folder: str, at: Mapping[str, Any], window: Window) -> Page:
     if "first" in at:
-        return await graph.page(at["first"], _KEEP, prefer=_PREFER)
+        return await graph.follow(at["first"], _KEEP, size=PAGE_SIZE)
     which = {"$filter": f"receivedDateTime ge {iso(window.since)}", **_NEWEST_FIRST}
-    return await graph.page(f"{_folder(folder)}/delta", _KEEP, {**_SELECT, **which}, _PREFER)
+    params = {**_SELECT, **which}
+    return await graph.page(f"{_folder(folder)}/delta", _KEEP, params, size=PAGE_SIZE)
 
 
 async def _listed(graph: Graph, folder: str, at: Mapping[str, Any], window: Window) -> Page:
     if "link" in at:
-        return await graph.page(at["link"], _KEEP, prefer=_PREFER)
+        return await graph.follow(at["link"], _KEEP, size=PAGE_SIZE)
     which = f"receivedDateTime ge {iso(window.since)}"
     if "to" in at:
         which += f" and receivedDateTime le {at['to']}"
     params = {**_SELECT, "$filter": which, **_NEWEST_FIRST, "$top": str(PAGE_SIZE)}
-    return await graph.page(_folder(folder), _KEEP, params, _PREFER)
+    return await graph.page(_folder(folder), _KEEP, params, size=PAGE_SIZE)
 
 
 def _further(
@@ -136,9 +136,12 @@ def _back_to(items: Iterable[Mapping[str, Any]], before: str | None) -> str | No
     """The time of the oldest so far, up to the end of its second: fractions are not
     said."""
     times = [when for item in items if (when := _when(item, "receivedDateTime")) is not None]
-    return min(
-        [*([before] if before else []), *(iso(when + _SECOND) for when in times)], default=None
-    )
+    try:
+        oldest = [iso(min(times) + _SECOND)] if times else []
+    except OverflowError:
+        # From the last second there is.
+        oldest = []
+    return min([*([before] if before else []), *oldest], default=None)
 
 
 async def _entries(

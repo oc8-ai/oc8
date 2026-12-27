@@ -3,10 +3,12 @@ not there, behind core's transport seam (`oc8.oauth.http`)."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -133,6 +135,8 @@ class FakeGraph:
         self.most = 100
         self.rounds: list[list[dict[str, Any]]] = []
         self.began: list[int] = []
+        #: When a mail really came: Graph says it to the second, and compares it exactly.
+        self.exactly: dict[str, str] = {}
         #: Answers a request in place of the mailbox, if it wants to.
         self.instead: Callable[[httpx.Request], httpx.Response | None] = lambda _: None
 
@@ -167,7 +171,9 @@ class FakeGraph:
         there = path.split("/")[4]
         if path.endswith("/instances"):
             assert query["startDateTime"] < query["endDateTime"]
-            return self._answer(self.instances[there], query)
+            if there not in self.instances:
+                return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+            return self._answer(self.instances[there], query, f"{self.host}{path}")
         for items in self.there.values():
             if there in items:
                 return httpx.Response(200, json=self._selected(items[there], query))
@@ -222,9 +228,9 @@ class FakeGraph:
                 one
                 for one in items
                 if (
-                    one["receivedDateTime"] >= when
+                    self._came(one) >= when.rstrip("Z")
                     if how == "ge"
-                    else one["receivedDateTime"] <= when
+                    else self._came(one) <= when.rstrip("Z")
                 )
             ]
         assert query["$orderby"] == "receivedDateTime desc"
@@ -241,6 +247,10 @@ class FakeGraph:
             on = httpx.QueryParams({**query, "$skip": str(skip + self.size)})
             said["@odata.nextLink"] = f"{base}?{on}"
         return httpx.Response(200, json=said)
+
+    def _came(self, item: dict[str, Any]) -> str:
+        """Without its zone, so that it compares as the time does."""
+        return self.exactly.get(item["id"], str(item["receivedDateTime"])).rstrip("Z")
 
     def _selected(self, item: dict[str, Any], query: dict[str, str]) -> dict[str, Any]:
         return {name: item[name] for name in query["$select"].split(",") if name in item}
@@ -259,13 +269,14 @@ class Reader:
 
     def __init__(self, feed: Any) -> None:
         self.feed = feed
+        self.window = WINDOW
         self.token: dict[str, Any] | None = None
         self.entries: dict[str, OwnChange] = {}
         self.said: list[Any] = []
 
     async def read(self, pages: int | None = None) -> None:
         """Up to date, or until so many tokens came."""
-        stream = self.feed.changes(LOGIN, self.token, WINDOW)
+        stream = self.feed.changes(LOGIN, self.token, self.window)
         try:
             async for item in stream:
                 self.said.append(item)
@@ -357,6 +368,64 @@ async def test_an_all_day_appointment_has_its_days(
     assert found.ends_at == dt.datetime(2027, 1, 14, tzinfo=dt.UTC)
 
 
+@pytest.mark.parametrize(
+    ("zone", "off"),
+    [
+        ("New Zealand Standard Time", 13),
+        ("New Zealand Standard Time", 12),
+        ("Tonga Standard Time", 13),
+        ("Line Islands Standard Time", 14),
+        ("Chatham Islands Standard Time", 13.75),
+        ("Pacific/Kiritimati", 14),
+        ("Hawaiian Standard Time", -10),
+        ("UTC-11", -11),
+        ("Dateline Standard Time", -12),
+        ("Pacific/Honolulu", -10),
+        ("tzone://Microsoft/Custom", 5.5),
+        ("../../etc/passwd", 2),
+        ("x" * 5000, -3),
+        (None, 12),
+        (7, -5),
+    ],
+)
+@pytest.mark.parametrize("named", ["in UTC", "as the day"])
+async def test_a_day_is_that_of_its_own_zone(
+    graph: FakeGraph, appointments: Reader, zone: Any, off: float, named: str
+) -> None:
+    def said(day: int) -> dict[str, Any]:
+        midnight = dt.datetime(2027, 1, day)
+        if named == "in UTC":
+            midnight -= dt.timedelta(hours=off)
+        return {"dateTime": midnight.isoformat() + ".0000000", "timeZone": "UTC"}
+
+    fields = {"isAllDay": True, "start": said(12), "end": said(13)}
+    zones = {"originalStartTimeZone": zone, "originalEndTimeZone": zone}
+    graph.put("calendar", appointment("a", **fields, **(zones if zone is not None else {})))
+    await appointments.read()
+    found = appointments.entries["a"]
+    assert found.starts_at == dt.datetime(2027, 1, 12, tzinfo=dt.UTC)
+    assert found.ends_at == dt.datetime(2027, 1, 13, tzinfo=dt.UTC)
+
+
+async def test_an_answer_in_another_zone_than_was_asked_for(
+    graph: FakeGraph, appointments: Reader, caplog: pytest.LogCaptureFixture
+) -> None:
+    def said(day: int, hour: int, zone: str) -> dict[str, str]:
+        return {"dateTime": f"2027-01-{day}T{hour:02}:00:00", "timeZone": zone}
+
+    west = "W. Europe Standard Time"
+    graph.put(
+        "calendar",
+        appointment("timed", start=said(12, 9, west), end=said(12, 10, west)),
+        appointment("day", isAllDay=True, start=said(12, 0, west), end=said(13, 0, west)),
+        appointment("utc", start=said(12, 9, "tzone://Microsoft/Utc"), end=said(12, 10, "utc")),
+    )
+    await appointments.read()
+    # An hour off would be worse than not there.
+    assert sorted(appointments.entries) == ["day", "utc"] and "1 appointments" in caplog.text
+    assert appointments.entries["day"].starts_at == dt.datetime(2027, 1, 12, tzinfo=dt.UTC)
+
+
 def _occurrence(there: str, day: int) -> dict[str, Any]:
     """As little as Graph may say of one of a series."""
     return {
@@ -420,6 +489,112 @@ async def test_a_series_that_is_renamed_renames_each(
     assert sorted(appointments.entries) == ["s1", "s2"]
 
 
+async def test_a_series_of_several_pages(graph: FakeGraph, appointments: Reader) -> None:
+    await appointments.read()
+    graph.size = 2
+    graph.put("calendar", appointment("series", type="seriesMaster"))
+    graph.instances["series"] = [
+        appointment(f"s{n}", 12 + n, type="occurrence", seriesMasterId="series") for n in range(5)
+    ]
+    await appointments.read()
+    assert len(appointments.entries) == 5
+
+
+async def test_a_series_without_an_end_stops_no_other(
+    graph: FakeGraph, appointments: Reader
+) -> None:
+    await appointments.read()
+    graph.put("calendar", appointment("series", type="seriesMaster"), appointment("a"))
+    more = {"value": [], "@odata.nextLink": f"{GRAPH}/me/events/series/instances?$skip=1"}
+    graph.instead = lambda request: (
+        httpx.Response(200, json=more) if request.url.path.endswith("/instances") else None
+    )
+    async with asyncio.timeout(5):
+        await appointments.read()
+    assert list(appointments.entries) == ["a"] and len(graph.requests) < 30
+
+
+async def test_a_series_that_is_gone_while_it_is_listed(
+    graph: FakeGraph, appointments: Reader
+) -> None:
+    await appointments.read()
+    graph.put("calendar", appointment("series", type="seriesMaster"), appointment("a"))
+    await appointments.read()
+    assert list(appointments.entries) == ["a"]
+
+
+@pytest.mark.parametrize("how", ["moved", "removed"])
+async def test_a_changed_series_is_read_anew_with_the_calendar(
+    graph: FakeGraph, appointments: Reader, how: str
+) -> None:
+    """Which of its appointments are no more, Graph does not say. Once an hour is enough."""
+    series = appointment("series", 5, type="seriesMaster", subject="Weekly")
+    graph.put("calendar", series, _occurrence("s1", 12), appointment("a"))
+    await appointments.read()
+
+    async def change(day: int, minutes: int) -> None:
+        for old in [one for one in graph.there["calendar"] if one not in ("a", "series")]:
+            del graph.there["calendar"][old]
+        if how == "removed" and day == 14:
+            graph.drop("calendar", "series")
+        else:
+            graph.put("calendar", series)
+            graph.put("calendar", _occurrence(f"s{day}", day), said=False)
+        graph.instances["series"] = [
+            appointment(f"s{day}", day, type="occurrence", seriesMasterId="series")
+        ]
+        now = NOW + dt.timedelta(minutes=minutes)
+        appointments.window = Window(WINDOW.since + (now - NOW), WINDOW.until + (now - NOW))
+
+    await change(13, 30)
+    await appointments.read()
+    # What is new is there at once.
+    assert "s13" in appointments.entries
+    await change(14, 50)
+    await appointments.read()
+    later = dt.timedelta(minutes=61)
+    appointments.window = Window(WINDOW.since + later, WINDOW.until + later)
+    with pytest.raises(ResyncRequired):
+        await appointments.read()
+    # As core does.
+    appointments.token, appointments.window = None, WINDOW
+    appointments.entries.clear()
+    await appointments.read()
+    assert set(appointments.entries) == ({"a"} if how == "removed" else {"a", "s14"})
+    before = len(graph.requests)
+    await appointments.read()
+    assert len(graph.requests) == before + 1
+
+
+async def test_a_new_series_or_one_of_an_old_one_needs_no_new_reading(
+    graph: FakeGraph, appointments: Reader
+) -> None:
+    graph.put("calendar", appointment("series", 5, type="seriesMaster"), _occurrence("s1", 12))
+    graph.put("calendar", _occurrence("s2", 19))
+    await appointments.read()
+    later = dt.timedelta(hours=2)
+    appointments.window = Window(WINDOW.since + later, WINDOW.until + later)
+    graph.drop("calendar", "s1")
+    graph.put("calendar", appointment("s2", 20, type="exception", seriesMasterId="series"))
+    graph.put("calendar", appointment("new", type="seriesMaster"))
+    graph.instances["new"] = [appointment("n1", type="occurrence", seriesMasterId="new")]
+    await appointments.read()
+    assert sorted(appointments.entries) == ["n1", "s2"]
+
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_an_appointment_that_is_gone_while_it_is_fetched(
+    graph: FakeGraph, appointments: Reader, found: bool
+) -> None:
+    await appointments.read()
+    appointments.entries["x"] = OwnChange("x", "appointment", "Old", NOW)
+    if found:
+        graph.there["calendar"]["x"] = appointment("x")
+    graph.log["calendar"].append({"id": "x", "subject": "New"})
+    await appointments.read()
+    assert ("x" in appointments.entries) == found
+
+
 # --------------------------------------------------------------------------- the mails
 
 
@@ -474,6 +649,25 @@ async def test_more_mails_in_one_second_than_fit_on_a_page(graph: FakeGraph, mai
     assert len(mails.entries) == 8
 
 
+async def test_mails_within_the_last_second_of_a_page_are_not_passed_over(
+    graph: FakeGraph, mails: Reader
+) -> None:
+    graph.size, graph.most = 2, 1
+    graph.put("inbox", *(message(f"m{n}", at(5)) for n in range(5)))
+    graph.exactly = {f"m{n}": f"2027-01-05T09:00:00.{n + 1}Z" for n in range(5)}
+    await mails.read()
+    assert len(mails.entries) == 5
+
+
+async def test_a_mail_from_the_end_of_all_times_stops_no_other(
+    graph: FakeGraph, mails: Reader
+) -> None:
+    graph.size, graph.most = 2, 1
+    graph.put("inbox", message("far", "9999-12-31T23:59:59Z"), message("a"), message("b"))
+    await mails.read()
+    assert {"a", "b"} <= set(mails.entries)
+
+
 async def test_a_mail_that_is_moved_changed_or_deleted(graph: FakeGraph, mails: Reader) -> None:
     graph.put("inbox", *(message(one) for one in ("moved", "deleted", "changed", "read")))
     await mails.read()
@@ -487,6 +681,37 @@ async def test_a_mail_that_is_moved_changed_or_deleted(graph: FakeGraph, mails: 
     assert mails.entries["changed"].title == "Other"
     assert mails.entries["changed"].people
     assert "/v1.0/me/messages/read" not in graph.paths()[before:]
+
+
+async def test_a_mail_that_is_gone_while_it_is_fetched(graph: FakeGraph, mails: Reader) -> None:
+    graph.put("inbox", message("a"), message("b"))
+    await mails.read()
+    del graph.there["inbox"]["a"]
+    graph.log["inbox"].append({"id": "a", "subject": "New"})
+    await mails.read()
+    assert list(mails.entries) == ["b"]
+
+
+async def test_no_more_people_than_core_keeps(graph: FakeGraph, mails: Reader) -> None:
+    graph.put("inbox", message("a", toRecipients=[ADA] * 100_000), message("b"))
+    began = time.monotonic()
+    await mails.read()
+    assert time.monotonic() - began < 2
+    assert len(mails.entries["a"].people) <= 401 and "b" in mails.entries
+
+
+async def test_a_page_with_round_letters_is_asked_for_in_smaller_ones(
+    graph: FakeGraph, mails: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client, "MOST_BYTES", 20_000)
+    graph.put("inbox", *(message(f"m{n}", toRecipients=[ADA] * 100) for n in range(8)))
+
+    def sized(request: httpx.Request) -> None:
+        graph.size = int(request.headers["Prefer"].rpartition("maxpagesize=")[2])
+
+    graph.instead = sized
+    await mails.read()
+    assert len(mails.entries) == 8
 
 
 async def test_a_draft_is_left_out(graph: FakeGraph, mails: Reader) -> None:
@@ -567,6 +792,122 @@ async def test_a_link_that_ran_out(graph: FakeGraph, either: Any, status: int, c
     graph.instead = lambda _: httpx.Response(status, json={"error": {"code": code}})
     with pytest.raises(ResyncRequired):
         await reader.read()
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(400, "BadRequest"), (404, "ErrorItemNotFound"), (404, ""), (400, "ErrorInvalidUrlQuery")],
+)
+@pytest.mark.parametrize("pages", [1, None])
+async def test_a_link_that_is_refused_in_any_way_is_not_tried_for_ever(
+    graph: FakeGraph, either: Any, status: int, code: str, pages: int | None
+) -> None:
+    where, reader, one = either
+    graph.size, graph.most = 2, 3
+    graph.put(where, *(one(f"a{n}") for n in range(7)))
+    refused = httpx.Response(status, json={"error": {"code": code, "message": SECRET}})
+    # Without a link there is nothing to begin again.
+    graph.instead = lambda _: refused
+    with pytest.raises(Exception) as failed:
+        await reader.read()
+    assert not isinstance(failed.value, ResyncRequired) and SECRET not in str(failed.value)
+    graph.instead = lambda _: None
+    await reader.read(pages)
+    assert reader.token is not None
+    graph.instead = lambda _: refused
+    with pytest.raises(ResyncRequired):
+        await reader.read()
+
+
+@pytest.mark.parametrize("how", ["next", "stored"])
+async def test_a_mailbox_that_is_gone_is_no_link_that_ran_out(
+    graph: FakeGraph, either: Any, how: str
+) -> None:
+    where, reader, one = either
+    graph.put(where, one("a"))
+    if how == "stored":
+        await reader.read()
+    said = {"error": {"code": "MailboxNotEnabledForRESTAPI"}}
+    graph.instead = lambda _: httpx.Response(404, json=said)
+    with pytest.raises(NoMailbox):
+        await reader.read()
+
+
+async def test_an_answer_of_any_size_is_not_read(
+    graph: FakeGraph, either: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where, reader, one = either
+    monkeypatch.setattr(client, "MOST_BYTES", 20_000)
+    graph.put(where, one("a", body={"content": "x" * 30_000}))
+    read = 0
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            nonlocal read
+            while True:
+                read += 1
+                yield b" " * 1000
+
+    graph.instead = lambda _: httpx.Response(200, stream=Endless())
+    with pytest.raises(client.GraphFailed):
+        await reader.read()
+    # Three sizes were tried.
+    assert read < 70
+
+
+async def test_a_page_of_long_texts_is_asked_for_in_smaller_ones(
+    graph: FakeGraph, appointments: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They come along with the calendar, asked for or not."""
+    monkeypatch.setattr(client, "MOST_BYTES", 20_000)
+    long = {"body": {"content": "x" * 3000}}
+    graph.put("calendar", *(appointment(f"a{n}", **long) for n in range(12)))
+
+    def sized(request: httpx.Request) -> None:
+        graph.size = int(request.headers["Prefer"].rpartition("maxpagesize=")[2])
+
+    graph.instead = sized
+    await appointments.read()
+    assert len(appointments.entries) == 12
+
+
+async def test_a_trace_says_what_kind_of_request_it_was_and_no_more(
+    graph: FakeGraph, either: Any
+) -> None:
+    from opentelemetry import trace
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    where, reader, one = either
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with pytest.MonkeyPatch.context() as patched:
+
+        async def answered(_: Any, request: httpx.Request) -> httpx.Response:
+            return graph(request)
+
+        # What is traced is the transport to the network, so it has to be that one.
+        patched.setattr(httpx.AsyncHTTPTransport, "handle_async_request", answered)
+        oauth_http.set_transport_override(httpx.AsyncHTTPTransport())
+        HTTPXClientInstrumentor().instrument(tracer_provider=provider)
+        try:
+            patched.setattr(trace, "get_tracer", lambda *a, **k: provider.get_tracer("t"))
+            graph.put(where, one("a"))
+            await reader.read()
+            graph.log[where].append({"id": "a", "subject": SECRET})
+            await reader.read()
+            graph.instead = lambda _: httpx.Response(500, json={"error": {"code": "Down"}})
+            with pytest.raises(client.GraphFailed):
+                await reader.read()
+        finally:
+            HTTPXClientInstrumentor().uninstrument()
+    spans = exporter.get_finished_spans()
+    assert {span.name for span in spans} == {"own.graph.page", "own.graph.one"}
+    said = " ".join(span.to_json() for span in spans)
+    for word in ("graph.microsoft.com", "deltatoken", "/me/", TOKEN, SECRET):
+        assert word not in said
 
 
 @pytest.mark.parametrize("status", [429, 503])

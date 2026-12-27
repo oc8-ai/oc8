@@ -6,17 +6,23 @@ what Graph wrote."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import json
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
+from itertools import islice
 from typing import Any, Final
 from urllib.parse import urlsplit
 
 import httpx
+from opentelemetry.instrumentation.utils import suppress_http_instrumentation
 
+from oc8.observability import get_tracer
 from oc8.world.own.contract import (
+    MOST_PEOPLE,
     Busy,
     LoginRefused,
     NoMailbox,
@@ -27,6 +33,10 @@ from oc8.world.own.contract import (
 )
 
 GRAPH: Final = "https://graph.microsoft.com/v1.0"
+#: Of one answer. Whoever sends a mail or an invitation chooses how long it is.
+MOST_BYTES = 10 * 1024 * 1024
+#: Entries of a page that is asked for again, as it was longer than that.
+_FEWER: Final = (5, 1)
 _CODE: Final = re.compile(r"[A-Za-z0-9_.]{1,64}")
 #: Graph no longer knows where a link goes on. Compared in lower case.
 _LOST: Final = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
@@ -44,7 +54,15 @@ class Answered(GraphFailed):
     """With a status that is an error."""
 
 
-class NotThere(Answered):
+class TooLong(GraphFailed):
+    """An answer of more than `MOST_BYTES`."""
+
+
+class NotTaken(Answered):
+    """What was asked for is none."""
+
+
+class NotThere(NotTaken):
     """What was asked for by its id is gone."""
 
 
@@ -70,9 +88,19 @@ class Graph:
         url: str,
         keep: Collection[str],
         params: Mapping[str, str] | None = None,
-        prefer: str = "",
+        *,
+        size: int,
+        prefer: Collection[str] = (),
     ) -> Page:
-        answer = await self._get(url, params, prefer)
+        for fewer in (size, *_FEWER):
+            wanted = ", ".join([*prefer, f"odata.maxpagesize={fewer}"])
+            try:
+                answer = await self._get("page", url, params, wanted)
+                break
+            except TooLong:
+                continue
+        else:
+            raise TooLong
         items = answer.get("value")
         if not isinstance(items, list):
             raise GraphFailed("no list")
@@ -82,32 +110,60 @@ class Graph:
                 return Page(kept, _to_graph(answer[name]), up_to_date)
         return Page(kept)
 
+    async def follow(
+        self, link: str, keep: Collection[str], *, size: int, prefer: Collection[str] = ()
+    ) -> Page:
+        """The page a stored link leads to. That it no longer does, Graph has no fixed way
+        to say. Trying it again would never end, a new reading does."""
+        try:
+            return await self.page(link, keep, size=size, prefer=prefer)
+        except NotTaken:
+            raise ResyncRequired from None
+
     async def one(
         self, url: str, keep: Collection[str], params: Mapping[str, str], prefer: str = ""
     ) -> dict[str, Any]:
         """One by its id. That it cannot be read must not stop all the others."""
         try:
-            return _kept(await self._get(url, params, prefer), keep)
+            return _kept(await self._get("one", url, params, prefer), keep)
         except NotThere:
             raise
-        except (Answered, ScopeMissing):
+        except (Answered, ScopeMissing, TooLong):
             raise Unreadable from None
 
-    async def _get(self, url: str, params: Mapping[str, str] | None, prefer: str) -> dict[str, Any]:
+    async def _get(
+        self, kind: str, url: str, params: Mapping[str, str] | None, prefer: str
+    ) -> dict[str, Any]:
         headers = {**self._headers, **({"Prefer": prefer} if prefer else {})}
+        # An address names mails and says where a mailbox has got to: none in a trace.
+        span = get_tracer().start_as_current_span(
+            f"own.graph.{kind}", record_exception=False, set_status_on_exception=False
+        )
+        with span, suppress_http_instrumentation():
+            try:
+                status, said_with, said = await self._answer(_to_graph(url), params, headers)
+            except httpx.HTTPError as exc:
+                raise GraphFailed(type(exc).__name__) from None
         try:
-            answer = await self._client.get(_to_graph(url), params=params, headers=headers)
-        except httpx.HTTPError as exc:
-            raise GraphFailed(type(exc).__name__) from None
-        if answer.status_code != 200:
-            raise _refusal(answer)
-        try:
-            body = answer.json()
-        except ValueError:
+            body = await asyncio.to_thread(json.loads, said)
+        except (ValueError, RecursionError):
             body = None
+        if status != 200:
+            raise _refusal(status, said_with, body)
         if not isinstance(body, dict):
             raise GraphFailed("no JSON object")
         return body
+
+    async def _answer(
+        self, url: str, params: Mapping[str, str] | None, headers: Mapping[str, str]
+    ) -> tuple[int, Mapping[str, str], bytes]:
+        said = bytearray()
+        async with self._client.stream("GET", url, params=params, headers=headers) as answer:
+            async for part in answer.aiter_bytes():
+                said += part
+                if len(said) > MOST_BYTES:
+                    raise TooLong
+        return answer.status_code, answer.headers, bytes(said)
 
 
 def _kept(item: Mapping[str, Any], keep: Collection[str]) -> dict[str, Any]:
@@ -126,25 +182,25 @@ def _to_graph(link: Any) -> str:
     return str(link)
 
 
-def _refusal(answer: httpx.Response) -> Exception:
-    status = answer.status_code
+def _refusal(status: int, headers: Mapping[str, str], body: Any) -> Exception:
     try:
-        code = answer.json()["error"]["code"]
-    except (KeyError, TypeError, ValueError):
+        code = body["error"]["code"]
+    except (KeyError, TypeError):
         code = ""
     if not isinstance(code, str) or not _CODE.fullmatch(code):
         code = ""
     if status == 410 or code.lower() in _LOST:
         return ResyncRequired()
     if status in _BUSY:
-        return Busy(_pause(answer.headers.get("Retry-After", "")))
+        return Busy(_pause(headers.get("Retry-After", "")))
     if status == 401:
         return LoginRefused()
     if code.lower() in _NO_MAILBOX:
         return NoMailbox()
     if status == 403:
         return ScopeMissing()
-    return (NotThere if status == 404 else Answered)(f"{status} {code}".strip())
+    kind = {400: NotTaken, 404: NotThere}.get(status, Answered)
+    return kind(f"{status} {code}".strip())
 
 
 def _pause(said: str) -> float | None:
@@ -181,8 +237,10 @@ def participant(recipient: Any, role: Role) -> Participant | None:
 
 
 def participants(recipients: Any, role: Role) -> list[Participant]:
+    """As many as core keeps."""
     listed = recipients if isinstance(recipients, list) else []
-    return [who for one in listed if (who := participant(one, role)) is not None]
+    found = (who for one in listed if (who := participant(one, role)) is not None)
+    return list(islice(found, MOST_PEOPLE))
 
 
 def moment(said: Any) -> dt.datetime:
