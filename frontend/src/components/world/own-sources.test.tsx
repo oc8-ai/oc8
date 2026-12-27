@@ -134,7 +134,9 @@ describe("one that is read", () => {
     const off = await screen.findByRole("button", { name: "Switch off Mails (anna@acme.de)" });
     fireEvent.click(off);
     const dialog = within(await screen.findByRole("alertdialog"));
-    expect(dialog.getByText(/stored of it is deleted/)).toBeInTheDocument();
+    expect(dialog.getByText(/stored of it is deleted/)).toHaveTextContent(
+      "What Oscar noted in its memory stays until you delete it: in Oscar, under Notes.",
+    );
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     expect(post).not.toHaveBeenCalled();
     fireEvent.click(off);

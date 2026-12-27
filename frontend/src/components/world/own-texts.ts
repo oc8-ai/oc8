@@ -196,3 +196,10 @@ export function ownProblemText(source: OwnSource, button: boolean, t: T): string
         "oc8 kann das gerade nicht lesen. Verbinde das Konto über „Neue Verbindung“ noch einmal.",
       );
 }
+
+/** Beside what is deleted with an account: Oscar's private notes are not. */
+export const notesStayText = (t: T) =>
+  t(
+    "What Oscar noted in its memory stays until you delete it: in Oscar, under Notes.",
+    "Was Oscar sich in seinem Gedächtnis notiert hat, bleibt, bis du es löschst: bei Oscar unter „Notizen“.",
+  );

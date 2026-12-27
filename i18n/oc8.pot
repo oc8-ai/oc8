@@ -12119,6 +12119,9 @@ msgstr ""
 msgid "What oc8 stored of it is deleted. Nothing changes in the account itself, and it stays connected."
 msgstr ""
 
+msgid "What Oscar noted in its memory stays until you delete it: in Oscar, under Notes."
+msgstr ""
+
 msgid "What powers this agent?"
 msgstr ""
 

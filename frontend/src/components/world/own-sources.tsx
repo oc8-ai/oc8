@@ -12,7 +12,7 @@ import type { Connection } from "@/lib/connections";
 import { useT } from "@/lib/i18n";
 import { helpFor, useOwnSources, useSwitchOwn, type OwnSource } from "@/lib/world-own-api";
 import { useFocusAfterMore } from "./load-more";
-import { feedName, onlyYouText, ownProblemText } from "./own-texts";
+import { feedName, notesStayText, onlyYouText, ownProblemText } from "./own-texts";
 
 type T = (en: string, de: string) => string;
 /** Opens the way to sign in again. */
@@ -80,10 +80,13 @@ export function OwnSources({
         title: fill(t("Switch off {account}?", "{account} ausschalten?"), {
           account: nameOf(row, t),
         }),
-        description: t(
-          "What oc8 stored of it is deleted. Nothing changes in the account itself, and it stays connected.",
-          "Was oc8 davon gespeichert hat, wird gelöscht. Im Konto selbst ändert sich nichts, und es bleibt verbunden.",
-        ),
+        description: [
+          t(
+            "What oc8 stored of it is deleted. Nothing changes in the account itself, and it stays connected.",
+            "Was oc8 davon gespeichert hat, wird gelöscht. Im Konto selbst ändert sich nichts, und es bleibt verbunden.",
+          ),
+          notesStayText(t),
+        ].join(" "),
         confirmLabel: t("Switch off", "Ausschalten"),
         cancelLabel: t("Cancel", "Abbrechen"),
       });

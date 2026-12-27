@@ -6,6 +6,7 @@ import { Panel } from "@/components/app-shell";
 import { CustomMcpWizard } from "@/components/custom-mcp-wizard";
 import { ConnectSystemButton } from "@/components/systems/connect-system-button";
 import { OwnSources } from "@/components/world/own-sources";
+import { notesStayText } from "@/components/world/own-texts";
 import { WorldSources } from "@/components/world/world-source-card";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,6 +38,7 @@ import { useMay } from "@/lib/governance-hooks";
 import { useCredentialTypes, useCredentials, useEnablePlugin } from "@/lib/hooks";
 import { connectFailureText } from "@/lib/failure-text";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
+import { useOwnSources } from "@/lib/world-own-api";
 import { ConnectDialog } from "./connect-dialog";
 import { ConnectionRow, RowList, UsageBadge } from "./connection-row";
 import { NewConnectionDialog } from "./new-connection-dialog";
@@ -189,6 +191,7 @@ export function ConnectionsPage({
   const org = useOrganisationConnections(isAdmin);
   const members = useMemberConnections(isAdmin);
   const disconnect = useDisconnect();
+  const { data: ownSources } = useOwnSources();
   const test = useTestConnection();
   const enable = useEnablePlugin();
   const credentialTypes = useCredentialTypes();
@@ -214,6 +217,9 @@ export function ConnectionsPage({
   const memberRows = members.data ?? [];
   const tab: ConnectionsTab = isAdmin ? (search.tab ?? "mine") : "mine";
 
+  // Of the caller's own accounts: one whose appointments or mails Oscar could read.
+  const wasRead = (c: Connection) =>
+    ownSources?.some((one) => one.connectionId === c.id && one.state !== "offered");
   const revoke = async (c: Connection, who: string | null) => {
     const ok = await confirm({
       title: who
@@ -224,10 +230,13 @@ export function ConnectionsPage({
             `${who} loses this connection (${c.accountLabel}). Access is revoked at the provider too.`,
             `${who} verliert diese Verbindung (${c.accountLabel}). Der Zugriff wird auch beim Anbieter widerrufen.`,
           )
-        : t(
-            `Agents can then no longer use ${c.accountLabel}.`,
-            `Agenten können ${c.accountLabel} dann nicht mehr nutzen.`,
-          ),
+        : [
+            t(
+              `Agents can then no longer use ${c.accountLabel}.`,
+              `Agenten können ${c.accountLabel} dann nicht mehr nutzen.`,
+            ),
+            ...(wasRead(c) ? [notesStayText(t)] : []),
+          ].join(" "),
       confirmLabel: who ? t("Revoke", "Widerrufen") : t("Disconnect", "Trennen"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });

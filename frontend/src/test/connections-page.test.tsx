@@ -16,6 +16,7 @@ const consentUrl = vi.fn();
 const may = vi.fn();
 const capaIcon = vi.fn();
 const enable = vi.fn();
+const ownSources = vi.fn();
 
 vi.mock("@/lib/connections", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/connections")>();
@@ -111,6 +112,11 @@ vi.mock("@/components/world/own-sources", () => ({
       <button onClick={() => onReconnect("email", "r2")}>own mailbox</button>
     </>
   ),
+}));
+
+vi.mock("@/lib/world-own-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/world-own-api")>()),
+  useOwnSources: () => ({ data: ownSources() }),
 }));
 
 import { toast } from "sonner";
@@ -451,6 +457,20 @@ describe("ConnectionsPage", () => {
     await waitFor(() =>
       expect(disconnect).toHaveBeenCalledWith(expect.objectContaining({ id: "r1" })),
     );
+  });
+
+  it.each([
+    ["live", true],
+    ["off", true],
+    ["offered", false],
+    [null, false],
+  ])("says that Oscar's notes stay, of an account he could read (%s)", async (state, told) => {
+    ownSources.mockReturnValue(state ? [{ id: "s1", connectionId: "r1", state }] : []);
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "anna@acme.de trennen" }));
+    const words = (await screen.findByRole("alertdialog")).textContent;
+    expect(words).toContain("Agenten können anna@acme.de dann nicht mehr nutzen.");
+    expect(words?.includes("Was Oscar sich in seinem Gedächtnis notiert hat, bleibt")).toBe(told);
   });
 
   it("asks before revoking a member's connection", async () => {
